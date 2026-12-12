@@ -43,8 +43,6 @@ const WPAD_ERR_NO_CONTROLLER: u8 = -1i8 as u8;
 
 /// The virtual remote has been announced to the game.
 static CONNECTED: AtomicBool = AtomicBool::new(false);
-/// HOME opens the HOME menu, which is run-time loaded code; off while that code is stubbed.
-pub static HOME_BUTTON: AtomicBool = AtomicBool::new(true);
 
 struct Reader {
     synth: Synth,
@@ -116,14 +114,7 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
         announce(c);
     }
 
-    let mut remote = sb4_input::sample();
-    if !HOME_BUTTON.load(Ordering::Relaxed) && remote.buttons & sb4_input::button::HOME != 0 {
-        remote.buttons &= !sb4_input::button::HOME;
-        static NOTED: AtomicBool = AtomicBool::new(false);
-        if !NOTED.swap(true, Ordering::Relaxed) {
-            eprintln!("[input] HOME does nothing yet: the HOME menu is run-time loaded code, which is not recompiled yet");
-        }
-    }
+    let remote = sb4_input::sample();
     let mut repeat = Repeat {
         count: mem.r16(KPAD_REPEAT),
         threshold: mem.r16(KPAD_REPEAT + 2),

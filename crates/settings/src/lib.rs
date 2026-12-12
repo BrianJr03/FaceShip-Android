@@ -734,7 +734,7 @@ mod tests {
         s.input.keyboard.set(Action::Shake, None);
         s.input
             .keyboard
-            .set(Action::Home, Some(InputBind::Mouse(MouseButton::Extra2)));
+            .set(Action::Minus, Some(InputBind::Mouse(MouseButton::Extra2)));
         s.input.gamepad.set(
             Action::Shake,
             Some(GamepadBind::Axis(PadAxis::RightZ, AxisDirection::Positive)),
@@ -835,6 +835,11 @@ mod tests {
 
             [input.keyboard]
             a = "Space"
+            # Written before the PC port dropped the HOME button: ignored.
+            home = "Escape"
+
+            [input.gamepad]
+            home = "Guide"
 
             [launcher]
             music_track = "AudioRes/Stream/SMG2_worldmap06_multi.ast"
@@ -851,6 +856,7 @@ mod tests {
         );
         assert!(!s.launcher.music_shuffle);
         assert!(!s.to_toml().unwrap().contains("\napi ="));
+        assert!(!s.to_toml().unwrap().contains("\nhome ="));
         assert_eq!(
             s.input.keyboard.get(Action::A),
             Some(InputBind::Key(Key::Space))
@@ -860,6 +866,8 @@ mod tests {
             s.input.keyboard.get(Action::B),
             Settings::default().input.keyboard.get(Action::B)
         );
+        // A gamepad table holding only the dropped HOME button is all defaults.
+        assert_eq!(s.input.gamepad, Settings::default().input.gamepad);
     }
 
     #[test]
@@ -875,7 +883,7 @@ mod tests {
             "pointer_source = \"right_stick\"",
             "a = \"Enter\"",
             "shake = \"\"",
-            "home = \"Mouse:Extra2\"",
+            "minus = \"Mouse:Extra2\"",
             "shake = \"Axis:RightZ+\"",
         ] {
             assert!(text.contains(needle), "missing `{needle}` in:\n{text}");

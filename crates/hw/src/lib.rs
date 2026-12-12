@@ -177,24 +177,6 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
     Ok(())
 }
 
-/// Development aid: instead of stopping when the game calls code it loaded at run time (a
-/// relocatable module that is not recompiled yet), log the call and return zero from it.
-pub fn stub_runtime_loaded_code() {
-    fn hook(cpu: &mut Cpu, addr: u32) -> bool {
-        use std::collections::HashSet;
-        static SEEN: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
-        if !Mem::is_ram(addr, 4) || addr & 3 != 0 {
-            return false;
-        }
-        if SEEN.lock().unwrap().get_or_insert_with(HashSet::new).insert(addr) {
-            log_at!(1, "[module] stubbed call to run-time loaded code at {addr:08x} (from {:08x})", cpu.lr);
-        }
-        cpu.r[3] = 0;
-        true
-    }
-    sb4_runtime::cpu::install_unknown_call_hook(hook);
-}
-
 /// Asks the running guest thread to print its state at its next poll point, then calls the
 /// `on_attention` callback given to [`install`].
 pub fn request_state_dump() {

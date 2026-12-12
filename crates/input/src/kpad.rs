@@ -31,7 +31,6 @@ pub mod bits {
     /// Nunchuk.
     pub const Z: u32 = 0x2000;
     pub const C: u32 = 0x4000;
-    pub const HOME: u32 = 0x8000;
     /// Set in `hold` on frames where held buttons auto-repeat.
     pub const REPEAT: u32 = 0x8000_0000;
 }
@@ -192,14 +191,13 @@ impl Status {
 
 /// The game's button bits for a [`Remote`]'s buttons.
 pub fn buttons(held: u32) -> u32 {
-    const MAP: [(u32, u32); 13] = [
+    const MAP: [(u32, u32); 12] = [
         (button::A, bits::A),
         (button::B, bits::B),
         (button::ONE, bits::ONE),
         (button::TWO, bits::TWO),
         (button::PLUS, bits::PLUS),
         (button::MINUS, bits::MINUS),
-        (button::HOME, bits::HOME),
         (button::UP, bits::UP),
         (button::DOWN, bits::DOWN),
         (button::LEFT, bits::LEFT),
@@ -492,9 +490,9 @@ mod tests {
     #[test]
     fn nunchuk_buttons_and_stick() {
         let mut s = Synth::new();
-        let r = Remote { buttons: button::Z | button::C | button::HOME, stick: [0.0, 1.0], ..Remote::default() };
+        let r = Remote { buttons: button::Z | button::C, stick: [0.0, 1.0], ..Remote::default() };
         let r = s.read(&r, FRAME, 120, &mut Repeat::default())[0];
-        assert_eq!(r.hold, bits::Z | bits::C | bits::HOME);
+        assert_eq!(r.hold, bits::Z | bits::C);
         assert_eq!(r.stick, [0.0, 1.0]);
         assert_eq!((r.dev_type, r.wpad_err, r.data_format), (DEV_NUNCHUK, 0, FORMAT_NUNCHUK_ACC_POINTER));
         assert_eq!(r.acc, REST);

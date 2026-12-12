@@ -292,7 +292,6 @@ pub enum Action {
     Two,
     Plus,
     Minus,
-    Home,
     DpadUp,
     DpadDown,
     DpadLeft,
@@ -301,7 +300,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const COUNT: usize = 18;
+    pub const COUNT: usize = 17;
 
     /// Every action, in the order the settings file lists them.
     pub const ALL: [Action; Action::COUNT] = [
@@ -317,7 +316,6 @@ impl Action {
         Action::Two,
         Action::Plus,
         Action::Minus,
-        Action::Home,
         Action::DpadUp,
         Action::DpadDown,
         Action::DpadLeft,
@@ -344,7 +342,6 @@ impl Action {
             Action::Two => "two",
             Action::Plus => "plus",
             Action::Minus => "minus",
-            Action::Home => "home",
             Action::DpadUp => "dpad_up",
             Action::DpadDown => "dpad_down",
             Action::DpadLeft => "dpad_left",
@@ -372,7 +369,6 @@ impl Action {
             Action::Two => "2 Button",
             Action::Plus => "+ Button",
             Action::Minus => "- Button",
-            Action::Home => "Home Button",
             Action::DpadUp => "D-Pad Up",
             Action::DpadDown => "D-Pad Down",
             Action::DpadLeft => "D-Pad Left",
@@ -467,7 +463,6 @@ pub fn default_keyboard() -> Bindings<InputBind> {
         (Act::Two, K(Key::Digit2)),
         (Act::Plus, K(Key::Enter)),
         (Act::Minus, K(Key::Backspace)),
-        (Act::Home, K(Key::Escape)),
         (Act::DpadUp, K(Key::ArrowUp)),
         (Act::DpadDown, K(Key::ArrowDown)),
         (Act::DpadLeft, K(Key::ArrowLeft)),
@@ -498,7 +493,6 @@ pub fn default_gamepad() -> Bindings<GamepadBind> {
         (Act::Two, Button(PadButton::East)),
         (Act::Plus, Button(PadButton::Start)),
         (Act::Minus, Button(PadButton::Select)),
-        (Act::Home, Button(PadButton::Mode)),
         (Act::DpadUp, Button(PadButton::DPadUp)),
         (Act::DpadDown, Button(PadButton::DPadDown)),
         (Act::DpadLeft, Button(PadButton::DPadLeft)),

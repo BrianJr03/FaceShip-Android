@@ -18,6 +18,26 @@ Target: the user's own disc image of the USA release (game ID `SB4E01`, internal
    and audio settings, input remapping, and game-folder selection. It writes the settings file the
    game runtime reads, then starts the game.
 
+## Left out of the PC port
+
+Two console screens a PC port does not need are removed, through hooks in `game/sb4.cfg`
+handled in `game/app/src/removed.rs`:
+
+- **The wrist-strap warning** at boot. The boot scene skips its first three states (fade the
+  warning in, wait for a button or 20 seconds, fade it out) and starts in the one that waits
+  for the system and then starts the next scene: about a second of black, then the title.
+- **The HOME menu.** No binding sends the HOME button, and the game never reads the menu's
+  files: its six entries in the game's startup file table (the module
+  `ModuleData/HomeButtonMenuWrapperRSO.rso`, `product.sel` to link it, the layout archive
+  `HomeButton.arc`, and `SpeakerSe.arc`, `home.csv` and `config.txt` from `HomeButton2/`, about
+  730 KB, the table's only entries of "type 0") are skipped. The menu's constructor no longer
+  looks them up, the module loader does nothing, and the seven functions the game would reach
+  the module through (`HBMCreate`, `HBMInit`, `HBMCalc`, `HBMDraw`, `HBMGetSelectBtnNum`,
+  `HBMSetAdjustFlag`, `HBMStartBlackOut`) return 0, which from `HBMGetSelectBtnNum` means
+  "closed, back to the game" (the game ignores what `HBMCalc` returns). With no code loaded at
+  run time left, a call to an address that has no recompiled function stops the game with an
+  error.
+
 ## Ground rules
 
 - **Bring your own game.** The repository holds no game code, data, or keys. The tools read the
@@ -67,7 +87,8 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 
 ## How the recompiler works
 
-1. **Load** `main.dol` (and any relocatable modules found on the disc) at their real addresses.
+1. **Load** `main.dol` at its real addresses. (The disc's one relocatable module, the HOME
+   menu, is left out.)
 2. **Find functions** from the entry point, every `bl` target, address tables in data sections,
    and prologue patterns; split at `blr` and tail calls.
 3. **Recover jump tables** behind `bctr` (switch statements) by pattern-matching the bounds check
@@ -163,8 +184,8 @@ The launcher starts the game executable with `--settings <path>` and stays out o
 | 1 | Disc ingestion | `sb4 info` reads the WBFS; game files extracted | Done (extracted with DolphinTool; built-in extraction also works given a key file) |
 | 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
-| 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Reached with one gap: the main loop runs at 60 frames per second and the game's own debug output prints, but calls into the HOME menu module are stubbed (the default; `--run-modules` turns it off) |
-| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the strap screen, the title screen and file select with their 3D backdrops, and the opening story's 3D scenes render in a Vulkan window at about 60 fps; a full level has not been reached yet |
+| 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen and file select with their 3D backdrops, and the opening story's 3D scenes render in a Vulkan window at about 60 fps; a full level has not been reached yet |
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | |
@@ -185,28 +206,32 @@ cd game && cargo build --release                  # compiles the generated crate
 cd game && target/release/sb4-game                # opens the game window (from game/)
 ```
 
-Game options for development: `--headless` (no window; frame-numbered presses, `--trace-gx` and
-`--dump-frames` need the window and are refused with it), `--scale <1-8>` (internal resolution,
+Game options for development: `--headless` (no window; frame-numbered presses, `--point`,
+`--trace-gx` and `--dump-frames` need the window and are refused with it), `--scale <1-8>` (internal resolution,
 default 3 = 1920×1584), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]`
 (PNG of every n-th shown frame, starting at a frame), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
-`--mute` (no sound; runs with `--headless` or scripted presses are silent anyway), `--sound`
+`--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
 file as it plays, whether or not it is heard),
-`--run-modules` (stops stubbing calls into run-time loaded code; the game then stops during boot,
-see phase 4), `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote
-button once at that time or when that frame is shown, for scripted runs: `A B 1 2 + - HOME UP
-DOWN LEFT RIGHT Z C`; give several to press buttons together; any `--press` makes the run
-scripted only, so the keyboard, mouse and gamepad are ignored), `--trace-gx <frame>[-<last>]`
+`--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote button once
+at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
+C`; give several to press buttons together), `--point <x>,<y>@f<frame>` (from that frame on,
+the remote points at x, y, each from -1 to 1 across the picture, x right and y down; until
+then it points away from the screen; any `--press` or `--point` makes the run scripted only, so
+the keyboard, mouse and gamepad are ignored), `--trace-gx <frame>[-<last>]`
 (prints every draw, its textures and render state, and every framebuffer copy in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
 pace: tracing hundreds of frames slows the game so much that parts timed in real time drift
-and the route goes elsewhere, so trace a few frames per run. With the pointer off, this
-reaches Peach's letter after the opening (settled from about frame 2136): `--press A@f180
---press A@f720 --press B@f720 --press LEFT@f960 --press RIGHT@f1020 --press A@f1080
---press RIGHT@f1260 --press A@f1320 --press A@f1700 --press A@f1950`.
+and the route goes elsewhere, so trace a few frames per run. From storage with no saved game
+(copy `game/nand`, empty `title/00010000/53423445/data` in the copy, and pass it with `--nand`),
+this creates file 2 with the Mario icon and plays the opening to Peach's letter (settled from
+about frame 2840): `--press A@f530 --press B@f530 --press LEFT@f770 --press RIGHT@f830
+--press A@f890 --press RIGHT@f1070 --press A@f1130 --point -0.55,-0.33@f1380 --press A@f1440
+--point 0.28,0.6@f1500 --press A@f1560 --point 0.5,0.78@f1800 --press A@f1860 --press A@f2300
+--press A@f2600`.
 
 **Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
 workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
@@ -242,26 +267,17 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
 - **Boot state** (`boot.rs`): the low-memory globals IOS 56 leaves for the game, including its
   MEM2 layout (arena to 0x935E0000, IPC buffer up to 0x93600000). The game sizes its largest
   resident heap from the free MEM2, so a smaller arena makes it run out of memory as soon as it
-  loads its resident objects after the strap screen.
+  loads its resident objects during boot.
 - **Diagnostics** (`diag.rs`): guest call stacks, a listing of every guest thread and what it
   waits on, the game's own debug prints (`[game] …`), and on Windows a crash report: a host
   access violation inside guest memory prints the guest physical address and the faulting guest
   thread's registers and call stack before the process ends.
 
-### Still open in phase 4
-
-- **HOME menu module** (`ModuleData/HomeButtonMenuWrapperRSO.rso`): relocatable code the game
-  loads into its heap. Plan: recompile it position-independently by reading its relocation
-  table at build time (address-forming instructions become "module base + offset" at run time),
-  register the module when the game links it, and route calls by load address. Until then
-  calls into it return zero (the default, also what the launcher gets). With `--run-modules`
-  the game stops during boot at the first call into it.
-
 ## Phase 5: what exists (graphics)
 
-Run `game/target/release/sb4-game` from `game/`: a window opens and shows the
-game's first screen (the Wii Remote strap screen, alternating between its two pages) at 60
-frames per second, the same rate as a headless run. The Khronos validation layer reports no
+Run `game/target/release/sb4-game` from `game/`: a window opens and, after about a second of
+black while the game loads, shows the title screen at 60 frames per second, the same rate as a
+headless run. The Khronos validation layer reports no
 errors.
 
 - **Command stream** (`crates/gx/src/stream.rs`): framing for every command, BP write masks,
@@ -394,8 +410,6 @@ windowed run with sound logged no playback gaps.
 
 ### Still open in phase 6
 
-- **HOME button**: off while calls into run-time loaded code are stubbed (the default),
-  because the HOME menu is run-time loaded code.
 - **Tilt and twist** (Fluzzard, the Star Ball): the remote only reports rest and shake today.
 - **Distance** from the screen is fixed; the game uses it little.
 - **Gamepads other than XInput** (for example DualShock and Switch controllers without a

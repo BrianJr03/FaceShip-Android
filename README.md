@@ -39,7 +39,8 @@ on its own, set your controls, and press Play. The game can also be started on i
 
 The game boots, plays its opening with its music and sound, and runs its menus with keyboard,
 mouse or an XInput gamepad.
-Not there yet: the HOME menu, ultrawide widening and framerate interpolation.
+Not there yet: ultrawide widening and framerate interpolation. Left out on purpose: the
+Wii Remote wrist-strap warning at boot and the HOME menu, which a PC game has no use for.
 [PLAN.md](PLAN.md) has the phases, what exists and what is open.
 
 ## License

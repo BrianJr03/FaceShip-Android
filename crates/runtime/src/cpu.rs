@@ -30,15 +30,6 @@ pub static POLL_REQUEST: AtomicU32 = AtomicU32::new(0);
 static POLL_HOOK: OnceLock<fn(&mut Cpu)> = OnceLock::new();
 static IDLE_HOOK: OnceLock<fn(&mut Cpu)> = OnceLock::new();
 static SPR_HOOK: OnceLock<SprHook> = OnceLock::new();
-static UNKNOWN_CALL_HOOK: OnceLock<fn(&mut Cpu, u32) -> bool> = OnceLock::new();
-
-/// Installs a handler for calls to addresses with no recompiled function (code the game loaded
-/// at run time). It returns true if it handled the call.
-pub fn install_unknown_call_hook(hook: fn(&mut Cpu, u32) -> bool) {
-    if UNKNOWN_CALL_HOOK.set(hook).is_err() {
-        panic!("unknown-call hook installed twice");
-    }
-}
 
 /// Intercepts special-purpose register access. Called with `Some(value)` for a write and `None`
 /// for a read; returns `Some` to handle the access (the value read, or anything for a write) or
@@ -558,9 +549,6 @@ impl Cpu {
     #[cold]
     #[inline(never)]
     pub fn unknown_function(&mut self, addr: u32) {
-        if UNKNOWN_CALL_HOOK.get().is_some_and(|hook| hook(self, addr)) {
-            return;
-        }
         panic!(
             "indirect call or jump to {addr:#010x}, which is not a known function (lr {:#010x}, r1 {:#010x})",
             self.lr, self.r[1]

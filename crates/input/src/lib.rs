@@ -25,7 +25,6 @@ pub mod button {
     pub const TWO: u32 = 1 << 3;
     pub const PLUS: u32 = 1 << 4;
     pub const MINUS: u32 = 1 << 5;
-    pub const HOME: u32 = 1 << 6;
     /// The D-pad, as seen holding the remote pointed at the screen.
     pub const UP: u32 = 1 << 7;
     pub const DOWN: u32 = 1 << 8;
@@ -195,7 +194,7 @@ fn clamp_unit(v: [f32; 2]) -> [f32; 2] {
     if len > 1.0 { [v[0] / len, v[1] / len] } else { v }
 }
 
-const BUTTONS: [(Action, u32); 13] = [
+const BUTTONS: [(Action, u32); 12] = [
     (Action::A, button::A),
     (Action::B, button::B),
     (Action::Z, button::Z),
@@ -204,7 +203,6 @@ const BUTTONS: [(Action, u32); 13] = [
     (Action::Two, button::TWO),
     (Action::Plus, button::PLUS),
     (Action::Minus, button::MINUS),
-    (Action::Home, button::HOME),
     (Action::DpadUp, button::UP),
     (Action::DpadDown, button::DOWN),
     (Action::DpadLeft, button::LEFT),
@@ -246,6 +244,8 @@ struct Host {
     focused: bool,
     /// Only scripted presses count (a scripted run that should not depend on the mouse).
     scripted_only: bool,
+    /// Where a scripted run points the remote, set by [`point`].
+    scripted_pointer: Option<[f32; 2]>,
     /// Pointer driven by the right stick.
     stick_pointer: [f32; 2],
     last_sample: Option<Instant>,
@@ -261,6 +261,7 @@ impl Host {
             tapped: 0,
             focused: true,
             scripted_only: false,
+            scripted_pointer: None,
             stick_pointer: [0.0, 0.0],
             last_sample: None,
             #[cfg(windows)]
@@ -284,8 +285,8 @@ impl Host {
         let dt = self.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
         self.last_sample = Some(now);
         if !self.focused || self.scripted_only {
-            // Scripted presses still count; the player's input goes to another window.
-            return Remote { buttons: std::mem::take(&mut self.tapped), ..Remote::default() };
+            // Scripted presses and pointing still count; the player's input goes to another window.
+            return Remote { buttons: std::mem::take(&mut self.tapped), pointer: self.scripted_pointer, ..Remote::default() };
         }
         let pad = self.read_pad();
         let mut remote = map(&self.settings, &self.desk, pad.as_ref());
@@ -381,10 +382,16 @@ pub fn tap(buttons: u32) {
     with_host(|h| h.tapped |= buttons);
 }
 
-/// From now on the remote only does what [`tap`] says: keys, mouse, gamepads and the pointer
-/// are ignored, so a scripted run plays out the same wherever the mouse is.
+/// From now on the remote only does what [`tap`] and [`point`] say: keys, mouse, gamepads and
+/// the player's pointer are ignored, so a scripted run plays out the same wherever the mouse is.
 pub fn scripted_only() {
     with_host(|h| h.scripted_only = true);
+}
+
+/// Points the remote at `position` (picture coordinates, as for [`cursor`]) in a scripted run,
+/// or away from the screen with `None`.
+pub fn point(position: Option<[f32; 2]>) {
+    with_host(|h| h.scripted_pointer = position);
 }
 
 /// Turns the gamepads' rumble on or off (the Wii Remote's motor).
@@ -428,7 +435,8 @@ mod tests {
         assert!((r.stick[0] - d).abs() < 1e-6 && (r.stick[1] - d).abs() < 1e-6, "{:?}", r.stick);
         let r = map(&s, &desk(&[Key::KeyS, Key::ShiftLeft, Key::KeyC, Key::Escape], &[]), None);
         assert_eq!(r.stick, [0.0, -1.0]);
-        assert_eq!(r.buttons, button::Z | button::C | button::HOME);
+        // Escape was the HOME button's key; the PC port has no HOME button.
+        assert_eq!(r.buttons, button::Z | button::C);
         assert!(!r.shake);
     }
 
@@ -483,6 +491,16 @@ mod tests {
         h.desk.keys[Key::Space as usize] = true;
         h.focused = false;
         assert_eq!(h.sample(), Remote::default());
+    }
+
+    #[test]
+    fn a_scripted_run_points_only_where_told() {
+        let mut h = Host::new();
+        h.scripted_only = true;
+        h.desk.cursor = Some([0.5, -0.25]);
+        assert_eq!(h.sample().pointer, None);
+        h.scripted_pointer = Some([-0.5, 0.25]);
+        assert_eq!(h.sample().pointer, Some([-0.5, 0.25]));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 mod hooks;
 mod remote;
+mod removed;
 
 use sb4_dol::Dol;
 use sb4_hw::{GuestOs, Paths, boot};
@@ -27,13 +28,9 @@ struct Options {
     /// Stop after this many seconds and print where the guest is (for development).
     timeout: Option<u64>,
     verbosity: u32,
-    /// Return zero from calls into code the game loaded at run time (the HOME menu module).
-    /// On by default: that code is not recompiled yet, and the game calls into it while
-    /// booting, so without this it stops there. `--run-modules` turns it off.
-    stub_modules: bool,
     /// Run without a window: draws are parsed but not rendered.
     headless: bool,
-    /// `--mute`: play no sound. Runs without a window or with scripted presses are silent too,
+    /// `--mute`: play no sound. Runs without a window or with scripted presses or pointing are silent too,
     /// unless `--sound` asks for sound in a scripted run.
     mute: bool,
     sound: bool,
@@ -45,6 +42,8 @@ struct Options {
     settings: Option<PathBuf>,
     /// Development aid: Wii Remote buttons to press, and when.
     presses: Vec<(When, u32)>,
+    /// Development aid: where the remote points (picture coordinates) from a frame on.
+    points: Vec<(u64, [f32; 2])>,
     /// Development aid: print the graphics commands of these frames.
     trace_gx: Option<std::ops::RangeInclusive<u64>>,
 }
@@ -65,7 +64,6 @@ fn parse_options() -> Result<Options, String> {
         nand: None,
         timeout: None,
         verbosity: 1,
-        stub_modules: true,
         headless: false,
         mute: false,
         sound: false,
@@ -74,6 +72,7 @@ fn parse_options() -> Result<Options, String> {
         vk_validation: false,
         settings: None,
         presses: Vec::new(),
+        points: Vec::new(),
         trace_gx: None,
     };
     let (mut dump_every, mut dump_from) = (60, 0);
@@ -86,8 +85,7 @@ fn parse_options() -> Result<Options, String> {
             "--timeout" => options.timeout = Some(value()?.parse().map_err(|_| "--timeout takes seconds".to_string())?),
             "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--press" => options.presses.push(parse_press(&value()?)?),
-            "--stub-modules" => options.stub_modules = true,
-            "--run-modules" => options.stub_modules = false,
+            "--point" => options.points.push(parse_point(&value()?)?),
             "--headless" => options.headless = true,
             "--mute" => options.mute = true,
             "--sound" => options.sound = true,
@@ -121,6 +119,9 @@ fn parse_options() -> Result<Options, String> {
         if options.presses.iter().any(|(when, _)| matches!(when, When::Frame(_))) {
             return Err("presses at a frame (<button>@f<frame>) need the window: leave out --headless".into());
         }
+        if !options.points.is_empty() {
+            return Err("--point needs the window: leave out --headless".into());
+        }
     }
     Ok(options)
 }
@@ -141,7 +142,7 @@ fn parse_press(text: &str) -> Result<(When, u32), String> {
     use sb4_input::button;
     let bad = || {
         format!(
-            "--press takes <button>@<seconds> or <button>@f<frame> with a button of A B 1 2 + - HOME UP DOWN LEFT RIGHT Z C, not {text}"
+            "--press takes <button>@<seconds> or <button>@f<frame> with a button of A B 1 2 + - UP DOWN LEFT RIGHT Z C, not {text}"
         )
     };
     let (name, at) = text.split_once('@').ok_or_else(bad)?;
@@ -152,7 +153,6 @@ fn parse_press(text: &str) -> Result<(When, u32), String> {
         "2" => button::TWO,
         "+" | "PLUS" => button::PLUS,
         "-" | "MINUS" => button::MINUS,
-        "HOME" => button::HOME,
         "UP" => button::UP,
         "DOWN" => button::DOWN,
         "LEFT" => button::LEFT,
@@ -167,6 +167,32 @@ fn parse_press(text: &str) -> Result<(When, u32), String> {
         None => When::After(at.parse().ok().and_then(|s: f64| Duration::try_from_secs_f64(s).ok()).ok_or_else(bad)?),
     };
     Ok((when, bit))
+}
+
+/// `<x>,<y>@f<frame>`: from that frame on, the remote points at (x, y), each from -1 to 1 across
+/// the picture (x to the right, y down).
+fn parse_point(text: &str) -> Result<(u64, [f32; 2]), String> {
+    let bad = || format!("--point takes <x>,<y>@f<frame> with x and y from -1 to 1 (x right, y down), not {text}");
+    let (at, frame) = text.split_once('@').ok_or_else(bad)?;
+    let frame = frame.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or_else(bad)?;
+    let (x, y) = at.split_once(',').ok_or_else(bad)?;
+    let coord = |v: &str| v.trim().parse::<f32>().ok().filter(|v| (-1.0..=1.0).contains(v)).ok_or_else(bad);
+    Ok((frame, [coord(x)?, coord(y)?]))
+}
+
+/// Points the scripted remote where `points` say when their frames are shown.
+fn script_points(points: &[(u64, [f32; 2])], shown: Arc<AtomicU64>) {
+    let mut points = points.to_vec();
+    points.sort_by_key(|&(frame, _)| frame);
+    std::thread::spawn(move || {
+        for (frame, at) in points {
+            while shown.load(Ordering::Relaxed) < frame {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            sb4_input::point(Some(at));
+            eprintln!("[input] scripted pointer at {},{} from frame {frame}", at[0], at[1]);
+        }
+    });
 }
 
 /// Presses the scripted buttons when their time or frame comes. `shown` is the number of the
@@ -273,7 +299,7 @@ fn find_nand(given: Option<PathBuf>) -> PathBuf {
 /// `--dump-audio`'s file.
 /// The game mixes music and effects together, so their separate volumes cannot apply.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<(), String> {
-    let scripted = !options.presses.is_empty() && !options.sound;
+    let scripted = (!options.presses.is_empty() || !options.points.is_empty()) && !options.sound;
     let silent = options.mute || options.headless || scripted;
     let output = if silent {
         None
@@ -318,7 +344,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--run-modules] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <1-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--point <x>,<y>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <1-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -338,9 +364,10 @@ fn main() -> ExitCode {
     };
     sb4_input::configure(settings.input.clone());
     let shown = Arc::new(AtomicU64::new(0));
-    if !options.presses.is_empty() {
+    if !options.presses.is_empty() || !options.points.is_empty() {
         sb4_input::scripted_only();
         script_presses(&options.presses, shown.clone());
+        script_points(&options.points, shown.clone());
     }
 
     let disc = match find_disc(options.disc.as_deref(), &settings.game) {
@@ -388,11 +415,6 @@ fn main() -> ExitCode {
     if let Err(e) = sb4_hw::install(mem, GUEST_OS, paths, on_attention) {
         eprintln!("error: setting up the console (disc {}, storage {}): {e}", disc.display(), nand.display());
         return ExitCode::FAILURE;
-    }
-    if options.stub_modules {
-        sb4_hw::stub_runtime_loaded_code();
-        // HOME would open the HOME menu, which is run-time loaded code.
-        remote::HOME_BUTTON.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     eprintln!(
         "{} functions, system software version {}, entering guest code at {:#010x}",
