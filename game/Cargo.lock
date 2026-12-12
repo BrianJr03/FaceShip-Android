@@ -142,6 +142,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-audio"
+version = "0.1.0"
+dependencies = [
+ "sb4-runtime",
+]
+
+[[package]]
 name = "sb4-code"
 version = "0.1.0"
 dependencies = [
@@ -928,6 +935,7 @@ version = "0.1.0"
 name = "sb4-game"
 version = "0.1.0"
 dependencies = [
+ "sb4-audio",
  "sb4-code",
  "sb4-dol",
  "sb4-hw",
@@ -948,6 +956,7 @@ dependencies = [
 name = "sb4-hw"
 version = "0.1.0"
 dependencies = [
+ "sb4-audio",
  "sb4-disc",
  "sb4-gx",
  "sb4-runtime",

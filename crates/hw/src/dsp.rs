@@ -1,13 +1,14 @@
 //! The audio DSP's host-side registers: two mailboxes, a control register, the auxiliary-RAM
-//! DMA, and the audio DMA that paces sound output.
+//! DMA, and the audio DMA that feeds the audio interface.
 //!
-//! The DSP itself is modelled at the level of the programs the game loads into it: each program
-//! is a small mail protocol (see [`Program`]). This stage implements the boot ROM and the
-//! startup stub; the audio mixer program is the next step.
+//! The DSP itself is modelled at the level of the programs the game loads into it: the boot
+//! ROM, the OS's startup stub, and the game's audio program, which runs in [`sb4_audio::dac`].
 
 use crate::log_at;
+use sb4_audio::dac::{self, Dac, Mail, Next};
 use sb4_runtime::Mem;
 use std::collections::VecDeque;
+use std::time::Instant;
 
 const CSR_RESET: u16 = 1 << 0;
 const CSR_HALT: u16 = 1 << 2;
@@ -19,42 +20,28 @@ const CSR_DSP_INT: u16 = 1 << 7;
 const CSR_DSP_MASK: u16 = 1 << 8;
 const CSR_INIT: u16 = 1 << 11;
 const CSR_INTS: u16 = CSR_AID_INT | CSR_ARAM_INT | CSR_DSP_INT;
-const CSR_MASKS: u16 = CSR_AID_MASK | CSR_ARAM_MASK | CSR_DSP_MASK;
 
 const ARAM_SIZE: usize = 16 << 20;
 
-/// Which program the DSP is running, as far as its mail protocol goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The program the DSP is running.
 enum Program {
     /// Boot ROM: announces itself, then accepts a program upload.
     Rom,
     /// The OS's startup stub: sends one mail and stops.
     InitStub,
-    /// The game's audio program, uploaded through the boot ROM.
-    Audio,
+    /// The game's audio program.
+    Dac(Box<Dac>),
 }
 
-/// Mail protocol state of the game's audio program.
-///
-/// The game queues a command by sending its length in mails, then that many mails (a command
-/// word followed by parameters). Each command is acknowledged with an interrupting "sync" mail;
-/// a mixing command is answered with "frame end" once the requested frames are done, after which
-/// the game sends a "continue" mail before the next batch.
-#[derive(Default)]
-struct AudioProgram {
-    /// Mails still expected for the command being written.
-    expected: u32,
-    /// The command being written: its command word, then parameters.
-    writing: Vec<u32>,
-    /// Complete commands waiting to run.
-    commands: VecDeque<Vec<u32>>,
-    /// False between "frame end" and the game's "continue" mail.
-    blocked: bool,
+impl Program {
+    fn name(&self) -> &'static str {
+        match self {
+            Program::Rom => "boot ROM",
+            Program::InitStub => "startup stub",
+            Program::Dac(_) => "audio program",
+        }
+    }
 }
-
-const MAIL_INIT: u32 = 0xDCD1_0000;
-const MAIL_SYNC: u32 = 0xDCD1_0004;
-const MAIL_FRAME_END: u32 = 0xDCD1_0005;
 
 /// A program upload in progress: the boot ROM takes (command, value) mail pairs.
 #[derive(Default)]
@@ -64,18 +51,29 @@ struct Upload {
     length: u32,
 }
 
+/// The buffer the audio DMA is playing.
+#[derive(Clone, Copy)]
+struct AudioBuffer {
+    started: Instant,
+    /// Length in 32-byte blocks (8 stereo samples each).
+    blocks: u32,
+    rate: u32,
+}
+
 pub struct Dsp {
     control: u16,
     program: Program,
-    /// Mail from the DSP to the CPU: value and whether reading it raises the DSP interrupt.
-    outbox: VecDeque<(u32, bool)>,
+    /// Mail from the DSP to the CPU, and whether reading it raises the DSP interrupt.
+    outbox: VecDeque<Mail>,
     last_mail: u32,
     upload: Upload,
-    audio: AudioProgram,
     inbox_high: u16,
     regs: [u16; 0x20],
     aram: Vec<u8>,
     pub audio_dma_enabled: bool,
+    audio_buffer: Option<AudioBuffer>,
+    /// The last audio DMA setup logged: blocks and rate.
+    logged_dma: (u32, u32),
 }
 
 impl Dsp {
@@ -86,11 +84,12 @@ impl Dsp {
             outbox: VecDeque::new(),
             last_mail: 0,
             upload: Upload::default(),
-            audio: AudioProgram::default(),
             inbox_high: 0,
             regs: [0; 0x20],
             aram: Vec::new(),
             audio_dma_enabled: false,
+            audio_buffer: None,
+            logged_dma: (0, 0),
         }
     }
 
@@ -101,41 +100,45 @@ impl Dsp {
             || (c & CSR_DSP_INT != 0 && c & CSR_DSP_MASK != 0)
     }
 
-    fn push_mail(&mut self, mail: u32, interrupt: bool) {
-        if interrupt && self.outbox.is_empty() {
-            self.control |= CSR_DSP_INT;
+    /// Queues mail for the CPU, as Dolphin models the mailbox: an interrupting mail interrupts
+    /// at once if nothing is waiting, and otherwise when the CPU reads the mail at the front.
+    fn push_mail(&mut self, (mail, interrupt): Mail) {
+        if interrupt {
+            match self.outbox.front_mut() {
+                None => self.control |= CSR_DSP_INT,
+                Some(front) => front.1 = true,
+            }
         }
-        self.outbox.push_back((mail, interrupt));
+        self.outbox.push_back((mail, false));
     }
 
     fn start(&mut self, program: Program) {
-        log_at!(2, "[dsp] program {program:?}");
+        log_at!(2, "[dsp] starting the {}", program.name());
         self.program = program;
         self.outbox.clear();
-        match program {
+        let mut out = Vec::new();
+        match &mut self.program {
             Program::Rom => {
                 self.upload = Upload::default();
-                self.push_mail(0x8071_FEED, false);
+                out.push((0x8071_FEED, false));
             }
-            Program::InitStub => self.push_mail(0x8054_4348, false),
-            // The audio program announces itself: an interrupting "initialized" mail, then a
-            // handshake word.
-            Program::Audio => {
-                self.audio = AudioProgram::default();
-                self.push_mail(MAIL_INIT, true);
-                self.push_mail(0xF355_1111, false);
-            }
+            Program::InitStub => out.push((0x8054_4348, false)),
+            Program::Dac(dac) => dac.start(&mut out),
         }
+        out.into_iter().for_each(|mail| self.push_mail(mail));
     }
 
-    /// Audio DMA finished a buffer.
-    pub fn audio_dma_done(&mut self) {
-        self.control |= CSR_AID_INT;
-    }
-
-    /// Length of one audio DMA buffer in bytes.
-    pub fn audio_dma_bytes(&self) -> u32 {
-        (self.regs[0x36 / 2] as u32 & 0x7FFF) * 32
+    /// Starts the program the game handed over: `length` bytes of code at `address`.
+    fn load_program(&mut self, address: u32, length: u32, mem: Mem) {
+        let hash = mem.bytes(address, length).map_or(0, dac::program_hash);
+        match dac::identify(hash) {
+            Some(games) => log_at!(1, "[dsp] audio program {hash:08x} ({games}), {length} bytes from {address:08x}"),
+            None => log_at!(
+                1,
+                "[dsp] unknown DSP program {hash:08x} ({length} bytes from {address:08x}); running it as the audio program"
+            ),
+        }
+        self.start(Program::Dac(Box::default()));
     }
 
     fn write_control(&mut self, value: u16) {
@@ -149,80 +152,56 @@ impl Dsp {
         } else if was_init && value & CSR_INIT == 0 {
             self.start(Program::InitStub);
         }
-        let _ = CSR_MASKS;
     }
 
-    fn mail_from_cpu(&mut self, mail: u32) {
-        log_at!(2, "[dsp] mail from game {mail:08x} ({:?})", self.program);
-        match self.program {
+    fn mail_from_cpu(&mut self, mail: u32, mem: Mem) {
+        log_at!(3, "[dsp] mail from game {mail:08x} ({})", self.program.name());
+        match &mut self.program {
             Program::Rom => match self.upload.command.take() {
                 None => self.upload.command = Some(mail),
                 Some(0x80F3_A001) => self.upload.source = mail,
                 Some(0x80F3_A002) => self.upload.length = mail,
                 // Entry vector: the upload is complete and the program starts.
-                Some(0x80F3_D001) => {
-                    log_at!(1, "[dsp] audio program loaded from {:08x}, {} bytes", self.upload.source, self.upload.length);
-                    self.start(Program::Audio);
-                }
+                Some(0x80F3_D001) => self.load_program(self.upload.source, self.upload.length & 0xFFFF, mem),
                 Some(_) => {}
             },
             Program::InitStub => {}
-            Program::Audio => self.audio_mail(mail),
+            Program::Dac(dac) => {
+                let mut out = Vec::new();
+                let next = dac.handle_mail(mail, mem, &mut out);
+                for note in dac.take_notices() {
+                    log_at!(1, "[dsp] {note}");
+                }
+                out.into_iter().for_each(|mail| self.push_mail(mail));
+                match next {
+                    Next::Stay => {}
+                    Next::Reset => self.start(Program::Rom),
+                    Next::Switch { address, length } => self.load_program(address, length, mem),
+                }
+            }
         }
     }
 
-    fn audio_mail(&mut self, mail: u32) {
-        if self.audio.expected > 0 {
-            self.audio.writing.push(mail);
-            self.audio.expected -= 1;
-            if self.audio.expected == 0 {
-                let command = std::mem::take(&mut self.audio.writing);
-                self.audio.commands.push_back(command);
-                self.run_audio_commands();
-            }
-        } else if mail & 0x8000_0000 != 0 {
-            // End-of-batch control mail.
-            match mail {
-                0xCDD1_0001 | 0xCDD1_0003 => {
-                    self.audio.blocked = false;
-                    self.run_audio_commands();
-                }
-                0xCDD1_0002 => self.start(Program::Rom),
-                _ => log_at!(1, "[dsp] audio control mail {mail:08x} not understood"),
-            }
-        } else if mail & 0xFFFF != 0 {
-            self.audio.expected = mail & 0xFFFF;
+    /// The audio DMA moves on to the buffer in its start-address and length registers (at
+    /// `started`, playing at `rate` samples a second) and raises its interrupt so the game can
+    /// queue the next one. Returns the buffer's address and length in 32-byte blocks.
+    pub fn start_audio_buffer(&mut self, started: Instant, rate: u32) -> (u32, u32) {
+        let address = ((self.regs[0x30 / 2] as u32) << 16 | self.regs[0x32 / 2] as u32) & !0x1F;
+        let blocks = self.regs[0x36 / 2] as u32 & 0x7FFF;
+        if (blocks, rate) != self.logged_dma {
+            self.logged_dma = (blocks, rate);
+            log_at!(1, "[dsp] audio DMA: buffers of {} samples at {rate} Hz", blocks * 8);
         }
-        // A mail with a zero low half is a per-voice sync during mixing; mixing here does not
-        // wait for those.
+        self.audio_buffer = Some(AudioBuffer { started, blocks, rate });
+        self.control |= CSR_AID_INT;
+        (address, blocks)
     }
 
-    fn run_audio_commands(&mut self) {
-        while !self.audio.blocked {
-            let Some(words) = self.audio.commands.pop_front() else { break };
-            let word = words[0];
-            let command = (word >> 24) & 0x7F;
-            let sync = (word >> 16) & 0xFFFF;
-            log_at!(2, "[dsp] audio command {command:#x} ({word:08x})");
-            match command {
-                // Mix: output volume, then left and right buffer addresses. Sound output comes
-                // with the audio stage; for now each requested frame is reported done.
-                0x02 => {
-                    let frames = (word >> 16) & 0xFF;
-                    for frame in 0..frames {
-                        self.push_mail(MAIL_SYNC, true);
-                        self.push_mail(0xF355_FF00 | frame, false);
-                    }
-                    self.push_mail(MAIL_FRAME_END, true);
-                    self.audio.blocked = true;
-                }
-                // Setup, output mode and the rest: acknowledged.
-                _ => {
-                    self.push_mail(MAIL_SYNC, true);
-                    self.push_mail(0xF355_0000 | sync, false);
-                }
-            }
-        }
+    /// Blocks left in the playing buffer, counting from zero as the hardware does.
+    fn audio_blocks_left(&self) -> u16 {
+        let Some(buffer) = self.audio_buffer.filter(|_| self.audio_dma_enabled) else { return 0 };
+        let played = buffer.started.elapsed().as_nanos() as u64 * buffer.rate as u64 / 1_000_000_000 / 8;
+        (buffer.blocks as u64).saturating_sub(1).saturating_sub(played) as u16
     }
 
     fn aram_dma(&mut self, mem: Mem) {
@@ -249,27 +228,35 @@ impl Dsp {
         match offset {
             // CPU-to-DSP mailbox: the DSP takes mail at once, so "busy" is never set.
             0x00 | 0x02 => 0,
-            0x04 => self.outbox.front().map_or(0, |&(mail, _)| (mail >> 16) as u16),
-            0x06 => {
-                if let Some((mail, _)) = self.outbox.pop_front() {
+            // DSP-to-CPU mailbox. The top bit of the high half says a mail is waiting; reading
+            // the low half takes the mail.
+            0x04 => {
+                if let Some(&(mail, _)) = self.outbox.front() {
                     self.last_mail = mail;
-                    if self.outbox.front().is_some_and(|&(_, interrupt)| interrupt) {
+                }
+                (self.last_mail >> 16) as u16
+            }
+            0x06 => {
+                if let Some((mail, interrupt)) = self.outbox.pop_front() {
+                    self.last_mail = mail;
+                    if interrupt {
                         self.control |= CSR_DSP_INT;
                     }
                 }
+                self.last_mail &= !0x8000_0000;
                 self.last_mail as u16
             }
             0x0A => self.control,
-            0x3A => 0, // audio DMA blocks left
+            0x3A => self.audio_blocks_left(),
             _ => self.regs.get((offset / 2) as usize).copied().unwrap_or(0),
         }
     }
 
-    /// Returns true if the write changed whether the audio DMA runs.
+    /// Returns true if the write turned the audio DMA on or off.
     pub fn write16(&mut self, offset: u32, value: u16, mem: Mem) -> bool {
         match offset {
             0x00 => self.inbox_high = value,
-            0x02 => self.mail_from_cpu((self.inbox_high as u32) << 16 | value as u32),
+            0x02 => self.mail_from_cpu((self.inbox_high as u32) << 16 | value as u32, mem),
             0x0A => self.write_control(value),
             _ => {
                 if let Some(reg) = self.regs.get_mut((offset / 2) as usize) {
@@ -281,6 +268,9 @@ impl Dsp {
                         let enabled = value & 0x8000 != 0;
                         let changed = enabled != self.audio_dma_enabled;
                         self.audio_dma_enabled = enabled;
+                        if !enabled {
+                            self.audio_buffer = None;
+                        }
                         return changed;
                     }
                     _ => {}
@@ -295,6 +285,36 @@ impl Dsp {
 mod tests {
     use super::*;
 
+    fn send(dsp: &mut Dsp, mem: Mem, mail: u32) {
+        dsp.write16(0x00, (mail >> 16) as u16, mem);
+        dsp.write16(0x02, mail as u16, mem);
+        assert_eq!(dsp.read16(0x00) & 0x8000, 0, "mail is taken at once");
+    }
+
+    fn receive(dsp: &mut Dsp) -> Option<u32> {
+        let high = dsp.read16(0x04);
+        (high & 0x8000 != 0).then(|| (high as u32) << 16 | dsp.read16(0x06) as u32)
+    }
+
+    fn take_dsp_interrupt(dsp: &mut Dsp, mem: Mem) -> bool {
+        let raised = dsp.read16(0x0A) & CSR_DSP_INT != 0;
+        dsp.write16(0x0A, dsp.control & !CSR_INTS | CSR_DSP_INT, mem);
+        raised
+    }
+
+    /// Resets the DSP and uploads `code` through the boot ROM.
+    fn boot(mem: Mem, code: &[u8]) -> Dsp {
+        let mut dsp = Dsp::new();
+        dsp.write16(0x0A, 0x08AD, mem);
+        assert_eq!(receive(&mut dsp), Some(0x8071_FEED));
+        mem.write_bytes(0x8012_3400, code);
+        let length = code.len() as u32;
+        for mail in [0x80F3_A001, 0x8012_3400, 0x80F3_C002, 0, 0x80F3_A002, length, 0x80F3_B002, 0, 0x80F3_D001, 0x10] {
+            send(&mut dsp, mem, mail);
+        }
+        dsp
+    }
+
     #[test]
     fn os_startup_handshake() {
         let mem = Mem::new();
@@ -305,7 +325,7 @@ mod tests {
         assert_eq!(dsp.read16(0x0A) & CSR_RESET, 0);
         assert_eq!(dsp.read16(0x04), 0x8071);
         assert_eq!(dsp.read16(0x06), 0xFEED);
-        assert_eq!(dsp.read16(0x04), 0, "mailbox empty after reading the low half");
+        assert_eq!(dsp.read16(0x04), 0x0071, "the last mail stays, marked as read");
 
         // Auxiliary-RAM DMA completes at once and flags its interrupt.
         mem.write_bytes(0x8100_0000, &[1, 2, 3, 4]);
@@ -322,41 +342,69 @@ mod tests {
         // Dropping the init bit starts the startup stub, which sends its one mail.
         let control = dsp.read16(0x0A);
         dsp.write16(0x0A, control & !CSR_INIT, mem);
-        assert_eq!(dsp.read16(0x04), 0x8054);
-        assert_eq!(dsp.read16(0x06), 0x4348);
+        assert_eq!(receive(&mut dsp), Some(0x8054_4348));
     }
 
     #[test]
-    fn program_upload_through_the_boot_rom() {
+    fn the_audio_program_starts_after_its_upload() {
+        let mem = Mem::new();
+        let mut dsp = boot(mem, &[0x12; 0x40]);
+        assert!(matches!(dsp.program, Program::Dac(_)));
+        assert_eq!((dsp.upload.source, dsp.upload.length), (0x8012_3400, 0x40));
+        // "Initialized" raises the DSP interrupt; the handshake word follows.
+        assert!(take_dsp_interrupt(&mut dsp, mem));
+        assert_eq!(receive(&mut dsp), Some(0xDCD1_0000));
+        assert_eq!(receive(&mut dsp), Some(0xF355_1111));
+        assert_eq!(receive(&mut dsp), None);
+
+        // A two-mail command (here: where audio RAM starts) is acknowledged with a sync mail
+        // carrying its sync word.
+        for mail in [2, 0x8E12_0000, 0x9000_0800] {
+            send(&mut dsp, mem, mail);
+        }
+        assert!(take_dsp_interrupt(&mut dsp, mem));
+        assert_eq!(receive(&mut dsp), Some(0xDCD1_0004));
+        assert_eq!(receive(&mut dsp), Some(0xF355_8E12));
+        assert_eq!(receive(&mut dsp), None);
+    }
+
+    #[test]
+    fn a_queued_interrupting_mail_interrupts_when_the_mail_ahead_is_read() {
+        let mem = Mem::new();
+        let mut dsp = boot(mem, &[0; 0x20]);
+        while receive(&mut dsp).is_some() {}
+        take_dsp_interrupt(&mut dsp, mem);
+        // Two one-mail commands, both unread: only the first interrupts at once.
+        send(&mut dsp, mem, 1);
+        send(&mut dsp, mem, 0x8000_0000);
+        assert!(take_dsp_interrupt(&mut dsp, mem));
+        send(&mut dsp, mem, 1);
+        send(&mut dsp, mem, 0x8300_0000);
+        assert!(!take_dsp_interrupt(&mut dsp, mem));
+        assert_eq!(receive(&mut dsp), Some(0xDCD1_0004));
+        assert!(take_dsp_interrupt(&mut dsp, mem), "reading the front mail raises the queued interrupt");
+        let rest: Vec<u32> = std::iter::from_fn(|| receive(&mut dsp)).collect();
+        assert_eq!(rest, [0xF355_8000, 0xDCD1_0004, 0xF355_8300]);
+        assert!(!take_dsp_interrupt(&mut dsp, mem));
+    }
+
+    #[test]
+    fn audio_dma_buffers_come_from_the_start_and_length_registers() {
         let mem = Mem::new();
         let mut dsp = Dsp::new();
-        dsp.write16(0x0A, 0x08AD, mem);
-        assert_eq!((dsp.read16(0x04), dsp.read16(0x06)), (0x8071, 0xFEED));
-        let mut send = |mail: u32| {
-            dsp.write16(0x00, (mail >> 16) as u16, mem);
-            dsp.write16(0x02, mail as u16, mem);
-            assert_eq!(dsp.read16(0x00) & 0x8000, 0, "mail is taken at once");
-        };
-        for mail in [0x80F3_A001, 0x8012_3400, 0x80F3_C002, 0, 0x80F3_A002, 0x1F00, 0x80F3_B002, 0, 0x80F3_D001, 0x10] {
-            send(mail);
-        }
-        assert_eq!(dsp.program, Program::Audio);
-        assert_eq!((dsp.upload.source, dsp.upload.length), (0x8012_3400, 0x1F00));
-        // "Initialized" raises the DSP interrupt; the handshake word follows.
-        assert!(dsp.read16(0x0A) & CSR_DSP_INT != 0);
-        assert_eq!((dsp.read16(0x04), dsp.read16(0x06)), (0xDCD1, 0x0000));
-        assert_eq!((dsp.read16(0x04), dsp.read16(0x06)), (0xF355, 0x1111));
-
-        // A two-mail command is acknowledged with a sync mail carrying its sync word.
-        let mut send = |mail: u32| {
-            dsp.write16(0x00, (mail >> 16) as u16, mem);
-            dsp.write16(0x02, mail as u16, mem);
-        };
-        send(2);
-        send(0x8E12_0000);
-        send(0x1234_5678);
-        assert_eq!((dsp.read16(0x04), dsp.read16(0x06)), (0xDCD1, 0x0004));
-        assert_eq!((dsp.read16(0x04), dsp.read16(0x06)), (0xF355, 0x8E12));
-        assert_eq!(dsp.read16(0x04), 0);
+        dsp.write16(0x30, 0x008B, mem);
+        dsp.write16(0x32, 0x4FE0, mem);
+        assert!(dsp.write16(0x36, 0x8000 | 70, mem), "enabling is reported");
+        assert!(!dsp.write16(0x36, 0x8000 | 70, mem), "staying enabled is not");
+        let now = Instant::now();
+        assert_eq!(dsp.start_audio_buffer(now, 32_000), (0x008B_4FE0, 70));
+        assert!(dsp.read16(0x0A) & CSR_AID_INT != 0, "the game is told it can queue the next buffer");
+        let left = dsp.read16(0x3A);
+        assert!(left == 69 || left == 68, "{left}");
+        // Once the buffer has played out the count stays at zero until the next one starts.
+        dsp.audio_buffer = Some(AudioBuffer { started: now - std::time::Duration::from_millis(30), blocks: 70, rate: 32_000 });
+        assert_eq!(dsp.read16(0x3A), 0);
+        assert!(dsp.write16(0x36, 70, mem), "disabling is reported");
+        assert_eq!(dsp.read16(0x3A), 0);
     }
 }

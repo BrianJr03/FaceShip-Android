@@ -15,6 +15,7 @@ pub mod report;
 pub mod sched;
 mod timers;
 
+pub use bus::AudioSink;
 use bus::Bus;
 use irq::Irq;
 use sb4_runtime::cpu::{TIMEBASE_HZ, install_idle_hook, install_poll_hook, install_spr_hook};
@@ -204,6 +205,12 @@ pub fn request_state_dump() {
 /// parsed and counted but nothing is built for display.
 pub fn set_frame_sink(sink: gx::FrameSink) {
     machine().bus.graphics.lock().unwrap().stream.set_sink(sink);
+}
+
+/// Sends the sound the game plays to `sink`, a buffer at a time. Without a sink the audio
+/// hardware still runs at its pace, silently.
+pub fn set_audio_sink(sink: AudioSink) {
+    *machine().bus.audio_sink.lock().unwrap() = Some(sink);
 }
 
 /// Development aid: prints the graphics commands of `frames` (counting from 1).

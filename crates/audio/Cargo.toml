@@ -1,0 +1,9 @@
+[package]
+name = "sb4-audio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "The game's audio program run at a high level (voice decoding, resampling and mixing), and sound output to the host through WASAPI"
+
+[dependencies]
+sb4-runtime = { path = "../runtime" }

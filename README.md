@@ -37,8 +37,9 @@ on its own, set your controls, and press Play. The game can also be started on i
 
 ## Status
 
-The game boots, plays its opening and runs its menus with keyboard, mouse or an XInput gamepad.
-Not there yet: audio, the HOME menu, ultrawide widening and framerate interpolation.
+The game boots, plays its opening with its music and sound, and runs its menus with keyboard,
+mouse or an XInput gamepad.
+Not there yet: the HOME menu, ultrawide widening and framerate interpolation.
 [PLAN.md](PLAN.md) has the phases, what exists and what is open.
 
 ## License

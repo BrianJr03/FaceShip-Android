@@ -11,3 +11,4 @@ sb4-hw = { path = "../../crates/hw" }
 sb4-render = { path = "../../crates/render" }
 sb4-input = { path = "../../crates/input" }
 sb4-settings = { path = "../../crates/settings" }
+sb4-audio = { path = "../../crates/audio" }

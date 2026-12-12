@@ -314,7 +314,12 @@ pub struct Bus {
     plain: Mutex<HashMap<u32, u8>>,
     logged: Mutex<HashSet<(u32, bool)>>,
     started: Instant,
+    pub audio_sink: Mutex<Option<AudioSink>>,
 }
+
+/// Receives the audio interface's samples as each buffer starts: (left, right) pairs and the
+/// rate they play at.
+pub type AudioSink = Box<dyn FnMut(&[[i16; 2]], u32) + Send>;
 
 impl Default for Bus {
     fn default() -> Self {
@@ -329,6 +334,7 @@ impl Default for Bus {
             plain: Mutex::default(),
             logged: Mutex::default(),
             started: Instant::now(),
+            audio_sink: Mutex::default(),
         }
     }
 }
@@ -344,22 +350,33 @@ impl Machine {
     /// Called by the timer thread when the audio DMA has played out a buffer.
     pub(crate) fn audio_frame(&self, due: Instant) {
         let mut dsp = self.bus.dsp.lock().unwrap();
-        if !dsp.audio_dma_enabled {
-            return;
+        if dsp.audio_dma_enabled {
+            self.start_audio_buffer(&mut dsp, due);
         }
-        dsp.audio_dma_done();
-        self.irq.set(cause::DSP, dsp.interrupt_line());
-        let period = self.audio_period(&dsp);
-        let next = due + period;
-        let now = Instant::now();
-        self.timers.schedule(Event::AudioFrame, if next > now { next } else { now + period });
     }
 
-    /// How long one audio DMA buffer lasts: 4 bytes per stereo sample at the DSP's rate.
-    fn audio_period(&self, dsp: &Dsp) -> Duration {
-        let rate = self.bus.ai.lock().unwrap().dsp_sample_rate() as u64;
-        let samples = (dsp.audio_dma_bytes() as u64 / 4).max(32);
-        Duration::from_nanos(samples * 1_000_000_000 / rate)
+    /// The audio DMA starts a buffer: its samples go to the host, the game is interrupted to
+    /// queue the next one, and the buffer's end is timed at the DSP's sample rate.
+    fn start_audio_buffer(&self, dsp: &mut Dsp, at: Instant) {
+        let rate = self.bus.ai.lock().unwrap().dsp_sample_rate();
+        let (address, blocks) = dsp.start_audio_buffer(at, rate);
+        self.irq.set(cause::DSP, dsp.interrupt_line());
+        let frames = blocks * 8;
+        let period = Duration::from_nanos(frames.max(8) as u64 * 1_000_000_000 / rate as u64);
+        let next = at + period;
+        let now = Instant::now();
+        self.timers.schedule(Event::AudioFrame, if next > now { next } else { now + period });
+        if let Some(sink) = self.bus.audio_sink.lock().unwrap().as_mut() {
+            // Big-endian stereo samples, right channel first.
+            let samples: Vec<[i16; 2]> = match self.mem.bytes(address, frames * 4) {
+                Some(bytes) => bytes
+                    .chunks_exact(4)
+                    .map(|s| [i16::from_be_bytes([s[2], s[3]]), i16::from_be_bytes([s[0], s[1]])])
+                    .collect(),
+                None => vec![[0; 2]; frames as usize],
+            };
+            sink(&samples, rate);
+        }
     }
 
     fn dsp_read(&self, offset: u32, size: u32) -> u32 {
@@ -380,7 +397,7 @@ impl Machine {
         };
         if changed {
             if dsp.audio_dma_enabled {
-                self.timers.schedule(Event::AudioFrame, Instant::now() + self.audio_period(&dsp));
+                self.start_audio_buffer(&mut dsp, Instant::now());
             } else {
                 self.timers.cancel(Event::AudioFrame);
             }

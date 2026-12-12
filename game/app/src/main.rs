@@ -33,6 +33,12 @@ struct Options {
     stub_modules: bool,
     /// Run without a window: draws are parsed but not rendered.
     headless: bool,
+    /// `--mute`: play no sound. Runs without a window or with scripted presses are silent too,
+    /// unless `--sound` asks for sound in a scripted run.
+    mute: bool,
+    sound: bool,
+    /// Development aid: write the game's sound to this WAV file (whether or not it plays).
+    dump_audio: Option<PathBuf>,
     render: sb4_render::Settings,
     vk_validation: bool,
     /// The launcher's settings file; the default location when not given.
@@ -61,6 +67,9 @@ fn parse_options() -> Result<Options, String> {
         verbosity: 1,
         stub_modules: true,
         headless: false,
+        mute: false,
+        sound: false,
+        dump_audio: None,
         render: sb4_render::Settings { scale: 3, vsync: false, dump: None },
         vk_validation: false,
         settings: None,
@@ -80,6 +89,9 @@ fn parse_options() -> Result<Options, String> {
             "--stub-modules" => options.stub_modules = true,
             "--run-modules" => options.stub_modules = false,
             "--headless" => options.headless = true,
+            "--mute" => options.mute = true,
+            "--sound" => options.sound = true,
+            "--dump-audio" => options.dump_audio = Some(PathBuf::from(value()?)),
             "--scale" => {
                 options.render.scale = value()?.parse().map_err(|_| "--scale takes a whole number from 1 to 8".to_string())?
             }
@@ -256,11 +268,57 @@ fn find_nand(given: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("nand"))
 }
 
+/// Plays the game's sound on the output device chosen in the launcher, at its master volume,
+/// unless the run is muted, windowless or scripted (without `--sound`); and writes it to
+/// `--dump-audio`'s file.
+/// The game mixes music and effects together, so their separate volumes cannot apply.
+fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<(), String> {
+    let scripted = !options.presses.is_empty() && !options.sound;
+    let silent = options.mute || options.headless || scripted;
+    let output = if silent {
+        None
+    } else {
+        let settings = sb4_audio::output::Settings { volume: audio.master_volume, device: audio.output_device.clone() };
+        match sb4_audio::output::Output::open(&settings) {
+            Ok(output) => {
+                if !audio.output_device.is_empty() && output.device() != audio.output_device {
+                    eprintln!("sound device {:?} not found; using {}", audio.output_device, output.device());
+                } else {
+                    eprintln!("sound on {}", output.device());
+                }
+                Some(output)
+            }
+            Err(e) => {
+                eprintln!("no sound: {e}");
+                None
+            }
+        }
+    };
+    let mut wav = match &options.dump_audio {
+        Some(path) => Some(sb4_audio::wav::WavFile::create(path).map_err(|e| format!("{}: {e}", path.display()))?),
+        None => None,
+    };
+    if output.is_none() && wav.is_none() {
+        return Ok(());
+    }
+    let path = options.dump_audio.clone();
+    sb4_hw::set_audio_sink(Box::new(move |samples, rate| {
+        if let Some(output) = &output {
+            output.push(samples, rate);
+        }
+        if let Some(Err(e)) = wav.as_mut().map(|w| w.push(samples, rate)) {
+            eprintln!("error: writing {}: {e}; no more sound goes to it", path.as_deref().unwrap_or(Path::new("")).display());
+            wav = None;
+        }
+    }));
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--run-modules] [--headless] [--scale <1-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--run-modules] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <1-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -342,6 +400,11 @@ fn main() -> ExitCode {
         image.ios_version,
         dol.entry
     );
+
+    if let Err(e) = start_sound(&options, &settings.audio) {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
 
     if let Some(seconds) = options.timeout {
         std::thread::spawn(move || {

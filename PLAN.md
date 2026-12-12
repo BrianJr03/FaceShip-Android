@@ -44,7 +44,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
                                  ├─ crates/runtime  memory, OS threads/alarms, IOS, DVD, NAND saves
                                  ├─ crates/gx       GX command stream → per-frame draw lists
                                  ├─ crates/render   draw lists → Vulkan (ash) in a Win32 window
-                                 ├─ crates/audio    AX DSP high-level emulation → cpal
+                                 ├─ crates/audio    the DSP's audio program, high level → WASAPI
                                  ├─ crates/input    Wii Remote + Nunchuk from gamepad/keyboard/mouse
                                  └─ patches/        per-function overrides (ultrawide, frame pacing)
 ```
@@ -59,7 +59,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 | `crates/gx` | Command stream framing, CP / XF / BP register state, vertex loaders, texture decoders (I4…CMPR, palettes) with a content-hash cache, and per-frame draw lists for the renderer. No GPU code |
 | `crates/render` | Vulkan renderer (`ash`) and the game window (plain Win32): uber shaders for transform, lighting, texture coordinate generation and TEV, the embedded framebuffer at a multiple of native resolution, display copies to the window |
 | `tools/shaders` | Compiles `crates/render/shaders/*.wgsl` to the SPIR-V the renderer embeds (`cargo run -p sb4-shaders`); its test fails while a compiled shader is stale |
-| `crates/audio` | AX voice mixing (ADPCM, resampling, envelopes, effects) and output through cpal |
+| `crates/audio` | The game's DSP audio program run at a high level (voice decoding, resampling, volume ramps, main and reverb mixes) and sound output through WASAPI |
 | `crates/input` | Wii Remote buttons, pointer (mouse or right stick), motion shake, Nunchuk stick |
 | `crates/settings` | The settings schema shared by the launcher and the runtime |
 | `tools/sb4` | Command-line tool: `info`, `extract`, `disasm`, `analyze`, `recompile` |
@@ -147,7 +147,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off. There is no graphics API
   choice: the PC build renders with Vulkan only.
-- **Audio**: master, music, and effects volume; output device.
+- **Audio**: master, music, and effects volume; output device. The game applies the master
+  volume and the device; its music and effects come out of the DSP already mixed together,
+  so their own volumes apply in the launcher only.
 - **Input**: per-action bindings for keyboard/mouse and gamepad, pointer source, motion-shake
   binding, deadzones.
 
@@ -163,7 +165,7 @@ The launcher starts the game executable with `--settings <path>` and stays out o
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Reached with one gap: the main loop runs at 60 frames per second and the game's own debug output prints, but calls into the HOME menu module are stubbed (the default; `--run-modules` turns it off) |
 | 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the strap screen, the title screen and file select with their 3D backdrops, and the opening story's 3D scenes render in a Vulkan window at about 60 fps; a full level has not been reached yet |
-| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); audio and saves open |
+| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | |
@@ -189,6 +191,9 @@ default 3 = 1920×1584), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--d
 (PNG of every n-th shown frame, starting at a frame), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
+`--mute` (no sound; runs with `--headless` or scripted presses are silent anyway), `--sound`
+(sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
+file as it plays, whether or not it is heard),
 `--run-modules` (stops stubbing calls into run-time loaded code; the game then stops during boot,
 see phase 4), `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote
 button once at that time or when that frame is shown, for scripted runs: `A B 1 2 + - HOME UP
@@ -226,7 +231,8 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
 - **Timers** (`timers.rs`): video field at 59.94 Hz, the decrementer (OS alarms), audio DMA.
 - **Hardware registers** (`bus.rs`, `exi.rs`, `dsp.rs`, and `crates/gx`): processor interface, video
   interface, expansion interface with the clock and settings block, serial interface (no pads),
-  audio interface, DSP mailboxes with boot ROM and program upload, the graphics command pipe with
+  audio interface, DSP mailboxes with boot ROM and program upload, the audio DMA (see phase 6),
+  the graphics command pipe with
   full command framing (vertex sizes from the descriptors), pixel-engine finish/token interrupts.
 - **System software** (`ipc.rs`, `ios/`): the IPC request/acknowledge/reply handshake, with
   services for internal storage (host folder `game/nand`, default system configuration generated
@@ -250,9 +256,6 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
   register the module when the game links it, and route calls by load address. Until then
   calls into it return zero (the default, also what the launcher gets). With `--run-modules`
   the game stops during boot at the first call into it.
-- **Audio program**: the DSP accepts the game's audio program and acknowledges its commands, but
-  mixes nothing yet (phase 6). Its mail protocol is the standard one: command batches, a sync
-  acknowledgement per command, "frame end" after a mix.
 
 ## Phase 5: what exists (graphics)
 
@@ -354,6 +357,41 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   `WPADControlMotor` answer for channel 0; channels 1–3 have no remote. The Bluetooth stack
   underneath never sees a remote.
 
+## Phase 6: what exists (audio)
+
+At boot the game uploads its audio program to the DSP. Its hash (`d643001f`, by Dolphin's
+"HashEctor") marks it as Nintendo's "DAC" program in the version Super Mario Galaxy 1 and 2 use
+(samples in main memory, six mixing channels per voice). `crates/audio` runs it at a high level,
+ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
+
+- **Mail protocol** (`dac/mod.rs`): command batches acknowledged with a sync mail each; a render
+  command mixes 0x50-sample frames (seven per command here) as the game releases each group of
+  16 voices, acknowledges every frame, then sends "frame end" and waits for "continue". The
+  mailbox raises the DSP interrupt the way Dolphin's does.
+- **Voices** (`dac/renderer.rs`, `dac/decode.rs`, `dac/vpb.rs`): 64 voice blocks in main
+  memory. Sources: 4-bit and 2-bit ADPCM (AFC), PCM8 and PCM16 from the game's audio area in
+  MEM2, with loops, and the program's own square, saw and pattern waves. Resampling through the
+  game's 4-tap filter table, optional low-pass and biquad filters, volume ramps into six mixing
+  buffers per voice or the positional (Dolby) path, and the fade on an end request.
+- **Mixes**: front, back and reverb buffers; four reverb blocks with delay lines in main memory
+  and 8-tap filters, returned into the front mix; the output volume; the result goes to the
+  game's left and right buffers, which the game interleaves for the audio interface.
+- **Audio DMA** (`crates/hw/src/dsp.rs`, `bus.rs`): when a buffer starts (560 samples, 17.5 ms
+  at 32 kHz) its samples go to the host and the DSP's audio interrupt lets the game queue the
+  next one; the blocks-left register counts down in real time.
+- **Output** (`crates/audio/src/output.rs`, `wasapi.rs`): WASAPI shared mode on its own thread,
+  event driven, 32-bit float stereo at the device's own rate with a 20 ms buffer. A queue of
+  about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
+  keep that queue level, so the console's clock and the device's never meet in a gap. The
+  launcher's master volume and output device apply (the default device if the named one is
+  missing). `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+
+Checked against the game's own files: in a dumped run the title music (the stream
+`AudioRes/Stream/SMG2_title_strm.ast`, PCM at 32 kHz) plays in order without skips, at the
+resampling ratio the game sets (0x0FFC, 0.1 % slow, as on the console), and matches the file to
+25–50 dB once aligned. There are no discontinuities at frame or buffer boundaries, and a
+windowed run with sound logged no playback gaps.
+
 ### Still open in phase 6
 
 - **HOME button**: off while calls into run-time loaded code are stubbed (the default),
@@ -362,5 +400,10 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
 - **Distance** from the screen is fixed; the game uses it little.
 - **Gamepads other than XInput** (for example DualShock and Switch controllers without a
   translation layer).
-- **Audio** (the DSP mixes nothing yet) and **saves** (internal storage works; the save flow is
-  untested).
+- **Saves** (internal storage works; the save flow is untested).
+- **Audio gaps**: the back and Dolby surround buffers are mixed but not output (Dolphin does
+  the same; the game's stereo output does not use them). The reverb blocks also feed each
+  other through buffer ids eight samples into the reverb buffers (0x0DC8, 0x0E28, 0x0E88,
+  0x0EE8); where that lands against each block's own delay-line read is not known, so those
+  feeds are dropped, as in Dolphin. The sound stays on the device it opened if the system
+  default changes while the game runs.
