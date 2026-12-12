@@ -1,0 +1,366 @@
+# SB4E01 Static Recompilation — Plan
+
+Target: the user's own disc image of the USA release (game ID `SB4E01`, internal name
+`SUPER MARIO GALAXY MORE`), stored as WBFS. Everything is written in Rust.
+
+## Goals
+
+1. **Full static recompilation in Rust.** Every PowerPC function in the game's executable is
+   translated ahead of time into Rust source, compiled to a native x86-64 binary, and run against a
+   Rust reimplementation of the Wii hardware and OS layer. No interpreter or JIT on the hot path.
+2. **Native ultrawide.** Any aspect ratio (16:9, 21:9, 32:9, custom) with the 3D view widened
+   instead of stretched, the culling widened so nothing pops at the screen edges, and the 2D HUD
+   anchored to the screen edges or kept in a centered 16:9 safe area.
+3. **Uncapped framerate.** Game logic keeps its native fixed tick (60 Hz); the renderer runs at any
+   rate (144, 240, unlimited) by interpolating camera and object transforms between ticks.
+4. **Custom launcher** (built in a separate session, in parallel). A Rust launcher dressed in the
+   game's own graphics, music and sounds (read from the user's files at run time), with graphics
+   and audio settings, input remapping, and game-folder selection. It writes the settings file the
+   game runtime reads, then starts the game.
+
+## Ground rules
+
+- **Bring your own game.** The repository holds no game code, data, or keys. The tools read the
+  user's disc image at build time; generated code and extracted files go in git-ignored folders
+  (`extracted/`, `generated/`) and are never published.
+- **No embedded console keys.** Wii disc partitions are AES-encrypted. The disc reader takes the
+  Wii common key from a file the user supplies (`--common-key`), or takes a folder the user has
+  already extracted with Dolphin (`Right-click game → Properties → Filesystem → Extract Entire
+  Disc`).
+- **The launcher uses only the game's own assets.** Nothing in its look or sound is created,
+  generated or a stand-in: it reads the game's pictures, fonts, music and sounds from the user's
+  extracted folder at run time, so none of it is stored in the repository.
+
+## Architecture
+
+```
+disc image ──► crates/disc ──► extracted/ (main.dol, files/…)
+                                   │
+main.dol ──► crates/dol ──► crates/ppc (decode) ──► crates/recomp (analyze + emit Rust)
+                                                              │
+                                                     generated/sb4-game (Rust crate)
+                                                              │
+launcher ──► settings.toml ──► sb4 runtime binary ◄───────────┘
+                                 ├─ crates/runtime  memory, OS threads/alarms, IOS, DVD, NAND saves
+                                 ├─ crates/gx       GX command stream → per-frame draw lists
+                                 ├─ crates/render   draw lists → Vulkan (ash) in a Win32 window
+                                 ├─ crates/audio    AX DSP high-level emulation → cpal
+                                 ├─ crates/input    Wii Remote + Nunchuk from gamepad/keyboard/mouse
+                                 └─ patches/        per-function overrides (ultrawide, frame pacing)
+```
+
+| Crate | Job |
+|---|---|
+| `crates/disc` | WBFS and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction |
+| `crates/dol` | DOL executable loader: text/data sections, BSS, entry point |
+| `crates/ppc` | Broadway (Gekko-family) decoder and disassembler: integer, branch, FPU, paired-single, load/store-quantized, system instructions |
+| `crates/recomp` | Function discovery, control-flow graphs, jump-table recovery, Rust code generation |
+| `crates/runtime` | Big-endian guest memory (MEM1 24 MiB, MEM2 64 MiB, mirrored address ranges), CPU state, hardware registers, OS thread scheduling, interrupts, IOS file and NAND services |
+| `crates/gx` | Command stream framing, CP / XF / BP register state, vertex loaders, texture decoders (I4…CMPR, palettes) with a content-hash cache, and per-frame draw lists for the renderer. No GPU code |
+| `crates/render` | Vulkan renderer (`ash`) and the game window (plain Win32): uber shaders for transform, lighting, texture coordinate generation and TEV, the embedded framebuffer at a multiple of native resolution, display copies to the window |
+| `tools/shaders` | Compiles `crates/render/shaders/*.wgsl` to the SPIR-V the renderer embeds (`cargo run -p sb4-shaders`); its test fails while a compiled shader is stale |
+| `crates/audio` | AX voice mixing (ADPCM, resampling, envelopes, effects) and output through cpal |
+| `crates/input` | Wii Remote buttons, pointer (mouse or right stick), motion shake, Nunchuk stick |
+| `crates/settings` | The settings schema shared by the launcher and the runtime |
+| `tools/sb4` | Command-line tool: `info`, `extract`, `disasm`, `analyze`, `recompile` |
+| `launcher` | The launcher application |
+
+## How the recompiler works
+
+1. **Load** `main.dol` (and any relocatable modules found on the disc) at their real addresses.
+2. **Find functions** from the entry point, every `bl` target, address tables in data sections,
+   and prologue patterns; split at `blr` and tail calls.
+3. **Recover jump tables** behind `bctr` (switch statements) by pattern-matching the bounds check
+   and table load.
+4. **Identify SDK functions** (OS, GX, VI, AX, DVD, WPAD/KPAD, NAND) by byte signatures with
+   relocations masked, so they can be replaced by native Rust implementations.
+5. **Emit Rust**: one Rust function per guest function, operating on a `Cpu` context (GPRs, FPRs as
+   paired f64 lanes, CR, XER, LR, CTR, GQRs, FPSCR) and guest memory. Direct calls become direct
+   Rust calls; indirect calls go through an address → function lookup table. Output is split across
+   many files so it compiles in parallel.
+6. **Overrides**: any guest function can be replaced by a hand-written Rust function by address
+   (SDK calls, memcpy and friends, plus the ultrawide and frame-pacing hooks).
+
+Accuracy notes: single-precision rounding is applied where `frsp`/single ops require it, fused
+multiply-add uses `mul_add`, paired-single quantized loads and stores honor the GQR scale and type,
+and condition-register and carry semantics follow the ISA exactly.
+
+## Threads and timing
+
+The Wii has one CPU core. Each guest OS thread runs on its own host thread, but a global CPU lock
+lets only one run at a time. Thread switches happen where the guest OS would switch: sleeping,
+waking, yielding, message-queue and mutex waits, and alarm/interrupt delivery. Interrupts (video
+retrace, alarms, audio DMA, GPU draw-done and token) are raised by host timers and delivered at
+function entries and loop back-edges through a single cheap flag check.
+
+## Ultrawide
+
+- Override `GXSetProjection` (and the game's camera aspect setup) to divide the horizontal
+  projection term by `target_aspect / (16/9)`, so the view widens instead of stretching.
+- Patch the game's view-frustum culling to use the widened frustum.
+- 2D layouts (the menu and HUD system) render in a 16:9 safe area by default; per-pane anchoring to
+  the left or right edge is a follow-up for HUD elements that belong at the screen edge.
+- Full-screen effects drawn as screen quads are stretched to cover the whole width.
+- Video and screen copies (EFB copies used for effects and the pause menu) are sized from the
+  real output resolution, not 640×528.
+
+## Uncapped framerate
+
+- The game's frame loop still waits for a 60 Hz retrace, driven by a host timer, so game speed and
+  physics are unchanged.
+- Each game frame's GX commands are recorded instead of drawn immediately. Position matrices and
+  the projection are tagged by their slot and the display list that uses them.
+- The renderer draws as many frames as the display allows between two recorded game frames,
+  matching draw calls across the two recordings and interpolating their matrices (translation
+  lerp, rotation slerp, camera interpolated as eye/target/up). Draws that cannot be matched are
+  shown as-is, so nothing disappears.
+- A per-object opt-out list handles objects that teleport (warps, respawns, camera cuts), where
+  interpolation would smear.
+
+## Graphics API
+
+The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
+in the settings. This applies to the game and the launcher.
+
+- **Game renderer** (`crates/render`): Vulkan used directly through `ash`, not through a portability
+  layer. GX uses framebuffer logic ops, which wgpu does not expose, and the uncapped framerate
+  needs direct control of present modes (immediate / mailbox / FIFO) and frame pacing.
+- **Baseline**: Vulkan 1.3 (dynamic rendering, synchronization2), with `logicOp`,
+  `dualSrcBlend` and `samplerAnisotropy` required. This machine's driver reports Vulkan 1.4
+  (RTX 5090).
+- **Shaders**: one "uber" shader pair reads each draw's raw GX registers and decodes them the
+  way the hardware does, so every material uses the same shaders and nothing is compiled while
+  the game runs (no stutter). Written in WGSL and compiled ahead of time to SPIR-V with `naga`
+  (pure Rust) by `tools/shaders`; the `.spv` is checked in next to the source. Pipelines vary
+  only by blend/logic-op state and primitive type. Specialised per-material shaders stay an
+  option if profiling ever asks for them.
+- **Launcher**: egui drawn through eframe's wgpu renderer restricted to the Vulkan backend
+  (`Backends::VULKAN`), so it never falls back to OpenGL or DirectX.
+
+## Launcher contract
+
+The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\settings.toml`):
+
+- **Game**: disc image path, common-key file path or extracted-folder path.
+- **Display**: window mode (windowed / borderless / fullscreen), resolution, monitor, aspect ratio
+  (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
+- **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
+  scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off. There is no graphics API
+  choice: the PC build renders with Vulkan only.
+- **Audio**: master, music, and effects volume; output device.
+- **Input**: per-action bindings for keyboard/mouse and gamepad, pointer source, motion-shake
+  binding, deadzones.
+
+The launcher starts the game executable with `--settings <path>` and stays out of the way.
+
+## Phases
+
+| # | Phase | Done when | Status |
+|---|---|---|---|
+| 0 | Plan, workspace, launcher kicked off in its own session | This document; launcher session running | Done |
+| 1 | Disc ingestion | `sb4 info` reads the WBFS; game files extracted | Done (extracted with DolphinTool; built-in extraction also works given a key file) |
+| 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
+| 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
+| 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Reached with one gap: the main loop runs at 60 frames per second and the game's own debug output prints, but calls into the HOME menu module are stubbed (the default; `--run-modules` turns it off) |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the strap screen, the title screen and file select with their 3D backdrops, and the opening story's 3D scenes render in a Vulkan window at about 60 fps; a full level has not been reached yet |
+| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); audio and saves open |
+| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | |
+| 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | |
+| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | |
+
+Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
+on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working
+renderer. Each phase ends with something you can run.
+
+## Build and run
+
+```
+cargo build --release -p sb4                      # the tools
+target/release/sb4 info <disc image>              # disc header and partitions
+target/release/sb4 functions extracted            # function discovery statistics
+target/release/sb4 recompile extracted            # writes game/code (generated, git-ignored)
+cd game && cargo build --release                  # compiles the generated crates + sb4-game
+cd game && target/release/sb4-game                # opens the game window (from game/)
+```
+
+Game options for development: `--headless` (no window; frame-numbered presses, `--trace-gx` and
+`--dump-frames` need the window and are refused with it), `--scale <1-8>` (internal resolution,
+default 3 = 1920×1584), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]`
+(PNG of every n-th shown frame, starting at a frame), `--vk-validation` (Khronos validation layer;
+set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
+`--settings <file>` (the launcher's settings file; default is the launcher's own),
+`--run-modules` (stops stubbing calls into run-time loaded code; the game then stops during boot,
+see phase 4), `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote
+button once at that time or when that frame is shown, for scripted runs: `A B 1 2 + - HOME UP
+DOWN LEFT RIGHT Z C`; give several to press buttons together; any `--press` makes the run
+scripted only, so the keyboard, mouse and gamepad are ignored), `--trace-gx <frame>[-<last>]`
+(prints every draw, its textures and render state, and every framebuffer copy in those frames;
+for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
+setup). Frame-numbered presses land at the same point every run, as long as the run keeps
+pace: tracing hundreds of frames slows the game so much that parts timed in real time drift
+and the route goes elsewhere, so trace a few frames per run. With the pointer off, this
+reaches Peach's letter after the opening (settled from about frame 2136): `--press A@f180
+--press A@f720 --press B@f720 --press LEFT@f960 --press RIGHT@f1020 --press A@f1080
+--press RIGHT@f1260 --press A@f1320 --press A@f1700 --press A@f1950`.
+
+**Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
+workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
+winit's `unicode-segmentation`) push paths over the limit. The game build avoids them (shaders
+are precompiled, the window is plain Win32). Build the main workspace with a short target
+folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
+
+`extracted/` holds the files from your own disc image (`DATA/sys/main.dol`, `DATA/files/…`).
+
+## Phase 4: what exists (runtime core)
+
+`crates/hw` is the console behind the recompiled code. Run it with
+`game/target/release/sb4-game [--timeout <s>] [-v]` from `game/`.
+
+- **Guest threads** (`sched.rs`): each guest thread runs on its own host thread and a baton lets
+  one run at a time. The OS's save-context, load-context and init-context routines are hooked
+  (`game/sb4.cfg`); a suspended thread resumes by re-entering the scheduler function at the
+  instruction after its save call. The game currently runs 13 guest threads.
+- **Interrupts** (`irq.rs`, `sched.rs`): delivered at poll points (loop back-edges, interrupt
+  re-enable) as nested calls to the guest's own dispatcher; the scheduler's idle spin blocks the
+  host thread instead of burning a core.
+- **Timers** (`timers.rs`): video field at 59.94 Hz, the decrementer (OS alarms), audio DMA.
+- **Hardware registers** (`bus.rs`, `exi.rs`, `dsp.rs`, and `crates/gx`): processor interface, video
+  interface, expansion interface with the clock and settings block, serial interface (no pads),
+  audio interface, DSP mailboxes with boot ROM and program upload, the graphics command pipe with
+  full command framing (vertex sizes from the descriptors), pixel-engine finish/token interrupts.
+- **System software** (`ipc.rs`, `ios/`): the IPC request/acknowledge/reply handshake, with
+  services for internal storage (host folder `game/nand`, default system configuration generated
+  on first run), title services, the disc drive (reads served from `extracted/`), the state
+  manager, idle network services, and a Bluetooth adapter that answers setup and reports no
+  remotes (the controller is injected above it, see phase 6).
+- **Boot state** (`boot.rs`): the low-memory globals IOS 56 leaves for the game, including its
+  MEM2 layout (arena to 0x935E0000, IPC buffer up to 0x93600000). The game sizes its largest
+  resident heap from the free MEM2, so a smaller arena makes it run out of memory as soon as it
+  loads its resident objects after the strap screen.
+- **Diagnostics** (`diag.rs`): guest call stacks, a listing of every guest thread and what it
+  waits on, the game's own debug prints (`[game] …`), and on Windows a crash report: a host
+  access violation inside guest memory prints the guest physical address and the faulting guest
+  thread's registers and call stack before the process ends.
+
+### Still open in phase 4
+
+- **HOME menu module** (`ModuleData/HomeButtonMenuWrapperRSO.rso`): relocatable code the game
+  loads into its heap. Plan: recompile it position-independently by reading its relocation
+  table at build time (address-forming instructions become "module base + offset" at run time),
+  register the module when the game links it, and route calls by load address. Until then
+  calls into it return zero (the default, also what the launcher gets). With `--run-modules`
+  the game stops during boot at the first call into it.
+- **Audio program**: the DSP accepts the game's audio program and acknowledges its commands, but
+  mixes nothing yet (phase 6). Its mail protocol is the standard one: command batches, a sync
+  acknowledgement per command, "frame end" after a mix.
+
+## Phase 5: what exists (graphics)
+
+Run `game/target/release/sb4-game` from `game/`: a window opens and shows the
+game's first screen (the Wii Remote strap screen, alternating between its two pages) at 60
+frames per second, the same rate as a headless run. The Khronos validation layer reports no
+errors.
+
+- **Command stream** (`crates/gx/src/stream.rs`): framing for every command, BP write masks,
+  indexed transform loads, display lists, palette (TLUT) loads into texture memory, TEV colour
+  and konstant registers. Register state goes to the renderer as raw word blocks (matrices,
+  normal matrices, post matrices, lights, transform registers, BP registers), appended to the
+  frame only when they change. Consecutive draws with identical state are merged. Display lists
+  the game builds at run time are stored, not drawn: while the command processor is unlinked
+  from the CPU FIFO (`GXBeginDisplayList`), writes to the pipe go to memory at the FIFO write
+  pointer. The pointer wraps from the end of the FIFO to its base and raises the wrap flag
+  (bit 29 of the write-pointer register), so `GXEndDisplayList` reports a list that overflowed
+  its buffer, as on the console. On an unknown command byte the stream reports the last
+  commands and pipe bytes.
+- **Vertices** (`vertex.rs`): every attribute type, direct or indexed, fixed-point scaling,
+  normal/binormal/tangent with one or three indices, matrix indices resolved per vertex; quads,
+  strips and fans become triangle lists.
+- **Textures** (`texture.rs`): all formats including CMPR and the three palette formats,
+  mipmaps, decoded to RGBA8 once and re-decoded only when their bytes change (hash checked
+  once per frame); unused textures are released after 600 frames.
+- **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
+  embedded framebuffer is a 640×528×scale colour + depth target; display copies are scaled to
+  the window at 16:9 with black bars; clears from framebuffer copies; viewport, scissor (with
+  offset), cull mode, depth test/write/compare, blend factors including dual-source for the
+  constant-alpha path, logic ops, colour/alpha write masks.
+- **Uber shaders** (`crates/render/shaders/uber.wgsl`): position/normal transform, perspective
+  and orthographic projection, GX depth range, both lighting channels with all eight lights
+  (diffuse, specular and spot attenuation), all texture coordinate generation modes with
+  post-transform matrices, up to 16 TEV stages with swap tables, konstant selection, every
+  colour/alpha input, bias/scale/clamp and the compare modes, and the alpha test.
+- **Depth textures** (Z textures): the last TEV stage's texel, as an 8, 16 or 24-bit value,
+  replaces or offsets the fragment's depth when depth is tested after texturing. The title
+  screen's first draw clears depth this way; without it nothing behind the logo was visible.
+- **Framebuffer copies to textures**: a copy to memory becomes a GPU texture rendered from the
+  framebuffer at the internal resolution, converted to the copy's format (all colour, intensity
+  and depth formats, half-size averaging). Two-channel formats give their first channel as
+  intensity and their second as alpha, depth included: a depth RG8 copy is the high depth byte
+  as intensity and the middle byte as alpha, which effects such as the sky haze behind Peach's
+  letter combine into a 16-bit depth (swapped, it drew a line and bands across the sky). Copies
+  from a framebuffer without alpha store alpha 255. A copy replaces earlier copies it overlaps
+  in memory. The copy is not written to memory. When the game binds
+  a texture at the copy's address, in the format and size the copy is stored as, and the memory
+  there is unchanged since the copy, the draw samples the copy. Otherwise the draw falls back to
+  memory and the copy is dropped (memory under a copy is compared once per frame, at the first
+  draw that samples it). Copies unused for 600 frames are released.
+- **Indirect texturing**: the four indirect lookups, the three matrices with their scales, the
+  S and T dynamic matrices, biases, wrapping, adding the previous stage's offset, and the
+  bump-alpha raster channels, all in the hardware's fixed point. The opening story uses it on
+  most surfaces and for heat-haze effects over a framebuffer copy.
+- **Fog**: all five fog functions, perspective and orthographic, and range adjustment. None of
+  the screens reached so far turns fog on, so it has not been compared against the console.
+- **Shutdown**: exit requests from any thread go to the window thread, which waits for the GPU
+  and destroys every Vulkan object before the process ends. (Exiting while the window thread
+  was inside the driver left processes that Windows could not finish terminating.)
+- **Framebuffer reads by the CPU** (physical 0x08000000–0x08FFFFFF, `GXPeekZ`/`GXPeekARGB`):
+  answered with far depth and transparent black; writes are ignored.
+
+### Still open in phase 5
+
+- **Framebuffer copies read another way**: a copy read back in a different format than it was
+  stored in (including palette formats), or read by the CPU, gets the stale bytes in memory.
+  None of the screens reached so far does this. Writing copies back to memory on demand would
+  cover it.
+- **Copy filter and gamma**: the copy's vertical filter and gamma settings are ignored.
+- **Emboss** light offsets for texture coordinates.
+- **Lines and points** are drawn with Vulkan lines/points; GX widths and point sizes need
+  expanding to quads.
+- **CPU framebuffer reads** return constants, not the rendered image (used by the game to test
+  whether things like the sun are hidden behind geometry).
+- **Depth copies in format 3** (RA8 from depth, once called "Z16"): the high byte with alpha
+  255, as Dolphin does it; Dolphin marks this one as unverified on hardware. Every depth copy
+  format otherwise follows Dolphin's swizzles (RG8 = 16-bit depth, high byte as intensity).
+- **HDR displays**: output is 8-bit SDR. With Windows HDR on, Windows maps it into HDR, and
+  screenshots of the window come out grey (whites near 88 %, blacks lifted). An HDR10 or scRGB
+  swapchain with a paper-white setting would avoid it.
+
+## Phase 6: what exists (input)
+
+One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad.
+
+- **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
+  focus; XInput gamepads are read when the game reads its controller. Bindings come from the
+  launcher's input settings (`sb4-settings`): per-action keys and pad buttons, pointer from the
+  mouse or the right stick, shake on a button. Rumble goes to the gamepad, if the console's
+  rumble setting is on.
+- **Status records** (`crates/input/src/kpad.rs`): the game reads its controller only through
+  the Wii Remote library's `KPADReadEx`, which is native (`game/app/src/remote.rs`). Each read
+  returns the samples since the last read at the library's 200 Hz: buttons with press/release
+  edges and auto-repeat (KPAD's own counter, kept in its block so `KPADSetBtnRepeat` resets
+  it), the accelerometers at rest or in a
+  shake burst, the pointer gliding to the target, and the Nunchuk stick and its shake.
+- **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
+  as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery) and
+  `WPADControlMotor` answer for channel 0; channels 1–3 have no remote. The Bluetooth stack
+  underneath never sees a remote.
+
+### Still open in phase 6
+
+- **HOME button**: off while calls into run-time loaded code are stubbed (the default),
+  because the HOME menu is run-time loaded code.
+- **Tilt and twist** (Fluzzard, the Star Ball): the remote only reports rest and shake today.
+- **Distance** from the screen is fixed; the game uses it little.
+- **Gamepads other than XInput** (for example DualShock and Switch controllers without a
+  translation layer).
+- **Audio** (the DSP mixes nothing yet) and **saves** (internal storage works; the save flow is
+  untested).

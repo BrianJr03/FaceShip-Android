@@ -1,0 +1,117 @@
+//! Gamepads through XInput: Xbox controllers, and other controllers that Steam Input or similar
+//! tools present as one. Up to four are read and combined.
+
+use crate::Pad;
+use sb4_settings::{PadAxis, PadButton};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::Input::XboxController::*;
+
+/// The Guide button: reported only by the unnamed `XInputGetStateEx` (ordinal 100).
+const GUIDE: u16 = 0x0400;
+/// How often an empty slot is checked again: asking an empty slot is slow.
+const RETRY: Duration = Duration::from_secs(1);
+
+type GetState = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
+
+pub struct Gamepads {
+    get_state: GetState,
+    /// When each empty slot was last checked.
+    empty_since: [Option<Instant>; 4],
+    rumbling: bool,
+}
+
+impl Gamepads {
+    pub fn new() -> Self {
+        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], rumbling: false }
+    }
+
+    /// The Wii Remote has one small motor: a firm buzz, mostly on the high-frequency side.
+    pub fn rumble(&mut self, on: bool) {
+        if on == self.rumbling {
+            return;
+        }
+        self.rumbling = on;
+        let v = if on {
+            XINPUT_VIBRATION { wLeftMotorSpeed: 0x3000, wRightMotorSpeed: 0xC000 }
+        } else {
+            XINPUT_VIBRATION { wLeftMotorSpeed: 0, wRightMotorSpeed: 0 }
+        };
+        for slot in 0..4 {
+            if self.empty_since[slot].is_none() {
+                unsafe { XInputSetState(slot as u32, &v) };
+            }
+        }
+    }
+
+    /// Every connected gamepad combined: a button counts as held on any of them, and each axis
+    /// takes the value furthest from rest.
+    pub fn read(&mut self) -> Option<Pad> {
+        let mut combined: Option<Pad> = None;
+        for slot in 0..4 {
+            if let Some(since) = self.empty_since[slot] {
+                if since.elapsed() < RETRY {
+                    continue;
+                }
+            }
+            let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
+            if unsafe { (self.get_state)(slot as u32, &mut state) } != 0 {
+                self.empty_since[slot] = Some(Instant::now());
+                continue;
+            }
+            self.empty_since[slot] = None;
+            let pad = convert(&state.Gamepad);
+            combined = Some(match combined {
+                None => pad,
+                Some(c) => c.merge(&pad),
+            });
+        }
+        combined
+    }
+}
+
+fn get_state_ex() -> Option<GetState> {
+    let name: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let module = LoadLibraryW(name.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        // An ordinal is passed in place of a name.
+        let f = GetProcAddress(module, 100usize as *const u8)?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, GetState>(f))
+    }
+}
+
+fn convert(g: &XINPUT_GAMEPAD) -> Pad {
+    let mut pad = Pad::default();
+    let held = |mask: u16| g.wButtons & mask != 0;
+    for (button, mask) in [
+        (PadButton::South, XINPUT_GAMEPAD_A),
+        (PadButton::East, XINPUT_GAMEPAD_B),
+        (PadButton::West, XINPUT_GAMEPAD_X),
+        (PadButton::North, XINPUT_GAMEPAD_Y),
+        (PadButton::LeftTrigger, XINPUT_GAMEPAD_LEFT_SHOULDER),
+        (PadButton::RightTrigger, XINPUT_GAMEPAD_RIGHT_SHOULDER),
+        (PadButton::Select, XINPUT_GAMEPAD_BACK),
+        (PadButton::Start, XINPUT_GAMEPAD_START),
+        (PadButton::Mode, GUIDE),
+        (PadButton::LeftThumb, XINPUT_GAMEPAD_LEFT_THUMB),
+        (PadButton::RightThumb, XINPUT_GAMEPAD_RIGHT_THUMB),
+        (PadButton::DPadUp, XINPUT_GAMEPAD_DPAD_UP),
+        (PadButton::DPadDown, XINPUT_GAMEPAD_DPAD_DOWN),
+        (PadButton::DPadLeft, XINPUT_GAMEPAD_DPAD_LEFT),
+        (PadButton::DPadRight, XINPUT_GAMEPAD_DPAD_RIGHT),
+    ] {
+        pad.set_button(button, held(mask));
+    }
+    let stick = |v: i16| (v as f32 / 32767.0).clamp(-1.0, 1.0);
+    let trigger = |v: u8| v as f32 / 255.0;
+    pad.set_axis(PadAxis::LeftStickX, stick(g.sThumbLX));
+    pad.set_axis(PadAxis::LeftStickY, stick(g.sThumbLY));
+    pad.set_axis(PadAxis::RightStickX, stick(g.sThumbRX));
+    pad.set_axis(PadAxis::RightStickY, stick(g.sThumbRY));
+    pad.set_axis(PadAxis::LeftZ, trigger(g.bLeftTrigger));
+    pad.set_axis(PadAxis::RightZ, trigger(g.bRightTrigger));
+    pad
+}

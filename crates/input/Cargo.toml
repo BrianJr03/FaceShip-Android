@@ -1,0 +1,16 @@
+[package]
+name = "sb4-input"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Host keyboard, mouse and gamepad, mapped through the player's bindings to a Wii Remote with a Nunchuk"
+
+[dependencies]
+sb4-settings = { path = "../settings" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_XboxController",
+] }

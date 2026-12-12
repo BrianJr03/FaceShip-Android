@@ -1,0 +1,611 @@
+//! Reading raw input for rebinding: which keys and mouse buttons are held, and what the gamepad
+//! is doing.
+
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
+use sb4_settings::{AxisDirection, GamepadBind, InputBind, PadAxis, PadButton};
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard and mouse
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod keys {
+    use sb4_settings::{InputBind, Key, MouseButton};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    /// Virtual-key code for every bindable key and mouse button.
+    const TABLE: &[(i32, InputBind)] = {
+        use InputBind::{Key as K, Mouse as M};
+        &[
+            (0x01, M(MouseButton::Left)),
+            (0x02, M(MouseButton::Right)),
+            (0x04, M(MouseButton::Middle)),
+            (0x05, M(MouseButton::Extra1)),
+            (0x06, M(MouseButton::Extra2)),
+            (0x41, K(Key::KeyA)),
+            (0x42, K(Key::KeyB)),
+            (0x43, K(Key::KeyC)),
+            (0x44, K(Key::KeyD)),
+            (0x45, K(Key::KeyE)),
+            (0x46, K(Key::KeyF)),
+            (0x47, K(Key::KeyG)),
+            (0x48, K(Key::KeyH)),
+            (0x49, K(Key::KeyI)),
+            (0x4A, K(Key::KeyJ)),
+            (0x4B, K(Key::KeyK)),
+            (0x4C, K(Key::KeyL)),
+            (0x4D, K(Key::KeyM)),
+            (0x4E, K(Key::KeyN)),
+            (0x4F, K(Key::KeyO)),
+            (0x50, K(Key::KeyP)),
+            (0x51, K(Key::KeyQ)),
+            (0x52, K(Key::KeyR)),
+            (0x53, K(Key::KeyS)),
+            (0x54, K(Key::KeyT)),
+            (0x55, K(Key::KeyU)),
+            (0x56, K(Key::KeyV)),
+            (0x57, K(Key::KeyW)),
+            (0x58, K(Key::KeyX)),
+            (0x59, K(Key::KeyY)),
+            (0x5A, K(Key::KeyZ)),
+            (0x30, K(Key::Digit0)),
+            (0x31, K(Key::Digit1)),
+            (0x32, K(Key::Digit2)),
+            (0x33, K(Key::Digit3)),
+            (0x34, K(Key::Digit4)),
+            (0x35, K(Key::Digit5)),
+            (0x36, K(Key::Digit6)),
+            (0x37, K(Key::Digit7)),
+            (0x38, K(Key::Digit8)),
+            (0x39, K(Key::Digit9)),
+            (0x70, K(Key::F1)),
+            (0x71, K(Key::F2)),
+            (0x72, K(Key::F3)),
+            (0x73, K(Key::F4)),
+            (0x74, K(Key::F5)),
+            (0x75, K(Key::F6)),
+            (0x76, K(Key::F7)),
+            (0x77, K(Key::F8)),
+            (0x78, K(Key::F9)),
+            (0x79, K(Key::F10)),
+            (0x7A, K(Key::F11)),
+            (0x7B, K(Key::F12)),
+            (0x26, K(Key::ArrowUp)),
+            (0x28, K(Key::ArrowDown)),
+            (0x25, K(Key::ArrowLeft)),
+            (0x27, K(Key::ArrowRight)),
+            (0x20, K(Key::Space)),
+            (0x0D, K(Key::Enter)),
+            (0x1B, K(Key::Escape)),
+            (0x09, K(Key::Tab)),
+            (0x08, K(Key::Backspace)),
+            (0x14, K(Key::CapsLock)),
+            (0xA0, K(Key::ShiftLeft)),
+            (0xA1, K(Key::ShiftRight)),
+            (0xA2, K(Key::ControlLeft)),
+            (0xA3, K(Key::ControlRight)),
+            (0xA4, K(Key::AltLeft)),
+            (0xA5, K(Key::AltRight)),
+            (0x2D, K(Key::Insert)),
+            (0x2E, K(Key::Delete)),
+            (0x24, K(Key::Home)),
+            (0x23, K(Key::End)),
+            (0x21, K(Key::PageUp)),
+            (0x22, K(Key::PageDown)),
+            (0xBD, K(Key::Minus)),
+            (0xBB, K(Key::Equal)),
+            (0xDB, K(Key::BracketLeft)),
+            (0xDD, K(Key::BracketRight)),
+            (0xDC, K(Key::Backslash)),
+            (0xBA, K(Key::Semicolon)),
+            (0xDE, K(Key::Quote)),
+            (0xBC, K(Key::Comma)),
+            (0xBE, K(Key::Period)),
+            (0xBF, K(Key::Slash)),
+            (0xC0, K(Key::Backquote)),
+            (0x60, K(Key::Numpad0)),
+            (0x61, K(Key::Numpad1)),
+            (0x62, K(Key::Numpad2)),
+            (0x63, K(Key::Numpad3)),
+            (0x64, K(Key::Numpad4)),
+            (0x65, K(Key::Numpad5)),
+            (0x66, K(Key::Numpad6)),
+            (0x67, K(Key::Numpad7)),
+            (0x68, K(Key::Numpad8)),
+            (0x69, K(Key::Numpad9)),
+            (0x6B, K(Key::NumpadAdd)),
+            (0x6D, K(Key::NumpadSubtract)),
+            (0x6A, K(Key::NumpadMultiply)),
+            (0x6F, K(Key::NumpadDivide)),
+            (0x6E, K(Key::NumpadDecimal)),
+        ]
+    };
+
+    fn is_down(vk: i32) -> bool {
+        // SAFETY: GetAsyncKeyState takes any virtual-key code and has no other preconditions.
+        (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0
+    }
+
+    /// Every bindable key and mouse button held right now, system-wide. Only call while the
+    /// launcher window has focus.
+    pub fn held(_ctx: &eframe::egui::Context) -> Vec<InputBind> {
+        TABLE
+            .iter()
+            .filter(|(vk, _)| is_down(*vk))
+            .map(|(_, bind)| *bind)
+            .collect()
+    }
+}
+
+#[cfg(not(windows))]
+mod keys {
+    use eframe::egui;
+    use sb4_settings::{InputBind, Key, MouseButton};
+
+    fn map_key(key: egui::Key) -> Option<Key> {
+        use egui::Key as E;
+        Some(match key {
+            E::A => Key::KeyA,
+            E::B => Key::KeyB,
+            E::C => Key::KeyC,
+            E::D => Key::KeyD,
+            E::E => Key::KeyE,
+            E::F => Key::KeyF,
+            E::G => Key::KeyG,
+            E::H => Key::KeyH,
+            E::I => Key::KeyI,
+            E::J => Key::KeyJ,
+            E::K => Key::KeyK,
+            E::L => Key::KeyL,
+            E::M => Key::KeyM,
+            E::N => Key::KeyN,
+            E::O => Key::KeyO,
+            E::P => Key::KeyP,
+            E::Q => Key::KeyQ,
+            E::R => Key::KeyR,
+            E::S => Key::KeyS,
+            E::T => Key::KeyT,
+            E::U => Key::KeyU,
+            E::V => Key::KeyV,
+            E::W => Key::KeyW,
+            E::X => Key::KeyX,
+            E::Y => Key::KeyY,
+            E::Z => Key::KeyZ,
+            E::Num0 => Key::Digit0,
+            E::Num1 => Key::Digit1,
+            E::Num2 => Key::Digit2,
+            E::Num3 => Key::Digit3,
+            E::Num4 => Key::Digit4,
+            E::Num5 => Key::Digit5,
+            E::Num6 => Key::Digit6,
+            E::Num7 => Key::Digit7,
+            E::Num8 => Key::Digit8,
+            E::Num9 => Key::Digit9,
+            E::F1 => Key::F1,
+            E::F2 => Key::F2,
+            E::F3 => Key::F3,
+            E::F4 => Key::F4,
+            E::F5 => Key::F5,
+            E::F6 => Key::F6,
+            E::F7 => Key::F7,
+            E::F8 => Key::F8,
+            E::F9 => Key::F9,
+            E::F10 => Key::F10,
+            E::F11 => Key::F11,
+            E::F12 => Key::F12,
+            E::ArrowUp => Key::ArrowUp,
+            E::ArrowDown => Key::ArrowDown,
+            E::ArrowLeft => Key::ArrowLeft,
+            E::ArrowRight => Key::ArrowRight,
+            E::Space => Key::Space,
+            E::Enter => Key::Enter,
+            E::Escape => Key::Escape,
+            E::Tab => Key::Tab,
+            E::Backspace => Key::Backspace,
+            E::Insert => Key::Insert,
+            E::Delete => Key::Delete,
+            E::Home => Key::Home,
+            E::End => Key::End,
+            E::PageUp => Key::PageUp,
+            E::PageDown => Key::PageDown,
+            E::Minus => Key::Minus,
+            E::Equals => Key::Equal,
+            E::OpenBracket => Key::BracketLeft,
+            E::CloseBracket => Key::BracketRight,
+            E::Backslash => Key::Backslash,
+            E::Semicolon => Key::Semicolon,
+            E::Quote => Key::Quote,
+            E::Comma => Key::Comma,
+            E::Period => Key::Period,
+            E::Slash => Key::Slash,
+            E::Backtick => Key::Backquote,
+            _ => return None,
+        })
+    }
+
+    /// Keys and mouse buttons held right now, as far as the windowing layer reports them.
+    /// Left and right modifier keys cannot be told apart here, so the left one is reported.
+    pub fn held(ctx: &egui::Context) -> Vec<InputBind> {
+        ctx.input(|i| {
+            let mut out: Vec<InputBind> = i
+                .keys_down
+                .iter()
+                .filter_map(|k| map_key(*k))
+                .map(InputBind::Key)
+                .collect();
+            for (flag, key) in [
+                (i.modifiers.shift, Key::ShiftLeft),
+                (i.modifiers.ctrl, Key::ControlLeft),
+                (i.modifiers.alt, Key::AltLeft),
+            ] {
+                if flag {
+                    out.push(InputBind::Key(key));
+                }
+            }
+            for (button, bind) in [
+                (egui::PointerButton::Primary, MouseButton::Left),
+                (egui::PointerButton::Secondary, MouseButton::Right),
+                (egui::PointerButton::Middle, MouseButton::Middle),
+                (egui::PointerButton::Extra1, MouseButton::Extra1),
+                (egui::PointerButton::Extra2, MouseButton::Extra2),
+            ] {
+                if i.pointer.button_down(button) {
+                    out.push(InputBind::Mouse(bind));
+                }
+            }
+            out
+        })
+    }
+}
+
+/// Every bindable key and mouse button held right now.
+pub fn held_inputs(ctx: &eframe::egui::Context) -> Vec<InputBind> {
+    keys::held(ctx)
+}
+
+/// True while the key or button of `bind` is held.
+pub fn is_held(held: &[InputBind], bind: InputBind) -> bool {
+    held.contains(&bind)
+}
+
+/// Keys the capture prompt must never treat as a binding while they are still held from the
+/// click or key press that opened it.
+pub fn is_mouse(bind: InputBind) -> bool {
+    matches!(bind, InputBind::Mouse(_))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gamepad
+// ---------------------------------------------------------------------------------------------
+
+fn map_button(button: Button) -> Option<PadButton> {
+    Some(match button {
+        Button::South => PadButton::South,
+        Button::East => PadButton::East,
+        Button::North => PadButton::North,
+        Button::West => PadButton::West,
+        Button::LeftTrigger => PadButton::LeftTrigger,
+        Button::LeftTrigger2 => PadButton::LeftTrigger2,
+        Button::RightTrigger => PadButton::RightTrigger,
+        Button::RightTrigger2 => PadButton::RightTrigger2,
+        Button::Select => PadButton::Select,
+        Button::Start => PadButton::Start,
+        Button::Mode => PadButton::Mode,
+        Button::LeftThumb => PadButton::LeftThumb,
+        Button::RightThumb => PadButton::RightThumb,
+        Button::DPadUp => PadButton::DPadUp,
+        Button::DPadDown => PadButton::DPadDown,
+        Button::DPadLeft => PadButton::DPadLeft,
+        Button::DPadRight => PadButton::DPadRight,
+        _ => return None,
+    })
+}
+
+fn unmap_button(button: PadButton) -> Button {
+    match button {
+        PadButton::South => Button::South,
+        PadButton::East => Button::East,
+        PadButton::North => Button::North,
+        PadButton::West => Button::West,
+        PadButton::LeftTrigger => Button::LeftTrigger,
+        PadButton::LeftTrigger2 => Button::LeftTrigger2,
+        PadButton::RightTrigger => Button::RightTrigger,
+        PadButton::RightTrigger2 => Button::RightTrigger2,
+        PadButton::Select => Button::Select,
+        PadButton::Start => Button::Start,
+        PadButton::Mode => Button::Mode,
+        PadButton::LeftThumb => Button::LeftThumb,
+        PadButton::RightThumb => Button::RightThumb,
+        PadButton::DPadUp => Button::DPadUp,
+        PadButton::DPadDown => Button::DPadDown,
+        PadButton::DPadLeft => Button::DPadLeft,
+        PadButton::DPadRight => Button::DPadRight,
+    }
+}
+
+fn map_axis(axis: Axis) -> Option<PadAxis> {
+    Some(match axis {
+        Axis::LeftStickX => PadAxis::LeftStickX,
+        Axis::LeftStickY => PadAxis::LeftStickY,
+        Axis::RightStickX => PadAxis::RightStickX,
+        Axis::RightStickY => PadAxis::RightStickY,
+        Axis::LeftZ => PadAxis::LeftZ,
+        Axis::RightZ => PadAxis::RightZ,
+        _ => return None,
+    })
+}
+
+fn unmap_axis(axis: PadAxis) -> Axis {
+    match axis {
+        PadAxis::LeftStickX => Axis::LeftStickX,
+        PadAxis::LeftStickY => Axis::LeftStickY,
+        PadAxis::RightStickX => Axis::RightStickX,
+        PadAxis::RightStickY => Axis::RightStickY,
+        PadAxis::LeftZ => Axis::LeftZ,
+        PadAxis::RightZ => Axis::RightZ,
+    }
+}
+
+/// How far an axis must be pushed to be taken as a binding.
+pub const AXIS_BIND_THRESHOLD: f32 = 0.6;
+/// How close to rest an axis must return before it can be bound again.
+const AXIS_REST_THRESHOLD: f32 = 0.25;
+
+/// A menu move made on a gamepad: the D-pad or left stick, A to choose, B to go back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Select,
+    Back,
+}
+
+/// How far the left stick must lean to move through a menu, and how long it waits before
+/// moving again while held.
+const NAV_STICK: f32 = 0.6;
+const NAV_REPEAT_FIRST: f64 = 0.38;
+const NAV_REPEAT: f64 = 0.11;
+
+/// The gamepads, through gilrs.
+pub struct Pads {
+    gilrs: Option<Gilrs>,
+    active: Option<GamepadId>,
+    /// Something bindable the player just did, waiting to be taken by a capture prompt.
+    pressed: Option<GamepadBind>,
+    /// Axes that have been at rest since the last binding came from them.
+    rested: [bool; PadAxis::ALL.len()],
+    /// Menu moves since the interface last asked.
+    nav: Vec<Nav>,
+    /// The direction the left stick is held in, and when it next repeats.
+    stick_held: Option<(Nav, f64)>,
+}
+
+impl Default for Pads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pads {
+    pub fn new() -> Pads {
+        let gilrs = match Gilrs::new() {
+            Ok(g) => Some(g),
+            Err(gilrs::Error::NotImplemented(g)) => Some(g),
+            Err(_) => None,
+        };
+        let active = gilrs
+            .as_ref()
+            .and_then(|g| g.gamepads().next().map(|(id, _)| id));
+        Pads {
+            gilrs,
+            active,
+            pressed: None,
+            rested: [true; PadAxis::ALL.len()],
+            nav: Vec::new(),
+            stick_held: None,
+        }
+    }
+
+    /// The menu moves made since the last call.
+    pub fn take_nav(&mut self) -> Vec<Nav> {
+        std::mem::take(&mut self.nav)
+    }
+
+    /// Turns the left stick's lean into repeated menu moves, like a held D-pad.
+    fn poll_stick(&mut self, now: f64) {
+        let (x, y) = self.stick(true);
+        let leaning = if y > NAV_STICK {
+            Some(Nav::Up)
+        } else if y < -NAV_STICK {
+            Some(Nav::Down)
+        } else if x > NAV_STICK {
+            Some(Nav::Right)
+        } else if x < -NAV_STICK {
+            Some(Nav::Left)
+        } else {
+            None
+        };
+        match (leaning, self.stick_held) {
+            (None, _) => self.stick_held = None,
+            (Some(dir), Some((held, next))) if dir == held => {
+                if now >= next {
+                    self.nav.push(dir);
+                    self.stick_held = Some((dir, now + NAV_REPEAT));
+                }
+            }
+            (Some(dir), _) => {
+                self.nav.push(dir);
+                self.stick_held = Some((dir, now + NAV_REPEAT_FIRST));
+            }
+        }
+    }
+
+    /// Drains pending gamepad events. Call once per frame, with the time in seconds.
+    pub fn poll(&mut self, now: f64) {
+        self.poll_events();
+        self.poll_stick(now);
+        // Keep the queue short if nothing is reading it.
+        if self.nav.len() > 16 {
+            self.nav.drain(..self.nav.len() - 16);
+        }
+    }
+
+    fn poll_events(&mut self) {
+        let Some(gilrs) = &mut self.gilrs else { return };
+        while let Some(event) = gilrs.next_event() {
+            match event.event {
+                EventType::Connected => {
+                    if self.active.is_none() {
+                        self.active = Some(event.id);
+                    }
+                }
+                EventType::Disconnected => {
+                    if self.active == Some(event.id) {
+                        self.active = None;
+                    }
+                }
+                EventType::ButtonPressed(button, _) => {
+                    // Whichever pad the player touches becomes the one shown and tested.
+                    self.active = Some(event.id);
+                    if let Some(nav) = match button {
+                        Button::DPadUp => Some(Nav::Up),
+                        Button::DPadDown => Some(Nav::Down),
+                        Button::DPadLeft => Some(Nav::Left),
+                        Button::DPadRight => Some(Nav::Right),
+                        Button::South => Some(Nav::Select),
+                        Button::East => Some(Nav::Back),
+                        _ => None,
+                    } {
+                        self.nav.push(nav);
+                    }
+                    if let Some(button) = map_button(button) {
+                        self.pressed = Some(GamepadBind::Button(button));
+                    }
+                }
+                EventType::AxisChanged(axis, value, _) => {
+                    let Some(axis) = map_axis(axis) else { continue };
+                    let slot = PadAxis::ALL.iter().position(|a| *a == axis).unwrap_or(0);
+                    if value.abs() < AXIS_REST_THRESHOLD {
+                        self.rested[slot] = true;
+                    } else if value.abs() >= AXIS_BIND_THRESHOLD && self.rested[slot] {
+                        self.rested[slot] = false;
+                        self.active = Some(event.id);
+                        let direction = if value > 0.0 {
+                            AxisDirection::Positive
+                        } else {
+                            AxisDirection::Negative
+                        };
+                        self.pressed = Some(GamepadBind::Axis(axis, direction));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.active.is_none() {
+            self.active = gilrs.gamepads().next().map(|(id, _)| id);
+        }
+    }
+
+    /// Takes the most recent button press or stick push, if there was one since the last call.
+    pub fn take_pressed(&mut self) -> Option<GamepadBind> {
+        self.pressed.take()
+    }
+
+    /// Forgets any press that happened before a capture prompt opened.
+    pub fn clear_pressed(&mut self) {
+        self.pressed = None;
+    }
+
+    /// Name of the gamepad in use, if one is connected.
+    pub fn name(&self) -> Option<String> {
+        let gilrs = self.gilrs.as_ref()?;
+        let pad = gilrs.connected_gamepad(self.active?)?;
+        Some(pad.name().to_string())
+    }
+
+    /// Position of the left (`true`) or right stick, each axis in -1.0..1.0, up positive.
+    pub fn stick(&self, left: bool) -> (f32, f32) {
+        let Some(pad) = self
+            .gilrs
+            .as_ref()
+            .zip(self.active)
+            .and_then(|(g, id)| g.connected_gamepad(id))
+        else {
+            return (0.0, 0.0);
+        };
+        if left {
+            (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY))
+        } else {
+            (pad.value(Axis::RightStickX), pad.value(Axis::RightStickY))
+        }
+    }
+
+    /// True while the input of `bind` is held past `threshold`.
+    pub fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        let Some(pad) = self
+            .gilrs
+            .as_ref()
+            .zip(self.active)
+            .and_then(|(g, id)| g.connected_gamepad(id))
+        else {
+            return false;
+        };
+        match bind {
+            GamepadBind::Button(button) => {
+                let button = unmap_button(button);
+                pad.is_pressed(button)
+                    || pad
+                        .button_data(button)
+                        .is_some_and(|d| d.value() >= threshold.max(0.05))
+            }
+            GamepadBind::Axis(axis, direction) => {
+                pad.value(unmap_axis(axis)) * direction.sign() >= threshold.max(0.05)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sb4_settings::{Key, MouseButton};
+
+    #[test]
+    fn every_button_and_axis_maps_both_ways() {
+        for &button in PadButton::ALL {
+            assert_eq!(map_button(unmap_button(button)), Some(button));
+        }
+        for &axis in PadAxis::ALL {
+            assert_eq!(map_axis(unmap_axis(axis)), Some(axis));
+        }
+        assert_eq!(map_button(Button::Unknown), None);
+        assert_eq!(map_axis(Axis::Unknown), None);
+    }
+
+    #[test]
+    fn pads_work_without_a_gamepad() {
+        let mut pads = Pads::new();
+        pads.poll(0.0);
+        pads.poll(1.0);
+        assert_eq!(pads.take_pressed(), None);
+        if pads.name().is_none() {
+            assert!(pads.take_nav().is_empty(), "no pad, no menu moves");
+        }
+        // With no pad connected every query has a quiet answer.
+        if pads.name().is_none() {
+            assert_eq!(pads.stick(true), (0.0, 0.0));
+            assert!(!pads.is_held(GamepadBind::Button(PadButton::South), 0.5));
+        }
+    }
+
+    #[test]
+    fn helpers_classify_binds() {
+        let w = InputBind::Key(Key::KeyW);
+        let click = InputBind::Mouse(MouseButton::Left);
+        assert!(is_held(&[w, click], w));
+        assert!(!is_held(&[click], w));
+        assert!(is_mouse(click) && !is_mouse(w));
+    }
+}

@@ -1,0 +1,132 @@
+// A release build has no console window of its own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use sb4_launcher::app::{self, Options};
+use sb4_launcher::assets;
+use sb4_launcher::gamefiles::GameDir;
+use sb4_launcher::state::Screen;
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "\
+sb4-launcher [options]: the Starship launcher
+
+  --settings <file>              use this settings file instead of the default one
+  --silent                       do not open an audio device
+  --list-assets <folder> [text]  list the fonts, pictures and sounds found in an extracted
+                                 game folder; with [text], also list every picture and sound
+                                 in archives whose path contains it
+  --dump-assets <folder> <text> <out>
+                                 write those pictures (PNG) and sounds (WAV) to <out>
+
+Options for scripted screenshots:
+  --screenshot <file.png>        save a picture of the window, then quit
+  --page <name>                  open on a screen: home, files, music, settings, or a settings
+                                 page: display, graphics, audio, controls
+  --play                         press Play once the window is up
+  --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
+  --size <width>x<height>        window size in points
+  --pointer <x>,<y>              draw the pointer at this position
+  --pointer-held                 draw it closed, as while the mouse button is held
+";
+
+/// Lets a release build (which has no console) print to the terminal it was started from.
+fn attach_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: AttachConsole has no preconditions; failure (no parent console) is harmless.
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+fn game_dir(folder: &str) -> Result<GameDir, String> {
+    GameDir::locate(Path::new(folder)).ok_or_else(|| {
+        format!("{folder}: no game files here (expected the folder that holds 'files' and 'sys')")
+    })
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut options = Options::default();
+    let mut i = 0;
+    let value = |i: &mut usize, name: &str| -> Result<String, String> {
+        *i += 1;
+        args.get(*i)
+            .cloned()
+            .ok_or_else(|| format!("{name} needs a value\n\n{USAGE}"))
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                attach_console();
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--settings" => {
+                options.settings_path = Some(PathBuf::from(value(&mut i, "--settings")?))
+            }
+            "--silent" => options.silent = true,
+            "--screenshot" => {
+                options.screenshot = Some(PathBuf::from(value(&mut i, "--screenshot")?))
+            }
+            "--page" => {
+                let name = value(&mut i, "--page")?;
+                options.page =
+                    Some(Screen::from_name(&name).ok_or_else(|| format!("unknown page `{name}`"))?);
+            }
+            "--play" => options.press_play = true,
+            "--pointer-held" => options.pointer_held = true,
+            "--open-list" => options.open_list = Some(value(&mut i, "--open-list")?),
+            "--size" => {
+                let text = value(&mut i, "--size")?;
+                let parsed = text
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
+                options.size = Some(
+                    parsed.ok_or_else(|| format!("--size wants <width>x<height>, got `{text}`"))?,
+                );
+            }
+            "--pointer" => {
+                let text = value(&mut i, "--pointer")?;
+                let parsed = text
+                    .split_once(',')
+                    .and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)));
+                options.pointer_at =
+                    Some(parsed.ok_or_else(|| format!("--pointer wants <x>,<y>, got `{text}`"))?);
+            }
+            "--list-assets" => {
+                attach_console();
+                let game = game_dir(&value(&mut i, "--list-assets")?)?;
+                let filter = args.get(i + 1).filter(|a| !a.starts_with("--"));
+                print!("{}", assets::list_assets(&game, filter.map(String::as_str)));
+                return Ok(());
+            }
+            "--dump-assets" => {
+                attach_console();
+                let game = game_dir(&value(&mut i, "--dump-assets")?)?;
+                let filter = value(&mut i, "--dump-assets")?;
+                let out = PathBuf::from(value(&mut i, "--dump-assets")?);
+                let written =
+                    assets::dump_assets(&game, &filter, &out).map_err(|e| e.to_string())?;
+                println!("wrote {written} files to {}", out.display());
+                return Ok(());
+            }
+            other => return Err(format!("unknown option `{other}`\n\n{USAGE}")),
+        }
+        i += 1;
+    }
+    if options.screenshot.is_some() {
+        attach_console();
+    }
+    app::run(options)
+}
+
+fn main() {
+    if let Err(message) = run() {
+        attach_console();
+        eprintln!("{message}");
+        std::process::exit(2);
+    }
+}

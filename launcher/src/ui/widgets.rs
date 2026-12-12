@@ -1,0 +1,1174 @@
+//! The launcher's controls. Nothing here draws a shape of its own: every control is assembled
+//! from the game's pieces through the [`Theme`](super::theme::Theme): its system window for
+//! panels, its galaxy name plate for every box that holds text (and for bars and marks), its
+//! select button for buttons, its dotted line for rules and scroll tracks, its Star Bit bank
+//! arrows for scrolling, its file-select arrow for the menu cursor and the steppers, its tick
+//! and cross for switches, its power star for slider knobs, its yellow Luma beside the chosen
+//! menu item, and its font for the lettering.
+//!
+//! Hovering changes things at once, with no easing: what the pointer is on is lit the frame it
+//! arrives.
+//!
+//! Sizes passed in are already scaled; `cx.s` is used only for small details.
+
+use super::theme::{ALL_SIDES, BoxStyle, Face, Fade, Ink, Pic};
+use super::{Cx, NavInput, Sfx, color, fade, mix};
+use crate::gamefiles::Check;
+use eframe::egui::scroll_area::ScrollAreaOutput;
+use eframe::egui::{Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
+
+/// Height of one settings row at scale 1.
+pub const ROW: f32 = 40.0;
+/// Body text size at scale 1.
+pub const TEXT: f32 = 19.0;
+/// Small text size at scale 1.
+pub const SMALL: f32 = 15.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The one action a box is for (OK).
+    Primary,
+    Normal,
+    /// Text only until hovered.
+    Quiet,
+}
+
+fn sense(enabled: bool) -> Sense {
+    if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    }
+}
+
+/// 1.0 when `on`, else 0.0: how lit something is.
+fn lit(on: bool) -> f32 {
+    if on { 1.0 } else { 0.0 }
+}
+
+/// Draws `text` centred in `rect`, shrunk if it is too wide.
+pub fn centered_text(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32) {
+    centered_ink(ui, cx, rect, text, size, Ink::plain(color));
+}
+
+/// [`centered_text`] with an [`Ink`].
+pub fn centered_ink(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, ink: Ink) {
+    let width = cx.theme.measure(Face::Body, text, size);
+    let room = (rect.width() - size * 0.6).max(1.0);
+    let size = if width > room {
+        size * room / width
+    } else {
+        size
+    };
+    cx.theme.text_ink(
+        ui.painter(),
+        Face::Body,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        size,
+        ink,
+    );
+}
+
+/// Draws `text` left-aligned and vertically centred in `rect`, cut with "..." if too wide.
+pub fn left_text(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32) {
+    left_ink(ui, cx, rect, text, size, Ink::plain(color));
+}
+
+/// [`left_text`] with an [`Ink`].
+pub fn left_ink(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, ink: Ink) -> Rect {
+    let fitted = cx.theme.fit(Face::Body, text, size, rect.width());
+    cx.theme.text_ink(
+        ui.painter(),
+        Face::Body,
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        &fitted,
+        size,
+        ink,
+    )
+}
+
+/// The window behind a group of controls: the game's system window (see [`Cx::panel_style`]).
+pub fn panel(ui: &Ui, cx: &Cx, rect: Rect) {
+    cx.theme.game_box(ui.painter(), rect, cx.panel_style());
+}
+
+/// `style` drawn at `alpha` of its strength.
+pub fn faded(mut style: BoxStyle, alpha: f32) -> BoxStyle {
+    if alpha < 1.0 {
+        for c in [
+            &mut style.rim,
+            &mut style.top,
+            &mut style.bottom,
+            &mut style.edge,
+            &mut style.shine,
+            &mut style.shadow,
+        ] {
+            *c = fade(*c, alpha);
+        }
+    }
+    style
+}
+
+/// A box that holds text: the game's name plate, its outline lit orange while `hot`.
+fn field(ui: &Ui, cx: &Cx, rect: Rect, hot: bool, alpha: f32) {
+    cx.theme
+        .game_box(ui.painter(), rect, faded(cx.field_style(hot), alpha));
+}
+
+/// The bar behind the chosen menu item: the game's name plate in orange, rounded at its left
+/// end and fading out over its right part.
+pub fn highlight_bar(ui: &Ui, cx: &Cx, rect: Rect, strength: f32) {
+    if strength <= 0.0 {
+        return;
+    }
+    let style = cx.plate_style(fade(color::CHOSEN, 0.92 * strength), rect.height() * 0.3);
+    cx.theme.game_box_with(
+        ui.painter(),
+        rect,
+        style,
+        ALL_SIDES,
+        Fade { from: 0.55, to: 0.0 },
+    );
+}
+
+/// The mark on a row the keyboard or gamepad is on: a light name plate with its outline in
+/// orange round it.
+pub fn focus_band(ui: &Ui, cx: &Cx, rect: Rect) {
+    let mut style = cx.plate_style(fade(Color32::from_rgb(80, 108, 220), 0.26), 10.0 * cx.s);
+    style.edge = color::CHOSEN;
+    cx.theme.game_box(ui.painter(), rect, style);
+}
+
+/// The lighter plate behind a row the pointer is over.
+fn hover_band(ui: &Ui, cx: &Cx, rect: Rect) {
+    cx.theme.game_box(
+        ui.painter(),
+        rect,
+        cx.plate_style(fade(color::FIELD_HOT, 0.8), 10.0 * cx.s),
+    );
+}
+
+/// Size of the big menu's lettering at scale 1.
+pub const MENU_TEXT: f32 = 34.0;
+
+/// One entry of a [`menu`].
+pub struct MenuItem<'a> {
+    pub label: &'a str,
+    /// Small text at the far right of the row (a setting's current value).
+    pub value: Option<String>,
+    pub enabled: bool,
+    /// The sound it makes when chosen, if any.
+    pub sound: Option<Sfx>,
+    /// The page that is open, lettered gold while the bar is elsewhere.
+    pub current: bool,
+}
+
+impl<'a> MenuItem<'a> {
+    pub fn new(label: &'a str) -> MenuItem<'a> {
+        MenuItem {
+            label,
+            value: None,
+            enabled: true,
+            sound: Some(Sfx::Select),
+            current: false,
+        }
+    }
+
+    /// Plays the "back" sound when chosen.
+    pub fn back(mut self) -> Self {
+        self.sound = Some(Sfx::Back);
+        self
+    }
+
+    /// Makes no sound of its own when chosen (the action plays one).
+    pub fn silent(mut self) -> Self {
+        self.sound = None;
+        self
+    }
+
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn current(mut self, current: bool) -> Self {
+        self.current = current;
+        self
+    }
+}
+
+/// How far apart the big menu's items are, for lettering `size` tall.
+pub fn menu_row(size: f32) -> f32 {
+    size * 1.55
+}
+
+/// The big menu down the left of each screen: large lettering, with an orange bar, the game's
+/// arrow and its yellow Luma on the item the pointer is over (or, with the pointer elsewhere,
+/// on `cursor`). The arrow keys and the gamepad move `cursor`; a click moves it too. Returns
+/// the item picked with a click, Enter or the A button.
+#[allow(clippy::too_many_arguments)]
+pub fn menu(
+    ui: &Ui,
+    cx: &Cx,
+    id: Id,
+    left: f32,
+    top: f32,
+    width: f32,
+    size: f32,
+    items: &[MenuItem],
+    cursor: &mut usize,
+    nav: NavInput,
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let s = cx.s;
+    let row = menu_row(size);
+    *cursor = (*cursor).min(items.len() - 1);
+    let mut picked = None;
+
+    // Keyboard and gamepad.
+    let step = |from: usize, down: bool| -> usize {
+        let n = items.len();
+        let mut i = from;
+        for _ in 0..n {
+            i = if down { (i + 1) % n } else { (i + n - 1) % n };
+            if items[i].enabled {
+                break;
+            }
+        }
+        i
+    };
+    if nav.down || nav.up {
+        let next = step(*cursor, nav.down);
+        if next != *cursor {
+            *cursor = next;
+            cx.sfx(Sfx::Hover);
+        }
+    }
+    if nav.select && items[*cursor].enabled {
+        picked = Some(*cursor);
+    }
+
+    // After a key press the bar stays with the keys until the pointer moves again.
+    let keys_id = id.with("keys_lead");
+    let moved = ui.input(|i| i.pointer.delta() != eframe::egui::Vec2::ZERO);
+    let mut keys_lead = ui.ctx().data(|d| d.get_temp::<bool>(keys_id)).unwrap_or(false);
+    if nav.any() {
+        keys_lead = true;
+    } else if moved {
+        keys_lead = false;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(keys_id, keys_lead));
+
+    let rows: Vec<Rect> = (0..items.len())
+        .map(|i| {
+            Rect::from_min_size(
+                pos2(left - 26.0 * s, top + row * i as f32),
+                vec2(width + 26.0 * s, row),
+            )
+        })
+        .collect();
+    let mut hovered = None;
+    for (i, (item, rect)) in items.iter().zip(&rows).enumerate() {
+        let item_id = id.with(i);
+        let response = ui.interact(*rect, item_id, sense(item.enabled));
+        if item.enabled && response.hovered() {
+            cx.hover(item_id);
+            if !keys_lead {
+                hovered = Some(i);
+            }
+        }
+        if response.clicked() {
+            *cursor = i;
+            picked = Some(i);
+        }
+    }
+    let shown = hovered.unwrap_or(*cursor);
+    // A tick each time the pointer brings the bar to another item.
+    let shown_id = id.with("shown");
+    let before = ui.ctx().data(|d| d.get_temp::<usize>(shown_id));
+    if hovered.is_some() && before.is_some_and(|b| b != shown) {
+        cx.sfx(Sfx::Hover);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(shown_id, shown));
+
+    let bar = Rect::from_min_size(
+        pos2(left - 26.0 * s, rows[shown].top() + row * 0.08),
+        vec2(width + 26.0 * s, row * 0.84),
+    );
+    highlight_bar(ui, cx, bar, 1.0);
+
+    // The game's arrow, pointing at the item and nudging towards it.
+    let nudge = (cx.time as f32 * 5.5).sin().abs() * 5.0 * s;
+    let arrow = Rect::from_center_size(
+        pos2(left - 40.0 * s + nudge, bar.center().y),
+        vec2(row * 0.42, row * 0.62),
+    );
+    cx.theme
+        .pic(ui.painter(), Pic::Arrow, arrow, Color32::WHITE, true);
+
+    let mut shown_right = left;
+    for (i, (item, rect)) in items.iter().zip(&rows).enumerate() {
+        let on_bar = i == shown;
+        let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(left + width, rect.bottom()));
+        let ink = if !item.enabled {
+            Ink::plain(fade(color::FAINT, 0.7))
+        } else if on_bar {
+            cx.white_ink()
+        } else if item.current {
+            cx.gold_ink()
+        } else {
+            Ink::gradient(color::DIM, mix(color::DIM, color::FAINT, 0.5))
+                .outlined(fade(color::INK, 0.8), 1.2 * s)
+        };
+        let drawn = cx.theme.text_ink(
+            ui.painter(),
+            Face::Body,
+            text_rect.left_center(),
+            Align2::LEFT_CENTER,
+            item.label,
+            size,
+            ink,
+        );
+        if on_bar {
+            shown_right = drawn.right();
+        }
+        if let Some(value) = &item.value {
+            let value_ink = if on_bar {
+                cx.white_ink()
+            } else {
+                Ink::plain(color::FAINT)
+            };
+            cx.theme.text_ink(
+                ui.painter(),
+                Face::Body,
+                pos2(text_rect.right() - 8.0 * s, text_rect.center().y),
+                Align2::RIGHT_CENTER,
+                value,
+                size * 0.62,
+                value_ink,
+            );
+        }
+    }
+
+    // The Luma, bobbing beside the item, with a sparkle.
+    let bob = (cx.time as f32 * 2.6).sin() * 4.5 * s;
+    let luma = Rect::from_center_size(
+        pos2(shown_right + row * 0.62, bar.center().y + bob - 2.0 * s),
+        vec2(row * 0.92, row * 0.92),
+    );
+    let has_value = items[shown].value.is_some();
+    if !has_value || luma.right() < left + width - size * 2.4 {
+        cx.theme
+            .pic(ui.painter(), Pic::Luma, luma, Color32::WHITE, false);
+        let twinkle = 0.5 + 0.5 * (cx.time as f32 * 3.1).sin();
+        cx.theme.pic(
+            ui.painter(),
+            Pic::Sparkle,
+            Rect::from_center_size(
+                luma.right_top() + vec2(-2.0 * s, 6.0 * s),
+                vec2(14.0 * s, 14.0 * s) * (0.7 + 0.4 * twinkle),
+            ),
+            super::theme::additive(fade(Color32::from_rgb(255, 240, 160), 0.4 + 0.6 * twinkle)),
+            false,
+        );
+    }
+
+    if let Some(sound) = picked.and_then(|i| items[i].sound) {
+        cx.sfx(sound);
+    }
+    picked
+}
+
+/// A button with its label in the middle. Returns true when clicked.
+pub fn button(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    kind: Kind,
+    enabled: bool,
+) -> bool {
+    let response = ui.interact(rect, id, sense(enabled));
+    let hovered = enabled && response.hovered();
+    if hovered {
+        cx.hover(id);
+    }
+    let hot = lit(hovered);
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let alpha = if enabled { 1.0 } else { 0.4 };
+    let drawn = if pressed {
+        rect.shrink(1.5 * cx.s)
+    } else {
+        rect
+    };
+    let size = (rect.height() * 0.46).clamp(12.0 * cx.s, 28.0 * cx.s);
+    match kind {
+        Kind::Primary | Kind::Normal => {
+            // The game's select button; its lettering dark, as on the game's own buttons.
+            let primary = kind == Kind::Primary;
+            let style = cx.button_style(drawn.height(), primary, hot > 0.0);
+            cx.theme.game_box(ui.painter(), drawn, faded(style, alpha));
+            let text = if primary { color::ON_ACCENT } else { color::INK };
+            centered_ink(ui, cx, drawn, label, size, Ink::plain(fade(text, alpha)));
+        }
+        Kind::Quiet => {
+            if hot > 0.0 {
+                // Underlined with the game's dotted rule.
+                let width = cx.theme.measure(Face::Body, label, size);
+                let rule = Rect::from_center_size(
+                    pos2(drawn.center().x, drawn.bottom() - 6.0 * cx.s),
+                    vec2(width, 4.0 * cx.s),
+                );
+                cx.theme
+                    .dotted_line(ui.painter(), rule, color::CHOSEN, color::CHOSEN);
+            }
+            let ink = Ink::plain(fade(mix(color::DIM, color::GOLD, hot), alpha));
+            centered_ink(ui, cx, drawn, label, size, ink);
+        }
+    }
+    let clicked = response.clicked();
+    if clicked {
+        cx.sfx(Sfx::Select);
+    }
+    clicked
+}
+
+/// A row of mutually exclusive choices inside one field, the chosen one filling its part of
+/// the field edge to edge. `marks` optionally puts one of the game's pictures before each
+/// label. Returns the newly picked index.
+#[allow(clippy::too_many_arguments)]
+fn choices(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    labels: &[&str],
+    marks: &[Option<Pic>],
+    selected: Option<usize>,
+    enabled: bool,
+) -> Option<usize> {
+    let count = labels.len().max(1);
+    let alpha = if enabled { 1.0 } else { 0.4 };
+    let style = cx.field_style(false);
+    field(ui, cx, rect, false, alpha);
+    // The cells tile the plate exactly; the end ones take its rounded corners, so the chosen
+    // one fills its part of the plate to the edge.
+    let inner = rect;
+    let width = inner.width() / count as f32;
+    let painter = ui.painter();
+    let mut picked = None;
+    let cells: Vec<Rect> = (0..count)
+        .map(|i| {
+            Rect::from_min_size(
+                pos2(inner.left() + width * i as f32, inner.top()),
+                vec2(width, inner.height()),
+            )
+        })
+        .collect();
+    for (i, label) in labels.iter().enumerate() {
+        let cell = cells[i];
+        let cell_id = id.with(i);
+        let response = ui.interact(cell, cell_id, sense(enabled));
+        let is_on = selected == Some(i);
+        let hovered = enabled && response.hovered();
+        if hovered {
+            cx.hover(cell_id);
+        }
+        let first = i == 0;
+        let last = i + 1 == count;
+        let sides = [first, last, true, true];
+        let lit_cell = if is_on {
+            Some(fade(color::CHOSEN, alpha))
+        } else if hovered {
+            Some(color::FIELD_HOT)
+        } else {
+            None
+        };
+        if let Some(inside) = lit_cell {
+            cx.theme.game_box_with(
+                painter,
+                cell,
+                cx.plate_style(inside, style.corner),
+                sides,
+                Fade::NONE,
+            );
+        }
+        // The game's dotted rule between two cells that are both unlit.
+        if !last && !is_on && selected != Some(i + 1) {
+            let x = cell.right();
+            let divider = Rect::from_min_max(
+                pos2(x - 1.5 * cx.s, cell.top() + cell.height() * 0.22),
+                pos2(x + 1.5 * cx.s, cell.bottom() - cell.height() * 0.22),
+            );
+            let dots = fade(color::FIELD_EDGE, alpha);
+            cx.theme.dotted_line(painter, divider, dots, dots);
+        }
+        let text = fade(
+            if is_on {
+                color::ON_ACCENT
+            } else if hovered {
+                Color32::WHITE
+            } else {
+                color::DIM
+            },
+            alpha,
+        );
+        let size = rect.height() * 0.42;
+        match marks.get(i).copied().flatten() {
+            Some(mark) => {
+                let label_width = cx.theme.measure(Face::Body, label, size);
+                let icon = size * 1.05;
+                let total = icon + 6.0 * cx.s + label_width;
+                let x = cell.center().x - total * 0.5;
+                let icon_rect =
+                    Rect::from_center_size(pos2(x + icon * 0.5, cell.center().y), vec2(icon, icon));
+                let tint = if is_on {
+                    color::ON_ACCENT
+                } else if mark == Pic::Check {
+                    color::GOOD
+                } else {
+                    color::BAD
+                };
+                cx.theme.pic(painter, mark, icon_rect, fade(tint, alpha), false);
+                cx.theme.text(
+                    painter,
+                    Face::Body,
+                    pos2(x + icon + 6.0 * cx.s, cell.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    size,
+                    text,
+                );
+            }
+            None => centered_text(ui, cx, cell, label, size, text),
+        }
+        if response.clicked() && !is_on {
+            picked = Some(i);
+            cx.sfx(Sfx::Select);
+        }
+    }
+    picked
+}
+
+/// A row of mutually exclusive choices. Returns the newly picked index.
+pub fn segmented(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    labels: &[&str],
+    selected: Option<usize>,
+    enabled: bool,
+) -> Option<usize> {
+    choices(ui, cx, rect, id, labels, &[], selected, enabled)
+}
+
+/// An Off / On switch, marked with the game's cross and tick. Returns true when flipped.
+pub fn toggle(ui: &Ui, cx: &Cx, rect: Rect, id: Id, value: &mut bool, enabled: bool) -> bool {
+    let rect = Rect::from_min_size(
+        rect.min,
+        vec2(rect.width().min(240.0 * cx.s), rect.height()),
+    );
+    match choices(
+        ui,
+        cx,
+        rect,
+        id,
+        &["Off", "On"],
+        &[Some(Pic::Cross), Some(Pic::Check)],
+        Some(*value as usize),
+        enabled,
+    ) {
+        Some(i) => {
+            *value = i == 1;
+            true
+        }
+        None => false,
+    }
+}
+
+/// A horizontal slider with its value written to the right: an orange track filling from the
+/// left and the game's power star as the knob. Returns true while it changes.
+#[allow(clippy::too_many_arguments)]
+pub fn slider(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    text: &str,
+    enabled: bool,
+) -> bool {
+    let value_width = (rect.width() * 0.3).clamp(70.0 * cx.s, 160.0 * cx.s);
+    let track = Rect::from_min_max(rect.min, pos2(rect.right() - value_width, rect.bottom()));
+    let knob = 14.0 * cx.s;
+    let (x0, x1) = (track.left() + knob, track.right() - knob);
+    let response = ui.interact(
+        track,
+        id,
+        if enabled {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        },
+    );
+    let mut changed = false;
+    if enabled && (response.dragged() || response.is_pointer_button_down_on()) {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let t = ((pointer.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+            let mut v = min + t * (max - min);
+            if step > 0.0 {
+                v = ((v - min) / step).round() * step + min;
+            }
+            v = v.clamp(min, max);
+            if (v - *value).abs() > 1e-6 {
+                *value = v;
+                changed = true;
+            }
+        }
+    }
+    let hovered = enabled && (response.hovered() || response.dragged());
+    if hovered {
+        cx.hover(id);
+    }
+    if response.drag_stopped() {
+        cx.sfx(Sfx::Select);
+    }
+    let hot = lit(hovered);
+    let alpha = if enabled { 1.0 } else { 0.4 };
+    let t = ((*value - min) / (max - min).max(1e-6)).clamp(0.0, 1.0);
+    let y = track.center().y;
+    let x = x0 + (x1 - x0) * t;
+    let half = 4.0 * cx.s;
+    let groove = Rect::from_min_max(pos2(x0 - half, y - half), pos2(x1 + half, y + half));
+    let painter = ui.painter();
+    let empty = fade(mix(color::FIELD_EDGE, color::FIELD_HOT, 0.4), alpha);
+    cx.theme
+        .game_box(painter, groove, cx.plate_style(empty, half));
+    let full = fade(color::CHOSEN, alpha);
+    cx.theme.game_box(
+        painter,
+        Rect::from_min_max(groove.min, pos2(x + half, groove.bottom())),
+        cx.plate_style(full, half),
+    );
+    let star = knob * 2.3 + hot * 5.0 * cx.s;
+    let placed = cx.theme.pic(
+        painter,
+        Pic::PowerStar,
+        Rect::from_center_size(pos2(x, y), vec2(star, star)),
+        fade(Color32::WHITE, alpha),
+        false,
+    );
+    if placed.is_none() {
+        cx.theme.pic(
+            painter,
+            Pic::Sparkle,
+            Rect::from_center_size(pos2(x, y), vec2(star, star)),
+            fade(color::GOLD, alpha),
+            false,
+        );
+    }
+    cx.theme.text_ink(
+        painter,
+        Face::Body,
+        pos2(rect.right(), y),
+        Align2::RIGHT_CENTER,
+        text,
+        TEXT * cx.s,
+        Ink::plain(fade(color::TEXT, alpha)),
+    );
+    changed
+}
+
+/// The closed face of a drop-down list, with an arrow character from the game's font.
+/// Returns true when clicked.
+pub fn dropdown_button(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    open: bool,
+    enabled: bool,
+) -> bool {
+    let response = ui.interact(rect, id, sense(enabled));
+    let hovered = enabled && response.hovered();
+    if hovered {
+        cx.hover(id);
+    }
+    let alpha = if enabled { 1.0 } else { 0.4 };
+    field(ui, cx, rect, hovered || open, alpha);
+    let pad = rect.height() * 0.42;
+    let text_rect = Rect::from_min_max(
+        pos2(rect.left() + pad, rect.top()),
+        pos2(rect.right() - pad * 2.4, rect.bottom()),
+    );
+    left_text(
+        ui,
+        cx,
+        text_rect,
+        label,
+        TEXT * cx.s,
+        fade(color::TEXT, alpha),
+    );
+    let arrow = if open {
+        cx.theme.arrow_up
+    } else {
+        cx.theme.arrow_down
+    };
+    cx.theme.text(
+        ui.painter(),
+        Face::Body,
+        pos2(rect.right() - pad * 1.2, rect.center().y),
+        Align2::CENTER_CENTER,
+        &arrow.to_string(),
+        TEXT * 0.8 * cx.s,
+        fade(color::CHOSEN, alpha),
+    );
+    let clicked = response.clicked();
+    if clicked {
+        cx.sfx(Sfx::Select);
+    }
+    clicked
+}
+
+/// One line of an open drop-down list or of the music list; `marked` is the keyboard's place
+/// in it. Returns true when clicked.
+pub fn list_item(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    selected: bool,
+    marked: bool,
+) -> bool {
+    let response = ui.interact(rect, id, Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        cx.hover_tick(id);
+    }
+    let band = rect.shrink2(vec2(4.0 * cx.s, 2.0 * cx.s));
+    if marked {
+        focus_band(ui, cx, band);
+    } else if hovered {
+        cx.theme.game_box(
+            ui.painter(),
+            band,
+            cx.plate_style(color::FIELD_HOT, 10.0 * cx.s),
+        );
+    }
+    let pad = rect.height() * 0.4;
+    if selected {
+        let mark = Rect::from_center_size(
+            pos2(rect.left() + pad * 1.1, rect.center().y),
+            vec2(rect.height() * 0.4, rect.height() * 0.56),
+        );
+        cx.theme.pic(ui.painter(), Pic::Arrow, mark, Color32::WHITE, true);
+    }
+    let ink = if selected {
+        Ink::plain(color::GOLD)
+    } else if hovered || marked {
+        Ink::plain(Color32::WHITE)
+    } else {
+        Ink::plain(color::DIM)
+    };
+    left_ink(
+        ui,
+        cx,
+        Rect::from_min_max(
+            pos2(rect.left() + pad * 2.2, rect.top()),
+            pos2(rect.right() - pad, rect.bottom()),
+        ),
+        label,
+        TEXT * cx.s,
+        ink,
+    );
+    let clicked = response.clicked();
+    if clicked {
+        cx.sfx(Sfx::Select);
+    }
+    clicked
+}
+
+/// A value between the game's two arrows: the left one lowers it, the right one raises it.
+/// Returns how many steps to move: holding an arrow repeats, and the mouse wheel over the value
+/// steps too.
+pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) -> i32 {
+    let side = rect.height();
+    let alpha = if enabled { 1.0 } else { 0.4 };
+    let minus = Rect::from_min_size(rect.min, vec2(side, side));
+    let plus = Rect::from_min_size(pos2(rect.right() - side, rect.top()), vec2(side, side));
+    let middle = Rect::from_min_max(
+        pos2(minus.right(), rect.top()),
+        pos2(plus.left(), rect.bottom()),
+    );
+    field(ui, cx, rect, false, alpha);
+    let mut delta = 0;
+    let now = ui.input(|i| i.time);
+    for (cell, sign) in [(minus, -1), (plus, 1)] {
+        let cell_id = id.with(sign);
+        let response = ui.interact(cell, cell_id, sense(enabled));
+        let hovered = enabled && response.hovered();
+        if hovered {
+            cx.hover(cell_id);
+        }
+        let hot = lit(hovered);
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let arrow = Rect::from_center_size(
+            cell.center(),
+            vec2(side * 0.34, side * 0.56) * if pressed { 0.85 } else { 1.0 + hot * 0.12 },
+        );
+        cx.theme.pic(
+            ui.painter(),
+            Pic::Arrow,
+            arrow,
+            fade(mix(color::CHOSEN, Color32::WHITE, hot), alpha),
+            sign > 0,
+        );
+        if response.clicked() {
+            delta += sign;
+            cx.sfx(Sfx::Select);
+        }
+        // Holding the arrow repeats after a short pause.
+        let repeat_id = cell_id.with("repeat");
+        if pressed {
+            let next: f64 = ui
+                .ctx()
+                .data(|d| d.get_temp(repeat_id))
+                .unwrap_or(now + 0.45);
+            if now >= next {
+                delta += sign;
+                ui.ctx().data_mut(|d| d.insert_temp(repeat_id, now + 0.06));
+            } else {
+                ui.ctx().data_mut(|d| d.insert_temp(repeat_id, next));
+            }
+        } else {
+            ui.ctx().data_mut(|d| d.remove::<f64>(repeat_id));
+        }
+    }
+    let response = ui.interact(middle, id.with("value"), Sense::hover());
+    if enabled && response.hovered() {
+        let wheel = ui.input(|i| i.raw_scroll_delta.y);
+        if wheel != 0.0 {
+            delta += wheel.signum() as i32;
+        }
+    }
+    centered_text(ui, cx, middle, text, TEXT * cx.s, fade(color::TEXT, alpha));
+    delta
+}
+
+/// A read-only field showing a path, or a hint when nothing is chosen.
+pub fn path_box(ui: &Ui, cx: &Cx, rect: Rect, path: Option<&str>, hint: &str) {
+    field(ui, cx, rect, false, 1.0);
+    let pad = rect.height() * 0.42;
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + pad, rect.top()),
+        pos2(rect.right() - pad, rect.bottom()),
+    );
+    match path {
+        Some(path) => left_text(ui, cx, inner, path, TEXT * cx.s, color::TEXT),
+        None => left_text(ui, cx, inner, hint, TEXT * cx.s, color::FAINT),
+    }
+}
+
+/// The game's mark for a [`Check`]: a tick for good, a cross for bad, the "?" block (from the
+/// picture font) for a warning, a sparkle for a note. Drawn centred in `rect`.
+pub fn check_mark(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
+    let painter = ui.painter();
+    match check {
+        Check::Good(_) => {
+            cx.theme.pic(painter, Pic::Check, rect, color::GOOD, false);
+        }
+        Check::Bad(_) => {
+            cx.theme.pic(painter, Pic::Cross, rect, color::BAD, false);
+        }
+        Check::Warn(_) => {
+            if cx.theme.icon(painter, 'Z', rect.expand(rect.height() * 0.1), Color32::WHITE).is_none() {
+                cx.theme.pic(painter, Pic::Cross, rect, color::WARN, false);
+            }
+        }
+        Check::Empty | Check::Note(_) => {
+            cx.theme.pic(painter, Pic::Sparkle, rect, color::FAINT, false);
+        }
+    }
+}
+
+/// A [`check_mark`] and the sentence it carries.
+pub fn status_line(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
+    let side = (rect.height() * 0.8).min(18.0 * cx.s);
+    let mark = Rect::from_center_size(
+        pos2(rect.left() + side * 0.5, rect.center().y),
+        vec2(side, side),
+    );
+    check_mark(ui, cx, mark, check);
+    let text_rect = Rect::from_min_max(pos2(mark.right() + side * 0.5, rect.top()), rect.max);
+    let text = match check {
+        Check::Empty => color::FAINT,
+        Check::Note(_) => color::DIM,
+        Check::Good(_) => mix(color::GOOD, color::TEXT, 0.45),
+        Check::Warn(_) => mix(color::WARN, color::TEXT, 0.35),
+        Check::Bad(_) => mix(color::BAD, color::TEXT, 0.35),
+    };
+    left_text(ui, cx, text_rect, check.message(), SMALL * cx.s, text);
+}
+
+/// What a binding button is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindState {
+    Idle,
+    /// Waiting for the player to press something.
+    Listening,
+    /// The bound input is being held right now.
+    Held,
+}
+
+/// A field showing one binding. Returns (clicked, right-clicked).
+pub fn bind_button(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    state: BindState,
+) -> (bool, bool) {
+    let response = ui.interact(rect, id, Sense::click());
+    if response.hovered() {
+        cx.hover(id);
+    }
+    let held = state == BindState::Held;
+    let listening = state == BindState::Listening;
+    // While it waits for a press, its edge pulses.
+    let pulse = if listening {
+        0.5 + 0.5 * (cx.time as f32 * 6.0).sin()
+    } else {
+        0.0
+    };
+    let mut style = cx.field_style(response.hovered());
+    style.edge = fade(color::ORANGE, lit(response.hovered()).max(pulse));
+    if held {
+        style.top = color::CHOSEN;
+        style.bottom = color::CHOSEN;
+    }
+    cx.theme.game_box(ui.painter(), rect, style);
+    let unbound = label.is_empty();
+    let text = if listening {
+        color::GOLD
+    } else if held {
+        color::ON_ACCENT
+    } else if unbound {
+        color::FAINT
+    } else {
+        color::TEXT
+    };
+    let shown = if listening {
+        "Press..."
+    } else if unbound {
+        "Not bound"
+    } else {
+        label
+    };
+    centered_text(ui, cx, rect, shown, TEXT * cx.s, text);
+    let clicked = response.clicked();
+    let cleared = response.secondary_clicked();
+    if clicked {
+        cx.sfx(Sfx::Select);
+    } else if cleared {
+        cx.sfx(Sfx::Back);
+    }
+    (clicked, cleared)
+}
+
+/// A section heading in gold with the game's dotted rule under it in orange, fading out.
+pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
+    cx.theme.text_ink(
+        ui.painter(),
+        Face::Title,
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        rect.height() * 0.66,
+        cx.gold_ink(),
+    );
+    let rule = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - 2.0 * cx.s),
+        pos2(rect.right(), rect.bottom() + 2.0 * cx.s),
+    );
+    cx.theme.dotted_line(
+        ui.painter(),
+        rule,
+        fade(color::ORANGE, 0.9),
+        Color32::TRANSPARENT,
+    );
+}
+
+/// Shows how far a scrolled area has moved, at its right edge: the game's dotted rule as the
+/// track, an orange name plate as the handle, and the Star Bit bank's arrows above and below
+/// while there is more that way. Drawn only when there is more than fits.
+pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
+    let view = out.inner_rect;
+    let content = out.content_size.y;
+    if content <= view.height() + 1.0 {
+        return;
+    }
+    let s = cx.s;
+    let painter = ui.painter();
+    let width = 8.0 * s;
+    let arrow = vec2(22.0 * s, 18.0 * s);
+    let x = view.right() - arrow.x * 0.5;
+    let travel = (out.state.offset.y / (content - view.height())).clamp(0.0, 1.0);
+    let up = Rect::from_center_size(pos2(x, view.top() + arrow.y * 0.5), arrow);
+    let down = Rect::from_center_size(pos2(x, view.bottom() - arrow.y * 0.5), arrow);
+    let track = Rect::from_min_max(
+        pos2(x - 1.5 * s, up.bottom() + 4.0 * s),
+        pos2(x + 1.5 * s, down.top() - 4.0 * s),
+    );
+    let dots = fade(color::FAINT, 0.9);
+    cx.theme.dotted_line(painter, track, dots, dots);
+    let handle_height = (track.height() * view.height() / content).max(28.0 * s);
+    let top = track.top() + (track.height() - handle_height) * travel;
+    let handle = Rect::from_min_size(
+        pos2(x - width * 0.5, top),
+        vec2(width, handle_height),
+    );
+    let mut style = cx.plate_style(color::CHOSEN, width * 0.5);
+    style.shadow = Color32::from_black_alpha(90);
+    style.shadow_offset = vec2(1.0, 1.0) * s;
+    cx.theme.game_box(painter, handle, style);
+    let shown = |more: bool| if more { color::CHOSEN } else { fade(color::FAINT, 0.45) };
+    cx.theme.scroll_arrow(painter, up, true, shown(travel > 0.001));
+    cx.theme.scroll_arrow(painter, down, false, shown(travel < 0.999));
+}
+
+/// Walks down a column handing out row rectangles, and keeps count of the rows the keyboard and
+/// gamepad can stop on.
+pub struct Rows {
+    pub left: f32,
+    pub right: f32,
+    pub y: f32,
+    /// Interface scale.
+    pub s: f32,
+    /// Fraction of the width given to labels.
+    pub label_share: f32,
+    /// The row the keyboard or gamepad is on, when it is in this panel.
+    pub focus: Option<usize>,
+    /// Their sideways and select presses this frame, for that row.
+    pub nav: NavInput,
+    /// Rows they can stop on, drawn so far.
+    pub count: usize,
+    /// Where the row they are on was drawn.
+    pub focused_rect: Option<Rect>,
+    current: bool,
+}
+
+impl Rows {
+    pub fn new(area: Rect, s: f32) -> Rows {
+        Rows {
+            left: area.left(),
+            right: area.right(),
+            y: area.top(),
+            s,
+            label_share: 0.36,
+            focus: None,
+            nav: NavInput::default(),
+            count: 0,
+            focused_rect: None,
+            current: false,
+        }
+    }
+
+    pub fn with_focus(mut self, focus: Option<usize>, nav: NavInput) -> Rows {
+        self.focus = focus;
+        self.nav = NavInput {
+            up: false,
+            down: false,
+            back: false,
+            ..nav
+        };
+        self
+    }
+
+    /// A row the keyboard and gamepad can stop on, `height` tall (unscaled). Marked while they
+    /// are on it, and faintly lit while the pointer is over it.
+    pub fn row(&mut self, ui: &Ui, cx: &Cx, height: f32) -> Rect {
+        let rect = self.strip(height);
+        let index = self.count;
+        self.count += 1;
+        self.current = self.focus == Some(index);
+        let band = rect.expand2(vec2(12.0 * self.s, 3.0 * self.s));
+        if self.current {
+            self.focused_rect = Some(rect);
+            focus_band(ui, cx, band);
+        } else if ui.rect_contains_pointer(band) {
+            hover_band(ui, cx, band);
+        }
+        rect
+    }
+
+    /// The keyboard and gamepad presses for the row just handed out, when they are on it.
+    pub fn keys(&self) -> Option<NavInput> {
+        self.current.then_some(self.nav)
+    }
+
+    pub fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    /// A full-width strip `height` tall (unscaled), followed by a small gap.
+    pub fn strip(&mut self, height: f32) -> Rect {
+        let rect = Rect::from_min_max(
+            pos2(self.left, self.y),
+            pos2(self.right, self.y + height * self.s),
+        );
+        self.y = rect.bottom() + 8.0 * self.s;
+        rect
+    }
+
+    pub fn space(&mut self, height: f32) {
+        self.y += height * self.s;
+    }
+
+    pub fn heading(&mut self, ui: &Ui, cx: &Cx, text: &str) {
+        let rect = self.strip(34.0);
+        heading(ui, cx, rect, text);
+        self.space(6.0);
+    }
+
+    /// A row with `label` on the left; returns the area for its control on the right.
+    pub fn labeled(&mut self, ui: &Ui, cx: &Cx, label: &str, enabled: bool) -> Rect {
+        let rect = self.row(ui, cx, ROW);
+        let split = rect.left() + rect.width() * self.label_share;
+        let label_rect = Rect::from_min_max(
+            pos2(rect.left() + 8.0 * self.s, rect.top()),
+            pos2(split - 12.0 * self.s, rect.bottom()),
+        );
+        let color = if enabled {
+            color::TEXT
+        } else {
+            fade(color::TEXT, 0.4)
+        };
+        left_text(ui, cx, label_rect, label, TEXT * self.s, color);
+        Rect::from_min_max(pos2(split, rect.top()), rect.max)
+    }
+
+    /// A line of small explanatory text.
+    pub fn note(&mut self, ui: &Ui, cx: &Cx, text: &str, color: Color32) {
+        let rect = self.strip(22.0);
+        left_text(ui, cx, rect, text, SMALL * self.s, color);
+        self.y -= 4.0 * self.s;
+    }
+}

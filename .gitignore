@@ -1,0 +1,16 @@
+/target
+/extracted
+/generated
+*.wbfs
+*.iso
+*.rvz
+*.dol
+*.rel
+keys/
+common-key.bin
+/target-tools
+/game/code
+/game/target
+/game/nand
+/notes
+*.log

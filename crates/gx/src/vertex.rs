@@ -1,0 +1,453 @@
+//! Vertex loading: turns the game's packed vertex data (direct in the stream, or indices into
+//! arrays in memory) into one fixed layout the renderer's vertex shader reads.
+
+use crate::frame::Topology;
+use sb4_runtime::Mem;
+
+/// Command-processor register numbers the vertex loader reads.
+pub mod cp {
+    pub const MATRIX_INDEX_A: usize = 0x30;
+    pub const MATRIX_INDEX_B: usize = 0x40;
+    pub const VCD_LOW: usize = 0x50;
+    pub const VCD_HIGH: usize = 0x60;
+    pub const VAT_A: usize = 0x70;
+    pub const VAT_B: usize = 0x80;
+    pub const VAT_C: usize = 0x90;
+    pub const ARRAY_BASE: usize = 0xA0;
+    pub const ARRAY_STRIDE: usize = 0xB0;
+}
+
+/// One decoded vertex. Matrix indices are already resolved: per-vertex ones when the vertex
+/// has them, the current defaults otherwise. A vertex without colours is white.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub binormal: [f32; 3],
+    pub tangent: [f32; 3],
+    pub color: [[u8; 4]; 2],
+    pub texcoord: [[f32; 2]; 8],
+    /// Position matrix row, then texture matrix rows 0–7, then padding.
+    pub matrix: [u8; 12],
+}
+
+pub const VERTEX_SIZE: usize = std::mem::size_of::<Vertex>();
+const _: () = assert!(VERTEX_SIZE == 132);
+
+impl Vertex {
+    pub fn as_bytes(&self) -> &[u8] {
+        // Plain floats and bytes with no padding.
+        unsafe { std::slice::from_raw_parts((self as *const Vertex).cast::<u8>(), VERTEX_SIZE) }
+    }
+}
+
+/// How one attribute is stored.
+#[derive(Clone, Copy, Debug, Default)]
+struct Attr {
+    /// 0 absent, 1 direct, 2 8-bit index, 3 16-bit index.
+    desc: u32,
+    /// Component format: 0 u8, 1 s8, 2 u16, 3 s16, 4 f32. For colours, the colour format.
+    format: u32,
+    /// Components per element.
+    count: u32,
+    /// Fixed-point scale.
+    scale: f32,
+    /// Array number for indexed attributes.
+    array: usize,
+}
+
+impl Attr {
+    /// Bytes of one element stored directly.
+    fn element_size(&self, color: bool) -> usize {
+        if color {
+            match self.format {
+                0 | 3 => 2,
+                1 | 4 => 3,
+                _ => 4,
+            }
+        } else {
+            self.count as usize * component_size(self.format)
+        }
+    }
+
+    /// Bytes this attribute takes in the vertex stream.
+    fn stream_size(&self, color: bool, indices: usize) -> usize {
+        match self.desc {
+            0 => 0,
+            1 => self.element_size(color),
+            2 => indices,
+            _ => 2 * indices,
+        }
+    }
+}
+
+fn component_size(format: u32) -> usize {
+    match format {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        _ => 4,
+    }
+}
+
+fn read_component(b: &[u8], format: u32, scale: f32) -> f32 {
+    match format {
+        0 => b[0] as f32 * scale,
+        1 => b[0] as i8 as f32 * scale,
+        2 => u16::from_be_bytes([b[0], b[1]]) as f32 * scale,
+        3 => i16::from_be_bytes([b[0], b[1]]) as f32 * scale,
+        _ => f32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+    }
+}
+
+fn read_color(b: &[u8], format: u32) -> [u8; 4] {
+    let x5 = |v: u16| ((v << 3) | (v >> 2)) as u8;
+    let x6 = |v: u32| ((v << 2) | (v >> 4)) as u8;
+    match format {
+        0 => {
+            let v = u16::from_be_bytes([b[0], b[1]]);
+            [x5(v >> 11), ((v >> 5 & 0x3F) << 2 | (v >> 9 & 3)) as u8, x5(v & 0x1F), 255]
+        }
+        1 | 2 => [b[0], b[1], b[2], 255],
+        3 => {
+            let v = u16::from_be_bytes([b[0], b[1]]);
+            let n = |s: u16| ((v >> s) & 0xF) as u8 * 0x11;
+            [n(12), n(8), n(4), n(0)]
+        }
+        4 => {
+            let v = u32::from_be_bytes([0, b[0], b[1], b[2]]);
+            [x6(v >> 18 & 0x3F), x6(v >> 12 & 0x3F), x6(v >> 6 & 0x3F), x6(v & 0x3F)]
+        }
+        _ => [b[0], b[1], b[2], b[3]],
+    }
+}
+
+/// The vertex layout for one draw, from the current descriptors and attribute tables.
+#[derive(Clone, Debug)]
+pub struct Loader {
+    position_matrix: bool,
+    texture_matrix: [bool; 8],
+    position: Attr,
+    normal: Attr,
+    /// With normal/binormal/tangent, each vector has its own index.
+    normal_three_indices: bool,
+    colors: [Attr; 2],
+    texcoords: [Attr; 8],
+    default_matrix: [u8; 9],
+    /// Bytes per vertex in the stream.
+    pub size: usize,
+}
+
+impl Loader {
+    pub fn new(cp_regs: &[u32; 256], vat: usize) -> Loader {
+        let low = cp_regs[cp::VCD_LOW];
+        let high = cp_regs[cp::VCD_HIGH];
+        let a = cp_regs[cp::VAT_A + vat];
+        let b = cp_regs[cp::VAT_B + vat];
+        let c = cp_regs[cp::VAT_C + vat];
+        let byte_dequant = (a >> 30) & 1 != 0;
+        let scale = |format: u32, shift: u32| -> f32 {
+            match format {
+                0 | 1 if !byte_dequant => 1.0,
+                0..=3 => 1.0 / (1u32 << (shift & 31).min(31)) as f32,
+                _ => 1.0,
+            }
+        };
+
+        let position = Attr {
+            desc: (low >> 9) & 3,
+            format: (a >> 1) & 7,
+            count: if a & 1 != 0 { 3 } else { 2 },
+            scale: scale((a >> 1) & 7, (a >> 4) & 0x1F),
+            array: 0,
+        };
+        let normal_format = (a >> 10) & 7;
+        let normal_scale = match normal_format {
+            0 => 1.0 / 128.0,
+            1 => 1.0 / 64.0,
+            2 => 1.0 / 32768.0,
+            3 => 1.0 / 16384.0,
+            _ => 1.0,
+        };
+        let nbt = (a >> 9) & 1 != 0;
+        let normal = Attr { desc: (low >> 11) & 3, format: normal_format, count: if nbt { 9 } else { 3 }, scale: normal_scale, array: 1 };
+        let colors = [
+            Attr { desc: (low >> 13) & 3, format: (a >> 14) & 7, count: 4, scale: 1.0, array: 2 },
+            Attr { desc: (low >> 15) & 3, format: (a >> 18) & 7, count: 4, scale: 1.0, array: 3 },
+        ];
+        // (two-component flag, format, shift) for each texture coordinate set.
+        let tex: [(u32, u32, u32); 8] = [
+            (a >> 21, a >> 22, a >> 25),
+            (b, b >> 1, b >> 4),
+            (b >> 9, b >> 10, b >> 13),
+            (b >> 18, b >> 19, b >> 22),
+            (b >> 27, b >> 28, c),
+            (c >> 5, c >> 6, c >> 9),
+            (c >> 14, c >> 15, c >> 18),
+            (c >> 23, c >> 24, c >> 27),
+        ];
+        let texcoords = std::array::from_fn(|i| {
+            let (two, format, shift) = tex[i];
+            let format = format & 7;
+            Attr {
+                desc: (high >> (2 * i)) & 3,
+                format,
+                count: if two & 1 != 0 { 2 } else { 1 },
+                scale: scale(format, shift & 0x1F),
+                array: 4 + i,
+            }
+        });
+
+        let ma = cp_regs[cp::MATRIX_INDEX_A];
+        let mb = cp_regs[cp::MATRIX_INDEX_B];
+        let mut default_matrix = [0u8; 9];
+        default_matrix[0] = (ma & 0x3F) as u8;
+        for i in 0..4 {
+            default_matrix[1 + i] = ((ma >> (6 + 6 * i)) & 0x3F) as u8;
+            default_matrix[5 + i] = ((mb >> (6 * i)) & 0x3F) as u8;
+        }
+
+        let position_matrix = low & 1 != 0;
+        let texture_matrix = std::array::from_fn(|i| (low >> (1 + i)) & 1 != 0);
+        let normal_three_indices = nbt && (a >> 31) != 0;
+
+        let mut size = position_matrix as usize + texture_matrix.iter().filter(|&&t| t).count();
+        size += position.stream_size(false, 1);
+        size += normal.stream_size(false, if normal_three_indices { 3 } else { 1 });
+        size += colors.iter().map(|c| c.stream_size(true, 1)).sum::<usize>();
+        size += texcoords.iter().map(|t| t.stream_size(false, 1)).sum::<usize>();
+
+        Loader { position_matrix, texture_matrix, position, normal, normal_three_indices, colors, texcoords, default_matrix, size }
+    }
+
+    /// Element bytes for an attribute: from the stream, or from its array in memory.
+    /// Returns the bytes and advances `at` past what the stream held.
+    fn fetch<'a>(
+        &self,
+        attr: &Attr,
+        element: usize,
+        data: &'a [u8],
+        at: &mut usize,
+        cp_regs: &[u32; 256],
+        mem: Mem,
+        scratch: &'a mut [u8; 64],
+    ) -> &'a [u8] {
+        match attr.desc {
+            1 => {
+                let bytes = &data[*at..*at + element];
+                *at += element;
+                bytes
+            }
+            2 | 3 => {
+                let index = if attr.desc == 2 {
+                    data[*at] as u32
+                } else {
+                    u16::from_be_bytes([data[*at], data[*at + 1]]) as u32
+                };
+                *at += if attr.desc == 2 { 1 } else { 2 };
+                let base = cp_regs[cp::ARRAY_BASE + attr.array] & 0x3FFF_FFFF;
+                let stride = cp_regs[cp::ARRAY_STRIDE + attr.array] & 0xFF;
+                let addr = base.wrapping_add(index * stride);
+                match mem.bytes(addr, element as u32) {
+                    Some(b) => b,
+                    None => {
+                        scratch[..element].fill(0);
+                        &scratch[..element]
+                    }
+                }
+            }
+            _ => &[],
+        }
+    }
+
+    /// Decodes `count` vertices from `data` (which holds exactly `count * size` bytes),
+    /// appending them to `out`.
+    pub fn decode(&self, data: &[u8], count: usize, cp_regs: &[u32; 256], mem: Mem, out: &mut Vec<u8>) {
+        out.reserve(count * VERTEX_SIZE);
+        let mut scratch = [0u8; 64];
+        for n in 0..count {
+            let data = &data[n * self.size..(n + 1) * self.size];
+            let mut at = 0;
+            let mut v = Vertex { color: [[255; 4]; 2], ..Vertex::default() };
+            v.matrix[..9].copy_from_slice(&self.default_matrix);
+            if self.position_matrix {
+                v.matrix[0] = data[at] & 0x3F;
+                at += 1;
+            }
+            for i in 0..8 {
+                if self.texture_matrix[i] {
+                    v.matrix[1 + i] = data[at] & 0x3F;
+                    at += 1;
+                }
+            }
+
+            let p = &self.position;
+            let size = p.element_size(false);
+            let b = self.fetch(p, size, data, &mut at, cp_regs, mem, &mut scratch);
+            if !b.is_empty() {
+                let cs = component_size(p.format);
+                for i in 0..p.count as usize {
+                    v.position[i] = read_component(&b[i * cs..], p.format, p.scale);
+                }
+            }
+
+            let nrm = &self.normal;
+            if nrm.desc != 0 {
+                let cs = component_size(nrm.format);
+                let mut vectors = [[0f32; 3]; 3];
+                if self.normal_three_indices && nrm.desc >= 2 {
+                    // Three indices: the k-th picks vector k of its own array element.
+                    for (k, vector) in vectors.iter_mut().enumerate() {
+                        let b = self.fetch(nrm, 9 * cs, data, &mut at, cp_regs, mem, &mut scratch);
+                        for i in 0..3 {
+                            vector[i] = read_component(&b[(3 * k + i) * cs..], nrm.format, nrm.scale);
+                        }
+                    }
+                } else {
+                    let b = self.fetch(nrm, nrm.element_size(false), data, &mut at, cp_regs, mem, &mut scratch);
+                    for (k, vector) in vectors.iter_mut().enumerate().take(nrm.count as usize / 3) {
+                        for i in 0..3 {
+                            vector[i] = read_component(&b[(3 * k + i) * cs..], nrm.format, nrm.scale);
+                        }
+                    }
+                }
+                v.normal = vectors[0];
+                v.binormal = vectors[1];
+                v.tangent = vectors[2];
+            }
+
+            for (i, col) in self.colors.iter().enumerate() {
+                if col.desc != 0 {
+                    let b = self.fetch(col, col.element_size(true), data, &mut at, cp_regs, mem, &mut scratch);
+                    v.color[i] = read_color(b, col.format);
+                }
+            }
+
+            for (i, t) in self.texcoords.iter().enumerate() {
+                if t.desc != 0 {
+                    let cs = component_size(t.format);
+                    let b = self.fetch(t, t.element_size(false), data, &mut at, cp_regs, mem, &mut scratch);
+                    for k in 0..t.count as usize {
+                        v.texcoord[i][k] = read_component(&b[k * cs..], t.format, t.scale);
+                    }
+                }
+            }
+            out.extend_from_slice(v.as_bytes());
+        }
+    }
+}
+
+/// Appends indices that draw `count` vertices starting at `base` as primitive `kind` (bits 3–5
+/// of the draw command), and returns the topology they use.
+pub fn primitive_indices(kind: u8, base: u32, count: u32, out: &mut Vec<u32>) -> Topology {
+    match kind {
+        // Quads (both encodings).
+        0 | 1 => {
+            for q in 0..count / 4 {
+                let v = base + 4 * q;
+                out.extend([v, v + 1, v + 2, v, v + 2, v + 3]);
+            }
+            Topology::Triangles
+        }
+        2 => {
+            out.extend(base..base + count / 3 * 3);
+            Topology::Triangles
+        }
+        3 => {
+            for i in 0..count.saturating_sub(2) {
+                let v = base + i;
+                if i % 2 == 0 {
+                    out.extend([v, v + 1, v + 2]);
+                } else {
+                    out.extend([v + 1, v, v + 2]);
+                }
+            }
+            Topology::Triangles
+        }
+        4 => {
+            for i in 1..count.saturating_sub(1) {
+                out.extend([base, base + i, base + i + 1]);
+            }
+            Topology::Triangles
+        }
+        5 => {
+            out.extend(base..base + count / 2 * 2);
+            Topology::Lines
+        }
+        6 => {
+            for i in 0..count.saturating_sub(1) {
+                out.extend([base + i, base + i + 1]);
+            }
+            Topology::Lines
+        }
+        _ => {
+            out.extend(base..base + count);
+            Topology::Points
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vertices(bytes: &[u8]) -> Vec<Vertex> {
+        bytes
+            .chunks(VERTEX_SIZE)
+            .map(|c| unsafe { std::ptr::read_unaligned(c.as_ptr().cast::<Vertex>()) })
+            .collect()
+    }
+
+    #[test]
+    fn direct_attributes_decode() {
+        let mut cp = [0u32; 256];
+        // Position matrix index, direct xyz s16 with 4 fraction bits, direct RGBA8 colour,
+        // direct st u8 texture coordinate with 7 fraction bits.
+        cp[cp::VCD_LOW] = 1 | 1 << 9 | 1 << 13;
+        cp[cp::VCD_HIGH] = 1;
+        cp[cp::VAT_A] = 1 | 3 << 1 | 4 << 4 | 5 << 14 | 1 << 21 | 7 << 25 | 1 << 30;
+        let loader = Loader::new(&cp, 0);
+        assert_eq!(loader.size, 1 + 6 + 4 + 2);
+        let data = [6u8, 0x00, 0x10, 0xFF, 0xE0, 0x00, 0x08, 1, 2, 3, 4, 128, 64];
+        let mut out = Vec::new();
+        loader.decode(&data, 1, &cp, Mem::new(), &mut out);
+        let v = vertices(&out)[0];
+        assert_eq!(v.matrix[0], 6);
+        assert_eq!(v.position, [1.0, -2.0, 0.5]);
+        assert_eq!(v.color[0], [1, 2, 3, 4]);
+        assert_eq!(v.color[1], [255; 4]);
+        assert_eq!(v.texcoord[0], [1.0, 0.5]);
+    }
+
+    #[test]
+    fn indexed_attributes_read_arrays() {
+        let mem = Mem::new();
+        let mut cp = [0u32; 256];
+        cp[cp::VCD_LOW] = 2 << 9; // 8-bit position index
+        cp[cp::VAT_A] = 1 | 4 << 1; // xyz f32
+        cp[cp::ARRAY_BASE] = 0x0000_2000;
+        cp[cp::ARRAY_STRIDE] = 12;
+        let mut array = Vec::new();
+        for f in [0.0f32, 0.0, 0.0, 1.0, 2.0, 3.0] {
+            array.extend(f.to_be_bytes());
+        }
+        mem.write_bytes(0x8000_2000, &array);
+        let loader = Loader::new(&cp, 0);
+        let mut out = Vec::new();
+        loader.decode(&[1], 1, &cp, mem, &mut out);
+        assert_eq!(vertices(&out)[0].position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn primitives_become_lists() {
+        let mut out = Vec::new();
+        assert_eq!(primitive_indices(0, 10, 4, &mut out), Topology::Triangles);
+        assert_eq!(out, [10, 11, 12, 10, 12, 13]);
+        out.clear();
+        primitive_indices(3, 0, 5, &mut out);
+        assert_eq!(out, [0, 1, 2, 2, 1, 3, 2, 3, 4]);
+        out.clear();
+        primitive_indices(4, 0, 4, &mut out);
+        assert_eq!(out, [0, 1, 2, 0, 2, 3]);
+    }
+}

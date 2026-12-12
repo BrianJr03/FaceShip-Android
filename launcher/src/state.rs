@@ -1,0 +1,890 @@
+//! What the launcher knows and is doing, apart from drawing: the settings being edited, which
+//! screen is up, where the menu cursor is, and any prompt in progress.
+
+use crate::capture::Pads;
+use crate::gamefiles::GameChecks;
+use crate::monitors::Monitor;
+use eframe::egui::{Id, Rect};
+use sb4_settings::{Action, InputBind, Settings, SettingsError};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Screen {
+    /// The main menu.
+    Home,
+    /// Where the game files are, and what was read from them.
+    Files,
+    Settings,
+    /// The game's music to play in the launcher.
+    Music,
+}
+
+impl Screen {
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Looks a screen (and for settings, a page) up by the name used on the command line.
+    pub fn from_name(name: &str) -> Option<(Screen, Option<Tab>)> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "home" | "title" | "main" => (Screen::Home, None),
+            "game" | "files" | "game-files" => (Screen::Files, None),
+            "music" | "jukebox" => (Screen::Music, None),
+            "settings" => (Screen::Settings, None),
+            other => (Screen::Settings, Some(Tab::from_name(other)?)),
+        })
+    }
+}
+
+/// The pages of the settings screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Display,
+    Graphics,
+    Audio,
+    Controls,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Display => "Display",
+            Tab::Graphics => "Graphics",
+            Tab::Audio => "Audio",
+            Tab::Controls => "Controls",
+        }
+    }
+
+    /// Looks a page up by the name used on the command line.
+    pub fn from_name(name: &str) -> Option<Tab> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "display" => Tab::Display,
+            "graphics" => Tab::Graphics,
+            "audio" => Tab::Audio,
+            "controls" | "input" => Tab::Controls,
+            _ => return None,
+        })
+    }
+}
+
+/// Which side of a screen the arrow keys and the gamepad move through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    /// The big menu on the left.
+    Menu,
+    /// The rows of the panel on the right.
+    Panel,
+}
+
+/// Seconds after the last change before settings are written by themselves.
+pub const AUTOSAVE_SECONDS: f64 = 0.6;
+
+/// Seconds each world's sky stays behind the screens, and how long one takes to blend into the
+/// next.
+pub const SKY_SECONDS: f64 = 10.0;
+pub const SKY_FADE: f64 = 2.0;
+
+/// Which world's sky is behind the screens: the one blending in, the one it replaces, and when
+/// the blend began.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sky {
+    pub from: usize,
+    pub to: usize,
+    pub since: f64,
+}
+
+impl Sky {
+    /// How far the newer sky has blended in, 0 to 1.
+    pub fn blend(&self, now: f64) -> f32 {
+        ((now - self.since) / SKY_FADE).clamp(0.0, 1.0) as f32
+    }
+
+    /// Starts blending to world `index` (counting from 0) unless it is already showing.
+    pub fn show(&mut self, index: usize, now: f64) {
+        if index != self.to {
+            self.from = self.to;
+            self.to = index;
+            self.since = now;
+        }
+    }
+
+    /// Every [`SKY_SECONDS`], blends to another of the `count` worlds, picked at random.
+    pub fn advance(&mut self, now: f64, count: usize) {
+        if count == 0 || now - self.since < SKY_SECONDS {
+            return;
+        }
+        if count == 1 {
+            self.show(0, now);
+            return;
+        }
+        // A world other than the one showing, chosen by mixing the time's bits.
+        let mut x = now.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        let others = (x % (count as u64 - 1)) as usize;
+        let next = (self.to.min(count - 1) + 1 + others) % count;
+        self.show(next, now);
+    }
+}
+
+/// Which path a file dialog is choosing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PathTarget {
+    ExtractedDir,
+    DiscImage,
+    CommonKey,
+}
+
+/// An open drop-down list.
+pub struct Popup {
+    pub id: Id,
+    /// The button the list hangs from.
+    pub anchor: Rect,
+    pub items: Vec<String>,
+    pub selected: Option<usize>,
+    /// The line the keyboard or gamepad is on.
+    pub cursor: usize,
+    /// When it opened: the press that opened it must not also pick from it.
+    pub opened_at: f64,
+}
+
+/// A message the player must dismiss.
+pub struct Modal {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKind {
+    Keyboard,
+    Gamepad,
+}
+
+/// A "press a key or button" prompt in progress.
+pub struct Capture {
+    pub kind: CaptureKind,
+    pub action: Action,
+    pub started: f64,
+    /// Keyboard only: every key and button has been released since the prompt opened, so the
+    /// click that opened it is not taken as the binding.
+    pub armed: bool,
+    /// The prompt has just opened and stale gamepad presses must still be thrown away.
+    pub fresh: bool,
+}
+
+/// Seconds a capture prompt waits before giving up.
+pub const CAPTURE_SECONDS: f64 = 6.0;
+
+pub struct State {
+    pub settings: Settings,
+    /// The settings as last written to disk, to tell whether there are unsaved changes.
+    pub saved: Settings,
+    pub settings_path: PathBuf,
+    pub screen: Screen,
+    pub tab: Tab,
+    pub checks: GameChecks,
+    pub monitors: Vec<Monitor>,
+    pub audio_devices: Vec<String>,
+    pub popup: Option<Popup>,
+    /// The item picked from a drop-down list, waiting for the control that opened it.
+    pub popup_result: Option<(Id, usize)>,
+    pub modal: Option<Modal>,
+    /// A short message and the time it disappears.
+    pub toast: Option<(String, f64)>,
+    pub capture: Option<Capture>,
+    /// A file dialog running on its own thread.
+    pub dialog: Option<(PathTarget, Receiver<Option<PathBuf>>)>,
+    /// Where the game program is expected: next to the launcher.
+    pub game_exe: PathBuf,
+    pub game_built: bool,
+    /// The look is being read from the game files right now.
+    pub look_loading: bool,
+    /// When the screen last changed, for the transition.
+    pub screen_changed: f64,
+    /// The world sky behind the screens.
+    pub sky: Sky,
+    /// The menu cursor of each screen.
+    pub cursors: [usize; 4],
+    pub focus: Focus,
+    /// The panel row the keyboard or gamepad is on, and how many rows the panel had last frame.
+    pub row: usize,
+    pub row_count: usize,
+    /// The row must be scrolled into view.
+    pub row_moved: bool,
+    /// On the controls page: the keyboard (0) or gamepad (1) column.
+    pub bind_column: usize,
+    /// For writing settings by themselves: what they were last frame, when they last changed,
+    /// and when they were last written.
+    last_seen: Settings,
+    changed_at: f64,
+    pub saved_at: Option<f64>,
+    // Requests the app shell acts on after drawing.
+    pub want_play: bool,
+    pub want_quit: bool,
+    pub want_reload_look: bool,
+    /// Music to switch to: a stream under `files/`, or empty for the title music.
+    pub want_track: Option<String>,
+}
+
+/// File name of the game program the launcher starts.
+pub fn game_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "sb4-game.exe"
+    } else {
+        "sb4-game"
+    }
+}
+
+/// Where the game program is, or where it is expected. A release puts it beside the launcher;
+/// in a development checkout the launcher is in `target/<profile>` and the game builds into
+/// its own workspace at `game/target/<profile>`.
+pub fn find_game_exe(launcher_dir: &std::path::Path) -> PathBuf {
+    let beside = launcher_dir.join(game_exe_name());
+    let profile = launcher_dir
+        .file_name()
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let checkout = launcher_dir.parent().and_then(|target| target.parent());
+    let mut candidates = vec![beside.clone()];
+    if let Some(root) = checkout {
+        candidates.push(
+            root.join("game")
+                .join("target")
+                .join(&profile)
+                .join(game_exe_name()),
+        );
+        candidates.push(
+            root.join("game")
+                .join("target")
+                .join("release")
+                .join(game_exe_name()),
+        );
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or(beside)
+}
+
+/// In a development checkout, the folder the tools extract the disc into (`extracted/` at the
+/// checkout root), when it holds a usable game. Lets a first run start with the game's look
+/// without anyone having to browse for the folder.
+pub fn find_checkout_game_folder(launcher_dir: &std::path::Path) -> Option<PathBuf> {
+    let root = launcher_dir.parent()?.parent()?;
+    let folder = root.join("extracted");
+    crate::gamefiles::check_extracted_dir(Some(&folder))
+        .is_usable()
+        .then_some(folder)
+}
+
+impl State {
+    pub fn new(settings_path: PathBuf) -> State {
+        let settings = Settings::load_or_default_from(&settings_path);
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let game_exe = find_game_exe(&exe_dir);
+        State {
+            checks: GameChecks::run(&settings.game),
+            saved: settings.clone(),
+            last_seen: settings.clone(),
+            settings,
+            settings_path,
+            screen: Screen::Home,
+            tab: Tab::Display,
+            sky: Sky {
+                from: 0,
+                to: 0,
+                since: -SKY_FADE,
+            },
+            cursors: [0; 4],
+            focus: Focus::Menu,
+            row: 0,
+            row_count: 0,
+            row_moved: false,
+            bind_column: 0,
+            changed_at: 0.0,
+            saved_at: None,
+            want_track: None,
+            monitors: crate::monitors::enumerate(),
+            audio_devices: Vec::new(),
+            popup: None,
+            popup_result: None,
+            modal: None,
+            toast: None,
+            capture: None,
+            dialog: None,
+            game_built: game_exe.is_file(),
+            game_exe,
+            look_loading: false,
+            screen_changed: 0.0,
+            want_play: false,
+            want_quit: false,
+            want_reload_look: false,
+        }
+    }
+
+    /// When no game files have been chosen yet and the launcher runs from a development
+    /// checkout that has an extracted game, starts with that folder filled in (not yet saved).
+    pub fn adopt_checkout_game_folder(&mut self) {
+        if self.settings.game.source().is_some() {
+            return;
+        }
+        let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        else {
+            return;
+        };
+        if let Some(folder) = find_checkout_game_folder(&dir) {
+            self.set_path(PathTarget::ExtractedDir, Some(folder));
+        }
+    }
+
+    /// Writes the game folder now in the settings to the settings file straight away, leaving
+    /// any other unsaved change alone, so the next start finds the game without asking.
+    pub fn remember_game_folder(&mut self) {
+        let mut on_disk = self.saved.clone();
+        on_disk.game.extracted_dir = self.settings.game.extracted_dir.clone();
+        if on_disk.save_to(&self.settings_path).is_ok() {
+            self.saved = on_disk;
+        }
+    }
+
+    /// Points the display settings at the primary monitor and its desktop resolution.
+    pub fn use_desktop_resolution(&mut self) {
+        let Some(monitor) = self.monitors.first() else {
+            return;
+        };
+        let display = &mut self.settings.display;
+        display.monitor = 0;
+        display.monitor_name = monitor.device.clone();
+        display.width = monitor.current.width;
+        display.height = monitor.current.height;
+        display.refresh_rate = 0;
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.settings != self.saved
+    }
+
+    /// Writes the settings file.
+    pub fn save(&mut self) -> Result<(), SettingsError> {
+        self.settings.sanitize();
+        self.settings.save_to(&self.settings_path)?;
+        self.saved = self.settings.clone();
+        self.last_seen = self.settings.clone();
+        Ok(())
+    }
+
+    /// Writes the settings by themselves a moment after the last change, unless something is
+    /// still being changed (`busy`: a slider held, a prompt or list open). Returns true when it
+    /// wrote them.
+    pub fn autosave(&mut self, now: f64, busy: bool) -> bool {
+        if self.settings != self.last_seen {
+            self.last_seen = self.settings.clone();
+            self.changed_at = now;
+        }
+        if !self.dirty() || busy || now - self.changed_at < AUTOSAVE_SECONDS {
+            return false;
+        }
+        match self.save() {
+            Ok(()) => {
+                self.saved_at = Some(now);
+                true
+            }
+            Err(e) => {
+                // Say so once, and try again a little later.
+                self.changed_at = now + 10.0;
+                self.show_toast(format!("Couldn't save settings: {e}"), now);
+                false
+            }
+        }
+    }
+
+    /// The menu cursor of the screen that is up.
+    pub fn cursor(&mut self) -> &mut usize {
+        &mut self.cursors[self.screen.index()]
+    }
+
+    /// Moves the keyboard and gamepad into the panel's rows, starting at the top.
+    pub fn enter_panel(&mut self) {
+        self.focus = Focus::Panel;
+        self.row = 0;
+        self.row_moved = true;
+    }
+
+    /// Moves the panel row by `delta`, staying within the rows the panel has.
+    pub fn move_row(&mut self, delta: i32) {
+        let last = self.row_count.saturating_sub(1) as i32;
+        self.row = (self.row as i32 + delta).clamp(0, last) as usize;
+        self.row_moved = true;
+    }
+
+    /// Does everything Play needs short of starting the program: re-checks the game files,
+    /// saves the settings, and makes sure the game program exists. Returns the program to start,
+    /// or shows a message saying what is missing and returns `None`.
+    pub fn prepare_play(&mut self, now: f64) -> Option<PathBuf> {
+        self.want_play = false;
+        self.refresh_checks();
+        if !self.checks.ready() {
+            let summary = self.checks.summary();
+            self.show_modal(
+                "Game files needed",
+                vec![
+                    summary,
+                    "Choose them on the Game Files screen, then press Play again.".into(),
+                ],
+            );
+            self.go(Screen::Files, now);
+            return None;
+        }
+        if let Err(e) = self.save() {
+            self.show_modal("Couldn't save settings", vec![e.to_string()]);
+            return None;
+        }
+        if !self.game_exe.is_file() {
+            self.show_modal(
+                "Game not built yet",
+                vec![
+                    "The game program hasn't been built yet, so there is nothing to start.".into(),
+                    "Your settings are saved and will be used once it exists.".into(),
+                    format!("Expected: {}", self.game_exe.display()),
+                ],
+            );
+            return None;
+        }
+        Some(self.game_exe.clone())
+    }
+
+    pub fn show_toast(&mut self, text: impl Into<String>, now: f64) {
+        self.toast = Some((text.into(), now + 3.5));
+    }
+
+    pub fn show_modal(&mut self, title: &str, lines: Vec<String>) {
+        self.popup = None;
+        self.modal = Some(Modal {
+            title: title.to_string(),
+            lines,
+        });
+    }
+
+    pub fn go(&mut self, screen: Screen, now: f64) {
+        if self.screen != screen {
+            self.screen = screen;
+            self.screen_changed = now;
+            self.popup = None;
+            self.focus = Focus::Menu;
+            self.row = 0;
+        }
+    }
+
+    pub fn refresh_checks(&mut self) {
+        self.checks = GameChecks::run(&self.settings.game);
+        // The game may be built while the launcher is open; look again where it could appear.
+        if !self.game_exe.is_file() {
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
+                let found = find_game_exe(&dir);
+                if found.is_file() {
+                    self.game_exe = found;
+                }
+            }
+        }
+        self.game_built = self.game_exe.is_file();
+    }
+
+    /// Sets one of the game paths and re-checks them.
+    pub fn set_path(&mut self, target: PathTarget, path: Option<PathBuf>) {
+        let game = &mut self.settings.game;
+        match target {
+            PathTarget::ExtractedDir => {
+                game.extracted_dir = path;
+                self.want_reload_look = true;
+            }
+            PathTarget::DiscImage => game.disc_image = path,
+            PathTarget::CommonKey => game.common_key = path,
+        }
+        self.refresh_checks();
+    }
+
+    pub fn path(&self, target: PathTarget) -> Option<&PathBuf> {
+        let game = &self.settings.game;
+        match target {
+            PathTarget::ExtractedDir => game.extracted_dir.as_ref(),
+            PathTarget::DiscImage => game.disc_image.as_ref(),
+            PathTarget::CommonKey => game.common_key.as_ref(),
+        }
+    }
+
+    /// Opens the system file dialog for `target` on its own thread, so the window keeps drawing.
+    pub fn browse(&mut self, target: PathTarget) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let start = self
+            .path(target)
+            .and_then(|p| {
+                if p.is_dir() {
+                    Some(p.clone())
+                } else {
+                    p.parent().map(|d| d.to_path_buf())
+                }
+            })
+            .filter(|d| d.is_dir());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            let picked = match target {
+                PathTarget::ExtractedDir => dialog
+                    .set_title("Choose your extracted game folder")
+                    .pick_folder(),
+                PathTarget::DiscImage => dialog
+                    .set_title("Choose your disc image")
+                    .add_filter("Disc images", &["wbfs", "iso", "rvz", "wia", "ciso"])
+                    .add_filter("All files", &["*"])
+                    .pick_file(),
+                PathTarget::CommonKey => dialog
+                    .set_title("Choose your common key file")
+                    .add_filter("Key files", &["bin", "key"])
+                    .add_filter("All files", &["*"])
+                    .pick_file(),
+            };
+            let _ = tx.send(picked);
+        });
+        self.dialog = Some((target, rx));
+    }
+
+    /// Takes the file dialog's answer once it has one.
+    pub fn poll_dialog(&mut self) {
+        let Some((target, rx)) = &self.dialog else {
+            return;
+        };
+        let target = *target;
+        match rx.try_recv() {
+            Ok(picked) => {
+                self.dialog = None;
+                if let Some(path) = picked {
+                    self.set_path(target, Some(path));
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.dialog = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Advances a "press a key or button" prompt. `held` is what the keyboard and mouse are
+    /// holding this frame.
+    pub fn update_capture(&mut self, now: f64, held: &[InputBind], pads: &mut Pads) {
+        let Some(capture) = &mut self.capture else {
+            // Presses made while no prompt is open must not be waiting when one opens.
+            pads.clear_pressed();
+            return;
+        };
+        if capture.fresh {
+            pads.clear_pressed();
+            capture.fresh = false;
+        }
+        if now - capture.started > CAPTURE_SECONDS {
+            self.capture = None;
+            return;
+        }
+        let action = capture.action;
+        let stolen = match capture.kind {
+            CaptureKind::Keyboard => {
+                if !capture.armed {
+                    capture.armed = held.is_empty();
+                    return;
+                }
+                let Some(&bind) = held.first() else { return };
+                self.settings.input.keyboard.assign(action, bind)
+            }
+            CaptureKind::Gamepad => {
+                let Some(bind) = pads.take_pressed() else {
+                    return;
+                };
+                self.settings.input.gamepad.assign(action, bind)
+            }
+        };
+        self.capture = None;
+        if let Some(other) = stolen.first() {
+            self.show_toast(
+                format!("{} used that input and is now unbound", other.label()),
+                now,
+            );
+        }
+    }
+
+    pub fn start_capture(&mut self, kind: CaptureKind, action: Action, now: f64) {
+        self.popup = None;
+        self.capture = Some(Capture {
+            kind,
+            action,
+            started: now,
+            armed: false,
+            fresh: true,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sb4_settings::{Key, MouseButton};
+
+    fn state(name: &str) -> State {
+        let path = std::env::temp_dir()
+            .join(format!("sb4-launcher-state-{}-{name}", std::process::id()))
+            .join("settings.toml");
+        let _ = std::fs::remove_file(&path);
+        State::new(path)
+    }
+
+    #[test]
+    fn save_writes_the_file_and_clears_dirty() {
+        let mut s = state("save");
+        assert!(!s.dirty());
+        s.settings.graphics.msaa = 8;
+        assert!(s.dirty());
+        s.save().unwrap();
+        assert!(!s.dirty());
+        assert_eq!(
+            Settings::load_from(&s.settings_path).unwrap().graphics.msaa,
+            8
+        );
+        // A fresh state reads what was saved.
+        assert_eq!(
+            State::new(s.settings_path.clone()).settings.graphics.msaa,
+            8
+        );
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn keyboard_capture_waits_for_release_then_takes_the_first_input() {
+        let mut s = state("kb");
+        let mut pads = Pads::new();
+        let click = InputBind::Mouse(MouseButton::Left);
+        let q = InputBind::Key(Key::KeyQ);
+        s.start_capture(CaptureKind::Keyboard, Action::A, 10.0);
+
+        // The click that opened the prompt is still held: it must not become the binding.
+        s.update_capture(10.0, &[click], &mut pads);
+        assert!(s.capture.is_some());
+        s.update_capture(10.1, &[click], &mut pads);
+        assert!(s.capture.is_some());
+        // Released: now armed.
+        s.update_capture(10.2, &[], &mut pads);
+        assert!(s.capture.as_ref().unwrap().armed);
+        s.update_capture(10.3, &[], &mut pads);
+        assert!(s.capture.is_some());
+        // The next press is the binding.
+        s.update_capture(10.4, &[q], &mut pads);
+        assert!(s.capture.is_none());
+        assert_eq!(s.settings.input.keyboard.get(Action::A), Some(q));
+    }
+
+    #[test]
+    fn rebinding_to_a_used_input_unbinds_the_other_action_and_says_so() {
+        let mut s = state("steal");
+        let mut pads = Pads::new();
+        let space = InputBind::Key(Key::Space);
+        assert_eq!(s.settings.input.keyboard.get(Action::A), Some(space));
+        s.start_capture(CaptureKind::Keyboard, Action::Shake, 1.0);
+        s.update_capture(1.0, &[], &mut pads);
+        s.update_capture(1.1, &[space], &mut pads);
+        assert_eq!(s.settings.input.keyboard.get(Action::Shake), Some(space));
+        assert_eq!(s.settings.input.keyboard.get(Action::A), None);
+        assert!(s.toast.as_ref().unwrap().0.contains("A Button"));
+    }
+
+    #[test]
+    fn capture_times_out() {
+        let mut s = state("timeout");
+        let mut pads = Pads::new();
+        s.start_capture(CaptureKind::Gamepad, Action::B, 5.0);
+        let before = s.settings.input.gamepad.get(Action::B);
+        s.update_capture(5.0 + CAPTURE_SECONDS - 0.1, &[], &mut pads);
+        assert!(s.capture.is_some());
+        s.update_capture(5.0 + CAPTURE_SECONDS + 0.1, &[], &mut pads);
+        assert!(s.capture.is_none());
+        assert_eq!(s.settings.input.gamepad.get(Action::B), before);
+    }
+
+    #[test]
+    fn setting_paths_rechecks_and_asks_for_the_look() {
+        let mut s = state("paths");
+        assert!(!s.want_reload_look);
+        s.set_path(
+            PathTarget::DiscImage,
+            Some(PathBuf::from("/no/such/image.wbfs")),
+        );
+        assert!(!s.want_reload_look);
+        assert!(matches!(
+            s.checks.disc_image,
+            crate::gamefiles::Check::Bad(_)
+        ));
+        s.set_path(
+            PathTarget::ExtractedDir,
+            Some(PathBuf::from("/no/such/folder")),
+        );
+        assert!(s.want_reload_look);
+        assert_eq!(
+            s.path(PathTarget::ExtractedDir),
+            Some(&PathBuf::from("/no/such/folder"))
+        );
+        s.set_path(PathTarget::ExtractedDir, None);
+        assert_eq!(s.path(PathTarget::ExtractedDir), None);
+        assert!(s.dirty());
+    }
+
+    #[test]
+    fn game_program_is_found_beside_the_launcher_or_in_a_checkout() {
+        let root = std::env::temp_dir().join(format!("sb4-launcher-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let launcher_dir = root.join("target").join("release");
+        std::fs::create_dir_all(&launcher_dir).unwrap();
+        let beside = launcher_dir.join(game_exe_name());
+        // Nothing built yet: the expected place is beside the launcher.
+        assert_eq!(find_game_exe(&launcher_dir), beside);
+
+        // A development checkout builds the game in its own workspace.
+        let checkout = root.join("game").join("target").join("release");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(checkout.join(game_exe_name()), b"x").unwrap();
+        assert_eq!(find_game_exe(&launcher_dir), checkout.join(game_exe_name()));
+
+        // A copy beside the launcher wins.
+        std::fs::write(&beside, b"x").unwrap();
+        assert_eq!(find_game_exe(&launcher_dir), beside);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn checkout_game_folder_is_only_offered_when_it_holds_a_game() {
+        let root =
+            std::env::temp_dir().join(format!("sb4-launcher-checkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let launcher_dir = root.join("target").join("release");
+        std::fs::create_dir_all(&launcher_dir).unwrap();
+        assert_eq!(find_checkout_game_folder(&launcher_dir), None);
+        // An empty `extracted` folder is not a game.
+        std::fs::create_dir_all(root.join("extracted")).unwrap();
+        assert_eq!(find_checkout_game_folder(&launcher_dir), None);
+        // A Dolphin-style extraction is.
+        for folder in [
+            "DATA/files/AudioRes",
+            "DATA/files/LayoutData",
+            "DATA/files/ObjectData",
+            "DATA/sys",
+        ] {
+            std::fs::create_dir_all(root.join("extracted").join(folder)).unwrap();
+        }
+        let mut boot = vec![0u8; 0x60];
+        boot[..6].copy_from_slice(b"SB4E01");
+        std::fs::write(root.join("extracted/DATA/sys/boot.bin"), boot).unwrap();
+        std::fs::write(root.join("extracted/DATA/sys/main.dol"), b"x").unwrap();
+        assert_eq!(
+            find_checkout_game_folder(&launcher_dir),
+            Some(root.join("extracted"))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn screens_and_pages_have_command_line_names() {
+        for tab in Tab::ALL {
+            assert!(!tab.label().is_empty());
+        }
+        assert_eq!(Tab::from_name("Display"), Some(Tab::Display));
+        assert_eq!(Tab::from_name("nope"), None);
+        assert_eq!(Screen::from_name("game"), Some((Screen::Files, None)));
+        assert_eq!(Screen::from_name("Music"), Some((Screen::Music, None)));
+        assert_eq!(Screen::from_name("title"), Some((Screen::Home, None)));
+        assert_eq!(
+            Screen::from_name("controls"),
+            Some((Screen::Settings, Some(Tab::Controls)))
+        );
+        assert_eq!(Screen::from_name("nope"), None);
+    }
+
+    #[test]
+    fn settings_are_written_by_themselves_once_changes_stop() {
+        let mut s = state("autosave");
+        assert!(!s.autosave(1.0, false), "nothing changed");
+        s.settings.graphics.msaa = 8;
+        assert!(!s.autosave(2.0, false), "just changed");
+        assert!(!s.autosave(2.0 + AUTOSAVE_SECONDS + 0.1, true), "still being changed");
+        s.settings.graphics.msaa = 2;
+        assert!(!s.autosave(3.0, false), "changed again: wait again");
+        assert!(s.autosave(3.0 + AUTOSAVE_SECONDS + 0.1, false));
+        assert!(!s.dirty());
+        assert_eq!(s.saved_at, Some(3.0 + AUTOSAVE_SECONDS + 0.1));
+        assert_eq!(
+            Settings::load_from(&s.settings_path).unwrap().graphics.msaa,
+            2
+        );
+        assert!(!s.autosave(9.0, false), "nothing new to write");
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn skies_shuffle_every_few_seconds() {
+        let mut sky = Sky {
+            from: 0,
+            to: 0,
+            since: 0.0,
+        };
+        sky.advance(SKY_SECONDS - 1.0, 7);
+        assert_eq!((sky.from, sky.to), (0, 0));
+        sky.advance(SKY_SECONDS, 7);
+        assert_eq!((sky.from, sky.since), (0, SKY_SECONDS));
+        assert_ne!(sky.to, 0, "a different world comes in");
+        assert_eq!(sky.blend(SKY_SECONDS), 0.0);
+        assert_eq!(sky.blend(SKY_SECONDS + SKY_FADE * 0.5), 0.5);
+        assert_eq!(sky.blend(SKY_SECONDS + SKY_FADE * 4.0), 1.0);
+        // It never repeats the sky showing, and in time every world comes round.
+        let mut seen = [false; 7];
+        let mut now = SKY_SECONDS;
+        for _ in 0..200 {
+            let before = sky.to;
+            now += SKY_SECONDS + 0.137;
+            sky.advance(now, 7);
+            assert_ne!(sky.to, before);
+            assert!(sky.to < 7);
+            seen[sky.to] = true;
+        }
+        assert!(seen.iter().all(|s| *s), "{seen:?}");
+        // One world just stays; none leaves things alone.
+        sky.advance(now + SKY_SECONDS, 1);
+        assert_eq!(sky.to, 0);
+        sky.advance(now + SKY_SECONDS * 3.0, 0);
+        assert_eq!(sky.to, 0);
+    }
+
+    #[test]
+    fn panel_rows_stay_in_range() {
+        let mut s = state("rows");
+        s.row_count = 3;
+        s.enter_panel();
+        assert_eq!((s.focus, s.row), (Focus::Panel, 0));
+        s.move_row(-1);
+        assert_eq!(s.row, 0);
+        s.move_row(5);
+        assert_eq!(s.row, 2);
+        s.go(Screen::Music, 1.0);
+        assert_eq!((s.focus, s.row), (Focus::Menu, 0));
+    }
+}

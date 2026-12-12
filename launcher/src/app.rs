@@ -1,0 +1,1207 @@
+//! The launcher window: owns the audio, the gamepads and the look, runs the background jobs,
+//! and draws the screens with their overlays (drop-down lists, prompts, messages).
+//!
+//! The window has no system frame: its title strip, its minimise, maximise and close buttons
+//! and its edges are drawn and handled here, from the game's pieces. It draws with Vulkan only.
+//!
+//! The launcher has no look of its own, so no window is opened until the game's look has been
+//! read from the game files. If there is no usable game folder yet, the operating system's own
+//! message and folder dialogs ask for one first.
+
+use crate::assets::{self, Music, THEME_FILE_NAME, ThemeAssets, ThemeOverrides};
+use crate::audio::Audio;
+use crate::capture::{self, Pads};
+use crate::gamefiles::GameDir;
+use crate::pages::LAUNCHER_NAME;
+use crate::state::{CAPTURE_SECONDS, CaptureKind, PathTarget, Screen, State, Tab};
+use crate::ui::theme::{Face, Ink, Pic, Theme};
+use crate::ui::widgets::{self, Kind, TEXT};
+use crate::ui::{Cx, NavInput, Sfx, color, fade};
+use eframe::egui::scroll_area::ScrollBarVisibility;
+use eframe::egui::viewport::ResizeDirection;
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, Id, Order, PointerButton, Rect, Sense, ViewportCommand,
+    pos2, vec2,
+};
+use sb4_settings::Settings;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+/// How the launcher was started.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Settings file to use instead of the default one.
+    pub settings_path: Option<PathBuf>,
+    /// Do not open an audio device.
+    pub silent: bool,
+    /// Save a picture of the window here after it has settled, then quit.
+    pub screenshot: Option<PathBuf>,
+    /// Open on this screen (and settings page) instead of Home.
+    pub page: Option<(Screen, Option<Tab>)>,
+    /// Press Play once the window is up (for checking the missing-game message).
+    pub press_play: bool,
+    /// Open the drop-down list with this name once the window is up.
+    pub open_list: Option<String>,
+    /// Window size in points.
+    pub size: Option<(f32, f32)>,
+    /// Draw the pointer here (for checking the game's pointer art in a screenshot).
+    pub pointer_at: Option<(f32, f32)>,
+    /// Draw it closed, as while the mouse button is held.
+    pub pointer_held: bool,
+}
+
+pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
+
+/// Frames to wait before a requested screenshot, so animations have settled.
+const SCREENSHOT_AFTER_FRAMES: u64 = 90;
+
+/// Height of the window's title strip at scale 1.
+pub const TITLE_STRIP: f32 = 38.0;
+/// Width of the window's grab edges at scale 1.
+const EDGE: f32 = 6.0;
+
+fn overrides_for(state: &State) -> ThemeOverrides {
+    ThemeOverrides::load(&state.settings_path.with_file_name(THEME_FILE_NAME))
+}
+
+/// Reads the look from the game folder in the settings, starting with the music the player
+/// chose. `None` when there is no game there.
+fn load_look(state: &State) -> Option<ThemeAssets> {
+    let game = state
+        .settings
+        .game
+        .extracted_dir
+        .as_deref()
+        .and_then(GameDir::locate)?;
+    Some(assets::load_with_music(
+        &game,
+        &overrides_for(state),
+        &state.settings.launcher.music_track,
+    ))
+}
+
+/// Why the launcher cannot open yet, in words for a system message box.
+fn startup_problem(state: &State, found: Option<&ThemeAssets>) -> String {
+    const NEEDS: &str = "This launcher draws everything on screen from your game's own files, so it needs \
+        your extracted game folder (the one that holds 'files' and 'sys') before it can open.";
+    match (&state.settings.game.extracted_dir, found) {
+        (None, _) => format!("{NEEDS}\n\nChoose that folder now?"),
+        (Some(dir), None) => format!(
+            "{}\n\n{}\n\n{NEEDS}\n\nChoose another folder?",
+            dir.display(),
+            state.checks.extracted_dir.message()
+        ),
+        (Some(dir), Some(assets)) => format!(
+            "{}\n\nThe game's font and button art could not be read from this folder, and the \
+             launcher has nothing else to draw with.\n\n{}\n\nChoose another folder?",
+            dir.display(),
+            assets.notes.join("\n")
+        ),
+    }
+}
+
+/// Gets a usable look before any window exists. Asks for the game folder with the operating
+/// system's own dialogs for as long as there is none; `Ok(None)` means the player backed out.
+/// When `interactive` is false (scripted runs) a missing look is an error instead.
+fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAssets>, String> {
+    let mut picked = false;
+    loop {
+        let found = load_look(state);
+        if found.as_ref().is_some_and(ThemeAssets::usable) {
+            if picked {
+                // Remember the folder that worked, so the next start goes straight in.
+                state.remember_game_folder();
+            }
+            return Ok(found);
+        }
+        let problem = startup_problem(state, found.as_ref());
+        if !interactive {
+            return Err(problem);
+        }
+        let answer = rfd::MessageDialog::new()
+            .set_title(WINDOW_TITLE)
+            .set_level(rfd::MessageLevel::Info)
+            .set_description(problem)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        if answer != rfd::MessageDialogResult::Ok {
+            return Ok(None);
+        }
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose your extracted game folder")
+            .pick_folder()
+        else {
+            return Ok(None);
+        };
+        state.set_path(PathTarget::ExtractedDir, Some(folder));
+        picked = true;
+    }
+}
+
+/// The renderer: wgpu on Vulkan, and nothing else.
+fn vulkan_only() -> eframe::egui_wgpu::WgpuConfiguration {
+    eframe::egui_wgpu::WgpuConfiguration {
+        supported_backends: eframe::wgpu::Backends::VULKAN,
+        ..Default::default()
+    }
+}
+
+/// Starts the launcher and runs it until it closes.
+pub fn run(options: Options) -> Result<(), String> {
+    let settings_path = options
+        .settings_path
+        .clone()
+        .unwrap_or_else(Settings::default_path);
+    let first_run = !settings_path.exists();
+    let mut state = State::new(settings_path);
+    if first_run {
+        // Start from the primary monitor's own resolution rather than a guess.
+        state.use_desktop_resolution();
+        state.saved = state.settings.clone();
+    }
+    state.adopt_checkout_game_folder();
+
+    let Some(look) = startup_look(&mut state, options.screenshot.is_none())? else {
+        return Ok(());
+    };
+
+    let (width, height) = options.size.unwrap_or((1280.0, 800.0));
+    // The window's icon is a picture from the game's logo; with none, the system's default.
+    let icon = match look.icon() {
+        Some((rgba, side)) => egui::IconData {
+            rgba,
+            width: side,
+            height: side,
+        },
+        None => egui::IconData::default(),
+    };
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(WINDOW_TITLE)
+            .with_inner_size([width, height])
+            .with_min_inner_size([960.0, 600.0])
+            // The title strip and edges are the launcher's own, drawn from the game's pieces.
+            .with_decorations(false)
+            .with_icon(Arc::new(icon)),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: vulkan_only(),
+        vsync: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        WINDOW_TITLE,
+        native,
+        Box::new(move |cc| match LauncherApp::new(cc, options, state, look) {
+            Some(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
+            None => Err("the game's look could not be uploaded to the graphics card".into()),
+        }),
+    )
+    .map_err(|e| match e {
+        eframe::Error::Wgpu(e) => format!(
+            "The launcher draws with Vulkan, and no Vulkan graphics driver could be used ({e}). \
+             Installing your graphics card maker's current driver usually fixes this."
+        ),
+        e => e.to_string(),
+    })
+}
+
+pub struct LauncherApp {
+    state: State,
+    theme: Theme,
+    audio: Audio,
+    pads: Pads,
+    options: Options,
+    last_hovered: Option<Id>,
+    /// A replacement look being decoded on a worker thread.
+    look_job: Option<Receiver<ThemeAssets>>,
+    /// A music track being decoded on a worker thread.
+    music_job: Option<Receiver<Option<Music>>>,
+    /// Length of the music playing, in seconds, for shuffling.
+    music_seconds: f32,
+    /// The game we started, when the launcher stays open behind it.
+    child: Option<Child>,
+    /// When to close after starting the game, so the "play" sound is heard.
+    close_at: Option<f64>,
+    frame: u64,
+    next_check: f64,
+    screenshot_requested: bool,
+    scripted: bool,
+    /// For picking shuffled tracks.
+    seed: u64,
+}
+
+impl LauncherApp {
+    /// `None` if the look turns out not to be usable after all.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        options: Options,
+        mut state: State,
+        look: ThemeAssets,
+    ) -> Option<LauncherApp> {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        round_window(cc);
+        if let Some((screen, tab)) = options.page {
+            state.screen = screen;
+            if let Some(tab) = tab {
+                state.tab = tab;
+                state.cursors[2] = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+            }
+        }
+        state.audio_devices = Audio::output_devices();
+        state.want_reload_look = false;
+
+        let audio = Audio::new(&state.settings.audio.output_device, options.silent);
+        let music_seconds = look.music.as_ref().map_or(0.0, Music::seconds);
+        audio.set_music(look.music.clone());
+        let theme = Theme::from_assets(&cc.egui_ctx, look)?;
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64)
+            | 1;
+
+        Some(LauncherApp {
+            state,
+            theme,
+            audio,
+            pads: Pads::new(),
+            options,
+            last_hovered: None,
+            look_job: None,
+            music_job: None,
+            music_seconds,
+            child: None,
+            close_at: None,
+            frame: 0,
+            next_check: 0.0,
+            screenshot_requested: false,
+            scripted: false,
+            seed,
+        })
+    }
+
+    fn game(&self) -> Option<GameDir> {
+        self.state
+            .settings
+            .game
+            .extracted_dir
+            .as_deref()
+            .and_then(GameDir::locate)
+    }
+
+    /// Starts decoding the look from the game folder now in the settings. The look on screen
+    /// stays until a usable replacement arrives; the launcher never falls back to a stand-in.
+    fn reload_look(&mut self, now: f64) {
+        self.state.want_reload_look = false;
+        let Some(game) = self.game() else {
+            self.state
+                .show_toast("No game files there; keeping the look already loaded", now);
+            return;
+        };
+        let overrides = overrides_for(&self.state);
+        let track = self.state.settings.launcher.music_track.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(assets::load_with_music(&game, &overrides, &track));
+        });
+        self.look_job = Some(rx);
+        self.state.look_loading = true;
+    }
+
+    /// Starts decoding a music track: a stream under `files/`, or the title music when empty.
+    fn load_track(&mut self, track: String) {
+        let Some(game) = self.game() else { return };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let music = if track.is_empty() {
+                assets::find_title_music(&game)
+            } else {
+                assets::load_music(&game, &track)
+            };
+            let _ = tx.send(music);
+        });
+        self.music_job = Some(rx);
+    }
+
+    /// A different track than the one playing, at random.
+    fn shuffle_pick(&mut self) -> Option<String> {
+        let tracks = &self.theme.tracks;
+        let playing = self.audio.music_source();
+        let others: Vec<&str> = tracks
+            .iter()
+            .map(|t| t.stream.as_str())
+            .filter(|s| !playing.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(s)))
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        // xorshift
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        Some(others[(self.seed % others.len() as u64) as usize].to_string())
+    }
+
+    fn poll_jobs(&mut self, ctx: &egui::Context, now: f64) {
+        if self.state.want_reload_look {
+            self.reload_look(now);
+        }
+        if let Some(job) = &self.look_job {
+            match job.try_recv() {
+                Ok(look) => {
+                    self.look_job = None;
+                    self.state.look_loading = false;
+                    let music = look.music.clone();
+                    match Theme::from_assets(ctx, look) {
+                        Some(theme) => {
+                            self.theme = theme;
+                            self.music_seconds = music.as_ref().map_or(0.0, Music::seconds);
+                            self.audio.set_music(music);
+                            self.state.show_toast("Loaded the look from your game files", now);
+                        }
+                        None => self.state.show_toast(
+                            "That folder lacks the game's font or button art; keeping the look already loaded",
+                            now,
+                        ),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.look_job = None;
+                    self.state.look_loading = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // Music: the track asked for, or the next one when shuffling.
+        let launcher = &self.state.settings.launcher;
+        if launcher.music_shuffle
+            && !launcher.mute_music
+            && self.music_job.is_none()
+            && self.state.want_track.is_none()
+            && self.music_seconds > 0.0
+            && self.audio.music_seconds_played() >= self.music_seconds as f64
+        {
+            self.state.want_track = self.shuffle_pick();
+        }
+        if let Some(track) = self.state.want_track.take() {
+            self.load_track(track);
+        }
+        if let Some(job) = &self.music_job {
+            match job.try_recv() {
+                Ok(music) => {
+                    self.music_job = None;
+                    if let Some(music) = music {
+                        self.music_seconds = music.seconds();
+                        self.audio.set_music(Some(music));
+                    } else {
+                        self.state
+                            .show_toast("That music could not be read from your game files", now);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.music_job = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.state.poll_dialog();
+
+        // Files can appear or vanish while the launcher is open; look again now and then.
+        if now >= self.next_check {
+            self.next_check = now + 2.0;
+            self.state.refresh_checks();
+        }
+
+        // The launcher stays behind the game when asked to; note when the game ends.
+        if let Some(child) = &mut self.child {
+            let ended = child.try_wait();
+            if !matches!(ended, Ok(None)) {
+                self.child = None;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                // Closing the game's window ends it with 0; anything else is a failure, which
+                // would otherwise only show in the log.
+                if let Ok(Some(status)) = ended
+                    && !status.success()
+                {
+                    let log = game_log_path(&self.state.settings_path);
+                    self.state
+                        .show_modal("The game stopped", game_failure_lines(&log, status));
+                }
+            }
+        }
+    }
+
+    /// Saves the settings and starts the game, or explains what is missing.
+    fn play(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(exe) = self.state.prepare_play(now) else {
+            return;
+        };
+        let mut command = Command::new(&exe);
+        command.arg("--settings").arg(&self.state.settings_path);
+        if let Some(dir) = exe.parent() {
+            command.current_dir(dir);
+        }
+        // The game is a console program, so that run from a terminal its messages show there.
+        // Started from here it gets no console window, and its messages go to `game.log` beside
+        // the settings.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(log) = std::fs::File::create(game_log_path(&self.state.settings_path))
+            && let Ok(err) = log.try_clone()
+        {
+            command.stdout(log).stderr(err);
+        }
+        match command.spawn() {
+            Ok(child) => {
+                if let Some(sound) = &self.theme.sounds.play {
+                    self.audio.play(sound, 1.0);
+                }
+                if self.state.settings.launcher.close_on_play {
+                    // Leave a moment for the sound, then get out of the way.
+                    self.close_at = Some(now + 0.9);
+                } else {
+                    self.child = Some(child);
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+            }
+            Err(e) => self.state.show_modal(
+                "Couldn't start the game",
+                vec![e.to_string(), format!("Program: {}", exe.display())],
+            ),
+        }
+    }
+
+    /// Carries out the one-off actions requested on the command line, once the window is up.
+    fn run_script(&mut self, ctx: &egui::Context) {
+        if self.scripted || self.frame < 12 {
+            return;
+        }
+        self.scripted = true;
+        if self.options.press_play {
+            self.state.want_play = true;
+        }
+        if let Some(name) = self.options.open_list.clone() {
+            // Ask the page to open the list as if its button had been clicked.
+            ctx.data_mut(|d| d.insert_temp(Id::new("scripted_open_list"), name));
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.options.screenshot.clone() else {
+            return;
+        };
+        if !self.screenshot_requested && self.frame >= SCREENSHOT_AFTER_FRAMES {
+            self.screenshot_requested = true;
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot);
+        }
+        let image = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = image {
+            let rgba: Vec<u8> = image
+                .pixels
+                .iter()
+                .flat_map(|p| p.to_srgba_unmultiplied())
+                .collect();
+            match crate::util::write_png(&path, image.width() as u32, image.height() as u32, &rgba)
+            {
+                Ok(()) => println!("screenshot saved: {}", path.display()),
+                Err(e) => eprintln!("screenshot failed: {e}"),
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------------------------
+
+/// Draws one frame of the interface: the sky, the title strip, the current screen, and any
+/// overlay (drop-down list, prompt, message). Independent of the window, so tests can drive it.
+pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
+    let screen = ctx.screen_rect();
+    let s = cx.s;
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none())
+        .show(ctx, |ui| {
+            let sky = state.sky;
+            cx.theme.paint_sky(
+                ui.painter(),
+                screen,
+                cx.time,
+                sky.from,
+                sky.to,
+                sky.blend(cx.time),
+            );
+            shade(ui, cx, screen);
+
+            let strip = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_STRIP * s));
+            let area = Rect::from_min_max(pos2(screen.left(), strip.bottom()), screen.max);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
+                state.draw_screen(ui, cx);
+            });
+            title_strip(ui, cx, state, strip);
+
+            // A quick fade whenever the screen changes.
+            let since = (cx.time - state.screen_changed) as f32;
+            if since < 0.25 && state.screen_changed > 0.0 {
+                let alpha = (1.0 - since / 0.25) * 0.5;
+                cx.theme.fill(ui.painter(), area, fade(color::NIGHT_BOTTOM, alpha));
+            }
+            window_border(ui, cx);
+            window_edges(ui, cx);
+        });
+    draw_overlays(state, ctx, cx);
+    // Last, so nothing set earlier in the frame brings the system pointer back.
+    cx.theme.paint_pointer(ctx, cx.s);
+}
+
+/// Darkens the sky where text sits, so it reads: down the left behind the menu, and along the
+/// top and bottom.
+fn shade(ui: &egui::Ui, cx: &Cx, screen: Rect) {
+    let painter = ui.painter();
+    let night = |a: f32| fade(Color32::from_rgb(4, 6, 26), a);
+    let left = Rect::from_min_max(screen.min, pos2(screen.left() + screen.width() * 0.5, screen.bottom()));
+    cx.theme.fill_h(painter, left, night(0.62), night(0.0));
+    let top = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + screen.height() * 0.22));
+    cx.theme.fill_v(painter, top, night(0.55), night(0.0));
+    let bottom = Rect::from_min_max(
+        pos2(screen.left(), screen.bottom() - screen.height() * 0.18),
+        screen.max,
+    );
+    cx.theme.fill_v(painter, bottom, night(0.0), night(0.6));
+}
+
+/// The window's own title strip: the launcher's name on the left, the window buttons on the
+/// right (the HOME Menu's minus, the world map's frame, the guidance cross), straight over the
+/// sky with nothing dividing it from the rest of the window. Dragging it moves the window; a
+/// double click maximises it.
+fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
+    let s = cx.s;
+    let painter = ui.painter();
+
+    cx.theme.text_ink(
+        painter,
+        Face::Body,
+        pos2(strip.left() + 16.0 * s, strip.center().y),
+        Align2::LEFT_CENTER,
+        LAUNCHER_NAME,
+        17.0 * s,
+        Ink::plain(color::DIM).shadowed(Color32::from_black_alpha(100)),
+    );
+
+    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    let button = vec2(50.0 * s, strip.height());
+    let close = Rect::from_min_size(pos2(strip.right() - button.x, strip.top()), button);
+    let max = close.translate(vec2(-button.x, 0.0));
+    let min = max.translate(vec2(-button.x, 0.0));
+
+    // The strip itself moves the window.
+    let grab = Rect::from_min_max(strip.min, pos2(min.left(), strip.bottom()));
+    let response = ui.interact(grab, Id::new("title_strip"), Sense::click_and_drag());
+    if response.double_clicked() {
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+
+    for (rect, id, pic, fallback, danger) in [
+        (min, "window_minimize", Pic::Minus, "-", false),
+        (max, "window_maximize", Pic::Square, "o", false),
+        (close, "window_close", Pic::Cross, "x", true),
+    ] {
+        let id = Id::new(id);
+        let response = ui.interact(rect, id, Sense::click());
+        if response.hovered() {
+            cx.hover(id);
+        }
+        // Lit by the mark itself, a size up and white (the cross red), with no box behind it.
+        let hot = response.hovered();
+        let side = strip.height()
+            * if pic == Pic::Square { 0.42 } else { 0.38 }
+            * if hot { 1.15 } else { 1.0 };
+        let mark = Rect::from_center_size(rect.center(), vec2(side, side));
+        let tint = match (hot, danger) {
+            (false, _) => color::DIM,
+            (true, false) => Color32::WHITE,
+            (true, true) => Color32::from_rgb(255, 96, 80),
+        };
+        if cx.theme.pic(painter, pic, mark, tint, false).is_none() {
+            cx.theme.text(
+                painter,
+                Face::Body,
+                rect.center(),
+                Align2::CENTER_CENTER,
+                fallback,
+                18.0 * s,
+                tint,
+            );
+        }
+        if response.clicked() {
+            match pic {
+                Pic::Minus => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+                Pic::Square => ui
+                    .ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                _ => {
+                    cx.sfx(Sfx::Back);
+                    state.want_quit = true;
+                }
+            }
+        }
+    }
+}
+
+/// Asks Windows to round the window's corners, to draw its one-pixel edge in the logo's orange,
+/// and to keep the window's shadow (which needs its frame reaching one pixel into the window).
+/// Elsewhere, and on Windows before 11, nothing happens and the corners stay square.
+#[cfg(windows)]
+fn round_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
+
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    let corner = DWMWCP_ROUND;
+    let [r, g, b, _] = color::ORANGE.to_array();
+    // COLORREF: 0x00BBGGRR.
+    let border: u32 = r as u32 | (g as u32) << 8 | (b as u32) << 16;
+    let margins = MARGINS {
+        cxLeftWidth: 1,
+        cxRightWidth: 1,
+        cyTopHeight: 1,
+        cyBottomHeight: 1,
+    };
+    // SAFETY: `hwnd` is this window's live handle; each attribute is passed with its own size.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as _,
+            &corner as *const _ as *const _,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as _,
+            &border as *const _ as *const _,
+            std::mem::size_of_val(&border) as u32,
+        );
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
+#[cfg(not(windows))]
+fn round_window(_cc: &eframe::CreationContext<'_>) {}
+
+/// Where the game's messages go when the launcher starts it: `game.log` beside the settings.
+fn game_log_path(settings_path: &Path) -> PathBuf {
+    settings_path
+        .parent()
+        .map(|dir| dir.join("game.log"))
+        .unwrap_or_else(|| PathBuf::from("game.log"))
+}
+
+/// What to show when the game ends with a failure: its error lines (or, without any, its last
+/// lines), the exit code, and where the full log is.
+fn game_failure_lines(log: &Path, status: std::process::ExitStatus) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
+    let mut shown = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with("error") {
+            shown.push(line.to_string());
+        } else if line.contains("panicked at") {
+            // The panic's message is on the line after its location.
+            shown.extend(lines.get(i + 1).map(|m| m.to_string()));
+        }
+    }
+    if shown.is_empty() {
+        shown = lines[lines.len().saturating_sub(3)..]
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+    }
+    shown.truncate(4);
+    match status.code() {
+        Some(code) => shown.push(format!("Exit code {code}")),
+        None => shown.push("The game was stopped".into()),
+    }
+    shown.push(format!("Full log: {}", log.display()));
+    shown
+}
+
+/// The orange line around the window, while it is not maximised. On Windows 11 the corners are
+/// rounded by Windows, which carries the same orange round them.
+fn window_border(ui: &egui::Ui, cx: &Cx) {
+    if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let screen = ui.ctx().screen_rect();
+    let width = (2.0 * cx.s).max(1.5);
+    cx.theme.outline(ui.painter(), screen, width, color::ORANGE);
+}
+
+/// The window's edges and corners, which resize it (while it is not maximised).
+fn window_edges(ui: &egui::Ui, cx: &Cx) {
+    if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let screen = ui.ctx().screen_rect();
+    let e = (EDGE * cx.s).max(4.0);
+    let c = e * 2.5;
+    let (l, r, t, b) = (screen.left(), screen.right(), screen.top(), screen.bottom());
+    let zones = [
+        (Rect::from_min_max(pos2(l, t), pos2(l + c, t + c)), ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest),
+        (Rect::from_min_max(pos2(r - c, t), pos2(r, t + c)), ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast),
+        (Rect::from_min_max(pos2(l, b - c), pos2(l + c, b)), ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest),
+        (Rect::from_min_max(pos2(r - c, b - c), pos2(r, b)), ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast),
+        (Rect::from_min_max(pos2(l + c, t), pos2(r - c, t + e)), ResizeDirection::North, CursorIcon::ResizeVertical),
+        (Rect::from_min_max(pos2(l + c, b - e), pos2(r - c, b)), ResizeDirection::South, CursorIcon::ResizeVertical),
+        (Rect::from_min_max(pos2(l, t + c), pos2(l + e, b - c)), ResizeDirection::West, CursorIcon::ResizeHorizontal),
+        (Rect::from_min_max(pos2(r - e, t + c), pos2(r, b - c)), ResizeDirection::East, CursorIcon::ResizeHorizontal),
+    ];
+    for (i, (rect, direction, cursor)) in zones.into_iter().enumerate() {
+        let response = ui.interact(rect, Id::new(("window_edge", i)), Sense::drag());
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if response.drag_started_by(PointerButton::Primary) {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
+/// The interface scale for a window: 1.0 at 1180 x 720 points.
+pub fn interface_scale(screen: Rect) -> f32 {
+    (screen.height() / 720.0)
+        .min(screen.width() / 1180.0)
+        .clamp(0.7, 2.5)
+}
+
+/// Runs `draw` on a layer above the screens, with a catcher under it covering the window below
+/// the title strip, so clicks never reach the controls below (the window can still be moved and
+/// closed). Returns true when the catcher itself was clicked.
+fn overlay(
+    ctx: &egui::Context,
+    cx: &Cx,
+    name: &str,
+    dim: f32,
+    draw: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let screen = ctx.screen_rect();
+    let below = Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE_STRIP * cx.s), screen.max);
+    let mut missed = false;
+    egui::Area::new(Id::new(("overlay", name)))
+        .order(Order::Foreground)
+        .fixed_pos(below.min)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            ui.expand_to_include_rect(below);
+            let catcher = ui.interact(
+                below,
+                Id::new(("overlay_catcher", name)),
+                Sense::click_and_drag(),
+            );
+            missed = catcher.clicked();
+            if dim > 0.0 {
+                // Darkened the way the game darkens its own screens: its filler, tinted.
+                cx.theme.fill(ui.painter(), below, fade(Color32::from_rgb(2, 4, 18), dim));
+            }
+            draw(ui);
+        });
+    missed
+}
+
+fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
+    let s = cx.s;
+    let Some(popup) = &mut state.popup else { return };
+    // The keys move through the list (not on the frame it opened, whose press opened it).
+    let mut keyed_pick = None;
+    let mut keyed_close = false;
+    if popup.opened_at < cx.time && !popup.items.is_empty() {
+        let nav = cx.nav;
+        let last = popup.items.len() - 1;
+        if nav.up && popup.cursor > 0 {
+            popup.cursor -= 1;
+            cx.sfx(Sfx::Hover);
+        }
+        if nav.down && popup.cursor < last {
+            popup.cursor += 1;
+            cx.sfx(Sfx::Hover);
+        }
+        if nav.select {
+            keyed_pick = Some(popup.cursor.min(last));
+            cx.sfx(Sfx::Select);
+        }
+        keyed_close = nav.back || nav.left;
+    }
+    let screen = ctx.screen_rect();
+    let row = 38.0 * s;
+    let visible = popup.items.len().clamp(1, 9) as f32;
+    // Room inside the window's ring above and below the rows, and at the right for the
+    // scroll marker.
+    let inset = vec2(12.0 * s, 14.0 * s);
+    let height = row * visible + inset.y * 2.0;
+    // Below the field when there is room, otherwise above it.
+    let below = popup.anchor.bottom() + 4.0 * s + height <= screen.bottom() - 6.0 * s;
+    let top = if below {
+        popup.anchor.bottom() + 4.0 * s
+    } else {
+        popup.anchor.top() - 4.0 * s - height
+    };
+    let list = Rect::from_min_size(
+        pos2(popup.anchor.left(), top.max(screen.top() + 6.0 * s)),
+        vec2(popup.anchor.width(), height),
+    );
+    let id = popup.id;
+    let selected = popup.selected;
+    let cursor = popup.cursor;
+    let items = popup.items.clone();
+    let mut picked = None;
+    let missed = overlay(ctx, cx, "popup", 0.0, |ui| {
+        let mut style = cx.panel_style();
+        style.corner = 16.0 * s;
+        style.shadow_offset = vec2(3.0, 3.0) * s;
+        cx.theme.game_box(ui.painter(), list, style);
+        let inner = list.shrink2(inset);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+            let out = egui::ScrollArea::vertical()
+                .id_salt(("popup_list", id))
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    let top_left = ui.cursor().min;
+                    let more = items.len() > visible as usize;
+                    let width = ui.available_width() - if more { 30.0 * s } else { 0.0 };
+                    for (i, item) in items.iter().enumerate() {
+                        let rect = Rect::from_min_size(
+                            pos2(top_left.x, top_left.y + row * i as f32),
+                            vec2(width, row),
+                        );
+                        if i == cursor && cx.nav.any() {
+                            ui.scroll_to_rect(rect, None);
+                        }
+                        if widgets::list_item(
+                            ui,
+                            cx,
+                            rect,
+                            id.with(("item", i)),
+                            item,
+                            selected == Some(i),
+                            i == cursor,
+                        ) {
+                            picked = Some(i);
+                        }
+                    }
+                    ui.allocate_rect(
+                        Rect::from_min_size(top_left, vec2(width, row * items.len() as f32)),
+                        Sense::hover(),
+                    );
+                });
+            widgets::scroll_marker(ui, cx, &out);
+        });
+    });
+    if let Some(index) = picked.or(keyed_pick) {
+        state.popup_result = Some((id, index));
+        state.popup = None;
+    } else if missed || keyed_close {
+        state.popup = None;
+    }
+}
+
+/// A centred box in the game's window frame, with a heading, some lines of text, and
+/// optionally an OK button. Returns true when OK was pressed.
+fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bool) -> bool {
+    let s = cx.s;
+    let screen = ui.ctx().screen_rect();
+    let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
+    let line = 26.0 * s;
+    let height = 84.0 * s + line * lines.len() as f32 + if ok { 84.0 * s } else { 30.0 * s };
+    let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+    widgets::panel(ui, cx, rect);
+    cx.theme.text_ink(
+        ui.painter(),
+        Face::Title,
+        pos2(rect.center().x, rect.top() + 44.0 * s),
+        Align2::CENTER_CENTER,
+        title,
+        32.0 * s,
+        cx.gold_ink(),
+    );
+    for (i, text) in lines.iter().enumerate() {
+        let strip = Rect::from_min_size(
+            pos2(
+                rect.left() + 30.0 * s,
+                rect.top() + 78.0 * s + line * i as f32,
+            ),
+            vec2(rect.width() - 60.0 * s, line),
+        );
+        widgets::centered_text(ui, cx, strip, text, TEXT * s, color::TEXT);
+    }
+    if !ok {
+        return false;
+    }
+    let button = Rect::from_center_size(
+        pos2(rect.center().x, rect.bottom() - 48.0 * s),
+        vec2(180.0 * s, 48.0 * s),
+    );
+    widgets::button(
+        ui,
+        cx,
+        button,
+        Id::new("message_ok"),
+        "OK",
+        Kind::Primary,
+        true,
+    )
+}
+
+fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
+    draw_popup(state, ctx, cx);
+
+    // "Press a key or button" prompt.
+    if let Some(capture) = &state.capture {
+        let left = (CAPTURE_SECONDS - (cx.time - capture.started))
+            .ceil()
+            .max(0.0) as u32;
+        let (what, cancel) = match capture.kind {
+            CaptureKind::Keyboard => (
+                "Press a key or a mouse button",
+                format!("Cancels by itself in {left} s"),
+            ),
+            CaptureKind::Gamepad => (
+                "Press a button, or push a stick or trigger",
+                format!("Click anywhere to cancel ({left} s)"),
+            ),
+        };
+        let title = format!("Binding: {}", capture.action.label());
+        let lines = [what.to_string(), cancel];
+        let kind = capture.kind;
+        let missed = overlay(ctx, cx, "capture", 0.6, |ui| {
+            message_box(ui, cx, &title, &lines, false);
+        });
+        if missed && kind == CaptureKind::Gamepad {
+            state.capture = None;
+        }
+    }
+
+    // Waiting for the system file dialog, which is its own window.
+    if state.dialog.is_some() {
+        overlay(ctx, cx, "dialog", 0.6, |ui| {
+            message_box(
+                ui,
+                cx,
+                "Choose a file",
+                &["Pick it in the file window that just opened.".to_string()],
+                false,
+            );
+        });
+    }
+
+    if let Some(modal) = &state.modal {
+        let mut close = cx.nav.select || cx.nav.back;
+        overlay(ctx, cx, "modal", 0.65, |ui| {
+            close |= message_box(ui, cx, &modal.title, &modal.lines, true);
+        });
+        if close {
+            state.modal = None;
+        }
+    }
+
+    // A short message at the bottom, in the game's talk balloon, that fades away by itself.
+    if let Some((text, until)) = &state.toast {
+        let remaining = (*until - cx.time) as f32;
+        if remaining <= 0.0 {
+            state.toast = None;
+        } else {
+            let s = cx.s;
+            let alpha = remaining.min(0.4) / 0.4;
+            let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("toast")));
+            let screen = ctx.screen_rect();
+            let width = cx.theme.measure(Face::Body, text, TEXT * s) + 72.0 * s;
+            let rect = Rect::from_center_size(
+                pos2(screen.center().x, screen.bottom() - 100.0 * s),
+                vec2(width.min(screen.width() - 40.0 * s), 54.0 * s),
+            );
+            let style = widgets::faded(cx.balloon_style(), alpha);
+            cx.theme.game_box(&painter, rect, style);
+            let fitted = cx
+                .theme
+                .fit(Face::Body, text, TEXT * s, rect.width() - 48.0 * s);
+            cx.theme.text(
+                &painter,
+                Face::Body,
+                rect.center(),
+                Align2::CENTER_CENTER,
+                &fitted,
+                TEXT * s,
+                fade(color::INK, alpha),
+            );
+        }
+    }
+}
+
+impl eframe::App for LauncherApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The sky and the prompts animate, so draw continuously.
+        ctx.request_repaint();
+        self.frame += 1;
+        let now = ctx.input(|i| i.time);
+
+        self.poll_jobs(ctx, now);
+        self.pads.poll(now);
+        let pad_nav = self.pads.take_nav();
+        let focused = ctx.input(|i| i.focused);
+        let held = if focused {
+            capture::held_inputs(ctx)
+        } else {
+            Vec::new()
+        };
+        self.state.update_capture(now, &held, &mut self.pads);
+        // While a binding prompt is open, presses belong to it.
+        let nav = if self.state.capture.is_some() || !focused {
+            NavInput::default()
+        } else {
+            NavInput::read(ctx, &pad_nav)
+        };
+
+        // Audio follows the settings as they are edited, so sliders are heard at once.
+        let audio = &self.state.settings.audio;
+        let quiet = self.state.settings.launcher.mute_music || self.child.is_some();
+        self.audio.set_device(&audio.output_device);
+        self.audio.set_levels(
+            if quiet { 0.0 } else { audio.music_gain() },
+            audio.effects_gain(),
+        );
+        self.state.sky.advance(now, self.theme.world_count());
+
+        self.run_script(ctx);
+
+        let screen = ctx.screen_rect();
+        let cx = Cx {
+            theme: &self.theme,
+            audio: &self.audio,
+            pads: &self.pads,
+            held: &held,
+            s: interface_scale(screen),
+            time: now,
+            nav,
+            last_hovered: self.last_hovered,
+            hovered: Cell::new(None),
+        };
+        draw_frame(ctx, &mut self.state, &cx);
+        self.last_hovered = cx.hovered.get();
+        if let Some((x, y)) = self.options.pointer_at {
+            self.theme.paint_pointer_at(
+                ctx,
+                pos2(x, y),
+                self.options.pointer_held,
+                interface_scale(screen),
+            );
+        }
+
+        // Settings are written by themselves once a change is finished.
+        let busy = ctx.input(|i| i.pointer.any_down())
+            || self.state.capture.is_some()
+            || self.state.popup.is_some();
+        if self.options.screenshot.is_none() {
+            self.state.autosave(now, busy);
+        }
+
+        if self.state.want_play {
+            self.play(ctx, now);
+        }
+        if self.state.want_quit || self.close_at.is_some_and(|at| now >= at) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        self.handle_screenshot(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_follows_the_smaller_window_side() {
+        let at = |w: f32, h: f32| interface_scale(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)));
+        assert_eq!(at(1180.0, 720.0), 1.0);
+        assert_eq!(at(2360.0, 1440.0), 2.0);
+        assert_eq!(at(1180.0, 1440.0), 1.0);
+        assert_eq!(at(400.0, 300.0), 0.7);
+        assert_eq!(at(9000.0, 9000.0), 2.5);
+    }
+
+    #[test]
+    fn the_renderer_is_vulkan_only() {
+        let config = vulkan_only();
+        assert_eq!(config.supported_backends, eframe::wgpu::Backends::VULKAN);
+    }
+
+    #[test]
+    fn startup_says_what_is_missing() {
+        let dir = std::env::temp_dir().join(format!("sb4-launcher-startup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut state = State::new(dir.join("settings.toml"));
+        state.settings = Settings::default();
+
+        // No folder at all: a scripted start fails with the reason; nothing is opened.
+        let problem = startup_look(&mut state, false).unwrap_err();
+        assert!(problem.contains("extracted game folder"), "{problem}");
+
+        // A folder that is not a game.
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        state.set_path(PathTarget::ExtractedDir, Some(dir.join("empty")));
+        let problem = startup_look(&mut state, false).unwrap_err();
+        assert!(problem.contains("No game files here"), "{problem}");
+
+        // A game folder without the font the launcher needs.
+        let root = crate::assets::tests::build_test_game("startup");
+        std::fs::remove_file(root.join("files/LayoutData/Font.arc")).unwrap();
+        state.set_path(PathTarget::ExtractedDir, Some(root.clone()));
+        let problem = startup_look(&mut state, false).unwrap_err();
+        assert!(problem.contains("font and button art"), "{problem}");
+        assert!(problem.contains("No usable font"), "{problem}");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // A complete game folder: the look is ready, with the music the player chose.
+        let root = crate::assets::tests::build_test_game("startup-ok");
+        state.set_path(PathTarget::ExtractedDir, Some(root.clone()));
+        state.settings.launcher.music_track = "AudioRes/Stream/Test_boss_strm.ast".into();
+        let look = startup_look(&mut state, false).unwrap().unwrap();
+        assert!(look.usable());
+        assert_eq!(
+            look.music.as_ref().unwrap().source,
+            "AudioRes/Stream/Test_boss_strm.ast"
+        );
+        assert!(look.icon().is_some());
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

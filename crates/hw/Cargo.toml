@@ -1,0 +1,10 @@
+[package]
+name = "sb4-hw"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+sb4-runtime = { path = "../runtime" }
+sb4-disc = { path = "../disc" }
+sb4-gx = { path = "../gx" }

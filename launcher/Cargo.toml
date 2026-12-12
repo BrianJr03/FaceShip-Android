@@ -1,0 +1,37 @@
+[package]
+name = "sb4-launcher"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Starship launcher for SB4 Recomp: settings, input remapping, game files and music"
+
+[lib]
+name = "sb4_launcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sb4-launcher"
+path = "src/main.rs"
+
+[dependencies]
+sb4-settings = { path = "../crates/settings" }
+# Drawn through wgpu restricted to Vulkan (see `app::run`): the PC build renders with Vulkan only.
+eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+cpal = "0.15"
+gilrs = "0.11"
+rfd = "0.15"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[target.'cfg(windows)'.dependencies]
+# The window's handle, to ask Windows for rounded corners and an orange edge.
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }

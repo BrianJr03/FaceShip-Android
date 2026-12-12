@@ -1,0 +1,430 @@
+//! `sb4`: command-line front end for the recompilation tools.
+
+use sb4_disc::{
+    BootInfo, DiscHeader, Fst, PartitionInfo, PartitionKind, PartitionReader, extract_partition,
+    load_key_file, open_image, read_partition_table,
+};
+use sb4_dol::Dol;
+use sb4_ppc::{Ins, Op};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+type AnyResult<T> = Result<T, Box<dyn Error>>;
+
+const USAGE: &str = "\
+sb4 — recompilation tools
+
+USAGE:
+  sb4 info <disc-image> [--common-key <file>]     Show disc header and partitions
+  sb4 extract <disc-image> --common-key <file> [--out <dir>]
+                                                  Decrypt and extract the game partition
+  sb4 dol <main.dol | extracted-dir>              Show executable sections
+  sb4 disasm <main.dol | extracted-dir> <address> [count]
+                                                  Disassemble from an address (hex)
+  sb4 analyze <main.dol | extracted-dir>          Decode all code and report statistics
+  sb4 functions <main.dol | extracted-dir> [--list indirect]
+                                                  Discover functions and switch tables
+  sb4 grep <main.dol | extracted-dir> <text> [limit]
+                                                  List instructions whose disassembly contains <text>
+  sb4 recompile <main.dol | extracted-dir> [--out <dir>] [--parts <n>] [--config <file>]
+                                                  Generate Rust for every function (default out: game/code)
+
+The common key file holds the 16-byte Wii common key (raw bytes or 32 hex digits). It is not
+included with these tools. Alternatively, extract the disc with Dolphin and point the dol,
+disasm and analyze commands at that folder.";
+
+struct Args {
+    positional: Vec<String>,
+    flags: HashMap<String, String>,
+}
+
+fn parse_args(raw: &[String]) -> AnyResult<Args> {
+    let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
+    let mut it = raw.iter();
+    while let Some(a) = it.next() {
+        if let Some(name) = a.strip_prefix("--") {
+            let value = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
+            args.flags.insert(name.to_string(), value.clone());
+        } else {
+            args.positional.push(a.clone());
+        }
+    }
+    Ok(args)
+}
+
+fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    match run(&raw) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(raw: &[String]) -> AnyResult<()> {
+    let Some(command) = raw.first() else {
+        println!("{USAGE}");
+        return Ok(());
+    };
+    let args = parse_args(&raw[1..])?;
+    let pos = |i: usize, what: &str| -> AnyResult<&str> {
+        args.positional.get(i).map(String::as_str).ok_or_else(|| format!("missing {what}\n\n{USAGE}").into())
+    };
+    match command.as_str() {
+        "info" => info(Path::new(pos(0, "disc image")?), args.flags.get("common-key").map(Path::new)),
+        "extract" => {
+            let key = args.flags.get("common-key").ok_or("extract needs --common-key <file>")?;
+            let out = args.flags.get("out").map(String::as_str).unwrap_or("extracted");
+            extract(Path::new(pos(0, "disc image")?), Path::new(key), Path::new(out))
+        }
+        "dol" => dol_info(&load_dol(Path::new(pos(0, "main.dol path")?))?),
+        "disasm" => {
+            let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
+            let addr = parse_hex(pos(1, "address")?)?;
+            let count = args.positional.get(2).map(|s| s.parse::<u32>()).transpose()?.unwrap_or(32);
+            disasm(&dol, addr, count)
+        }
+        "analyze" => analyze(&load_dol(Path::new(pos(0, "main.dol path")?))?),
+        "grep" => {
+            let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
+            let limit = args.positional.get(2).map(|s| s.parse::<usize>()).transpose()?.unwrap_or(40);
+            grep(&dol, pos(1, "text to search for")?, limit)
+        }
+        "recompile" => {
+            let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
+            let out = args.flags.get("out").map(String::as_str).unwrap_or("game/code");
+            let parts = args.flags.get("parts").map(|s| s.parse::<usize>()).transpose()?.unwrap_or(96);
+            let config = args.flags.get("config").map(String::as_str).unwrap_or("game/sb4.cfg");
+            recompile(&dol, Path::new(out), parts, Path::new(config))
+        }
+        "functions" if args.flags.contains_key("from") => {
+            let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
+            let from = parse_hex(&args.flags["from"])?;
+            let to = args.flags.get("to").map(|s| parse_hex(s)).transpose()?.unwrap_or(from + 0x400);
+            functions_in(&dol, from, to)
+        }
+        "functions" => functions(&load_dol(Path::new(pos(0, "main.dol path")?))?, args.flags.get("list").is_some_and(|v| v == "indirect")),
+        "help" | "--help" | "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        other => Err(format!("unknown command `{other}`\n\n{USAGE}").into()),
+    }
+}
+
+fn parse_hex(s: &str) -> AnyResult<u32> {
+    let digits = s.trim_start_matches("0x").trim_start_matches("0X");
+    Ok(u32::from_str_radix(digits, 16).map_err(|_| format!("`{s}` is not a hex address"))?)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn info(image_path: &Path, key_path: Option<&Path>) -> AnyResult<()> {
+    let mut image = open_image(image_path)?;
+    let header = DiscHeader::read(image.as_mut())?;
+    println!("Container:   {}", image.kind());
+    println!("Game ID:     {}", header.game_id);
+    println!("Title:       {}", header.title);
+    println!("Disc / rev:  {} / {}", header.disc_number, header.revision);
+    println!(
+        "Encryption:  {}",
+        if header.encryption_disabled { "disabled (plain image)" } else { "encrypted (common key needed)" }
+    );
+    println!();
+    println!("Partitions:");
+    let entries = read_partition_table(image.as_mut())?;
+    let mut data = None;
+    for entry in &entries {
+        let p = PartitionInfo::read(image.as_mut(), *entry)?;
+        println!(
+            "  {:<8} at {:#011x}  title {}  key index {}  data at {:#011x}, {:.1} MiB",
+            format!("{:?}", p.kind),
+            p.offset,
+            hex(&p.title_id),
+            p.common_key_index,
+            p.data_offset,
+            p.data_size as f64 / (1 << 20) as f64
+        );
+        if p.kind == PartitionKind::Data {
+            data = Some(p);
+        }
+    }
+    let Some(data) = data else {
+        return Err("no game data partition found".into());
+    };
+    if key_path.is_none() && !header.encryption_disabled {
+        println!("\nPass --common-key <file> to also read the file system.");
+        return Ok(());
+    }
+    let key = key_path.map(load_key_file).transpose()?;
+    let mut part = PartitionReader::open(image.as_mut(), &header, &data, key.as_ref())?;
+    let boot = BootInfo::read(&mut part)?;
+    let fst = Fst::read(&mut part, &boot)?;
+    let total: u64 = fst.files.iter().map(|f| f.size as u64).sum();
+    println!();
+    println!("Key OK: game partition decrypts.");
+    println!("main.dol at {:#x}, FST at {:#x} ({} bytes)", boot.dol_offset, boot.fst_offset, boot.fst_size);
+    println!(
+        "{} files in {} folders, {:.1} MiB",
+        fst.files.len(),
+        fst.dirs.len(),
+        total as f64 / (1 << 20) as f64
+    );
+    Ok(())
+}
+
+fn extract(image_path: &Path, key_path: &Path, out: &Path) -> AnyResult<()> {
+    let mut image = open_image(image_path)?;
+    let header = DiscHeader::read(image.as_mut())?;
+    let key = load_key_file(key_path)?;
+    let entries = read_partition_table(image.as_mut())?;
+    let entry = entries
+        .iter()
+        .find(|e| e.kind == PartitionKind::Data)
+        .ok_or("no game data partition found")?;
+    let info = PartitionInfo::read(image.as_mut(), *entry)?;
+    let mut part = PartitionReader::open(image.as_mut(), &header, &info, Some(&key))?;
+    println!("Extracting {} ({}) to {}", header.game_id, header.title, out.display());
+    let summary = extract_partition(&mut part, out, |done, total, path| {
+        if done % 200 == 0 {
+            println!("  [{done}/{total}] {path}");
+        }
+    })?;
+    println!(
+        "Done: {} files, {:.1} MiB. Executable: {}",
+        summary.files,
+        summary.bytes as f64 / (1 << 20) as f64,
+        out.join("sys").join("main.dol").display()
+    );
+    Ok(())
+}
+
+/// Accepts a path to `main.dol`, or an extracted-disc folder containing `sys/main.dol`.
+fn load_dol(path: &Path) -> AnyResult<Dol> {
+    let file: PathBuf = if path.is_dir() {
+        ["sys/main.dol", "DATA/sys/main.dol", "main.dol"]
+            .iter()
+            .map(|rel| path.join(rel))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("no sys/main.dol under {}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
+    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(Dol::parse(bytes)?)
+}
+
+fn dol_info(dol: &Dol) -> AnyResult<()> {
+    println!("Entry point: {:#010x}", dol.entry);
+    println!("BSS:         {:#010x}..{:#010x} ({} bytes)", dol.bss_address, dol.bss_address + dol.bss_size, dol.bss_size);
+    println!();
+    println!("{:<8} {:>12} {:>12} {:>10}", "section", "address", "end", "size");
+    for s in &dol.sections {
+        println!("{:<8} {:>#12x} {:>#12x} {:>10}", s.name(), s.address, s.end(), s.size);
+    }
+    let code: u32 = dol.text_sections().map(|s| s.size).sum();
+    println!("\nCode: {} bytes ({} instructions)", code, code / 4);
+    Ok(())
+}
+
+fn disasm(dol: &Dol, start: u32, count: u32) -> AnyResult<()> {
+    for i in 0..count {
+        let addr = start.wrapping_add(i * 4);
+        let Some(code) = dol.read_u32(addr) else {
+            return Err(format!("{addr:#010x} is not inside the executable").into());
+        };
+        println!("{addr:08x}  {code:08x}  {}", Ins::new(code, addr));
+    }
+    Ok(())
+}
+
+fn analyze(dol: &Dol) -> AnyResult<()> {
+    let mut histogram: BTreeMap<Op, u64> = BTreeMap::new();
+    let mut call_targets: BTreeSet<u32> = BTreeSet::new();
+    let mut bad_calls = 0u64;
+    let mut illegal: Vec<(u32, u32)> = Vec::new();
+    let (mut total, mut zero, mut returns, mut indirect_jumps, mut indirect_calls, mut paired) =
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+
+    println!("{:<8} {:>12} {:>10} {:>10} {:>10}", "section", "address", "words", "zero", "undecoded");
+    for section in dol.text_sections() {
+        let (mut s_zero, mut s_illegal) = (0u64, 0u64);
+        for (addr, code) in dol.words(section) {
+            total += 1;
+            if code == 0 {
+                s_zero += 1;
+                continue;
+            }
+            let ins = Ins::new(code, addr);
+            *histogram.entry(ins.op).or_default() += 1;
+            match ins.op {
+                Op::Illegal => {
+                    s_illegal += 1;
+                    illegal.push((addr, code));
+                }
+                Op::B if ins.lk() => {
+                    let target = ins.branch_target().unwrap();
+                    if dol.is_code(target) {
+                        call_targets.insert(target);
+                    } else {
+                        bad_calls += 1;
+                    }
+                }
+                Op::Bclr if ins.is_blr() => returns += 1,
+                Op::Bcctr if ins.lk() => indirect_calls += 1,
+                Op::Bcctr => indirect_jumps += 1,
+                _ => {}
+            }
+            if ins.op.is_paired_single() {
+                paired += 1;
+            }
+        }
+        zero += s_zero;
+        println!(
+            "{:<8} {:>#12x} {:>10} {:>10} {:>10}",
+            section.name(),
+            section.address,
+            section.size / 4,
+            s_zero,
+            s_illegal
+        );
+    }
+
+    // Code addresses stored in data: vtables, function-pointer tables, jump tables.
+    let mut data_pointers: BTreeSet<u32> = BTreeSet::new();
+    for section in dol.data_sections() {
+        for (_, word) in dol.words(section) {
+            if dol.is_code(word) {
+                data_pointers.insert(word);
+            }
+        }
+    }
+    let pointer_only = data_pointers.difference(&call_targets).count();
+
+    println!();
+    println!("Instructions:            {total}");
+    println!("  zero padding:          {zero}");
+    println!("  undecoded (non-zero):  {}", illegal.len());
+    println!("  paired-single:         {paired}");
+    println!("Direct call targets:     {}", call_targets.len());
+    println!("  calls leaving code:    {bad_calls}");
+    println!("Returns (blr):           {returns}");
+    println!("Indirect calls (bctrl):  {indirect_calls}");
+    println!("Indirect jumps (bctr):   {indirect_jumps}");
+    println!("Code pointers in data:   {} ({} not also direct call targets)", data_pointers.len(), pointer_only);
+    println!("Entry point:             {:#010x}", dol.entry);
+
+    if !illegal.is_empty() {
+        println!("\nFirst undecoded words:");
+        for (addr, code) in illegal.iter().take(12) {
+            println!("  {addr:08x}  {code:08x}");
+        }
+    }
+
+    let mut top: Vec<_> = histogram.into_iter().filter(|(op, _)| *op != Op::Illegal).collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("\nDistinct instructions used: {} of {}", top.len(), Op::ALL.len() - 1);
+    println!("Most common:");
+    for (op, n) in top.iter().take(20) {
+        println!("  {:<10} {n}", op.mnemonic());
+    }
+    Ok(())
+}
+
+/// Lists the functions whose entry lies in `[from, to)`, with how they were found and their size.
+fn functions_in(dol: &Dol, from: u32, to: u32) -> AnyResult<()> {
+    let analysis = sb4_recomp::Analysis::run(dol);
+    for f in analysis.functions.iter().filter(|f| f.entry >= from && f.entry < to) {
+        let end = f.blocks.iter().map(|b| b.end).max().unwrap_or(f.entry);
+        println!("{:08x}  {:<8} {:>5} instructions, {:>3} blocks, ends {:08x}", f.entry, format!("{:?}", f.kind), f.instruction_count(), f.blocks.len(), end);
+    }
+    Ok(())
+}
+
+fn functions(dol: &Dol, list_indirect: bool) -> AnyResult<()> {
+    let started = std::time::Instant::now();
+    let analysis = sb4_recomp::Analysis::run(dol);
+    let s = &analysis.stats;
+    println!("Functions:               {}", analysis.functions.len());
+    println!("  from calls:            {}", s.call_entries);
+    println!("  after another function:{}", s.gap_entries);
+    println!("  from pointers only:    {}", s.pointer_entries);
+    println!("Blocks:                  {}", s.blocks);
+    println!("Instructions reached:    {}", s.covered_instructions);
+    println!("Instructions emitted:    {} (shared tails repeat)", s.emitted_instructions);
+    println!("Largest function:        {:#010x} ({} instructions)", s.largest_function.0, s.largest_function.1);
+    println!("Switch tables recovered: {} ({} case targets)", s.jump_tables, s.jump_table_targets);
+    println!("Indirect jumps (bctr):   {} left as indirect tail calls", s.indirect_jumps.len());
+    println!("Analysis time:           {:.2}s", started.elapsed().as_secs_f64());
+    if list_indirect {
+        for addr in &s.indirect_jumps {
+            println!("  {addr:08x}");
+        }
+    }
+    Ok(())
+}
+
+fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path) -> AnyResult<()> {
+    let started = std::time::Instant::now();
+    let config = if config_path.is_file() {
+        let text = std::fs::read_to_string(config_path)?;
+        sb4_recomp::Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?
+    } else {
+        println!("note: no config at {}; generating a plain translation", config_path.display());
+        sb4_recomp::Config::default()
+    };
+    let entries: Vec<u32> = config.entries.iter().copied().collect();
+    let analysis = sb4_recomp::Analysis::run_with(dol, &entries);
+    for addr in config.hooks.keys().chain(&config.noreturn) {
+        if !analysis.entries.contains_key(addr) {
+            return Err(format!("{}: {addr:#010x} is not a function entry", config_path.display()).into());
+        }
+    }
+    let options = sb4_recomp::Options { parts, config, ..Default::default() };
+    let stats = sb4_recomp::generate(&analysis, dol.entry, out, &options)?;
+    println!("Functions:      {}", stats.functions);
+    println!("Instructions:   {}", stats.instructions);
+    println!("Code crates:    {} (+ table crate) in {}", stats.parts, out.display());
+    println!("Rust source:    {:.1} MiB", stats.source_bytes as f64 / (1 << 20) as f64);
+    println!("Files written:  {} ({} unchanged)", stats.files_written, stats.files_unchanged);
+    println!("Unknown direct targets: {}", stats.unknown_targets);
+    println!("Hooked functions: {}", stats.hooked);
+    if stats.unimplemented.is_empty() {
+        println!("Unimplemented instructions: none");
+    } else {
+        println!("Unimplemented instructions (trap at run time):");
+        for (why, n) in &stats.unimplemented {
+            println!("  {n:>6}  {why}");
+        }
+    }
+    println!("Time:           {:.2}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn grep(dol: &Dol, needle: &str, limit: usize) -> AnyResult<()> {
+    let mut shown = 0;
+    let mut total = 0;
+    for section in dol.text_sections() {
+        for (addr, code) in dol.words(section) {
+            if code == 0 {
+                continue;
+            }
+            let text = Ins::new(code, addr).to_string();
+            if text.contains(needle) {
+                total += 1;
+                if shown < limit {
+                    println!("{addr:08x}  {text}");
+                    shown += 1;
+                }
+            }
+        }
+    }
+    println!("{total} matches");
+    Ok(())
+}

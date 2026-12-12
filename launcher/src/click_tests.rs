@@ -1,0 +1,707 @@
+//! Drives the launcher's interface without a window: feeds pointer and key events to egui, lets
+//! the real drawing code run with a look loaded from a game-shaped folder of test patterns, and
+//! checks what the clicks and keys did to the settings.
+
+use crate::app::{draw_frame, interface_scale};
+use crate::assets::{ThemeOverrides, load};
+use crate::audio::Audio;
+use crate::capture::Pads;
+use crate::gamefiles::GameDir;
+use crate::jukebox::Track;
+use crate::state::{CaptureKind, Focus, PathTarget, Screen, State, Tab};
+use crate::ui::theme::{Face, Theme};
+use crate::ui::{Cx, NavInput};
+use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, vec2};
+use sb4_settings::{
+    Action, AspectRatio, FramerateCap, HudPlacement, InputBind, PointerSource, Settings,
+    WindowMode,
+};
+use std::cell::Cell;
+use std::path::PathBuf;
+
+/// Tall enough that every page fits without scrolling, so every control can be clicked.
+const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 1700.0));
+
+const TITLE_STREAM: &str = "AudioRes/Stream/Test_title_strm.ast";
+const WORLD_STREAM: &str = "AudioRes/Stream/Test_boss_strm.ast";
+
+struct Harness {
+    ctx: egui::Context,
+    state: State,
+    theme: Theme,
+    audio: Audio,
+    pads: Pads,
+    time: f64,
+    last_hovered: Option<Id>,
+    /// The game-shaped folder the look was loaded from; also a valid "extracted game".
+    game: PathBuf,
+}
+
+impl Harness {
+    fn new(name: &str) -> Harness {
+        let game = crate::assets::tests::build_test_game(&format!("click-{name}"));
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let look = load(&GameDir::locate(&game).unwrap(), &ThemeOverrides::default());
+        let mut theme = Theme::from_assets(&ctx, look).expect("the test folder has a usable look");
+        // The test folder has no music tables; name its two streams as the game would.
+        theme.tracks = vec![
+            Track {
+                name: "Title Screen".into(),
+                stream: TITLE_STREAM.into(),
+                world: None,
+            },
+            Track {
+                name: "World 1".into(),
+                stream: WORLD_STREAM.into(),
+                world: Some(1),
+            },
+        ];
+        let mut harness = Harness {
+            ctx,
+            state: State::new(game.join("launcher").join("settings.toml")),
+            theme,
+            audio: Audio::new("", true),
+            pads: Pads::new(),
+            time: 1.0,
+            last_hovered: None,
+            game,
+        };
+        // Start from known settings whatever monitors this machine has.
+        harness.state.settings = Settings::default();
+        harness.state.saved = Settings::default();
+        harness.frame(vec![]);
+        harness.frame(vec![]);
+        harness
+    }
+
+    /// Runs one frame of the interface with the given input events and returns how many shapes
+    /// it drew.
+    fn frame_at(&mut self, screen: Rect, events: Vec<Event>) -> usize {
+        self.time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(self.time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        self.state.update_capture(self.time, &[], &mut self.pads);
+        let Harness {
+            ctx,
+            state,
+            theme,
+            audio,
+            pads,
+            time,
+            last_hovered,
+            ..
+        } = self;
+        let mut hovered = None;
+        let output = ctx.run(input, |ctx| {
+            let cx = Cx {
+                theme,
+                audio,
+                pads,
+                held: &[],
+                s: interface_scale(screen),
+                time: *time,
+                nav: NavInput::read(ctx, &[]),
+                last_hovered: *last_hovered,
+                hovered: Cell::new(None),
+            };
+            draw_frame(ctx, state, &cx);
+            hovered = cx.hovered.get();
+        });
+        self.last_hovered = hovered;
+        output.shapes.len()
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> usize {
+        self.frame_at(SCREEN, events)
+    }
+
+    fn rect(&self, id: Id) -> Rect {
+        self.ctx
+            .read_response(id)
+            .unwrap_or_else(|| panic!("the control {id:?} was not drawn this frame"))
+            .rect
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn click_at(&mut self, pos: Pos2) {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.frame(vec![Self::press(pos, true)]);
+        self.frame(vec![Self::press(pos, false)]);
+        // More frames so anything the click queued (a list pick, a screen change) lands.
+        self.frame(vec![]);
+        self.frame(vec![]);
+    }
+
+    fn click(&mut self, id: Id) {
+        let pos = self.rect(id).center();
+        self.click_at(pos);
+    }
+
+    /// Takes the pointer off the window, so it hovers nothing while keys are pressed.
+    fn pointer_away(&mut self) {
+        self.frame(vec![Event::PointerGone]);
+    }
+
+    fn key(&mut self, key: Key) {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
+        self.frame(vec![]);
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![Self::press(from, true)]);
+        for step in 1..=4 {
+            let pos = from + (to - from) * (step as f32 / 4.0);
+            self.frame(vec![Event::PointerMoved(pos)]);
+        }
+        self.frame(vec![Self::press(to, false)]);
+        self.frame(vec![]);
+    }
+
+    fn open_settings(&mut self, tab: Tab) {
+        if self.state.screen != Screen::Settings {
+            self.click(Id::new("home_menu").with(2usize));
+        }
+        let index = Tab::ALL.iter().position(|t| *t == tab).unwrap();
+        self.click(Id::new("settings_menu").with(index));
+        assert_eq!((self.state.screen, self.state.tab), (Screen::Settings, tab));
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.game);
+    }
+}
+
+#[test]
+fn home_menu_opens_the_right_screens() {
+    let mut h = Harness::new("home");
+    assert_eq!(h.state.screen, Screen::Home);
+    let home = |i: usize| Id::new("home_menu").with(i);
+    h.click(home(1));
+    assert_eq!(h.state.screen, Screen::Files);
+    h.click(Id::new("files_menu").with(4usize));
+    assert_eq!(h.state.screen, Screen::Home);
+    h.click(home(2));
+    assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
+    h.click(Id::new("settings_menu").with(4usize));
+    assert_eq!(h.state.screen, Screen::Home);
+    h.click(home(3));
+    assert_eq!(h.state.screen, Screen::Music);
+    h.click(Id::new("music_menu").with(2usize));
+    assert_eq!(h.state.screen, Screen::Home);
+    assert!(!h.state.want_play);
+    h.click(home(0));
+    assert!(h.state.want_play);
+    h.click(home(4));
+    assert!(h.state.want_quit);
+}
+
+#[test]
+fn the_keys_move_through_menus_and_pages() {
+    let mut h = Harness::new("keys");
+    h.pointer_away();
+    // Home: Down twice is Settings; Enter opens it.
+    h.key(Key::ArrowDown);
+    h.key(Key::ArrowDown);
+    assert_eq!(h.state.cursors[0], 2);
+    h.key(Key::Enter);
+    assert_eq!(h.state.screen, Screen::Settings);
+
+    // Down moves to Graphics, and the page follows the cursor; Enter goes into the page.
+    h.key(Key::ArrowDown);
+    assert_eq!(h.state.tab, Tab::Graphics);
+    h.key(Key::Enter);
+    assert_eq!((h.state.focus, h.state.row), (Focus::Panel, 0));
+    let caps = FramerateCap::ALL;
+    let before = caps
+        .iter()
+        .position(|c| *c == h.state.settings.graphics.framerate_cap)
+        .unwrap();
+    h.key(Key::ArrowRight);
+    assert_eq!(h.state.settings.graphics.framerate_cap, caps[before + 1]);
+    // Two rows down is VSync: Left turns it off, Enter flips it back on.
+    h.key(Key::ArrowDown);
+    h.key(Key::ArrowDown);
+    assert_eq!(h.state.row, 2);
+    h.key(Key::ArrowLeft);
+    assert!(!h.state.settings.graphics.vsync);
+    h.key(Key::Enter);
+    assert!(h.state.settings.graphics.vsync);
+
+    // Escape leaves the page for the menu, then the screen for Home.
+    h.key(Key::Escape);
+    assert_eq!((h.state.screen, h.state.focus), (Screen::Settings, Focus::Menu));
+    h.key(Key::Escape);
+    assert_eq!(h.state.screen, Screen::Home);
+    // On Home, Escape goes to Quit, and Escape on Quit quits.
+    h.key(Key::Escape);
+    assert_eq!(h.state.cursors[0], 4);
+    assert!(!h.state.want_quit);
+    h.key(Key::Escape);
+    assert!(h.state.want_quit);
+}
+
+#[test]
+fn the_keys_open_and_pick_from_lists() {
+    let mut h = Harness::new("keys-list");
+    h.pointer_away();
+    h.key(Key::ArrowDown);
+    h.key(Key::ArrowDown);
+    h.key(Key::Enter);
+    assert_eq!(h.state.tab, Tab::Display);
+    h.key(Key::Enter);
+    // Window mode, monitor, then resolution.
+    h.key(Key::ArrowDown);
+    h.key(Key::ArrowDown);
+    let resolutions = h.state.monitors[0].resolutions();
+    let display = &h.state.settings.display;
+    let at = resolutions
+        .iter()
+        .position(|r| *r == (display.width, display.height))
+        .unwrap_or(0);
+    h.key(Key::Enter);
+    assert!(h.state.popup.is_some(), "Enter opens the list");
+    h.key(Key::ArrowDown);
+    h.key(Key::Enter);
+    assert!(h.state.popup.is_none(), "Enter picks and closes");
+    let expected = resolutions[(at + 1).min(resolutions.len() - 1)];
+    assert_eq!(
+        (
+            h.state.settings.display.width,
+            h.state.settings.display.height
+        ),
+        expected
+    );
+    // Escape closes an open list without leaving the page.
+    h.key(Key::Enter);
+    assert!(h.state.popup.is_some());
+    h.key(Key::Escape);
+    assert!(h.state.popup.is_none());
+    assert_eq!(h.state.focus, Focus::Panel);
+}
+
+#[test]
+fn graphics_page_controls_change_the_settings() {
+    let mut h = Harness::new("graphics");
+    h.open_settings(Tab::Graphics);
+
+    h.click(Id::new("fps_cap").with(2usize));
+    assert_eq!(
+        h.state.settings.graphics.framerate_cap,
+        FramerateCap::Custom
+    );
+    let before = h.state.settings.graphics.framerate_custom;
+    h.click(Id::new("fps_custom").with(1i32));
+    assert_eq!(h.state.settings.graphics.framerate_custom, before + 5);
+    h.click(Id::new("fps_custom").with(-1i32));
+    h.click(Id::new("fps_custom").with(-1i32));
+    assert_eq!(h.state.settings.graphics.framerate_custom, before - 5);
+
+    h.click(Id::new("vsync").with(1usize));
+    assert!(h.state.settings.graphics.vsync);
+    h.click(Id::new("interpolation").with(0usize));
+    assert!(!h.state.settings.graphics.frame_interpolation);
+    h.click(Id::new("msaa").with(3usize));
+    assert_eq!(h.state.settings.graphics.msaa, 8);
+    h.click(Id::new("anisotropy").with(0usize));
+    assert_eq!(h.state.settings.graphics.anisotropy, 1);
+    h.click(Id::new("texture_filter").with(1usize));
+    assert_eq!(
+        h.state.settings.graphics.texture_filter,
+        sb4_settings::TextureFilter::Nearest
+    );
+    // There is no graphics API to choose: the game draws with Vulkan.
+    assert!(h.ctx.read_response(Id::new("api").with(0usize)).is_none());
+
+    // Dragging the slider from its left end to its right end goes from the minimum to the
+    // maximum, in steps of a quarter.
+    let track = h.rect(Id::new("internal_scale"));
+    let y = track.center().y;
+    h.drag(
+        Pos2::new(track.left() + 2.0, y),
+        Pos2::new(track.right() - 2.0, y),
+    );
+    assert_eq!(
+        h.state.settings.graphics.internal_scale,
+        sb4_settings::MAX_INTERNAL_SCALE
+    );
+    h.drag(
+        Pos2::new(track.right() - 2.0, y),
+        Pos2::new(track.center().x, y),
+    );
+    let scale = h.state.settings.graphics.internal_scale;
+    assert!(
+        (3.5..=5.0).contains(&scale),
+        "middle of the track gave {scale}"
+    );
+    assert_eq!(scale % 0.25, 0.0);
+
+    // "Reset This Page" puts graphics back and leaves other pages alone.
+    h.state.settings.audio.master_volume = 0.3;
+    h.click(Id::new("settings_defaults"));
+    assert_eq!(h.state.settings.graphics, Settings::default().graphics);
+    assert_eq!(h.state.settings.audio.master_volume, 0.3);
+}
+
+#[test]
+fn display_page_lists_and_choices_work() {
+    let mut h = Harness::new("display");
+    h.open_settings(Tab::Display);
+
+    h.click(Id::new("window_mode").with(0usize));
+    assert_eq!(h.state.settings.display.window_mode, WindowMode::Windowed);
+    h.click(Id::new("aspect").with(3usize));
+    assert_eq!(
+        h.state.settings.display.aspect_ratio,
+        AspectRatio::SuperUltrawide32x9
+    );
+    h.click(Id::new("hud").with(1usize));
+    assert_eq!(h.state.settings.display.hud, HudPlacement::Edges);
+
+    // The custom ratio steppers only respond when "Custom" is selected.
+    h.click(Id::new("aspect_w").with(1i32));
+    assert_eq!(h.state.settings.display.custom_aspect_width, 21.0);
+    h.click(Id::new("aspect").with(4usize));
+    h.click(Id::new("aspect_w").with(1i32));
+    h.click(Id::new("aspect_h").with(-1i32));
+    assert_eq!(h.state.settings.display.custom_aspect_width, 22.0);
+    assert_eq!(h.state.settings.display.custom_aspect_height, 8.0);
+
+    // The resolution list holds the real monitor's modes; picking one sets width and height.
+    let resolutions = h.state.monitors[0].resolutions();
+    let list = Id::new("resolution");
+    h.click(list);
+    assert!(
+        h.state.popup.is_some(),
+        "clicking the field opens the list"
+    );
+    let visible = (resolutions.len() - 1).min(5);
+    h.click(list.with(("item", visible)));
+    assert!(h.state.popup.is_none(), "picking an item closes the list");
+    assert_eq!(
+        (
+            h.state.settings.display.width,
+            h.state.settings.display.height
+        ),
+        resolutions[visible]
+    );
+
+    // Clicking outside an open list closes it without changing anything.
+    let before = h.state.settings.display.clone();
+    h.click(Id::new("refresh"));
+    assert!(h.state.popup.is_some());
+    h.click_at(Pos2::new(SCREEN.right() - 30.0, SCREEN.bottom() - 30.0));
+    assert!(h.state.popup.is_none());
+    assert_eq!(h.state.settings.display, before);
+
+    // The monitor list sets both the index and the device name.
+    h.click(Id::new("monitor"));
+    h.click(Id::new("monitor").with(("item", 0usize)));
+    assert_eq!(h.state.settings.display.monitor, 0);
+    assert_eq!(
+        h.state.settings.display.monitor_name,
+        h.state.monitors[0].device
+    );
+}
+
+#[test]
+fn audio_page_sliders_and_switches_work() {
+    let mut h = Harness::new("audio");
+    h.open_settings(Tab::Audio);
+
+    let track = h.rect(Id::new("vol_master"));
+    let y = track.center().y;
+    h.drag(
+        Pos2::new(track.right() - 2.0, y),
+        Pos2::new(track.left() + 2.0, y),
+    );
+    assert_eq!(h.state.settings.audio.master_volume, 0.0);
+    let track = h.rect(Id::new("vol_music"));
+    h.drag(
+        Pos2::new(track.left() + 2.0, track.center().y),
+        Pos2::new(track.right() - 2.0, track.center().y),
+    );
+    assert_eq!(h.state.settings.audio.music_volume, 1.0);
+
+    h.click(Id::new("launcher_music").with(0usize));
+    assert!(h.state.settings.launcher.mute_music);
+    h.click(Id::new("close_on_play").with(0usize));
+    assert!(!h.state.settings.launcher.close_on_play);
+
+    // "System default" is always the first output device.
+    h.state.settings.audio.output_device = "Some Device".into();
+    h.click(Id::new("audio_device"));
+    h.click(Id::new("audio_device").with(("item", 0usize)));
+    assert_eq!(h.state.settings.audio.output_device, "");
+}
+
+#[test]
+fn controls_page_binds_clears_and_resets() {
+    let mut h = Harness::new("controls");
+    h.open_settings(Tab::Controls);
+
+    h.click(Id::new("pointer_source").with(1usize));
+    assert_eq!(
+        h.state.settings.input.pointer_source,
+        PointerSource::RightStick
+    );
+
+    // Clicking a binding opens the prompt; while it is open nothing underneath reacts.
+    h.click(Id::new(("bind_key", Action::A)));
+    let capture = h.state.capture.as_ref().expect("the prompt opened");
+    assert_eq!(
+        (capture.kind, capture.action),
+        (CaptureKind::Keyboard, Action::A)
+    );
+    let source_before = h.state.settings.input.pointer_source;
+    h.click(Id::new("pointer_source").with(0usize));
+    assert_eq!(
+        h.state.settings.input.pointer_source, source_before,
+        "the prompt blocks clicks"
+    );
+    assert!(
+        h.state.capture.is_some(),
+        "a keyboard prompt is not cancelled by clicking"
+    );
+
+    // The next key pressed becomes the binding.
+    let q = InputBind::Key(sb4_settings::Key::KeyQ);
+    let now = h.time;
+    h.state.update_capture(now, &[q], &mut h.pads);
+    assert!(h.state.capture.is_none());
+    assert_eq!(h.state.settings.input.keyboard.get(Action::A), Some(q));
+    h.frame(vec![]);
+
+    // A gamepad prompt is cancelled by clicking anywhere below the title strip.
+    h.click(Id::new(("bind_pad", Action::B)));
+    assert_eq!(
+        h.state.capture.as_ref().map(|c| c.kind),
+        Some(CaptureKind::Gamepad)
+    );
+    h.click_at(Pos2::new(40.0, 400.0));
+    assert!(h.state.capture.is_none());
+
+    // Right-click clears a binding.
+    let pos = h.rect(Id::new(("bind_pad", Action::Z))).center();
+    let secondary = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    h.frame(vec![Event::PointerMoved(pos)]);
+    h.frame(vec![secondary(true)]);
+    h.frame(vec![secondary(false)]);
+    h.frame(vec![]);
+    assert_eq!(h.state.settings.input.gamepad.get(Action::Z), None);
+
+    // The reset buttons restore each device's defaults separately.
+    h.click(Id::new("reset_keys"));
+    assert_eq!(
+        h.state.settings.input.keyboard,
+        Settings::default().input.keyboard
+    );
+    assert_eq!(h.state.settings.input.gamepad.get(Action::Z), None);
+    h.click(Id::new("reset_pad"));
+    assert_eq!(
+        h.state.settings.input.gamepad,
+        Settings::default().input.gamepad
+    );
+}
+
+#[test]
+fn music_screen_switches_tracks_and_remembers_them() {
+    let mut h = Harness::new("music");
+    h.click(Id::new("home_menu").with(3usize));
+    assert_eq!(h.state.screen, Screen::Music);
+
+    h.click(Id::new(("track", 1usize)));
+    assert_eq!(h.state.want_track.as_deref(), Some(WORLD_STREAM));
+    assert_eq!(h.state.settings.launcher.music_track, WORLD_STREAM);
+
+    h.click(Id::new("music_menu").with(0usize));
+    assert!(h.state.settings.launcher.music_shuffle);
+    h.click(Id::new("music_menu").with(1usize));
+    assert!(h.state.settings.launcher.mute_music);
+    // Choosing a track turns the music back on.
+    h.click(Id::new(("track", 0usize)));
+    assert!(!h.state.settings.launcher.mute_music);
+    assert_eq!(h.state.want_track.as_deref(), Some(TITLE_STREAM));
+
+    // The choices are written by themselves once the changes stop.
+    let now = h.time;
+    assert!(!h.state.autosave(now, false), "not straight after a change");
+    assert!(h.state.autosave(now + 5.0, false));
+    let on_disk = Settings::load_from(&h.state.settings_path).unwrap();
+    assert_eq!(on_disk.launcher.music_track, TITLE_STREAM);
+    assert!(on_disk.launcher.music_shuffle);
+}
+
+#[test]
+fn play_explains_what_is_missing() {
+    let mut h = Harness::new("play");
+    // Play with no game files chosen: a message, and the Game Files screen.
+    h.click(Id::new("home_menu").with(0usize));
+    assert!(h.state.want_play);
+    let now = h.time;
+    assert_eq!(h.state.prepare_play(now), None);
+    assert_eq!(h.state.modal.as_ref().unwrap().title, "Game files needed");
+    assert_eq!(h.state.screen, Screen::Files);
+    // The message blocks the screen until OK is pressed.
+    h.frame(vec![]);
+    h.click(Id::new(("browse", PathTarget::ExtractedDir)));
+    assert!(h.state.modal.is_some() && h.state.dialog.is_none());
+    h.click(Id::new("message_ok"));
+    assert!(h.state.modal.is_none());
+
+    // With game files but no game program: settings are saved and a clear message is shown.
+    let game = h.game.clone();
+    h.state
+        .set_path(PathTarget::ExtractedDir, Some(game.clone()));
+    h.state.settings.graphics.msaa = 8;
+    h.state.game_exe = game.join("missing").join("sb4-game.exe");
+    assert_eq!(h.state.prepare_play(now), None);
+    let modal = h.state.modal.take().unwrap();
+    assert_eq!(modal.title, "Game not built yet");
+    assert!(modal.lines.iter().any(|l| l.contains("sb4-game.exe")));
+    let on_disk = Settings::load_from(&h.state.settings_path).unwrap();
+    assert_eq!(
+        on_disk.graphics.msaa, 8,
+        "Play saves before it looks for the game"
+    );
+    assert_eq!(on_disk.game.extracted_dir, Some(game.clone()));
+
+    // With the program present, Play hands back what to start.
+    let exe = game.join("sb4-game.exe");
+    std::fs::write(&exe, b"stand-in program for the test").unwrap();
+    h.state.game_exe = exe.clone();
+    assert_eq!(h.state.prepare_play(now), Some(exe));
+    assert!(h.state.modal.is_none());
+
+    // The Clear button on the Game Files screen removes the path again.
+    h.frame(vec![]);
+    h.click(Id::new(("clear", PathTarget::ExtractedDir)));
+    assert_eq!(h.state.settings.game.extracted_dir, None);
+}
+
+#[test]
+fn window_strip_closes() {
+    let mut h = Harness::new("window");
+    // Home has no world picker: the skies take turns by themselves.
+    assert!(h.ctx.read_response(Id::new(("world", 0usize))).is_none());
+    h.click(Id::new("window_minimize"));
+    assert!(!h.state.want_quit);
+    h.click(Id::new("window_close"));
+    assert!(h.state.want_quit);
+}
+
+/// Which item of a menu its bar is on this frame.
+fn bar_on(h: &Harness, menu: &str) -> Option<usize> {
+    h.ctx
+        .data(|d| d.get_temp::<usize>(Id::new(menu).with("shown")))
+}
+
+#[test]
+fn the_pointer_lights_menu_items_without_turning_pages() {
+    let mut h = Harness::new("hover");
+    h.click(Id::new("home_menu").with(2usize));
+    assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
+    let menu = |i: usize| Id::new("settings_menu").with(i);
+
+    // Passing over Audio on the way to the page lights it, but Display stays open.
+    let audio = h.rect(menu(2)).center();
+    h.frame(vec![Event::PointerMoved(audio)]);
+    h.frame(vec![Event::PointerMoved(audio + vec2(3.0, 0.0))]);
+    assert_eq!(bar_on(&h, "settings_menu"), Some(2));
+    assert_eq!(h.state.tab, Tab::Display);
+
+    // Back can be pointed at, and the bar stays on it while the pointer does.
+    let back = h.rect(menu(4)).center();
+    h.frame(vec![Event::PointerMoved(back)]);
+    for _ in 0..5 {
+        h.frame(vec![Event::PointerMoved(back + vec2(1.0, 0.0))]);
+        h.frame(vec![Event::PointerMoved(back)]);
+        assert_eq!(bar_on(&h, "settings_menu"), Some(4));
+    }
+    h.frame(vec![]);
+    assert_eq!(bar_on(&h, "settings_menu"), Some(4), "resting on Back");
+    assert_eq!(h.state.tab, Tab::Display);
+
+    // Off the menu, the bar goes back to the open page.
+    h.pointer_away();
+    h.frame(vec![]);
+    assert_eq!(bar_on(&h, "settings_menu"), Some(0));
+
+    // A click opens a page; the keys then lead until the pointer moves again.
+    h.click(menu(3));
+    assert_eq!(h.state.tab, Tab::Controls);
+    h.key(Key::ArrowUp);
+    assert_eq!(h.state.tab, Tab::Audio);
+    assert_eq!(bar_on(&h, "settings_menu"), Some(2), "the bar follows the keys");
+}
+
+#[test]
+fn every_screen_draws_from_the_games_pieces_at_every_size() {
+    let mut h = Harness::new("sizes");
+    // Text is measured in the game font: the test font advances 12 units in a 16-unit cell,
+    // so four characters at size 32 are 96 points wide; titles use its 20-unit font.
+    assert_eq!(h.theme.measure(Face::Body, "Play", 32.0), 96.0);
+    assert_eq!(h.theme.measure(Face::Title, "Play", 24.0), 80.0);
+    let long = "C:/a/very/long/path/that/will/not/fit/in/the/box/at/all/file.wbfs";
+    let fitted = h.theme.fit(Face::Body, long, 16.0, 300.0);
+    assert!(fitted.contains("...") && fitted.len() < long.len());
+    assert!(h.theme.measure(Face::Body, &fitted, 16.0) <= 300.0);
+
+    for (width, height) in [(960.0, 600.0), (1280.0, 800.0), (3440.0, 1440.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+        for screen_kind in [Screen::Home, Screen::Files, Screen::Music] {
+            h.state.screen = screen_kind;
+            let mut shapes = 0;
+            for _ in 0..3 {
+                shapes = h.frame_at(screen, vec![]);
+            }
+            // The sky, the logo's pieces, the frames, the menu and its lettering.
+            assert!(
+                shapes >= 30,
+                "{screen_kind:?} at {width}x{height} drew {shapes} shapes"
+            );
+        }
+        h.state.screen = Screen::Settings;
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            h.state.cursors[2] = i;
+            let mut shapes = 0;
+            for _ in 0..3 {
+                shapes = h.frame_at(screen, vec![]);
+            }
+            assert_eq!(h.state.tab, tab);
+            assert!(
+                shapes >= 40,
+                "{tab:?} at {width}x{height} drew {shapes} shapes"
+            );
+        }
+    }
+}

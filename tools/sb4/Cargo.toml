@@ -1,0 +1,11 @@
+[package]
+name = "sb4"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+sb4-disc = { path = "../../crates/disc" }
+sb4-dol = { path = "../../crates/dol" }
+sb4-ppc = { path = "../../crates/ppc" }
+sb4-recomp = { path = "../../crates/recomp" }

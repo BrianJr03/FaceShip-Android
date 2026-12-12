@@ -1,0 +1,221 @@
+//! The console behind the recompiled code: guest threads, interrupts, timers, hardware
+//! registers, and the system-software services the game's SDK calls.
+
+pub mod boot;
+mod bus;
+pub mod diag;
+mod dsp;
+mod exi;
+pub use sb4_gx as gx;
+pub mod ios;
+mod ipc;
+mod irq;
+mod nand;
+pub mod report;
+pub mod sched;
+mod timers;
+
+use bus::Bus;
+use irq::Irq;
+use sb4_runtime::cpu::{TIMEBASE_HZ, install_idle_hook, install_poll_hook, install_spr_hook};
+use sb4_runtime::{Cpu, Mem};
+use sched::Sched;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use timers::{Event, Timers};
+
+/// Addresses of the guest OS routines the runtime calls into.
+#[derive(Clone, Copy, Debug)]
+pub struct GuestOs {
+    /// The external-interrupt dispatcher: `(exception number, context)`.
+    pub dispatch_interrupt: u32,
+    /// The decrementer (alarm) handler: `(exception number, context)`.
+    pub decrementer_callback: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Paths {
+    /// The extracted game partition (`sys/`, `files/`).
+    pub disc: PathBuf,
+    /// Host folder standing in for the console's internal storage.
+    pub nand: PathBuf,
+}
+
+pub struct Machine {
+    mem: Mem,
+    os: GuestOs,
+    irq: Irq,
+    sched: Sched,
+    timers: Timers,
+    pub(crate) bus: Bus,
+    /// Decrementer value and when it was written.
+    decrementer: Mutex<(u32, Instant)>,
+    on_attention: fn(),
+}
+
+static MACHINE: OnceLock<Machine> = OnceLock::new();
+
+pub(crate) fn machine() -> &'static Machine {
+    MACHINE.get().expect("machine is installed")
+}
+
+fn ticks_to_duration(ticks: u64) -> Duration {
+    Duration::from_nanos((ticks as u128 * 1_000_000_000 / TIMEBASE_HZ as u128) as u64)
+}
+
+/// Special-purpose registers with behavior: the decrementer counts down in time-base ticks and
+/// interrupts when it passes zero.
+fn spr_hook(_cpu: &mut Cpu, spr: u32, write: Option<u32>) -> Option<u32> {
+    const DEC: u32 = 22;
+    if spr != DEC {
+        return None;
+    }
+    let m = machine();
+    let mut dec = m.decrementer.lock().unwrap();
+    match write {
+        Some(value) => {
+            *dec = (value, Instant::now());
+            if value < 0x8000_0000 {
+                m.timers.schedule(Event::Decrementer, Instant::now() + ticks_to_duration(value as u64 + 1));
+            } else {
+                m.timers.cancel(Event::Decrementer);
+            }
+            Some(0)
+        }
+        None => {
+            let elapsed = (dec.1.elapsed().as_nanos() * TIMEBASE_HZ as u128 / 1_000_000_000) as u32;
+            Some(dec.0.wrapping_sub(elapsed))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn raise_timer_resolution() {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(period_ms: u32) -> u32;
+    }
+    // Sleeps default to ~15 ms granularity, far too coarse for 60 Hz video timing.
+    unsafe { timeBeginPeriod(1) };
+}
+
+#[cfg(not(windows))]
+fn raise_timer_resolution() {}
+
+/// Reads the running title's identity from the extracted disc and prepares internal storage.
+fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
+    let tmd = std::fs::read(paths.disc.join("tmd.bin"))?;
+    let ticket = std::fs::read(paths.disc.join("ticket.bin"))?;
+    let boot = std::fs::read(paths.disc.join("sys").join("boot.bin"))?;
+    let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+    let id = tmd.get(0x18C..0x194).ok_or_else(|| invalid("tmd.bin is too short"))?;
+    let id = u64::from_be_bytes(id.try_into().unwrap());
+    let maker = boot.get(4..6).ok_or_else(|| invalid("boot.bin is too short"))?;
+    nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/'))?;
+    Ok(ios::Environment {
+        nand: paths.nand.clone(),
+        disc: paths.disc.clone(),
+        title: std::sync::Arc::new(ios::es::Title { id, tmd, ticket }),
+        group_id: u16::from_be_bytes([maker[0], maker[1]]),
+    })
+}
+
+/// Sets up the machine around `mem`. Call once, before running guest code.
+pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::io::Result<()> {
+    let environment = title_environment(&paths)?;
+    let machine = Machine {
+        mem,
+        os,
+        irq: Irq::default(),
+        sched: Sched::default(),
+        timers: Timers::default(),
+        bus: Bus::default(),
+        decrementer: Mutex::new((0xFFFF_FFFF, Instant::now())),
+        on_attention,
+    };
+    if MACHINE.set(machine).is_err() {
+        panic!("machine installed twice");
+    }
+    let m = self::machine();
+    m.bus.hollywood.lock().unwrap().ipc.ios.configure(environment);
+    sb4_runtime::mem::install_hardware(m);
+    install_poll_hook(sched::poll);
+    install_idle_hook(sched::idle);
+    install_spr_hook(spr_hook);
+
+    // A host panic on a guest thread would otherwise strand every other guest thread.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        sched::with_current_cpu(|cpu| {
+            eprintln!("guest state at the failure:");
+            diag::dump_cpu(cpu);
+        });
+        std::process::exit(101);
+    }));
+
+    raise_timer_resolution();
+    m.timers.schedule(Event::VideoField, Instant::now() + bus::FIELD_PERIOD);
+    std::thread::Builder::new()
+        .name("timers".into())
+        .spawn(move || {
+            m.timers.run(|event, due| match event {
+                Event::Decrementer => m.irq.fire_decrementer(),
+                Event::VideoField => {
+                    m.video_field();
+                    // Keep a steady cadence, but do not try to catch up after a long stall.
+                    let next = due + bus::FIELD_PERIOD;
+                    let now = Instant::now();
+                    m.timers.schedule(Event::VideoField, if next > now { next } else { now + bus::FIELD_PERIOD });
+                }
+                Event::AudioFrame => m.audio_frame(due),
+            })
+        })
+        .expect("spawn timer thread");
+    Ok(())
+}
+
+/// Development aid: instead of stopping when the game calls code it loaded at run time (a
+/// relocatable module that is not recompiled yet), log the call and return zero from it.
+pub fn stub_runtime_loaded_code() {
+    fn hook(cpu: &mut Cpu, addr: u32) -> bool {
+        use std::collections::HashSet;
+        static SEEN: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+        if !Mem::is_ram(addr, 4) || addr & 3 != 0 {
+            return false;
+        }
+        if SEEN.lock().unwrap().get_or_insert_with(HashSet::new).insert(addr) {
+            log_at!(1, "[module] stubbed call to run-time loaded code at {addr:08x} (from {:08x})", cpu.lr);
+        }
+        cpu.r[3] = 0;
+        true
+    }
+    sb4_runtime::cpu::install_unknown_call_hook(hook);
+}
+
+/// Asks the running guest thread to print its state at its next poll point, then calls the
+/// `on_attention` callback given to [`install`].
+pub fn request_state_dump() {
+    machine().irq.request_attention();
+}
+
+/// Sends every frame the game finishes to `sink` (a renderer). Without a sink, draws are
+/// parsed and counted but nothing is built for display.
+pub fn set_frame_sink(sink: gx::FrameSink) {
+    machine().bus.graphics.lock().unwrap().stream.set_sink(sink);
+}
+
+/// Development aid: prints the graphics commands of `frames` (counting from 1).
+pub fn trace_frames(frames: std::ops::RangeInclusive<u64>) {
+    machine().bus.graphics.lock().unwrap().stream.set_trace(frames);
+}
+
+/// Runs the guest from `entry` on the calling host thread, which becomes the guest's first
+/// thread. Returns if the entry point returns.
+pub fn run_main_thread(entry: u32) {
+    diag::install_crash_report(machine().mem);
+    let mut cpu = Cpu::new(machine().mem);
+    sched::adopt_main_thread(&cpu);
+    cpu.call_indirect(entry);
+}
