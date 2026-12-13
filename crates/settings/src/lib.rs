@@ -51,6 +51,7 @@ pub struct Settings {
     pub graphics: GraphicsSettings,
     pub audio: AudioSettings,
     pub input: InputSettings,
+    pub vr: VrSettings,
     /// Launcher-only preferences. The runtime ignores this table.
     pub launcher: LauncherSettings,
 }
@@ -64,6 +65,7 @@ impl Default for Settings {
             graphics: GraphicsSettings::default(),
             audio: AudioSettings::default(),
             input: InputSettings::default(),
+            vr: VrSettings::default(),
             launcher: LauncherSettings::default(),
         }
     }
@@ -191,6 +193,7 @@ impl Settings {
         self.graphics.sanitize();
         self.audio.sanitize();
         self.input.sanitize();
+        self.vr.sanitize();
     }
 }
 
@@ -705,6 +708,278 @@ impl InputSettings {
 }
 
 // ---------------------------------------------------------------------------------------------
+// VR
+// ---------------------------------------------------------------------------------------------
+
+/// The place the screen stands in, in VR: a world of the game, or Starship Mario.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum VrTheme {
+    #[default]
+    World1,
+    World2,
+    World3,
+    World4,
+    World5,
+    World6,
+    WorldS,
+    Starship,
+}
+
+impl VrTheme {
+    pub const ALL: [Self; 8] =
+        [Self::World1, Self::World2, Self::World3, Self::World4, Self::World5, Self::World6, Self::WorldS, Self::Starship];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::World1 => "World 1",
+            Self::World2 => "World 2",
+            Self::World3 => "World 3",
+            Self::World4 => "World 4",
+            Self::World5 => "World 5",
+            Self::World6 => "World 6",
+            Self::WorldS => "World S",
+            Self::Starship => "Starship Mario",
+        }
+    }
+
+    /// The word in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::World1 => "world1",
+            Self::World2 => "world2",
+            Self::World3 => "world3",
+            Self::World4 => "world4",
+            Self::World5 => "world5",
+            Self::World6 => "world6",
+            Self::WorldS => "world_s",
+            Self::Starship => "starship",
+        }
+    }
+
+    /// The game's world map it is, 1 to 7, or `None` for Starship Mario.
+    pub fn world(self) -> Option<u8> {
+        match self {
+            Self::Starship => None,
+            other => Some(Self::ALL.iter().position(|t| *t == other).unwrap_or(0) as u8 + 1),
+        }
+    }
+}
+
+impl From<String> for VrTheme {
+    /// A word this does not know reads as the first world.
+    fn from(name: String) -> Self {
+        Self::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
+    }
+}
+
+impl From<VrTheme> for String {
+    fn from(theme: VrTheme) -> String {
+        theme.name().into()
+    }
+}
+
+/// How the screen curves round you, in VR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ScreenCurve {
+    Flat,
+    #[default]
+    Slight,
+    Curved,
+    Strong,
+    /// Part of a circle round where you sit: every point of it is as far from you.
+    AroundYou,
+}
+
+impl ScreenCurve {
+    pub const ALL: [Self; 5] = [Self::Flat, Self::Slight, Self::Curved, Self::Strong, Self::AroundYou];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Slight => "Slight",
+            Self::Curved => "Curved",
+            Self::Strong => "Strong",
+            Self::AroundYou => "Around you",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Slight => "slight",
+            Self::Curved => "curved",
+            Self::Strong => "strong",
+            Self::AroundYou => "around_you",
+        }
+    }
+
+    /// The radius of the circle the screen is part of, as a multiple of its distance; `None`
+    /// for a flat screen.
+    pub fn radius_per_distance(self) -> Option<f32> {
+        match self {
+            Self::Flat => None,
+            Self::Slight => Some(4.0),
+            Self::Curved => Some(2.0),
+            Self::Strong => Some(1.4),
+            Self::AroundYou => Some(1.0),
+        }
+    }
+}
+
+impl From<String> for ScreenCurve {
+    fn from(name: String) -> Self {
+        Self::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
+    }
+}
+
+impl From<ScreenCurve> for String {
+    fn from(curve: ScreenCurve) -> String {
+        curve.name().into()
+    }
+}
+
+/// Common per-eye resolutions, with headsets that use them, for a fixed size in VR.
+pub const EYE_RESOLUTIONS: [(u32, u32, &str); 8] = [
+    (1440, 1600, "Valve Index, HTC Vive Pro"),
+    (1832, 1920, "Meta Quest 2, Quest 3S"),
+    (2064, 2208, "Meta Quest 3"),
+    (2160, 2160, "Pico 4, Steam Frame"),
+    (2448, 2448, "HTC Vive Pro 2"),
+    (2560, 2560, "Bigscreen Beyond 2"),
+    (2880, 2720, "Varjo Aero"),
+    (2880, 2880, "Pimax Crystal"),
+];
+
+/// The size, in pixels, each eye is drawn at in VR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum EyeResolution {
+    /// What the VR runtime recommends (SteamVR's resolution setting, or Meta Link's).
+    #[default]
+    Auto,
+    Fixed { width: u32, height: u32 },
+}
+
+impl EyeResolution {
+    /// The smallest and largest side a fixed size may have.
+    pub const SIDE: (u32, u32) = (512, 8192);
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Auto => "Auto".into(),
+            Self::Fixed { width, height } => format!("{width} × {height}"),
+        }
+    }
+}
+
+impl From<String> for EyeResolution {
+    /// "auto", or a size such as "2064x2208"; anything else reads as auto.
+    fn from(text: String) -> Self {
+        let text = text.trim().to_ascii_lowercase();
+        let size = text.split_once(['x', '×']).and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+        match size {
+            Some((width, height)) => Self::Fixed { width, height },
+            None => Self::Auto,
+        }
+    }
+}
+
+impl From<EyeResolution> for String {
+    fn from(resolution: EyeResolution) -> String {
+        match resolution {
+            EyeResolution::Auto => "auto".into(),
+            EyeResolution::Fixed { width, height } => format!("{width}x{height}"),
+        }
+    }
+}
+
+/// The named event the launcher's Recenter button sets, for the game running in VR to put the
+/// screen in front of where the player is looking.
+pub const VR_RECENTER_EVENT: &str = "Local\\sb4-recomp-vr-recenter";
+
+/// Screen widths and distances allowed in VR, in metres.
+pub const VR_SCREEN_WIDTH: (f32, f32) = (1.0, 8.0);
+pub const VR_SCREEN_DISTANCE: (f32, f32) = (0.6, 6.0);
+/// The most of its circle a curved screen may go round, in radians (300°).
+pub const VR_MAX_ARC: f32 = 300.0 * std::f32::consts::PI / 180.0;
+
+/// The VR theater: the game on a big screen in one of its own places, seen in a headset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrSettings {
+    /// Play in a VR headset, through the OpenXR runtime, instead of on the monitor.
+    pub enabled: bool,
+    pub theme: VrTheme,
+    /// The screen's width, in metres. Its height keeps the game's 16:9.
+    pub screen_width: f32,
+    /// How far in front of you the middle of the screen is, in metres.
+    pub screen_distance: f32,
+    pub curve: ScreenCurve,
+    pub eye_resolution: EyeResolution,
+}
+
+impl Default for VrSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            theme: VrTheme::World1,
+            screen_width: 4.0,
+            screen_distance: 3.0,
+            curve: ScreenCurve::Slight,
+            eye_resolution: EyeResolution::Auto,
+        }
+    }
+}
+
+impl VrSettings {
+    /// The defaults, keeping whether VR is on: what the VR page's reset gives.
+    pub fn reset(&self) -> Self {
+        Self { enabled: self.enabled, ..Self::default() }
+    }
+
+    /// The screen's height, in metres.
+    pub fn screen_height(&self) -> f32 {
+        self.screen_width / NATIVE_ASPECT
+    }
+
+    /// The radius of the circle the curved screen is part of, in metres (never so small that
+    /// the screen goes more than [`VR_MAX_ARC`] round it), or `None` for a flat screen.
+    pub fn curve_radius(&self) -> Option<f32> {
+        let k = self.curve.radius_per_distance()?;
+        Some((k * self.screen_distance).max(self.screen_width / VR_MAX_ARC))
+    }
+
+    /// How many degrees of your view the screen fills from side to side.
+    pub fn degrees_wide(&self) -> f32 {
+        let (w, d) = (self.screen_width, self.screen_distance);
+        let half = match self.curve_radius() {
+            None => (w / 2.0).atan2(d),
+            Some(r) => {
+                // The circle's centre is r behind the screen's middle; the edges are half the
+                // arc round from it.
+                let a = w / (2.0 * r);
+                let behind = r - d;
+                (r * a.sin()).atan2(r * a.cos() - behind)
+            }
+        };
+        (2.0 * half).to_degrees()
+    }
+
+    fn sanitize(&mut self) {
+        let fix = |v: f32, (lo, hi): (f32, f32), default: f32| if v.is_finite() { v.clamp(lo, hi) } else { default };
+        let defaults = Self::default();
+        self.screen_width = fix(self.screen_width, VR_SCREEN_WIDTH, defaults.screen_width);
+        self.screen_distance = fix(self.screen_distance, VR_SCREEN_DISTANCE, defaults.screen_distance);
+        if let EyeResolution::Fixed { width, height } = &mut self.eye_resolution {
+            *width = (*width).clamp(EyeResolution::SIDE.0, EyeResolution::SIDE.1);
+            *height = (*height).clamp(EyeResolution::SIDE.0, EyeResolution::SIDE.1);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Launcher
 // ---------------------------------------------------------------------------------------------
 
@@ -714,8 +989,6 @@ impl InputSettings {
 pub struct LauncherSettings {
     /// Launcher background music muted.
     pub mute_music: bool,
-    /// Close the launcher once the game has started.
-    pub close_on_play: bool,
     /// The game's music stream the launcher plays, as its path under the game's `files`
     /// folder (for example `AudioRes/Stream/SMG2_worldmap06_multi.ast`). Empty: the title
     /// screen's music.
@@ -728,7 +1001,6 @@ impl Default for LauncherSettings {
     fn default() -> Self {
         Self {
             mute_music: false,
-            close_on_play: true,
             music_track: String::new(),
             music_shuffle: false,
         }
@@ -796,8 +1068,13 @@ mod tests {
             Some(GamepadBind::Axis(PadAxis::RightZ, AxisDirection::Positive)),
         );
         s.input.gamepad.set(Action::C, None);
+        s.vr.enabled = true;
+        s.vr.theme = VrTheme::WorldS;
+        s.vr.screen_width = 6.5;
+        s.vr.screen_distance = 1.25;
+        s.vr.curve = ScreenCurve::AroundYou;
+        s.vr.eye_resolution = EyeResolution::Fixed { width: 2064, height: 2208 };
         s.launcher.mute_music = true;
-        s.launcher.close_on_play = false;
         s.launcher.music_track = "AudioRes/Stream/SMG2_galaxy07_strm.ast".into();
         s.launcher.music_shuffle = true;
         s
@@ -814,6 +1091,8 @@ mod tests {
         assert_eq!(s.display.hud, HudPlacement::Centered16x9);
         assert_eq!(s.input.pointer_source, PointerSource::Mouse);
         assert_eq!(s.game.source(), None);
+        assert!(!s.vr.enabled, "VR is off until asked for");
+        assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
         for action in Action::ALL {
             assert!(
                 s.input.keyboard.get(action).is_some(),
@@ -854,6 +1133,67 @@ mod tests {
         changed.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path).unwrap().graphics.msaa, 2);
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn vr_words_read_leniently() {
+        let s = Settings::from_toml(
+            "[vr]\nenabled = true\ntheme = \"starship\"\ncurve = \"around_you\"\neye_resolution = \"2880X2720\"\n",
+        )
+        .unwrap();
+        assert!(s.vr.enabled);
+        assert_eq!(s.vr.theme, VrTheme::Starship);
+        assert_eq!(s.vr.curve, ScreenCurve::AroundYou);
+        assert_eq!(s.vr.eye_resolution, EyeResolution::Fixed { width: 2880, height: 2720 });
+        // Words it does not know keep the rest of the file.
+        let s = Settings::from_toml("[vr]\ntheme = \"world9\"\ncurve = \"wavy\"\neye_resolution = \"big\"\n[graphics]\nmsaa = 2\n")
+            .unwrap();
+        assert_eq!(s.vr.theme, VrTheme::World1);
+        assert_eq!(s.vr.curve, ScreenCurve::Slight);
+        assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
+        assert_eq!(s.graphics.msaa, 2);
+        for theme in VrTheme::ALL {
+            assert_eq!(VrTheme::from(String::from(theme)), theme);
+        }
+        assert_eq!(VrTheme::WorldS.world(), Some(7));
+        assert_eq!(VrTheme::Starship.world(), None);
+    }
+
+    #[test]
+    fn vr_values_are_clamped_and_reset_keeps_the_mode() {
+        let mut s = Settings::default();
+        s.vr.enabled = true;
+        s.vr.screen_width = 50.0;
+        s.vr.screen_distance = f32::NAN;
+        s.vr.eye_resolution = EyeResolution::Fixed { width: 100, height: 99_999 };
+        s.sanitize();
+        assert_eq!(s.vr.screen_width, VR_SCREEN_WIDTH.1);
+        assert_eq!(s.vr.screen_distance, VrSettings::default().screen_distance);
+        assert_eq!(s.vr.eye_resolution, EyeResolution::Fixed { width: 512, height: 8192 });
+        s.vr.theme = VrTheme::World4;
+        let reset = s.vr.reset();
+        assert!(reset.enabled);
+        assert_eq!(reset, VrSettings { enabled: true, ..VrSettings::default() });
+    }
+
+    #[test]
+    fn vr_screen_angles() {
+        let flat = VrSettings { screen_width: 2.0, screen_distance: 1.0, curve: ScreenCurve::Flat, ..VrSettings::default() };
+        assert!((flat.degrees_wide() - 90.0).abs() < 0.01);
+        assert_eq!(flat.curve_radius(), None);
+        // Round you: every point as far, so the arc's angle is what you see.
+        let around = VrSettings { curve: ScreenCurve::AroundYou, ..flat.clone() };
+        assert_eq!(around.curve_radius(), Some(1.0));
+        assert!((around.degrees_wide() - 2.0f32.to_degrees()).abs() < 0.01);
+        // Curving it brings the edges nearer, so it fills more than flat.
+        let curved = VrSettings { curve: ScreenCurve::Curved, ..flat.clone() };
+        assert!(curved.degrees_wide() > flat.degrees_wide() && curved.degrees_wide() < around.degrees_wide());
+        // Too wide to go round you: the circle grows so the screen keeps its width.
+        let wide = VrSettings { screen_width: 8.0, screen_distance: 0.6, curve: ScreenCurve::AroundYou, ..VrSettings::default() };
+        let r = wide.curve_radius().unwrap();
+        assert!((8.0 / r - VR_MAX_ARC).abs() < 1e-4);
+        assert!(wide.degrees_wide() > 300.0 && wide.degrees_wide() < 360.0, "{}", wide.degrees_wide());
+        assert!((wide.screen_height() - 4.5).abs() < 1e-5);
     }
 
     #[test]

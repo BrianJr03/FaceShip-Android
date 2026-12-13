@@ -16,10 +16,13 @@
 use crate::interpolate::Pairing;
 use crate::overlay::Overlay;
 use crate::renderer::Renderer;
-use crate::{Options, QUEUE, placement};
+use crate::vr::Vr;
+use crate::vr_menu::{Effect, LookFiles, Pointer, Shape, VrMenu};
+use crate::{Options, QUEUE, placement, titlebar};
 use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
-use sb4_settings::{FramerateCap, WindowMode};
+use sb4_input::Nav;
+use sb4_settings::{FramerateCap, VrSettings, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -54,6 +57,219 @@ struct App {
     intervals: Option<(Instant, Vec<f32>)>,
     since: Instant,
     pace: Pace,
+    /// Playing in a VR headset: its runtime sets the pace, see [`App::vr_frame`].
+    vr: Option<Vr>,
+    /// Whether `vr` is in use: it is taken out of the app while a headset frame is drawn.
+    in_vr: bool,
+    /// Development aid: the theater room drawn without a headset, see [`Preview`].
+    preview: Option<Preview>,
+    /// The VR options inside the game.
+    menu: Menu,
+}
+
+impl Drop for App {
+    /// The headset's session and images go before the Vulkan device they were made on, once
+    /// the GPU is done with them.
+    fn drop(&mut self) {
+        if self.vr.is_some() {
+            let _ = self.renderer.wait_idle();
+            self.vr = None;
+        }
+    }
+}
+
+/// Development aid, `SB4_VR_PREVIEW=<theme>` with `--dump-frames`: with no headset, the
+/// theater room is drawn every two seconds as the left eye would see it from the seat, turned
+/// 30° further each time, and written out as `room-NNNNNN.png` beside the frame dumps.
+struct Preview {
+    room: crate::room::Room,
+    next: Instant,
+    turns: u32,
+}
+
+impl Preview {
+    const EVERY: Duration = Duration::from_secs(2);
+    const SIZE: (u32, u32) = (1600, 900);
+    const TURN_DEGREES: f32 = 30.0;
+    const PITCH_DEGREES: f32 = -10.0;
+    const HALF_WIDE_DEGREES: f32 = 50.0;
+
+    fn from_env(options: &Options, renderer: &mut Renderer) -> Option<Preview> {
+        let theme = sb4_settings::VrTheme::from(std::env::var("SB4_VR_PREVIEW").ok()?);
+        if let Err(e) = renderer.set_eyes(Some(Self::SIZE)) {
+            eprintln!("[vr-preview] {e}");
+            return None;
+        }
+        eprintln!("[vr-preview] drawing the {} theme", theme.label());
+        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone()), next: Instant::now(), turns: 0 })
+    }
+
+    /// The left eye at the seat, turned `turns` steps to the left and looking a little down.
+    fn view(turns: u32) -> sb4_xr::View {
+        let yaw = (turns as f32 * Self::TURN_DEGREES).to_radians();
+        let pitch = Self::PITCH_DEGREES.to_radians();
+        let (sy, cy) = (yaw / 2.0).sin_cos();
+        let (sp, cp) = (pitch / 2.0).sin_cos();
+        let half_wide = Self::HALF_WIDE_DEGREES.to_radians();
+        let half_high = (half_wide.tan() * Self::SIZE.1 as f32 / Self::SIZE.0 as f32).atan();
+        sb4_xr::View {
+            pose: sb4_xr::Posef {
+                orientation: sb4_xr::Quaternionf { x: cy * sp, y: cp * sy, z: -sy * sp, w: cy * cp },
+                position: sb4_xr::Vector3f { x: -0.032, y: 0.0, z: 0.0 },
+            },
+            fov: sb4_xr::Fovf { angle_left: -half_wide, angle_right: half_wide, angle_up: half_high, angle_down: -half_high },
+        }
+    }
+}
+
+/// The VR options inside the game (see [`crate::vr_menu`]), opened with F2 or by holding both
+/// sticks pressed: what changes is in effect at once in the headset, and saved to the settings
+/// file (VR mode itself turns on or off at the next start).
+struct Menu {
+    menu: VrMenu,
+    /// The settings file, and its VR settings as last read or written (in a headset, the
+    /// session's are the ones in effect).
+    file: Option<std::path::PathBuf>,
+    settings: VrSettings,
+    /// Closed with a button still held: the game hears nothing until it is let go, so the
+    /// press that closed the menu does not reach the game too.
+    quiet: bool,
+    /// When the controls are next read (at most every [`MENU_POLL`]: the window's loop runs far
+    /// more often at an uncapped frame rate).
+    next_poll: Instant,
+}
+
+/// How often the VR options read the controls.
+const MENU_POLL: Duration = Duration::from_millis(5);
+
+impl Menu {
+    fn new(options: &Options, in_vr: bool, max_texture_side: usize) -> Menu {
+        let file = options.settings_file.clone();
+        let settings = file.as_deref().and_then(|f| sb4_settings::Settings::load_from(f).ok()).map(|s| s.vr).unwrap_or_default();
+        // The launcher's look, from the same files and overrides the launcher reads.
+        let overrides = match &file {
+            Some(f) => sb4_look::assets::ThemeOverrides::load(&f.with_file_name(sb4_look::assets::THEME_FILE_NAME)),
+            None => sb4_look::assets::ThemeOverrides::default(),
+        };
+        let look = LookFiles { files: options.game_files.clone(), hd_pack: options.settings.hd_pack.clone(), overrides };
+        let menu = VrMenu::new(in_vr, Some(look), max_texture_side);
+        let mut menu = Menu { menu, file, settings, quiet: false, next_poll: Instant::now() };
+        // Development aid: open from the start, to see it in frame dumps.
+        if std::env::var_os("SB4_VR_MENU").is_some() {
+            menu.menu.toggle(&menu.settings.clone());
+        }
+        menu
+    }
+
+    /// The settings in effect: the headset's, or else the file's as it is now (the launcher may
+    /// have changed it).
+    fn current(&mut self, vr: Option<&Vr>) -> VrSettings {
+        if let Some(vr) = vr {
+            return vr.settings.clone();
+        }
+        if !self.menu.is_open() {
+            if let Some(read) = self.file.as_deref().and_then(|f| sb4_settings::Settings::load_from(f).ok()) {
+                self.settings = read.vr;
+            }
+        }
+        self.settings.clone()
+    }
+
+    /// F2: opens or closes it.
+    fn toggle(&mut self, vr: Option<&Vr>) {
+        let current = self.current(vr);
+        let was_open = self.menu.is_open();
+        self.menu.toggle(&current);
+        // Closed: the game hears nothing of what is still held.
+        self.quiet |= was_open && !self.menu.is_open();
+        // Drawn (or hidden) at the next step, straight away.
+        self.next_poll = Instant::now();
+        sb4_input::menu_open(self.menu.is_open() || self.quiet);
+    }
+
+    /// Reads what is held (with the headset's controllers' `vr_nav`) and the mouse, does what
+    /// they ask, and gives the renderer the page to show.
+    fn step(&mut self, renderer: &mut Renderer, mut vr: Option<&mut Vr>, vr_nav: Nav) {
+        let now = Instant::now();
+        if now < self.next_poll {
+            return;
+        }
+        self.next_poll = now + MENU_POLL;
+        for pointer in MENU_POINTER.with(|p| std::mem::take(&mut *p.borrow_mut())) {
+            self.menu.pointer(pointer);
+        }
+        let nav = sb4_input::nav().or(vr_nav);
+        let was_open = self.menu.is_open();
+        // Only read the file for opening when there is something that could open it.
+        let opening = self.menu.is_open() || self.menu.is_pending() || nav.both_sticks;
+        let current = if opening { self.current(vr.as_deref()) } else { self.settings.clone() };
+        // Laid out for the sharpest place it is drawn: the window or the headset's screen.
+        let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0) as f32;
+        let pixels_per_point = renderer.menu_pixels_per_point().unwrap_or(1.0);
+        let update = self.menu.update(nav, now, &current, Shape { aspect, pixels_per_point });
+        if let Some(frame) = update.frame {
+            renderer.set_menu(frame);
+        }
+        for effect in update.effects {
+            match effect {
+                Effect::Changed(new) => {
+                    if let Some(vr) = vr.as_deref_mut() {
+                        vr.apply(new.clone(), renderer);
+                    }
+                    self.save(&new);
+                    if let Some(vr) = vr.as_deref_mut() {
+                        vr.saw_settings_file();
+                    }
+                    self.settings = new;
+                }
+                Effect::Recenter => {
+                    if let Some(vr) = vr.as_deref_mut() {
+                        vr.session.recenter();
+                    }
+                }
+            }
+        }
+        // Closing it, or holding both sticks to open or close it: the game hears none of that
+        // hold, nor the buttons let go after it.
+        if (was_open && !self.menu.is_open()) || nav.both_sticks {
+            self.quiet = true;
+        }
+        if self.quiet && nav == Nav::default() && MOUSE_HELD.with(|m| m.get()) == 0 {
+            self.quiet = false;
+        }
+        // The game hears nothing while it is open.
+        sb4_input::menu_open(self.menu.is_open() || self.quiet);
+        MENU_SHOWN.with(|m| m.set(self.menu.is_open()));
+    }
+
+    /// Writes `vr` into the settings file, keeping everything else in it as it is.
+    fn save(&self, vr: &VrSettings) {
+        let Some(file) = &self.file else { return };
+        let mut settings = match sb4_settings::Settings::load_from(file) {
+            Ok(settings) => settings,
+            Err(_) if !file.exists() => sb4_settings::Settings::default(),
+            Err(e) => {
+                eprintln!("[vr] the VR options were not saved: the settings file could not be read: {e}");
+                return;
+            }
+        };
+        settings.vr = vr.clone();
+        if let Err(e) = settings.save_to(file) {
+            eprintln!("[vr] the VR options were not saved: {e}");
+        }
+    }
+}
+
+/// What [`App::vr_frame`] did.
+enum VrStep {
+    /// Drew a frame for the headset (the runtime set the pace).
+    Drew,
+    /// The headset is not showing the game yet: wait a little for it.
+    Idle,
+    /// The headset's runtime ended the session: quit.
+    Exit,
+    /// Drawing failed.
+    Failed(String),
 }
 
 /// The game frames being drawn between, and when.
@@ -187,6 +403,8 @@ pub struct Display {
     hwnd: HWND,
     aspect: f64,
     refresh_rate: Option<u32>,
+    /// Played in a VR headset.
+    vr: bool,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -247,7 +465,8 @@ impl App {
                 pace.split = !shows(&frame) && !frame.commands.is_empty();
                 (pace.before, pace.current, pace.pairing) = (None, None, None);
                 pace.current_due = None;
-                let show = self.due().is_none();
+                // In VR each game frame is shown as it comes: the headset's frames show the last.
+                let show = self.in_vr || self.due().is_none();
                 self.draw(&frame, show);
                 continue;
             }
@@ -291,6 +510,10 @@ impl App {
 
     /// How long until the frame-rate cap lets the next frame be shown, if it does not yet.
     fn due(&self) -> Option<Duration> {
+        // In VR frames are shown when the headset asks for them, not as they come.
+        if self.in_vr {
+            return Some(Duration::from_secs(1));
+        }
         self.pace.min_interval?;
         self.pace.next_show.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())
     }
@@ -298,6 +521,11 @@ impl App {
     /// Draws the game frame being shown, as far towards it from the one before as the time
     /// says, and shows it if `show`; if not, it is drawn as it is (only so that it is drawn).
     fn draw_current(&mut self, show: bool) {
+        self.draw_current_at(show, Instant::now());
+    }
+
+    /// As [`Self::draw_current`], blended as far as the time `at` says.
+    fn draw_current_at(&mut self, show: bool, at: Instant) {
         if self.pace.current.is_none() {
             return;
         }
@@ -317,7 +545,7 @@ impl App {
         let t = match (&pace.before, &pace.pairing, pace.fixed) {
             (Some(_), Some(p), Some(t)) if !p.cut => t.min(0.999),
             (_, _, Some(_)) => 1.0,
-            (Some(_), Some(p), None) if !p.cut => (pace.arrived.elapsed().as_secs_f64() / pace.period).min(1.0) as f32,
+            (Some(_), Some(p), None) if !p.cut => (at.saturating_duration_since(pace.arrived).as_secs_f64() / pace.period).min(1.0) as f32,
             _ => 1.0,
         };
         // A fixed share draws the frame once.
@@ -347,12 +575,32 @@ impl App {
         if show && shows(frame) {
             self.count_shown();
             self.pace.shown_now();
+            self.draw_preview();
+        }
+    }
+
+    fn draw_preview(&mut self) {
+        let Some(preview) = &mut self.preview else { return };
+        let now = Instant::now();
+        if now < preview.next {
+            return;
+        }
+        preview.next = now + Preview::EVERY;
+        // Every frame the room makes is drawn: it carries the textures and models it uses
+        // first, which it does not send again.
+        let Some(frame) = preview.room.frame(&Preview::view(preview.turns), self.renderer.eye_units(), now) else { return };
+        if preview.room.ready() {
+            preview.turns += 1;
+        }
+        if let Err(e) = self.renderer.render_preview(&frame) {
+            eprintln!("[vr-preview] {e}");
         }
     }
 
     /// Draws the next frame between game frames if one is due. Returns how long to wait for
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
+        self.menu.step(&mut self.renderer, self.vr.as_mut(), Nav::default());
         if unsafe { IsIconic(self.hwnd) } != 0 {
             return None;
         }
@@ -371,6 +619,81 @@ impl App {
         self.draw_current(true);
         self.update_title();
         Some(Duration::ZERO)
+    }
+
+    /// VR: waits for the headset to want a frame, then draws it: the game's picture as of when
+    /// the frame will be seen (onto the screen, and the window), the room for each eye, and
+    /// hands them to the headset with the screen in its place.
+    fn vr_frame(&mut self) -> VrStep {
+        let Some(mut vr) = self.vr.take() else { return VrStep::Idle };
+        let step = self.vr_step(&mut vr);
+        self.vr = Some(vr);
+        step.unwrap_or_else(VrStep::Failed)
+    }
+
+    fn vr_step(&mut self, vr: &mut Vr) -> Result<VrStep, String> {
+        match vr.session.poll()? {
+            sb4_xr::Status::Exit => {
+                sb4_input::vr(None);
+                return Ok(VrStep::Exit);
+            }
+            sb4_xr::Status::Waiting => {
+                // Nothing read from the controllers now: let go of what was held.
+                sb4_input::vr(None);
+                return Ok(VrStep::Idle);
+            }
+            sb4_xr::Status::Running { .. } => {}
+        }
+        vr.follow_settings(&mut self.renderer);
+        let frame = vr.session.wait()?;
+        // Game frames that came while waiting.
+        self.draw_pending();
+        if !frame.draw {
+            sb4_input::vr(None);
+            vr.session.end(&frame, None, None)?;
+            return Ok(VrStep::Drew);
+        }
+        if vr.recenter_asked() {
+            vr.session.recenter();
+        }
+        let views = vr.session.views(&frame)?;
+        let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
+        sb4_input::vr(reading.remote);
+        if reading.recenter {
+            vr.session.recenter();
+        }
+        self.menu.step(&mut self.renderer, Some(vr), reading.nav);
+        // The game's picture, as far towards the next game frame as when this one is seen.
+        if self.pace.current.is_some() && !self.pace.settled {
+            self.draw_current_at(true, frame.shown_at);
+            self.update_title();
+        }
+        let screen = self.renderer.screen_size();
+        // The headset's images are made afresh at a new size: not while the GPU uses the old.
+        if views.is_some() && vr.session.resizes(vr.eye_size, screen) {
+            self.renderer.wait_idle()?;
+        }
+        let mut drawn = None;
+        if let Some(views) = &views {
+            let screen_image = match screen {
+                Some(size) => Some(vr.session.screen_image(size)?),
+                None => None,
+            };
+            let units = self.renderer.eye_units();
+            let mut both = true;
+            for (eye, view) in views.iter().enumerate() {
+                let image = vr.session.eye_image(eye, vr.eye_size)?;
+                match vr.room.frame(view, units, frame.shown_at) {
+                    Some(room) => self.renderer.render_eye(&room, eye, image, if eye == 0 { screen_image } else { None })?,
+                    None => both = false,
+                }
+            }
+            if both {
+                drawn = Some(*views);
+            }
+        }
+        vr.session.end(&frame, drawn.as_ref(), screen.map(|_| &vr.screen))?;
+        Ok(VrStep::Drew)
     }
 
     fn count_shown(&mut self) {
@@ -422,6 +745,32 @@ thread_local! {
     /// Windows runs a modal loop of its own (moving or sizing the window, a menu): the message
     /// loop's ticks do not run.
     static MODAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The mouse, for the VR options, since they last read it.
+    static MENU_POINTER: RefCell<Vec<Pointer>> = const { RefCell::new(Vec::new()) };
+    /// The VR options are open (the window shows its own cursor for them).
+    static MENU_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Client-area pixel → the VR options' page, in points: the page fills the picture, which has
+/// its shape, [`crate::vr_menu::PAGE_HEIGHT`] points tall.
+fn page_point(hwnd: HWND, x: i32, y: i32) -> [f32; 2] {
+    let (w, h) = client_size(hwnd);
+    let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0);
+    let (x0, y0, _, y1) = crate::renderer::letterbox(w, h, aspect);
+    let scale = (y1 - y0).max(1) as f32 / crate::vr_menu::PAGE_HEIGHT;
+    [(x as f32 + 0.5 - x0 as f32) / scale, (y as f32 + 0.5 - y0 as f32) / scale]
+}
+
+/// Notes the mouse for the VR options (read at their next step). Kept short: only the latest
+/// moves matter, and nothing reads it while they are closed.
+fn menu_pointer(pointer: Pointer) {
+    MENU_POINTER.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() >= 256 {
+            p.drain(..128);
+        }
+        p.push(pointer);
+    });
 }
 
 /// Client-area pixel → picture coordinates (x right, y down, -1 to 1 across the picture).
@@ -467,6 +816,10 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             if let Some(key) = key {
                 sb4_input::key(key, down);
             }
+            // F2 opens and closes the VR options (not when it repeats).
+            if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F2) && (lparam >> 30) & 1 == 0 {
+                with_app(|app| app.menu.toggle(app.vr.as_ref()));
+            }
             // F3 steps the performance overlay through off, on and dev (not when it repeats).
             if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F3) && (lparam >> 30) & 1 == 0 {
                 with_app(|app| {
@@ -485,6 +838,15 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         WM_SYSCHAR => Some(0),
         WM_LBUTTONDOWN | WM_LBUTTONUP => {
             mouse(MouseButton::Left, msg == WM_LBUTTONDOWN);
+            let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
+            let at = page_point(hwnd, x, y);
+            menu_pointer(Pointer::Button { at, button: egui::PointerButton::Primary, down: msg == WM_LBUTTONDOWN });
+            Some(0)
+        }
+        WM_MOUSEWHEEL => {
+            // Notches of 120; turned away from the player is up.
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
+            menu_pointer(Pointer::Wheel(-delta));
             Some(0)
         }
         WM_RBUTTONDOWN | WM_RBUTTONUP => {
@@ -505,6 +867,7 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             let p = picture_point(hwnd, x, y);
             CURSOR.with(|c| c.set(Some(p)));
             sb4_input::cursor(Some(p));
+            menu_pointer(Pointer::Moved(page_point(hwnd, x, y)));
             if !TRACKING.with(|t| t.replace(true)) {
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -520,11 +883,12 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             TRACKING.with(|t| t.set(false));
             CURSOR.with(|c| c.set(None));
             sb4_input::cursor(None);
+            menu_pointer(Pointer::Gone);
             Some(0)
         }
-        // The game draws its own pointer over the picture.
+        // The game draws its own pointer over the picture (but not over the VR options).
         WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT => {
-            if sb4_input::mouse_points() && CURSOR.with(|c| c.get()).is_some_and(inside) {
+            if sb4_input::mouse_points() && !MENU_SHOWN.with(|m| m.get()) && CURSOR.with(|c| c.get()).is_some_and(inside) {
                 unsafe { SetCursor(std::ptr::null_mut()) };
                 Some(1)
             } else {
@@ -538,6 +902,7 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         WM_KILLFOCUS => {
             sb4_input::focus(false);
             MOUSE_HELD.with(|m| m.set(0));
+            menu_pointer(Pointer::Lost);
             Some(0)
         }
         _ => None,
@@ -546,6 +911,10 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if let Some(result) = input_message(hwnd, msg, wparam, lparam) {
+        return result;
+    }
+    // A framed window's own title bar (with it, the game is drawn in `view_proc`'s window).
+    if let Some(result) = titlebar::message(hwnd, msg, wparam, lparam) {
         return result;
     }
     match msg {
@@ -593,11 +962,31 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
     }
 }
 
+/// The window the game is drawn in under a framed window's title bar (see [`titlebar`]). The
+/// mouse is read here; the keyboard and focus stay with the main window.
+unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(result) = input_message(hwnd, msg, wparam, lparam) {
+        return result;
+    }
+    match msg {
+        WM_SIZE => {
+            let (w, h) = ((lparam & 0xFFFF) as u32, ((lparam >> 16) & 0xFFFF) as u32);
+            with_app(|app| app.renderer.resize(w, h));
+            0
+        }
+        WM_ERASEBKGND => 1,
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(std::ptr::null());
         let class_name = wide("SB4RecompWindow");
+        // The program's own icon (resource 1, put in by the game's build script) for the taskbar
+        // and Alt+Tab; none when the program was built without one.
+        let icon = |side: i32| LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, side, side, LR_SHARED);
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -605,12 +994,12 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance,
-            hIcon: std::ptr::null_mut(),
+            hIcon: icon(GetSystemMetrics(SM_CXICON)),
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: std::ptr::null_mut(),
+            hIconSm: icon(GetSystemMetrics(SM_CXSMICON)),
         };
         if RegisterClassExW(&class) == 0 {
             return Err("register the window class".into());
@@ -630,7 +1019,17 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             }
         }
         let framed = mode == WindowMode::Windowed || area.is_none();
-        let style = if framed { WS_OVERLAPPEDWINDOW } else { WS_POPUP };
+        // A framed window gets the game's own title bar, drawn from its files; where they
+        // cannot be read, Windows' own.
+        let bar = match framed {
+            true => titlebar::Art::load(&options.game_files).map_err(|e| eprintln!("[title bar] {e}; keeping Windows' own")).ok(),
+            false => None,
+        };
+        let style = match (framed, bar.is_some()) {
+            (true, true) => WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            (true, false) => WS_OVERLAPPEDWINDOW,
+            (false, _) => WS_POPUP,
+        };
         // A framed window opens on its monitor first, so it is sized at that monitor's scale.
         let start = match (framed, area, monitor.as_ref()) {
             (false, Some(a), _) => (a.left, a.top, a.right - a.left, a.bottom - a.top),
@@ -655,13 +1054,27 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             placement::leave_fullscreen();
             return Err("create the window".into());
         }
+        // What the renderer draws on: the window, or with the title bar, the window under it.
+        let mut surface = hwnd;
         if framed {
             accent(hwnd);
-            // The settings' size is the client area, in pixels; the frame goes round it.
+            // The HD pack's copies of the bar's pictures follow when a thread has read them.
+            let sharper = options.settings.hd_pack.clone().map(|pack| (options.game_files.clone(), pack));
+            if let Some(art) = bar
+                && let Some(view) = titlebar::install(hwnd, instance, art, Some(view_proc), sharper)
+            {
+                surface = view;
+            }
+            // The settings' size is the picture's, in pixels; the frame (and the title bar) go
+            // round it.
             let dpi = GetDpiForWindow(hwnd).max(96);
-            let mut r = RECT { left: 0, top: 0, right: display.width as i32, bottom: display.height as i32 };
-            AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-            let (mut w, mut h) = (r.right - r.left, r.bottom - r.top);
+            let (mut w, mut h) = if surface != hwnd {
+                titlebar::window_size(dpi, display.width, display.height)
+            } else {
+                let mut r = RECT { left: 0, top: 0, right: display.width as i32, bottom: display.height as i32 };
+                AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
+                (r.right - r.left, r.bottom - r.top)
+            };
             match monitor.as_ref() {
                 Some(m) => {
                     w = w.min(m.work.right - m.work.left);
@@ -682,14 +1095,13 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         }
         let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
 
-        let size = client_size(hwnd);
+        let size = client_size(surface);
         let mut settings = options.settings.clone();
         settings.covers_monitor = !framed;
         if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
             settings.aspect = f64::from(size.0) / f64::from(size.1);
         }
-        let aspect = settings.aspect;
-        let _ = PICTURE_ASPECT.set(aspect);
+        let mut aspect = settings.aspect;
         let limit = match settings.frame_cap {
             FramerateCap::Uncapped => None,
             FramerateCap::Monitor => refresh_rate.map(|hz| hz as f64),
@@ -727,12 +1139,60 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             extra: Vec::new(),
             blocks: Vec::new(),
         };
-        let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
-        let renderer = Renderer::new(hwnd as isize, instance as isize, size, options.validation, settings, overlay)?;
+        // VR: the headset's runtime makes the Vulkan device. Without a headset, or where its
+        // GPU cannot drive the window, the game is played on the monitor as the settings say.
+        let mut xr = match &options.vr {
+            Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
+            None => None,
+        };
+        let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
+            let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
+            Renderer::new(surface as isize, instance as isize, size, options.validation, settings.clone(), overlay, host)
+        };
+        let mut renderer = match xr.as_ref().map(|x| new_renderer(Some(x as &dyn crate::gpu::VulkanHost))) {
+            Some(Ok(renderer)) => renderer,
+            Some(Err(e)) => {
+                eprintln!("VR: {e}; playing on the monitor");
+                xr = None;
+                new_renderer(None)?
+            }
+            None => new_renderer(None)?,
+        };
+        let vr = match (xr, &options.vr) {
+            (Some(xr), Some(vr_settings)) => {
+                Vr::start(xr, vr_settings.clone(), &mut renderer, options.game_files.clone(), options.hd_keys.clone(), options.settings_file.clone())
+                    .map_err(|e| eprintln!("VR: {e}; playing on the monitor"))
+                    .ok()
+            }
+            _ => None,
+        };
+        let in_vr = vr.is_some();
+        if in_vr {
+            // The game keeps its own 16:9 in the headset (native ultrawide is off), and the
+            // window, which only mirrors it, must not hold the headset's frames up waiting for
+            // the monitor.
+            aspect = crate::NATIVE_ASPECT;
+            renderer.set_shape(aspect, false);
+        }
+        let _ = PICTURE_ASPECT.set(aspect);
+        let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
+        let menu = Menu::new(&options, in_vr, renderer.max_texture_side());
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         APP.with(|app| {
-            *app.borrow_mut() =
-                Some(App { renderer, frames: rx, hwnd, title: options.title.clone(), shown: 0, intervals, since: Instant::now(), pace })
+            *app.borrow_mut() = Some(App {
+                renderer,
+                frames: rx,
+                hwnd,
+                title: options.title.clone(),
+                shown: 0,
+                intervals,
+                since: Instant::now(),
+                pace,
+                vr,
+                in_vr,
+                preview,
+                menu,
+            })
         });
 
         let _ = WINDOW.set((PostTarget(hwnd), std::thread::current().id()));
@@ -747,7 +1207,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             }
             handover.end(shown);
         });
-        Ok((Display { hwnd, aspect, refresh_rate }, sink))
+        Ok((Display { hwnd, aspect, refresh_rate, vr: in_vr }, sink))
     }
 }
 
@@ -767,6 +1227,9 @@ impl Display {
     pub fn run(self) -> ! {
         let _ = self.hwnd;
         let mut msg: MSG = unsafe { std::mem::zeroed() };
+        if self.vr {
+            self.run_vr(msg);
+        }
         loop {
             while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
                 if msg.message == WM_QUIT {
@@ -789,6 +1252,33 @@ impl Display {
                 },
                 Some(wait) if !wait.is_zero() => std::thread::yield_now(),
                 Some(_) => {}
+            }
+        }
+    }
+}
+
+impl Display {
+    /// VR: handles messages, and draws a frame each time the headset wants one (waiting on
+    /// the runtime sets the pace); while it shows nothing, waits for messages a little.
+    fn run_vr(&self, mut msg: MSG) -> ! {
+        loop {
+            while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                if msg.message == WM_QUIT {
+                    shutdown(0);
+                }
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            // Quitting and failing release the app, so they come after it is let go.
+            match with_app(App::vr_frame) {
+                Some(VrStep::Drew) => {}
+                Some(VrStep::Exit) => shutdown(0),
+                Some(VrStep::Failed(e)) => fail(e),
+                Some(VrStep::Idle) | None => unsafe {
+                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 10, QS_ALLINPUT);
+                },
             }
         }
     }

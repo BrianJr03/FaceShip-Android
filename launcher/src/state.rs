@@ -4,7 +4,7 @@
 use crate::capture::Pads;
 use crate::gamefiles::GameChecks;
 use crate::monitors::Monitor;
-use eframe::egui::{Id, Rect};
+use eframe::egui::Id;
 use sb4_settings::{Action, InputBind, Settings, SettingsError};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -44,10 +44,11 @@ pub enum Tab {
     Graphics,
     Audio,
     Controls,
+    Vr,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls];
+    pub const ALL: [Tab; 5] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Vr];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -55,6 +56,7 @@ impl Tab {
             Tab::Graphics => "Graphics",
             Tab::Audio => "Audio",
             Tab::Controls => "Controls",
+            Tab::Vr => "VR",
         }
     }
 
@@ -65,6 +67,7 @@ impl Tab {
             "graphics" => Tab::Graphics,
             "audio" => Tab::Audio,
             "controls" | "input" => Tab::Controls,
+            "vr" => Tab::Vr,
             _ => return None,
         })
     }
@@ -142,17 +145,7 @@ pub enum PathTarget {
 }
 
 /// An open drop-down list.
-pub struct Popup {
-    pub id: Id,
-    /// The button the list hangs from.
-    pub anchor: Rect,
-    pub items: Vec<String>,
-    pub selected: Option<usize>,
-    /// The line the keyboard or gamepad is on.
-    pub cursor: usize,
-    /// When it opened: the press that opened it must not also pick from it.
-    pub opened_at: f64,
-}
+pub use sb4_look::page::Popup;
 
 /// A message the player must dismiss.
 pub struct Modal {
@@ -226,8 +219,16 @@ pub struct State {
     last_seen: Settings,
     changed_at: f64,
     pub saved_at: Option<f64>,
+    /// When the settings file was last looked at for VR settings the game changed, and when it
+    /// was last written then.
+    disk_checked: f64,
+    disk_modified: Option<std::time::SystemTime>,
+    /// The game the launcher started is running: the screens give way to the "playing now" one.
+    pub game_running: bool,
     // Requests the app shell acts on after drawing.
     pub want_play: bool,
+    /// Bring the running game's window to the front.
+    pub want_show_game: bool,
     pub want_quit: bool,
     pub want_reload_look: bool,
     /// Music to switch to: a stream under `files/`, or empty for the title music.
@@ -296,6 +297,11 @@ pub fn find_checkout_game_folder(launcher_dir: &std::path::Path) -> Option<PathB
         .then_some(folder)
 }
 
+/// When `path` was last written, if it can be told.
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 impl State {
     pub fn new(settings_path: PathBuf) -> State {
         let settings = Settings::load_or_default_from(&settings_path);
@@ -304,6 +310,7 @@ impl State {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let game_exe = find_game_exe(&exe_dir);
+        let disk_modified = modified(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
             saved: settings.clone(),
@@ -325,6 +332,8 @@ impl State {
             bind_column: 0,
             changed_at: 0.0,
             saved_at: None,
+            disk_checked: f64::NEG_INFINITY,
+            disk_modified,
             want_track: None,
             monitors: crate::monitors::enumerate(),
             audio_devices: Vec::new(),
@@ -339,7 +348,9 @@ impl State {
             hd_pack: find_hd_pack(&exe_dir),
             look_loading: false,
             screen_changed: 0.0,
+            game_running: false,
             want_play: false,
+            want_show_game: false,
             want_quit: false,
             want_reload_look: false,
         }
@@ -423,6 +434,31 @@ impl State {
         }
     }
 
+    /// Takes in VR settings changed in the settings file by the game's own VR options (looked
+    /// for once a second), unless the VR page has changes of its own not yet written: else the
+    /// launcher's next save would put the old ones back. Returns true when it took them.
+    pub fn follow_vr_on_disk(&mut self, now: f64) -> bool {
+        if now - self.disk_checked < 1.0 {
+            return false;
+        }
+        self.disk_checked = now;
+        let modified = modified(&self.settings_path);
+        if modified == self.disk_modified {
+            return false;
+        }
+        self.disk_modified = modified;
+        let Ok(on_disk) = Settings::load_from(&self.settings_path) else {
+            return false;
+        };
+        if on_disk.vr == self.saved.vr || self.settings.vr != self.saved.vr {
+            return false;
+        }
+        self.settings.vr = on_disk.vr.clone();
+        self.last_seen.vr = on_disk.vr.clone();
+        self.saved.vr = on_disk.vr;
+        true
+    }
+
     /// The menu cursor of the screen that is up.
     pub fn cursor(&mut self) -> &mut usize {
         &mut self.cursors[self.screen.index()]
@@ -479,7 +515,7 @@ impl State {
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, now: f64) {
-        self.toast = Some((text.into(), now + 3.5));
+        sb4_look::page::show_toast(&mut self.toast, text, now);
     }
 
     pub fn show_modal(&mut self, title: &str, lines: Vec<String>) {
@@ -859,6 +895,35 @@ mod tests {
             2
         );
         assert!(!s.autosave(9.0, false), "nothing new to write");
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn vr_settings_the_game_changed_are_taken_in_and_kept() {
+        let mut s = state("follow-vr");
+        s.save().unwrap();
+        let mut theirs = Settings::load_from(&s.settings_path).unwrap();
+        theirs.vr.screen_width = 6.5;
+        theirs.vr.theme = sb4_settings::VrTheme::Starship;
+        // Written a moment later, as the game would.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        theirs.save_to(&s.settings_path).unwrap();
+        assert!(s.follow_vr_on_disk(10.0));
+        assert_eq!(s.settings.vr, theirs.vr);
+        assert!(!s.dirty(), "taken in, not a change of the launcher's");
+        // A later save of something else keeps them.
+        s.settings.graphics.msaa = 8;
+        s.save().unwrap();
+        assert_eq!(Settings::load_from(&s.settings_path).unwrap().vr, theirs.vr);
+        assert!(!s.follow_vr_on_disk(10.5), "looked once a second at most");
+
+        // The VR page's own unsaved change wins.
+        s.settings.vr.screen_distance = 1.0;
+        theirs.vr.screen_width = 2.0;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        theirs.save_to(&s.settings_path).unwrap();
+        assert!(!s.follow_vr_on_disk(12.0));
+        assert_eq!(s.settings.vr.screen_width, 6.5);
         let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
     }
 

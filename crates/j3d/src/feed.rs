@@ -1,0 +1,555 @@
+//! Draws placed models by writing GX commands, as the game's own J3D code does: each
+//! material's precompiled state (`MDL3`) and each packet's display list are called where they
+//! lie in guest memory, with the parts J3D fills in at draw time written around them (texture
+//! addresses, matrix indices, the vertex layout, the position, normal and texture matrices).
+//!
+//! The commands go to a `sb4_gx::CommandStream` with its own guest memory, which holds each
+//! model's file at the address it was placed at.
+
+use crate::anim::{ColorReg, TexSrt};
+use crate::math::{self, Mtx};
+use crate::model::{Model, ShapeKind, TexMatrix};
+
+/// The offset GX adds to scissor and viewport coordinates.
+const XY_OFFSET: u32 = 342;
+/// GX's identity texture matrix (`GX_IDENTITY`), the one a coordinate set without its own uses.
+const IDENTITY_MATRIX: u16 = 60;
+/// GX's identity post-transform matrix (`GX_PTIDENTITY`, 125, counted from 64).
+const POST_IDENTITY_MATRIX: u16 = 61;
+
+/// GX commands being written.
+#[derive(Default, Clone)]
+pub struct Commands {
+    pub bytes: Vec<u8>,
+}
+
+impl Commands {
+    pub fn bp(&mut self, register: u8, value: u32) {
+        self.bytes.push(0x61);
+        self.bytes.extend(((register as u32) << 24 | value & 0xFF_FFFF).to_be_bytes());
+    }
+
+    pub fn cp(&mut self, register: u8, value: u32) {
+        self.bytes.extend([0x08, register]);
+        self.bytes.extend(value.to_be_bytes());
+    }
+
+    pub fn xf(&mut self, address: u16, words: &[u32]) {
+        if words.is_empty() {
+            return;
+        }
+        self.bytes.push(0x10);
+        self.bytes.extend(((words.len() as u32 - 1) << 16 | address as u32).to_be_bytes());
+        for w in words {
+            self.bytes.extend(w.to_be_bytes());
+        }
+    }
+
+    pub fn xf_f32(&mut self, address: u16, values: &[f32]) {
+        let words: Vec<u32> = values.iter().map(|v| v.to_bits()).collect();
+        self.xf(address, &words);
+    }
+
+    /// Runs the display list of `len` bytes at guest address `address`.
+    pub fn call(&mut self, address: u32, len: u32) {
+        self.bytes.push(0x40);
+        self.bytes.extend((0x8000_0000 | address).to_be_bytes());
+        self.bytes.extend(len.to_be_bytes());
+    }
+
+    pub fn extend(&mut self, other: &Commands) {
+        self.bytes.extend_from_slice(&other.bytes);
+    }
+}
+
+/// What one picture is drawn from: where the eye is, how it sees, and the picture's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    /// Room space to eye space. It must not scale: the room's units are the game's, and the
+    /// eye space keeps them (looking down -Z, Y up).
+    pub view: Mtx,
+    /// The GX perspective projection, see [`perspective`].
+    pub projection: [f32; 6],
+    /// The picture's size in GX units (at most 1024 by 1024); the renderer scales them to the
+    /// target's pixels.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A GX perspective projection for a view whose edges are at the given angles (radians, left
+/// and down negative) from straight ahead, between `near` and `far`.
+pub fn perspective(left: f32, right: f32, up: f32, down: f32, near: f32, far: f32) -> [f32; 6] {
+    let (l, r, t, b) = (left.tan(), right.tan(), up.tan(), down.tan());
+    [
+        2.0 / (r - l),
+        (r + l) / (r - l),
+        2.0 / (t - b),
+        (t + b) / (t - b),
+        -near / (far - near),
+        -(far * near) / (far - near),
+    ]
+}
+
+/// A light as the game sets one for a model: its colour, and where it is, in the room or, when
+/// it follows the camera, in the eye's own space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub color: [u8; 4],
+    pub position: [f32; 3],
+    pub follows_eye: bool,
+}
+
+/// How the game lights a model (its light data's set for the model's kind): two lights, the
+/// alpha of a third at the eye, for the materials that light their alpha by it, and the ambient
+/// colour for the materials that do not set their own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lighting {
+    pub lights: [Light; 2],
+    pub alpha2: u8,
+    pub ambient: [u8; 4],
+}
+
+/// A model placed in the room.
+pub struct Instance<'a> {
+    pub model: &'a Model,
+    /// The guest address the model's file was copied to (32-byte aligned, physical).
+    pub base: u32,
+    /// Model space to room space.
+    pub world: Mtx,
+    /// The joints' local matrices (animated, or the rest pose).
+    pub pose: &'a [Mtx],
+    /// Animated texture matrices: (material, slot, values).
+    pub tex: &'a [(u16, u8, TexSrt)],
+    /// Animated TEV colours: (material, register, red, green, blue, alpha).
+    pub colors: &'a [(u16, ColorReg, [i16; 4])],
+    /// The game's lights for the model; without, the picture's one white light.
+    pub lighting: Option<&'a Lighting>,
+    /// Shapes not drawn (the parts the game hides, such as a route's closed look).
+    pub hidden: &'a [u16],
+}
+
+/// A picture being written: opaque draws go out at once, translucent ones are kept and sorted
+/// back to front when it is finished.
+pub struct Picture {
+    eye: Eye,
+    pub commands: Commands,
+    translucent: Vec<(f32, Commands)>,
+}
+
+impl Picture {
+    /// Starts a picture: the pixel engine, viewport, scissor, projection and lights.
+    pub fn begin(eye: Eye, light_direction: [f32; 3]) -> Picture {
+        let mut c = Commands::default();
+        let (w, h) = (eye.width.clamp(1, 1024), eye.height.clamp(1, 1024));
+        // RGB8, depth before texturing unless a material says otherwise.
+        c.bp(0x43, 0x40);
+        c.bp(0x40, 0x17);
+        c.bp(0x41, 0x18);
+        c.bp(0x59, (XY_OFFSET / 2) | (XY_OFFSET / 2) << 10);
+        c.bp(0x20, XY_OFFSET | XY_OFFSET << 12);
+        c.bp(0x21, (XY_OFFSET + h - 1) | (XY_OFFSET + w - 1) << 12);
+        let depth = 16_777_215.0;
+        c.xf_f32(
+            0x101A,
+            &[w as f32 / 2.0, -(h as f32) / 2.0, depth, XY_OFFSET as f32 + w as f32 / 2.0, XY_OFFSET as f32 + h as f32 / 2.0, depth],
+        );
+        c.xf_f32(0x1020, &eye.projection);
+        c.xf(0x1026, &[0]);
+        // What the game's start-up loads and texture coordinates count on: matrix 60 is the
+        // identity, and so is post-transform matrix 61. A texgen that names no matrix of its own
+        // uses 60; without this every coordinate came out as the texture's corner.
+        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        c.xf_f32(IDENTITY_MATRIX * 4, &identity);
+        c.xf_f32(0x500 + POST_IDENTITY_MATRIX * 4, &identity);
+        // One white light far away, the same in every slot: materials pick slots by mask.
+        let d = light_direction;
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+        let toward = [-d[0] / len, -d[1] / len, -d[2] / len];
+        let rotated = math::transform(&math::rotation_only(&eye.view), toward);
+        let far = 1.0e7;
+        for slot in 0..8u16 {
+            let mut words = [0u32; 16];
+            words[3] = 0xDCDC_DCFF;
+            words[4] = 1f32.to_bits();
+            words[7] = 1f32.to_bits();
+            for k in 0..3 {
+                words[10 + k] = (rotated[k] * far).to_bits();
+                words[13 + k] = (-rotated[k]).to_bits();
+            }
+            c.xf(0x600 + slot * 16, &words);
+        }
+        Picture { eye, commands: c, translucent: Vec::new() }
+    }
+
+    /// Draws every shape of a placed model.
+    pub fn draw(&mut self, instance: &Instance) {
+        let model = instance.model;
+        let world = model.world_matrices(instance.pose);
+        let draw_matrices = model.draw_matrix_values(&world);
+        let room_to_eye = math::mul(&self.eye.view, &instance.world);
+        let lights = instance.lighting.map(|l| self.lights(l));
+        for &(s, m) in &model.draws {
+            if instance.hidden.contains(&s) {
+                continue;
+            }
+            let (shape, material) = (&model.shapes[s as usize], &model.materials[m as usize]);
+            let mut c = Commands::default();
+            // The game loads a model's lights before its materials, so a material that sets its
+            // own ambient colour keeps it.
+            if let Some(lights) = &lights {
+                c.extend(lights);
+            }
+            self.material(&mut c, instance, m as usize, &room_to_eye);
+            vertex_layout(&mut c, instance, shape.attributes.as_slice());
+            for packet in &shape.packets {
+                for (slot, d) in packet.slots.iter().enumerate() {
+                    let Some(d) = d else { continue };
+                    let draw = draw_matrices.get(*d as usize).copied().unwrap_or(math::IDENTITY);
+                    let mut mv = math::mul(&room_to_eye, &draw);
+                    match shape.kind {
+                        ShapeKind::Billboard => mv = billboard(&mv),
+                        ShapeKind::BillboardY => mv = billboard_y(&mv),
+                        _ => {}
+                    }
+                    let words: Vec<f32> = mv.iter().flatten().copied().collect();
+                    c.xf_f32(slot as u16 * 12, &words);
+                    let n = math::normal_matrix(&mv);
+                    let words: Vec<f32> = n.iter().flatten().copied().collect();
+                    c.xf_f32(0x400 + slot as u16 * 9, &words);
+                }
+                c.call(instance.base + packet.list.start as u32, packet.list.len() as u32);
+            }
+            if material.translucent {
+                let first = shape.packets.first().and_then(|p| p.slots.first().copied().flatten());
+                let draw = first.and_then(|d| draw_matrices.get(d as usize).copied()).unwrap_or(math::IDENTITY);
+                let center = math::transform(&math::mul(&room_to_eye, &draw), shape.center);
+                self.translucent.push((center[2], c));
+            } else {
+                self.commands.extend(&c);
+            }
+        }
+    }
+
+    /// The game's lights for a model, in this eye's space: lights 0 and 1, light 2 at the eye
+    /// with only its alpha, and the ambient colour of the first channel.
+    fn lights(&self, lighting: &Lighting) -> Commands {
+        let mut c = Commands::default();
+        let word = |rgba: [u8; 4]| u32::from_be_bytes(rgba);
+        let slot = |c: &mut Commands, n: u16, color: u32, at: [f32; 3]| {
+            let mut words = [0u32; 16];
+            words[3] = color;
+            words[4] = 1f32.to_bits();
+            words[7] = 1f32.to_bits();
+            for k in 0..3 {
+                words[10 + k] = at[k].to_bits();
+            }
+            words[14] = (-1f32).to_bits();
+            c.xf(0x600 + n * 16, &words);
+        };
+        for (n, light) in lighting.lights.iter().enumerate() {
+            let at = if light.follows_eye { light.position } else { math::transform(&self.eye.view, light.position) };
+            slot(&mut c, n as u16, word(light.color), at);
+        }
+        slot(&mut c, 2, word([0, 0, 0, lighting.alpha2]), [0.0; 3]);
+        c.xf(0x100A, &[word(lighting.ambient)]);
+        c
+    }
+
+    /// The material's precompiled state, then what J3D fills in at draw time.
+    fn material(&self, c: &mut Commands, instance: &Instance, m: usize, room_to_eye: &Mtx) {
+        let model = instance.model;
+        let material = &model.materials[m];
+        if let Some(list) = &material.display_list {
+            c.call(instance.base + list.start as u32, list.len() as u32);
+        }
+        // Animated colours over the material's own: the colour registers C0 to C2 and the
+        // previous-stage one are GX's registers 1, 2, 3 and 0; the constants K0 to K3 the same
+        // four places marked as constants.
+        for &(_, register, [r, g, b, a]) in instance.colors.iter().filter(|e| e.0 as usize == m) {
+            let (place, konst) = match register {
+                ColorReg::Register(i) => ((i as u32 + 1) % 4, 0),
+                ColorReg::Konst(i) => (i as u32 % 4, 1 << 23),
+            };
+            let field = |v: i16| v as u32 & 0x7FF;
+            c.bp(0xE0 + place as u8 * 2, field(r) | field(a) << 12 | konst);
+            c.bp(0xE1 + place as u8 * 2, field(b) | field(g) << 12 | konst);
+        }
+        // Texture addresses (the state holds texture numbers in their place) and palettes.
+        for (unit, t) in material.textures.iter().enumerate() {
+            let Some(t) = t.and_then(|t| model.textures.get(t as usize)) else { continue };
+            let bank = if unit < 4 { 0x80 + unit as u8 } else { 0xA0 + unit as u8 - 4 };
+            c.bp(bank + 0x14, (instance.base + t.data as u32) >> 5);
+            if let Some((format, count, at)) = t.palette {
+                let tmem = 0x100 + unit as u32 * 0x40;
+                c.bp(0x64, (instance.base + at as u32) >> 5);
+                c.bp(0x65, tmem | (count as u32).div_ceil(16) << 10);
+                c.bp(bank + 0x18, tmem | (format as u32 & 3) << 10);
+            }
+        }
+        // Which texture matrix each coordinate set uses; the position matrix is slot 0 unless
+        // the vertices name theirs.
+        let mut ids = [60u32; 8];
+        for (i, g) in material.texgens.iter().enumerate() {
+            ids[i] = g.matrix as u32;
+        }
+        let a = ids[0] << 6 | ids[1] << 12 | ids[2] << 18 | ids[3] << 24;
+        let b = ids[4] | ids[5] << 6 | ids[6] << 12 | ids[7] << 18;
+        c.cp(0x30, a);
+        c.cp(0x40, b);
+        c.xf(0x1018, &[a, b]);
+        // The texture matrices, animated or not, for the room and this eye.
+        let model_to_room = instance.world;
+        for g in &material.texgens {
+            let k = (g.matrix as usize).wrapping_sub(30) / 3;
+            if g.matrix < 30 || g.matrix >= 60 || (g.matrix - 30) % 3 != 0 {
+                continue;
+            }
+            let Some(tm) = material.tex_matrices.get(k).copied().flatten() else { continue };
+            let animated = instance.tex.iter().find(|(mm, slot, _)| *mm as usize == m && *slot as usize == k).map(|t| t.2);
+            let mtx = texture_matrix(&tm, animated, room_to_eye, &model_to_room, &self.eye.projection);
+            let words: Vec<f32> = mtx.iter().flatten().copied().collect();
+            c.xf_f32(g.matrix as u16 * 4, &words);
+        }
+    }
+
+    /// The finished commands: the opaque draws, the translucent ones from far to near, then
+    /// the copy that ends the picture.
+    pub fn finish(mut self) -> Commands {
+        self.translucent.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, c) in &self.translucent {
+            self.commands.extend(c);
+        }
+        let (w, h) = (self.eye.width.clamp(1, 1024), self.eye.height.clamp(1, 1024));
+        let c = &mut self.commands;
+        // The clear that follows the copy writes only what these let through: the last
+        // material may have turned depth or colour updates off.
+        c.bp(0x40, 0x17);
+        c.bp(0x41, 0x18);
+        c.bp(0x4F, 0xFF00);
+        c.bp(0x50, 0);
+        c.bp(0x51, 0xFF_FFFF);
+        c.bp(0x49, 0);
+        c.bp(0x4A, (w - 1) | (h - 1) << 10);
+        c.bp(0x4B, 0);
+        c.bp(0x4D, w.div_ceil(16));
+        // To the display, then clear for the next picture.
+        c.bp(0x52, 1 << 14 | 1 << 11);
+        self.commands
+    }
+}
+
+/// The vertex layout, attribute arrays and their formats for a shape (format 0).
+fn vertex_layout(c: &mut Commands, instance: &Instance, attributes: &[(u32, u32)]) {
+    let model = instance.model;
+    let (mut low, mut high) = (0u32, 0u32);
+    let (mut vat_a, mut vat_b, mut vat_c) = (1u32 << 30, 1u32 << 31, 0u32);
+    for &(attr, kind) in attributes {
+        let kind = kind & 3;
+        match attr {
+            0 => low |= (kind != 0) as u32,
+            1..=8 => low |= ((kind != 0) as u32) << attr,
+            9 => low |= kind << 9,
+            10 | 25 => low |= kind << 11,
+            11 => low |= kind << 13,
+            12 => low |= kind << 15,
+            13..=20 => high |= kind << ((attr - 13) * 2),
+            _ => {}
+        }
+        // The array and its format.
+        let (slot, gx_array) = match attr {
+            9 => (0, 0),
+            10 => (1, 1),
+            25 => (2, 1),
+            11 => (3, 2),
+            12 => (4, 3),
+            13..=20 => (attr as usize - 13 + 5, attr - 13 + 4),
+            _ => continue,
+        };
+        let Some(array) = model.arrays[slot] else { continue };
+        c.cp(0xA0 + gx_array as u8, instance.base + array.offset as u32);
+        c.cp(0xB0 + gx_array as u8, array.stride(slot));
+        let (n, f, q) = (array.components & 1, array.kind & 7, array.frac as u32 & 31);
+        match attr {
+            9 => vat_a |= n | f << 1 | q << 4,
+            10 => vat_a |= f << 10,
+            25 => vat_a |= 1 << 9 | f << 10,
+            11 => vat_a |= n << 13 | f << 14,
+            12 => vat_a |= n << 17 | f << 18,
+            13 => vat_a |= n << 21 | f << 22 | q << 25,
+            14 => vat_b |= n | f << 1 | q << 4,
+            15 => vat_b |= n << 9 | f << 10 | q << 13,
+            16 => vat_b |= n << 18 | f << 19 | q << 22,
+            17 => {
+                vat_b |= n << 27 | f << 28;
+                vat_c |= q;
+            }
+            18 => vat_c |= n << 5 | f << 6 | q << 9,
+            19 => vat_c |= n << 14 | f << 15 | q << 18,
+            20 => vat_c |= n << 23 | f << 24 | q << 27,
+            _ => {}
+        }
+    }
+    c.cp(0x50, low);
+    c.cp(0x60, high);
+    c.cp(0x70, vat_a);
+    c.cp(0x80, vat_b);
+    c.cp(0x90, vat_c);
+}
+
+/// Keeps the translation and each axis's length, and faces the viewer.
+fn billboard(m: &Mtx) -> Mtx {
+    let len = |j: usize| (m[0][j] * m[0][j] + m[1][j] * m[1][j] + m[2][j] * m[2][j]).sqrt();
+    let (sx, sy, sz) = (len(0), len(1), len(2));
+    [[sx, 0.0, 0.0, m[0][3]], [0.0, sy, 0.0, m[1][3]], [0.0, 0.0, sz, m[2][3]]]
+}
+
+/// Keeps the model's Y axis and turns about it to face the viewer.
+fn billboard_y(m: &Mtx) -> Mtx {
+    let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let y = [m[0][1], m[1][1], m[2][1]];
+    let (sx, sy, sz) = (len([m[0][0], m[1][0], m[2][0]]), len(y), len([m[0][2], m[1][2], m[2][2]]));
+    let yn = y.map(|v| v / sy.max(1e-12));
+    // X = Y x (0, 0, 1), Z = X x Y.
+    let mut x = [yn[1], -yn[0], 0.0];
+    let lx = len(x).max(1e-12);
+    x = x.map(|v| v / lx);
+    let z = [x[1] * yn[2] - x[2] * yn[1], x[2] * yn[0] - x[0] * yn[2], x[0] * yn[1] - x[1] * yn[0]];
+    [
+        [x[0] * sx, yn[0] * sy, z[0] * sz, m[0][3]],
+        [x[1] * sx, yn[1] * sy, z[1] * sz, m[1][3]],
+        [x[2] * sx, yn[2] * sy, z[2] * sz, m[2][3]],
+    ]
+}
+
+/// A texture matrix as J3D computes it each frame: its scale, rotation and translation (from
+/// the material or its animation), then, for the mapping modes, the view or model matrix.
+pub fn texture_matrix(tm: &TexMatrix, animated: Option<TexSrt>, model_to_eye: &Mtx, model_to_room: &Mtx, projection: &[f32; 6]) -> Mtx {
+    let srt = animated.unwrap_or(TexSrt { center: tm.center, scale: tm.scale, rotation: tm.rotation, translation: tm.translation });
+    let (s, c) = srt.rotation.sin_cos();
+    let [ss, st] = srt.scale;
+    let [ts, tt] = srt.translation;
+    let [cs, ct, _] = srt.center;
+    let (m00, m01, m03, m10, m11, m13) = if tm.maya {
+        (ss * c, ss * s, ss * (-0.5 * c - (0.5 * s - 0.5) - ts), -st * s, st * c, st * (-0.5 * c + (0.5 * s - 0.5) + tt) + 1.0)
+    } else {
+        let (m00, m01, m10, m11) = (ss * c, -ss * s, st * s, st * c);
+        (m00, m01, ts + cs - (m00 * cs + m01 * ct), m10, m11, tt + ct - (m10 * cs + m11 * ct))
+    };
+    // The plain form, translation in the last column, and the projective form, translation in
+    // the third.
+    let plain: Mtx = [[m00, m01, 0.0, m03], [m10, m11, 0.0, m13], [0.0, 0.0, 1.0, 0.0]];
+    let projective: Mtx = [[m00, m01, m03, 0.0], [m10, m11, m13, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    const ENV_OLD: Mtx = [[0.5, 0.0, 0.0, 0.5], [0.0, -0.5, 0.0, 0.5], [0.0, 0.0, 1.0, 0.0]];
+    const ENV: Mtx = [[0.5, 0.0, 0.5, 0.0], [0.0, -0.5, 0.5, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let effect: Mtx = [tm.effect[0], tm.effect[1], tm.effect[2]];
+    let view_rotation = math::rotation_only(model_to_eye);
+    match tm.mode {
+        1 => math::mul(&plain, &view_rotation),
+        6 => math::mul(&math::mul(&plain, &ENV_OLD), &view_rotation),
+        7 => math::mul(&math::mul(&projective, &ENV), &view_rotation),
+        2 => math::mul(&plain, model_to_room),
+        8 => math::mul(&math::mul(&projective, &ENV), &effect),
+        3 => math::mul(&plain, model_to_eye),
+        9 => {
+            let p = projection;
+            let camera: Mtx = [[p[0], 0.0, p[1], 0.0], [0.0, p[2], p[3], 0.0], [0.0, 0.0, -1.0, 0.0]];
+            math::mul(&math::mul(&math::mul(&projective, &ENV), &camera), model_to_eye)
+        }
+        5 | 10 => math::mul(&math::mul(&plain, &ENV_OLD), &math::rotation_only(model_to_room)),
+        11 => math::mul(&math::mul(&math::mul(&projective, &ENV), &effect), &view_rotation),
+        _ => plain,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_encode_as_gx_does() {
+        let mut c = Commands::default();
+        c.bp(0x41, 0x1234);
+        c.cp(0x50, 0x0200);
+        c.xf(0x1020, &[1, 2]);
+        c.call(0x10_0000, 64);
+        assert_eq!(
+            c.bytes,
+            [
+                0x61, 0x41, 0x00, 0x12, 0x34, //
+                0x08, 0x50, 0x00, 0x00, 0x02, 0x00, //
+                0x10, 0x00, 0x01, 0x10, 0x20, 0, 0, 0, 1, 0, 0, 0, 2, //
+                0x40, 0x80, 0x10, 0x00, 0x00, 0, 0, 0, 64,
+            ]
+        );
+    }
+
+    /// The transform unit's memory after the commands' writes to it.
+    fn xf_after(bytes: &[u8]) -> Vec<u32> {
+        let mut xf = vec![0u32; 0x1100];
+        let mut at = 0;
+        while at < bytes.len() {
+            match bytes[at] {
+                0x61 => at += 5,
+                0x08 => at += 6,
+                0x40 => at += 9,
+                0x10 => {
+                    let head = u32::from_be_bytes(bytes[at + 1..at + 5].try_into().unwrap());
+                    let (count, address) = ((head >> 16) as usize + 1, (head & 0xFFFF) as usize);
+                    for k in 0..count {
+                        let o = at + 5 + 4 * k;
+                        xf[address + k] = u32::from_be_bytes(bytes[o..o + 4].try_into().unwrap());
+                    }
+                    at += 5 + 4 * count;
+                }
+                other => panic!("unexpected command {other:#x} at {at}"),
+            }
+        }
+        xf
+    }
+
+    #[test]
+    fn coordinate_sets_without_a_matrix_of_their_own_are_left_as_they_are() {
+        let eye = Eye { view: math::IDENTITY, projection: perspective(-0.5, 0.5, 0.5, -0.5, 1.0, 100.0), width: 640, height: 480 };
+        let xf = xf_after(&Picture::begin(eye, [0.0, -1.0, 0.0]).finish().bytes);
+        let identity: Vec<u32> = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().map(|v| v.to_bits()).collect();
+        assert_eq!(xf[60 * 4..60 * 4 + 12], identity[..], "texture matrix 60");
+        assert_eq!(xf[0x500 + 61 * 4..0x500 + 61 * 4 + 12], identity[..], "post-transform matrix 61");
+    }
+
+    #[test]
+    fn projections_map_the_view_edges_to_the_picture_edges() {
+        let p = perspective(-0.9, 0.7, 0.8, -0.6, 0.1, 1000.0);
+        // A point on the right edge, 5 units ahead.
+        let z = -5.0f32;
+        let x = 0.7f32.tan() * 5.0;
+        let ndc = (p[0] * x + p[1] * z) / -z;
+        assert!((ndc - 1.0).abs() < 1e-5, "{ndc}");
+        let y = (-0.6f32).tan() * 5.0;
+        let ndc = (p[2] * y + p[3] * z) / -z;
+        assert!((ndc + 1.0).abs() < 1e-5, "{ndc}");
+    }
+
+    #[test]
+    fn plain_texture_matrices_pivot_about_their_center() {
+        // The game's PlanetMat_v: scale (1, 1.3) about the middle, moved by -0.2627 along S.
+        let tm = TexMatrix {
+            projection: 1,
+            mode: 0,
+            maya: false,
+            center: [0.5, 0.5, 0.5],
+            scale: [1.0, 1.3],
+            rotation: 0.0,
+            translation: [-0.2627, 0.0],
+            effect: [[0.0; 4]; 4],
+        };
+        let m = texture_matrix(&tm, None, &math::IDENTITY, &math::IDENTITY, &[0.0; 6]);
+        assert!((m[0][3] + 0.2627).abs() < 1e-6 && (m[1][1] - 1.3).abs() < 1e-6 && (m[1][3] + 0.15).abs() < 1e-6, "{m:?}");
+    }
+
+    #[test]
+    fn billboards_face_the_viewer() {
+        let m = math::mul(&math::rotation_y(1.0), &math::scale(2.0));
+        let b = billboard(&m);
+        assert!((b[0][0] - 2.0).abs() < 1e-5 && b[0][2].abs() < 1e-6 && (b[2][2] - 2.0).abs() < 1e-5);
+    }
+}

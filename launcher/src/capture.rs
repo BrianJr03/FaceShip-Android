@@ -351,17 +351,8 @@ pub const AXIS_BIND_THRESHOLD: f32 = 0.6;
 /// How close to rest an axis must return before it can be bound again.
 const AXIS_REST_THRESHOLD: f32 = 0.25;
 
-/// A menu move made on a gamepad: the D-pad, A to choose, B (or Circle) to go back. The sticks
-/// do not move through the menus: they are for the game, and for the stick test on Controls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Nav {
-    Up,
-    Down,
-    Left,
-    Right,
-    Select,
-    Back,
-}
+/// A menu move made on a gamepad (shared with the look's `NavInput`).
+pub use sb4_look::ui::Nav;
 
 /// The gamepads, through gilrs.
 pub struct Pads {

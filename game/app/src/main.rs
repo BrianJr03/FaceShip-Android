@@ -677,13 +677,14 @@ fn main() -> ExitCode {
     }
 
     // The picture's shape: `--aspect`, else the settings' choice; "auto" takes the window's.
+    // (In a VR headset the game keeps its own 16:9: the window decides that once one is found.)
     let fixed_aspect = options.aspect.or(match settings.display.aspect_ratio {
         sb4_settings::AspectRatio::Auto => None,
         _ => Some(f64::from(settings.display.aspect(1, 1))),
     });
 
     // The HD texture pack, when the settings want it and `sb4 build` has made it.
-    let hd_pack = if options.headless || !settings.graphics.hd_textures { None } else { find_hd_pack() };
+    let hd_pack = if options.headless || !settings.graphics.hd_textures { None } else { find_hd_pack() }.map(|(dir, keys)| (dir, Arc::new(keys)));
     match &hd_pack {
         Some((dir, keys)) => eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display()),
         None if settings.graphics.hd_textures && !options.headless => {
@@ -730,11 +731,15 @@ fn main() -> ExitCode {
             background: options.background,
             overlay: options.overlay.unwrap_or(settings.graphics.performance_overlay),
             game_files: disc.join("files"),
+            // VR when the settings want it and a headset is there (else the monitor, as set).
+            vr: settings.vr.enabled.then(|| settings.vr.clone()),
+            settings_file: Some(options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
+            hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
         };
         match sb4_render::create(render_options) {
             Ok((display, mut sink)) => {
                 if let Some((_, keys)) = hd_pack {
-                    sb4_hw::set_hd_pack(Some(Arc::new(keys)));
+                    sb4_hw::set_hd_pack(Some(keys));
                 }
                 sb4_hw::set_frame_sink(Box::new(move |mut frame| {
                     shown.store(frame.number, Ordering::Relaxed);

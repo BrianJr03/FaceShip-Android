@@ -321,7 +321,7 @@ const MAX_ARCHIVE_BYTES: u64 = 48 << 20;
 /// Language folders under `LocalizeData`, most preferred first. Others follow in name order.
 const PREFERRED_LANGUAGES: [&str; 3] = ["UsEnglish", "EuEnglish", "English"];
 
-pub(crate) fn open_archive(game: &GameDir, rel: &str) -> Option<Archive> {
+pub fn open_archive(game: &GameDir, rel: &str) -> Option<Archive> {
     if game.file_size(rel)? > MAX_ARCHIVE_BYTES {
         return None;
     }
@@ -334,7 +334,7 @@ fn is_archive_name(name: &str) -> bool {
 }
 
 /// The language folders under `LocalizeData`, most preferred first.
-pub(crate) fn languages(game: &GameDir) -> Vec<String> {
+pub fn languages(game: &GameDir) -> Vec<String> {
     let mut languages = game.folders_in("LocalizeData");
     languages.sort_by_key(|lang| {
         PREFERRED_LANGUAGES
@@ -1276,10 +1276,8 @@ pub fn load(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
 
 /// [`load`], starting with the music stream `track` (a path under `files/`) when it can be
 /// read. An override in the theme file still wins.
-pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) -> ThemeAssets {
-    let mut assets = ThemeAssets::default();
-
-    // Fonts.
+/// The fonts the launcher letters with: its text, its titles, and the game's button pictures.
+fn load_fonts(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAssets) {
     let fonts = find_fonts(game);
     assets.icon_font = fonts
         .iter()
@@ -1314,6 +1312,23 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
     }
     assets.body_font = body.map(|f| f.font);
     assets.title_font = title.map(|f| f.font);
+}
+
+/// Only what a settings panel is drawn with: the fonts and the window, button, field and
+/// picture pieces, without the launcher's logo, sky, sounds and music. The game reads this for
+/// its VR options, which look as the launcher's VR page does.
+pub fn load_panel(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
+    let mut assets = ThemeAssets::default();
+    load_fonts(game, overrides, &mut assets);
+    assets.kit = load_kit(game);
+    assets
+}
+
+pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) -> ThemeAssets {
+    let mut assets = ThemeAssets::default();
+
+    // Fonts.
+    load_fonts(game, overrides, &mut assets);
 
     // Logo: assembled the way the game's own title layout arranges it.
     assets.logo = overrides
@@ -1785,8 +1800,9 @@ pub fn dump_assets(game: &GameDir, filter: &str, out_dir: &Path) -> std::io::Res
     Ok(written)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    #[cfg(test)]
     use super::*;
     use crate::formats::encode::{
         FontSpec, GlyphSpec, TextureSpec, WaveSpec, brfnt_build, model_build, rarc_build,
@@ -1834,7 +1850,7 @@ pub(crate) mod tests {
 
     /// Writes a small folder laid out like an extracted game, built from test patterns, and
     /// returns its root. The caller removes it.
-    pub(crate) fn build_test_game(name: &str) -> PathBuf {
+    pub fn build_test_game(name: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("sb4-launcher-assets-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2330,6 +2346,23 @@ pub(crate) mod tests {
                 "missing `{needle}` in:\n{listing}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_panel_reads_the_same_fonts_and_pieces_and_nothing_else() {
+        let root = build_test_game("panel");
+        let game = GameDir::locate(&root).unwrap();
+        let full = load(&game, &ThemeOverrides::default());
+        let panel = load_panel(&game, &ThemeOverrides::default());
+        assert!(panel.usable(), "notes: {:?}", panel.notes);
+        let name = |f: &Option<BitmapFont>| f.as_ref().map(|f| f.name.clone());
+        assert_eq!(name(&panel.body_font), name(&full.body_font));
+        assert_eq!(name(&panel.title_font), name(&full.title_font));
+        assert_eq!(name(&panel.icon_font), name(&full.icon_font));
+        assert_eq!(panel.kit.count(), full.kit.count());
+        assert!(panel.logo.is_none() && panel.backdrop.is_empty() && panel.worlds.is_empty());
+        assert!(panel.music.is_none() && panel.sounds.hover.is_none() && panel.tracks.is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 

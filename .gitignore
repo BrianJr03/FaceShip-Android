@@ -15,5 +15,6 @@ common-key.bin
 /notes
 *.log
 /launcher/icon.ico
+/game/app/icon.ico
 /hd
 /tools/hd-pack/target

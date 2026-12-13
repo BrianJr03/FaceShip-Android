@@ -143,8 +143,11 @@ what is missing and exits.
 The program file's own icon (in Explorer and on the taskbar before the window opens) is made
 from the player's game files too, so it is not in the repository: run
 `sb4-launcher --write-icon <game folder> launcher/icon.ico`, and the next build puts it into
-the program (`build.rs`). Without that file the program has no icon of its own; its window
-still shows the ship. `launcher/icon.ico` is git-ignored.
+the program (`build.rs`, through `icon_resource.rs`). The game's program has the game's own
+icon, its save file's (Mario and a Luma): `sb4-launcher --write-game-icon <game folder>
+game/app/icon.ico`, then build the game (`game/app/build.rs`); its window shows it on the
+taskbar. Without those files the programs have no icon of their own; the launcher's window
+still shows the ship. Both icon files are git-ignored.
 
 ## Choosing different game assets
 

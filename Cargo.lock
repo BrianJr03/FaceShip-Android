@@ -2379,6 +2379,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openxr"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d347129f9c426eeb745e54f508bc8095fcc5592e2740485cae883f94129e247"
+dependencies = [
+ "libc",
+ "openxr-sys",
+]
+
+[[package]]
+name = "openxr-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a14ca57ec44ce3b701d9a02f64ab0179ba53dfb30365df236a03377366037fb"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2889,6 +2908,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-j3d"
+version = "0.1.0"
+dependencies = [
+ "sb4-assets",
+]
+
+[[package]]
 name = "sb4-launcher"
 version = "0.1.0"
 dependencies = [
@@ -2900,10 +2926,25 @@ dependencies = [
  "rfd",
  "sb4-formats",
  "sb4-hd",
+ "sb4-look",
  "sb4-settings",
  "serde",
  "toml",
  "windows-sys 0.59.0",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "sb4-look"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "png 0.17.16",
+ "sb4-formats",
+ "sb4-hd",
+ "sb4-settings",
+ "serde",
+ "toml",
  "xxhash-rust",
 ]
 
@@ -2931,13 +2972,19 @@ name = "sb4-render"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "bytemuck",
+ "egui",
  "png 0.17.16",
  "sb4-formats",
  "sb4-gx",
  "sb4-hd",
  "sb4-input",
+ "sb4-j3d",
+ "sb4-look",
  "sb4-perf",
+ "sb4-runtime",
  "sb4-settings",
+ "sb4-xr",
  "windows-sys 0.61.2",
 ]
 
@@ -2958,6 +3005,16 @@ name = "sb4-shaders"
 version = "0.1.0"
 dependencies = [
  "naga 30.0.2",
+]
+
+[[package]]
+name = "sb4-xr"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "openxr",
+ "sb4-input",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

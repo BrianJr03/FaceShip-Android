@@ -11,11 +11,11 @@ use crate::assets::{BackdropLayer, LayerKind, Logo, SoundSet, ThemeAssets};
 use crate::formats::Image;
 use crate::formats::brfnt::BitmapFont;
 use crate::jukebox::Track;
-use eframe::egui::epaint::Vertex;
+use egui::epaint::Vertex;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use eframe::egui::{
+use egui::{
     self, Align2, Color32, ColorImage, Id, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape,
     TextureHandle, TextureId, TextureOptions, TextureWrapMode, Vec2, pos2, vec2,
 };

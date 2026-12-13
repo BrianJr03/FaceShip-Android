@@ -21,17 +21,25 @@ sb4-launcher [options]: the Starship launcher
                                  write the game's picture of the player's ship as a Windows
                                  icon; saved as launcher/icon.ico it becomes the program
                                  file's icon the next time the launcher is built
+  --write-game-icon <folder> <out.ico>
+                                 write the game's own icon (its save file's: Mario and a Luma)
+                                 as a Windows icon; saved as game/app/icon.ico it becomes the
+                                 game program's icon the next time the game is built
 
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
   --page <name>                  open on a screen: home, files, music, settings, or a settings
-                                 page: display, graphics, audio, controls
+                                 page: display, graphics, audio, controls, vr; or playing, the
+                                 screen shown while the game runs (without starting it)
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
   --pointer <x>,<y>              draw the pointer at this position
   --pointer-held                 draw it closed, as while the mouse button is held
 ";
+
+/// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
+const GAME_ICON: &str = "ObjectData/SaveIconBanner.arc:SaveIcon00.bti";
 
 /// Lets a release build (which has no console) print to the terminal it was started from.
 fn attach_console() {
@@ -77,8 +85,13 @@ fn run() -> Result<(), String> {
             }
             "--page" => {
                 let name = value(&mut i, "--page")?;
-                options.page =
-                    Some(Screen::from_name(&name).ok_or_else(|| format!("unknown page `{name}`"))?);
+                if name.eq_ignore_ascii_case("playing") {
+                    options.pretend_running = true;
+                } else {
+                    options.page = Some(
+                        Screen::from_name(&name).ok_or_else(|| format!("unknown page `{name}`"))?,
+                    );
+                }
             }
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,
@@ -117,18 +130,23 @@ fn run() -> Result<(), String> {
                 println!("wrote {written} files to {}", out.display());
                 return Ok(());
             }
-            "--write-icon" => {
+            flag @ ("--write-icon" | "--write-game-icon") => {
                 attach_console();
-                let game = game_dir(&value(&mut i, "--write-icon")?)?;
-                let out = PathBuf::from(value(&mut i, "--write-icon")?);
+                let game = game_dir(&value(&mut i, flag)?)?;
+                let out = PathBuf::from(value(&mut i, flag)?);
                 // From the HD texture pack's copy of the picture, when the pack is built.
                 let exe_dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
                 let pack = exe_dir.as_deref().and_then(sb4_launcher::state::find_hd_pack);
                 sb4_launcher::formats::hd::use_pack(pack.as_deref());
-                let ship = assets::ship_picture(&game)
-                    .filter(|p| p.width == p.height)
-                    .ok_or("the game's picture of the ship was not found in that folder")?;
-                let pixels = ship.sharpest();
+                let picture = match flag {
+                    "--write-icon" => assets::ship_picture(&game).ok_or("the game's picture of the ship was not found in that folder"),
+                    _ => assets::load_image(&game, GAME_ICON).ok_or("the game's save-file icon was not found in that folder"),
+                };
+                let picture = picture?;
+                if picture.width != picture.height {
+                    return Err("the icon picture is not square".into());
+                }
+                let pixels = picture.sharpest();
                 sb4_launcher::util::write_ico(&out, pixels.width, &pixels.rgba)
                     .map_err(|e| format!("{}: {e}", out.display()))?;
                 println!("wrote {}", out.display());

@@ -1,15 +1,18 @@
 //! The performance overlay: a frame-rate counter, or a developer panel, drawn over the finished
 //! picture on the swapchain image of every frame that is shown (so at the window's own
-//! resolution, between game frames too, and never inside the game's framebuffer copies).
+//! resolution, between game frames too, and never inside the game's framebuffer copies). The VR
+//! options are drawn the same way, there and on the headset's screen, with the launcher's own
+//! look (see [`crate::painter`]).
 //!
 //! It is drawn with the game's own lettering and box pictures, read from the game's files the
 //! first time it is switched on (see [`art`]); where they cannot be read it stays off and says
 //! why in the log. While it is off nothing is measured and nothing is drawn.
 
-mod art;
+pub(crate) mod art;
 mod layout;
 
 use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
+use crate::painter::{MenuFrame, Page, Painter};
 use art::{ATLAS_LEVELS, ATLAS_SIZE, Art};
 use ash::vk;
 use layout::{Info, Instance, View};
@@ -28,6 +31,26 @@ const MAX_INSTANCES: usize = 8192;
 const REFRESH: Duration = Duration::from_millis(250);
 /// Frames the graph can show.
 const GRAPH_FRAMES: usize = 1024;
+
+/// An image to draw on: what it is, and how it was last used (moved to drawing from there), or
+/// `None` when it is already a colour attachment ready to be drawn on. Drawn on, it is left a
+/// colour attachment.
+pub struct Canvas {
+    pub image: vk::Image,
+    pub view: vk::ImageView,
+    pub extent: vk::Extent2D,
+    pub format: vk::Format,
+    pub before: Option<(vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2)>,
+}
+
+/// A colour attachment being drawn on, as the overlay leaves its canvas.
+pub fn attachment() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
+    (
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+    )
+}
 
 /// What the renderer tells the overlay about the frame it has just drawn.
 #[derive(Clone, Copy, Debug, Default)]
@@ -61,7 +84,20 @@ pub struct Overlay {
     refreshed: Instant,
     vram: Option<(u64, u64)>,
     vram_read: Option<Instant>,
+    /// The VR options' page, while open.
+    menu: Option<Page>,
+    /// Paints it, once there is something to paint; `None` too when that failed.
+    painter: Option<Painter>,
+    painter_failed: bool,
+    /// Pictures for it, until the painter is made.
+    textures: Vec<egui::TexturesDelta>,
+    /// The pixels per point it was last drawn at on the window and on the headset's screen, and
+    /// when.
+    menu_scales: [Option<(f32, Instant)>; 2],
 }
+
+/// A surface that has not drawn the VR options for this long no longer decides their size.
+const MENU_SCALE_FRESH: Duration = Duration::from_millis(500);
 
 /// What drawing needs, once the art is in the GPU.
 struct Drawer {
@@ -71,7 +107,8 @@ struct Drawer {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     shader: vk::ShaderModule,
-    pipeline: Option<(vk::Format, vk::Pipeline)>,
+    /// One for each format drawn on (the window's and the headset's screen's).
+    pipelines: Vec<(vk::Format, vk::Pipeline)>,
     instances: Vec<HostBuffer>,
 }
 
@@ -92,9 +129,58 @@ impl Overlay {
             refreshed: Instant::now(),
             vram: None,
             vram_read: None,
+            menu: None,
+            painter: None,
+            painter_failed: false,
+            textures: Vec::new(),
+            menu_scales: [None; 2],
         };
         overlay.set_mode(mode);
         overlay
+    }
+
+    /// Starts reading the pictures, unless they are read or being read already.
+    fn load_art(&mut self) {
+        if !matches!(self.state, State::Idle) {
+            return;
+        }
+        let (tx, rx) = channel();
+        let files = self.files.clone();
+        let spawned = std::thread::Builder::new().name("overlay-art".into()).spawn(move || {
+            let _ = tx.send(Art::load(&files));
+        });
+        if spawned.is_ok() {
+            self.state = State::Loading(rx);
+        } else {
+            eprintln!("[render] overlay: could not start loading its pictures");
+            self.state = State::Failed;
+            sb4_perf::set_mode(sb4_perf::OFF);
+        }
+    }
+
+    /// Takes the VR options' latest egui frame: the page to show (or none), and its pictures.
+    pub fn set_menu(&mut self, frame: MenuFrame) {
+        match &mut self.painter {
+            Some(painter) => painter.queue(frame.textures),
+            None if !self.painter_failed => self.textures.push(frame.textures),
+            None => {}
+        }
+        if frame.page.is_none() {
+            self.menu_scales = [None; 2];
+        }
+        self.menu = frame.page;
+    }
+
+    /// The VR options are open and can be drawn.
+    pub fn menu_ready(&self) -> bool {
+        self.menu.is_some() && self.painter.is_some()
+    }
+
+    /// The most pixels per point the VR options were drawn at lately, on the window or the
+    /// headset's screen: what egui lays them out for.
+    pub fn menu_pixels_per_point(&self) -> Option<f32> {
+        let most = self.menu_scales.iter().flatten().filter(|(_, at)| at.elapsed() < MENU_SCALE_FRESH).map(|&(s, _)| s).fold(0.0, f32::max);
+        (most > 0.0).then_some(most)
     }
 
     pub fn mode(&self) -> PerformanceOverlay {
@@ -130,21 +216,7 @@ impl Overlay {
         });
         sb4_perf::system::name_render_thread();
         sb4_perf::system::start_sampler();
-        if matches!(self.state, State::Idle) {
-            let (tx, rx) = channel();
-            let files = self.files.clone();
-            let spawned = std::thread::Builder::new().name("overlay-art".into()).spawn(move || {
-                let _ = tx.send(Art::load(&files));
-            });
-            if spawned.is_ok() {
-                self.state = State::Loading(rx);
-            } else {
-                eprintln!("[render] performance overlay: could not start loading its pictures");
-                self.state = State::Failed;
-                sb4_perf::set_mode(sb4_perf::OFF);
-                return;
-            }
-        }
+        self.load_art();
     }
 
     /// Records that a frame was presented, having taken `cpu_ms` of the render thread's work and
@@ -163,8 +235,10 @@ impl Overlay {
         self.stats.push_gpu(at_us, ms);
     }
 
-    /// Takes the loaded pictures into the GPU once the loading thread has them.
+    /// Takes the loaded pictures into the GPU once the loading thread has them, and what egui
+    /// changed of the VR options' pictures.
     pub fn poll(&mut self, gpu: &Gpu, alloc: &mut Allocator, setup: vk::CommandBuffer) {
+        self.poll_menu(gpu, alloc, setup);
         let State::Loading(rx) = &self.state else { return };
         let art = match rx.try_recv() {
             Ok(art) => art,
@@ -174,13 +248,51 @@ impl Overlay {
         self.state = match art.and_then(|art| Drawer::new(gpu, alloc, art, setup)) {
             Ok(drawer) => State::Ready(Box::new(drawer)),
             Err(e) => {
-                eprintln!("[render] performance overlay unavailable: {e}");
+                eprintln!("[render] the performance overlay and the VR options cannot be shown: {e}");
                 sb4_perf::set_mode(sb4_perf::OFF);
                 self.stats.clear();
                 self.last_present_us = None;
                 State::Failed
             }
         };
+    }
+
+    fn poll_menu(&mut self, gpu: &Gpu, alloc: &mut Allocator, setup: vk::CommandBuffer) {
+        if self.painter.is_none() && !self.painter_failed && (!self.textures.is_empty() || self.menu.is_some()) {
+            match Painter::new(gpu) {
+                Ok(painter) => self.painter = Some(painter),
+                Err(e) => {
+                    eprintln!("[render] the VR options cannot be shown: {e}");
+                    self.painter_failed = true;
+                    self.textures.clear();
+                }
+            }
+        }
+        let Some(painter) = &mut self.painter else { return };
+        for delta in self.textures.drain(..) {
+            painter.queue(delta);
+        }
+        if let Err(e) = painter.upload(gpu, alloc, setup) {
+            eprintln!("[render] the VR options cannot be shown: {e}");
+            if let Some(painter) = self.painter.take() {
+                // Frames still being drawn may use what it holds.
+                // SAFETY: the device is live; waiting has no other effect.
+                if let Err(e) = unsafe { gpu.device.device_wait_idle() } {
+                    eprintln!("[render] waiting for the GPU: {e}");
+                }
+                painter.destroy(gpu, alloc);
+            }
+            self.painter_failed = true;
+            self.menu = None;
+        }
+    }
+
+    /// Frame slot `slot` is free again: what the VR options' painting kept for it can go.
+    pub fn slot_ready(&mut self, gpu: &Gpu, alloc: &mut Allocator, slot: usize) -> Result<()> {
+        match &mut self.painter {
+            Some(painter) => painter.slot_ready(gpu, alloc, slot, self.menu.as_ref()),
+            None => Ok(()),
+        }
     }
 
     /// Fills `info` with what is measured now.
@@ -220,27 +332,57 @@ impl Overlay {
     /// the transfer-destination layout; leaves it in the colour-attachment layout.
     pub fn record(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, sc: &Swapchain, index: u32, facts: &Facts) -> Result<bool> {
         let view = View { width: sc.extent.width as f32, height: sc.extent.height as f32, picture: facts.picture };
-        if !self.drawing() {
+        let performance = self.drawing();
+        let menu = self.menu_ready();
+        if !performance && !menu {
             return Ok(false);
         }
+        let mut canvas = Canvas {
+            image: sc.images[index as usize],
+            view: sc.views[index as usize],
+            extent: sc.extent,
+            format: sc.format,
+            before: Some((vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE)),
+        };
+        if performance {
+            self.record_performance(gpu, cmd, slot, &canvas, view, facts)?;
+            // The VR options are drawn over it, in a pass of their own.
+            canvas.before = Some(attachment());
+        }
+        if let (true, Some(page), Some(painter)) = (menu, &self.menu, &mut self.painter) {
+            self.menu_scales[0] = Some((painter.draw(gpu, cmd, slot, &canvas, facts.picture, page)?, Instant::now()));
+        }
+        Ok(true)
+    }
+
+    /// Draws the frame-rate counter or the developer panel on `canvas`.
+    fn record_performance(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas, view: View, facts: &Facts) -> Result<()> {
         if self.shown != Some((view, self.mode)) || self.refreshed.elapsed() >= REFRESH {
             self.refresh(gpu, facts);
             self.refreshed = Instant::now();
             self.shown = Some((view, self.mode));
-            let State::Ready(drawer) = &self.state else { return Ok(false) };
+            let State::Ready(drawer) = &self.state else { return Ok(()) };
             self.text = match self.mode {
                 PerformanceOverlay::Fps => layout::fps_counter(&drawer.art, &view, self.info.summary.fps_now),
                 PerformanceOverlay::Dev => layout::dev_panel(&drawer.art, &view, &self.info),
                 PerformanceOverlay::Off => Vec::new(),
             };
         }
-        let State::Ready(drawer) = &mut self.state else { return Ok(false) };
+        let State::Ready(drawer) = &mut self.state else { return Ok(()) };
         let graph = if self.mode == PerformanceOverlay::Dev {
             layout::dev_graph(&drawer.art, &view, &self.stats.last_intervals(GRAPH_FRAMES), self.refresh_ms)
         } else {
             Vec::new()
         };
-        drawer.draw(gpu, cmd, slot, sc, index, [&self.text, &graph])?;
+        drawer.draw(gpu, cmd, slot, canvas, [&self.text, &graph, &[]])
+    }
+
+    /// Draws the VR options, if open, over the whole of `canvas` (the game's picture on the
+    /// headset's screen). Returns whether it drew.
+    pub fn record_menu(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas) -> Result<bool> {
+        let (Some(page), Some(painter)) = (&self.menu, &mut self.painter) else { return Ok(false) };
+        let (w, h) = (canvas.extent.width as f32, canvas.extent.height as f32);
+        self.menu_scales[1] = Some((painter.draw(gpu, cmd, slot, canvas, [0.0, 0.0, w, h], page)?, Instant::now()));
         Ok(true)
     }
 
@@ -248,6 +390,9 @@ impl Overlay {
     pub fn destroy(&mut self, gpu: &Gpu, alloc: &mut Allocator) {
         if let State::Ready(drawer) = std::mem::replace(&mut self.state, State::Idle) {
             drawer.destroy(gpu, alloc);
+        }
+        if let Some(painter) = self.painter.take() {
+            painter.destroy(gpu, alloc);
         }
     }
 }
@@ -326,16 +471,12 @@ impl Drawer {
         for _ in 0..crate::renderer::FRAMES_IN_FLIGHT {
             instances.push(gpu.create_host_buffer((MAX_INSTANCES * std::mem::size_of::<Instance>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER)?);
         }
-        Ok(Drawer { art, atlas, sampler, set_layout, layout, shader, pipeline: None, instances })
+        Ok(Drawer { art, atlas, sampler, set_layout, layout, shader, pipelines: Vec::new(), instances })
     }
 
     fn pipeline(&mut self, gpu: &Gpu, format: vk::Format) -> Result<vk::Pipeline> {
-        if let Some((have, pipeline)) = self.pipeline {
-            if have == format {
-                return Ok(pipeline);
-            }
-            unsafe { gpu.device.destroy_pipeline(pipeline, None) };
-            self.pipeline = None;
+        if let Some(&(_, pipeline)) = self.pipelines.iter().find(|(f, _)| *f == format) {
+            return Ok(pipeline);
         }
         let d = &gpu.device;
         let stages = [
@@ -387,13 +528,13 @@ impl Drawer {
             .push_next(&mut rendering);
         let pipeline = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
             .map_err(|(_, e)| format!("create overlay pipeline: {e}"))?[0];
-        self.pipeline = Some((format, pipeline));
+        self.pipelines.push((format, pipeline));
         Ok(pipeline)
     }
 
-    fn draw(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, sc: &Swapchain, index: u32, parts: [&[Instance]; 2]) -> Result<()> {
+    fn draw(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas, parts: [&[Instance]; 3]) -> Result<()> {
         let d = &gpu.device;
-        let pipeline = self.pipeline(gpu, sc.format)?;
+        let pipeline = self.pipeline(gpu, canvas.format)?;
         let slots = self.instances.len();
         let buffer = &mut self.instances[slot % slots];
         let mut count = 0;
@@ -404,20 +545,15 @@ impl Drawer {
             buffer.write(count * std::mem::size_of::<Instance>(), bytes);
             count += part.len();
         }
-        let image = sc.images[index as usize];
-        let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
-        let attach = (
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
-        );
-        barrier(d, cmd, image, vk::ImageAspectFlags::COLOR, dst, attach);
+        if let Some(before) = canvas.before {
+            barrier(d, cmd, canvas.image, vk::ImageAspectFlags::COLOR, before, attachment());
+        }
         let color = [vk::RenderingAttachmentInfo::default()
-            .image_view(sc.views[index as usize])
+            .image_view(canvas.view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .load_op(vk::AttachmentLoadOp::LOAD)
             .store_op(vk::AttachmentStoreOp::STORE)];
-        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: sc.extent };
+        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: canvas.extent };
         let info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color);
         let image_info = [vk::DescriptorImageInfo::default().image_view(self.atlas.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let sampler_info = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
@@ -425,7 +561,7 @@ impl Drawer {
             vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
             vk::WriteDescriptorSet::default().dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
         ];
-        let size = [sc.extent.width as f32, sc.extent.height as f32];
+        let size = [canvas.extent.width as f32, canvas.extent.height as f32];
         // SAFETY: recording into `cmd`, which is in the recording state; every handle is live.
         unsafe {
             d.cmd_begin_rendering(cmd, &info);
@@ -444,7 +580,7 @@ impl Drawer {
     fn destroy(mut self, gpu: &Gpu, alloc: &mut Allocator) {
         let d = &gpu.device;
         unsafe {
-            if let Some((_, pipeline)) = self.pipeline.take() {
+            for (_, pipeline) in self.pipelines.drain(..) {
                 d.destroy_pipeline(pipeline, None);
             }
             d.destroy_shader_module(self.shader, None);

@@ -8,7 +8,7 @@
 //! resolution setting.
 
 use crate::gpu::{Allocator, Arena, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
-use crate::overlay::{Facts, Overlay};
+use crate::overlay::{self, Canvas, Facts, Overlay};
 use crate::specialize::{self, Job, Pool, Words};
 use ash::vk;
 use sb4_gx::frame::{Blocks, Command, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
@@ -344,6 +344,41 @@ impl Builder {
     }
 }
 
+/// What a frame is drawn for.
+#[derive(Clone, Copy)]
+enum Pass {
+    /// The game: shown in the window, and in VR on the headset's screen too.
+    Game,
+    /// VR: the theater room for one eye, its picture copied into the headset image `image`;
+    /// and the last game picture into `screen`, the headset's image of the screen, if given.
+    Eye { image: vk::Image, screen: Option<vk::Image> },
+    /// Development aid: the theater room for one eye without a headset, written out as a
+    /// picture beside the frame dumps.
+    Preview,
+}
+
+/// A render target: colour and depth, their resolved copies when multisampled, and its pixels
+/// per framebuffer pixel, across and down.
+struct Target {
+    color: Image,
+    depth: Image,
+    resolved: Option<[Image; 2]>,
+    scale: [f32; 2],
+}
+
+impl Target {
+    fn images(&self) -> impl Iterator<Item = &Image> {
+        [&self.color, &self.depth].into_iter().chain(self.resolved.iter().flatten())
+    }
+}
+
+/// The size of an eye's picture in framebuffer pixels: its shape, with the longer side 1024,
+/// the most one display copy takes.
+fn eye_units(width: u32, height: u32) -> (u32, u32) {
+    let k = 1024.0 / f64::from(width.max(height).max(1));
+    ((f64::from(width) * k).round().max(1.0) as u32, (f64::from(height) * k).round().max(1.0) as u32)
+}
+
 pub struct Renderer {
     gpu: Gpu,
     alloc: Allocator,
@@ -414,6 +449,21 @@ pub struct Renderer {
     readback: HostBuffer,
     /// The last game frame whose new textures were made and old ones let go.
     prepared: u64,
+    /// The same for the theater room's frames (VR), which are numbered on their own.
+    room_prepared: u64,
+    /// VR: the eyes' render targets, each but while it stands in for the game's (`render_eye`).
+    eyes: [Option<Target>; 2],
+    /// VR: the size of the eyes' pictures in framebuffer pixels.
+    eye_units: (u32, u32),
+    /// VR: the game's pictures shown are copied into `screen` as well…
+    vr_screen: bool,
+    /// …which the eyes' passes copy into the headset's image of the screen.
+    screen: Option<Image>,
+    /// VR: while the VR options are open, the kept picture with them drawn over it, on its way
+    /// to the headset (the kept picture itself stays as the game left it).
+    menu_screen: Option<Image>,
+    /// VR: the size of picture the game's render target is made for, instead of the window's.
+    picture_size: Option<(u32, u32)>,
     /// `--frame-log`: the log, and the row each frame slot's timestamps are for.
     log: Option<FrameLog>,
     query_rows: [Option<usize>; FRAMES_IN_FLIGHT],
@@ -702,8 +752,16 @@ fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
 }
 
 impl Renderer {
-    pub fn new(hwnd: isize, hinstance: isize, size: (u32, u32), validation: bool, settings: Settings, overlay: Overlay) -> Result<Renderer> {
-        let gpu = Gpu::new(hwnd, hinstance, validation)?;
+    pub fn new(
+        hwnd: isize,
+        hinstance: isize,
+        size: (u32, u32),
+        validation: bool,
+        settings: Settings,
+        overlay: Overlay,
+        host: Option<&dyn crate::gpu::VulkanHost>,
+    ) -> Result<Renderer> {
+        let gpu = Gpu::new(hwnd, hinstance, validation, host)?;
         let d = gpu.device.clone();
         let mut alloc = Allocator::new();
         let swapchain = Some(gpu.create_swapchain(size.0, size.1, settings.vsync, settings.covers_monitor, vk::SwapchainKHR::null())?);
@@ -902,6 +960,13 @@ impl Renderer {
             white,
             readback: HostBuffer::null(),
             prepared: 0,
+            room_prepared: 0,
+            eyes: [None, None],
+            eye_units: (1, 1),
+            vr_screen: false,
+            screen: None,
+            menu_screen: None,
+            picture_size: None,
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
             overlay,
             log,
@@ -1004,7 +1069,10 @@ impl Renderer {
     /// GPU idle. Textures copied from the old one are made again at the new size by their next
     /// copy.
     fn fit_efb(&mut self, width: u32, height: u32) -> Result<()> {
-        let scale = efb_scale(width, height, self.settings.scale, self.gpu.limits.max_image_dimension2_d);
+        // In VR the picture's size is set for the headset already: the internal scale is for the
+        // window's.
+        let internal = if self.picture_size.is_some() { 1.0 } else { self.settings.scale };
+        let scale = efb_scale(width, height, internal, self.gpu.limits.max_image_dimension2_d);
         let extent = efb_extent(scale);
         if extent == self.efb_extent() {
             self.efb_scale = scale;
@@ -1034,6 +1102,22 @@ impl Renderer {
         self.overlay.set_mode(mode);
     }
 
+    /// Takes the VR options' latest egui frame: the page to show (on the window, and on the
+    /// headset's screen) or none, and the pictures egui changed.
+    pub fn set_menu(&mut self, frame: crate::painter::MenuFrame) {
+        self.overlay.set_menu(frame);
+    }
+
+    /// The most pixels per point the VR options were last drawn at (`None` before they are).
+    pub fn menu_pixels_per_point(&self) -> Option<f32> {
+        self.overlay.menu_pixels_per_point()
+    }
+
+    /// The biggest picture side the GPU takes.
+    pub fn max_texture_side(&self) -> usize {
+        self.gpu.limits.max_image_dimension2_d as usize
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.window = (width, height);
         self.recreate = true;
@@ -1056,11 +1140,14 @@ impl Renderer {
         self.recreate = false;
         unsafe { self.gpu.device.device_wait_idle() }.map_err(vk_err("wait for GPU"))?;
         if self.window.0 == 0 || self.window.1 == 0 {
-            // Minimised: keep rendering, show nothing.
+            // Minimised: keep rendering, show nothing (in VR, on the headset).
             if let Some(old) = self.swapchain.take() {
                 self.gpu.destroy_swapchain(&old);
             }
-            return Ok(());
+            return match self.picture_size {
+                Some((w, h)) => self.fit_efb(w, h),
+                None => Ok(()),
+            };
         }
         let old = self.swapchain.take();
         let new = self.gpu.create_swapchain(
@@ -1075,7 +1162,8 @@ impl Renderer {
         }
         let (x0, y0, x1, y1) = letterbox(new.extent.width, new.extent.height, self.settings.aspect);
         self.swapchain = Some(new);
-        self.fit_efb((x1 - x0) as u32, (y1 - y0) as u32)
+        let (w, h) = self.picture_size.unwrap_or(((x1 - x0) as u32, (y1 - y0) as u32));
+        self.fit_efb(w, h)
     }
 
     /// The pipeline for `key`: its own when its material's has been made, otherwise the generic
@@ -1522,8 +1610,14 @@ impl Renderer {
     /// A frame's new textures are made the first time it is drawn; it must be drawn once, shown
     /// or not, before the next frame, whose draws may use its copies.
     pub fn render_blended(&mut self, frame: &Frame, blended: Option<(&[u32], &[Blocks])>, show: bool) -> Result<()> {
+        self.render_pass(frame, blended, show, Pass::Game)
+    }
+
+    fn render_pass(&mut self, frame: &Frame, blended: Option<(&[u32], &[Blocks])>, show: bool, pass: Pass) -> Result<()> {
         let entered = Instant::now();
-        if self.recreate {
+        let game = matches!(pass, Pass::Game);
+        // Not while an eye's render target stands in for the game's.
+        if self.recreate && game {
             self.recreate_swapchain()?;
         }
         let d = self.gpu.device.clone();
@@ -1552,8 +1646,10 @@ impl Renderer {
         for placement in std::mem::take(&mut self.frames[f].geometry_garbage) {
             self.heap.release(placement);
         }
+        self.overlay.slot_ready(&self.gpu, &mut self.alloc, f)?;
         let recording = std::time::Instant::now();
-        let first_time = frame.number != self.prepared || frame.number == 0;
+        let prepared = if game { self.prepared } else { self.room_prepared };
+        let first_time = frame.number != prepared || frame.number == 0;
         if first_time {
             for id in &frame.evictions {
                 for image in [self.textures.remove(id), self.spares.remove(id)].into_iter().flatten() {
@@ -1568,7 +1664,10 @@ impl Renderer {
                     self.frames[f].geometry_garbage.push(placement);
                 }
             }
-            self.copied_this_frame.clear();
+            // The room makes no framebuffer copies, and the game's are for its own frames.
+            if game {
+                self.copied_this_frame.clear();
+            }
         }
         self.copied_in_pass.clear();
 
@@ -1601,7 +1700,7 @@ impl Renderer {
             d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(vk_err("begin command buffer"))?;
         }
-        let queries = if measuring || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
+        let queries = if game && (measuring || self.log.is_some()) { self.frames[f].queries } else { vk::QueryPool::null() };
         if queries != vk::QueryPool::null() {
             unsafe { d.cmd_reset_query_pool(cmd, queries, 0, QUERIES) };
             Self::timestamp(&d, cmd, queries, 0);
@@ -1612,12 +1711,16 @@ impl Renderer {
             let geometry: usize = frame.geometry_uploads.iter().map(|u| u.vertices.len() + 4 * u.indices.len()).sum();
             let textures = self.upload_textures(frame, f, geometry)?;
             self.upload_geometry(frame, f, textures)?;
-            self.prepared = frame.number;
+            if game {
+                self.prepared = frame.number;
+            } else {
+                self.room_prepared = frame.number;
+            }
         }
 
         // A swapchain image to show the display copy on.
         let mut target = None;
-        if show && frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
+        if game && show && frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
             if let Some(sc) = &self.swapchain {
                 let waiting = measuring.then(Instant::now);
                 let acquired = unsafe { self.gpu.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, self.frames[f].acquired, vk::Fence::null()) };
@@ -1637,13 +1740,35 @@ impl Renderer {
             }
         }
 
-        let dump_this = first_time && self.dumps(frame.number);
+        let dump_this = first_time
+            && match pass {
+                Pass::Game => self.dumps(frame.number),
+                Pass::Preview => self.settings.dump.is_some(),
+                Pass::Eye { .. } => false,
+            };
         let mut dumped: Option<(u32, u32)> = None;
         let mut dumped_bgra = false;
 
+        // VR: the screen the room is drawn round, with the game's last picture (and the VR
+        // options over it while they are open).
+        if let (Pass::Eye { screen: Some(out), .. }, Some((kept, extent))) = (pass, self.screen.as_ref().map(|s| (s.image, s.extent))) {
+            let origin = vk::Offset2D::default();
+            if self.overlay.menu_ready() {
+                let (menu, view) = self.menu_screen_for(f, extent)?;
+                self.copy_out(cmd, kept, origin, menu, extent, overlay::attachment());
+                let canvas = Canvas { image: menu, view, extent, format: COLOR_FORMAT, before: None };
+                self.overlay.record_menu(&self.gpu, cmd, f, &canvas)?;
+                let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+                barrier(&d, cmd, menu, vk::ImageAspectFlags::COLOR, overlay::attachment(), to_src);
+                self.copy_out(cmd, menu, origin, out, extent, Self::headset_ready());
+            } else {
+                self.copy_out(cmd, kept, origin, out, extent, Self::headset_ready());
+            }
+        }
         self.begin_efb(cmd);
         let mut bound = Bound::default();
         let mut presented = false;
+        let mut copied_out = false;
         for (i, command) in frame.commands.iter().enumerate() {
             match command {
                 Command::Draw(draw) => {
@@ -1679,10 +1804,18 @@ impl Renderer {
                 }
                 Command::Present { source } => {
                     let Some(src) = scaled_rect(*source, self.efb_scale, self.efb_extent()) else { continue };
+                    // In VR: an eye's picture goes to the headset, and the game's pictures shown
+                    // go to the headset's screen as well as the window.
+                    let out = match pass {
+                        Pass::Eye { image, .. } => Some((image, src.extent, Self::headset_ready())),
+                        Pass::Game if show && self.vr_screen => self.screen_for(f, src.extent)?.map(|s| (s, src.extent, Self::screen_ready())),
+                        Pass::Game | Pass::Preview => None,
+                    }
+                    .filter(|_| !copied_out);
                     // Not shown nor dumped (drawn again only for its copies): nothing reads the
                     // display copy, and the framebuffer stays as it is.
                     let shown_here = target.is_some() && self.swapchain.is_some() && !presented;
-                    if !shown_here && !(dump_this && dumped.is_none()) {
+                    if !shown_here && out.is_none() && !(dump_this && dumped.is_none()) {
                         continue;
                     }
                     unsafe { d.cmd_end_rendering(cmd) };
@@ -1694,6 +1827,10 @@ impl Renderer {
                             self.efb_color.image
                         }
                     };
+                    if let Some((image, extent, ready)) = out {
+                        self.copy_out(cmd, picture, src.offset, image, extent, ready);
+                        copied_out = true;
+                    }
                     if let (Some(index), Some(sc), false) = (target, &self.swapchain, presented) {
                         if queries != vk::QueryPool::null() {
                             Self::timestamp(&d, cmd, queries, 1);
@@ -1850,12 +1987,212 @@ impl Renderer {
 
         if let (Some((w, h)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
-            let path = dump.dir.join(format!("frame-{:06}.png", frame.number));
+            let name = match pass {
+                Pass::Game => format!("frame-{:06}.png", frame.number),
+                _ => format!("room-{:06}.png", frame.number & !crate::room::ROOM_IDS),
+            };
+            let path = dump.dir.join(name);
             if let Err(e) = write_png(&path, w, h, self.readback.read((w * h * 4) as usize), dumped_bgra) {
                 eprintln!("[render] could not write {}: {e}", path.display());
             }
         }
         Ok(())
+    }
+
+    /// VR: draws a frame of the theater room for eye `eye` (0 left, 1 right) and copies its
+    /// picture into `out`, a headset image the size given to [`Self::set_eyes`].
+    /// With `screen`, the headset's image of the screen, the last game picture is copied into
+    /// that too (its size is [`Self::screen_size`]).
+    pub fn render_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, screen: Option<vk::Image>) -> Result<()> {
+        let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
+            return Err(format!("no render target for eye {eye}"));
+        };
+        // The game's render target and frame log are set aside while the room is drawn.
+        let log = self.log.take();
+        self.swap_target(&mut target);
+        let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen });
+        self.swap_target(&mut target);
+        self.eyes[eye] = Some(target);
+        self.log = log;
+        result
+    }
+
+    /// Development aid: draws a frame of the theater room as the left eye would see it, and
+    /// writes it out beside the frame dumps (with `--dump-frames`).
+    pub fn render_preview(&mut self, frame: &Frame) -> Result<()> {
+        let Some(mut target) = self.eyes[0].take() else {
+            return Err("no render target for the preview".into());
+        };
+        let log = self.log.take();
+        self.swap_target(&mut target);
+        let result = self.render_pass(frame, None, true, Pass::Preview);
+        self.swap_target(&mut target);
+        self.eyes[0] = Some(target);
+        self.log = log;
+        result
+    }
+
+    fn swap_target(&mut self, t: &mut Target) {
+        std::mem::swap(&mut self.efb_color, &mut t.color);
+        std::mem::swap(&mut self.efb_depth, &mut t.depth);
+        std::mem::swap(&mut self.efb_resolved, &mut t.resolved);
+        std::mem::swap(&mut self.efb_scale, &mut t.scale);
+    }
+
+    /// VR: makes the eyes' render targets `width`×`height` pixels, or with `None` lets them go.
+    /// Waits for the GPU.
+    /// If the new ones cannot be made, the old ones stay.
+    pub fn set_eyes(&mut self, size: Option<(u32, u32)>) -> Result<()> {
+        self.wait_idle()?;
+        let mut made: Vec<Target> = Vec::with_capacity(2);
+        if let Some((width, height)) = size {
+            let units = eye_units(width, height);
+            let extent = vk::Extent2D { width, height };
+            let scale = [width as f32 / units.0 as f32, height as f32 / units.1 as f32];
+            for _ in 0..2 {
+                match self.make_target(extent, scale) {
+                    Ok(target) => made.push(target),
+                    Err(e) => {
+                        for target in made {
+                            self.destroy_target(target);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            self.eye_units = units;
+        }
+        let mut made = made.into_iter();
+        for eye in 0..2 {
+            if let Some(old) = std::mem::replace(&mut self.eyes[eye], made.next()) {
+                self.destroy_target(old);
+            }
+        }
+        Ok(())
+    }
+
+    fn make_target(&mut self, extent: vk::Extent2D, scale: [f32; 2]) -> Result<Target> {
+        let (color, depth, resolved) = create_efb(&self.gpu, &mut self.alloc, extent, self.samples)?;
+        let d = self.gpu.device.clone();
+        let target = Target { color, depth, resolved, scale };
+        match Self::one_off(&self.gpu, self.setup_cmd, |cmd| Self::record_ready_efb(&d, cmd, &target.color, &target.depth)) {
+            Ok(()) => Ok(target),
+            Err(e) => {
+                self.destroy_target(target);
+                Err(e)
+            }
+        }
+    }
+
+    fn destroy_target(&mut self, target: Target) {
+        for image in target.images() {
+            self.gpu.destroy_image(&mut self.alloc, image);
+        }
+    }
+
+    /// Waits until the GPU has done everything sent to it.
+    pub fn wait_idle(&self) -> Result<()> {
+        unsafe { self.gpu.device.device_wait_idle() }.map_err(vk_err("wait for GPU"))
+    }
+
+    /// VR: the picture's shape and whether the window waits for the monitor, from the next
+    /// frame (the headset is shown 16:9, and the window must not hold it up).
+    pub fn set_shape(&mut self, aspect: f64, vsync: bool) {
+        self.settings.aspect = aspect;
+        self.settings.vsync = vsync;
+        self.recreate = true;
+    }
+
+    /// VR: the size of the eyes' pictures in framebuffer pixels, the units the room is drawn in.
+    pub fn eye_units(&self) -> (u32, u32) {
+        self.eye_units
+    }
+
+    /// VR: keeps the game's pictures shown for the headset's screen too, or stops.
+    pub fn set_vr_screen(&mut self, on: bool) {
+        self.vr_screen = on;
+    }
+
+    /// VR: the size of the game picture kept for the headset's screen, once there is one.
+    pub fn screen_size(&self) -> Option<(u32, u32)> {
+        self.screen.as_ref().map(|s| (s.extent.width, s.extent.height))
+    }
+
+    /// The image the game's picture is kept in for the headset's screen, made `extent` in size
+    /// (the old one let go when frame slot `f` is next used, when nothing reads it any more).
+    fn screen_for(&mut self, f: usize, extent: vk::Extent2D) -> Result<Option<vk::Image>> {
+        if self.screen.as_ref().is_none_or(|s| s.extent != extent) {
+            use vk::ImageUsageFlags as U;
+            let image = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, extent, 1, U::TRANSFER_DST | U::TRANSFER_SRC, vk::ImageAspectFlags::COLOR)?;
+            if let Some(old) = self.screen.replace(image) {
+                self.frames[f].garbage.push(old);
+            }
+        }
+        Ok(self.screen.as_ref().map(|s| s.image))
+    }
+
+    /// The image the VR options are drawn on over the kept picture, made `extent` in size.
+    fn menu_screen_for(&mut self, f: usize, extent: vk::Extent2D) -> Result<(vk::Image, vk::ImageView)> {
+        if self.menu_screen.as_ref().is_none_or(|s| s.extent != extent) {
+            use vk::ImageUsageFlags as U;
+            let usage = U::COLOR_ATTACHMENT | U::TRANSFER_DST | U::TRANSFER_SRC;
+            let image = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, extent, 1, usage, vk::ImageAspectFlags::COLOR)?;
+            if let Some(old) = self.menu_screen.replace(image) {
+                self.frames[f].garbage.push(old);
+            }
+        }
+        Ok(self.menu_screen.as_ref().map(|s| (s.image, s.view)).expect("just made"))
+    }
+
+    /// How a headset image is handed back: ready to draw into, as the runtime gave it.
+    fn headset_ready() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
+        (vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE)
+    }
+
+    /// How the kept screen picture waits: to be copied from.
+    fn screen_ready() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
+        (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ)
+    }
+
+    /// VR: makes the game's render target for a picture `width`×`height` pixels instead of the
+    /// window's, or with `None` for the window's again. Takes effect at the next frame.
+    pub fn set_picture_size(&mut self, size: Option<(u32, u32)>) {
+        if self.picture_size != size {
+            self.picture_size = size;
+            self.recreate = true;
+        }
+    }
+
+    /// What an OpenXR session is made with: the Vulkan instance, GPU, device and queue family.
+    pub fn vulkan_handles(&self) -> (vk::Instance, vk::PhysicalDevice, vk::Device, u32) {
+        (self.gpu.instance.handle(), self.gpu.physical, self.gpu.device.handle(), self.gpu.queue_family)
+    }
+
+    /// Copies an `extent` region of `picture` (ready to be copied from) at `from` to the top
+    /// left of `image`, which is left as `ready` says. What `image` held is dropped, once what
+    /// read it before is done. The bytes are copied as they are: the headset's images are sRGB,
+    /// as the game's colours are.
+    fn copy_out(
+        &self,
+        cmd: vk::CommandBuffer,
+        picture: vk::Image,
+        from: vk::Offset2D,
+        image: vk::Image,
+        extent: vk::Extent2D,
+        ready: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2),
+    ) {
+        let d = &self.gpu.device;
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::NONE);
+        let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        barrier(d, cmd, image, vk::ImageAspectFlags::COLOR, before, dst);
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+        let region = vk::ImageCopy::default()
+            .src_subresource(layers)
+            .src_offset(vk::Offset3D { x: from.x, y: from.y, z: 0 })
+            .dst_subresource(layers)
+            .extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+        unsafe { d.cmd_copy_image(cmd, picture, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, image, dst.0, &[region]) };
+        barrier(d, cmd, image, vk::ImageAspectFlags::COLOR, dst, ready);
     }
 
     /// Copies a framebuffer region into the texture `copy.id`, at the internal resolution.
@@ -2334,6 +2671,14 @@ impl Drop for Renderer {
         }
         for image in [&self.efb_color, &self.efb_depth, &self.white].into_iter().chain(self.efb_resolved.iter().flatten()) {
             self.gpu.destroy_image(&mut self.alloc, image);
+        }
+        for target in self.eyes.iter_mut().filter_map(Option::take) {
+            for image in target.images() {
+                self.gpu.destroy_image(&mut self.alloc, image);
+            }
+        }
+        for image in [self.screen.take(), self.menu_screen.take()].into_iter().flatten() {
+            self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
         if let Some(sc) = self.swapchain.take() {

@@ -415,6 +415,14 @@ impl Audio {
     }
 }
 
+/// The shared controls' sounds play through the launcher's output.
+impl sb4_look::ui::Sounds for Audio {
+    fn play(&self, sound: &Sound, level: f32) {
+        // The inherent method, not this one.
+        Audio::play(self, sound, level);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

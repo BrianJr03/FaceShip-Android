@@ -8,11 +8,18 @@ mod gpu;
 mod hd;
 mod interpolate;
 mod overlay;
+mod painter;
 #[cfg(windows)]
 mod placement;
 mod renderer;
+mod room;
 mod specialize;
 mod stats;
+#[cfg(windows)]
+mod titlebar;
+#[cfg(windows)]
+mod vr;
+mod vr_menu;
 #[cfg(windows)]
 mod window;
 
@@ -33,12 +40,22 @@ pub struct Options {
     pub background: bool,
     /// What the performance overlay shows to start with.
     pub overlay: sb4_settings::PerformanceOverlay,
-    /// The game's `files` folder, which the overlay's lettering and boxes are read from.
+    /// The game's `files` folder, which the overlay's lettering and boxes, and VR's room, are
+    /// read from.
     pub game_files: std::path::PathBuf,
+    /// Play in a VR headset with these settings (the picture should then be 16:9).
+    pub vr: Option<sb4_settings::VrSettings>,
+    /// The settings file, which VR follows while the game runs.
+    pub settings_file: Option<std::path::PathBuf>,
+    /// The HD texture pack's keys, for VR's room to show its copies too.
+    pub hd_keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>,
 }
 
 /// Frames the game may run ahead of the screen before it waits.
 const QUEUE: usize = 2;
+
+/// The game's own picture shape, which it keeps in a VR headset.
+pub const NATIVE_ASPECT: f64 = 16.0 / 9.0;
 
 #[cfg(windows)]
 pub use window::{Display, exit};

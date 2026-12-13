@@ -750,3 +750,51 @@ windowed run with sound logged no playback gaps.
   0x0EE8); where that lands against each block's own delay-line read is not known, so those
   feeds are dropped, as in Dolphin. The sound stays on the device it opened if the system
   default changes while the game runs.
+
+## VR theater mode
+
+With VR on (the launcher's VR page, `[vr]` in the settings) and a headset's OpenXR runtime
+present, the game is played on a big screen in a room made of the game's own models; without a
+headset, or where the runtime's GPU cannot drive the window, it is played on the monitor as
+usual.
+
+- **Runtime** (`crates/xr`): the runtime the system names as active (SteamVR, Meta's, Windows
+  Mixed Reality's), or the manifest in `XR_RUNTIME_JSON`, is loaded by `crates/xr/src/loader.rs`
+  itself, without the Khronos loader. The runtime makes the Vulkan device and paces the frames.
+- **The screen**: the game in its own 16:9 (native ultrawide is off in VR), 1 to 8 m wide, 0.6 to
+  6 m away, flat or curved (Slight, Curved, Strong, Around you), recentred in front of where the
+  player looks (both grips held a second, or the launcher's Recenter). Each eye's resolution is the
+  runtime's recommendation (`auto`) or a fixed size from the common per-eye sizes.
+- **The room** (`crates/render/src/room.rs`): one of the seven world maps or Starship Mario, read
+  from the player's copy of the game, lit with the stage's own lights, animated as the game
+  animates them, and drawn as GX commands into a command stream of its own (so the HD texture
+  pack applies). On a world map the seat is down among the map, above its routes and below the
+  miniature galaxies, every galaxy shown open; on Starship Mario it is on the deck at the helm,
+  in front of the wheel. The room's stream starts from zeroed XF memory, so
+  `sb4_j3d::feed::Picture::begin` loads the identity texture and post-transform matrices
+  (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's `GXInit` would. World 3's star bands are half
+  bands made for a camera facing one way, so a copy turned round the bands' own upright axis
+  closes them behind the seat. A new room is read on a thread of its own, one at a time, and the
+  old one stays until it is ready.
+- **Controls**: the headset's controllers are a Wii Remote (right hand, pointing at the screen)
+  and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
+  controller points whenever it aims at the screen, and the mouse or right stick points otherwise
+  (`crates/xr/src/controls.rs` has the layout).
+- **VR options in the game** (`crates/render/src/vr_menu.rs`): the launcher's own VR page, in its
+  settings window, with its look: the same code (`crates/look`, shared with the launcher), the
+  game's fonts, frames and pictures (the HD pack's copies when it is on) and the launcher's look
+  overrides, laid out with egui as the launcher lays it out at 1280x720 and painted by the
+  renderer (`crates/render/src/painter.rs`) as the launcher's egui renderer paints it. F2, or both
+  sticks pressed and held a moment (a gamepad's, or controllers with a click on both sticks:
+  Touch, Index, Windows Mixed Reality; not Vive wands or the simple controller), opens them over the game
+  on the screen and in the window: VR mode (from the next start), place, screen width (with the
+  degrees of view it fills), distance, curve, position (recenter), resolution per eye and Reset
+  This Page (the defaults, VR mode kept). Up and down choose, left and right change, A, Enter or X
+  selects (and opens a list), B, Escape or Y closes a list, then the options; the mouse clicks,
+  drags and scrolls them in the window. In-game sounds are not played yet. While they are open
+  the game hears nothing, nor does it hear the press that closed them. Changes take effect at once and are written to the settings file, keeping
+  everything else in it; an open launcher takes them in rather than writing its own back.
+- **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
+  headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
+  `SB4_VR_TRACE=<first>-<last>` traces the room's own frames in that range; `SB4_VR_MENU=1` opens
+  the VR options at the start, for frame dumps.

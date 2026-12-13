@@ -5,16 +5,16 @@
 //! from the game.
 
 pub mod app;
-pub mod assets;
 pub mod audio;
 pub mod capture;
 #[cfg(test)]
 mod click_tests;
 pub use sb4_formats as formats;
-pub mod gamefiles;
-pub mod jukebox;
 pub mod monitors;
 pub mod pages;
 pub mod state;
 pub mod ui;
-pub mod util;
+pub mod vr;
+// The game's files and the look drawn from them live in `sb4-look`, which the game's VR
+// options draw with too.
+pub use sb4_look::{assets, gamefiles, jukebox, util};

@@ -3,6 +3,7 @@
 //! original sizes, so only the sharpness changes.
 
 use super::gxtex;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -61,10 +62,31 @@ pub fn use_pack(dir: Option<&Path>) {
     }
 }
 
+thread_local! {
+    /// A pack (or none) for this thread alone, in place of the process's (see [`with_pack`]).
+    static THREAD_PACK: RefCell<Option<Option<Pack>>> = const { RefCell::new(None) };
+}
+
+/// Runs `read` with the pictures this thread decodes drawing copies from the finished pack in
+/// `dir` (or, with `None`, from no pack), whatever [`use_pack`] chose for the process. The game
+/// reads the launcher's pictures this way without its own textures taking copies too.
+pub fn with_pack<R>(dir: Option<&Path>, read: impl FnOnce() -> R) -> R {
+    let before = THREAD_PACK.with(|slot| slot.replace(Some(dir.and_then(Pack::open))));
+    let out = read();
+    THREAD_PACK.with(|slot| *slot.borrow_mut() = before);
+    out
+}
+
 /// The pack's copy of a texture stored as `pixels` (its largest level first): RGBA,
 /// [`sb4_hd::SCALE`] times the size on each side. `None` when the pack has none.
 pub fn copy_of(format: u32, width: u32, height: u32, pixels: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    PACK.read().ok()?.as_ref()?.copy_of(format, width, height, pixels)
+    let local = THREAD_PACK.with(|slot| {
+        slot.borrow().as_ref().map(|pack| pack.as_ref().and_then(|p| p.copy_of(format, width, height, pixels)))
+    });
+    match local {
+        Some(copy) => copy,
+        None => PACK.read().ok()?.as_ref()?.copy_of(format, width, height, pixels),
+    }
 }
 
 /// An RGBA picture at half the size on each side (sides rounded down), each texel the average
@@ -125,6 +147,14 @@ mod tests {
         assert_eq!(pack.keys.len(), 1);
         assert_eq!(pack.copy_of(gxtex::I8, 8, 8, &pixels), Some((32, 32, vec![7; 32 * 32 * 4])));
         assert_eq!(pack.copy_of(gxtex::I8, 8, 8, &[0; 64]), None, "other bytes, no copy");
+        // A thread can read from the pack, or from none, whatever the process's choice is.
+        assert_eq!(with_pack(Some(&dir), || copy_of(gxtex::I8, 8, 8, &pixels)), Some((32, 32, vec![7; 32 * 32 * 4])));
+        assert_eq!(with_pack(None, || copy_of(gxtex::I8, 8, 8, &pixels)), None);
+        assert_eq!(
+            with_pack(None, || with_pack(Some(&dir), || copy_of(gxtex::I8, 8, 8, &pixels)).is_some() && copy_of(gxtex::I8, 8, 8, &pixels).is_none()),
+            true,
+            "the choice is put back afterwards"
+        );
         std::fs::remove_file(dir.join(sb4_hd::MANIFEST)).unwrap();
         assert!(Pack::open(&dir).is_none(), "no manifest, no pack");
         let _ = std::fs::remove_dir_all(&dir);

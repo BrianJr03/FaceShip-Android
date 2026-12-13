@@ -1,0 +1,399 @@
+//! The headset's controllers as a Wii Remote (right hand) and Nunchuk (left hand).
+//!
+//! Right hand: trigger B, A (or the trackpad's click) A, B the spin, the stick the D-pad, the
+//! stick's click 1, and the controller itself points at the screen. Left hand: the stick is the
+//! Nunchuk's, trigger Z, grip C, X (or A) minus, Y (or B) plus, the stick's click 2. Either menu
+//! button is plus. A quick swing of either hand is a shake (the spin). Holding both grips for a
+//! second puts the view straight again.
+//!
+//! The PC port's own menus read them as menus are read: either stick to move, A or X to choose,
+//! B or Y to go back; both sticks pressed together (held) open the VR options.
+
+use crate::screen::Screen;
+use openxr as xr;
+use sb4_input::{Nav, Remote, button};
+
+/// Trigger and grip pulls count as pressed past the first and let go below the second.
+const PRESS: (f32, f32) = (0.55, 0.35);
+/// The stick, as the D-pad, presses a direction past this.
+const DPAD: f32 = 0.6;
+/// A hand moving faster than this, in metres a second, is a shake.
+const SHAKE_SPEED: f32 = 2.2;
+/// Both grips held this long recentre the view, in seconds.
+const RECENTER_HOLD: f64 = 1.0;
+
+const LEFT: usize = 0;
+const RIGHT: usize = 1;
+
+/// What the controllers say this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reading {
+    /// The remote and Nunchuk they stand for, if a controller is in use.
+    pub remote: Option<Remote>,
+    /// Both grips have been held long enough: put the view straight (once per hold).
+    pub recenter: bool,
+    /// The controllers as a menu reads them.
+    pub nav: Nav,
+}
+
+pub(crate) struct Controls {
+    set: xr::ActionSet,
+    // Kept for as long as the hands' spaces made from them are used.
+    #[allow(dead_code)]
+    grip: xr::Action<xr::Posef>,
+    #[allow(dead_code)]
+    aim: xr::Action<xr::Posef>,
+    trigger: xr::Action<f32>,
+    squeeze: xr::Action<f32>,
+    stick: xr::Action<xr::Vector2f>,
+    stick_click: xr::Action<bool>,
+    primary: xr::Action<bool>,
+    secondary: xr::Action<bool>,
+    menu: xr::Action<bool>,
+    haptic: xr::Action<xr::Haptic>,
+    hands: [xr::Path; 2],
+    grip_spaces: [xr::Space; 2],
+    aim_spaces: [xr::Space; 2],
+    /// Trigger and grip of each hand, as pressed or not (see [`PRESS`]).
+    held: [[bool; 2]; 2],
+    /// When both grips were first held together, and whether that hold has recentred already.
+    grips_since: Option<(xr::Time, bool)>,
+    rumbling: bool,
+}
+
+fn fail(what: &'static str) -> impl Fn(xr::sys::Result) -> String {
+    move |e| format!("VR controllers: {what}: {e}")
+}
+
+impl Controls {
+    /// The actions and their suggested bindings, made before the session starts.
+    pub(crate) fn actions(instance: &xr::Instance) -> Result<Unattached, String> {
+        let hands = [
+            instance.string_to_path("/user/hand/left").map_err(fail("hand path"))?,
+            instance.string_to_path("/user/hand/right").map_err(fail("hand path"))?,
+        ];
+        let set = instance.create_action_set("play", "Play", 0).map_err(fail("action set"))?;
+        let make = |e| fail("action")(e);
+        let u = Unattached {
+            grip: set.create_action("grip", "Hand position", &hands).map_err(make)?,
+            aim: set.create_action("aim", "Pointing", &hands).map_err(make)?,
+            trigger: set.create_action("trigger", "Trigger", &hands).map_err(make)?,
+            squeeze: set.create_action("squeeze", "Grip", &hands).map_err(make)?,
+            stick: set.create_action("stick", "Stick", &hands).map_err(make)?,
+            stick_click: set.create_action("stick_click", "Stick press", &hands).map_err(make)?,
+            primary: set.create_action("primary", "A or X", &hands).map_err(make)?,
+            secondary: set.create_action("secondary", "B or Y", &hands).map_err(make)?,
+            menu: set.create_action("menu", "Menu", &hands).map_err(make)?,
+            haptic: set.create_action("rumble", "Rumble", &hands).map_err(make)?,
+            set,
+            hands,
+        };
+        u.suggest(instance);
+        Ok(u)
+    }
+}
+
+/// The actions before the session exists.
+pub(crate) struct Unattached {
+    set: xr::ActionSet,
+    grip: xr::Action<xr::Posef>,
+    aim: xr::Action<xr::Posef>,
+    trigger: xr::Action<f32>,
+    squeeze: xr::Action<f32>,
+    stick: xr::Action<xr::Vector2f>,
+    stick_click: xr::Action<bool>,
+    primary: xr::Action<bool>,
+    secondary: xr::Action<bool>,
+    menu: xr::Action<bool>,
+    haptic: xr::Action<xr::Haptic>,
+    hands: [xr::Path; 2],
+}
+
+impl Unattached {
+    /// Suggests bindings for the controllers the common runtimes know. A runtime that does not
+    /// know a controller, or one of its inputs, turns that one down; the others still count.
+    fn suggest(&self, instance: &xr::Instance) {
+        // Which binding goes where, by hand: (action, left input, right input).
+        #[derive(Clone, Copy)]
+        enum A {
+            Grip,
+            Aim,
+            Trigger,
+            Squeeze,
+            Stick,
+            StickClick,
+            Primary,
+            Secondary,
+            Menu,
+            Haptic,
+        }
+        let common: [(A, Option<&str>, Option<&str>); 3] = [
+            (A::Grip, Some("input/grip/pose"), Some("input/grip/pose")),
+            (A::Aim, Some("input/aim/pose"), Some("input/aim/pose")),
+            (A::Haptic, Some("output/haptic"), Some("output/haptic")),
+        ];
+        let profiles: [(&str, Vec<(A, Option<&str>, Option<&str>)>); 5] = [
+            (
+                "/interaction_profiles/oculus/touch_controller",
+                vec![
+                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                    (A::Squeeze, Some("input/squeeze/value"), Some("input/squeeze/value")),
+                    (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
+                    (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
+                    (A::Primary, Some("input/x/click"), Some("input/a/click")),
+                    (A::Secondary, Some("input/y/click"), Some("input/b/click")),
+                    (A::Menu, Some("input/menu/click"), None),
+                ],
+            ),
+            (
+                "/interaction_profiles/valve/index_controller",
+                vec![
+                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                    (A::Squeeze, Some("input/squeeze/value"), Some("input/squeeze/value")),
+                    (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
+                    (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
+                    (A::Primary, Some("input/a/click"), Some("input/a/click")),
+                    (A::Secondary, Some("input/b/click"), Some("input/b/click")),
+                ],
+            ),
+            (
+                "/interaction_profiles/htc/vive_controller",
+                vec![
+                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                    (A::Squeeze, Some("input/squeeze/click"), Some("input/squeeze/click")),
+                    (A::Stick, Some("input/trackpad"), Some("input/trackpad")),
+                    (A::StickClick, Some("input/trackpad/click"), None),
+                    (A::Primary, None, Some("input/trackpad/click")),
+                    (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
+                ],
+            ),
+            (
+                "/interaction_profiles/microsoft/motion_controller",
+                vec![
+                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                    (A::Squeeze, Some("input/squeeze/click"), Some("input/squeeze/click")),
+                    (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
+                    (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
+                    (A::Primary, Some("input/trackpad/click"), Some("input/trackpad/click")),
+                    (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
+                ],
+            ),
+            (
+                "/interaction_profiles/khr/simple_controller",
+                vec![
+                    (A::Trigger, Some("input/select/click"), None),
+                    (A::Primary, None, Some("input/select/click")),
+                    (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
+                ],
+            ),
+        ];
+        for (profile, list) in &profiles {
+            let mut bindings = Vec::new();
+            for &(action, left, right) in common.iter().chain(list.iter()) {
+                for (hand, input) in [("left", left), ("right", right)] {
+                    let Some(input) = input else { continue };
+                    let Ok(path) = instance.string_to_path(&format!("/user/hand/{hand}/{input}")) else { continue };
+                    bindings.push(match action {
+                        A::Grip => xr::Binding::new(&self.grip, path),
+                        A::Aim => xr::Binding::new(&self.aim, path),
+                        A::Trigger => xr::Binding::new(&self.trigger, path),
+                        A::Squeeze => xr::Binding::new(&self.squeeze, path),
+                        A::Stick => xr::Binding::new(&self.stick, path),
+                        A::StickClick => xr::Binding::new(&self.stick_click, path),
+                        A::Primary => xr::Binding::new(&self.primary, path),
+                        A::Secondary => xr::Binding::new(&self.secondary, path),
+                        A::Menu => xr::Binding::new(&self.menu, path),
+                        A::Haptic => xr::Binding::new(&self.haptic, path),
+                    });
+                }
+            }
+            let suggested = instance.string_to_path(profile).and_then(|p| instance.suggest_interaction_profile_bindings(p, &bindings));
+            if let Err(e) = suggested {
+                eprintln!("[vr] the runtime turned down the bindings for {profile}: {e}");
+            }
+        }
+    }
+
+    /// Attaches the actions to the session and makes the hands' spaces.
+    pub(crate) fn attach<G: xr::Graphics>(self, session: &xr::Session<G>) -> Result<Controls, String> {
+        session.attach_action_sets(&[&self.set]).map_err(fail("attach"))?;
+        let space = |action: &xr::Action<xr::Posef>, hand| action.create_space(session, hand, xr::Posef::IDENTITY).map_err(fail("hand space"));
+        let grip_spaces = [space(&self.grip, self.hands[LEFT])?, space(&self.grip, self.hands[RIGHT])?];
+        let aim_spaces = [space(&self.aim, self.hands[LEFT])?, space(&self.aim, self.hands[RIGHT])?];
+        Ok(Controls {
+            set: self.set,
+            grip: self.grip,
+            aim: self.aim,
+            trigger: self.trigger,
+            squeeze: self.squeeze,
+            stick: self.stick,
+            stick_click: self.stick_click,
+            primary: self.primary,
+            secondary: self.secondary,
+            menu: self.menu,
+            haptic: self.haptic,
+            hands: self.hands,
+            grip_spaces,
+            aim_spaces,
+            held: [[false; 2]; 2],
+            grips_since: None,
+            rumbling: false,
+        })
+    }
+}
+
+impl Controls {
+    /// Reads the controllers for the frame shown at `time`, as seen from `seat`, pointing at
+    /// `screen`.
+    pub(crate) fn read<G: xr::Graphics>(&mut self, session: &xr::Session<G>, seat: &xr::Space, time: xr::Time, screen: &Screen) -> Reading {
+        if session.sync_actions(&[xr::ActiveActionSet::new(&self.set)]).is_err() {
+            return Reading::default();
+        }
+        let mut remote = Remote::default();
+        let mut active = false;
+        let mut flag = |action: &xr::Action<bool>, hand: usize| {
+            action.state(session, self.hands[hand]).map(|s| {
+                active |= s.is_active;
+                s.is_active && s.current_state
+            })
+        };
+        let pressed = |held: &mut bool, value: f32| {
+            *held = if *held { value > PRESS.1 } else { value > PRESS.0 };
+            *held
+        };
+        let mut values = [[0.0f32; 2]; 2];
+        let mut sticks = [[0.0f32; 2]; 2];
+        let mut buttons = [[false; 4]; 2];
+        for hand in [LEFT, RIGHT] {
+            let path = self.hands[hand];
+            for (k, action) in [&self.trigger, &self.squeeze].into_iter().enumerate() {
+                if let Ok(s) = action.state(session, path)
+                    && s.is_active
+                {
+                    values[hand][k] = s.current_state;
+                }
+            }
+            if let Ok(s) = self.stick.state(session, path)
+                && s.is_active
+            {
+                sticks[hand] = [s.current_state.x, s.current_state.y];
+            }
+            for (k, action) in [&self.primary, &self.secondary, &self.menu, &self.stick_click].into_iter().enumerate() {
+                buttons[hand][k] = flag(action, hand).unwrap_or(false);
+            }
+        }
+        for hand in [LEFT, RIGHT] {
+            for k in 0..2 {
+                pressed(&mut self.held[hand][k], values[hand][k]);
+            }
+            active |= values[hand].iter().any(|&v| v > 0.0) || sticks[hand] != [0.0, 0.0];
+        }
+        let [left, right] = buttons;
+        let [l_held, r_held] = self.held;
+        // Both sticks pressed together open the VR options: not 1 and 2 for the game.
+        let options = left[3] && right[3];
+        let mut set = |on: bool, bit: u32| {
+            if on {
+                remote.buttons |= bit;
+            }
+        };
+        // Right hand: the remote.
+        set(r_held[0], button::B);
+        set(right[0], button::A);
+        set(right[3] && !options, button::ONE);
+        set(right[2], button::PLUS);
+        let [x, y] = sticks[RIGHT];
+        set(x < -DPAD, button::LEFT);
+        set(x > DPAD, button::RIGHT);
+        set(y > DPAD, button::UP);
+        set(y < -DPAD, button::DOWN);
+        // Left hand: the Nunchuk.
+        set(l_held[0], button::Z);
+        set(l_held[1], button::C);
+        set(left[0], button::MINUS);
+        set(left[1] || left[2], button::PLUS);
+        set(left[3] && !options, button::TWO);
+        remote.stick = clamp_unit(sticks[LEFT]);
+        remote.shake = right[1];
+        // A swing of either hand.
+        for hand in [LEFT, RIGHT] {
+            if let Ok((_, velocity)) = self.grip_spaces[hand].relate(seat, time)
+                && velocity.velocity_flags.contains(xr::SpaceVelocityFlags::LINEAR_VALID)
+            {
+                let v = velocity.linear_velocity;
+                remote.shake |= (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() > SHAKE_SPEED;
+            }
+        }
+        // The right hand points.
+        if let Ok(aim) = self.aim_spaces[RIGHT].locate(seat, time) {
+            let valid = xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID;
+            if aim.location_flags.contains(valid) {
+                let p = aim.pose.position;
+                let forward = rotate(aim.pose.orientation, [0.0, 0.0, -1.0]);
+                remote.pointer = screen.hit([p.x, p.y, p.z], forward);
+            }
+        }
+        // Both grips held a while: put the view straight, once.
+        let mut recenter = false;
+        if l_held[1] && r_held[1] {
+            let (since, done) = *self.grips_since.get_or_insert((time, false));
+            if !done && (time.as_nanos() - since.as_nanos()) as f64 / 1e9 >= RECENTER_HOLD {
+                recenter = true;
+                self.grips_since = Some((since, true));
+            }
+        } else {
+            self.grips_since = None;
+        }
+        let nav = Nav::from_stick(sticks[LEFT]).or(Nav::from_stick(sticks[RIGHT])).or(Nav {
+            accept: left[0] || right[0],
+            back: left[1] || right[1],
+            both_sticks: left[3] && right[3],
+            ..Nav::default()
+        });
+        Reading { remote: active.then_some(remote), recenter, nav }
+    }
+
+    /// Makes the right controller rumble (the remote's motor) or stops it.
+    pub(crate) fn rumble<G: xr::Graphics>(&mut self, session: &xr::Session<G>, on: bool) {
+        let hand = self.hands[RIGHT];
+        if on {
+            // Short pulses, renewed each frame while on, so it never runs on past the game's say.
+            let pulse = xr::HapticVibration::new().amplitude(0.6).frequency(xr::FREQUENCY_UNSPECIFIED).duration(xr::Duration::from_nanos(60_000_000));
+            let _ = self.haptic.apply_feedback(session, hand, &pulse);
+        } else if self.rumbling {
+            let _ = self.haptic.stop_feedback(session, hand);
+        }
+        self.rumbling = on;
+    }
+}
+
+fn clamp_unit(v: [f32; 2]) -> [f32; 2] {
+    let len = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if len > 1.0 { [v[0] / len, v[1] / len] } else { v }
+}
+
+/// `v` turned by the unit quaternion `q`.
+pub(crate) fn rotate(q: xr::Quaternionf, v: [f32; 3]) -> [f32; 3] {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+    // v + 2w(u × v) + 2u × (u × v), with u = (x, y, z).
+    let u = [x, y, z];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let t = cross(u, v).map(|c| 2.0 * c);
+    let ut = cross(u, t);
+    [v[0] + w * t[0] + ut[0], v[1] + w * t[1] + ut[1], v[2] + w * t[2] + ut[2]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_vectors_by_quaternions() {
+        // A quarter turn to the left about Y takes straight ahead (-Z) to the left (-X).
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let q = xr::Quaternionf { x: 0.0, y: h, z: 0.0, w: h };
+        let v = rotate(q, [0.0, 0.0, -1.0]);
+        assert!((v[0] + 1.0).abs() < 1e-5 && v[1].abs() < 1e-5 && v[2].abs() < 1e-5, "{v:?}");
+        assert_eq!(clamp_unit([3.0, 4.0]), [0.6, 0.8]);
+    }
+}

@@ -13,7 +13,7 @@ pub fn shader_dir() -> PathBuf {
 /// The shaders: WGSL source and the SPIR-V file compiled from it.
 pub fn shaders() -> Vec<(PathBuf, PathBuf)> {
     let dir = shader_dir();
-    ["uber", "copy", "overlay"].iter().map(|name| (dir.join(format!("{name}.wgsl")), dir.join(format!("{name}.spv")))).collect()
+    ["uber", "copy", "overlay", "egui"].iter().map(|name| (dir.join(format!("{name}.wgsl")), dir.join(format!("{name}.spv")))).collect()
 }
 
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {

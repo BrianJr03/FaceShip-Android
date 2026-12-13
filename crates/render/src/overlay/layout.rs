@@ -103,10 +103,12 @@ impl<'a> Quads<'a> {
         let p = source.piece;
         let corner = corner.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
         // Texel coordinates of the corner picture: its edge at the box's rim and its last row
-        // and column, sampled in the middle of the texel so the stretch is a flat colour.
-        let (ua, ub) = (p.x0 / s, p.x1 / s);
-        let (va, vb) = (p.y0 / s, p.y1 / s);
-        let (ue, ve) = ((p.x1 - 0.5) / s, (p.y1 - 0.5) / s);
+        // and column, sampled in the middle of the texel so the stretch is a flat colour. The
+        // corners end there too, not at the picture's edge, where the atlas's next piece would
+        // bleed in as a seam.
+        let (ua, ub) = (p.x0 / s, (p.x1 - 0.5) / s);
+        let (va, vb) = (p.y0 / s, (p.y1 - 0.5) / s);
+        let (ue, ve) = (ub, vb);
         let xs = [x0, x0 + corner, x1 - corner, x1];
         let ys = [y0, y0 + corner, y1 - corner, y1];
         // For each of the 3x3 cells: its u range and v range.
@@ -436,7 +438,7 @@ mod tests {
             }
             f
         };
-        let all = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;%()/-+x*";
+        let all = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;%()/-+x*<>\u{b0}\u{d7}";
         let square = Piece { x0: 100.0, y0: 100.0, x1: 116.0, y1: 116.0 };
         Art {
             mips: Vec::new(),

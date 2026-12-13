@@ -14,8 +14,8 @@
 use super::theme::{BoxStyle, Face, Fade, Ink, Pic};
 use super::{Cx, NavInput, Sfx, color, fade, mix};
 use crate::gamefiles::Check;
-use eframe::egui::scroll_area::ScrollAreaOutput;
-use eframe::egui::{Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
+use egui::scroll_area::ScrollAreaOutput;
+use egui::{Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
 
 /// Height of one settings row at scale 1.
 pub const ROW: f32 = 40.0;
@@ -310,7 +310,7 @@ pub fn menu(
 
     // After a key press the bar stays with the keys until the pointer moves again.
     let keys_id = id.with("keys_lead");
-    let moved = ui.input(|i| i.pointer.delta() != eframe::egui::Vec2::ZERO);
+    let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
     let mut keys_lead = ui.ctx().data(|d| d.get_temp::<bool>(keys_id)).unwrap_or(false);
     if nav.any() {
         keys_lead = true;
@@ -1125,7 +1125,7 @@ pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
         vec2(width, handle_height),
     );
     // Where the handle is, for the tests that drag it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     ui.ctx()
         .data_mut(|d| d.insert_temp(Id::new("scroll_bar_handle"), handle));
     let held = response.is_pointer_button_down_on();

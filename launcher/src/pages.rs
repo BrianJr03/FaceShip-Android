@@ -8,15 +8,15 @@
 
 use crate::capture;
 use crate::gamefiles::Check;
-use crate::state::{CaptureKind, Focus, PathTarget, Popup, Screen, State, Tab};
+use crate::state::{CaptureKind, Focus, PathTarget, Screen, State, Tab};
 use crate::ui::theme::{Face, Ink, Pic};
 use crate::ui::widgets::{self, BindState, Kind, MENU_TEXT, MenuItem, ROW, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
-use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
+use sb4_look::page::{self, key_step};
 use sb4_settings::{
-    ANISOTROPY_LEVELS, Action, AspectRatio, FramerateCap, HudPlacement, MSAA_LEVELS,
-    NATIVE_ASPECT, PerformanceOverlay, PointerSource, Settings, TextureFilter, WindowMode,
+    ANISOTROPY_LEVELS, Action, AspectRatio, FramerateCap, HudPlacement, MSAA_LEVELS, NATIVE_ASPECT,
+    PerformanceOverlay, PointerSource, Settings, TextureFilter, WindowMode,
 };
 
 /// The recompilation's name.
@@ -82,53 +82,6 @@ fn region(game_id: &str) -> &'static str {
     }
 }
 
-/// Left and Right step through `count` choices; select moves to the next one, wrapping.
-fn key_choice(keys: Option<NavInput>, current: Option<usize>, count: usize) -> Option<usize> {
-    let keys = keys?;
-    if count == 0 {
-        return None;
-    }
-    let at = current.unwrap_or(0);
-    let next = if keys.left {
-        at.checked_sub(1)?
-    } else if keys.right {
-        if at + 1 >= count {
-            return None;
-        }
-        at + 1
-    } else if keys.select {
-        (at + 1) % count
-    } else {
-        return None;
-    };
-    (Some(next) != current).then_some(next)
-}
-
-/// Left and Right move a slider by `step`.
-fn key_slide(keys: Option<NavInput>, value: &mut f32, min: f32, max: f32, step: f32) -> bool {
-    let Some(keys) = keys else { return false };
-    let delta = if keys.left {
-        -step
-    } else if keys.right {
-        step
-    } else {
-        return false;
-    };
-    let next = (((*value + delta - min) / step).round() * step + min).clamp(min, max);
-    let changed = (next - *value).abs() > 1e-6;
-    *value = next;
-    changed
-}
-
-/// Left and Right as a stepper's -1 and +1.
-fn key_step(keys: Option<NavInput>) -> i32 {
-    match keys {
-        Some(k) if k.left => -1,
-        Some(k) if k.right => 1,
-        _ => 0,
-    }
-}
-
 impl State {
     /// The menu moves this frame, unless a list, prompt or message has them.
     fn nav(&self, cx: &Cx) -> NavInput {
@@ -149,13 +102,99 @@ impl State {
         let l = layout(area, cx.s, cx.theme.logo_aspect());
         self.draw_header(ui, cx, &l);
         let nav = self.nav(cx);
-        match self.screen {
-            Screen::Home => self.draw_home(ui, cx, &l, nav),
-            Screen::Files => self.draw_files(ui, cx, &l, nav),
-            Screen::Settings => self.draw_settings(ui, cx, &l, nav),
-            Screen::Music => self.draw_music(ui, cx, &l, nav),
+        if self.game_running {
+            self.draw_running(ui, cx, nav);
+        } else {
+            match self.screen {
+                Screen::Home => self.draw_home(ui, cx, &l, nav),
+                Screen::Files => self.draw_files(ui, cx, &l, nav),
+                Screen::Settings => self.draw_settings(ui, cx, &l, nav),
+                Screen::Music => self.draw_music(ui, cx, &l, nav),
+            }
         }
         self.draw_footer(ui, cx, &l);
+    }
+
+    /// While the game runs: that it is running, whether the music waits for it, and a button
+    /// that brings its window to the front. The launcher stays open behind the game and comes
+    /// back to its screens when the game is closed.
+    fn draw_running(&mut self, ui: &mut Ui, cx: &Cx, nav: NavInput) {
+        let s = cx.s;
+        let area = ui.max_rect();
+        let mid = area.center().x;
+        let width = (area.width() - 120.0 * s).max(200.0 * s);
+        let top = area.top() + area.height() * 0.36;
+        let painter = ui.painter();
+
+        // "Playing now" in the game's gold, between two of its dotted rules.
+        let kicker = cx.theme.text_ink(
+            painter,
+            Face::Title,
+            pos2(mid, top),
+            Align2::CENTER_CENTER,
+            "Playing now",
+            28.0 * s,
+            cx.gold_ink(),
+        );
+        for side in [-1.0f32, 1.0] {
+            let near = if side < 0.0 { kicker.left() } else { kicker.right() } + side * 18.0 * s;
+            let far = near + side * 64.0 * s;
+            let rule = Rect::from_min_max(
+                pos2(near.min(far), kicker.center().y - 2.0 * s),
+                pos2(near.max(far), kicker.center().y + 2.0 * s),
+            );
+            cx.theme.dotted_line(painter, rule, color::RULE, color::RULE);
+        }
+
+        let title = cx.theme.game_title.as_deref().unwrap_or(APP_NAME);
+        let line = format!("{title} is running");
+        let size = 60.0 * s;
+        let fitted = cx.theme.fit(Face::Title, &line, size, width);
+        cx.theme.text_ink(
+            painter,
+            Face::Title,
+            pos2(mid, top + 76.0 * s),
+            Align2::CENTER_CENTER,
+            &fitted,
+            size,
+            cx.white_ink(),
+        );
+
+        let note = if self.settings.launcher.mute_music {
+            "Close the game to come back here."
+        } else {
+            "The music stops while you play and comes back when you close the game."
+        };
+        let body = TEXT * 1.15 * s;
+        let fitted = cx.theme.fit(Face::Body, note, body, width);
+        cx.theme.text_ink(
+            painter,
+            Face::Body,
+            pos2(mid, top + 140.0 * s),
+            Align2::CENTER_CENTER,
+            &fitted,
+            body,
+            Ink::plain(color::SKY_DIM)
+                .outlined(color::INK, 1.2 * s)
+                .shadowed(Color32::from_black_alpha(110)),
+        );
+
+        let button = Rect::from_center_size(pos2(mid, top + 240.0 * s), vec2(380.0 * s, 64.0 * s));
+        let clicked = widgets::button(
+            ui,
+            cx,
+            button,
+            Id::new("show_game"),
+            "Show the game",
+            Kind::Primary,
+            true,
+        );
+        if nav.select {
+            cx.sfx(Sfx::Select);
+        }
+        if clicked || nav.select {
+            self.want_show_game = true;
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -192,51 +231,13 @@ impl State {
         );
         // The game's own A and B button pictures, with what they do here.
         let hints: &[(char, &str)] = match (self.screen, self.focus) {
+            _ if self.game_running => &[('0', "Show the game")],
             (Screen::Home, _) => &[('0', "Select"), ('1', "Quit")],
             (_, Focus::Panel) => &[('0', "Change"), ('1', "Menu")],
             _ => &[('0', "Select"), ('1', "Back")],
         };
-        let mut x = f.right();
-        let icon = 26.0 * s;
-        for (glyph, label) in hints.iter().rev() {
-            let text = cx.theme.text_ink(
-                painter,
-                Face::Body,
-                pos2(x, f.center().y),
-                Align2::RIGHT_CENTER,
-                label,
-                TEXT * s,
-                cx.white_ink(),
-            );
-            let rect = Rect::from_center_size(
-                pos2(text.left() - 6.0 * s - icon * 0.5, f.center().y),
-                vec2(icon, icon),
-            );
-            let drawn = cx.theme.icon(painter, *glyph, rect, Color32::WHITE);
-            x = drawn.map_or(text.left(), |r| r.left()) - 26.0 * s;
-        }
-        // Arrows move the cursor: the game's arrow, up and down.
-        if cx.theme.has(Pic::Arrow) {
-            let label = cx.theme.text_ink(
-                painter,
-                Face::Body,
-                pos2(x, f.center().y),
-                Align2::RIGHT_CENTER,
-                "Move",
-                TEXT * s,
-                cx.white_ink(),
-            );
-            let mid = pos2(label.left() - 18.0 * s, f.center().y);
-            cx.theme.text(
-                painter,
-                Face::Body,
-                mid,
-                Align2::CENTER_CENTER,
-                &format!("{}{}", cx.theme.arrow_up, cx.theme.arrow_down),
-                TEXT * s,
-                Color32::from_rgb(255, 216, 72),
-            );
-        }
+        // The running screen has no cursor to move.
+        page::button_hints(painter, cx, f, hints, !self.game_running);
     }
 
     /// The big menu of the screen that is up, at the layout's menu column.
@@ -298,39 +299,11 @@ impl State {
         nav: NavInput,
         draw: impl FnOnce(&mut State, &mut Ui, &mut Rows),
     ) {
-        let s = cx.s;
         let focus = (self.focus == Focus::Panel).then_some(self.row);
         let scroll_to = std::mem::take(&mut self.row_moved);
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
-            let out = egui::ScrollArea::vertical()
-                .id_salt(salt)
-                .auto_shrink([false, false])
-                // Dragging is the scroll bar's job; dragging the page itself would pull it
-                // the other way.
-                .drag_to_scroll(false)
-                // The scroll position is shown with the game's own pieces instead.
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    let top_left = ui.cursor().min;
-                    // Room at the left for the row arrow, at the right for the scroll marker.
-                    let area = Rect::from_min_size(
-                        top_left + vec2(26.0 * s, 4.0 * s),
-                        vec2(ui.available_width() - 44.0 * s, 0.0),
-                    );
-                    let mut rows = Rows::new(area, s).with_focus(focus, nav);
-                    draw(self, ui, &mut rows);
-                    let used = rows.y - top_left.y + 8.0 * s;
-                    ui.allocate_rect(
-                        Rect::from_min_size(top_left, vec2(area.width(), used)),
-                        Sense::hover(),
-                    );
-                    if let (true, Some(row)) = (scroll_to, rows.focused_rect) {
-                        ui.scroll_to_rect(row.expand(30.0 * s), None);
-                    }
-                    self.row_count = rows.count;
-                });
-            widgets::scroll_marker(ui, cx, &out);
-        });
+        if let Some(count) = page::scrolled_rows(ui, cx, rect, salt, nav, focus, scroll_to, |ui, rows| draw(self, ui, rows)) {
+            self.row_count = count;
+        }
         if self.row_count > 0 && self.row >= self.row_count {
             self.row = self.row_count - 1;
         }
@@ -679,42 +652,10 @@ impl State {
         let s = cx.s;
         let panel = l.panel;
         widgets::panel(ui, cx, panel);
-        // The window's top band.
-        let head = Rect::from_min_size(
-            panel.min + vec2(32.0 * s, 10.0 * s),
-            vec2(panel.width() - 64.0 * s, (widgets::BAND_TOP - 12.0) * s),
-        );
         widgets::panel_title(ui, cx, panel, self.tab.label());
-        // Settings are written by themselves; say so for a moment after each write.
-        if let Some(at) = self.saved_at {
-            let alpha = (1.0 - ((cx.time - at) as f32 - 1.6) / 0.6).clamp(0.0, 1.0);
-            if alpha > 0.0 {
-                let text = cx.theme.text(
-                    ui.painter(),
-                    Face::Body,
-                    head.right_center(),
-                    Align2::RIGHT_CENTER,
-                    "Saved",
-                    TEXT * s,
-                    fade(Color32::WHITE, alpha),
-                );
-                cx.theme.pic(
-                    ui.painter(),
-                    Pic::Check,
-                    Rect::from_center_size(
-                        pos2(text.left() - 16.0 * s, text.center().y),
-                        vec2(20.0 * s, 20.0 * s),
-                    ),
-                    fade(Color32::WHITE, alpha),
-                    false,
-                );
-            }
-        }
+        page::saved_mark(ui, cx, panel, self.saved_at);
 
-        let content = Rect::from_min_max(
-            pos2(panel.left() + 12.0 * s, panel.top() + (widgets::BAND_TOP + 10.0) * s),
-            pos2(panel.right() - 24.0 * s, panel.bottom() - (widgets::BAND_BOTTOM + 8.0) * s),
-        );
+        let content = page::panel_content(panel, s);
         if let Some(at) = Tab::ALL.iter().position(|t| *t == self.tab) {
             widgets::panel_page(ui, cx, panel, &format!("{}/{}", at + 1, Tab::ALL.len()));
         }
@@ -732,24 +673,9 @@ impl State {
                 Tab::Graphics => state.page_graphics(ui, cx, rows),
                 Tab::Audio => state.page_audio(ui, cx, rows),
                 Tab::Controls => state.page_controls(ui, cx, rows),
+                Tab::Vr => state.page_vr(ui, cx, rows),
             }
-            rows.space(10.0);
-            let strip = rows.row(ui, cx, ROW);
-            let reset = Rect::from_min_size(strip.min, vec2(230.0 * s, strip.height()));
-            let pressed = rows.keys().is_some_and(|k| k.select);
-            if widgets::button(
-                ui,
-                cx,
-                reset,
-                Id::new("settings_defaults"),
-                "Reset This Page",
-                Kind::Quiet,
-                true,
-            ) || pressed
-            {
-                if pressed {
-                    cx.sfx(Sfx::Select);
-                }
+            if page::reset_row(ui, cx, rows) {
                 state.reset_page();
             }
         });
@@ -766,6 +692,8 @@ impl State {
             Tab::Graphics => self.settings.graphics = defaults.graphics,
             Tab::Audio => self.settings.audio = defaults.audio,
             Tab::Controls => self.settings.input = defaults.input,
+            // Everything but whether VR is on.
+            Tab::Vr => self.settings.vr = self.settings.vr.reset(),
         }
     }
 
@@ -783,53 +711,7 @@ impl State {
         selected: Option<usize>,
         keys: Option<NavInput>,
     ) -> Option<usize> {
-        let open = self.popup.as_ref().is_some_and(|p| p.id == id);
-        let enabled = !items.is_empty();
-        // A scripted run (for screenshots) can ask for one list to be opened by name.
-        let scripted = ui.ctx().data_mut(|d| {
-            let key = Id::new("scripted_open_list");
-            let wanted = d
-                .get_temp::<String>(key)
-                .is_some_and(|name| Id::new(name.as_str()) == id);
-            if wanted {
-                d.remove::<String>(key);
-            }
-            wanted
-        });
-        let stepped = match keys {
-            Some(k) if k.left || k.right => key_choice(Some(k), selected, items.len()),
-            _ => None,
-        };
-        let pressed = keys.is_some_and(|k| k.select);
-        if widgets::dropdown_button(ui, cx, rect, id, current, open, enabled) || scripted || pressed
-        {
-            if pressed {
-                cx.sfx(Sfx::Select);
-            }
-            self.popup = if open {
-                None
-            } else {
-                Some(Popup {
-                    id,
-                    anchor: rect,
-                    cursor: selected.unwrap_or(0),
-                    items,
-                    selected,
-                    opened_at: cx.time,
-                })
-            };
-        }
-        if stepped.is_some() {
-            cx.sfx(Sfx::Hover);
-            return stepped;
-        }
-        match self.popup_result {
-            Some((from, index)) if from == id => {
-                self.popup_result = None;
-                Some(index)
-            }
-            _ => None,
-        }
+        page::dropdown(&mut self.popup, &mut self.popup_result, ui, cx, rect, id, current, items, selected, keys)
     }
 
     /// A row of choices, changed by clicking or by Left and Right.
@@ -844,37 +726,12 @@ impl State {
         current: Option<usize>,
         enabled: bool,
     ) -> Option<usize> {
-        let control = rows.labeled(ui, cx, label, enabled);
-        let keyed = if enabled {
-            key_choice(rows.keys(), current, labels.len())
-        } else {
-            None
-        };
-        if keyed.is_some() {
-            cx.sfx(Sfx::Hover);
-        }
-        widgets::segmented(ui, cx, control, Id::new(id), labels, current, enabled).or(keyed)
+        page::choice_row(ui, cx, rows, label, id, labels, current, enabled)
     }
 
     /// An Off / On row.
     fn switch_row(ui: &Ui, cx: &Cx, rows: &mut Rows, label: &str, id: &str, value: &mut bool) {
-        let control = rows.labeled(ui, cx, label, true);
-        if let Some(k) = rows.keys() {
-            let next = if k.left {
-                false
-            } else if k.right {
-                true
-            } else if k.select {
-                !*value
-            } else {
-                *value
-            };
-            if next != *value {
-                *value = next;
-                cx.sfx(Sfx::Hover);
-            }
-        }
-        widgets::toggle(ui, cx, control, Id::new(id), value, true);
+        page::switch_row(ui, cx, rows, label, id, value);
     }
 
     /// A slider row; Left and Right move it by `key_step`.
@@ -890,12 +747,7 @@ impl State {
         text: impl Fn(f32) -> String,
         enabled: bool,
     ) {
-        let control = rows.labeled(ui, cx, label, enabled);
-        if enabled && key_slide(rows.keys(), value, min, max, key_step) {
-            cx.sfx(Sfx::Hover);
-        }
-        let shown = text(*value);
-        widgets::slider(ui, cx, control, Id::new(id), value, min, max, step, &shown, enabled);
+        page::slider_row(ui, cx, rows, label, id, value, (min, max, step, key_step), text, enabled);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1395,6 +1247,33 @@ impl State {
     }
 
     // -----------------------------------------------------------------------------------------
+    // VR
+    // -----------------------------------------------------------------------------------------
+
+    fn page_vr(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
+        let mut recenter = || {
+            if crate::vr::recenter() {
+                "The screen is now in front of where you are looking."
+            } else {
+                "Recentering works while the game is running in VR."
+            }
+        };
+        page::vr_page(
+            ui,
+            cx,
+            rows,
+            page::VrPage {
+                vr: &mut self.settings.vr,
+                popup: &mut self.popup,
+                picked: &mut self.popup_result,
+                toast: &mut self.toast,
+                recenter: &mut recenter,
+                mode_note: None,
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Audio
     // -----------------------------------------------------------------------------------------
 
@@ -1515,14 +1394,6 @@ impl State {
             cx,
             "Pick the track on the Music screen.",
             color::FAINT,
-        );
-        Self::switch_row(
-            ui,
-            cx,
-            rows,
-            "Close launcher on play",
-            "close_on_play",
-            &mut self.settings.launcher.close_on_play,
         );
     }
 
@@ -2022,10 +1893,7 @@ mod tests {
 
     #[test]
     fn keys_step_through_choices() {
-        let right = Some(NavInput {
-            right: true,
-            ..Default::default()
-        });
+        // Choices and sliders are tested with the shared rows (`sb4_look::page`).
         let left = Some(NavInput {
             left: true,
             ..Default::default()
@@ -2034,20 +1902,6 @@ mod tests {
             select: true,
             ..Default::default()
         });
-        assert_eq!(key_choice(right, Some(0), 3), Some(1));
-        assert_eq!(key_choice(right, Some(2), 3), None, "stops at the end");
-        assert_eq!(key_choice(left, Some(0), 3), None);
-        assert_eq!(key_choice(left, Some(2), 3), Some(1));
-        assert_eq!(key_choice(select, Some(2), 3), Some(0), "A wraps round");
-        assert_eq!(key_choice(None, Some(1), 3), None);
-
-        let mut v = 0.5;
-        assert!(key_slide(right, &mut v, 0.0, 1.0, 0.05));
-        assert!((v - 0.55).abs() < 1e-6);
-        let mut v = 0.98;
-        assert!(key_slide(right, &mut v, 0.0, 1.0, 0.05));
-        assert_eq!(v, 1.0);
-        assert!(!key_slide(right, &mut v, 0.0, 1.0, 0.05));
         assert_eq!(key_step(left), -1);
         assert_eq!(key_step(select), 0);
         assert_eq!(region("SB4E01"), "North America");

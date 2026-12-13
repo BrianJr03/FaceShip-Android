@@ -49,6 +49,40 @@ pub struct Remote {
     pub shake: bool,
 }
 
+/// A menu of the PC port's own being worked, as held now: the four directions, choosing and
+/// going back, and both stick presses together (what opens the VR options).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Nav {
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub accept: bool,
+    pub back: bool,
+    pub both_sticks: bool,
+}
+
+impl Nav {
+    /// Held on either.
+    pub fn or(self, other: Nav) -> Nav {
+        Nav {
+            up: self.up || other.up,
+            down: self.down || other.down,
+            left: self.left || other.left,
+            right: self.right || other.right,
+            accept: self.accept || other.accept,
+            back: self.back || other.back,
+            both_sticks: self.both_sticks || other.both_sticks,
+        }
+    }
+
+    /// The directions of a stick pushed past halfway (x right, y up).
+    pub fn from_stick(v: [f32; 2]) -> Nav {
+        const PAST: f32 = 0.5;
+        Nav { up: v[1] > PAST, down: v[1] < -PAST, left: v[0] < -PAST, right: v[0] > PAST, ..Nav::default() }
+    }
+}
+
 /// One gamepad's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
@@ -254,6 +288,12 @@ struct Host {
     scripted_stick: [f32; 2],
     /// Pointer driven by the right stick.
     stick_pointer: [f32; 2],
+    /// What the VR headset's controllers are doing, set by [`vr`].
+    vr: Option<Remote>,
+    /// The game wants the remote's motor on.
+    rumbling: bool,
+    /// A menu of the PC port's is open: the game is told nothing is held.
+    menu_open: bool,
     last_sample: Option<Instant>,
     #[cfg(windows)]
     pads: Option<xinput::Gamepads>,
@@ -272,6 +312,9 @@ impl Host {
             scripted_pointer: None,
             scripted_stick: [0.0, 0.0],
             stick_pointer: [0.0, 0.0],
+            vr: None,
+            rumbling: false,
+            menu_open: false,
             last_sample: None,
             #[cfg(windows)]
             pads: None,
@@ -293,15 +336,26 @@ impl Host {
         let now = Instant::now();
         let dt = self.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
         self.last_sample = Some(now);
+        // The headset's controllers count whatever window has the focus: the player is in the
+        // headset, not at the desk.
+        let vr = self.vr.filter(|_| !self.scripted_only);
+        if self.menu_open && !self.scripted_only {
+            // What is pressed works the menu, not the game; taps made for the menu stay there.
+            self.tapped = 0;
+            self.tapped_shake = false;
+            self.desk.clear_taps();
+            return Remote::default();
+        }
         if !self.focused || self.scripted_only {
             // Scripted presses and pointing still count; the player's input goes to another window.
-            return Remote {
+            let scripted = Remote {
                 buttons: std::mem::take(&mut self.tapped) | self.held,
                 pointer: self.scripted_pointer,
                 stick: self.scripted_stick,
                 shake: std::mem::take(&mut self.tapped_shake),
                 ..Remote::default()
             };
+            return vr.map_or(scripted, |vr| join(scripted, vr));
         }
         let pad = self.read_pad();
         let mut remote = map(&self.settings, &self.desk, pad.as_ref());
@@ -325,7 +379,7 @@ impl Host {
                 Some(self.stick_pointer)
             }
         };
-        remote
+        vr.map_or(remote, |vr| join(remote, vr))
     }
 
     fn set_rumble(&mut self, on: bool) {
@@ -337,8 +391,49 @@ impl Host {
         let _ = on;
     }
 
+    fn nav(&mut self) -> Nav {
+        if !self.focused || self.scripted_only {
+            return Nav::default();
+        }
+        let key = |k: Key| self.desk.key(k);
+        let mut nav = Nav {
+            up: key(Key::ArrowUp),
+            down: key(Key::ArrowDown),
+            left: key(Key::ArrowLeft),
+            right: key(Key::ArrowRight),
+            accept: key(Key::Enter) || key(Key::NumpadEnter) || key(Key::Space),
+            back: key(Key::Escape) || key(Key::Backspace),
+            both_sticks: false,
+        };
+        if let Some(pad) = self.read_pad() {
+            let stick = deadzone([pad.axis(PadAxis::LeftStickX), pad.axis(PadAxis::LeftStickY)], self.settings.stick_deadzone);
+            nav = nav.or(Nav::from_stick(stick)).or(Nav {
+                up: pad.button(PadButton::DPadUp),
+                down: pad.button(PadButton::DPadDown),
+                left: pad.button(PadButton::DPadLeft),
+                right: pad.button(PadButton::DPadRight),
+                accept: pad.button(PadButton::South),
+                back: pad.button(PadButton::East),
+                both_sticks: pad.button(PadButton::LeftThumb) && pad.button(PadButton::RightThumb),
+            });
+        }
+        nav
+    }
+
     fn bound(&self, bind: GamepadBind) -> bool {
         self.settings.gamepad.iter().any(|(_, b)| b == Some(bind))
+    }
+}
+
+/// Two ways of playing at once: buttons and shakes from either, the stick pushed further, and
+/// the headset's controller pointing when it points at the screen (it switches by itself).
+fn join(desk: Remote, vr: Remote) -> Remote {
+    let further = |a: [f32; 2], b: [f32; 2]| if a[0] * a[0] + a[1] * a[1] >= b[0] * b[0] + b[1] * b[1] { a } else { b };
+    Remote {
+        buttons: desk.buttons | vr.buttons,
+        stick: further(desk.stick, vr.stick),
+        pointer: vr.pointer.or(desk.pointer),
+        shake: desk.shake || vr.shake,
     }
 }
 
@@ -428,7 +523,21 @@ pub fn stick(position: [f32; 2]) {
 
 /// Turns the gamepads' rumble on or off (the Wii Remote's motor).
 pub fn rumble(on: bool) {
-    with_host(|h| h.set_rumble(on && h.focused));
+    with_host(|h| {
+        h.rumbling = on;
+        h.set_rumble(on && h.focused);
+    });
+}
+
+/// The game wants the remote's motor on (for the VR controller to rumble).
+pub fn rumbling() -> bool {
+    with_host(|h| h.rumbling)
+}
+
+/// What the VR headset's controllers are doing now, as a remote and Nunchuk, played along
+/// with everything else; `None` when none is in use.
+pub fn vr(remote: Option<Remote>) {
+    with_host(|h| h.vr = remote);
 }
 
 /// True when the mouse drives the pointer, so the window should hide its own cursor over the
@@ -440,6 +549,20 @@ pub fn mouse_points() -> bool {
 /// The remote and Nunchuk as the player is holding them now.
 pub fn sample() -> Remote {
     with_host(Host::sample)
+}
+
+/// The keyboard and gamepads as a menu of the PC port's reads them: the arrow keys, Enter or
+/// Space to choose and Esc or Backspace to go back; the gamepad's D-pad or left stick, A (or
+/// Cross) and B (or Circle). Leaves what the game reads as it is. Nothing while the window is not
+/// in front.
+pub fn nav() -> Nav {
+    with_host(Host::nav)
+}
+
+/// Opens or closes the game's ears: while a menu of the PC port's is open the game reads nothing
+/// held, so working the menu never moves Mario.
+pub fn menu_open(open: bool) {
+    with_host(|h| h.menu_open = open);
 }
 
 #[cfg(test)]
@@ -547,6 +670,38 @@ mod tests {
         assert_eq!((second.buttons, second.shake), (button::A | button::Z, false));
         h.held = 0;
         assert_eq!(h.sample().buttons, 0);
+    }
+
+    #[test]
+    fn an_open_menu_keeps_the_game_from_hearing_anything() {
+        let mut h = Host::new();
+        h.desk.keys[Key::Space as usize] = true;
+        h.desk.tapped_keys[Key::KeyW as usize] = true;
+        h.vr = Some(Remote { buttons: button::A, ..Remote::default() });
+        h.menu_open = true;
+        assert_eq!(h.sample(), Remote::default());
+        // The keys still work the menu.
+        let nav = h.nav();
+        assert!(nav.accept && !nav.back && !nav.up);
+        h.menu_open = false;
+        // A tap made while the menu was open is not replayed to the game afterwards.
+        assert_eq!(h.sample().buttons, button::A);
+        assert_eq!(h.sample().stick, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn menus_read_the_arrows_and_sticks() {
+        let mut h = Host::new();
+        h.desk.keys[Key::ArrowLeft as usize] = true;
+        h.desk.keys[Key::Escape as usize] = true;
+        let nav = h.nav();
+        assert!(nav.left && nav.back && !nav.right && !nav.accept);
+        h.focused = false;
+        assert_eq!(h.nav(), Nav::default());
+        assert_eq!(Nav::from_stick([0.0, 0.9]), Nav { up: true, ..Nav::default() });
+        assert_eq!(Nav::from_stick([0.3, -0.2]), Nav::default());
+        let both = Nav { left: true, ..Nav::default() }.or(Nav { accept: true, ..Nav::default() });
+        assert!(both.left && both.accept);
     }
 
     #[test]

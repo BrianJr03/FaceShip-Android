@@ -17,12 +17,12 @@ use crate::state::{CAPTURE_SECONDS, CaptureKind, PathTarget, Screen, State, Tab}
 use crate::ui::theme::{Face, Ink, Pic, Theme};
 use crate::ui::widgets::{self, Kind, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
-use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::viewport::ResizeDirection;
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Id, Order, PointerButton, Rect, Sense, ViewportCommand,
+    self, Align2, Color32, CursorIcon, Id, PointerButton, Rect, Sense, ViewportCommand,
     pos2, vec2,
 };
+use sb4_look::page;
 use sb4_settings::Settings;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ pub struct Options {
     pub page: Option<(Screen, Option<Tab>)>,
     /// Press Play once the window is up (for checking the missing-game message).
     pub press_play: bool,
+    /// Show the screen the game's run has, with no game started (for screenshots).
+    pub pretend_running: bool,
     /// Open the drop-down list with this name once the window is up.
     pub open_list: Option<String>,
     /// Window size in points.
@@ -223,10 +225,8 @@ pub struct LauncherApp {
     music_job: Option<Receiver<Option<Music>>>,
     /// Length of the music playing, in seconds, for shuffling.
     music_seconds: f32,
-    /// The game we started, when the launcher stays open behind it.
+    /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
-    /// When to close after starting the game, so the "play" sound is heard.
-    close_at: Option<f64>,
     frame: u64,
     next_check: f64,
     screenshot_requested: bool,
@@ -245,6 +245,7 @@ impl LauncherApp {
     ) -> Option<LauncherApp> {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         round_window(cc);
+        state.game_running = options.pretend_running;
         if let Some((screen, tab)) = options.page {
             state.screen = screen;
             if let Some(tab) = tab {
@@ -275,7 +276,6 @@ impl LauncherApp {
             music_job: None,
             music_seconds,
             child: None,
-            close_at: None,
             frame: 0,
             next_check: 0.0,
             screenshot_requested: false,
@@ -417,11 +417,13 @@ impl LauncherApp {
             self.state.refresh_checks();
         }
 
-        // The launcher stays behind the game when asked to; note when the game ends.
+        // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
             let ended = child.try_wait();
             if !matches!(ended, Ok(None)) {
                 self.child = None;
+                self.state.game_running = false;
+                self.state.screen_changed = now;
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
                 // Closing the game's window ends it with 0; anything else is a failure, which
@@ -438,7 +440,13 @@ impl LauncherApp {
     }
 
     /// Saves the settings and starts the game, or explains what is missing.
-    fn play(&mut self, ctx: &egui::Context, now: f64) {
+    fn play(&mut self, now: f64) {
+        // One game at a time: Play while it runs brings it to the front instead.
+        if self.child.is_some() {
+            self.state.want_play = false;
+            self.show_game(now);
+            return;
+        }
         let Some(exe) = self.state.prepare_play(now) else {
             return;
         };
@@ -466,18 +474,26 @@ impl LauncherApp {
                 if let Some(sound) = &self.theme.sounds.play {
                     self.audio.play(sound, 1.0);
                 }
-                if self.state.settings.launcher.close_on_play {
-                    // Leave a moment for the sound, then get out of the way.
-                    self.close_at = Some(now + 0.9);
-                } else {
-                    self.child = Some(child);
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
+                // The launcher never closes itself: it waits behind the game, saying so.
+                self.child = Some(child);
+                self.state.game_running = true;
+                self.state.screen_changed = now;
             }
             Err(e) => self.state.show_modal(
                 "Couldn't start the game",
                 vec![e.to_string(), format!("Program: {}", exe.display())],
             ),
+        }
+    }
+
+    /// Brings the running game's window to the front, restored if it was minimised.
+    fn show_game(&mut self, now: f64) {
+        let Some(child) = &self.child else {
+            return;
+        };
+        if !raise_window_of(child.id()) {
+            self.state
+                .show_toast("The game's window isn't open yet.", now);
         }
     }
 
@@ -701,6 +717,62 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     }
 }
 
+/// Brings the top-level window of process `pid` to the front, restoring it if minimised. False when
+/// the process has no visible window (yet). Allowed because the launcher is in front when its
+/// button is pressed, and Windows lets the foreground program hand the front to another.
+#[cfg(windows)]
+fn raise_window_of(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+
+    struct Search {
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the `Search` passed to `EnumWindows` below, alive for its call.
+        let search = unsafe { &mut *(data as *mut Search) };
+        let mut owner = 0u32;
+        // SAFETY: `hwnd` is a window Windows is enumerating; `owner` outlives the call.
+        let is_main = unsafe {
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            owner == search.pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null()
+        };
+        if is_main {
+            search.found = hwnd;
+            0
+        } else {
+            1
+        }
+    }
+
+    let mut search = Search {
+        pid,
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: the callback only reads windows and writes `search`, which outlives the call; the
+    // window found is used at once, while the game that owns it is running.
+    unsafe {
+        EnumWindows(Some(each), &mut search as *mut Search as LPARAM);
+        if search.found.is_null() {
+            return false;
+        }
+        if IsIconic(search.found) != 0 {
+            ShowWindow(search.found, SW_RESTORE);
+        }
+        SetForegroundWindow(search.found);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn raise_window_of(_pid: u32) -> bool {
+    false
+}
+
 /// Returns once the desktop has shown its next refresh.
 #[cfg(windows)]
 fn wait_for_refresh() {
@@ -842,16 +914,18 @@ fn window_edges(ui: &egui::Ui, cx: &Cx) {
     }
 }
 
-/// The interface scale for a window: 1.0 at 1180 x 720 points.
-pub fn interface_scale(screen: Rect) -> f32 {
-    (screen.height() / 720.0)
-        .min(screen.width() / 1180.0)
-        .clamp(0.7, 2.5)
+pub use sb4_look::ui::interface_scale;
+
+/// The window below the title strip: what an overlay covers, so the window can still be moved
+/// and closed while one is up.
+fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
+    let screen = ctx.screen_rect();
+    Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE_STRIP * cx.s), screen.max)
 }
 
 /// Runs `draw` on a layer above the screens, with a catcher under it covering the window below
-/// the title strip, so clicks never reach the controls below (the window can still be moved and
-/// closed). Returns true when the catcher itself was clicked.
+/// the title strip, so clicks never reach the controls below. Returns true when the catcher
+/// itself was clicked.
 fn overlay(
     ctx: &egui::Context,
     cx: &Cx,
@@ -859,132 +933,12 @@ fn overlay(
     dim: f32,
     draw: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    let screen = ctx.screen_rect();
-    let below = Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE_STRIP * cx.s), screen.max);
-    let mut missed = false;
-    egui::Area::new(Id::new(("overlay", name)))
-        .order(Order::Foreground)
-        .fixed_pos(below.min)
-        .fade_in(false)
-        .show(ctx, |ui| {
-            ui.expand_to_include_rect(below);
-            let catcher = ui.interact(
-                below,
-                Id::new(("overlay_catcher", name)),
-                Sense::click_and_drag(),
-            );
-            missed = catcher.clicked();
-            if dim > 0.0 {
-                // Darkened the way the game darkens its own screens: its filler, tinted.
-                cx.theme.fill(ui.painter(), below, fade(Color32::from_rgb(2, 4, 18), dim));
-            }
-            draw(ui);
-        });
-    missed
+    page::overlay(ctx, cx, name, below_title(ctx, cx), dim, draw)
 }
 
 fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
-    let s = cx.s;
-    let Some(popup) = &mut state.popup else { return };
-    // The keys move through the list (not on the frame it opened, whose press opened it).
-    let mut keyed_pick = None;
-    let mut keyed_close = false;
-    if popup.opened_at < cx.time && !popup.items.is_empty() {
-        let nav = cx.nav;
-        let last = popup.items.len() - 1;
-        if nav.up && popup.cursor > 0 {
-            popup.cursor -= 1;
-            cx.sfx(Sfx::Hover);
-        }
-        if nav.down && popup.cursor < last {
-            popup.cursor += 1;
-            cx.sfx(Sfx::Hover);
-        }
-        if nav.select {
-            keyed_pick = Some(popup.cursor.min(last));
-            cx.sfx(Sfx::Select);
-        }
-        keyed_close = nav.back || nav.left;
-    }
-    let screen = ctx.screen_rect();
-    let row = 38.0 * s;
-    let visible = popup.items.len().clamp(1, 9) as f32;
-    // Room inside the window's ring above and below the rows, and at the right for the
-    // scroll marker.
-    let inset = vec2(12.0 * s, 14.0 * s);
-    let height = row * visible + inset.y * 2.0;
-    // Below the field when there is room, otherwise above it.
-    let below = popup.anchor.bottom() + 4.0 * s + height <= screen.bottom() - 6.0 * s;
-    let top = if below {
-        popup.anchor.bottom() + 4.0 * s
-    } else {
-        popup.anchor.top() - 4.0 * s - height
-    };
-    let list = Rect::from_min_size(
-        pos2(popup.anchor.left(), top.max(screen.top() + 6.0 * s)),
-        vec2(popup.anchor.width(), height),
-    );
-    let id = popup.id;
-    let selected = popup.selected;
-    let cursor = popup.cursor;
-    let items = popup.items.clone();
-    let mut picked = None;
-    let missed = overlay(ctx, cx, "popup", 0.0, |ui| {
-        // A list drops down as a white sheet in the window's teal ring.
-        let mut style = cx.panel_style();
-        style.rim = color::CHOSEN;
-        style.top = color::PANEL_TOP;
-        style.bottom = color::PANEL;
-        style.corner = 16.0 * s;
-        style.shadow_offset = vec2(3.0, 3.0) * s;
-        cx.theme.game_box(ui.painter(), list, style);
-        let inner = list.shrink2(inset);
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
-            let out = egui::ScrollArea::vertical()
-                .id_salt(("popup_list", id))
-                .auto_shrink([false, false])
-                // Dragging is the scroll bar's job; dragging the list itself would pull it
-                // the other way.
-                .drag_to_scroll(false)
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    let top_left = ui.cursor().min;
-                    let more = items.len() > visible as usize;
-                    let width = ui.available_width() - if more { 30.0 * s } else { 0.0 };
-                    for (i, item) in items.iter().enumerate() {
-                        let rect = Rect::from_min_size(
-                            pos2(top_left.x, top_left.y + row * i as f32),
-                            vec2(width, row),
-                        );
-                        if i == cursor && cx.nav.any() {
-                            ui.scroll_to_rect(rect, None);
-                        }
-                        if widgets::list_item(
-                            ui,
-                            cx,
-                            rect,
-                            id.with(("item", i)),
-                            item,
-                            selected == Some(i),
-                            i == cursor,
-                        ) {
-                            picked = Some(i);
-                        }
-                    }
-                    ui.allocate_rect(
-                        Rect::from_min_size(top_left, vec2(width, row * items.len() as f32)),
-                        Sense::hover(),
-                    );
-                });
-            widgets::scroll_marker(ui, cx, &out);
-        });
-    });
-    if let Some(index) = picked.or(keyed_pick) {
-        state.popup_result = Some((id, index));
-        state.popup = None;
-    } else if missed || keyed_close {
-        state.popup = None;
-    }
+    let below = below_title(ctx, cx);
+    page::draw_popup(&mut state.popup, &mut state.popup_result, ctx, cx, below);
 }
 
 /// A centred box in the game's window frame, with a heading, some lines of text, and
@@ -1088,36 +1042,7 @@ fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     }
 
     // A short message at the bottom, in the game's talk balloon, that fades away by itself.
-    if let Some((text, until)) = &state.toast {
-        let remaining = (*until - cx.time) as f32;
-        if remaining <= 0.0 {
-            state.toast = None;
-        } else {
-            let s = cx.s;
-            let alpha = remaining.min(0.4) / 0.4;
-            let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("toast")));
-            let screen = ctx.screen_rect();
-            let width = cx.theme.measure(Face::Body, text, TEXT * s) + 72.0 * s;
-            let rect = Rect::from_center_size(
-                pos2(screen.center().x, screen.bottom() - 100.0 * s),
-                vec2(width.min(screen.width() - 40.0 * s), 54.0 * s),
-            );
-            let style = widgets::faded(cx.balloon_style(), alpha);
-            cx.theme.game_box(&painter, rect, style);
-            let fitted = cx
-                .theme
-                .fit(Face::Body, text, TEXT * s, rect.width() - 48.0 * s);
-            cx.theme.text(
-                &painter,
-                Face::Body,
-                rect.center(),
-                Align2::CENTER_CENTER,
-                &fitted,
-                TEXT * s,
-                fade(color::INK, alpha),
-            );
-        }
-    }
+    page::draw_toast(ctx, cx, &mut state.toast);
 }
 
 impl eframe::App for LauncherApp {
@@ -1126,9 +1051,11 @@ impl eframe::App for LauncherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The sky and the prompts animate, so draw continuously; minimised (behind the game,
-        // say), nothing shows, so only look now and then (the game's end, the next track).
-        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+        // The sky and the prompts animate, so draw continuously. Minimised, nothing shows; behind
+        // the running game, nobody is looking and the game wants the graphics card: then only
+        // look now and then (the game's end, the next track).
+        let behind_game = self.child.is_some() && !ctx.input(|i| i.focused);
+        if behind_game || ctx.input(|i| i.viewport().minimized == Some(true)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         } else {
             // A driver setting can override vsync and present at once, which drew thousands of
@@ -1171,15 +1098,18 @@ impl eframe::App for LauncherApp {
 
         let screen = ctx.screen_rect();
         let cx = Cx {
-            theme: &self.theme,
+            look: sb4_look::ui::Cx {
+                theme: &self.theme,
+                sounds: &self.audio,
+                s: interface_scale(screen),
+                time: now,
+                nav,
+                last_hovered: self.last_hovered,
+                hovered: Cell::new(None),
+            },
             audio: &self.audio,
             pads: &self.pads,
             held: &held,
-            s: interface_scale(screen),
-            time: now,
-            nav,
-            last_hovered: self.last_hovered,
-            hovered: Cell::new(None),
         };
         draw_frame(ctx, &mut self.state, &cx);
         self.last_hovered = cx.hovered.get();
@@ -1197,13 +1127,18 @@ impl eframe::App for LauncherApp {
             || self.state.capture.is_some()
             || self.state.popup.is_some();
         if self.options.screenshot.is_none() {
+            // The game's own VR options may have changed the settings file.
+            self.state.follow_vr_on_disk(now);
             self.state.autosave(now, busy);
         }
 
         if self.state.want_play {
-            self.play(ctx, now);
+            self.play(now);
         }
-        if self.state.want_quit || self.close_at.is_some_and(|at| now >= at) {
+        if std::mem::take(&mut self.state.want_show_game) {
+            self.show_game(now);
+        }
+        if self.state.want_quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         self.handle_screenshot(ctx);

@@ -158,12 +158,22 @@ fn checkout_root() -> AnyResult<PathBuf> {
 
 /// Runs a program, failing with `what` if it does not succeed.
 fn run_step(what: &str, dir: &Path, program: &str, args: &[&std::ffi::OsStr]) -> AnyResult<()> {
-    let status = std::process::Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .map_err(|e| format!("{what}: could not start {program}: {e}"))?;
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(dir);
+    if program == "cargo" && long_checkout(dir) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+        // Cargo's own files for a crate sit about 120 characters below the build folder, and
+        // the linker cannot open paths past Windows' 260: from a deep checkout they go to a short
+        // folder of each workspace's own, under Cargo's home. The programs stay in `target`.
+        command.env("CARGO_BUILD_BUILD_DIR", "{cargo-cache-home}/build/{workspace-path-hash}");
+    }
+    let status = command.status().map_err(|e| format!("{what}: could not start {program}: {e}"))?;
     if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})").into()) }
+}
+
+/// A checkout deep enough that Cargo's files in its `target` folder (and in
+/// `tools/hd-pack/target`) would pass Windows' 260-character path limit.
+fn long_checkout(dir: &Path) -> bool {
+    cfg!(windows) && std::path::absolute(dir).map_or(dir.as_os_str().len(), |p| p.as_os_str().len()) > 110
 }
 
 /// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the

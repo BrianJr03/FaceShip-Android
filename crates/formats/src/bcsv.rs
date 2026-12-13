@@ -25,6 +25,15 @@ struct Column {
 pub struct Table {
     columns: Vec<Column>,
     rows: Vec<Vec<Value>>,
+    /// Each text cell's bytes as stored (Shift-JIS for the Japanese names), by row and column.
+    raw_text: Vec<Vec<Option<Vec<u8>>>>,
+}
+
+/// The bytes of a string up to its terminator or `max`.
+fn raw_cstr(d: &[u8], o: usize, max: usize) -> Option<Vec<u8>> {
+    let tail = d.get(o..)?;
+    let tail = &tail[..tail.len().min(max)];
+    Some(tail[..tail.iter().position(|b| *b == 0).unwrap_or(tail.len())].to_vec())
 }
 
 /// The hash the game stores in place of a column's name.
@@ -59,9 +68,11 @@ impl Table {
         }
         let strings = data_offset.checked_add(row_count.checked_mul(row_size)?)?;
         let mut rows = Vec::with_capacity(row_count);
+        let mut raw_text = Vec::with_capacity(row_count);
         for r in 0..row_count {
             let base = data_offset + r * row_size;
             let mut row = Vec::with_capacity(columns.len());
+            let mut raw = Vec::with_capacity(columns.len());
             for c in &columns {
                 let at = base + c.offset;
                 let masked = |v: u32| ((v & c.mask) >> c.shift.min(31)) as i64;
@@ -77,11 +88,25 @@ impl Table {
                     }
                     _ => return None,
                 };
+                raw.push(match c.kind {
+                    1 => raw_cstr(d, at, 32),
+                    6 => raw_cstr(d, strings.checked_add(be::u32(d, at)? as usize)?, 256),
+                    _ => None,
+                });
                 row.push(value);
             }
             rows.push(row);
+            raw_text.push(raw);
         }
-        Some(Table { columns, rows })
+        Some(Table { columns, rows, raw_text })
+    }
+
+    /// A text cell's bytes as the file has them: the way to compare Japanese names, which
+    /// [`Table::text`] can only give with their non-ASCII letters replaced.
+    pub fn text_bytes(&self, row: usize, name: &str) -> Option<&[u8]> {
+        let hash = name_hash(name);
+        let column = self.columns.iter().position(|c| c.hash == hash)?;
+        self.raw_text.get(row)?.get(column)?.as_deref()
     }
 
     pub fn len(&self) -> usize {

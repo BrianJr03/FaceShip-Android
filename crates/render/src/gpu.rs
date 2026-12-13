@@ -317,10 +317,32 @@ pub struct Gpu {
     pub cache_id: [u8; 24],
 }
 
+/// What makes the Vulkan instance and device in VR: the headset's runtime, which adds the
+/// extensions it needs to both and says which GPU the headset is on.
+pub trait VulkanHost {
+    fn create_instance(&self, entry: &ash::Entry, info: &vk::InstanceCreateInfo) -> Result<ash::Instance>;
+    fn physical_device(&self, instance: &ash::Instance) -> Result<vk::PhysicalDevice>;
+    fn create_device(&self, entry: &ash::Entry, instance: &ash::Instance, physical: vk::PhysicalDevice, info: &vk::DeviceCreateInfo) -> Result<ash::Device>;
+}
+
+impl VulkanHost for sb4_xr::Xr {
+    fn create_instance(&self, entry: &ash::Entry, info: &vk::InstanceCreateInfo) -> Result<ash::Instance> {
+        self.create_vulkan_instance(entry, info)
+    }
+
+    fn physical_device(&self, instance: &ash::Instance) -> Result<vk::PhysicalDevice> {
+        self.vulkan_physical_device(instance)
+    }
+
+    fn create_device(&self, entry: &ash::Entry, instance: &ash::Instance, physical: vk::PhysicalDevice, info: &vk::DeviceCreateInfo) -> Result<ash::Device> {
+        self.create_vulkan_device(entry, instance, physical, info)
+    }
+}
+
 impl Gpu {
-    /// Creates a Vulkan 1.3 device able to draw to `window`. Vulkan is the only API: if it is
-    /// missing or too old this fails with a message saying so.
-    pub fn new(hwnd: isize, hinstance: isize, validation: bool) -> Result<Gpu> {
+    /// Creates a Vulkan 1.3 device able to draw to `window`, through `host` in VR. Vulkan is the
+    /// only API: if it is missing or too old this fails with a message saying so.
+    pub fn new(hwnd: isize, hinstance: isize, validation: bool, host: Option<&dyn VulkanHost>) -> Result<Gpu> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))?;
         let version = unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0);
         if version < vk::API_VERSION_1_3 {
@@ -347,15 +369,22 @@ impl Gpu {
         let validation_layer = c"VK_LAYER_KHRONOS_validation";
         let layers: Vec<*const i8> = if validation { vec![validation_layer.as_ptr()] } else { vec![] };
         let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&extensions).enabled_layer_names(&layers);
-        let instance = unsafe { entry.create_instance(&info, None) }.map_err(vk_err("create Vulkan instance"))?;
+        let instance = match host {
+            Some(host) => host.create_instance(&entry, &info)?,
+            None => unsafe { entry.create_instance(&info, None) }.map_err(vk_err("create Vulkan instance"))?,
+        };
 
         let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
         let win32 = ash::khr::win32_surface::Instance::new(&entry, &instance);
         let surface_info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance);
         let surface = unsafe { win32.create_win32_surface(&surface_info, None) }.map_err(vk_err("create window surface"))?;
 
-        // Pick a Vulkan 1.3 device that can present to the window, preferring a discrete GPU.
-        let devices = unsafe { instance.enumerate_physical_devices() }.map_err(vk_err("list GPUs"))?;
+        // Pick a Vulkan 1.3 device that can present to the window, preferring a discrete GPU;
+        // in VR, the one the headset is on.
+        let devices = match host {
+            Some(host) => vec![host.physical_device(&instance)?],
+            None => unsafe { instance.enumerate_physical_devices() }.map_err(vk_err("list GPUs"))?,
+        };
         let mut best: Option<(vk::PhysicalDevice, u32, i32)> = None;
         for &pd in &devices {
             let props = unsafe { instance.get_physical_device_properties(pd) };
@@ -378,7 +407,11 @@ impl Gpu {
                 }
             }
         }
-        let (physical, queue_family, _) = best.ok_or("no GPU with Vulkan 1.3 can draw to this window")?;
+        let (physical, queue_family, _) = best.ok_or(if host.is_some() {
+            "the GPU the headset is on has no Vulkan 1.3 or cannot draw to this window"
+        } else {
+            "no GPU with Vulkan 1.3 can draw to this window"
+        })?;
         let timestamp_bits = unsafe { instance.get_physical_device_queue_family_properties(physical) }
             .get(queue_family as usize)
             .map_or(0, |f| f.timestamp_valid_bits);
@@ -452,7 +485,10 @@ impl Gpu {
             device_exts.push(ash::ext::full_screen_exclusive::NAME.as_ptr());
         }
         let info = info.enabled_extension_names(&device_exts);
-        let device = unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?;
+        let device = match host {
+            Some(host) => host.create_device(&entry, &instance, physical, &info)?,
+            None => unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?,
+        };
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let swapchain_fn = ash::khr::swapchain::Device::new(&instance, &device);
         let push_fn = ash::khr::push_descriptor::Device::new(&instance, &device);

@@ -100,15 +100,18 @@ impl Harness {
         let mut hovered = None;
         let output = ctx.run(input, |ctx| {
             let cx = Cx {
-                theme,
+                look: sb4_look::ui::Cx {
+                    theme,
+                    sounds: audio,
+                    s: interface_scale(screen),
+                    time: *time,
+                    nav: NavInput::read(ctx, &[]),
+                    last_hovered: *last_hovered,
+                    hovered: Cell::new(None),
+                },
                 audio,
                 pads,
                 held: &[],
-                s: interface_scale(screen),
-                time: *time,
-                nav: NavInput::read(ctx, &[]),
-                last_hovered: *last_hovered,
-                hovered: Cell::new(None),
             };
             draw_frame(ctx, state, &cx);
             hovered = cx.hovered.get();
@@ -207,7 +210,8 @@ fn home_menu_opens_the_right_screens() {
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(2));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
-    h.click(Id::new("settings_menu").with(4usize));
+    // Back comes after the pages.
+    h.click(Id::new("settings_menu").with(Tab::ALL.len()));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(3));
     assert_eq!(h.state.screen, Screen::Music);
@@ -464,8 +468,6 @@ fn audio_page_sliders_and_switches_work() {
 
     h.click(Id::new("launcher_music").with(0usize));
     assert!(h.state.settings.launcher.mute_music);
-    h.click(Id::new("close_on_play").with(0usize));
-    assert!(!h.state.settings.launcher.close_on_play);
 
     // "System default" is always the first output device.
     h.state.settings.audio.output_device = "Some Device".into();
@@ -624,6 +626,31 @@ fn play_explains_what_is_missing() {
 }
 
 #[test]
+fn while_the_game_runs_the_launcher_says_so_and_can_show_it() {
+    let mut h = Harness::new("running");
+    h.state.game_running = true;
+    // Two frames: egui remembers the controls of the frame before.
+    h.frame(vec![]);
+    h.frame(vec![]);
+    // The menus give way to the "playing now" screen and its one button.
+    assert!(h.ctx.read_response(Id::new("home_menu").with(0usize)).is_none());
+    h.click(Id::new("show_game"));
+    assert!(h.state.want_show_game);
+    h.state.want_show_game = false;
+    // Enter (A) does the same.
+    h.pointer_away();
+    h.key(Key::Enter);
+    assert!(h.state.want_show_game);
+    assert!(!h.state.want_play && !h.state.want_quit);
+    // Once the game is closed the launcher's own screens are back.
+    h.state.game_running = false;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("show_game")).is_none());
+    assert!(h.ctx.read_response(Id::new("home_menu").with(0usize)).is_some());
+}
+
+#[test]
 fn window_strip_closes() {
     let mut h = Harness::new("window");
     // Home has no world picker: the skies take turns by themselves.
@@ -655,15 +682,16 @@ fn the_pointer_lights_menu_items_without_turning_pages() {
     assert_eq!(h.state.tab, Tab::Display);
 
     // Back can be pointed at, and the bar stays on it while the pointer does.
-    let back = h.rect(menu(4)).center();
+    let back_item = Tab::ALL.len();
+    let back = h.rect(menu(back_item)).center();
     h.frame(vec![Event::PointerMoved(back)]);
     for _ in 0..5 {
         h.frame(vec![Event::PointerMoved(back + vec2(1.0, 0.0))]);
         h.frame(vec![Event::PointerMoved(back)]);
-        assert_eq!(bar_on(&h, "settings_menu"), Some(4));
+        assert_eq!(bar_on(&h, "settings_menu"), Some(back_item));
     }
     h.frame(vec![]);
-    assert_eq!(bar_on(&h, "settings_menu"), Some(4), "resting on Back");
+    assert_eq!(bar_on(&h, "settings_menu"), Some(back_item), "resting on Back");
     assert_eq!(h.state.tab, Tab::Display);
 
     // Off the menu, the bar goes back to the open page.

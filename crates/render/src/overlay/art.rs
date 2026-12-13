@@ -84,7 +84,7 @@ fn read_archive(files: &Path, rel: &str) -> Option<Archive> {
     Archive::open(std::fs::read(files.join(rel)).ok()?)
 }
 
-fn picture(files: &Path, rel: &str, inner: &str) -> Option<Image> {
+pub(crate) fn picture(files: &Path, rel: &str, inner: &str) -> Option<Image> {
     let archive = read_archive(files, rel)?;
     let file = archive.find_suffix(inner)?;
     let mut image = tpl::decode(archive.bytes(file), file.name()).into_iter().next()?;
@@ -97,12 +97,12 @@ fn picture(files: &Path, rel: &str, inner: &str) -> Option<Image> {
     Some(image)
 }
 
-fn first_picture(files: &Path, options: &[(&str, &str)]) -> Option<Image> {
+pub(crate) fn first_picture(files: &Path, options: &[(&str, &str)]) -> Option<Image> {
     options.iter().find_map(|(rel, inner)| picture(files, rel, inner))
 }
 
 /// The language folders of the game, the English ones first.
-fn languages(files: &Path) -> Vec<String> {
+pub(crate) fn languages(files: &Path) -> Vec<String> {
     let mut found: Vec<String> = std::fs::read_dir(files.join("LocalizeData"))
         .map(|dir| dir.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect())
         .unwrap_or_default();
@@ -111,7 +111,7 @@ fn languages(files: &Path) -> Vec<String> {
 }
 
 /// A font out of the first language's `Font.arc` that has it.
-fn font(files: &Path, name: &str) -> Option<BitmapFont> {
+pub(crate) fn font(files: &Path, name: &str) -> Option<BitmapFont> {
     languages(files).iter().find_map(|lang| {
         let archive = read_archive(files, &format!("LocalizeData/{lang}/LayoutData/Font.arc"))?;
         let file = archive.find_suffix(&format!("/{name}.brfnt")).or_else(|| archive.find_suffix(&format!("{name}.brfnt")))?;
@@ -191,8 +191,8 @@ fn mip_chain(base: Vec<u8>) -> Vec<Vec<u8>> {
     mips
 }
 
-/// The characters the overlay writes, which the fonts must have.
-const TEXT: &str = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;%()/-+x*\u{d7}";
+/// The characters the overlay and the VR options write, which the fonts must have.
+const TEXT: &str = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;%()/-+x*<>\u{b0}\u{d7}";
 
 impl Art {
     /// Reads the pieces from the game's `files` folder and packs them.
@@ -371,6 +371,19 @@ mod tests {
         assert!(Art::load(&empty).err().expect("fails").contains("font"));
         assert!(Art::load(&empty.join("nothing here")).is_err());
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// The game's own font has every character the overlay and the VR options write (checked
+    /// where the game's files are extracted in the checkout).
+    #[test]
+    fn the_games_message_font_has_every_character_written() {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/files");
+        if !files.join("LocalizeData").is_dir() {
+            return;
+        }
+        let art = Art::load(&files).expect("the game's pictures load");
+        let missing: String = TEXT.chars().filter(|c| art.body.glyph(*c).is_none()).collect();
+        assert!(missing.is_empty(), "missing: {missing:?}");
     }
 
     #[test]
