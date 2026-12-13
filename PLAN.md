@@ -116,27 +116,77 @@ function entries and loop back-edges through a single cheap flag check.
 
 ## Ultrawide
 
-- Override `GXSetProjection` (and the game's camera aspect setup) to divide the horizontal
-  projection term by `target_aspect / (16/9)`, so the view widens instead of stretching.
-- Patch the game's view-frustum culling to use the widened frustum.
-- 2D layouts (the menu and HUD system) render in a 16:9 safe area by default; per-pane anchoring to
-  the left or right edge is a follow-up for HUD elements that belong at the screen edge.
-- Full-screen effects drawn as screen quads are stretched to cover the whole width.
-- Video and screen copies (EFB copies used for effects and the pause menu) are sized from the
-  real output resolution, not 640×528.
+The game draws a 640×456 picture that the console shows at 16:9. Its own code already knows a
+"layout width" (812 at 16:9) that the camera aspect, culling and 2D layouts all follow, so the
+port widens the game by changing that one number rather than every projection:
+
+- **Layout width.** `hook 80058560 layout_width` returns `2·round(406·A/(16/9))` for aspect A
+  (1082 at 21:9, 1624 at 32:9). The camera's projection follows it, so the 3D view widens
+  instead of stretching; `hook 801117d0 cull_aspect` widens view-frustum culling to match.
+- **2D layouts** (menus and HUD, 608×456 in layout space). The game's own location-adjust
+  scale (`0x807e14f4`, `608/812` on the console) becomes `608/W`, so panes keep their shape.
+  Panes flagged for location adjust ("anchors") spread to the screen edges; by default
+  (HUD "centered 16:9") the top-level anchors are pulled back in by `812/W` so the HUD sits
+  where it does at 16:9; HUD "edges" leaves them at the edges
+  (`hook 805a7390 pane_matrix`, nw4r `Pane::CalculateMtx`). On top of that, so no menu shows
+  through at the sides:
+  - Backdrops: pictures made to cover the 16:9 screen (810–832 units wide under an anchor,
+    the 26 menu backdrops and cinema bars) are stretched edge to edge, with 0.2% to spare.
+    They are known by their own size, so a glow growing through that width is never taken
+    for one.
+  - Banners: groups with no anchor at all ("You got a Power Star!", "Time's up!", the race and
+    countdown texts) are narrowed back to their 16:9 shape about the group's position.
+  - An anchor inside an anchor (the pointer's arrows) keeps the console's `608/812`, so the
+    two levels together keep the console's shape.
+  - Centred HUD: a pane hanging from an anchor docked to the screen is not drawn while it lies
+    wholly outside the 16:9 area, where the console's screen edge hides it, so panels parked
+    just past that edge do not sit beside it (`hook 805a7690 pane_draw`, nw4r `Pane::Draw`).
+    Nothing is cut: a glow or a sliding panel that reaches into the area is drawn whole.
+- **3D framed to 16:9.** The prologue's story-book page keeps the 16:9 projection for its
+  one pass (`hook 8001cf00 set_fovy`), and its sky model is widened by `W/812`, plus a tenth
+  for the off-centre camera (`hook 80141060 prologue_init`). Other models drawn to fill the
+  16:9 screen are widened across by how much wider the picture is than what they cover, with a
+  little to spare: the three screen-wipe models (galaxy, space and cloud wipes; `hook 80454010
+  wipe_init`, once at start), the scenario select's sky (`hook 8048d650 scenario_sky`) and the
+  heat-shimmer board, which the game re-scales every frame (`hook 80474780 shimmer_board`).
+- **Renderer.** The framebuffer becomes a render target scaled separately across and down,
+  so its picture has the shape and size the picture has on screen (times the internal
+  resolution setting); framebuffer copies are scaled the same way; the picture is
+  letterboxed in the window at the chosen aspect, and the pointer maps across it.
+- **Aspect.** Settings' "auto" takes the window's shape when it opens; 16:9, 21:9, 32:9 and
+  custom are fixed, with bars if the window's shape differs.
 
 ## Uncapped framerate
 
 - The game's frame loop still waits for a 60 Hz retrace, driven by a host timer, so game speed and
   physics are unchanged.
-- Each game frame's GX commands are recorded instead of drawn immediately. Position matrices and
-  the projection are tagged by their slot and the display list that uses them.
-- The renderer draws as many frames as the display allows between two recorded game frames,
-  matching draw calls across the two recordings and interpolating their matrices (translation
-  lerp, rotation slerp, camera interpolated as eye/target/up). Draws that cannot be matched are
-  shown as-is, so nothing disappears.
-- A per-object opt-out list handles objects that teleport (warps, respawns, camera cuts), where
-  interpolation would smear.
+- Each game frame is recorded as a list of draws with their register blocks, each draw tagged
+  with the display list it came from (`crates/gx`).
+- Between game frames the window draws the latest game frame again with its transforms put
+  part of the way from the frame before (`crates/render/src/interpolate.rs`), so the picture
+  runs one game frame behind the game. Draws are matched across the two frames by source
+  (display list, or for immediate draws their index count and first texture) and primitive
+  type; several instances of one source pair with their mutual nearest neighbour by position,
+  so particles that are born and die keep their own partners. Blended: position and normal
+  matrices (not texture matrices), light positions and directions, and the projection when
+  its type is unchanged. A draw that jumps (moved far for its distance from the camera, or
+  turned more than about 37°) is shown as it is; when most matched draws jump, it is a camera
+  cut and nothing is blended. Draws without a partner are shown as they are, so nothing
+  disappears.
+- Timing: the share of the way is the time since the game frame arrived over the measured
+  time between game frames. Frames are drawn as fast as they can be, at the frame-rate cap
+  (the monitor's refresh rate or a custom number; a frame missed by waking late does not lower
+  the rate), or with vsync at the screen's rate: FIFO presentation, each frame waiting until the
+  one before is on screen where the GPU offers present wait, and a cap 2% over the refresh
+  rate, as some drivers present faster than the screen with vsync on.
+- Framebuffer copies: before the next game frame is drawn, the one before is drawn as the game
+  made it (unshown if it was last shown blended, or if the cap kept it from being shown), so
+  the next reads the game's own copies. Drawing a game frame again reads the copies it read
+  the first time: its first copy into a texture goes into a second image kept for that
+  texture, and until a drawing has made that copy, its draws read the image as it was.
+- Costs on an RTX 5090: about 6 µs to blend a frame, 50 µs to pair one game frame with the
+  next, 0.1 ms to record a frame; uncapped, about 560 frames a second in the 3D prologue at
+  21:9 with 4× MSAA, the limit being the driver's presentation.
 
 ## Graphics API
 
@@ -157,6 +207,10 @@ in the settings. This applies to the game and the launcher.
   option if profiling ever asks for them.
 - **Launcher**: egui drawn through eframe's wgpu renderer restricted to the Vulkan backend
   (`Backends::VULKAN`), so it never falls back to OpenGL or DirectX.
+- **MSAA**: with 2×, 4× or 8× (the most the GPU offers up to the setting) the render target is
+  multisampled; before a framebuffer copy, the screen or a dumped frame reads it, the region
+  read (and a pixel around it) is resolved into single-sample images with a dynamic-rendering
+  resolve (colour averaged, depth from sample zero).
 
 ## Launcher contract
 
@@ -185,11 +239,11 @@ The launcher starts the game executable with `--settings <path>` and stays out o
 | 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
-| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen and file select with their 3D backdrops, and the opening story's 3D scenes render in a Vulkan window at about 60 fps; a full level has not been reached yet |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials in levels are not yet checked throughout |
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); music and effects play; saves open |
-| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | |
-| 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | |
-| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | |
+| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
+| 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
+| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio device and master volume settings reach the game (music and effects volumes are the launcher's own, see the launcher contract); about 560 frames a second uncapped |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
 on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working
@@ -207,9 +261,16 @@ cd game && target/release/sb4-game                # opens the game window (from 
 ```
 
 Game options for development: `--headless` (no window; frame-numbered presses, `--point`,
-`--trace-gx` and `--dump-frames` need the window and are refused with it), `--scale <1-8>` (internal resolution,
-default 3 = 1920×1584), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]`
-(PNG of every n-th shown frame, starting at a frame), `--vk-validation` (Khronos validation layer;
+`--stick`, `--trace-gx`, `--trace-panes` and `--dump-frames` need the window and are refused
+with it), `--scale <0.25-8>`
+(internal resolution as a multiple of the picture's size on screen, over the settings
+file's), `--aspect <w:h>` (the picture's aspect ratio, as `21:9` or a number, over the
+settings file's), `--window <w>x<h>` (a framed window with that client size, over the
+settings file's window mode), `--trace-panes <frame>[-<last>]` (prints every 2D layout pane laid
+out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]`
+(PNG of every n-th shown frame, starting at a frame; frames are the game's own, unless
+`--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
+frames between game frames are), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
@@ -219,8 +280,9 @@ file as it plays, whether or not it is heard),
 at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
 C`; give several to press buttons together), `--point <x>,<y>@f<frame>` (from that frame on,
 the remote points at x, y, each from -1 to 1 across the picture, x right and y down; until
-then it points away from the screen; any `--press` or `--point` makes the run scripted only, so
-the keyboard, mouse and gamepad are ignored), `--trace-gx <frame>[-<last>]`
+then it points away from the screen), `--stick <x>,<y>@f<frame>` (from that frame on, the
+Nunchuk stick is at x, y, each from -1 to 1, y up; any `--press`, `--point` or `--stick` makes
+the run scripted only, so the keyboard, mouse and gamepad are ignored), `--trace-gx <frame>[-<last>]`
 (prints every draw, its textures and render state, and every framebuffer copy in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
@@ -298,8 +360,9 @@ errors.
   mipmaps, decoded to RGBA8 once and re-decoded only when their bytes change (hash checked
   once per frame); unused textures are released after 600 frames.
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
-  embedded framebuffer is a 640×528×scale colour + depth target; display copies are scaled to
-  the window at 16:9 with black bars; clears from framebuffer copies; viewport, scissor (with
+  embedded framebuffer is a colour + depth render target scaled across and down to the
+  picture's shape and size on screen (see Ultrawide); display copies are letterboxed in the
+  window at the chosen aspect; clears from framebuffer copies; viewport, scissor (with
   offset), cull mode, depth test/write/compare, blend factors including dual-source for the
   constant-alpha path, logic ops, colour/alpha write masks.
 - **Uber shaders** (`crates/render/shaders/uber.wgsl`): position/normal transform, perspective

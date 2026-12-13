@@ -146,6 +146,10 @@ pub struct CommandStream {
     retired: Vec<u64>,
     dirty: u8,
     blocks: Blocks,
+    /// The display list being run (its address), or 0 in the graphics pipe itself.
+    list: u32,
+    /// Where the command being run came from: see [`Draw::source`].
+    source: u32,
     /// Development aid: print the draws and copies of these frames.
     trace: Option<std::ops::RangeInclusive<u64>>,
 }
@@ -220,6 +224,8 @@ impl CommandStream {
             retired: Vec::new(),
             dirty: ALL_BLOCKS,
             blocks: Blocks::default(),
+            list: 0,
+            source: 0,
             trace: None,
         }
     }
@@ -333,7 +339,17 @@ impl CommandStream {
             self.bp[bp::PE_CONTROL],
             self.bp[bp::ZTEX_MODE],
             self.bp[bp::ZTEX_BIAS],
-            if self.xf[0x1026] == 0 { "persp" } else { "ortho" },
+            {
+                let p = |i: u32| f32::from_bits(self.xf[0x1020 + i as usize]);
+                if self.xf[0x1026] == 0 {
+                    format!("persp {:.4} {:.4}", p(0), p(1))
+                } else {
+                    // Left and right edges, top and bottom: where clip x and y reach -1 and 1.
+                    let (l, r) = ((-1.0 - p(1)) / p(0), (1.0 - p(1)) / p(0));
+                    let (t, b) = ((1.0 - p(3)) / p(2), (-1.0 - p(3)) / p(2));
+                    format!("ortho x {l:.1}..{r:.1} y {t:.1}..{b:.1}")
+                }
+            },
             [0x101A, 0x101B, 0x101D, 0x101E].map(|r| f32::from_bits(self.xf[r]) as i32),
         );
     }
@@ -440,6 +456,7 @@ impl CommandStream {
                 descriptors: [self.cp[0x50], self.cp[0x60], self.cp[0x70 + vat], self.cp[0x80 + vat], self.cp[0x90 + vat]],
             };
             self.history_next = (self.history_next + 1) % self.history.len();
+            self.source = if top_level { 0 } else { self.list.wrapping_add(at as u32) };
             self.execute(&rest[..len], mem, markers, top_level);
             at += len;
         }
@@ -478,7 +495,9 @@ impl CommandStream {
                 if top_level && size > 0 {
                     if let Some(list) = mem.bytes(addr, size) {
                         self.stats.display_lists += 1;
+                        self.list = addr;
                         self.run(list, mem, markers, false);
+                        self.list = 0;
                     }
                 }
             }
@@ -739,7 +758,8 @@ impl CommandStream {
                 return;
             }
         }
-        self.frame.commands.push(Command::Draw(Draw { topology, first_index, index_count, blocks: self.blocks, state, textures }));
+        let source = self.source;
+        self.frame.commands.push(Command::Draw(Draw { source, topology, first_index, index_count, blocks: self.blocks, state, textures }));
         if self.frame.commands.len() >= MAX_COMMANDS {
             self.finish_frame();
         }
@@ -960,6 +980,33 @@ mod tests {
         gx.write(&call, mem, &mut markers);
         assert_eq!(markers, vec![Marker::Token { value: 7, interrupt: true }]);
         assert_eq!(gx.stats.display_lists, 1);
+    }
+
+    #[test]
+    fn draws_know_the_display_list_they_came_from() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        let tri = triangle();
+        let (setup, draw) = tri.split_at(12);
+        // A no-op first, so the draw sits one byte into the list.
+        let mut list = vec![op::NOP];
+        list.extend(draw);
+        list.resize(64, op::NOP);
+        mem.write_bytes(0x8000_4000, &list);
+        let mut s = setup.to_vec();
+        s.push(op::CALL_LIST);
+        s.extend(0x8000_4000u32.to_be_bytes());
+        s.extend(64u32.to_be_bytes());
+        s.extend(show());
+        s.extend(draw);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        let frames = frames.lock().unwrap();
+        let source = |f: &Frame| f.commands.iter().find_map(|c| if let Command::Draw(d) = c { Some(d.source) } else { None });
+        assert_eq!(source(&frames[0]), Some(0x8000_4001));
+        assert_eq!(source(&frames[1]), Some(0));
     }
 
     #[test]

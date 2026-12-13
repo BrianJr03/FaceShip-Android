@@ -246,6 +246,8 @@ struct Host {
     scripted_only: bool,
     /// Where a scripted run points the remote, set by [`point`].
     scripted_pointer: Option<[f32; 2]>,
+    /// Where a scripted run holds the Nunchuk stick, set by [`stick`].
+    scripted_stick: [f32; 2],
     /// Pointer driven by the right stick.
     stick_pointer: [f32; 2],
     last_sample: Option<Instant>,
@@ -262,6 +264,7 @@ impl Host {
             focused: true,
             scripted_only: false,
             scripted_pointer: None,
+            scripted_stick: [0.0, 0.0],
             stick_pointer: [0.0, 0.0],
             last_sample: None,
             #[cfg(windows)]
@@ -286,7 +289,12 @@ impl Host {
         self.last_sample = Some(now);
         if !self.focused || self.scripted_only {
             // Scripted presses and pointing still count; the player's input goes to another window.
-            return Remote { buttons: std::mem::take(&mut self.tapped), pointer: self.scripted_pointer, ..Remote::default() };
+            return Remote {
+                buttons: std::mem::take(&mut self.tapped),
+                pointer: self.scripted_pointer,
+                stick: self.scripted_stick,
+                ..Remote::default()
+            };
         }
         let pad = self.read_pad();
         let mut remote = map(&self.settings, &self.desk, pad.as_ref());
@@ -392,6 +400,12 @@ pub fn scripted_only() {
 /// or away from the screen with `None`.
 pub fn point(position: Option<[f32; 2]>) {
     with_host(|h| h.scripted_pointer = position);
+}
+
+/// Holds the Nunchuk stick at `position` (x right, y up, kept within the unit circle) in a
+/// scripted run; `[0, 0]` lets go.
+pub fn stick(position: [f32; 2]) {
+    with_host(|h| h.scripted_stick = clamp_unit(position));
 }
 
 /// Turns the gamepads' rumble on or off (the Wii Remote's motor).

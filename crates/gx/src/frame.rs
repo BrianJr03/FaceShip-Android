@@ -38,9 +38,9 @@ pub struct Blocks {
     pub bp: u32,
     /// Values the registers cannot hold on their own: see [`extra`].
     pub extra: u32,
-    /// Internal resolution as a multiple of the native framebuffer. The command stream leaves
-    /// it 0; the renderer fills it in.
-    pub scale: u32,
+    /// Render-target pixels per framebuffer pixel across (an `f32`'s bits). The command stream
+    /// leaves it 0; the renderer fills it in.
+    pub x_scale: u32,
 }
 
 /// Layout of the "extra" block.
@@ -126,6 +126,10 @@ pub mod sampler {
 
 #[derive(Clone, Debug)]
 pub struct Draw {
+    /// Where the draw command came from: its address in the display list that held it, or 0
+    /// when the game wrote it to the graphics pipe directly. A model's draws come from the same
+    /// display lists every frame, so this finds a draw again in the next frame.
+    pub source: u32,
     pub topology: Topology,
     /// Range in [`Frame::indices`].
     pub first_index: u32,

@@ -4,6 +4,9 @@
 //! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback.
 
 mod gpu;
+mod interpolate;
+#[cfg(windows)]
+mod placement;
 mod renderer;
 #[cfg(windows)]
 mod window;
@@ -15,6 +18,10 @@ use sb4_gx::FrameSink;
 pub struct Options {
     pub title: String,
     pub settings: Settings,
+    /// Give the picture the window's shape when it opens, in place of `settings.aspect`.
+    pub aspect_from_window: bool,
+    /// Window mode, size and monitor.
+    pub display: sb4_settings::DisplaySettings,
     /// Load the Khronos validation layer (development aid).
     pub validation: bool,
 }
@@ -38,6 +45,14 @@ pub struct Display;
 #[cfg(not(windows))]
 impl Display {
     pub fn run(self) -> ! {
+        unreachable!()
+    }
+
+    pub fn aspect(&self) -> f64 {
+        unreachable!()
+    }
+
+    pub fn refresh_rate(&self) -> Option<u32> {
         unreachable!()
     }
 }

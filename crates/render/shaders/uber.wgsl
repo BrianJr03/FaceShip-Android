@@ -16,8 +16,8 @@ struct Blocks {
     xf: u32,
     bp: u32,
     extra: u32,
-    // Internal resolution as a multiple of the native framebuffer.
-    scale: u32,
+    // Render-target pixels per framebuffer pixel across (an f32's bits).
+    x_scale: u32,
 }
 
 var<immediate> pc: Blocks;
@@ -860,7 +860,7 @@ fn shade(in: Varyings) -> Shaded {
         z = zt & 0xFFFFFFu;
     }
 
-    let rgb = apply_fog(result.rgb, z, in.position.x / f32(max(pc.scale, 1u)));
+    let rgb = apply_fog(result.rgb, z, in.position.x / max(bitcast<f32>(pc.x_scale), 0.01));
     var out: Shaded;
     out.color = vec4<f32>(vec4<i32>(rgb, result.a)) / 255.0;
     out.depth = f32(z) / 16777216.0;

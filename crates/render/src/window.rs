@@ -3,10 +3,20 @@
 //! The guest thread posts a message when it queues a frame; the window procedure draws every
 //! queued frame. Handling that in the window procedure (not only the message loop) keeps frames
 //! flowing while Windows runs its own modal loop, such as when the window is being resized.
+//!
+//! Between game frames the message loop draws frames of its own (see [`crate::interpolate`]):
+//! the latest game frame, its transforms blended from the frame before by how far the time has
+//! come towards the next one. A game frame is shown in full one game frame after it arrives,
+//! so the picture runs that much behind the game. They are drawn as fast as the screen takes
+//! them (vsync: also capped just above the refresh rate, as some drivers present faster), or
+//! up to the frame-rate cap, or as fast as they can be.
 
+use crate::interpolate::Pairing;
 use crate::renderer::Renderer;
-use crate::{Options, QUEUE};
+use crate::{Options, QUEUE, placement};
+use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
+use sb4_settings::{FramerateCap, WindowMode};
 use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -14,7 +24,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
+use windows_sys::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -34,7 +46,58 @@ struct App {
     /// Frames shown since `since`, for the title's frame rate.
     shown: u32,
     since: Instant,
+    pace: Pace,
 }
+
+/// The game frames being drawn between, and when.
+struct Pace {
+    /// Draw frames between the game's own.
+    interpolate: bool,
+    /// The least time between two frames drawn between the game's own (the frame-rate cap).
+    min_interval: Option<Duration>,
+    /// The game frame before the one being shown, the one being shown, and how their draws pair.
+    before: Option<Frame>,
+    current: Option<Frame>,
+    pairing: Option<Pairing>,
+    /// When `current` arrived, and the time between game frames (a running average), in seconds.
+    arrived: Instant,
+    period: f64,
+    /// `current` has been shown in full: nothing to draw until the next game frame.
+    settled: bool,
+    /// `current` was last drawn as the game made it (shown or not), not blended: its
+    /// framebuffer copies are then the game's own, for the next game frame to read.
+    exact: bool,
+    /// Development aid: draw each game frame once, this share of the way from the one before.
+    fixed: Option<f32>,
+    /// The last frame received was not shown: a game frame cut in two. Its second part cannot
+    /// be drawn again on its own.
+    split: bool,
+    /// When the frame-rate cap next lets a frame be shown.
+    next_show: Instant,
+    extra: Vec<u32>,
+    blocks: Vec<Blocks>,
+}
+
+impl Pace {
+    /// A frame was shown: the next may be one interval of the cap after this one was due, so
+    /// waking a little late does not lower the frame rate; after a stall it starts afresh.
+    fn shown_now(&mut self) {
+        let Some(min) = self.min_interval else { return };
+        let now = Instant::now();
+        let next = self.next_show + min;
+        self.next_show = if next + min < now { now + min } else { next };
+    }
+}
+
+/// The time between game frames is taken to be within these, in seconds.
+const MIN_PERIOD: f64 = 1.0 / 120.0;
+const MAX_PERIOD: f64 = 1.0 / 20.0;
+
+/// With vsync, frames are capped this much above the refresh rate.
+const VSYNC_MARGIN: f64 = 1.02;
+
+/// The time between game frames to start from: the console's 60 a second.
+const GAME_PERIOD: f64 = 1.0 / 60.0;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -47,6 +110,9 @@ unsafe impl Sync for PostTarget {}
 
 /// The window, and the thread that owns it, once it exists.
 static WINDOW: OnceLock<(PostTarget, std::thread::ThreadId)> = OnceLock::new();
+
+/// The picture's aspect ratio, once the window exists.
+static PICTURE_ASPECT: OnceLock<f64> = OnceLock::new();
 
 /// Ends the process with `code` after the renderer has finished with the GPU and released
 /// it. Exiting while another thread is inside the Vulkan driver can leave the process unable
@@ -67,6 +133,7 @@ pub fn exit(code: i32) -> ! {
 /// On the window thread: release the renderer, then exit.
 fn shutdown(code: i32) -> ! {
     sb4_input::rumble(false);
+    placement::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));
     drop(app);
     std::process::exit(code);
@@ -74,6 +141,8 @@ fn shutdown(code: i32) -> ! {
 
 pub struct Display {
     hwnd: HWND,
+    aspect: f64,
+    refresh_rate: Option<u32>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -91,16 +160,123 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
 }
 
+fn shows(frame: &Frame) -> bool {
+    frame.commands.iter().any(|c| matches!(c, Command::Present { .. }))
+}
+
 impl App {
+    /// Draws every frame the game has queued, at least once each, in order, and shows it if
+    /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
         while let Ok(frame) = self.frames.try_recv() {
-            if let Err(e) = self.renderer.render(&frame) {
-                fail(format!("rendering: {e}"));
+            // The frame before is drawn as the game made it before the next, shown or not: the
+            // next may read its framebuffer copies.
+            if !self.pace.exact {
+                self.draw_current(false);
             }
-            if frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
-                self.shown += 1;
+            let pace = &mut self.pace;
+            if !pace.interpolate || !shows(&frame) || pace.split {
+                pace.split = !shows(&frame) && !frame.commands.is_empty();
+                (pace.before, pace.current, pace.pairing) = (None, None, None);
+                let show = self.due().is_none();
+                self.draw(&frame, show);
+                continue;
+            }
+            let now = Instant::now();
+            pace.before = pace.current.take().inspect(|_| {
+                // A stall (loading) says nothing about the game's pace, and frames that come
+                // together after one say little.
+                let gap = now.duration_since(pace.arrived).as_secs_f64();
+                if gap < MAX_PERIOD {
+                    pace.period = 0.9 * pace.period + 0.1 * gap.clamp(MIN_PERIOD, MAX_PERIOD);
+                }
+            });
+            pace.pairing = pace.before.as_ref().map(|before| Pairing::new(before, &frame));
+            pace.current = Some(frame);
+            pace.arrived = now;
+            pace.settled = false;
+            pace.exact = false;
+            if self.due().is_none() {
+                self.draw_current(true);
             }
         }
+        self.update_title();
+    }
+
+    /// How long until the frame-rate cap lets the next frame be shown, if it does not yet.
+    fn due(&self) -> Option<Duration> {
+        self.pace.min_interval?;
+        self.pace.next_show.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())
+    }
+
+    /// Draws the game frame being shown, as far towards it from the one before as the time
+    /// says, and shows it if `show`; if not, it is drawn as it is (only so that it is drawn).
+    fn draw_current(&mut self, show: bool) {
+        if self.pace.current.is_none() {
+            return;
+        }
+        if show {
+            self.pace.shown_now();
+        }
+        let pace = &mut self.pace;
+        let Some(current) = pace.current.as_ref() else { return };
+        if !show {
+            pace.exact = true;
+            if let Err(e) = self.renderer.render_blended(current, None, false) {
+                fail(format!("rendering: {e}"));
+            }
+            return;
+        }
+        let t = match (&pace.before, &pace.pairing, pace.fixed) {
+            (Some(_), Some(p), Some(t)) if !p.cut => t.min(0.999),
+            (_, _, Some(_)) => 1.0,
+            (Some(_), Some(p), None) if !p.cut => (pace.arrived.elapsed().as_secs_f64() / pace.period).min(1.0) as f32,
+            _ => 1.0,
+        };
+        // A fixed share draws the frame once.
+        pace.settled = pace.fixed.is_some();
+        pace.exact = t >= 1.0;
+        let result = if t < 1.0 {
+            let (Some(before), Some(pairing)) = (&pace.before, &pace.pairing) else { return };
+            pairing.blend(before, current, t, &mut pace.extra, &mut pace.blocks);
+            self.renderer.render_blended(current, Some((&pace.extra, &pace.blocks)), true)
+        } else {
+            pace.settled = true;
+            self.renderer.render(current)
+        };
+        if let Err(e) = result {
+            fail(format!("rendering: {e}"));
+        }
+        self.shown += 1;
+    }
+
+    /// Draws a game frame as it is, and shows it if `show`.
+    fn draw(&mut self, frame: &Frame, show: bool) {
+        if let Err(e) = self.renderer.render_blended(frame, None, show) {
+            fail(format!("rendering: {e}"));
+        }
+        if show && shows(frame) {
+            self.shown += 1;
+            self.pace.shown_now();
+        }
+    }
+
+    /// Draws the next frame between game frames if one is due. Returns how long to wait for
+    /// the one after, or `None` if there is nothing to draw until the next game frame.
+    fn tick(&mut self) -> Option<Duration> {
+        let pace = &self.pace;
+        if pace.current.is_none() || pace.settled || unsafe { IsIconic(self.hwnd) } != 0 {
+            return None;
+        }
+        if let Some(wait) = self.due() {
+            return Some(wait);
+        }
+        self.draw_current(true);
+        self.update_title();
+        Some(Duration::ZERO)
+    }
+
+    fn update_title(&mut self) {
         let elapsed = self.since.elapsed();
         if elapsed >= Duration::from_secs(1) {
             let fps = self.shown as f64 / elapsed.as_secs_f64();
@@ -114,14 +290,8 @@ impl App {
 
 /// Runs `f` on the app unless it is already in use further up the stack (a message sent
 /// while the renderer is busy).
-fn with_app(f: impl FnOnce(&mut App)) {
-    APP.with(|app| {
-        if let Ok(mut app) = app.try_borrow_mut() {
-            if let Some(app) = app.as_mut() {
-                f(app);
-            }
-        }
-    });
+fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| app.try_borrow_mut().ok().and_then(|mut app| app.as_mut().map(f)))
 }
 
 thread_local! {
@@ -133,10 +303,11 @@ thread_local! {
     static TRACKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Client-area pixel → picture coordinates (x right, y down, -1 to 1 across the 16:9 picture).
+/// Client-area pixel → picture coordinates (x right, y down, -1 to 1 across the picture).
 fn picture_point(hwnd: HWND, x: i32, y: i32) -> [f32; 2] {
     let (w, h) = client_size(hwnd);
-    let (x0, y0, x1, y1) = crate::renderer::letterbox(w, h);
+    let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0);
+    let (x0, y0, x1, y1) = crate::renderer::letterbox(w, h, aspect);
     let nx = ((x as f32 + 0.5) - x0 as f32) / (x1 - x0).max(1) as f32 * 2.0 - 1.0;
     let ny = ((y as f32 + 0.5) - y0 as f32) / (y1 - y0).max(1) as f32 * 2.0 - 1.0;
     [nx, ny]
@@ -253,12 +424,31 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             with_app(App::draw_pending);
             0
         }
+        // Drawing between game frames waits for messages; a resize's modal loop does not let
+        // that loop run, so it shows the game's own frames only until it ends.
         WM_SIZE => {
             let (w, h) = ((lparam & 0xFFFF) as u32, ((lparam >> 16) & 0xFFFF) as u32);
             with_app(|app| app.renderer.resize(w, h));
             0
         }
         WM_ERASEBKGND => 1,
+        // Fullscreen gives the desktop its display mode back while the game is in the
+        // background, and takes its own again on return.
+        WM_ACTIVATEAPP if placement::is_fullscreen() => {
+            let active = wparam != 0;
+            unsafe {
+                if active {
+                    if let Some(r) = placement::fullscreen_active(true) {
+                        ShowWindow(hwnd, SW_RESTORE);
+                        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
+                    }
+                } else {
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                    placement::fullscreen_active(false);
+                }
+            }
+            0
+        }
         WM_EXIT => shutdown(wparam as u32 as i32),
         WM_CLOSE | WM_DESTROY => shutdown(0),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -288,35 +478,111 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             return Err("register the window class".into());
         }
         let title = wide(&options.title);
+        // The monitor, then the window: framed at the settings' size in the middle of the
+        // monitor's work area, or covering the whole monitor (borderless), or covering it with
+        // its display mode switched to the settings' resolution (fullscreen).
+        let display = &options.display;
+        let monitor = placement::chosen_monitor(display);
+        let mut mode = display.window_mode;
+        let mut area = monitor.as_ref().map(|m| m.area);
+        if mode == WindowMode::Fullscreen {
+            match monitor.as_ref().and_then(|m| placement::enter_fullscreen(m, display)) {
+                Some(changed) => area = Some(changed),
+                None => mode = WindowMode::Borderless,
+            }
+        }
+        let framed = mode == WindowMode::Windowed || area.is_none();
+        let style = if framed { WS_OVERLAPPEDWINDOW } else { WS_POPUP };
+        // A framed window opens on its monitor first, so it is sized at that monitor's scale.
+        let start = match (framed, area, monitor.as_ref()) {
+            (false, Some(a), _) => (a.left, a.top, a.right - a.left, a.bottom - a.top),
+            (true, _, Some(m)) => (m.work.left, m.work.top, 640, 480),
+            _ => (CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720),
+        };
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            1280,
-            720,
+            style,
+            start.0,
+            start.1,
+            start.2,
+            start.3,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             instance,
             std::ptr::null(),
         );
         if hwnd.is_null() {
+            placement::leave_fullscreen();
             return Err("create the window".into());
         }
-        accent(hwnd);
-        // 1280×720 of client area at the monitor's scale.
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let mut r = RECT { left: 0, top: 0, right: (1280 * dpi / 96) as i32, bottom: (720 * dpi / 96) as i32 };
-        AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, 0, 0);
-        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+        if framed {
+            accent(hwnd);
+            // The settings' size is the client area, in pixels; the frame goes round it.
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let mut r = RECT { left: 0, top: 0, right: display.width as i32, bottom: display.height as i32 };
+            AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
+            let (mut w, mut h) = (r.right - r.left, r.bottom - r.top);
+            match monitor.as_ref() {
+                Some(m) => {
+                    w = w.min(m.work.right - m.work.left);
+                    h = h.min(m.work.bottom - m.work.top);
+                    let (x, y) = placement::centred(&m.work, w, h);
+                    SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER);
+                }
+                None => {
+                    SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
+                }
+            }
+        }
         ShowWindow(hwnd, SW_SHOW);
+        let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
 
-        let renderer = Renderer::new(hwnd as isize, instance as isize, client_size(hwnd), options.validation, options.settings.clone())?;
+        let size = client_size(hwnd);
+        let mut settings = options.settings.clone();
+        if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
+            settings.aspect = f64::from(size.0) / f64::from(size.1);
+        }
+        let aspect = settings.aspect;
+        let _ = PICTURE_ASPECT.set(aspect);
+        let limit = match settings.frame_cap {
+            FramerateCap::Uncapped => None,
+            FramerateCap::Monitor => refresh_rate.map(|hz| hz as f64),
+            FramerateCap::Custom => Some(f64::from(settings.frame_cap_custom.max(1))),
+        };
+        // With vsync, no more frames than the screen shows, even where the driver presents
+        // faster (a driver setting can override vsync): a little over the refresh rate, so
+        // that where vsync holds, it sets the pace.
+        let limit = match (settings.vsync, refresh_rate) {
+            (true, Some(hz)) => {
+                let screen = f64::from(hz) * VSYNC_MARGIN;
+                Some(limit.map_or(screen, |cap| cap.min(screen)))
+            }
+            _ => limit,
+        };
+        let pace = Pace {
+            // Dumped frames are the game's own, unless asked to be blended.
+            interpolate: settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
+            min_interval: limit.map(|fps| Duration::from_secs_f64(1.0 / fps)),
+            before: None,
+            current: None,
+            pairing: None,
+            arrived: Instant::now(),
+            period: GAME_PERIOD,
+            settled: true,
+            exact: true,
+            fixed: settings.dump.as_ref().and_then(|d| d.blend),
+            split: false,
+            next_show: Instant::now(),
+            extra: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let renderer = Renderer::new(hwnd as isize, instance as isize, size, options.validation, settings)?;
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         APP.with(|app| {
-            *app.borrow_mut() = Some(App { renderer, frames: rx, hwnd, title: options.title.clone(), shown: 0, since: Instant::now() })
+            *app.borrow_mut() =
+                Some(App { renderer, frames: rx, hwnd, title: options.title.clone(), shown: 0, since: Instant::now(), pace })
         });
 
         let _ = WINDOW.set((PostTarget(hwnd), std::thread::current().id()));
@@ -327,23 +593,48 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 PostMessageW(target.0, WM_FRAMES, 0, 0);
             }
         });
-        Ok((Display { hwnd }, sink))
+        Ok((Display { hwnd, aspect, refresh_rate }, sink))
     }
 }
 
 impl Display {
-    /// Runs the window until it is closed, then exits the process.
+    /// The picture's aspect ratio, width over height.
+    pub fn aspect(&self) -> f64 {
+        self.aspect
+    }
+
+    /// The refresh rate of the monitor the window opened on, in Hz, if the system says.
+    pub fn refresh_rate(&self) -> Option<u32> {
+        self.refresh_rate
+    }
+
+    /// Runs the window until it is closed, then exits the process: handles messages, and
+    /// between them draws frames between game frames while there are any to draw.
     pub fn run(self) -> ! {
         let _ = self.hwnd;
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         loop {
-            let got = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-            if got <= 0 {
-                shutdown(0);
+            while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                if msg.message == WM_QUIT {
+                    shutdown(0);
+                }
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
-            unsafe {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            match with_app(App::tick).flatten() {
+                // Nothing to draw until the game's next frame, which comes as a message.
+                None => unsafe {
+                    WaitMessage();
+                },
+                Some(wait) if wait >= Duration::from_millis(1) => unsafe {
+                    // The host keeps the system timer at 1 ms, so this wakes close to on time;
+                    // the rest is waited out by the loop itself.
+                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
+                },
+                Some(wait) if !wait.is_zero() => std::thread::yield_now(),
+                Some(_) => {}
             }
         }
     }

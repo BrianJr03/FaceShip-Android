@@ -4,6 +4,7 @@
 mod hooks;
 mod remote;
 mod removed;
+mod widescreen;
 
 use sb4_dol::Dol;
 use sb4_hw::{GuestOs, Paths, boot};
@@ -37,6 +38,9 @@ struct Options {
     /// Development aid: write the game's sound to this WAV file (whether or not it plays).
     dump_audio: Option<PathBuf>,
     render: sb4_render::Settings,
+    /// `--scale`: internal resolution as a multiple of the picture's size on screen, over the
+    /// settings file's.
+    scale: Option<f32>,
     vk_validation: bool,
     /// The launcher's settings file; the default location when not given.
     settings: Option<PathBuf>,
@@ -44,8 +48,16 @@ struct Options {
     presses: Vec<(When, u32)>,
     /// Development aid: where the remote points (picture coordinates) from a frame on.
     points: Vec<(u64, [f32; 2])>,
+    /// Development aid: where the Nunchuk stick is held from a frame on.
+    sticks: Vec<(u64, [f32; 2])>,
     /// Development aid: print the graphics commands of these frames.
     trace_gx: Option<std::ops::RangeInclusive<u64>>,
+    /// `--aspect`: the picture's aspect ratio, over the settings file's.
+    aspect: Option<f64>,
+    /// `--window`: a framed window of this client size in pixels, over the settings file's mode.
+    window: Option<(u32, u32)>,
+    /// Development aid: print the layout panes' placement in this frame.
+    trace_panes: Option<std::ops::RangeInclusive<u64>>,
 }
 
 /// When a scripted press happens.
@@ -68,14 +80,30 @@ fn parse_options() -> Result<Options, String> {
         mute: false,
         sound: false,
         dump_audio: None,
-        render: sb4_render::Settings { scale: 3, vsync: false, dump: None },
+        render: sb4_render::Settings {
+            aspect: widescreen::NATIVE_ASPECT,
+            scale: 1.0,
+            anisotropy: 1,
+            texture_filter: sb4_settings::TextureFilter::Game,
+            msaa: 1,
+            vsync: false,
+            interpolate: true,
+            frame_cap: sb4_settings::FramerateCap::Uncapped,
+            frame_cap_custom: 144,
+            dump: None,
+        },
+        scale: None,
         vk_validation: false,
         settings: None,
         presses: Vec::new(),
         points: Vec::new(),
+        sticks: Vec::new(),
         trace_gx: None,
+        aspect: None,
+        window: None,
+        trace_panes: None,
     };
-    let (mut dump_every, mut dump_from) = (60, 0);
+    let (mut dump_every, mut dump_from, mut dump_blend) = (60, 0, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -86,21 +114,39 @@ fn parse_options() -> Result<Options, String> {
             "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--press" => options.presses.push(parse_press(&value()?)?),
             "--point" => options.points.push(parse_point(&value()?)?),
+            "--stick" => options.sticks.push(parse_stick(&value()?)?),
             "--headless" => options.headless = true,
             "--mute" => options.mute = true,
             "--sound" => options.sound = true,
             "--dump-audio" => options.dump_audio = Some(PathBuf::from(value()?)),
             "--scale" => {
-                options.render.scale = value()?.parse().map_err(|_| "--scale takes a whole number from 1 to 8".to_string())?
+                let text = value()?;
+                let scale = text.parse::<f32>().ok().filter(|s| (0.25..=8.0).contains(s));
+                options.scale = Some(scale.ok_or(format!("--scale takes a number from 0.25 to 8 (times the picture's size on screen), not {text}"))?);
             }
             "--vsync" => options.render.vsync = true,
             "--dump-frames" => {
-                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0 })
+                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, blend: None })
             }
             "--dump-every" => dump_every = value()?.parse().map_err(|_| "--dump-every takes a frame count".to_string())?,
             "--dump-from" => dump_from = value()?.parse().map_err(|_| "--dump-from takes a frame number".to_string())?,
+            "--dump-blend" => {
+                let text = value()?;
+                let t = text.parse::<f32>().ok().filter(|t| (0.0..=1.0).contains(t));
+                dump_blend = Some(t.ok_or(format!("--dump-blend takes a share from 0 to 1, not {text}"))?);
+            }
             "--vk-validation" => options.vk_validation = true,
-            "--trace-gx" => options.trace_gx = Some(parse_frames(&value()?)?),
+            "--trace-gx" => options.trace_gx = Some(parse_frames(&value()?).map_err(|e| format!("--trace-gx {e}"))?),
+            "--aspect" => options.aspect = Some(parse_aspect(&value()?)?),
+            "--window" => {
+                let text = value()?;
+                let size = text.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
+                options.window = Some(
+                    size.filter(|&(w, h)| (320..=16384).contains(&w) && (240..=16384).contains(&h))
+                        .ok_or(format!("--window takes a size like 1280x720, not {text}"))?,
+                );
+            }
+            "--trace-panes" => options.trace_panes = Some(parse_frames(&value()?).map_err(|e| format!("--trace-panes {e}"))?),
             "-v" => options.verbosity = 2,
             "-vv" => options.verbosity = 3,
             "-q" => options.verbosity = 0,
@@ -110,25 +156,38 @@ fn parse_options() -> Result<Options, String> {
     if let Some(dump) = options.render.dump.as_mut() {
         dump.every = dump_every.max(1);
         dump.from = dump_from;
+        dump.blend = dump_blend;
+    } else if dump_blend.is_some() {
+        return Err("--dump-blend goes with --dump-frames".into());
     }
     // Without a window no frame is shown, so these would silently do nothing.
     if options.headless {
-        if options.trace_gx.is_some() || options.render.dump.is_some() {
-            return Err("--trace-gx and --dump-frames need the window: leave out --headless".into());
+        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() {
+            return Err("--trace-gx, --trace-panes and --dump-frames need the window: leave out --headless".into());
         }
         if options.presses.iter().any(|(when, _)| matches!(when, When::Frame(_))) {
             return Err("presses at a frame (<button>@f<frame>) need the window: leave out --headless".into());
         }
-        if !options.points.is_empty() {
-            return Err("--point needs the window: leave out --headless".into());
+        if !options.points.is_empty() || !options.sticks.is_empty() {
+            return Err("--point and --stick need the window: leave out --headless".into());
         }
     }
     Ok(options)
 }
 
+/// `<width>:<height>` (as in `21:9`) or a ratio (as in `2.39`).
+fn parse_aspect(text: &str) -> Result<f64, String> {
+    let bad = || format!("--aspect takes a ratio like 21:9 or 2.39, not {text}");
+    let ratio = match text.split_once(':') {
+        Some((w, h)) => w.trim().parse::<f64>().map_err(|_| bad())? / h.trim().parse::<f64>().map_err(|_| bad())?,
+        None => text.trim().parse::<f64>().map_err(|_| bad())?,
+    };
+    if ratio.is_finite() && (0.5..=10.0).contains(&ratio) { Ok(ratio) } else { Err(bad()) }
+}
+
 /// `<frame>` or `<first>-<last>`, frames counting from 1.
 fn parse_frames(text: &str) -> Result<std::ops::RangeInclusive<u64>, String> {
-    let bad = || format!("--trace-gx takes a frame or a range of frames like 600-602, not {text}");
+    let bad = || format!("takes a frame or a range of frames like 600-602, not {text}");
     let (first, last) = text.split_once('-').unwrap_or((text, text));
     let (first, last): (u64, u64) = (first.parse().map_err(|_| bad())?, last.parse().map_err(|_| bad())?);
     if first == 0 || last < first {
@@ -180,17 +239,24 @@ fn parse_point(text: &str) -> Result<(u64, [f32; 2]), String> {
     Ok((frame, [coord(x)?, coord(y)?]))
 }
 
-/// Points the scripted remote where `points` say when their frames are shown.
-fn script_points(points: &[(u64, [f32; 2])], shown: Arc<AtomicU64>) {
-    let mut points = points.to_vec();
-    points.sort_by_key(|&(frame, _)| frame);
+/// `<x>,<y>@f<frame>`: from that frame on, the Nunchuk stick is held at (x, y), each from -1
+/// to 1 (x right, y up); `0,0` lets go.
+fn parse_stick(text: &str) -> Result<(u64, [f32; 2]), String> {
+    parse_point(text).map_err(|_| format!("--stick takes <x>,<y>@f<frame> with x and y from -1 to 1 (x right, y up), not {text}"))
+}
+
+/// Moves the scripted remote's pointer or stick (`what`, by `apply`) to where `script` says
+/// when their frames are shown.
+fn script_positions(script: &[(u64, [f32; 2])], shown: Arc<AtomicU64>, what: &'static str, apply: fn([f32; 2])) {
+    let mut script = script.to_vec();
+    script.sort_by_key(|&(frame, _)| frame);
     std::thread::spawn(move || {
-        for (frame, at) in points {
+        for (frame, at) in script {
             while shown.load(Ordering::Relaxed) < frame {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            sb4_input::point(Some(at));
-            eprintln!("[input] scripted pointer at {},{} from frame {frame}", at[0], at[1]);
+            apply(at);
+            eprintln!("[input] scripted {what} at {},{} from frame {frame}", at[0], at[1]);
         }
     });
 }
@@ -299,7 +365,7 @@ fn find_nand(given: Option<PathBuf>) -> PathBuf {
 /// `--dump-audio`'s file.
 /// The game mixes music and effects together, so their separate volumes cannot apply.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<(), String> {
-    let scripted = (!options.presses.is_empty() || !options.points.is_empty()) && !options.sound;
+    let scripted = (!options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty()) && !options.sound;
     let silent = options.mute || options.headless || scripted;
     let output = if silent {
         None
@@ -344,7 +410,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--point <x>,<y>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <1-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-blend <0-1>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -364,10 +430,23 @@ fn main() -> ExitCode {
     };
     sb4_input::configure(settings.input.clone());
     let shown = Arc::new(AtomicU64::new(0));
-    if !options.presses.is_empty() || !options.points.is_empty() {
+    if !options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() {
         sb4_input::scripted_only();
         script_presses(&options.presses, shown.clone());
-        script_points(&options.points, shown.clone());
+        script_positions(&options.points, shown.clone(), "pointer", |at| sb4_input::point(Some(at)));
+        script_positions(&options.sticks, shown.clone(), "stick", sb4_input::stick);
+    }
+    if let Some(frames) = options.trace_panes.clone() {
+        let shown = shown.clone();
+        std::thread::spawn(move || {
+            // The game builds a frame while the one before it is shown.
+            for (until, on) in [(frames.start().saturating_sub(1), true), (*frames.end(), false)] {
+                while shown.load(Ordering::Relaxed) < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                widescreen::trace(on);
+            }
+        });
     }
 
     let disc = match find_disc(options.disc.as_deref(), &settings.game) {
@@ -439,13 +518,40 @@ fn main() -> ExitCode {
         });
     }
 
+    // The picture's shape: `--aspect`, else the settings' choice; "auto" takes the window's.
+    let fixed_aspect = options.aspect.or(match settings.display.aspect_ratio {
+        sb4_settings::AspectRatio::Auto => None,
+        _ => Some(f64::from(settings.display.aspect(1, 1))),
+    });
+
     // The window belongs to this (the process's main) thread; the guest runs on its own.
     let display = if options.headless {
         None
     } else {
         let render_options = sb4_render::Options {
             title: "Starship".into(),
-            settings: options.render.clone(),
+            settings: sb4_render::Settings {
+                aspect: fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT),
+                scale: options.scale.unwrap_or(settings.graphics.internal_scale),
+                vsync: options.render.vsync || settings.graphics.vsync,
+                anisotropy: settings.graphics.anisotropy,
+                texture_filter: settings.graphics.texture_filter,
+                msaa: settings.graphics.msaa,
+                interpolate: settings.graphics.frame_interpolation,
+                frame_cap: settings.graphics.framerate_cap,
+                frame_cap_custom: settings.graphics.framerate_custom,
+                ..options.render.clone()
+            },
+            aspect_from_window: fixed_aspect.is_none(),
+            display: match options.window {
+                Some((width, height)) => sb4_settings::DisplaySettings {
+                    window_mode: sb4_settings::WindowMode::Windowed,
+                    width,
+                    height,
+                    ..settings.display.clone()
+                },
+                None => settings.display.clone(),
+            },
             validation: options.vk_validation,
         };
         match sb4_render::create(render_options) {
@@ -465,6 +571,10 @@ fn main() -> ExitCode {
             }
         }
     };
+
+    // The game reads its layout width while it starts, so this comes before it runs.
+    let aspect = display.as_ref().map_or(fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT), |d| d.aspect());
+    widescreen::configure(&mem, aspect, settings.display.hud == sb4_settings::HudPlacement::Edges);
 
     let entry = dol.entry;
     let guest = std::thread::Builder::new()

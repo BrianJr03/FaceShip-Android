@@ -131,8 +131,11 @@ pub struct Swapchain {
     pub handle: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
     pub extent: vk::Extent2D,
+    pub mode: vk::PresentModeKHR,
     /// Signalled when rendering to image i is done; waited on by presentation.
     pub rendered: Vec<vk::Semaphore>,
+    /// How many images have been presented, each given its number as its present id.
+    pub presented: u64,
 }
 
 pub struct Gpu {
@@ -146,6 +149,8 @@ pub struct Gpu {
     pub queue_family: u32,
     pub swapchain_fn: ash::khr::swapchain::Device,
     pub push_fn: ash::khr::push_descriptor::Device,
+    /// Waiting until a presented image is on screen, if the GPU offers it.
+    pub present_wait: Option<ash::khr::present_wait::Device>,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub limits: vk::PhysicalDeviceLimits,
     pub wide_lines: bool,
@@ -230,6 +235,16 @@ impl Gpu {
             }
         }
 
+        // Present ids and waiting for them, to tie the frame rate to the screen with vsync on
+        // where FIFO presentation alone does not (some drivers' windowed presentation).
+        let mut id_features = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+        let mut wait_features = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+        if has(ash::khr::present_id::NAME) && has(ash::khr::present_wait::NAME) {
+            let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut id_features).push_next(&mut wait_features);
+            unsafe { instance.get_physical_device_features2(physical, &mut query) };
+        }
+        let present_wait = id_features.present_id == vk::TRUE && wait_features.present_wait == vk::TRUE;
+
         let wide_lines = supported.wide_lines == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .logic_op(true)
@@ -240,16 +255,23 @@ impl Gpu {
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&priorities)];
-        let device_exts = [ash::khr::swapchain::NAME.as_ptr(), ash::khr::push_descriptor::NAME.as_ptr()];
-        let info = vk::DeviceCreateInfo::default()
+        let mut device_exts = vec![ash::khr::swapchain::NAME.as_ptr(), ash::khr::push_descriptor::NAME.as_ptr()];
+        let mut id_on = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+        let mut wait_on = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+        let mut info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
-            .enabled_extension_names(&device_exts)
             .enabled_features(&features)
             .push_next(&mut features13);
+        if present_wait {
+            device_exts.extend([ash::khr::present_id::NAME.as_ptr(), ash::khr::present_wait::NAME.as_ptr()]);
+            info = info.push_next(&mut id_on).push_next(&mut wait_on);
+        }
+        let info = info.enabled_extension_names(&device_exts);
         let device = unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?;
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let swapchain_fn = ash::khr::swapchain::Device::new(&instance, &device);
         let push_fn = ash::khr::push_descriptor::Device::new(&instance, &device);
+        let present_wait = present_wait.then(|| ash::khr::present_wait::Device::new(&instance, &device));
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
 
         Ok(Gpu {
@@ -263,6 +285,7 @@ impl Gpu {
             queue_family,
             swapchain_fn,
             push_fn,
+            present_wait,
             memory,
             limits: props.limits,
             wide_lines,
@@ -329,7 +352,7 @@ impl Gpu {
             .map(|_| unsafe { self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) })
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(vk_err("create semaphore"))?;
-        Ok(Swapchain { handle, images, extent, rendered })
+        Ok(Swapchain { handle, images, extent, mode, rendered, presented: 0 })
     }
 
     pub fn destroy_swapchain(&self, s: &Swapchain) {
@@ -350,13 +373,28 @@ impl Gpu {
         usage: vk::ImageUsageFlags,
         aspect: vk::ImageAspectFlags,
     ) -> Result<Image> {
+        self.create_multisampled_image(alloc, format, extent, levels, vk::SampleCountFlags::TYPE_1, usage, aspect)
+    }
+
+    /// As [`Gpu::create_image`], with `samples` samples a pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_multisampled_image(
+        &self,
+        alloc: &mut Allocator,
+        format: vk::Format,
+        extent: vk::Extent2D,
+        levels: u32,
+        samples: vk::SampleCountFlags,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+    ) -> Result<Image> {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
             .extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 })
             .mip_levels(levels)
             .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
@@ -409,13 +447,14 @@ impl Gpu {
 
     /// Makes sure `b` holds at least `size` bytes, replacing it (contents lost) if not. Only
     /// call while the GPU is not using it.
-    pub fn ensure_host_buffer(&self, b: &mut HostBuffer, size: u64, usage: vk::BufferUsageFlags) -> Result<()> {
+    /// Makes `b` hold at least `size` bytes; whether it had to be replaced (its contents gone).
+    pub fn ensure_host_buffer(&self, b: &mut HostBuffer, size: u64, usage: vk::BufferUsageFlags) -> Result<bool> {
         if b.size >= size {
-            return Ok(());
+            return Ok(false);
         }
         self.destroy_host_buffer(b);
         *b = self.create_host_buffer(size.next_power_of_two().max(1 << 20), usage)?;
-        Ok(())
+        Ok(true)
     }
 }
 
