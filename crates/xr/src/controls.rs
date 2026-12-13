@@ -7,7 +7,7 @@
 //! second puts the view straight again.
 //!
 //! The PC port's own menus read them as menus are read: either stick to move, A or X to choose,
-//! B or Y to go back; both sticks pressed together (held) open the VR options.
+//! B or Y to go back; both sticks pressed together (held) open the settings menu.
 
 use crate::screen::Screen;
 use openxr as xr;
@@ -290,7 +290,7 @@ impl Controls {
         }
         let [left, right] = buttons;
         let [l_held, r_held] = self.held;
-        // Both sticks pressed together open the VR options: not 1 and 2 for the game.
+        // Both sticks pressed together open the settings menu: not 1 and 2 for the game.
         let options = left[3] && right[3];
         let mut set = |on: bool, bit: u32| {
             if on {

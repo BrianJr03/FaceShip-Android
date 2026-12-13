@@ -465,6 +465,35 @@ impl Pads {
     pub fn take_pressed(&mut self) -> Option<GamepadBind> {
         self.pressed.take()
     }
+}
+
+/// The settings screen's binding prompt takes its presses from here.
+impl sb4_look::settings::PadPresses for Pads {
+    fn clear_pressed(&mut self) {
+        Pads::clear_pressed(self);
+    }
+
+    fn take_pressed(&mut self) -> Option<GamepadBind> {
+        Pads::take_pressed(self)
+    }
+}
+
+/// The Controls page shows this gamepad.
+impl sb4_look::settings::Pad for Pads {
+    fn name(&self) -> Option<String> {
+        Pads::name(self)
+    }
+
+    fn stick(&self, left: bool) -> (f32, f32) {
+        Pads::stick(self, left)
+    }
+
+    fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        Pads::is_held(self, bind, threshold)
+    }
+}
+
+impl Pads {
 
     /// Forgets any press that happened before a capture prompt opened.
     pub fn clear_pressed(&mut self) {

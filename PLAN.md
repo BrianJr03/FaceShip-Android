@@ -82,6 +82,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 | `crates/audio` | The game's DSP audio program run at a high level (voice decoding, resampling, volume ramps, main and reverb mixes) and sound output through WASAPI |
 | `crates/input` | Wii Remote buttons, pointer (mouse or right stick), motion shake, Nunchuk stick |
 | `crates/settings` | The settings schema shared by the launcher and the runtime |
+| `crates/look` | The launcher's look and its settings screen, drawn with egui from the game's own files: shared by the launcher and the game's settings menu |
 | `tools/sb4` | Command-line tool: `info`, `extract`, `disasm`, `analyze`, `recompile` |
 | `launcher` | The launcher application |
 
@@ -395,6 +396,60 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   binding, deadzones.
 
 The launcher starts the game executable with `--settings <path>` and stays out of the way.
+
+## Settings menu in the game
+
+F2, or both sticks pressed and held a moment, opens the launcher's settings screen over the
+darkened game: the same menu of pages down the left under the game's logo, the open page in
+its window on the right, the button hints at the foot. It is not a copy: the screen, its pages
+and the prompt that takes a key or button for a binding are one piece of code
+(`crates/look/src/settings.rs`, with the rows, lists and the VR page in `page.rs`) that the
+launcher draws over its sky and the game over its own picture
+(`crates/render/src/settings_menu.rs`), laid out with egui as the launcher lays it out at
+1280x720 (wider for a wider picture) and painted by the renderer (`painter.rs`) as the
+launcher's egui renderer paints it. The look is read from the game's files on a thread of its
+own (`assets::load_menu`: the fonts, the logo, the window pieces and one world sky for the
+Display page's preview; the HD pack's copies when it is on), with the launcher's look
+overrides.
+
+- **Pages.** In a normal game: Display, Graphics, Audio and Controls, every option the
+  launcher's pages have. The VR page is offered only while the game is played in a headset,
+  where the menu opens on it (see *VR theater mode*); a normal game never shows it.
+- **Working it.** Up and down choose, left and right change, A, Enter or Space selects (steps
+  into a page, opens a list, asks for a binding), B, Escape or Backspace goes back: out of a
+  list, then from the page to the menu of pages, then out of the menu; the Back item and F2
+  close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
+  taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
+  open the game hears nothing, nor does it hear the press that closed it. In-game menu
+  sounds are not played yet, so Audio's "Play a Sound" is greyed there.
+- **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
+  interpolation and the FPS counter (the window's pacing and overlay), internal resolution
+  (the render target is made again), anisotropic and texture filtering (the samplers are made
+  again, `Renderer::set_quality`), HUD placement (the layout hooks read it every frame),
+  master volume (ramped over about 10 ms), the sound output device (opened on a thread of
+  its own while the old one plays on), every control setting and binding
+  (`sb4_input::configure`), and in a headset the VR settings as before.
+- **What waits for the next start**, each saying so in the launcher's orange note under the
+  option while it differs from what the game started with: window mode, monitor, resolution
+  and refresh rate (the window and its display mode are made once), aspect ratio (the game
+  reads its layout width while it sets up its cameras and layouts, and the wipe models are
+  widened once), anti-aliasing (the render targets and every pipeline are made for one sample
+  count), HD textures (the pack is found and its keys handed to the texture cache at start).
+  Music and effects volume and the launcher's music switch are saved for the launcher: the
+  game's music and effects reach the PC already mixed together.
+- **Saving.** A change is written to the settings file at once (changes that follow each
+  other within 100 ms, a slider being dragged, are written together, and whatever is left
+  when the menu closes or the game ends; a write that fails is tried again a second later).
+  Only the values changed are written, into the file
+  as it is then (`Settings::apply_changes`), so everything else in it stays. An open launcher
+  looks at the file once a second and takes in each page the game changed, unless that page
+  has unsaved changes of its own (`State::follow_disk`). The menu opens on the file as it is
+  then, with the FPS counter as F3 left it.
+- **Development aids**: `SB4_MENU=<page>` opens the menu at the start on that page
+  (`display`, `graphics`, `audio`, `controls`); `SB4_MENU_KEYS=<seconds>:<press>,...` makes
+  presses (`up down left right accept back`) once the menu has been open that long, for frame
+  dumps of it being worked in runs where the keyboard is not read; `SB4_VR_MENU=1` opens the
+  menu as a headset has it, with the VR page, without one.
 
 ## Phases
 
@@ -780,21 +835,18 @@ usual.
   and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
   controller points whenever it aims at the screen, and the mouse or right stick points otherwise
   (`crates/xr/src/controls.rs` has the layout).
-- **VR options in the game** (`crates/render/src/vr_menu.rs`): the launcher's own VR page, in its
-  settings window, with its look: the same code (`crates/look`, shared with the launcher), the
-  game's fonts, frames and pictures (the HD pack's copies when it is on) and the launcher's look
-  overrides, laid out with egui as the launcher lays it out at 1280x720 and painted by the
-  renderer (`crates/render/src/painter.rs`) as the launcher's egui renderer paints it. F2, or both
-  sticks pressed and held a moment (a gamepad's, or controllers with a click on both sticks:
-  Touch, Index, Windows Mixed Reality; not Vive wands or the simple controller), opens them over the game
-  on the screen and in the window: VR mode (from the next start), place, screen width (with the
-  degrees of view it fills), distance, curve, position (recenter), resolution per eye and Reset
-  This Page (the defaults, VR mode kept). Up and down choose, left and right change, A, Enter or X
-  selects (and opens a list), B, Escape or Y closes a list, then the options; the mouse clicks,
-  drags and scrolls them in the window. In-game sounds are not played yet. While they are open
-  the game hears nothing, nor does it hear the press that closed them. Changes take effect at once and are written to the settings file, keeping
-  everything else in it; an open launcher takes them in rather than writing its own back.
+- **VR options in the game**: a page of the game's settings menu (see *Settings menu in the
+  game*) that only a game played in a headset has; a normal game's menu never shows it. There
+  F2, or both sticks pressed and held a moment (a gamepad's, or controllers with a click on
+  both sticks: Touch, Index, Windows Mixed Reality; not Vive wands or the simple controller),
+  opens the menu on the headset's screen and in the window, on the VR page at the place: VR
+  mode (from the next start), place, screen width (with the degrees of view it fills),
+  distance, curve, position (recenter), resolution per eye and Reset This Page (the defaults,
+  VR mode kept). The headset's controllers work it as the keys do (A or X selects, B or Y
+  goes back: from the page to the menu of pages, where the other pages are, then out).
+  Changes take effect at once and are written to the settings file as the menu's other
+  changes are.
 - **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
   headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
   `SB4_VR_TRACE=<first>-<last>` traces the room's own frames in that range; `SB4_VR_MENU=1` opens
-  the VR options at the start, for frame dumps.
+  the settings menu at the start as a headset has it (on the VR page), for frame dumps.

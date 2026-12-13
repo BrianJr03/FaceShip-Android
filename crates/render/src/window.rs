@@ -17,12 +17,13 @@ use crate::interpolate::Pairing;
 use crate::overlay::Overlay;
 use crate::renderer::Renderer;
 use crate::vr::Vr;
-use crate::vr_menu::{Effect, LookFiles, Pointer, Shape, VrMenu};
+use crate::settings_menu::{Effect, LookFiles, Pointer, Running, Script, SettingsMenu, Shape, World, frame_interval};
 use crate::{Options, QUEUE, placement, titlebar};
 use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
 use sb4_input::Nav;
-use sb4_settings::{FramerateCap, VrSettings, WindowMode};
+use sb4_look::settings::Tab;
+use sb4_settings::{Settings, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -63,7 +64,7 @@ struct App {
     in_vr: bool,
     /// Development aid: the theater room drawn without a headset, see [`Preview`].
     preview: Option<Preview>,
-    /// The VR options inside the game.
+    /// The settings menu inside the game.
     menu: Menu,
 }
 
@@ -122,74 +123,141 @@ impl Preview {
     }
 }
 
-/// The VR options inside the game (see [`crate::vr_menu`]), opened with F2 or by holding both
-/// sticks pressed: what changes is in effect at once in the headset, and saved to the settings
-/// file (VR mode itself turns on or off at the next start).
+/// The settings menu inside the game (see [`crate::settings_menu`]), opened with F2 or by
+/// holding both sticks pressed: what changes is in effect at once where the running game can
+/// change it, and saved to the settings file (the rest is for the next start, and the menu
+/// says so).
 struct Menu {
-    menu: VrMenu,
-    /// The settings file, and its VR settings as last read or written (in a headset, the
-    /// session's are the ones in effect).
+    menu: SettingsMenu,
+    /// The settings file, and its settings as last read or changed here: what the menu opens
+    /// on (with, in a headset, the session's VR settings, the ones in effect).
     file: Option<std::path::PathBuf>,
-    settings: VrSettings,
+    settings: Settings,
     /// Closed with a button still held: the game hears nothing until it is let go, so the
     /// press that closed the menu does not reach the game too.
     quiet: bool,
     /// When the controls are next read (at most every [`MENU_POLL`]: the window's loop runs far
     /// more often at an uncapped frame rate).
     next_poll: Instant,
+    /// The program around the window: it applies what is its own, and knows the sound.
+    host: Option<std::sync::Arc<dyn crate::MenuHost>>,
+    audio_devices: Vec<String>,
+    audio_status: (bool, String),
+    /// When the sound's state is next asked for.
+    next_status: Instant,
+    /// What the frame-rate cap is worked out from, and whether frame dumps set the pace.
+    refresh_rate: Option<u32>,
+    in_vr: bool,
+    dumping: bool,
+    /// A change not yet written to the file: the settings before it and after it. Changes
+    /// that follow each other closely (a slider being dragged) are written together.
+    unsaved: Option<(Settings, Settings)>,
+    /// When the file is next written, if there is something to write; and whether the last
+    /// try failed (it is tried again, and said once).
+    next_save: Instant,
+    save_failed: bool,
+    /// Development aid, `SB4_MENU_KEYS`: presses to make, each so long after the menu first
+    /// opened; and when that was.
+    script: Script,
+    script_start: Option<Instant>,
 }
 
-/// How often the VR options read the controls.
+/// How often the settings menu reads the controls.
 const MENU_POLL: Duration = Duration::from_millis(5);
+/// Changes made in the menu are written to the settings file at most this often while they
+/// keep coming, and when the menu closes.
+const MENU_SAVE: Duration = Duration::from_millis(100);
+/// A write that failed (the launcher was writing the file just then) is tried again after this.
+const MENU_SAVE_AGAIN: Duration = Duration::from_secs(1);
+/// How often the menu asks how the sound is doing while it is open.
+const MENU_STATUS: Duration = Duration::from_millis(250);
 
 impl Menu {
-    fn new(options: &Options, in_vr: bool, max_texture_side: usize) -> Menu {
+    fn new(options: &Options, in_vr: bool, max_texture_side: usize, refresh_rate: Option<u32>) -> Menu {
         let file = options.settings_file.clone();
-        let settings = file.as_deref().and_then(|f| sb4_settings::Settings::load_from(f).ok()).map(|s| s.vr).unwrap_or_default();
+        let settings = file.as_deref().and_then(|f| Settings::load_from(f).ok()).unwrap_or_default();
         // The launcher's look, from the same files and overrides the launcher reads.
         let overrides = match &file {
             Some(f) => sb4_look::assets::ThemeOverrides::load(&f.with_file_name(sb4_look::assets::THEME_FILE_NAME)),
             None => sb4_look::assets::ThemeOverrides::default(),
         };
         let look = LookFiles { files: options.game_files.clone(), hd_pack: options.settings.hd_pack.clone(), overrides };
-        let menu = VrMenu::new(in_vr, Some(look), max_texture_side);
-        let mut menu = Menu { menu, file, settings, quiet: false, next_poll: Instant::now() };
-        // Development aid: open from the start, to see it in frame dumps.
-        if std::env::var_os("SB4_VR_MENU").is_some() {
+        // The VR page is for the headset alone. Development aid, `SB4_VR_MENU`: the menu as
+        // the headset has it, without one, and open from the start, to see it in frame dumps.
+        let as_headset = std::env::var_os("SB4_VR_MENU").is_some();
+        let running = Running { settings: settings.clone(), vr_page: in_vr || as_headset, in_headset: in_vr, hd_pack: options.hd_pack_built };
+        let menu = SettingsMenu::new(running, Some(look), max_texture_side);
+        let now = Instant::now();
+        let mut menu = Menu {
+            menu,
+            file,
+            settings,
+            quiet: false,
+            next_poll: now,
+            host: options.menu_host.as_ref().map(|host| host.0.clone()),
+            audio_devices: Vec::new(),
+            audio_status: (false, String::new()),
+            next_status: now,
+            refresh_rate,
+            in_vr,
+            dumping: options.settings.dump.is_some(),
+            unsaved: None,
+            next_save: now,
+            save_failed: false,
+            script: std::env::var("SB4_MENU_KEYS").map(|text| Script::new(&text)).unwrap_or_default(),
+            script_start: None,
+        };
+        // Development aid, `SB4_MENU=<page>`: open from the start on that page (`display`,
+        // `graphics`, `audio`, `controls`; anything else: the first).
+        let page = std::env::var("SB4_MENU").ok();
+        if let Some(tab) = page.as_deref().and_then(Tab::from_name) {
+            menu.menu.start_on(tab);
+        }
+        if as_headset || page.is_some() {
             menu.menu.toggle(&menu.settings.clone());
         }
         menu
     }
 
-    /// The settings in effect: the headset's, or else the file's as it is now (the launcher may
-    /// have changed it).
-    fn current(&mut self, vr: Option<&Vr>) -> VrSettings {
+    /// As the menu opens: takes the settings file as it is now (the launcher may have changed
+    /// it) with what is in effect where the file is not what counts: in a headset the
+    /// session's VR settings, and the FPS counter as F3 left it; and asks which sound devices
+    /// there are.
+    fn refresh(&mut self, vr: Option<&Vr>, renderer: &Renderer) {
+        if let Some(read) = self.file.as_deref().and_then(|f| Settings::load_from(f).ok()) {
+            self.settings = read;
+        }
         if let Some(vr) = vr {
-            return vr.settings.clone();
+            self.settings.vr = vr.settings.clone();
         }
-        if !self.menu.is_open() {
-            if let Some(read) = self.file.as_deref().and_then(|f| sb4_settings::Settings::load_from(f).ok()) {
-                self.settings = read.vr;
-            }
+        self.settings.graphics.performance_overlay = renderer.overlay_mode();
+        if let Some(host) = &self.host {
+            self.audio_devices = host.audio_devices();
+            self.audio_status = host.audio_status();
         }
-        self.settings.clone()
     }
 
     /// F2: opens or closes it.
-    fn toggle(&mut self, vr: Option<&Vr>) {
-        let current = self.current(vr);
+    fn toggle(&mut self, vr: Option<&mut Vr>, renderer: &Renderer) {
         let was_open = self.menu.is_open();
-        self.menu.toggle(&current);
-        // Closed: the game hears nothing of what is still held.
-        self.quiet |= was_open && !self.menu.is_open();
+        if !was_open && !self.menu.is_pending() {
+            self.refresh(vr.as_deref(), renderer);
+        }
+        self.menu.toggle(&self.settings);
+        if was_open {
+            // Closed: what it changed is written now, and the game hears nothing of what is
+            // still held.
+            self.save(vr);
+            self.quiet = true;
+        }
         // Drawn (or hidden) at the next step, straight away.
         self.next_poll = Instant::now();
         sb4_input::menu_open(self.menu.is_open() || self.quiet);
     }
 
     /// Reads what is held (with the headset's controllers' `vr_nav`) and the mouse, does what
-    /// they ask, and gives the renderer the page to show.
-    fn step(&mut self, renderer: &mut Renderer, mut vr: Option<&mut Vr>, vr_nav: Nav) {
+    /// they ask, and gives the renderer the screen to show.
+    fn step(&mut self, renderer: &mut Renderer, mut vr: Option<&mut Vr>, vr_nav: Nav, pace: &mut Pace) {
         let now = Instant::now();
         if now < self.next_poll {
             return;
@@ -198,29 +266,50 @@ impl Menu {
         for pointer in MENU_POINTER.with(|p| std::mem::take(&mut *p.borrow_mut())) {
             self.menu.pointer(pointer);
         }
-        let nav = sb4_input::nav().or(vr_nav);
         let was_open = self.menu.is_open();
-        // Only read the file for opening when there is something that could open it.
-        let opening = self.menu.is_open() || self.menu.is_pending() || nav.both_sticks;
-        let current = if opening { self.current(vr.as_deref()) } else { self.settings.clone() };
+        if was_open && self.script_start.is_none() {
+            self.script_start = Some(now);
+        }
+        let scripted = self.script_start.map_or(Nav::default(), |start| self.script.nav(now.duration_since(start), now));
+        let nav = sb4_input::nav().or(vr_nav).or(scripted);
+        // The Controls page shows what is held; the Audio page how the sound is doing.
+        let (held, pad) = if was_open { (sb4_input::held(), sb4_input::pad()) } else { (Vec::new(), None) };
+        if was_open
+            && now >= self.next_status
+            && let Some(host) = &self.host
+        {
+            self.next_status = now + MENU_STATUS;
+            self.audio_status = host.audio_status();
+        }
         // Laid out for the sharpest place it is drawn: the window or the headset's screen.
         let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0) as f32;
         let pixels_per_point = renderer.menu_pixels_per_point().unwrap_or(1.0);
-        let update = self.menu.update(nav, now, &current, Shape { aspect, pixels_per_point });
+        let world = World {
+            current: &self.settings,
+            shape: Shape { aspect, pixels_per_point },
+            held: &held,
+            pad,
+            audio_devices: &self.audio_devices,
+            audio_status: (self.audio_status.0, &self.audio_status.1),
+        };
+        let update = self.menu.update(nav, now, &world);
         if let Some(frame) = update.frame {
             renderer.set_menu(frame);
         }
+        // Opened by itself (both sticks held long enough, or its look was read at last): it
+        // works on the settings as they are now, before anything in it is changed.
+        if !was_open && self.menu.is_open() {
+            self.refresh(vr.as_deref(), renderer);
+            self.menu.set_current(&self.settings);
+        }
         for effect in update.effects {
             match effect {
-                Effect::Changed(new) => {
-                    if let Some(vr) = vr.as_deref_mut() {
-                        vr.apply(new.clone(), renderer);
-                    }
-                    self.save(&new);
-                    if let Some(vr) = vr.as_deref_mut() {
-                        vr.saw_settings_file();
-                    }
-                    self.settings = new;
+                Effect::Changed { before, after } => {
+                    self.apply(&before, &after, renderer, vr.as_deref_mut(), pace);
+                    // Written with the changes that follow closely: from before the first.
+                    let from = self.unsaved.take().map_or(*before, |(first, _)| first);
+                    self.settings = *after;
+                    self.unsaved = Some((from, self.settings.clone()));
                 }
                 Effect::Recenter => {
                     if let Some(vr) = vr.as_deref_mut() {
@@ -228,6 +317,9 @@ impl Menu {
                     }
                 }
             }
+        }
+        if self.unsaved.is_some() && ((was_open && !self.menu.is_open()) || now >= self.next_save) {
+            self.save(vr.as_deref_mut());
         }
         // Closing it, or holding both sticks to open or close it: the game hears none of that
         // hold, nor the buttons let go after it.
@@ -242,21 +334,90 @@ impl Menu {
         MENU_SHOWN.with(|m| m.set(self.menu.is_open()));
     }
 
-    /// Writes `vr` into the settings file, keeping everything else in it as it is.
-    fn save(&self, vr: &VrSettings) {
-        let Some(file) = &self.file else { return };
-        let mut settings = match sb4_settings::Settings::load_from(file) {
-            Ok(settings) => settings,
-            Err(_) if !file.exists() => sb4_settings::Settings::default(),
-            Err(e) => {
-                eprintln!("[vr] the VR options were not saved: the settings file could not be read: {e}");
-                return;
-            }
-        };
-        settings.vr = vr.clone();
-        if let Err(e) = settings.save_to(file) {
-            eprintln!("[vr] the VR options were not saved: {e}");
+    /// Puts in effect what of a change the running game can take: the controls, the frame-rate
+    /// cap, vsync and frames between the game's own, the FPS counter, the internal resolution
+    /// and the filtering here; in a headset the VR settings; the HUD's placement and the sound
+    /// through the program around the window. The window's mode, monitor and size, the aspect
+    /// ratio, anti-aliasing and the HD textures are fixed when the game starts.
+    fn apply(&mut self, before: &Settings, after: &Settings, renderer: &mut Renderer, vr: Option<&mut Vr>, pace: &mut Pace) {
+        if after.vr != before.vr
+            && let Some(vr) = vr
+        {
+            vr.apply(after.vr.clone(), renderer);
         }
+        if after.input != before.input {
+            sb4_input::configure(after.input.clone());
+        }
+        let (now, was) = (&after.graphics, &before.graphics);
+        if now.performance_overlay != was.performance_overlay {
+            renderer.set_overlay(now.performance_overlay);
+        }
+        if (now.internal_scale, now.anisotropy, now.texture_filter) != (was.internal_scale, was.anisotropy, was.texture_filter)
+            && let Err(e) = renderer.set_quality(now.internal_scale, now.anisotropy, now.texture_filter)
+        {
+            eprintln!("[menu] the new filtering could not be put in effect: {e}");
+        }
+        // In a headset the window never waits for the monitor: it would hold the headset up.
+        if now.vsync != was.vsync && !self.in_vr {
+            let aspect = PICTURE_ASPECT.get().copied().unwrap_or(crate::NATIVE_ASPECT);
+            renderer.set_shape(aspect, now.vsync);
+        }
+        if (now.framerate_cap, now.framerate_custom, now.vsync) != (was.framerate_cap, was.framerate_custom, was.vsync) {
+            pace.min_interval = frame_interval(now.framerate_cap, now.framerate_custom, now.vsync, self.refresh_rate, VSYNC_MARGIN);
+        }
+        // Dumped frames are the game's own, whatever the settings say.
+        if now.frame_interpolation != was.frame_interpolation && !self.dumping {
+            pace.interpolate = now.frame_interpolation;
+        }
+        if let Some(host) = &self.host {
+            host.apply(before, after);
+        }
+    }
+
+    /// Writes the change not yet written into the settings file: only what was changed, so
+    /// everything else in the file stays as it is (the launcher may have written it since).
+    /// A write that fails (the launcher may be writing the file just then) is kept and tried
+    /// again a little later.
+    fn save(&mut self, vr: Option<&mut Vr>) {
+        let Some((before, after)) = self.unsaved.take() else { return };
+        self.next_save = Instant::now() + MENU_SAVE;
+        let Some(file) = &self.file else { return };
+        let written = match Settings::load_from(file) {
+            Ok(settings) => Ok(settings),
+            Err(_) if !file.exists() => Ok(Settings::default()),
+            Err(e) => Err(format!("the settings file could not be read: {e}")),
+        }
+        .and_then(|mut settings| {
+            settings.apply_changes(&before, &after).and_then(|()| settings.save_to(file)).map_err(|e| e.to_string())?;
+            Ok(settings)
+        });
+        match written {
+            Ok(settings) => {
+                self.save_failed = false;
+                // Where the file now says of VR what is in effect, there is nothing in it for
+                // the headset to follow. (If the launcher wrote other VR settings meanwhile,
+                // they are in the file still, and the headset takes them in as it would have.)
+                if let Some(vr) = vr
+                    && settings.vr == vr.settings
+                {
+                    vr.saw_settings_file();
+                }
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.save_failed, true) {
+                    eprintln!("[menu] the settings were not saved (trying again): {e}");
+                }
+                self.unsaved = Some((before, after));
+                self.next_save = Instant::now() + MENU_SAVE_AGAIN;
+            }
+        }
+    }
+}
+
+impl Drop for Menu {
+    /// The game ends with a change still to be written.
+    fn drop(&mut self) {
+        self.save(None);
     }
 }
 
@@ -600,7 +761,7 @@ impl App {
     /// Draws the next frame between game frames if one is due. Returns how long to wait for
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
-        self.menu.step(&mut self.renderer, self.vr.as_mut(), Nav::default());
+        self.menu.step(&mut self.renderer, self.vr.as_mut(), Nav::default(), &mut self.pace);
         if unsafe { IsIconic(self.hwnd) } != 0 {
             return None;
         }
@@ -662,7 +823,7 @@ impl App {
         if reading.recenter {
             vr.session.recenter();
         }
-        self.menu.step(&mut self.renderer, Some(vr), reading.nav);
+        self.menu.step(&mut self.renderer, Some(vr), reading.nav, &mut self.pace);
         // The game's picture, as far towards the next game frame as when this one is seen.
         if self.pace.current.is_some() && !self.pace.settled {
             self.draw_current_at(true, frame.shown_at);
@@ -745,24 +906,24 @@ thread_local! {
     /// Windows runs a modal loop of its own (moving or sizing the window, a menu): the message
     /// loop's ticks do not run.
     static MODAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The mouse, for the VR options, since they last read it.
+    /// The mouse, for the settings menu, since it last read it.
     static MENU_POINTER: RefCell<Vec<Pointer>> = const { RefCell::new(Vec::new()) };
-    /// The VR options are open (the window shows its own cursor for them).
+    /// The settings menu is open (the window shows its own cursor for it).
     static MENU_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Client-area pixel → the VR options' page, in points: the page fills the picture, which has
-/// its shape, [`crate::vr_menu::PAGE_HEIGHT`] points tall.
+/// Client-area pixel → the settings menu's screen, in points: it fills the picture, which has
+/// its shape, [`crate::settings_menu::PAGE_HEIGHT`] points tall.
 fn page_point(hwnd: HWND, x: i32, y: i32) -> [f32; 2] {
     let (w, h) = client_size(hwnd);
     let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0);
     let (x0, y0, _, y1) = crate::renderer::letterbox(w, h, aspect);
-    let scale = (y1 - y0).max(1) as f32 / crate::vr_menu::PAGE_HEIGHT;
+    let scale = (y1 - y0).max(1) as f32 / crate::settings_menu::PAGE_HEIGHT;
     [(x as f32 + 0.5 - x0 as f32) / scale, (y as f32 + 0.5 - y0 as f32) / scale]
 }
 
-/// Notes the mouse for the VR options (read at their next step). Kept short: only the latest
-/// moves matter, and nothing reads it while they are closed.
+/// Notes the mouse for the settings menu (read at its next step). Kept short: only the latest
+/// moves matter, and nothing reads it while the menu is closed.
 fn menu_pointer(pointer: Pointer) {
     MENU_POINTER.with(|p| {
         let mut p = p.borrow_mut();
@@ -816,9 +977,9 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             if let Some(key) = key {
                 sb4_input::key(key, down);
             }
-            // F2 opens and closes the VR options (not when it repeats).
+            // F2 opens and closes the settings menu (not when it repeats).
             if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F2) && (lparam >> 30) & 1 == 0 {
-                with_app(|app| app.menu.toggle(app.vr.as_ref()));
+                with_app(|app| app.menu.toggle(app.vr.as_mut(), &app.renderer));
             }
             // F3 steps the performance overlay through off, on and dev (not when it repeats).
             if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F3) && (lparam >> 30) & 1 == 0 {
@@ -851,6 +1012,10 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         }
         WM_RBUTTONDOWN | WM_RBUTTONUP => {
             mouse(MouseButton::Right, msg == WM_RBUTTONDOWN);
+            // In the settings menu a right click clears a binding.
+            let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
+            let at = page_point(hwnd, x, y);
+            menu_pointer(Pointer::Button { at, button: egui::PointerButton::Secondary, down: msg == WM_RBUTTONDOWN });
             Some(0)
         }
         WM_MBUTTONDOWN | WM_MBUTTONUP => {
@@ -886,7 +1051,7 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             menu_pointer(Pointer::Gone);
             Some(0)
         }
-        // The game draws its own pointer over the picture (but not over the VR options).
+        // The game draws its own pointer over the picture (but not over the settings menu).
         WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT => {
             if sb4_input::mouse_points() && !MENU_SHOWN.with(|m| m.get()) && CURSOR.with(|c| c.get()).is_some_and(inside) {
                 unsafe { SetCursor(std::ptr::null_mut()) };
@@ -1102,26 +1267,11 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             settings.aspect = f64::from(size.0) / f64::from(size.1);
         }
         let mut aspect = settings.aspect;
-        let limit = match settings.frame_cap {
-            FramerateCap::Uncapped => None,
-            FramerateCap::Monitor => refresh_rate.map(|hz| hz as f64),
-            FramerateCap::Custom => Some(f64::from(settings.frame_cap_custom.max(1))),
-        };
-        // With vsync, no more frames than the screen shows, even where the driver presents
-        // faster (a driver setting can override vsync): a little over the refresh rate, so
-        // that where vsync holds, it sets the pace.
-        let limit = match (settings.vsync, refresh_rate) {
-            (true, Some(hz)) => {
-                let screen = f64::from(hz) * VSYNC_MARGIN;
-                Some(limit.map_or(screen, |cap| cap.min(screen)))
-            }
-            _ => limit,
-        };
         let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
         let pace = Pace {
             // Dumped frames are the game's own, unless asked to be blended.
             interpolate: settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
-            min_interval: limit.map(|fps| Duration::from_secs_f64(1.0 / fps)),
+            min_interval: frame_interval(settings.frame_cap, settings.frame_cap_custom, settings.vsync, refresh_rate, VSYNC_MARGIN),
             before: None,
             current: None,
             pairing: None,
@@ -1176,7 +1326,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         }
         let _ = PICTURE_ASPECT.set(aspect);
         let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
-        let menu = Menu::new(&options, in_vr, renderer.max_texture_side());
+        let menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate);
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         APP.with(|app| {
             *app.borrow_mut() = Some(App {

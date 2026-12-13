@@ -84,7 +84,7 @@ pub struct Overlay {
     refreshed: Instant,
     vram: Option<(u64, u64)>,
     vram_read: Option<Instant>,
-    /// The VR options' page, while open.
+    /// The settings menu's screen, while open.
     menu: Option<Page>,
     /// Paints it, once there is something to paint; `None` too when that failed.
     painter: Option<Painter>,
@@ -96,7 +96,7 @@ pub struct Overlay {
     menu_scales: [Option<(f32, Instant)>; 2],
 }
 
-/// A surface that has not drawn the VR options for this long no longer decides their size.
+/// A surface that has not drawn the settings menu for this long no longer decides its size.
 const MENU_SCALE_FRESH: Duration = Duration::from_millis(500);
 
 /// What drawing needs, once the art is in the GPU.
@@ -158,7 +158,7 @@ impl Overlay {
         }
     }
 
-    /// Takes the VR options' latest egui frame: the page to show (or none), and its pictures.
+    /// Takes the settings menu's latest egui frame: the screen to show (or none), and its pictures.
     pub fn set_menu(&mut self, frame: MenuFrame) {
         match &mut self.painter {
             Some(painter) => painter.queue(frame.textures),
@@ -171,13 +171,13 @@ impl Overlay {
         self.menu = frame.page;
     }
 
-    /// The VR options are open and can be drawn.
+    /// The settings menu is open and can be drawn.
     pub fn menu_ready(&self) -> bool {
         self.menu.is_some() && self.painter.is_some()
     }
 
-    /// The most pixels per point the VR options were drawn at lately, on the window or the
-    /// headset's screen: what egui lays them out for.
+    /// The most pixels per point the settings menu was drawn at lately, on the window or the
+    /// headset's screen: what egui lays it out for.
     pub fn menu_pixels_per_point(&self) -> Option<f32> {
         let most = self.menu_scales.iter().flatten().filter(|(_, at)| at.elapsed() < MENU_SCALE_FRESH).map(|&(s, _)| s).fold(0.0, f32::max);
         (most > 0.0).then_some(most)
@@ -236,7 +236,7 @@ impl Overlay {
     }
 
     /// Takes the loaded pictures into the GPU once the loading thread has them, and what egui
-    /// changed of the VR options' pictures.
+    /// changed of the settings menu's pictures.
     pub fn poll(&mut self, gpu: &Gpu, alloc: &mut Allocator, setup: vk::CommandBuffer) {
         self.poll_menu(gpu, alloc, setup);
         let State::Loading(rx) = &self.state else { return };
@@ -248,7 +248,7 @@ impl Overlay {
         self.state = match art.and_then(|art| Drawer::new(gpu, alloc, art, setup)) {
             Ok(drawer) => State::Ready(Box::new(drawer)),
             Err(e) => {
-                eprintln!("[render] the performance overlay and the VR options cannot be shown: {e}");
+                eprintln!("[render] the performance overlay and the settings menu cannot be shown: {e}");
                 sb4_perf::set_mode(sb4_perf::OFF);
                 self.stats.clear();
                 self.last_present_us = None;
@@ -262,7 +262,7 @@ impl Overlay {
             match Painter::new(gpu) {
                 Ok(painter) => self.painter = Some(painter),
                 Err(e) => {
-                    eprintln!("[render] the VR options cannot be shown: {e}");
+                    eprintln!("[render] the settings menu cannot be shown: {e}");
                     self.painter_failed = true;
                     self.textures.clear();
                 }
@@ -273,7 +273,7 @@ impl Overlay {
             painter.queue(delta);
         }
         if let Err(e) = painter.upload(gpu, alloc, setup) {
-            eprintln!("[render] the VR options cannot be shown: {e}");
+            eprintln!("[render] the settings menu cannot be shown: {e}");
             if let Some(painter) = self.painter.take() {
                 // Frames still being drawn may use what it holds.
                 // SAFETY: the device is live; waiting has no other effect.
@@ -287,7 +287,7 @@ impl Overlay {
         }
     }
 
-    /// Frame slot `slot` is free again: what the VR options' painting kept for it can go.
+    /// Frame slot `slot` is free again: what the settings menu's painting kept for it can go.
     pub fn slot_ready(&mut self, gpu: &Gpu, alloc: &mut Allocator, slot: usize) -> Result<()> {
         match &mut self.painter {
             Some(painter) => painter.slot_ready(gpu, alloc, slot, self.menu.as_ref()),
@@ -346,7 +346,7 @@ impl Overlay {
         };
         if performance {
             self.record_performance(gpu, cmd, slot, &canvas, view, facts)?;
-            // The VR options are drawn over it, in a pass of their own.
+            // The settings menu is drawn over it, in a pass of its own.
             canvas.before = Some(attachment());
         }
         if let (true, Some(page), Some(painter)) = (menu, &self.menu, &mut self.painter) {
@@ -377,7 +377,7 @@ impl Overlay {
         drawer.draw(gpu, cmd, slot, canvas, [&self.text, &graph, &[]])
     }
 
-    /// Draws the VR options, if open, over the whole of `canvas` (the game's picture on the
+    /// Draws the settings menu, if open, over the whole of `canvas` (the game's picture on the
     /// headset's screen). Returns whether it drew.
     pub fn record_menu(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas) -> Result<bool> {
         let (Some(page), Some(painter)) = (&self.menu, &mut self.painter) else { return Ok(false) };

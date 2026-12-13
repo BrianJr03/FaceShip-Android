@@ -1,4 +1,4 @@
-//! The launcher's interface: the look it shares with the game's VR options (`sb4_look::ui`: the
+//! The launcher's interface: the look it shares with the game's settings menu (`sb4_look::ui`: the
 //! game's text and pictures, and the controls built from them), with what only the launcher
 //! adds to each frame: its audio output, the gamepads, and the keys held.
 

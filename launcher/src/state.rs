@@ -6,6 +6,8 @@ use crate::gamefiles::GameChecks;
 use crate::monitors::Monitor;
 use eframe::egui::Id;
 use sb4_settings::{Action, InputBind, Settings, SettingsError};
+// The settings screen's own types, shared with the game's settings menu.
+pub use sb4_look::settings::{CAPTURE_SECONDS, Capture, CaptureKind, Focus, Tab};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
@@ -21,7 +23,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
@@ -35,51 +37,6 @@ impl Screen {
             other => (Screen::Settings, Some(Tab::from_name(other)?)),
         })
     }
-}
-
-/// The pages of the settings screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tab {
-    Display,
-    Graphics,
-    Audio,
-    Controls,
-    Vr,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Vr];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Tab::Display => "Display",
-            Tab::Graphics => "Graphics",
-            Tab::Audio => "Audio",
-            Tab::Controls => "Controls",
-            Tab::Vr => "VR",
-        }
-    }
-
-    /// Looks a page up by the name used on the command line.
-    pub fn from_name(name: &str) -> Option<Tab> {
-        Some(match name.to_ascii_lowercase().as_str() {
-            "display" => Tab::Display,
-            "graphics" => Tab::Graphics,
-            "audio" => Tab::Audio,
-            "controls" | "input" => Tab::Controls,
-            "vr" => Tab::Vr,
-            _ => return None,
-        })
-    }
-}
-
-/// Which side of a screen the arrow keys and the gamepad move through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Focus {
-    /// The big menu on the left.
-    Menu,
-    /// The rows of the panel on the right.
-    Panel,
 }
 
 /// Seconds after the last change before settings are written by themselves.
@@ -153,27 +110,6 @@ pub struct Modal {
     pub lines: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureKind {
-    Keyboard,
-    Gamepad,
-}
-
-/// A "press a key or button" prompt in progress.
-pub struct Capture {
-    pub kind: CaptureKind,
-    pub action: Action,
-    pub started: f64,
-    /// Keyboard only: every key and button has been released since the prompt opened, so the
-    /// click that opened it is not taken as the binding.
-    pub armed: bool,
-    /// The prompt has just opened and stale gamepad presses must still be thrown away.
-    pub fresh: bool,
-}
-
-/// Seconds a capture prompt waits before giving up.
-pub const CAPTURE_SECONDS: f64 = 6.0;
-
 pub struct State {
     pub settings: Settings,
     /// The settings as last written to disk, to tell whether there are unsaved changes.
@@ -219,7 +155,7 @@ pub struct State {
     last_seen: Settings,
     changed_at: f64,
     pub saved_at: Option<f64>,
-    /// When the settings file was last looked at for VR settings the game changed, and when it
+    /// When the settings file was last looked at for settings the game changed, and when it
     /// was last written then.
     disk_checked: f64,
     disk_modified: Option<std::time::SystemTime>,
@@ -385,15 +321,7 @@ impl State {
 
     /// Points the display settings at the primary monitor and its desktop resolution.
     pub fn use_desktop_resolution(&mut self) {
-        let Some(monitor) = self.monitors.first() else {
-            return;
-        };
-        let display = &mut self.settings.display;
-        display.monitor = 0;
-        display.monitor_name = monitor.device.clone();
-        display.width = monitor.current.width;
-        display.height = monitor.current.height;
-        display.refresh_rate = 0;
+        sb4_look::settings::use_desktop_resolution(&mut self.settings.display, &self.monitors);
     }
 
     pub fn dirty(&self) -> bool {
@@ -420,6 +348,8 @@ impl State {
         if !self.dirty() || busy || now - self.changed_at < AUTOSAVE_SECONDS {
             return false;
         }
+        // What the game's own settings menu wrote a moment ago, on other pages, is kept.
+        self.take_in_disk();
         match self.save() {
             Ok(()) => {
                 self.saved_at = Some(now);
@@ -434,14 +364,21 @@ impl State {
         }
     }
 
-    /// Takes in VR settings changed in the settings file by the game's own VR options (looked
-    /// for once a second), unless the VR page has changes of its own not yet written: else the
-    /// launcher's next save would put the old ones back. Returns true when it took them.
-    pub fn follow_vr_on_disk(&mut self, now: f64) -> bool {
+    /// Takes in settings changed in the settings file by the game's own settings menu (looked
+    /// for once a second), page by page, unless that page has changes of its own not yet
+    /// written: else the launcher's next save would put the old ones back. Returns true when
+    /// it took any.
+    pub fn follow_disk(&mut self, now: f64) -> bool {
         if now - self.disk_checked < 1.0 {
             return false;
         }
         self.disk_checked = now;
+        self.take_in_disk()
+    }
+
+    /// Takes in what the settings file has that the launcher did not write, if the file was
+    /// written since it was last looked at.
+    fn take_in_disk(&mut self) -> bool {
         let modified = modified(&self.settings_path);
         if modified == self.disk_modified {
             return false;
@@ -450,13 +387,25 @@ impl State {
         let Ok(on_disk) = Settings::load_from(&self.settings_path) else {
             return false;
         };
-        if on_disk.vr == self.saved.vr || self.settings.vr != self.saved.vr {
-            return false;
+        let mut took = false;
+        macro_rules! follow {
+            ($($part:ident).+) => {
+                if on_disk.$($part).+ != self.saved.$($part).+ && self.settings.$($part).+ == self.saved.$($part).+ {
+                    self.settings.$($part).+ = on_disk.$($part).+.clone();
+                    self.last_seen.$($part).+ = on_disk.$($part).+.clone();
+                    self.saved.$($part).+ = on_disk.$($part).+.clone();
+                    took = true;
+                }
+            };
         }
-        self.settings.vr = on_disk.vr.clone();
-        self.last_seen.vr = on_disk.vr.clone();
-        self.saved.vr = on_disk.vr;
-        true
+        follow!(display);
+        follow!(graphics);
+        follow!(audio);
+        follow!(input);
+        follow!(vr);
+        // Of the launcher's own table, the music switch alone is on a settings page (Audio).
+        follow!(launcher.mute_music);
+        took
     }
 
     /// The menu cursor of the screen that is up.
@@ -646,43 +595,7 @@ impl State {
     /// Advances a "press a key or button" prompt. `held` is what the keyboard and mouse are
     /// holding this frame.
     pub fn update_capture(&mut self, now: f64, held: &[InputBind], pads: &mut Pads) {
-        let Some(capture) = &mut self.capture else {
-            // Presses made while no prompt is open must not be waiting when one opens.
-            pads.clear_pressed();
-            return;
-        };
-        if capture.fresh {
-            pads.clear_pressed();
-            capture.fresh = false;
-        }
-        if now - capture.started > CAPTURE_SECONDS {
-            self.capture = None;
-            return;
-        }
-        let action = capture.action;
-        let stolen = match capture.kind {
-            CaptureKind::Keyboard => {
-                if !capture.armed {
-                    capture.armed = held.is_empty();
-                    return;
-                }
-                let Some(&bind) = held.first() else { return };
-                self.settings.input.keyboard.assign(action, bind)
-            }
-            CaptureKind::Gamepad => {
-                let Some(bind) = pads.take_pressed() else {
-                    return;
-                };
-                self.settings.input.gamepad.assign(action, bind)
-            }
-        };
-        self.capture = None;
-        if let Some(other) = stolen.first() {
-            self.show_toast(
-                format!("{} used that input and is now unbound", other.label()),
-                now,
-            );
-        }
+        sb4_look::settings::update_capture(&mut self.capture, &mut self.settings.input, &mut self.toast, now, held, pads);
     }
 
     pub fn start_capture(&mut self, kind: CaptureKind, action: Action, now: f64) {
@@ -899,31 +812,59 @@ mod tests {
     }
 
     #[test]
-    fn vr_settings_the_game_changed_are_taken_in_and_kept() {
-        let mut s = state("follow-vr");
+    fn settings_the_game_changed_are_taken_in_and_kept() {
+        let mut s = state("follow");
         s.save().unwrap();
         let mut theirs = Settings::load_from(&s.settings_path).unwrap();
         theirs.vr.screen_width = 6.5;
         theirs.vr.theme = sb4_settings::VrTheme::Starship;
+        theirs.audio.master_volume = 0.4;
+        theirs.launcher.mute_music = !theirs.launcher.mute_music;
+        theirs.launcher.music_shuffle = !theirs.launcher.music_shuffle;
         // Written a moment later, as the game would.
         std::thread::sleep(std::time::Duration::from_millis(20));
         theirs.save_to(&s.settings_path).unwrap();
-        assert!(s.follow_vr_on_disk(10.0));
+        assert!(s.follow_disk(10.0));
         assert_eq!(s.settings.vr, theirs.vr);
+        assert_eq!(s.settings.audio, theirs.audio);
+        assert_eq!(s.settings.launcher.mute_music, theirs.launcher.mute_music, "the Audio page's music switch");
+        assert_ne!(s.settings.launcher.music_shuffle, theirs.launcher.music_shuffle, "the rest of the launcher's own table is its own");
+        theirs.launcher.music_shuffle = s.settings.launcher.music_shuffle;
         assert!(!s.dirty(), "taken in, not a change of the launcher's");
         // A later save of something else keeps them.
         s.settings.graphics.msaa = 8;
         s.save().unwrap();
-        assert_eq!(Settings::load_from(&s.settings_path).unwrap().vr, theirs.vr);
-        assert!(!s.follow_vr_on_disk(10.5), "looked once a second at most");
+        theirs.graphics.msaa = 8;
+        assert_eq!(Settings::load_from(&s.settings_path).unwrap(), theirs);
+        assert!(!s.follow_disk(10.5), "looked once a second at most");
 
-        // The VR page's own unsaved change wins.
+        // A page's own unsaved change wins on that page; the other pages are still taken in.
         s.settings.vr.screen_distance = 1.0;
         theirs.vr.screen_width = 2.0;
+        theirs.display.hud = sb4_settings::HudPlacement::Edges;
         std::thread::sleep(std::time::Duration::from_millis(20));
         theirs.save_to(&s.settings_path).unwrap();
-        assert!(!s.follow_vr_on_disk(12.0));
+        assert!(s.follow_disk(12.0));
         assert_eq!(s.settings.vr.screen_width, 6.5);
+        assert_eq!(s.settings.display.hud, sb4_settings::HudPlacement::Edges);
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn saving_by_itself_keeps_what_the_game_wrote_a_moment_before() {
+        let mut s = state("autosave-follow");
+        s.save().unwrap();
+        // The launcher's change on one page, waiting to be written...
+        s.settings.graphics.msaa = 2;
+        assert!(!s.autosave(1.0, false));
+        // ...and the game's on another, written to the file in the meantime.
+        let mut theirs = Settings::load_from(&s.settings_path).unwrap();
+        theirs.audio.master_volume = 0.3;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        theirs.save_to(&s.settings_path).unwrap();
+        assert!(s.autosave(1.0 + AUTOSAVE_SECONDS + 0.1, false));
+        let written = Settings::load_from(&s.settings_path).unwrap();
+        assert_eq!((written.graphics.msaa, written.audio.master_volume), (2, 0.3));
         let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
     }
 

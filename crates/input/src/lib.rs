@@ -50,7 +50,7 @@ pub struct Remote {
 }
 
 /// A menu of the PC port's own being worked, as held now: the four directions, choosing and
-/// going back, and both stick presses together (what opens the VR options).
+/// going back, and both stick presses together (what opens the settings menu).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nav {
     pub up: bool,
@@ -120,6 +120,51 @@ impl Pad {
 
     pub fn axis(&self, a: PadAxis) -> f32 {
         self.axes[Self::axis_index(a)]
+    }
+
+    /// The left (`true`) or right stick: x right, y up, each -1 to 1.
+    pub fn stick(&self, left: bool) -> [f32; 2] {
+        match left {
+            true => [self.axis(PadAxis::LeftStickX), self.axis(PadAxis::LeftStickY)],
+            false => [self.axis(PadAxis::RightStickX), self.axis(PadAxis::RightStickY)],
+        }
+    }
+
+    /// True while the input of `bind` is held past `threshold`, as the game takes a binding for
+    /// held (an analog trigger also counts as its button).
+    pub fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        match bind {
+            GamepadBind::Button(PadButton::LeftTrigger2) => self.button(PadButton::LeftTrigger2) || self.axis(PadAxis::LeftZ) >= threshold,
+            GamepadBind::Button(PadButton::RightTrigger2) => self.button(PadButton::RightTrigger2) || self.axis(PadAxis::RightZ) >= threshold,
+            GamepadBind::Button(b) => self.button(b),
+            GamepadBind::Axis(a, dir) => self.axis(a) * dir.sign() >= threshold,
+        }
+    }
+
+    /// What was just pressed or pushed, for binding it to an action: a button that went down
+    /// since `before`, or a stick or trigger that came past `past` from within `rest`. A
+    /// trigger is given as its button, which is how the game reads one.
+    pub fn newly_pressed(&self, before: &Pad, rested: &mut [bool; 6], rest: f32, past: f32) -> Option<GamepadBind> {
+        let mut found = None;
+        for &b in PadButton::ALL {
+            if self.button(b) && !before.button(b) {
+                found = Some(GamepadBind::Button(b));
+            }
+        }
+        for (slot, &a) in PadAxis::ALL.iter().enumerate() {
+            let v = self.axis(a);
+            if v.abs() < rest {
+                rested[slot] = true;
+            } else if v.abs() >= past && rested[slot] {
+                rested[slot] = false;
+                found = Some(match a {
+                    PadAxis::LeftZ => GamepadBind::Button(PadButton::LeftTrigger2),
+                    PadAxis::RightZ => GamepadBind::Button(PadButton::RightTrigger2),
+                    _ => GamepadBind::Axis(a, if v > 0.0 { sb4_settings::AxisDirection::Positive } else { sb4_settings::AxisDirection::Negative }),
+                });
+            }
+        }
+        found
     }
 
     /// Buttons held on either; each axis from whichever is further from rest.
@@ -423,6 +468,16 @@ impl Host {
     fn bound(&self, bind: GamepadBind) -> bool {
         self.settings.gamepad.iter().any(|(_, b)| b == Some(bind))
     }
+
+    /// Every key and mouse button held now (or tapped since the game last read them).
+    fn held(&self) -> Vec<InputBind> {
+        if !self.focused || self.scripted_only {
+            return Vec::new();
+        }
+        let keys = Key::ALL.iter().filter(|&&k| self.desk.key(k)).map(|&k| InputBind::Key(k));
+        let mouse = MouseButton::ALL.iter().filter(|&&b| self.desk.mouse(b)).map(|&b| InputBind::Mouse(b));
+        keys.chain(mouse).collect()
+    }
 }
 
 /// Two ways of playing at once: buttons and shakes from either, the stick pushed further, and
@@ -557,6 +612,23 @@ pub fn sample() -> Remote {
 /// in front.
 pub fn nav() -> Nav {
     with_host(Host::nav)
+}
+
+/// The keys and mouse buttons held now, for a menu of the PC port's that shows or takes
+/// bindings. None while the window is not in front.
+pub fn held() -> Vec<InputBind> {
+    with_host(|h| h.held())
+}
+
+/// The gamepads as they are now (all of them combined), for such a menu: `None` with none
+/// connected, or while the window is not in front.
+pub fn pad() -> Option<Pad> {
+    with_host(|h| if h.focused && !h.scripted_only { h.read_pad() } else { None })
+}
+
+/// The bindings and options in use (see [`configure`]).
+pub fn settings() -> InputSettings {
+    with_host(|h| h.settings.clone())
 }
 
 /// Opens or closes the game's ears: while a menu of the PC port's is open the game reads nothing
@@ -702,6 +774,37 @@ mod tests {
         assert_eq!(Nav::from_stick([0.3, -0.2]), Nav::default());
         let both = Nav { left: true, ..Nav::default() }.or(Nav { accept: true, ..Nav::default() });
         assert!(both.left && both.accept);
+    }
+
+    #[test]
+    fn a_menu_sees_what_is_held_and_what_was_just_pressed() {
+        let mut h = Host::new();
+        h.desk.keys[Key::KeyQ as usize] = true;
+        h.desk.mouse[mouse_index(MouseButton::Right)] = true;
+        assert_eq!(h.held(), vec![InputBind::Key(Key::KeyQ), InputBind::Mouse(MouseButton::Right)]);
+        h.focused = false;
+        assert!(h.held().is_empty());
+
+        // A button going down, then a stick and a trigger coming from rest.
+        let (rest, past) = (0.25, 0.6);
+        let mut rested = [true; 6];
+        let before = Pad::default();
+        let mut pad = Pad::default();
+        pad.set_button(PadButton::North, true);
+        assert_eq!(pad.newly_pressed(&before, &mut rested, rest, past), Some(GamepadBind::Button(PadButton::North)));
+        assert_eq!(pad.newly_pressed(&pad, &mut rested, rest, past), None, "held, not pressed again");
+        let before = pad;
+        pad.set_axis(PadAxis::LeftStickY, -0.9);
+        let down = GamepadBind::Axis(PadAxis::LeftStickY, sb4_settings::AxisDirection::Negative);
+        assert_eq!(pad.newly_pressed(&before, &mut rested, rest, past), Some(down));
+        assert_eq!(pad.newly_pressed(&pad, &mut rested, rest, past), None, "not until it has been back at rest");
+        assert!(pad.is_held(down, 0.5));
+        pad.set_axis(PadAxis::LeftStickY, 0.0);
+        pad.set_axis(PadAxis::RightZ, 1.0);
+        let trigger = GamepadBind::Button(PadButton::RightTrigger2);
+        assert_eq!(pad.newly_pressed(&pad, &mut rested, rest, past), Some(trigger), "a trigger is its button");
+        assert!(pad.is_held(trigger, 0.5) && !pad.is_held(down, 0.5));
+        assert_eq!(pad.stick(true), [0.0, 0.0]);
     }
 
     #[test]

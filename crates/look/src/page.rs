@@ -1,7 +1,8 @@
-//! The pieces of the launcher's settings pages that the game's VR options are made of too:
-//! rows the keys or the pointer change, the drop-down list, the short message at the bottom,
-//! the button hints, the scrolling page, and the VR page itself. The launcher's screens and
-//! the game's VR options both draw with these, so they look and behave the same.
+//! The pieces of the launcher's settings pages that the game's own settings menu is made of
+//! too: rows the keys or the pointer change, the drop-down list, the short message at the
+//! bottom, the button hints, the scrolling page, and the VR page itself (the other pages and
+//! the screen round them are in [`crate::settings`]). The launcher's screens and the game's
+//! settings menu both draw with these, so they look and behave the same.
 
 use crate::ui::theme::{Face, Pic};
 use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};

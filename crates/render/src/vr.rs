@@ -1,5 +1,5 @@
 //! VR: the headset's session, the theater room and the screen, and the settings they follow
-//! while the game runs (the launcher's VR page and the game's own VR options can change them,
+//! while the game runs (the launcher's VR page and the game's settings menu can change them,
 //! and recentre the view).
 
 use crate::renderer::Renderer;

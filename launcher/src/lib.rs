@@ -10,11 +10,10 @@ pub mod capture;
 #[cfg(test)]
 mod click_tests;
 pub use sb4_formats as formats;
-pub mod monitors;
 pub mod pages;
 pub mod state;
 pub mod ui;
 pub mod vr;
-// The game's files and the look drawn from them live in `sb4-look`, which the game's VR
-// options draw with too.
-pub use sb4_look::{assets, gamefiles, jukebox, util};
+// The game's files and the look drawn from them live in `sb4-look`, which the game's own
+// settings menu draws with too; so do the monitors its Display page lists.
+pub use sb4_look::{assets, gamefiles, jukebox, monitors, util};

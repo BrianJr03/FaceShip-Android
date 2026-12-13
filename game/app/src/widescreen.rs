@@ -244,6 +244,12 @@ pub fn configure(mem: &Mem, aspect: f64, hud_at_edges: bool) {
     mem.wf32(SCREEN_CENTRE_X, width as f32 / 2.0);
 }
 
+/// Moves the HUD to the edges of a wider picture, or back into its centred 16:9 area, while
+/// the game runs (the settings menu's HUD placement): the layouts read it every frame.
+pub fn set_hud_at_edges(on: bool) {
+    HUD_AT_EDGES.store(on, Ordering::Relaxed);
+}
+
 /// How much wider than 16:9 the picture is.
 fn widening() -> f32 {
     LAYOUT_WIDTH.load(Ordering::Relaxed) as f32 / NATIVE_WIDTH as f32
