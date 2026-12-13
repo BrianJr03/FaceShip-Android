@@ -11,6 +11,7 @@ pub mod gamefiles;
 pub mod jukebox;
 pub mod monitors;
 pub mod page;
+pub mod prompts;
 pub mod settings;
 pub mod ui;
 pub mod util;

@@ -17,6 +17,9 @@ sb4-launcher [options]: the Starship launcher
                                  in archives whose path contains it
   --dump-assets <folder> <text> <out>
                                  write those pictures (PNG) and sounds (WAV) to <out>
+  --dump-prompts <folder> <out> [<pack folder>]
+                                 write every button prompt picture on one sheet (PNG), at the
+                                 game's size and, with a built HD texture pack, at the pack's
   --write-icon <folder> <out.ico>
                                  write the game's picture of the player's ship as a Windows
                                  icon; saved as launcher/icon.ico it becomes the program
@@ -128,6 +131,19 @@ fn run() -> Result<(), String> {
                 let written =
                     assets::dump_assets(&game, &filter, &out).map_err(|e| e.to_string())?;
                 println!("wrote {written} files to {}", out.display());
+                return Ok(());
+            }
+            "--dump-prompts" => {
+                attach_console();
+                let game = game_dir(&value(&mut i, "--dump-prompts")?)?;
+                let out = PathBuf::from(value(&mut i, "--dump-prompts")?);
+                // From the HD texture pack too, when one is named or built beside the program.
+                let named = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from);
+                let exe_dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+                let pack = named.or_else(|| exe_dir.as_deref().and_then(sb4_launcher::state::find_hd_pack));
+                sb4_launcher::formats::hd::use_pack(pack.as_deref());
+                let written = assets::dump_prompts(&game, &out).map_err(|e| e.to_string())?;
+                println!("wrote {written} sheets to {}", out.display());
                 return Ok(());
             }
             flag @ ("--write-icon" | "--write-game-icon") => {

@@ -11,8 +11,10 @@ use crate::assets::{BackdropLayer, LayerKind, Logo, SoundSet, ThemeAssets};
 use crate::formats::Image;
 use crate::formats::brfnt::BitmapFont;
 use crate::jukebox::Track;
+use crate::prompts::{Art, Symbol};
 use egui::epaint::Vertex;
-use std::cell::RefCell;
+use sb4_settings::Prompts;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use egui::{
@@ -339,6 +341,13 @@ pub struct Theme {
     minus: Option<Picture>,
     square: Option<Picture>,
     sparkle: Option<Picture>,
+    /// The art the button prompts are built from (see [`crate::prompts`]): at the game's own
+    /// size, and from the HD texture pack's copies when it has them.
+    prompt_art: [Option<Art>; 2],
+    /// The prompt pictures uploaded so far, by what they show and whether from the HD art.
+    prompt_pictures: RefCell<HashMap<(Symbol, bool), TextureHandle>>,
+    /// The buttons the hints show now.
+    prompts: Cell<Prompts>,
     /// The characters drawn on a closed and an open list, chosen from what the font has.
     pub arrow_down: char,
     pub arrow_up: char,
@@ -680,6 +689,10 @@ impl Theme {
             &kit.balloon_outline,
         );
         let button_box = slices(&kit.button, &None);
+        let prompt_art = match &assets.icon_font {
+            Some(pictures) => [Art::new(pictures, &body_font, false), Art::new(pictures, &body_font, true).filter(|art| art.scale() > 1)],
+            None => [None, None],
+        };
         Some(Theme {
             body: upload_font(ctx, body_font),
             title: assets.title_font.map(|f| upload_font(ctx, f)),
@@ -735,6 +748,9 @@ impl Theme {
             minus: picture(&kit.minus),
             square: picture(&kit.square),
             sparkle: picture(&kit.star),
+            prompt_art,
+            prompt_pictures: RefCell::new(HashMap::new()),
+            prompts: Cell::new(Prompts::KeyboardMouse),
             arrow_down,
             arrow_up,
             note,
@@ -971,6 +987,39 @@ impl Theme {
         let sharper = icons.sharper.get(sheet)?;
         let mut mesh = Mesh::with_texture(sharpest_for(texture, sharper, pixels));
         mesh.add_rect_with_uv(quad, uv, color);
+        painter.add(Shape::mesh(mesh));
+        Some(quad)
+    }
+
+    /// Shows these buttons in the hints from now on: those of the device in use, or the ones
+    /// the prompt setting names.
+    pub fn show_prompts(&self, prompts: Prompts) {
+        self.prompts.set(prompts);
+    }
+
+    /// The buttons the hints show.
+    pub fn prompts(&self) -> Prompts {
+        self.prompts.get()
+    }
+
+    /// Draws the prompt picture for `symbol` as the picture font's buttons are drawn in a line
+    /// `height` tall, its right edge and middle at `at`. Returns its area, or `None` when the
+    /// game's files did not give the art to build it from.
+    pub fn prompt(&self, painter: &Painter, symbol: Symbol, at: Pos2, height: f32) -> Option<Rect> {
+        let hd = SHOW_HD.load(Ordering::Relaxed) && self.prompt_art[1].is_some();
+        let art = self.prompt_art[usize::from(hd)].as_ref()?;
+        let mut pictures = self.prompt_pictures.borrow_mut();
+        let texture = pictures.entry((symbol, hd)).or_insert_with(|| {
+            let picture = art.hint(symbol);
+            let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
+            painter.ctx().load_texture(format!("prompt {symbol:?}"), image, egui::TextureOptions::LINEAR)
+        });
+        // A cell of the picture font is as tall as the line.
+        let scale = height / art.cell().1.max(1) as f32;
+        let size = texture.size_vec2() * scale;
+        let quad = Rect::from_min_size(pos2(at.x - size.x, at.y - size.y * 0.5), size);
+        let mut mesh = Mesh::with_texture(texture.id());
+        mesh.add_rect_with_uv(quad, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         painter.add(Shape::mesh(mesh));
         Some(quad)
     }

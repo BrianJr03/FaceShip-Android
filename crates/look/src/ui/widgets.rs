@@ -966,13 +966,15 @@ pub enum BindState {
     Held,
 }
 
-/// A field showing one binding. Returns (clicked, right-clicked).
+/// A field showing one binding, or `empty` when `label` is empty. Returns (clicked,
+/// right-clicked).
 pub fn bind_button(
     ui: &Ui,
     cx: &Cx,
     rect: Rect,
     id: Id,
     label: &str,
+    empty: &str,
     state: BindState,
 ) -> (bool, bool) {
     let response = ui.interact(rect, id, Sense::click());
@@ -1007,7 +1009,7 @@ pub fn bind_button(
     let shown = if listening {
         "Press..."
     } else if unbound {
-        "Not bound"
+        empty
     } else {
         label
     };

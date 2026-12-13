@@ -240,6 +240,12 @@ pub fn set_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>)
     machine().bus.graphics.lock().unwrap().stream.set_hd_pack(keys);
 }
 
+/// Repaints the game's textures that `replacements` names as they are uploaded (the button
+/// prompts of the controller in use), or, with `None`, leaves every texture as the game has it.
+pub fn set_texture_replacements(replacements: Option<std::sync::Arc<dyn gx::texture::Replacements>>) {
+    machine().bus.graphics.lock().unwrap().stream.set_replacements(replacements);
+}
+
 /// Sends the sound the game plays to `sink`, a buffer at a time. Without a sink the audio
 /// hardware still runs at its pace, silently.
 pub fn set_audio_sink(sink: AudioSink) {

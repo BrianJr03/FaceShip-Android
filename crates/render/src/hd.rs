@@ -63,6 +63,11 @@ fn load(pack: &std::path::Path, key: u64, bc7: bool) -> Option<Texture> {
         eprintln!("[hd] could not read {}", path.display());
         return None;
     };
+    // A texture that shows buttons has the buttons of the controller in use painted on it.
+    let texture = match crate::prompts::current() {
+        Some(prompts) => crate::prompts::repaint_hd(prompts.as_ref(), key, texture),
+        None => texture,
+    };
     if texture.format == Format::Rgba8 || bc7 {
         return Some(texture);
     }

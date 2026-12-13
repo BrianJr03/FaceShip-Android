@@ -1,16 +1,18 @@
-//! Input bindings: one keyboard/mouse binding and one gamepad binding per Wii Remote + Nunchuk
-//! action.
+//! Input bindings: for every Wii Remote + Nunchuk action, a binding and an alternate on the
+//! keyboard and mouse, and a binding and an alternate on the gamepad.
 //!
 //! In TOML each binding is a string, and an empty string means "not bound":
 //!
 //! ```toml
 //! [input.keyboard]
 //! stick_up = "KeyW"        # a key, spelled like winit's `KeyCode`
+//! stick_up_alt = "ArrowUp" # the action's alternate: either works
 //! b = "Mouse:Left"         # a mouse button
-//! shake = ""               # not bound
+//! shake_alt = ""           # not bound
 //!
 //! [input.gamepad]
 //! a = "Button:South"       # a gamepad button
+//! a_alt = "Button:RightTrigger"
 //! stick_up = "Axis:LeftStickY+"   # an axis pushed in one direction
 //! ```
 
@@ -143,6 +145,80 @@ named_enum! {
     }
 }
 
+/// The family a gamepad belongs to, which decides what its buttons are called and drawn as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PadKind {
+    /// Xbox pads, and every pad that is not known to be something else: Windows presents
+    /// them with the Xbox layout.
+    #[default]
+    Xbox,
+    /// DualShock and DualSense.
+    PlayStation,
+}
+
+impl PadKind {
+    /// Sony's USB vendor id.
+    const SONY: u16 = 0x054C;
+
+    /// The kind of a gamepad, from its USB vendor id (when the system gives one) and its name.
+    pub fn detect(vendor: Option<u16>, name: &str) -> PadKind {
+        if vendor == Some(Self::SONY) {
+            return PadKind::PlayStation;
+        }
+        let name = name.to_ascii_lowercase();
+        // Sony's pads call themselves "Wireless Controller" and nothing more.
+        let sony = ["dualsense", "dualshock", "playstation", "ps3", "ps4", "ps5", "sony"];
+        if sony.iter().any(|word| name.contains(word)) || name.trim() == "wireless controller" {
+            PadKind::PlayStation
+        } else {
+            PadKind::Xbox
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PadKind::Xbox => "Xbox",
+            PadKind::PlayStation => "PlayStation",
+        }
+    }
+}
+
+impl PadButton {
+    /// What the button is called on a pad of `kind`.
+    pub fn label_for(self, kind: PadKind) -> &'static str {
+        use PadButton as B;
+        match (kind, self) {
+            (PadKind::Xbox, B::South) => "A",
+            (PadKind::Xbox, B::East) => "B",
+            (PadKind::Xbox, B::North) => "Y",
+            (PadKind::Xbox, B::West) => "X",
+            (PadKind::Xbox, B::LeftTrigger) => "LB",
+            (PadKind::Xbox, B::LeftTrigger2) => "LT",
+            (PadKind::Xbox, B::RightTrigger) => "RB",
+            (PadKind::Xbox, B::RightTrigger2) => "RT",
+            (PadKind::Xbox, B::Select) => "View",
+            (PadKind::Xbox, B::Start) => "Menu",
+            (PadKind::Xbox, B::Mode) => "Guide",
+            (PadKind::Xbox, B::LeftThumb) => "L Stick Click",
+            (PadKind::Xbox, B::RightThumb) => "R Stick Click",
+            (PadKind::PlayStation, B::South) => "Cross",
+            (PadKind::PlayStation, B::East) => "Circle",
+            (PadKind::PlayStation, B::North) => "Triangle",
+            (PadKind::PlayStation, B::West) => "Square",
+            (PadKind::PlayStation, B::LeftTrigger) => "L1",
+            (PadKind::PlayStation, B::LeftTrigger2) => "L2",
+            (PadKind::PlayStation, B::RightTrigger) => "R1",
+            (PadKind::PlayStation, B::RightTrigger2) => "R2",
+            (PadKind::PlayStation, B::Select) => "Create",
+            (PadKind::PlayStation, B::Start) => "Options",
+            (PadKind::PlayStation, B::Mode) => "PS",
+            (PadKind::PlayStation, B::LeftThumb) => "L3",
+            (PadKind::PlayStation, B::RightThumb) => "R3",
+            (_, B::DPadUp | B::DPadDown | B::DPadLeft | B::DPadRight) => self.label(),
+        }
+    }
+}
+
 /// Which half of an axis a binding listens to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AxisDirection {
@@ -236,6 +312,18 @@ impl GamepadBind {
                 };
                 format!("{stick} {way}")
             }
+        }
+    }
+}
+
+impl GamepadBind {
+    /// A short label for menus, with the names a pad of `kind` has.
+    pub fn label_for(&self, kind: PadKind) -> String {
+        match self {
+            Self::Button(b) => b.label_for(kind).to_string(),
+            Self::Axis(PadAxis::LeftZ, _) => PadButton::LeftTrigger2.label_for(kind).to_string(),
+            Self::Axis(PadAxis::RightZ, _) => PadButton::RightTrigger2.label_for(kind).to_string(),
+            Self::Axis(..) => self.label(),
         }
     }
 }
@@ -354,7 +442,30 @@ impl Action {
         Action::ALL.into_iter().find(|a| a.name() == name)
     }
 
-    /// A label for menus.
+    /// What the action does in the game, for menus.
+    pub fn does(self) -> &'static str {
+        match self {
+            Action::StickUp => "Move Up",
+            Action::StickDown => "Move Down",
+            Action::StickLeft => "Move Left",
+            Action::StickRight => "Move Right",
+            Action::A => "Jump",
+            Action::B => "Shoot, Tongue",
+            Action::Z => "Crouch",
+            Action::C => "Center Camera",
+            Action::One => "1 Button",
+            Action::Two => "2 Button",
+            Action::Plus => "Pause",
+            Action::Minus => "Pause (Minus)",
+            Action::DpadUp => "Look Around",
+            Action::DpadDown => "Camera Back",
+            Action::DpadLeft => "Camera Left",
+            Action::DpadRight => "Camera Right",
+            Action::Shake => "Spin",
+        }
+    }
+
+    /// The Wii Remote or Nunchuk input the action is, for menus.
     pub fn label(self) -> &'static str {
         match self {
             Action::StickUp => "Stick Up",
@@ -378,47 +489,129 @@ impl Action {
     }
 }
 
-/// One optional binding of type `T` for every [`Action`].
+/// Which of an action's two bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Slot {
+    Main,
+    /// The alternate: a second input that does the same.
+    Alt,
+}
+
+impl Slot {
+    pub const ALL: [Slot; 2] = [Slot::Main, Slot::Alt];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Up to two bindings of type `T` for every [`Action`]: the main one and an alternate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bindings<T> {
-    slots: [Option<T>; Action::COUNT],
+    /// By [`Slot`], then by [`Action`].
+    slots: [[Option<T>; Action::COUNT]; 2],
 }
 
 impl<T: Copy> Bindings<T> {
     /// No action bound.
     pub fn unbound() -> Self {
         Self {
-            slots: [None; Action::COUNT],
+            slots: [[None; Action::COUNT]; 2],
         }
     }
 
+    /// The action's main binding.
     pub fn get(&self, action: Action) -> Option<T> {
-        self.slots[action.index()]
+        self.slot(action, Slot::Main)
     }
 
+    /// The action's alternate binding.
+    pub fn alt(&self, action: Action) -> Option<T> {
+        self.slot(action, Slot::Alt)
+    }
+
+    pub fn slot(&self, action: Action, slot: Slot) -> Option<T> {
+        self.slots[slot.index()][action.index()]
+    }
+
+    /// The action's bindings, the main one first.
+    pub fn both(&self, action: Action) -> [Option<T>; 2] {
+        [self.get(action), self.alt(action)]
+    }
+
+    /// The binding to show for the action: the main one, or the alternate when only that is
+    /// set.
+    pub fn shown(&self, action: Action) -> Option<T> {
+        self.get(action).or(self.alt(action))
+    }
+
+    /// Sets the action's main binding.
     pub fn set(&mut self, action: Action, bind: Option<T>) {
-        self.slots[action.index()] = bind;
+        self.set_slot(action, Slot::Main, bind);
     }
 
-    /// Every action with its binding, in [`Action::ALL`] order.
+    pub fn set_slot(&mut self, action: Action, slot: Slot, bind: Option<T>) {
+        self.slots[slot.index()][action.index()] = bind;
+    }
+
+    /// Every action with its main binding, in [`Action::ALL`] order.
     pub fn iter(&self) -> impl Iterator<Item = (Action, Option<T>)> + '_ {
-        Action::ALL.into_iter().map(|a| (a, self.slots[a.index()]))
+        Action::ALL.into_iter().map(|a| (a, self.get(a)))
+    }
+
+    /// Every binding there is room for: each action's main one, then each action's alternate.
+    pub fn iter_all(&self) -> impl Iterator<Item = (Action, Slot, Option<T>)> + '_ {
+        Slot::ALL
+            .into_iter()
+            .flat_map(move |slot| Action::ALL.into_iter().map(move |a| (a, slot, self.slot(a, slot))))
     }
 }
 
 impl<T: Copy + PartialEq> Bindings<T> {
-    /// Binds `action` to `bind` and unbinds any other action that used the same input, so one
-    /// input never drives two actions. Returns the actions that lost their binding.
+    /// Binds `action`'s main binding to `bind` (see [`Self::assign_slot`]).
     pub fn assign(&mut self, action: Action, bind: T) -> Vec<Action> {
+        self.assign_slot(action, Slot::Main, bind)
+    }
+
+    /// Binds `action` to `bind` and takes that input away from wherever else it was bound, so
+    /// one input never drives two actions. Returns the other actions that lost a binding.
+    pub fn assign_slot(&mut self, action: Action, slot: Slot, bind: T) -> Vec<Action> {
         let mut cleared = Vec::new();
-        for other in Action::ALL {
-            if other != action && self.slots[other.index()] == Some(bind) {
-                self.slots[other.index()] = None;
-                cleared.push(other);
+        for (other, other_slot, _) in self.clone().iter_all().filter(|(_, _, b)| *b == Some(bind)) {
+            if (other, other_slot) != (action, slot) {
+                self.set_slot(other, other_slot, None);
+                if other != action {
+                    cleared.push(other);
+                }
             }
         }
-        self.slots[action.index()] = Some(bind);
+        self.set_slot(action, slot, Some(bind));
         cleared
+    }
+
+    /// Where `bind` is bound, if anywhere.
+    pub fn user_of(&self, bind: T) -> Option<(Action, Slot)> {
+        self.iter_all().find(|(_, _, b)| *b == Some(bind)).map(|(a, s, _)| (a, s))
+    }
+
+    /// True when every action's main binding is `other`'s.
+    pub fn same_mains(&self, other: &Bindings<T>) -> bool {
+        self.slots[0] == other.slots[0]
+    }
+
+    /// Leaves each input with one action. Of two bindings to the same input, the one `stated`
+    /// names (one the settings file spelled out, against one filled in from the defaults) is
+    /// kept, then the earlier in [`Self::iter_all`] order.
+    fn keep_inputs_apart(&mut self, stated: impl Fn(Action, Slot) -> bool) {
+        let all: Vec<(Action, Slot, T)> = self.iter_all().filter_map(|(a, s, b)| Some((a, s, b?))).collect();
+        for (i, &(action, slot, bind)) in all.iter().enumerate() {
+            let loses = all.iter().enumerate().any(|(j, &(a, s, b))| {
+                b == bind && j != i && (stated(a, s), std::cmp::Reverse(j)) > (stated(action, slot), std::cmp::Reverse(i))
+            });
+            if loses {
+                self.set_slot(action, slot, None);
+            }
+        }
     }
 }
 
@@ -445,71 +638,167 @@ impl<T: DefaultLayout> Default for Bindings<T> {
     }
 }
 
-/// WASD to move, mouse to point: Space is A (jump), left click is B, right click shakes (spin).
-pub fn default_keyboard() -> Bindings<InputBind> {
-    use Action as Act;
-    use InputBind::{Key as K, Mouse as M};
+fn layout<T: Copy>(binds: &[(Action, T)], alts: &[(Action, T)]) -> Bindings<T> {
     let mut b = Bindings::unbound();
-    for (action, bind) in [
-        (Act::StickUp, K(Key::KeyW)),
-        (Act::StickDown, K(Key::KeyS)),
-        (Act::StickLeft, K(Key::KeyA)),
-        (Act::StickRight, K(Key::KeyD)),
-        (Act::A, K(Key::Space)),
-        (Act::B, M(MouseButton::Left)),
-        (Act::Z, K(Key::ShiftLeft)),
-        (Act::C, K(Key::KeyC)),
-        (Act::One, K(Key::Digit1)),
-        (Act::Two, K(Key::Digit2)),
-        (Act::Plus, K(Key::Enter)),
-        (Act::Minus, K(Key::Backspace)),
-        (Act::DpadUp, K(Key::ArrowUp)),
-        (Act::DpadDown, K(Key::ArrowDown)),
-        (Act::DpadLeft, K(Key::ArrowLeft)),
-        (Act::DpadRight, K(Key::ArrowRight)),
-        (Act::Shake, M(MouseButton::Right)),
-    ] {
-        b.set(action, Some(bind));
+    for &(action, bind) in binds {
+        b.set_slot(action, Slot::Main, Some(bind));
+    }
+    for &(action, bind) in alts {
+        b.set_slot(action, Slot::Alt, Some(bind));
     }
     b
 }
 
-/// Left stick to move; South is A (jump), West shakes (spin), the triggers are Z and B.
+/// The left hand on WASD and the keys around it, the right hand on the mouse, which points.
+///
+/// Space jumps, the left button shoots star bits (B), the right button or E spins, Left Shift
+/// crouches. The camera is under the left hand: Z and X turn it, C puts it behind Mario, R
+/// looks around and F goes back. Esc pauses. The arrow keys move as well, Enter is A and
+/// Backspace B, so the game's menus can be worked from the keyboard alone.
+pub fn default_keyboard() -> Bindings<InputBind> {
+    use Action as Act;
+    use InputBind::{Key as K, Mouse as M};
+    layout(
+        &[
+            (Act::StickUp, K(Key::KeyW)),
+            (Act::StickDown, K(Key::KeyS)),
+            (Act::StickLeft, K(Key::KeyA)),
+            (Act::StickRight, K(Key::KeyD)),
+            (Act::A, K(Key::Space)),
+            (Act::B, M(MouseButton::Left)),
+            (Act::Z, K(Key::ShiftLeft)),
+            (Act::C, K(Key::KeyC)),
+            (Act::One, K(Key::Digit1)),
+            (Act::Two, K(Key::Digit2)),
+            (Act::Plus, K(Key::Escape)),
+            (Act::Minus, K(Key::Tab)),
+            (Act::DpadUp, K(Key::KeyR)),
+            (Act::DpadDown, K(Key::KeyF)),
+            (Act::DpadLeft, K(Key::KeyZ)),
+            (Act::DpadRight, K(Key::KeyX)),
+            (Act::Shake, M(MouseButton::Right)),
+        ],
+        &[
+            (Act::StickUp, K(Key::ArrowUp)),
+            (Act::StickDown, K(Key::ArrowDown)),
+            (Act::StickLeft, K(Key::ArrowLeft)),
+            (Act::StickRight, K(Key::ArrowRight)),
+            (Act::A, K(Key::Enter)),
+            (Act::B, K(Key::Backspace)),
+            (Act::Z, K(Key::ControlLeft)),
+            (Act::C, M(MouseButton::Middle)),
+            (Act::Shake, K(Key::KeyE)),
+        ],
+    )
+}
+
+/// The layout players know from the game's own release for a gamepad: the left stick moves,
+/// the two lower face buttons jump (South) and go back or shoot (East, the B button), the two
+/// upper ones spin, the left trigger crouches and the right one shoots star bits.
+///
+/// The right bumper is A as well: with the right thumb on the stick that points, it is the
+/// only way to hold A on what the pointer is over (Pull Stars). The left bumper puts the
+/// camera behind Mario and the D-pad turns it. The 1 and 2 buttons, which the game does not
+/// use with one player, are left for the player to bind.
 pub fn default_gamepad() -> Bindings<GamepadBind> {
     use Action as Act;
     use AxisDirection::{Negative, Positive};
     use GamepadBind::{Axis, Button};
-    let mut b = Bindings::unbound();
-    for (action, bind) in [
-        (Act::StickUp, Axis(PadAxis::LeftStickY, Positive)),
-        (Act::StickDown, Axis(PadAxis::LeftStickY, Negative)),
-        (Act::StickLeft, Axis(PadAxis::LeftStickX, Negative)),
-        (Act::StickRight, Axis(PadAxis::LeftStickX, Positive)),
-        (Act::A, Button(PadButton::South)),
-        (Act::B, Button(PadButton::RightTrigger2)),
-        (Act::Z, Button(PadButton::LeftTrigger2)),
-        (Act::C, Button(PadButton::LeftTrigger)),
-        (Act::One, Button(PadButton::North)),
-        (Act::Two, Button(PadButton::East)),
-        (Act::Plus, Button(PadButton::Start)),
-        (Act::Minus, Button(PadButton::Select)),
-        (Act::DpadUp, Button(PadButton::DPadUp)),
-        (Act::DpadDown, Button(PadButton::DPadDown)),
-        (Act::DpadLeft, Button(PadButton::DPadLeft)),
-        (Act::DpadRight, Button(PadButton::DPadRight)),
-        (Act::Shake, Button(PadButton::West)),
-    ] {
-        b.set(action, Some(bind));
-    }
-    b
+    layout(
+        &[
+            (Act::StickUp, Axis(PadAxis::LeftStickY, Positive)),
+            (Act::StickDown, Axis(PadAxis::LeftStickY, Negative)),
+            (Act::StickLeft, Axis(PadAxis::LeftStickX, Negative)),
+            (Act::StickRight, Axis(PadAxis::LeftStickX, Positive)),
+            (Act::A, Button(PadButton::South)),
+            (Act::B, Button(PadButton::RightTrigger2)),
+            (Act::Z, Button(PadButton::LeftTrigger2)),
+            (Act::C, Button(PadButton::LeftTrigger)),
+            (Act::Plus, Button(PadButton::Start)),
+            (Act::Minus, Button(PadButton::Select)),
+            (Act::DpadUp, Button(PadButton::DPadUp)),
+            (Act::DpadDown, Button(PadButton::DPadDown)),
+            (Act::DpadLeft, Button(PadButton::DPadLeft)),
+            (Act::DpadRight, Button(PadButton::DPadRight)),
+            (Act::Shake, Button(PadButton::West)),
+        ],
+        &[
+            (Act::A, Button(PadButton::RightTrigger)),
+            (Act::B, Button(PadButton::East)),
+            (Act::Shake, Button(PadButton::North)),
+        ],
+    )
+}
+
+/// The keyboard layout of settings files up to version 1, which had no alternates.
+pub fn keyboard_v1() -> Bindings<InputBind> {
+    use Action as Act;
+    use InputBind::{Key as K, Mouse as M};
+    layout(
+        &[
+            (Act::StickUp, K(Key::KeyW)),
+            (Act::StickDown, K(Key::KeyS)),
+            (Act::StickLeft, K(Key::KeyA)),
+            (Act::StickRight, K(Key::KeyD)),
+            (Act::A, K(Key::Space)),
+            (Act::B, M(MouseButton::Left)),
+            (Act::Z, K(Key::ShiftLeft)),
+            (Act::C, K(Key::KeyC)),
+            (Act::One, K(Key::Digit1)),
+            (Act::Two, K(Key::Digit2)),
+            (Act::Plus, K(Key::Enter)),
+            (Act::Minus, K(Key::Backspace)),
+            (Act::DpadUp, K(Key::ArrowUp)),
+            (Act::DpadDown, K(Key::ArrowDown)),
+            (Act::DpadLeft, K(Key::ArrowLeft)),
+            (Act::DpadRight, K(Key::ArrowRight)),
+            (Act::Shake, M(MouseButton::Right)),
+        ],
+        &[],
+    )
+}
+
+/// The gamepad layout of settings files up to version 1.
+pub fn gamepad_v1() -> Bindings<GamepadBind> {
+    use Action as Act;
+    use AxisDirection::{Negative, Positive};
+    use GamepadBind::{Axis, Button};
+    layout(
+        &[
+            (Act::StickUp, Axis(PadAxis::LeftStickY, Positive)),
+            (Act::StickDown, Axis(PadAxis::LeftStickY, Negative)),
+            (Act::StickLeft, Axis(PadAxis::LeftStickX, Negative)),
+            (Act::StickRight, Axis(PadAxis::LeftStickX, Positive)),
+            (Act::A, Button(PadButton::South)),
+            (Act::B, Button(PadButton::RightTrigger2)),
+            (Act::Z, Button(PadButton::LeftTrigger2)),
+            (Act::C, Button(PadButton::LeftTrigger)),
+            (Act::One, Button(PadButton::North)),
+            (Act::Two, Button(PadButton::East)),
+            (Act::Plus, Button(PadButton::Start)),
+            (Act::Minus, Button(PadButton::Select)),
+            (Act::DpadUp, Button(PadButton::DPadUp)),
+            (Act::DpadDown, Button(PadButton::DPadDown)),
+            (Act::DpadLeft, Button(PadButton::DPadLeft)),
+            (Act::DpadRight, Button(PadButton::DPadRight)),
+            (Act::Shake, Button(PadButton::West)),
+        ],
+        &[],
+    )
+}
+
+/// The settings file's name for an action's alternate binding.
+fn alt_name(action: Action) -> String {
+    format!("{}_alt", action.name())
 }
 
 impl<T: Copy + fmt::Display> Serialize for Bindings<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(Action::COUNT))?;
-        for (action, bind) in self.iter() {
-            let text = bind.map(|b| b.to_string()).unwrap_or_default();
-            map.serialize_entry(action.name(), &text)?;
+        let mut map = serializer.serialize_map(Some(Action::COUNT * 2))?;
+        let text = |bind: Option<T>| bind.map(|b| b.to_string()).unwrap_or_default();
+        for action in Action::ALL {
+            map.serialize_entry(action.name(), &text(self.get(action)))?;
+            map.serialize_entry(&alt_name(action), &text(self.alt(action)))?;
         }
         map.end()
     }
@@ -517,15 +806,17 @@ impl<T: Copy + fmt::Display> Serialize for Bindings<T> {
 
 impl<'de, T> Deserialize<'de> for Bindings<T>
 where
-    T: Copy + FromStr + DefaultLayout,
+    T: Copy + PartialEq + FromStr + DefaultLayout,
 {
     /// Starts from the default layout, then applies each entry. An empty string unbinds the
     /// action; an unknown action name or an unreadable binding leaves the default in place, so a
-    /// typo never throws away the whole settings file.
+    /// typo never throws away the whole settings file. Where a default left in place uses an
+    /// input the file gives to something else (a file from before there were alternates, or
+    /// one written by hand), the file's binding keeps the input.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct BindingsVisitor<T>(PhantomData<T>);
 
-        impl<'de, T: Copy + FromStr + DefaultLayout> Visitor<'de> for BindingsVisitor<T> {
+        impl<'de, T: Copy + PartialEq + FromStr + DefaultLayout> Visitor<'de> for BindingsVisitor<T> {
             type Value = Bindings<T>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -534,17 +825,24 @@ where
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = T::default_layout();
+                let mut stated = [[false; Action::COUNT]; 2];
                 while let Some((key, value)) = map.next_entry::<String, String>()? {
-                    let Some(action) = Action::from_name(&key) else {
+                    let (name, slot) = match key.strip_suffix("_alt") {
+                        Some(name) => (name, Slot::Alt),
+                        None => (key.as_str(), Slot::Main),
+                    };
+                    let Some(action) = Action::from_name(name) else {
                         continue;
                     };
                     let value = value.trim();
                     if value.is_empty() {
-                        out.set(action, None);
+                        out.set_slot(action, slot, None);
                     } else if let Ok(bind) = value.parse::<T>() {
-                        out.set(action, Some(bind));
+                        out.set_slot(action, slot, Some(bind));
+                        stated[slot.index()][action.index()] = true;
                     }
                 }
+                out.keep_inputs_apart(|action, slot| stated[slot.index()][action.index()]);
                 Ok(out)
             }
         }
@@ -629,15 +927,122 @@ mod tests {
 
     #[test]
     fn default_layouts_use_each_input_once() {
-        let kb = default_keyboard();
-        let pad = default_gamepad();
-        for a in Action::ALL {
-            for b in Action::ALL {
-                if a != b {
-                    assert_ne!(kb.get(a), kb.get(b), "{a:?} and {b:?} share a key");
-                    assert_ne!(pad.get(a), pad.get(b), "{a:?} and {b:?} share a button");
+        fn check<T: Copy + PartialEq + fmt::Debug>(layout: &Bindings<T>) {
+            let used: Vec<(Action, Slot, T)> = layout.iter_all().filter_map(|(a, s, b)| Some((a, s, b?))).collect();
+            for (i, x) in used.iter().enumerate() {
+                for y in &used[i + 1..] {
+                    assert_ne!(x.2, y.2, "{:?} and {:?} share an input", (x.0, x.1), (y.0, y.1));
                 }
             }
+        }
+        check(&default_keyboard());
+        check(&default_gamepad());
+        check(&keyboard_v1());
+        check(&gamepad_v1());
+    }
+
+    #[test]
+    fn default_layouts_reach_everything_the_game_asks_for() {
+        let kb = default_keyboard();
+        let pad = default_gamepad();
+        for action in Action::ALL {
+            assert!(kb.get(action).is_some(), "{action:?} has no key");
+            // The 1 and 2 buttons do nothing with one player; the pad leaves them to the player.
+            let unused = matches!(action, Action::One | Action::Two);
+            assert_eq!(pad.get(action).is_some(), !unused, "{action:?}");
+        }
+        // Pause is where a PC player looks for it, and never on a key the port's own menu takes.
+        assert_eq!(kb.get(Action::Plus), Some(InputBind::Key(Key::Escape)));
+        for (action, slot, bind) in kb.iter_all() {
+            assert!(!matches!(bind, Some(InputBind::Key(Key::F2 | Key::F3 | Key::F4))), "{action:?} {slot:?}");
+        }
+        // A can be held without taking the right thumb off the stick that points.
+        assert_eq!(pad.alt(Action::A), Some(GamepadBind::Button(PadButton::RightTrigger)));
+        // The camera is under the hand that is not on the mouse.
+        for action in [Action::DpadUp, Action::DpadDown, Action::DpadLeft, Action::DpadRight, Action::C] {
+            assert!(matches!(kb.get(action), Some(InputBind::Key(k)) if (Key::KeyA..=Key::KeyZ).contains(&k)), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn alternates_are_written_and_read() {
+        #[derive(Serialize, Deserialize)]
+        struct Wrapper {
+            gamepad: Bindings<GamepadBind>,
+        }
+        let mut pad = default_gamepad();
+        pad.set_slot(Action::A, Slot::Alt, None);
+        pad.set_slot(Action::Z, Slot::Alt, Some(GamepadBind::Button(PadButton::LeftThumb)));
+        let text = toml::to_string(&Wrapper { gamepad: pad.clone() }).unwrap();
+        assert!(text.contains("a_alt = \"\""), "{text}");
+        assert!(text.contains("z_alt = \"Button:LeftThumb\""), "{text}");
+        assert!(text.contains("shake_alt = \"Button:North\""), "{text}");
+        let back: Wrapper = toml::from_str(&text).unwrap();
+        assert_eq!(back.gamepad, pad);
+    }
+
+    #[test]
+    fn a_binding_the_file_states_keeps_its_input_from_a_default() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            gamepad: Bindings<GamepadBind>,
+            keyboard: Bindings<InputBind>,
+        }
+        // A file from before there were alternates, with East on the 2 button and E on the
+        // 1 button: the new defaults' alternates on East and E give way.
+        let w: Wrapper = toml::from_str(
+            r#"
+            [gamepad]
+            two = "Button:East"
+            [keyboard]
+            one = "KeyE"
+            two = "KeyE"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(w.gamepad.get(Action::Two), Some(GamepadBind::Button(PadButton::East)));
+        assert_eq!(w.gamepad.alt(Action::B), None);
+        assert_eq!(w.gamepad.alt(Action::A), default_gamepad().alt(Action::A));
+        // Two stated bindings to one key: the first keeps it.
+        assert_eq!(w.keyboard.get(Action::One), Some(InputBind::Key(Key::KeyE)));
+        assert_eq!(w.keyboard.get(Action::Two), None);
+        assert_eq!(w.keyboard.alt(Action::Shake), None);
+        assert_eq!(w.keyboard.user_of(InputBind::Key(Key::KeyE)), Some((Action::One, Slot::Main)));
+    }
+
+    #[test]
+    fn assigning_an_alternate_takes_the_input_from_anywhere() {
+        let mut pad = default_gamepad();
+        let south = GamepadBind::Button(PadButton::South);
+        // The same action's other binding gives the input up without being reported as lost.
+        assert!(pad.assign_slot(Action::A, Slot::Alt, south).is_empty());
+        assert_eq!(pad.both(Action::A), [None, Some(south)]);
+        assert_eq!(pad.shown(Action::A), Some(south));
+        let north = GamepadBind::Button(PadButton::North);
+        assert_eq!(pad.assign_slot(Action::Z, Slot::Alt, north), vec![Action::Shake]);
+        assert_eq!(pad.alt(Action::Shake), None);
+        assert_eq!(pad.user_of(north), Some((Action::Z, Slot::Alt)));
+    }
+
+    #[test]
+    fn pads_are_told_apart_and_name_their_buttons() {
+        assert_eq!(PadKind::detect(Some(0x054C), "Wireless Controller"), PadKind::PlayStation);
+        assert_eq!(PadKind::detect(None, "DualSense Wireless Controller"), PadKind::PlayStation);
+        assert_eq!(PadKind::detect(None, "Wireless Controller"), PadKind::PlayStation);
+        assert_eq!(PadKind::detect(Some(0x045E), "Xbox Wireless Controller"), PadKind::Xbox);
+        assert_eq!(PadKind::detect(None, "Logitech Gamepad F310"), PadKind::Xbox);
+        let south = GamepadBind::Button(PadButton::South);
+        assert_eq!(south.label_for(PadKind::Xbox), "A");
+        assert_eq!(south.label_for(PadKind::PlayStation), "Cross");
+        let trigger = GamepadBind::Axis(PadAxis::RightZ, AxisDirection::Positive);
+        assert_eq!((trigger.label_for(PadKind::Xbox), trigger.label_for(PadKind::PlayStation)), ("RT".to_string(), "R2".to_string()));
+        for &button in PadButton::ALL {
+            for kind in [PadKind::Xbox, PadKind::PlayStation] {
+                assert!(!button.label_for(kind).is_empty());
+            }
+        }
+        for action in Action::ALL {
+            assert!(!action.does().is_empty() && action.does().len() <= 17, "{action:?}");
         }
     }
 

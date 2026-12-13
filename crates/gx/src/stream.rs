@@ -447,6 +447,11 @@ impl CommandStream {
         self.textures.set_hd_pack(keys);
     }
 
+    /// Repaints the textures `replacements` names (the button prompts), or none.
+    pub fn set_replacements(&mut self, replacements: Option<std::sync::Arc<dyn crate::texture::Replacements>>) {
+        self.textures.set_replacements(replacements);
+    }
+
     /// Size in bytes of one vertex for vertex format `vat`, from the current descriptors.
     pub fn vertex_size(&self, vat: usize) -> u32 {
         Loader::new(&self.cp, vat).size as u32

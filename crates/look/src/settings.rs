@@ -15,9 +15,11 @@ use crate::ui::theme::{Face, Pic};
 use crate::ui::widgets::{self, BindState, Kind, MENU_TEXT, MenuItem, ROW, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
+use crate::prompts::Wii;
 use sb4_settings::{
     ANISOTROPY_LEVELS, Action, AspectRatio, DisplaySettings, FramerateCap, GamepadBind, HudPlacement, InputBind,
-    InputSettings, MSAA_LEVELS, NATIVE_ASPECT, PerformanceOverlay, PointerSource, Settings, TextureFilter, WindowMode,
+    InputSettings, MSAA_LEVELS, NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, PromptStyle, Settings, Slot,
+    TextureFilter, WindowMode,
 };
 
 /// Height of the launcher window's title strip at scale 1. The game's settings menu leaves
@@ -164,6 +166,10 @@ pub fn hints(focus: Focus) -> &'static [(char, &'static str)] {
 pub trait Pad {
     /// Name of the gamepad in use, if one is connected.
     fn name(&self) -> Option<String>;
+    /// What kind of gamepad it is, which decides what its buttons are called.
+    fn kind(&self) -> PadKind {
+        PadKind::default()
+    }
     /// Position of the left (`true`) or right stick, each axis in -1.0..1.0, up positive.
     fn stick(&self, left: bool) -> (f32, f32);
     /// True while the input of `bind` is held past `threshold`.
@@ -239,12 +245,21 @@ pub enum CaptureKind {
 pub struct Capture {
     pub kind: CaptureKind,
     pub action: Action,
+    /// The action's main binding or its alternate.
+    pub slot: Slot,
     pub started: f64,
     /// Keyboard only: every key and button has been released since the prompt opened, so the
     /// click that opened it is not taken as the binding.
     pub armed: bool,
     /// The prompt has just opened and stale gamepad presses must still be thrown away.
     pub fresh: bool,
+}
+
+/// Keys the port keeps for itself, which a binding prompt does not take: F2 opens the settings
+/// menu in the game, F3 switches the FPS counter, and F4 is Alt+F4's.
+pub fn reserved(bind: &InputBind) -> bool {
+    use sb4_settings::Key;
+    matches!(bind, InputBind::Key(Key::F2 | Key::F3 | Key::F4))
 }
 
 /// Seconds a capture prompt waits before giving up.
@@ -274,30 +289,41 @@ pub fn update_capture(
         *capture = None;
         return;
     }
-    let action = prompt.action;
-    let stolen = match prompt.kind {
+    let (action, slot) = (prompt.action, prompt.slot);
+    // An input does one thing: taken for this action, it leaves the action that had it.
+    let (stolen, left) = match prompt.kind {
         CaptureKind::Keyboard => {
             if !prompt.armed {
                 prompt.armed = held.is_empty();
                 return;
             }
-            let Some(&bind) = held.first() else { return };
-            input.keyboard.assign(action, bind)
+            let Some(&bind) = held.iter().find(|b| !reserved(b)) else {
+                if !held.is_empty() {
+                    page::show_toast(toast, "F2, F3 and F4 are the game's own keys: choose another", now);
+                }
+                return;
+            };
+            let stolen = input.keyboard.assign_slot(action, slot, bind);
+            let left = |other: Action| input.keyboard.shown(other).is_some();
+            (stolen.first().copied(), stolen.first().is_some_and(|o| left(*o)))
         }
         CaptureKind::Gamepad => {
             let Some(bind) = pads.take_pressed() else {
                 return;
             };
-            input.gamepad.assign(action, bind)
+            let stolen = input.gamepad.assign_slot(action, slot, bind);
+            let left = |other: Action| input.gamepad.shown(other).is_some();
+            (stolen.first().copied(), stolen.first().is_some_and(|o| left(*o)))
         }
     };
     *capture = None;
-    if let Some(other) = stolen.first() {
-        page::show_toast(
-            toast,
-            format!("{} used that input and is now unbound", other.label()),
-            now,
-        );
+    if let Some(other) = stolen {
+        let text = if left {
+            format!("That was one of {}'s inputs: it keeps its other one", other.does())
+        } else {
+            format!("That was {}'s input: {} is now unbound", other.does(), other.does())
+        };
+        page::show_toast(toast, text, now);
     }
 }
 
@@ -366,7 +392,7 @@ pub fn draw_capture(capture: &mut Option<Capture>, ctx: &egui::Context, cx: &Cx,
             format!("Click anywhere to cancel ({left} s)"),
         ),
     };
-    let title = format!("Binding: {}", prompt.action.label());
+    let title = format!("Binding: {} ({})", prompt.action.does(), prompt.action.label());
     let lines = [what.to_string(), cancel];
     let kind = prompt.kind;
     let missed = page::overlay(ctx, cx, "capture", below, 0.6, |ui| {
@@ -410,7 +436,8 @@ pub struct Pages<'a> {
     pub picked: &'a mut Option<(Id, usize)>,
     pub toast: &'a mut Option<(String, f64)>,
     pub capture: &'a mut Option<Capture>,
-    /// On the Controls page: the keyboard (0) or gamepad (1) column.
+    /// On the Controls page: the column the keys are in, of the keyboard's two (0 and 1: the
+    /// binding and its alternate) and the gamepad's two (2 and 3).
     pub bind_column: &'a mut usize,
 }
 
@@ -432,12 +459,13 @@ impl Pages<'_> {
         page::dropdown(self.popup, self.picked, ui, cx, rect, id, current, items, selected, keys)
     }
 
-    /// Opens the prompt that takes a key or button for `action`.
-    pub fn start_capture(&mut self, kind: CaptureKind, action: Action, now: f64) {
+    /// Opens the prompt that takes a key or button for `action`'s binding or alternate.
+    pub fn start_capture(&mut self, kind: CaptureKind, action: Action, slot: Slot, now: f64) {
         *self.popup = None;
         *self.capture = Some(Capture {
             kind,
             action,
+            slot,
             started: now,
             armed: false,
             fresh: true,
@@ -1153,6 +1181,24 @@ impl Pages<'_> {
         }
         let top = rows.y;
 
+        rows.heading(ui, cx, "Button prompts");
+        let styles = PromptStyle::ALL;
+        let control = rows.labeled(ui, cx, "Show buttons of", true);
+        let keys = rows.keys();
+        let items: Vec<String> = styles.iter().map(|p| p.label().to_string()).collect();
+        let current = styles.iter().position(|p| *p == self.settings.input.prompts);
+        let label = self.settings.input.prompts.label().to_string();
+        if let Some(i) = self.dropdown(ui, cx, control, Id::new("prompts"), &label, items, current, keys) {
+            self.settings.input.prompts = styles[i];
+        }
+        let note = match self.settings.input.prompts {
+            PromptStyle::Auto => format!("Follows what you play on. Now: {}.", cx.theme.prompts().label()),
+            PromptStyle::Wii => "The game's own Wii Remote and Nunchuk pictures.".to_string(),
+            _ => "Always these, whatever you play on.".to_string(),
+        };
+        rows.note(ui, cx, &note, color::DIM);
+        rows.space(8.0);
+
         rows.heading(ui, cx, "Pointer and sticks");
         let sources = PointerSource::ALL;
         let labels: Vec<&str> = sources.iter().map(|p| p.label()).collect();
@@ -1169,12 +1215,12 @@ impl Pages<'_> {
             ui,
             cx,
             rows,
-            "Pointer speed",
+            "Stick pointer speed",
             "pointer_speed",
             &mut input.pointer_sensitivity,
             (0.1, 5.0, 0.05, 0.1),
             |v| format!("{v:.2}x"),
-            true,
+            input.pointer_source != PointerSource::Mouse,
         );
         let percent = |v: f32| format!("{:.0}%", v * 100.0);
         page::slider_row(
@@ -1188,7 +1234,7 @@ impl Pages<'_> {
             percent,
             true,
         );
-        let right_stick = input.pointer_source == PointerSource::RightStick;
+        let right_stick = input.pointer_source != PointerSource::Mouse;
         page::slider_row(
             ui,
             cx,
@@ -1224,25 +1270,24 @@ impl Pages<'_> {
 
         rows.space(8.0);
         rows.heading(ui, cx, "Bindings");
-        rows.note(
-            ui,
-            cx,
-            "Choose a binding, then press the key or button to use. Right-click a binding to clear it.",
-            color::DIM,
-        );
+        rows.note(ui, cx, "Each action takes two inputs on each device: either one does it.", color::DIM);
+        rows.note(ui, cx, "Choose one, then press the key or button to use. Right-click one to clear it.", color::DIM);
         rows.space(4.0);
 
-        // Column headings.
+        // Column headings: the keyboard's two columns, then the gamepad's two.
         let strip = rows.strip(24.0);
-        let label_width = strip.width() * 0.26;
-        let column = (strip.width() - label_width - 16.0 * s) * 0.5;
-        let keyboard_x = strip.left() + label_width;
-        let gamepad_x = keyboard_x + column + 16.0 * s;
-        for (x, text) in [
-            (strip.left(), "Wii Remote + Nunchuk"),
-            (keyboard_x, "Keyboard and mouse"),
-            (gamepad_x, "Gamepad"),
-        ] {
+        let gap = 8.0 * s;
+        let label_width = strip.width() * 0.25;
+        let column = (strip.width() - label_width - gap * 5.0) * 0.25;
+        let column_x = |i: usize| strip.left() + label_width + gap + i as f32 * (column + gap) + if i >= 2 { gap } else { 0.0 };
+        // The gamepad's inputs are named as the prompts name them: by the kind the prompt
+        // setting fixes, else by the pad that is connected.
+        let kind = match cx.theme.prompts() {
+            sb4_settings::Prompts::Gamepad(kind) => kind,
+            _ => host.pad.kind(),
+        };
+        let pad_heading = format!("Gamepad ({})", kind.label());
+        for (x, text) in [(strip.left(), "Action"), (column_x(0), "Keyboard and mouse"), (column_x(2), pad_heading.as_str())] {
             cx.theme.text(
                 ui.painter(),
                 Face::Body,
@@ -1260,91 +1305,106 @@ impl Pages<'_> {
             rows.y -= 2.0 * s;
             let keys = rows.keys();
             if let Some(k) = keys {
-                if k.left || k.right {
-                    let column = usize::from(k.right);
-                    if column != *self.bind_column {
-                        *self.bind_column = column;
-                        cx.sfx(Sfx::Hover);
-                    }
+                let column = (*self.bind_column as i32 + i32::from(k.right) - i32::from(k.left)).clamp(0, 3) as usize;
+                if column != *self.bind_column {
+                    *self.bind_column = column;
+                    cx.sfx(Sfx::Hover);
                 }
             }
+            // What it does, and at the end the Wii control it is, as the game pictures it.
+            let icon = strip.height() * 0.62;
+            let drawn = cx.theme.icon(
+                ui.painter(),
+                Wii::of(action).glyph(),
+                Rect::from_center_size(pos2(strip.left() + label_width - icon * 0.5, strip.center().y), vec2(icon, icon)),
+                Color32::WHITE,
+            );
+            let label_room = drawn.map_or(label_width, |r| r.left() - strip.left()) - 6.0 * s;
             widgets::left_text(
                 ui,
                 cx,
-                Rect::from_min_size(strip.min, vec2(label_width - 10.0 * s, strip.height())),
-                action.label(),
+                Rect::from_min_size(strip.min, vec2(label_room.max(10.0), strip.height())),
+                action.does(),
                 TEXT * s,
                 color::TEXT,
             );
-            let (keys_listening, pad_listening) = match &*self.capture {
-                Some(c) if c.action == action => (
-                    c.kind == CaptureKind::Keyboard,
-                    c.kind == CaptureKind::Gamepad,
-                ),
-                _ => (false, false),
+            let listening = match &*self.capture {
+                Some(c) if c.action == action => Some((c.kind, c.slot)),
+                _ => None,
             };
-            // With the keys on this row, the chosen column is marked by the game's arrow.
-            if keys.is_some() {
-                let x = if *self.bind_column == 0 {
-                    keyboard_x
-                } else {
-                    gamepad_x
-                };
-                cx.theme.pic(
-                    ui.painter(),
-                    Pic::Arrow,
-                    Rect::from_center_size(
-                        pos2(x + column - 16.0 * s, strip.center().y),
-                        vec2(strip.height() * 0.3, strip.height() * 0.46),
-                    ),
-                    color::ACCENT,
-                    false,
-                );
-            }
-
-            let key = self.settings.input.keyboard.get(action);
-            let state = if keys_listening {
-                BindState::Listening
-            } else if key.is_some_and(|k| host.held.contains(&k)) {
-                BindState::Held
-            } else {
-                BindState::Idle
-            };
-            let rect =
-                Rect::from_min_size(pos2(keyboard_x, strip.top()), vec2(column, strip.height()));
-            let label = key.map(|k| k.label()).unwrap_or_default();
-            let (clicked, cleared) =
-                widgets::bind_button(ui, cx, rect, Id::new(("bind_key", action)), &label, state);
             let pressed = keys.is_some_and(|k| k.select);
-            if clicked || (pressed && *self.bind_column == 0) {
-                if pressed {
-                    cx.sfx(Sfx::Select);
+            for (i, (device, slot)) in [
+                (CaptureKind::Keyboard, Slot::Main),
+                (CaptureKind::Keyboard, Slot::Alt),
+                (CaptureKind::Gamepad, Slot::Main),
+                (CaptureKind::Gamepad, Slot::Alt),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let rect = Rect::from_min_size(pos2(column_x(i), strip.top()), vec2(column, strip.height()));
+                // With the keys on this row, the chosen column is marked by the game's arrow.
+                let chosen = keys.is_some() && *self.bind_column == i;
+                let (label, held) = match device {
+                    CaptureKind::Keyboard => {
+                        let bind = self.settings.input.keyboard.slot(action, slot);
+                        (bind.map(|b| b.label()).unwrap_or_default(), bind.is_some_and(|b| host.held.contains(&b)))
+                    }
+                    CaptureKind::Gamepad => {
+                        let bind = self.settings.input.gamepad.slot(action, slot);
+                        (bind.map(|b| b.label_for(kind)).unwrap_or_default(), bind.is_some_and(|b| host.pad.is_held(b, threshold)))
+                    }
+                };
+                let state = if listening == Some((device, slot)) {
+                    BindState::Listening
+                } else if held {
+                    BindState::Held
+                } else {
+                    BindState::Idle
+                };
+                let id = Id::new(("bind", action, i));
+                // An empty alternate is an empty field: only a main binding says "Not bound".
+                let empty = if slot == Slot::Main { "Not bound" } else { "" };
+                let (clicked, cleared) = widgets::bind_button(ui, cx, rect, id, &label, empty, state);
+                if chosen {
+                    cx.theme.pic(
+                        ui.painter(),
+                        Pic::Arrow,
+                        Rect::from_center_size(
+                            pos2(rect.right() - 10.0 * s, strip.center().y),
+                            vec2(strip.height() * 0.3, strip.height() * 0.46),
+                        ),
+                        color::ACCENT,
+                        false,
+                    );
                 }
-                self.start_capture(CaptureKind::Keyboard, action, cx.time);
-            } else if cleared {
-                self.settings.input.keyboard.set(action, None);
+                if clicked || (pressed && chosen) {
+                    if pressed {
+                        cx.sfx(Sfx::Select);
+                    }
+                    self.start_capture(device, action, slot, cx.time);
+                } else if cleared {
+                    match device {
+                        CaptureKind::Keyboard => self.settings.input.keyboard.set_slot(action, slot, None),
+                        CaptureKind::Gamepad => self.settings.input.gamepad.set_slot(action, slot, None),
+                    }
+                }
             }
+        }
 
-            let pad = self.settings.input.gamepad.get(action);
-            let state = if pad_listening {
-                BindState::Listening
-            } else if pad.is_some_and(|b| host.pad.is_held(b, threshold)) {
-                BindState::Held
-            } else {
-                BindState::Idle
-            };
-            let rect =
-                Rect::from_min_size(pos2(gamepad_x, strip.top()), vec2(column, strip.height()));
-            let label = pad.map(|b| b.label()).unwrap_or_default();
-            let (clicked, cleared) =
-                widgets::bind_button(ui, cx, rect, Id::new(("bind_pad", action)), &label, state);
-            if clicked || (pressed && *self.bind_column == 1) {
-                if pressed {
-                    cx.sfx(Sfx::Select);
-                }
-                self.start_capture(CaptureKind::Gamepad, action, cx.time);
-            } else if cleared {
-                self.settings.input.gamepad.set(action, None);
+        // An action nothing does is said so, not left to be found out in the game. (The 1 and
+        // 2 buttons do nothing with one player, and may stay unbound.)
+        let input = &self.settings.input;
+        let needed = |a: &Action| !matches!(a, Action::One | Action::Two);
+        let missing = |unbound: &dyn Fn(Action) -> bool| -> Vec<&'static str> {
+            Action::ALL.iter().filter(|a| needed(a) && unbound(**a)).map(|a| a.does()).collect()
+        };
+        for (device, names) in [
+            ("keyboard and mouse", missing(&|a| input.keyboard.shown(a).is_none())),
+            ("gamepad", missing(&|a| input.gamepad.shown(a).is_none())),
+        ] {
+            if !names.is_empty() {
+                rows.note(ui, cx, &format!("Nothing on the {device} does: {}", names.join(", ")), color::WARN);
             }
         }
 
@@ -1353,12 +1413,12 @@ impl Pages<'_> {
         let keys = rows.keys();
         if let Some(k) = keys {
             if k.left || k.right {
-                *self.bind_column = usize::from(k.right);
+                *self.bind_column = if k.right { 2 } else { 0 };
             }
         }
         let pressed = keys.is_some_and(|k| k.select);
         let reset_keys =
-            Rect::from_min_size(pos2(keyboard_x, strip.top()), vec2(column, strip.height()));
+            Rect::from_min_size(pos2(column_x(0), strip.top()), vec2(column * 2.0 + gap, strip.height()));
         if widgets::button(
             ui,
             cx,
@@ -1367,12 +1427,12 @@ impl Pages<'_> {
             "Reset Keyboard and Mouse",
             Kind::Quiet,
             true,
-        ) || (pressed && *self.bind_column == 0)
+        ) || (pressed && *self.bind_column < 2)
         {
             self.settings.input.keyboard = sb4_settings::Bindings::default();
         }
         let reset_pad =
-            Rect::from_min_size(pos2(gamepad_x, strip.top()), vec2(column, strip.height()));
+            Rect::from_min_size(pos2(column_x(2), strip.top()), vec2(column * 2.0 + gap, strip.height()));
         if widgets::button(
             ui,
             cx,
@@ -1381,7 +1441,7 @@ impl Pages<'_> {
             "Reset Gamepad",
             Kind::Quiet,
             true,
-        ) || (pressed && *self.bind_column == 1)
+        ) || (pressed && *self.bind_column >= 2)
         {
             self.settings.input.gamepad = sb4_settings::Bindings::default();
         }
@@ -1697,7 +1757,11 @@ mod tests {
     }
 
     fn prompt(kind: CaptureKind, action: Action, started: f64) -> Option<Capture> {
-        Some(Capture { kind, action, started, armed: false, fresh: true })
+        prompt_for(kind, action, Slot::Main, started)
+    }
+
+    fn prompt_for(kind: CaptureKind, action: Action, slot: Slot, started: f64) -> Option<Capture> {
+        Some(Capture { kind, action, slot, started, armed: false, fresh: true })
     }
 
     #[test]
@@ -1719,7 +1783,31 @@ mod tests {
         assert!(capture.is_none());
         assert_eq!(input.keyboard.get(Action::Shake), Some(space));
         assert_eq!(input.keyboard.get(Action::A), None);
-        assert!(toast.as_ref().is_some_and(|t| t.0.contains("A Button")), "{toast:?}");
+        // Jump still has Enter, its alternate, and the message says so.
+        assert_eq!(input.keyboard.shown(Action::A), Some(InputBind::Key(Key::Enter)));
+        assert!(toast.as_ref().is_some_and(|t| t.0.contains("Jump") && t.0.contains("keeps")), "{toast:?}");
+        // Its last input taken too, it is unbound, and the message says that.
+        let mut capture = prompt_for(CaptureKind::Keyboard, Action::Shake, Slot::Alt, 2.0);
+        update_capture(&mut capture, &mut input, &mut toast, 2.0, &[], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 2.1, &[InputBind::Key(Key::Enter)], &mut pads);
+        assert!(capture.is_none());
+        assert_eq!(input.keyboard.both(Action::Shake), [Some(space), Some(InputBind::Key(Key::Enter))]);
+        assert_eq!(input.keyboard.both(Action::A), [None, None]);
+        assert!(toast.as_ref().is_some_and(|t| t.0.contains("Jump is now unbound")), "{toast:?}");
+        // The port's own keys are not taken: the prompt stays open and says why.
+        toast = None;
+        let mut capture = prompt(CaptureKind::Keyboard, Action::C, 2.5);
+        update_capture(&mut capture, &mut input, &mut toast, 2.5, &[], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 2.6, &[InputBind::Key(Key::F2)], &mut pads);
+        assert!(capture.is_some() && toast.as_ref().is_some_and(|t| t.0.contains("F2")), "{toast:?}");
+        assert_eq!(input.keyboard.get(Action::C), InputSettings::default().keyboard.get(Action::C));
+        // An action's own other input moved to this slot takes nothing from anyone.
+        toast = None;
+        let mut capture = prompt_for(CaptureKind::Keyboard, Action::Shake, Slot::Alt, 3.0);
+        update_capture(&mut capture, &mut input, &mut toast, 3.0, &[], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 3.1, &[space], &mut pads);
+        assert_eq!(input.keyboard.both(Action::Shake), [None, Some(space)]);
+        assert!(toast.is_none());
     }
 
     #[test]

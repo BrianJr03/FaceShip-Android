@@ -278,8 +278,12 @@ struct PadView(Option<sb4_input::Pad>);
 
 impl settings::Pad for PadView {
     fn name(&self) -> Option<String> {
-        // XInput gives its gamepads no names.
-        self.0.map(|_| "Gamepad connected".to_string())
+        // The pad in use, by the name it gives; XInput's give none, and are numbered.
+        self.0.map(|_| sb4_input::pad_name().unwrap_or_else(|| "Gamepad connected".to_string()))
+    }
+
+    fn kind(&self) -> sb4_settings::PadKind {
+        sb4_input::pad_kind()
     }
 
     fn stick(&self, left: bool) -> (f32, f32) {
@@ -768,6 +772,8 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
     // While a prompt waits for a key or button, nothing else hears the keys; while a list is
     // open, it has them.
     let nav = if screen.capture.is_some() { NavInput::default() } else { scene.keys };
+    // The hints show the buttons of what is played on, as the game's own prompts do.
+    theme.show_prompts(sb4_input::prompts());
     let cx = Cx { theme, sounds: &Silent, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
     let screen_nav = if screen.popup.is_some() { NavInput::default() } else { nav };
     let mode_note = match (settings.vr.enabled, *in_headset) {
@@ -1006,11 +1012,11 @@ mod tests {
         menu.start_on(Tab::Controls);
         open(&mut menu, &mut at, &current);
         press(&mut menu, RIGHT, &mut at, &current);
-        // Past the pointer and stick rows to the first binding: its keyboard column.
-        for _ in 0..5 {
+        // Past the prompt, pointer and stick rows to the first binding: its keyboard column.
+        for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
         }
-        assert_eq!(menu.screen.row, 5);
+        assert_eq!(menu.screen.row, 6);
         let action = Action::ALL[0];
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.capture.as_ref().is_some_and(|c| c.action == action), "A asks for a key");
@@ -1021,17 +1027,19 @@ mod tests {
         assert!(menu.screen.capture.is_none());
         assert_eq!(menu.settings.input.keyboard.get(action), Some(held[0]));
         assert_eq!(changes(&update).len(), 1, "saved as a change");
-        assert_eq!(menu.screen.row, 5, "the press the prompt took is not also a move");
+        assert_eq!(menu.screen.row, 6, "the press the prompt took is not also a move");
         // Still held when the prompt has gone: not a fresh press, so nothing moves.
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
         at += Duration::from_millis(600);
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
-        assert_eq!(menu.screen.row, 5);
+        assert_eq!(menu.screen.row, 6);
         press(&mut menu, Nav::default(), &mut at, &current);
 
-        // The gamepad's column: Right, then A, then a button on the pad.
+        // The gamepad's first column, past the keyboard's alternate: Right twice, then A, then
+        // a button on the pad.
         press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(menu.screen.bind_column, 1);
+        press(&mut menu, RIGHT, &mut at, &current);
+        assert_eq!(menu.screen.bind_column, 2);
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.capture.is_some());
         let mut pad = sb4_input::Pad::default();
@@ -1306,14 +1314,22 @@ mod tests {
         open(&mut menu, &mut at, &current);
         let action = Action::ALL[0];
         assert!(menu.settings.input.keyboard.get(action).is_some());
-        // The first binding's keyboard button, as the Controls page lays it out at 1280 x 720:
-        // under five option rows, two headings, the note and the column headings.
+        // The first binding's keyboard button is below the page's option rows, out of sight at
+        // 1280 x 720: the keys go down to its row, which scrolls it into view, and it is
+        // clicked where the page then draws it.
+        press(&mut menu, RIGHT, &mut at, &current);
+        for _ in 0..6 {
+            press(&mut menu, DOWN, &mut at, &current);
+        }
+        for _ in 0..30 {
+            press(&mut menu, Nav::default(), &mut at, &current);
+        }
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
         let content = page::panel_content(l.panel, 1.0);
-        let (left, width) = (content.left() + 26.0, content.width() - 44.0);
-        let label = width * 0.26;
-        let column = (width - label - 16.0) * 0.5;
-        let p = [left + label + column * 0.5, content.top() + 4.0 + 48.0 * 7.0 + 26.0 + 4.0 + 32.0 + 20.0];
+        let button = menu.ctx.read_response(egui::Id::new(("bind", action, 0usize))).expect("the first binding is drawn").rect;
+        // (The page is still easing the row into place: its middle is in view, which is enough.)
+        assert!(content.contains(button.center()), "{button:?} in {content:?}");
+        let p = [button.center().x, button.center().y];
         let mut effects = Vec::new();
         for event in [Pointer::Moved(p), Pointer::Button { at: p, button: egui::PointerButton::Secondary, down: true }, Pointer::Button { at: p, button: egui::PointerButton::Secondary, down: false }] {
             menu.pointer(event);

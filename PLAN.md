@@ -49,7 +49,10 @@ handled in `game/app/src/removed.rs`:
   Disc`).
 - **The launcher uses only the game's own assets.** Nothing in its look or sound is created,
   generated or a stand-in: it reads the game's pictures, fonts, music and sounds from the user's
-  extracted folder at run time, so none of it is stored in the repository.
+  extracted folder at run time, so none of it is stored in the repository. The one exception
+  is the button prompts of Xbox pads, PlayStation pads and the keyboard and mouse (see *Button
+  prompts*): they are built in code on the game's own button art and lettered with its font,
+  with a few plain drawn marks. No picture file of them exists anywhere.
 
 ## Architecture
 
@@ -399,8 +402,18 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Audio**: master, music, and effects volume; output device. The game applies the master
   volume and the device; its music and effects come out of the DSP already mixed together,
   so their own volumes apply in the launcher only.
-- **Input**: per-action bindings for keyboard/mouse and gamepad, pointer source, motion-shake
-  binding, deadzones.
+- **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
+  (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
+  (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `wii`).
+- **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
+  (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
+  (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
+  everything the player changed stays, and a changed layout gains only the alternates whose
+  inputs it left free. A binding the file states always keeps its input from a default the file
+  does not mention, so no input ends up doing two things. A word a setting does not know
+  reads as `auto`. Nothing fails on an older file, and the file is only rewritten when
+  something is changed.
 
 The launcher starts the game executable with `--settings <path>` and stays out of the way.
 
@@ -428,7 +441,9 @@ overrides.
   close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
   open the game hears nothing, nor does it hear the press that closed it. In-game menu
-  sounds are not played yet, so Audio's "Play a Sound" is greyed there.
+  sounds are not played yet, so Audio's "Play a Sound" is greyed there. The hints at the foot
+  show the buttons of what is played on (A and B, Cross and Circle, Enter and Esc, or the
+  game's own A and B), as the game's prompts do.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
   (the render target is made again), anisotropic and texture filtering (the samplers are made
@@ -468,7 +483,7 @@ overrides.
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
 | 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials in levels are not yet checked throughout |
-| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); music and effects play; saves open |
+| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard and mouse, Xbox pads, PlayStation and other pads; prompts show the buttons of what is played on); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio device and master volume settings reach the game (music and effects volumes are the launcher's own, see the launcher contract); about 560 frames a second uncapped |
@@ -749,10 +764,39 @@ render thread's time a frame.
 One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad.
 
 - **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
-  focus; XInput gamepads are read when the game reads its controller. Bindings come from the
-  launcher's input settings (`sb4-settings`): per-action keys and pad buttons, pointer from the
-  mouse or the right stick, shake on a button. Rumble goes to the gamepad, if the console's
-  rumble setting is on.
+  focus; gamepads are read when the game reads its controller. Each action counts by whichever
+  of its bindings is pushed furthest. Rumble goes to XInput gamepads, if the console's rumble
+  setting is on.
+- **Gamepads**: Xbox pads and whatever presents itself as one through XInput (`xinput.rs`), up
+  to four, combined. DualShock, DualSense and other controllers Windows knows as game
+  controllers but XInput does not serve are read through gilrs (`other.rs`), as the launcher
+  reads its gamepads: it names their buttons by position from its table of controllers, so
+  Cross is where A is. A pad the system itself presents with the Xbox layout is left to XInput,
+  so it is not read twice. A pad's kind (`PadKind`: Xbox or PlayStation) comes from its USB
+  vendor (Sony's) or its name. Plugging in and pulling out work while the game runs: an empty
+  XInput slot is asked again every second, gilrs reports arrivals, a pad that arrives starts
+  with the motor as the game wants it, and nothing stays held from a pad that left. When the
+  pad being played on (one that was touched, not merely connected) has been gone for a second
+  and a half with no other connected, + is pressed once, which pauses the game (it also closes
+  the pause menu if that happens to be open). A pad that fails to answer once and is back
+  within that time pauses nothing.
+- **The device in use** (`device.rs`): the one touched last, where a touch is something done
+  on purpose: a key or mouse button, a pad's button, a trigger past 30%, a stick past half way.
+  Moving the mouse is not one, nor a stick resting off centre. Another device takes over only
+  once the one in use has been left alone for three quarters of a second, so a stick held
+  while the mouse shoots does not make prompts flicker. Before anything is touched, a connected
+  gamepad is taken to be what will be played on. A PlayStation pad touched in the same moment
+  as an Xbox pad counts as the one in use: the Xbox pad moving with it is a tool (Steam Input
+  and the like) presenting that same pad as one.
+- **Pointer**: `auto` (the default) follows whichever of the mouse and the right stick moved
+  last; the stick, pushed past half way, takes the pointer over from where the cursor had it,
+  and the mouse takes it back by moving while the stick is not pushed so. A tremble of the
+  mouse (under a pixel and a half) or a stick resting off centre does neither. Played on a gamepad with the mouse
+  not over the picture, there is a pointer from the start, in the middle, since the game's
+  menus are worked by pointing. The stick moves the pointer at up to 1.2 picture widths a
+  second, by the push to the power 1.8 (a small push is slow enough to stop on a star bit),
+  as far on screen down as across, times the pointer speed setting; its click puts the
+  pointer back in the middle unless it is bound.
 - **Status records** (`crates/input/src/kpad.rs`): the game reads its controller only through
   the Wii Remote library's `KPADReadEx`, which is native (`game/app/src/remote.rs`). Each read
   returns the samples since the last read at the library's 200 Hz: buttons with press/release
@@ -763,6 +807,58 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery) and
   `WPADControlMotor` answer for channel 0; channels 1–3 have no remote. The Bluetooth stack
   underneath never sees a remote.
+
+### The default layouts, and why
+
+Every action has a main binding and an alternate, on each device (`crates/settings/src/
+bindings.rs`). What changed from the first layouts, with the reason:
+
+| Action | Keyboard and mouse | Gamepad (Xbox / PlayStation names) |
+|---|---|---|
+| Move | W A S D; the arrow keys | Left stick |
+| Jump (A) | Space; Enter | A / Cross; RB / R1 |
+| Star bits, Yoshi's tongue (B) | Left click; Backspace | RT / R2; B / Circle |
+| Spin (shake) | Right click; E | X / Square; Y / Triangle |
+| Crouch (Z) | Left Shift; Left Ctrl | LT / L2 |
+| Camera behind Mario (C) | C; middle click | LB / L1 |
+| Camera left, right (D-pad) | Z, X | D-pad |
+| Look around, camera back (D-pad up, down) | R, F | D-pad |
+| Pause (+) | Esc | Menu / Options |
+| Minus | Tab | View / Create |
+| 1, 2 | 1, 2 | not bound |
+| Pointer | the mouse | Right stick; its click re-centres |
+
+- **Pause on Esc** (was Enter): where a PC player looks for it. F2, F3 and Alt+F4 are the
+  port's own and no default uses them.
+- **The camera on Z, X, R, F** (was the arrow keys): the right hand is on the mouse, which
+  points, so the camera has to be under the left one, beside WASD and C.
+- **The arrow keys move, Enter is A, Backspace is B** (alternates): the game's menus and the
+  walk to a level can be done from the keyboard alone, and B goes back in the game's menus as
+  Backspace does in the port's.
+- **E spins, Left Ctrl crouches** (alternates): the spin is the most used move after the jump
+  and should not hang on a mouse button alone.
+- **The gamepad after the game's own release for a gamepad**: two buttons jump and two spin,
+  the triggers crouch and shoot. Y and B were the 1 and 2 buttons before, which the game does
+  not use with one player: none of its 1,807 English messages shows either. They stay
+  bindable, and unbound on the pad.
+- **B / Circle is B**: it shoots, and it is the button the game's menus go back with. The
+  trigger is the main binding, so that is what prompts show ("RT Back" in a menu, "RT" where
+  star bits are taught); swapped in the Controls page, they show B instead.
+- **RB / R1 is A as well**: with the right thumb on the stick that points, it is the only
+  way to hold A on what the pointer is over, which Pull Stars need.
+- **Pointer `auto`** (was `mouse`): a gamepad player had no pointer until they found the
+  setting. See above.
+- **Dead zones 20%** (were 15%): a worn stick rests further out than 15% (XInput's own advice
+  is 24% and 27%), and a drifting stick walks Mario and pushes the pointer. The travel beyond
+  is rescaled, so nothing is lost at the rim.
+- **Trigger threshold 35%** (was 50%): star bits are shot by tapping the trigger.
+
+The Controls page (launcher and F2 menu) lists the actions by what they do, each with the
+game's picture of the Wii control it is, and four fields: the keyboard's two and the gamepad's
+two, named as the connected pad names them (A or Cross). An input taken for one action leaves
+the action that had it, and a message says which and whether that action has another input
+left; under the table a line names any action nothing does. Each device has its own reset.
+F2, F3 and F4 are not taken as bindings (the prompt says so and waits for another key).
 
 ## Phase 6: what exists (audio)
 
@@ -799,12 +895,73 @@ resampling ratio the game sets (0x0FFC, 0.1 % slow, as on the console), and matc
 25–50 dB once aligned. There are no discontinuities at frame or buffer boundaries, and a
 windowed run with sound logged no playback gaps.
 
+## Button prompts
+
+The game shows its controls as pictures of the Wii Remote and Nunchuk. With the prompt setting
+(Controls page; `[input] prompts`) they become those of what is played on: `auto` (the
+default) follows the device in use and its kind, `xbox`, `playstation` and `keyboard` fix
+them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
+player's bindings: a rebound jump shows the new button, an action with only its alternate
+left shows that, an action with nothing bound a question mark.
+
+- **The pictures** (`crates/look/src/prompts.rs`) are built in code from the game's own art:
+  the round button is the game's `-` button with its sign taken off (the dark texels well
+  inside its outline, filled in from what is beside them), the key is its Z button, the
+  trigger its B button, the stick and the D-pad its own (the D-pad's left and right arms are
+  the game's lit up arm, turned). Letters come from the message font. Drawn as plain outlines:
+  the four PlayStation shapes, the three lines, two windows and three rays of the menu
+  buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, and a
+  gamepad and a keyboard for "on the Nunchuk". Face buttons carry their pads' colours, toned
+  down. With the HD texture pack everything is made the same way from the pack's copies of
+  the two fonts, four times the size, so the prompts are as sharp as the glyphs beside them.
+- **In the game** (`crates/render/src/prompts.rs`): the texture cache hands every texture it
+  uploads that is one of the prompt textures to be painted over (`sb4_gx::texture::
+  Replacements`), and the HD pack's copy of it is painted as it is loaded, at each of its
+  levels down to the smallest. A prompt texture the pack has no copy of is painted at the
+  game's own size; if the pack lacks a sheet of either font, all the art is built at the
+  game's size and enlarged where a copy is painted. The textures are known by the keys the HD pack knows them by, computed from the
+  player's files at start on a thread of its own; nothing about them is in the program. When
+  the device in use, a binding or the setting changes, they are made again (a few textures,
+  in the frame they are next drawn). Covered this way:
+  - The picture font (`PictureFont.brfnt`), three of its four sheets: A, B, C, Z, 1, 2, +, -,
+    the stick, the D-pad and its lit up and down arms, the Wii Remote and the Nunchuk. This
+    is every button in the game's message text, tutorials, signboards and menus: 136 uses
+    in its 1,807 English messages.
+  - Layout pictures of one button: the A over someone to talk to and at the end of a page of
+    text (`IconAButton`, its pressed picture too), the A on the pointer and on the sight
+    (`MyPointerAButton`), the B on Yoshi's target (`MyPointerBButton`).
+  - The card of a hand shaking the remote where the spin is taught (`SpinGuidance`, three
+    pictures): the spin's button on the card's own blue.
+- **In the launcher and the F2 menu**: the hints at the foot (`page::button_hints`) show A and
+  B, Cross and Circle, or Enter and Esc. Those are what work the port's menus, whatever the
+  bindings; with `wii` they are the game's A and B.
+- **Not covered**, because a texture can only be one picture:
+  - The Wii Remote's picture stands for the spin's input, since 28 of its 45 uses are "shake
+    [remote]". The other 17 read wrongly: "point [remote] at the screen" and "aim" (8, among
+    them the notice when the pointer is off the screen, which a gamepad player does not see,
+    as the stick's pointer is always on it), Fluzzard's and the Star Ball's "tilt" and "hold"
+    (5), "another [remote]" and its batteries (4).
+  - Words: 5 messages say "Wii Remote", 3 "Nunchuk", 2 "Control Stick" (the connection and
+    battery notices and one transformation notice), and "shake" stays "shake" beside the
+    button. Changing text means changing the message files the game reads, a separate job.
+  - Pictures of hands holding the remote for Fluzzard and the Star Ball (`TiltGuidance`,
+    `BallGuidance`), and the camera notice's D-pad (`CameraInfo`, which shows the camera's
+    state rather than a button to press).
+  - French and Spanish are painted the same way (their picture fonts are found by the same
+    keys), but only English was looked at.
+- **Development aid**: `sb4-launcher --dump-prompts <game folder> <out folder> [<pack folder>]`
+  writes every prompt picture on one sheet, at the game's size and at the pack's.
+
 ### Still open in phase 6
 
 - **Tilt and twist** (Fluzzard, the Star Ball): the remote only reports rest and shake today.
+  A stick could stand in for the tilt, but only while the game is in one of those two modes
+  (at other times a quick push would read as a shake), and nothing here knows the mode yet.
 - **Distance** from the screen is fixed; the game uses it little.
-- **Gamepads other than XInput** (for example DualShock and Switch controllers without a
-  translation layer).
+- **PlayStation pads on real hardware**: read through gilrs as the launcher reads them, and
+  told from Xbox pads by Sony's vendor id; not tried with a pad in hand. They do not rumble
+  (XInput pads do), and their motion sensors and touchpad are not read.
+- **Switch controllers** are read (gilrs knows them) and shown with Xbox prompts, by position.
 - **Saves** (internal storage works; the save flow is untested).
 - **Audio gaps**: the back and Dolby surround buffers are mixed but not output (Dolphin does
   the same; the game's stereo output does not use them). The reverb blocks also feed each

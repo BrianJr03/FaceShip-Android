@@ -14,7 +14,7 @@ mod bindings;
 
 pub use bindings::{
     Action, AxisDirection, Bindings, GamepadBind, InputBind, Key, MouseButton, PadAxis, PadButton,
-    ParseBindError,
+    PadKind, ParseBindError, Slot,
 };
 
 use serde::{Deserialize, Serialize};
@@ -30,8 +30,9 @@ pub const APP_DIR_NAME: &str = "sb4-recomp";
 /// File name of the settings file inside [`APP_DIR_NAME`].
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
-/// Current value of [`Settings::version`].
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current value of [`Settings::version`]. Version 2 brought alternate bindings, new default
+/// layouts, the automatic pointer and the button prompt setting (see [`Settings::from_toml`]).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
@@ -146,9 +147,13 @@ impl Settings {
         Self::from_toml(&text)
     }
 
-    /// Parses TOML text and clamps every value into its valid range.
+    /// Parses TOML text, brings a file of an older version up to this one, and clamps every
+    /// value into its valid range.
     pub fn from_toml(text: &str) -> Result<Self, SettingsError> {
         let mut settings: Settings = toml::from_str(text).map_err(SettingsError::Parse)?;
+        if settings.version < 2 {
+            settings.input.from_version_1();
+        }
         settings.sanitize();
         Ok(settings)
     }
@@ -680,18 +685,91 @@ impl AudioSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointerSource {
-    #[default]
     Mouse,
     RightStick,
+    /// The mouse or the gamepad's right stick, whichever moved last. Last, as serde wants it
+    /// so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Auto,
 }
 
 impl PointerSource {
-    pub const ALL: [Self; 2] = [Self::Mouse, Self::RightStick];
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Mouse, Self::RightStick];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Automatic",
             Self::Mouse => "Mouse",
             Self::RightStick => "Right stick",
+        }
+    }
+}
+
+/// What the player plays on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Device {
+    KeyboardMouse,
+    Gamepad(PadKind),
+}
+
+/// Which buttons the game's prompts show: the ones of what is played on, or one kind always.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptStyle {
+    Xbox,
+    #[serde(rename = "playstation")]
+    PlayStation,
+    Keyboard,
+    /// The game's own Wii Remote and Nunchuk pictures.
+    Wii,
+    /// Those of the device used last. Last, as serde wants it so: also what any word the
+    /// file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl PromptStyle {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Keyboard, Self::Wii];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::Xbox => "Xbox",
+            Self::PlayStation => "PlayStation",
+            Self::Keyboard => "Keyboard and mouse",
+            Self::Wii => "Wii",
+        }
+    }
+
+    /// The buttons to show while `device` is what the player uses.
+    pub fn shown(self, device: Device) -> Prompts {
+        match (self, device) {
+            (Self::Wii, _) => Prompts::Wii,
+            (Self::Xbox, _) => Prompts::Gamepad(PadKind::Xbox),
+            (Self::PlayStation, _) => Prompts::Gamepad(PadKind::PlayStation),
+            (Self::Keyboard, _) | (Self::Auto, Device::KeyboardMouse) => Prompts::KeyboardMouse,
+            (Self::Auto, Device::Gamepad(kind)) => Prompts::Gamepad(kind),
+        }
+    }
+}
+
+/// The buttons the prompts show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Prompts {
+    /// The game's own pictures, untouched.
+    Wii,
+    KeyboardMouse,
+    Gamepad(PadKind),
+}
+
+impl Prompts {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wii => "Wii",
+            Self::KeyboardMouse => "Keyboard and mouse",
+            Self::Gamepad(kind) => kind.label(),
         }
     }
 }
@@ -700,7 +778,10 @@ impl PointerSource {
 #[serde(default)]
 pub struct InputSettings {
     pub pointer_source: PointerSource,
-    /// Pointer speed multiplier (0.1 to 5.0).
+    /// Which buttons the game's prompts and the menus' hints show.
+    pub prompts: PromptStyle,
+    /// Speed of the pointer on the right stick, as a multiplier (0.1 to 5.0). The mouse
+    /// points where its cursor is.
     pub pointer_sensitivity: f32,
     /// Left stick (Nunchuk stick) deadzone, 0.0 to 0.9.
     pub stick_deadzone: f32,
@@ -708,20 +789,33 @@ pub struct InputSettings {
     pub pointer_deadzone: f32,
     /// How far an analog trigger or stick must travel to count as a button press, 0.05 to 0.95.
     pub trigger_threshold: f32,
-    /// Keyboard and mouse binding for each action.
+    /// Keyboard and mouse bindings for each action.
     pub keyboard: Bindings<InputBind>,
-    /// Gamepad binding for each action.
+    /// Gamepad bindings for each action.
     pub gamepad: Bindings<GamepadBind>,
+}
+
+impl InputSettings {
+    /// A stick at rest reads up to a fifth of its travel off centre on a worn pad (XInput's
+    /// own advice is 0.24 for the left stick and 0.27 for the right); the travel beyond is
+    /// rescaled, so nothing is lost at the rim.
+    pub const STICK_DEADZONE: f32 = 0.2;
+    /// A third of the trigger's travel: star bits are shot by tapping it.
+    pub const TRIGGER_THRESHOLD: f32 = 0.35;
+    /// What version 1 of the settings file had for the two above.
+    const STICK_DEADZONE_V1: f32 = 0.15;
+    const TRIGGER_THRESHOLD_V1: f32 = 0.5;
 }
 
 impl Default for InputSettings {
     fn default() -> Self {
         Self {
-            pointer_source: PointerSource::Mouse,
+            pointer_source: PointerSource::Auto,
+            prompts: PromptStyle::Auto,
             pointer_sensitivity: 1.0,
-            stick_deadzone: 0.15,
-            pointer_deadzone: 0.15,
-            trigger_threshold: 0.5,
+            stick_deadzone: Self::STICK_DEADZONE,
+            pointer_deadzone: Self::STICK_DEADZONE,
+            trigger_threshold: Self::TRIGGER_THRESHOLD,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
         }
@@ -738,9 +832,36 @@ impl InputSettings {
             }
         };
         self.pointer_sensitivity = fix(self.pointer_sensitivity, 0.1, 5.0, 1.0);
-        self.stick_deadzone = fix(self.stick_deadzone, 0.0, 0.9, 0.15);
-        self.pointer_deadzone = fix(self.pointer_deadzone, 0.0, 0.9, 0.15);
-        self.trigger_threshold = fix(self.trigger_threshold, 0.05, 0.95, 0.5);
+        self.stick_deadzone = fix(self.stick_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
+        self.pointer_deadzone = fix(self.pointer_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
+        self.trigger_threshold = fix(self.trigger_threshold, 0.05, 0.95, Self::TRIGGER_THRESHOLD);
+    }
+
+    /// Brings what a version 1 file held up to date. Whatever still has version 1's default
+    /// takes today's: a layout that was never changed, the pointer on the mouse (the automatic
+    /// pointer follows the mouse too), the dead zones and the trigger threshold. Everything the
+    /// player changed stays; a changed layout keeps its bindings and gains only the alternates
+    /// whose inputs it left free (see [`Bindings`]'s reading).
+    fn from_version_1(&mut self) {
+        if self.pointer_source == PointerSource::Mouse {
+            self.pointer_source = PointerSource::Auto;
+        }
+        if self.keyboard.same_mains(&bindings::keyboard_v1()) {
+            self.keyboard = bindings::default_keyboard();
+        }
+        if self.gamepad.same_mains(&bindings::gamepad_v1()) {
+            self.gamepad = bindings::default_gamepad();
+        }
+        let was = |v: f32, old: f32| (v - old).abs() < 1e-4;
+        if was(self.stick_deadzone, Self::STICK_DEADZONE_V1) {
+            self.stick_deadzone = Self::STICK_DEADZONE;
+        }
+        if was(self.pointer_deadzone, Self::STICK_DEADZONE_V1) {
+            self.pointer_deadzone = Self::STICK_DEADZONE;
+        }
+        if was(self.trigger_threshold, Self::TRIGGER_THRESHOLD_V1) {
+            self.trigger_threshold = Self::TRIGGER_THRESHOLD;
+        }
     }
 }
 
@@ -1093,17 +1214,12 @@ mod tests {
         s.input.stick_deadzone = 0.3;
         s.input.pointer_deadzone = 0.05;
         s.input.trigger_threshold = 0.7;
-        s.input
-            .keyboard
-            .set(Action::A, Some(InputBind::Key(Key::Enter)));
+        s.input.prompts = PromptStyle::PlayStation;
+        s.input.keyboard.assign(Action::A, InputBind::Key(Key::Enter));
         s.input.keyboard.set(Action::Shake, None);
-        s.input
-            .keyboard
-            .set(Action::Minus, Some(InputBind::Mouse(MouseButton::Extra2)));
-        s.input.gamepad.set(
-            Action::Shake,
-            Some(GamepadBind::Axis(PadAxis::RightZ, AxisDirection::Positive)),
-        );
+        s.input.keyboard.assign(Action::Minus, InputBind::Mouse(MouseButton::Extra2));
+        s.input.keyboard.assign_slot(Action::Z, Slot::Alt, InputBind::Key(Key::KeyV));
+        s.input.gamepad.assign(Action::Shake, GamepadBind::Axis(PadAxis::RightZ, AxisDirection::Positive));
         s.input.gamepad.set(Action::C, None);
         s.vr.enabled = true;
         s.vr.theme = VrTheme::WorldS;
@@ -1126,7 +1242,8 @@ mod tests {
         assert_eq!(s.graphics.performance_overlay, PerformanceOverlay::Off);
         assert_eq!(s.display.aspect_ratio, AspectRatio::Auto);
         assert_eq!(s.display.hud, HudPlacement::Centered16x9);
-        assert_eq!(s.input.pointer_source, PointerSource::Mouse);
+        assert_eq!(s.input.pointer_source, PointerSource::Auto);
+        assert_eq!(s.input.prompts, PromptStyle::Auto);
         assert_eq!(s.game.source(), None);
         assert!(!s.vr.enabled, "VR is off until asked for");
         assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
@@ -1134,10 +1251,6 @@ mod tests {
             assert!(
                 s.input.keyboard.get(action).is_some(),
                 "no default keyboard binding for {action:?}"
-            );
-            assert!(
-                s.input.gamepad.get(action).is_some(),
-                "no default gamepad binding for {action:?}"
             );
         }
     }
@@ -1318,6 +1431,8 @@ mod tests {
             "performance_overlay = \"dev\"",
             "music_shuffle = true",
             "pointer_source = \"right_stick\"",
+            "prompts = \"playstation\"",
+            "z_alt = \"KeyV\"",
             "a = \"Enter\"",
             "shake = \"\"",
             "minus = \"Mouse:Extra2\"",
@@ -1398,6 +1513,115 @@ mod tests {
         assert_eq!(s.audio.master_volume, 1.0);
         assert_eq!(s.audio.music_volume, 0.0);
         assert_eq!(s.input.stick_deadzone, 0.9);
+    }
+
+    /// A settings file as version 1 of the launcher wrote it, with these input values.
+    fn version_1_file(input: &str, keyboard: &Bindings<InputBind>, gamepad: &Bindings<GamepadBind>) -> String {
+        let table = |name: &str, lines: Vec<String>| format!("[input.{name}]\n{}\n", lines.join("\n"));
+        let line = |action: Action, bind: Option<String>| format!("{} = \"{}\"", action.name(), bind.unwrap_or_default());
+        format!(
+            "version = 1\n[input]\n{input}\n{}{}",
+            table("keyboard", keyboard.iter().map(|(a, b)| line(a, b.map(|b| b.to_string()))).collect()),
+            table("gamepad", gamepad.iter().map(|(a, b)| line(a, b.map(|b| b.to_string()))).collect()),
+        )
+    }
+
+    const VERSION_1_INPUT: &str =
+        "pointer_source = \"mouse\"\npointer_sensitivity = 1.0\nstick_deadzone = 0.15\npointer_deadzone = 0.15\ntrigger_threshold = 0.5";
+
+    #[test]
+    fn a_version_1_file_on_the_old_defaults_takes_the_new_ones() {
+        let text = version_1_file(VERSION_1_INPUT, &bindings::keyboard_v1(), &bindings::gamepad_v1());
+        let s = Settings::from_toml(&text).unwrap();
+        assert_eq!(s.version, SCHEMA_VERSION);
+        assert_eq!(s.input, InputSettings::default());
+        // Written back, it is a file of this version that reads the same.
+        let again = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
+        assert_eq!(again, s);
+        assert!(s.to_toml().unwrap().contains("version = 2"));
+    }
+
+    #[test]
+    fn a_version_1_file_the_player_changed_keeps_what_they_chose() {
+        let mut keyboard = bindings::keyboard_v1();
+        keyboard.assign(Action::A, InputBind::Key(Key::KeyJ));
+        let mut gamepad = bindings::gamepad_v1();
+        gamepad.set(Action::One, None);
+        let input = "pointer_source = \"right_stick\"\npointer_sensitivity = 2.5\nstick_deadzone = 0.3\npointer_deadzone = 0.15\ntrigger_threshold = 0.5";
+        let s = Settings::from_toml(&version_1_file(input, &keyboard, &gamepad)).unwrap();
+        assert_eq!(s.input.pointer_source, PointerSource::RightStick);
+        assert_eq!(s.input.pointer_sensitivity, 2.5);
+        assert_eq!(s.input.stick_deadzone, 0.3);
+        // What still had the old default takes the new one.
+        assert_eq!(s.input.pointer_deadzone, InputSettings::STICK_DEADZONE);
+        assert_eq!(s.input.trigger_threshold, InputSettings::TRIGGER_THRESHOLD);
+        // Every binding of theirs is as it was.
+        assert!(s.input.keyboard.same_mains(&keyboard));
+        assert!(s.input.gamepad.same_mains(&gamepad));
+        assert_eq!(s.input.keyboard.get(Action::Plus), Some(InputBind::Key(Key::Enter)));
+        // Alternates come only on inputs their layout left free: Enter, Backspace and the
+        // arrows are taken, E and Left Ctrl are not; East and North are taken on the pad.
+        assert_eq!(s.input.keyboard.alt(Action::A), None);
+        assert_eq!(s.input.keyboard.alt(Action::B), None);
+        assert_eq!(s.input.keyboard.alt(Action::StickUp), None);
+        assert_eq!(s.input.keyboard.alt(Action::Shake), Some(InputBind::Key(Key::KeyE)));
+        assert_eq!(s.input.keyboard.alt(Action::Z), Some(InputBind::Key(Key::ControlLeft)));
+        assert_eq!(s.input.gamepad.alt(Action::B), None);
+        // North was freed by the player, so Spin's alternate may have it.
+        assert_eq!(s.input.gamepad.alt(Action::Shake), Some(GamepadBind::Button(PadButton::North)));
+        assert_eq!(s.input.gamepad.alt(Action::A), Some(GamepadBind::Button(PadButton::RightTrigger)));
+        // No input is left with two actions.
+        for (action, slot, bind) in s.input.keyboard.iter_all() {
+            if let Some(bind) = bind {
+                assert_eq!(s.input.keyboard.user_of(bind), Some((action, slot)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_of_this_version_is_read_as_it_is() {
+        let mut s = Settings::default();
+        s.input.pointer_source = PointerSource::Mouse;
+        s.input.keyboard = bindings::keyboard_v1();
+        s.input.gamepad = bindings::gamepad_v1();
+        s.input.stick_deadzone = 0.15;
+        s.input.trigger_threshold = 0.5;
+        let back = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
+        assert_eq!(back, s);
+        // Changes made by the game's menu to a version 1 file leave a file of this version.
+        let text = version_1_file(VERSION_1_INPUT, &bindings::keyboard_v1(), &bindings::gamepad_v1());
+        let mut on_disk = Settings::from_toml(&text).unwrap();
+        let before = on_disk.clone();
+        let mut after = before.clone();
+        after.input.prompts = PromptStyle::Wii;
+        on_disk.apply_changes(&before, &after).unwrap();
+        assert_eq!(on_disk, after);
+        assert_eq!(on_disk.version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn words_this_version_does_not_know_read_as_automatic() {
+        let s = Settings::from_toml("[input]\npointer_source = \"gyro\"\nprompts = \"switch\"\n").unwrap();
+        assert_eq!(s.input.pointer_source, PointerSource::Auto);
+        assert_eq!(s.input.prompts, PromptStyle::Auto);
+        let defaults = Settings::default().to_toml().unwrap();
+        assert!(defaults.contains("pointer_source = \"auto\"") && defaults.contains("prompts = \"auto\""), "{defaults}");
+        for style in PromptStyle::ALL {
+            let mut s = Settings::default();
+            s.input.prompts = style;
+            assert_eq!(Settings::from_toml(&s.to_toml().unwrap()).unwrap().input.prompts, style);
+        }
+    }
+
+    #[test]
+    fn prompts_follow_the_device_only_when_automatic() {
+        let pad = Device::Gamepad(PadKind::PlayStation);
+        assert_eq!(PromptStyle::Auto.shown(pad), Prompts::Gamepad(PadKind::PlayStation));
+        assert_eq!(PromptStyle::Auto.shown(Device::KeyboardMouse), Prompts::KeyboardMouse);
+        assert_eq!(PromptStyle::Xbox.shown(pad), Prompts::Gamepad(PadKind::Xbox));
+        assert_eq!(PromptStyle::Keyboard.shown(pad), Prompts::KeyboardMouse);
+        assert_eq!(PromptStyle::Wii.shown(Device::KeyboardMouse), Prompts::Wii);
+        assert_eq!(PromptStyle::PlayStation.shown(Device::KeyboardMouse), Prompts::Gamepad(PadKind::PlayStation));
     }
 
     #[test]

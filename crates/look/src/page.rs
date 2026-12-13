@@ -405,8 +405,12 @@ pub fn draw_toast(ctx: &egui::Context, cx: &Cx, toast: &mut Option<(String, f64)
     );
 }
 
-/// The game's own button pictures with what they do, right-aligned along `f` ('0' is the A
-/// button, '1' the B button), then, with `arrows`, the game's up and down arrows and "Move".
+/// The buttons that work a screen with what they do, right-aligned along `f`: '0' chooses and
+/// '1' goes back, drawn as the buttons of the device in use (see [`Theme::show_prompts`]), or
+/// as the game's own A and B pictures; then, with `arrows`, the game's up and down arrows and
+/// "Move".
+///
+/// [`Theme::show_prompts`]: crate::ui::theme::Theme::show_prompts
 pub fn button_hints(painter: &egui::Painter, cx: &Cx, f: Rect, hints: &[(char, &str)], arrows: bool) {
     let s = cx.s;
     let mut x = f.right();
@@ -425,7 +429,13 @@ pub fn button_hints(painter: &egui::Painter, cx: &Cx, f: Rect, hints: &[(char, &
             pos2(text.left() - 6.0 * s - icon * 0.5, f.center().y),
             vec2(icon, icon),
         );
-        let drawn = cx.theme.icon(painter, *glyph, rect, Color32::WHITE);
+        let symbol = match glyph {
+            '0' | '1' => crate::prompts::menu_symbol(*glyph == '0', cx.theme.prompts()),
+            _ => None,
+        };
+        let drawn = symbol
+            .and_then(|symbol| cx.theme.prompt(painter, symbol, rect.right_center(), icon))
+            .or_else(|| cx.theme.icon(painter, *glyph, rect, Color32::WHITE));
         x = drawn.map_or(text.left(), |r| r.left()) - 26.0 * s;
     }
     // Arrows move the cursor: the game's arrow, up and down.
