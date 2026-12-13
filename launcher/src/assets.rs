@@ -183,6 +183,8 @@ pub struct Kit {
     pub cross: Option<Image>,
     /// The power star from the star counter, in colour.
     pub power_star: Option<Image>,
+    /// The game's picture of the player's ship, from its credits: the launcher's own mark.
+    pub ship: Option<Image>,
     /// Portraits: Mario, and the yellow Luma that follows the menu cursor.
     pub portrait: Option<Image>,
     pub luma: Option<Image>,
@@ -273,6 +275,13 @@ impl ThemeAssets {
     /// at least 16 pixels across (the title's little star friend, in this game). RGBA pixels
     /// and the side length.
     pub fn icon(&self) -> Option<(Vec<u8>, u32)> {
+        // The game's own picture of the player's ship, when it has one.
+        if let Some(ship) = &self.kit.ship
+            && ship.width == ship.height
+            && ship.width >= 16
+        {
+            return Some((ship.rgba.clone(), ship.width));
+        }
         let logo = self.logo.as_ref()?;
         let piece = logo
             .pieces
@@ -536,6 +545,11 @@ fn as_mask(mut image: Image) -> Image {
 }
 
 /// The first reference that resolves to a picture.
+/// The game's picture of the player's ship, for the program file's icon.
+pub fn ship_picture(game: &GameDir) -> Option<Image> {
+    first_image(game, &KIT_SHIP)
+}
+
 fn first_image(game: &GameDir, references: &[&str]) -> Option<Image> {
     references
         .iter()
@@ -581,6 +595,8 @@ const KIT_CROSS: [&str; 2] = [
     "LayoutData/BallGuidance.arc:timg/ImBatsu.tpl",
 ];
 const KIT_POWER_STAR: [&str; 1] = ["LayoutData/StarCounter.arc:timg/ImIconStar.tpl"];
+const KIT_SHIP: [&str; 1] =
+    ["ObjectData/StaffRollDecorateFaceShip.arc:StaffRollDecorateFaceShip.bdl#1"];
 const KIT_PORTRAIT: [&str; 1] = ["LayoutData/MiiIcon.arc:timg/MyMiiMario.tpl"];
 const KIT_LUMA: [&str; 1] = ["LayoutData/MiiIcon.arc:timg/MyMiiTico.tpl"];
 const KIT_TITLE_LUMA: [&str; 2] = [
@@ -679,6 +695,7 @@ fn load_kit(game: &GameDir) -> Kit {
         check: first_image(game, &KIT_CHECK),
         cross: first_image(game, &KIT_CROSS),
         power_star: first_image(game, &KIT_POWER_STAR),
+        ship: first_image(game, &KIT_SHIP),
         portrait: first_image(game, &KIT_PORTRAIT),
         luma: first_image(game, &KIT_LUMA),
         title_luma: first_image(game, &KIT_TITLE_LUMA),

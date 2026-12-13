@@ -169,7 +169,8 @@ pub fn run(options: Options) -> Result<(), String> {
     };
 
     let (width, height) = options.size.unwrap_or((1280.0, 800.0));
-    // The window's icon is a picture from the game's logo; with none, the system's default.
+    // The window's icon is the game's picture of the player's ship (failing that, a picture
+    // from its logo); with none, the system's default.
     let icon = match look.icon() {
         Some((rgba, side)) => egui::IconData {
             rgba,
@@ -332,6 +333,7 @@ impl LauncherApp {
         let others: Vec<&str> = tracks
             .iter()
             .map(|t| t.stream.as_str())
+            .filter(|s| !s.is_empty())
             .filter(|s| !playing.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(s)))
             .collect();
         if others.is_empty() {
@@ -529,6 +531,14 @@ impl LauncherApp {
 /// Draws one frame of the interface: the sky, the title strip, the current screen, and any
 /// overlay (drop-down list, prompt, message). Independent of the window, so tests can drive it.
 pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
+    // Every move with the keys or the D-pad is heard, on whichever screen or list it lands:
+    // the game's tick for a direction, its cancel sound for Back (B or Circle on a gamepad).
+    if cx.nav.up || cx.nav.down || cx.nav.left || cx.nav.right {
+        cx.sfx(crate::ui::Sfx::Hover);
+    }
+    if cx.nav.back {
+        cx.sfx(crate::ui::Sfx::Back);
+    }
     let screen = ctx.screen_rect();
     let s = cx.s;
     egui::CentralPanel::default()
@@ -544,6 +554,17 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
                 sky.blend(cx.time),
             );
             shade(ui, cx, screen);
+            // A dark fade behind the menu column, so its white lettering reads over any sky.
+            let column = Rect::from_min_max(
+                screen.min,
+                pos2(screen.left() + screen.width() * 0.46, screen.bottom()),
+            );
+            cx.theme.fill_h(
+                ui.painter(),
+                column,
+                crate::ui::fade(crate::ui::color::SHADE, 0.62),
+                egui::Color32::TRANSPARENT,
+            );
 
             let strip = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_STRIP * s));
             let area = Rect::from_min_max(pos2(screen.left(), strip.bottom()), screen.max);
@@ -590,14 +611,29 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     let s = cx.s;
     let painter = ui.painter();
 
+    // The game's picture of the player's ship beside the launcher's name.
+    let side = strip.height() * 0.86;
+    let ship = Rect::from_center_size(
+        pos2(strip.left() + 12.0 * s + side * 0.5, strip.center().y + 1.0 * s),
+        vec2(side, side),
+    );
+    let has_ship = cx
+        .theme
+        .pic(painter, Pic::Ship, ship, Color32::WHITE, false)
+        .is_some();
+    let name_left = if has_ship {
+        ship.right() + 7.0 * s
+    } else {
+        strip.left() + 16.0 * s
+    };
     cx.theme.text_ink(
         painter,
         Face::Body,
-        pos2(strip.left() + 16.0 * s, strip.center().y),
+        pos2(name_left, strip.center().y),
         Align2::LEFT_CENTER,
         LAUNCHER_NAME,
         17.0 * s,
-        Ink::plain(color::DIM).shadowed(Color32::from_black_alpha(100)),
+        Ink::plain(color::SKY_DIM).shadowed(Color32::from_black_alpha(100)),
     );
 
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -633,7 +669,7 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
             * if hot { 1.15 } else { 1.0 };
         let mark = Rect::from_center_size(rect.center(), vec2(side, side));
         let tint = match (hot, danger) {
-            (false, _) => color::DIM,
+            (false, _) => color::SKY_DIM,
             (true, false) => Color32::WHITE,
             (true, true) => Color32::from_rgb(255, 96, 80),
         };
@@ -881,7 +917,11 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     let items = popup.items.clone();
     let mut picked = None;
     let missed = overlay(ctx, cx, "popup", 0.0, |ui| {
+        // A list drops down as a white sheet in the window's teal ring.
         let mut style = cx.panel_style();
+        style.rim = color::CHOSEN;
+        style.top = color::PANEL_TOP;
+        style.bottom = color::PANEL;
         style.corner = 16.0 * s;
         style.shadow_offset = vec2(3.0, 3.0) * s;
         cx.theme.game_box(ui.painter(), list, style);
@@ -890,6 +930,9 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
             let out = egui::ScrollArea::vertical()
                 .id_salt(("popup_list", id))
                 .auto_shrink([false, false])
+                // Dragging is the scroll bar's job; dragging the list itself would pull it
+                // the other way.
+                .drag_to_scroll(false)
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     let top_left = ui.cursor().min;
@@ -940,15 +983,16 @@ fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bool) 
     let line = 26.0 * s;
     let height = 84.0 * s + line * lines.len() as f32 + if ok { 84.0 * s } else { 30.0 * s };
     let rect = Rect::from_center_size(screen.center(), vec2(width, height));
-    widgets::panel(ui, cx, rect);
-    cx.theme.text_ink(
+    // The game's own system window: all teal inside its white ring, lettered white.
+    cx.theme.game_box(ui.painter(), rect, cx.panel_style());
+    cx.theme.text(
         ui.painter(),
         Face::Title,
         pos2(rect.center().x, rect.top() + 44.0 * s),
         Align2::CENTER_CENTER,
         title,
         32.0 * s,
-        cx.gold_ink(),
+        Color32::WHITE,
     );
     for (i, text) in lines.iter().enumerate() {
         let strip = Rect::from_min_size(
@@ -958,7 +1002,7 @@ fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bool) 
             ),
             vec2(rect.width() - 60.0 * s, line),
         );
-        widgets::centered_text(ui, cx, strip, text, TEXT * s, color::TEXT);
+        widgets::centered_text(ui, cx, strip, text, TEXT * s, Color32::WHITE);
     }
     if !ok {
         return false;

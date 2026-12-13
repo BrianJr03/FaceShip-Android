@@ -11,7 +11,7 @@
 //!
 //! Sizes passed in are already scaled; `cx.s` is used only for small details.
 
-use super::theme::{ALL_SIDES, BoxStyle, Face, Fade, Ink, Pic};
+use super::theme::{BoxStyle, Face, Fade, Ink, Pic};
 use super::{Cx, NavInput, Sfx, color, fade, mix};
 use crate::gamefiles::Check;
 use eframe::egui::scroll_area::ScrollAreaOutput;
@@ -90,9 +90,75 @@ pub fn left_ink(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, ink: Ink) -
     )
 }
 
-/// The window behind a group of controls: the game's system window (see [`Cx::panel_style`]).
+/// Height of the teal band along the top of a [`panel`], which holds its title, and of the one
+/// along its bottom, at scale 1.
+pub const BAND_TOP: f32 = 56.0;
+pub const BAND_BOTTOM: f32 = 42.0;
+
+/// The window behind a group of controls, built as the game's "Select an icon" window: its
+/// system window (white ring, teal inside) with a white sheet across the middle, leaving a
+/// teal band along the top and the bottom.
 pub fn panel(ui: &Ui, cx: &Cx, rect: Rect) {
+    let s = cx.s;
     cx.theme.game_box(ui.painter(), rect, cx.panel_style());
+    let sheet = Rect::from_min_max(
+        pos2(rect.left() + 9.0 * s, rect.top() + BAND_TOP * s),
+        pos2(rect.right() - 9.0 * s, rect.bottom() - BAND_BOTTOM * s),
+    );
+    cx.theme
+        .fill_v(ui.painter(), sheet, color::PANEL_TOP, color::PANEL);
+}
+
+/// A [`panel`]'s title, white in the middle of its top band.
+pub fn panel_title(ui: &Ui, cx: &Cx, rect: Rect, title: &str) {
+    let s = cx.s;
+    cx.theme.text(
+        ui.painter(),
+        Face::Title,
+        pos2(rect.center().x, rect.top() + (BAND_TOP * 0.5 + 3.0) * s),
+        Align2::CENTER_CENTER,
+        title,
+        30.0 * s,
+        Color32::WHITE,
+    );
+}
+
+/// A short note at the right of a [`panel`]'s bottom band, in the game's white page-number
+/// plate, lettered teal.
+pub fn panel_page(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
+    let s = cx.s;
+    let size = 20.0 * s;
+    let width = cx.theme.measure(Face::Body, text, size) + 34.0 * s;
+    let plate = Rect::from_min_size(
+        pos2(rect.right() - 30.0 * s - width, rect.bottom() - (BAND_BOTTOM - 5.0) * s),
+        vec2(width, 28.0 * s),
+    );
+    cx.theme
+        .game_box(ui.painter(), plate, cx.plate_style(Color32::WHITE, 14.0 * s));
+    cx.theme.text(
+        ui.painter(),
+        Face::Body,
+        plate.center(),
+        Align2::CENTER_CENTER,
+        text,
+        size,
+        color::CHOSEN,
+    );
+}
+
+/// A line of white text in the middle of a [`panel`]'s bottom band.
+pub fn panel_foot(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
+    let s = cx.s;
+    let fitted = cx.theme.fit(Face::Body, text, TEXT * s, rect.width() * 0.7);
+    cx.theme.text(
+        ui.painter(),
+        Face::Body,
+        pos2(rect.center().x, rect.bottom() - (BAND_BOTTOM * 0.5 + 2.0) * s),
+        Align2::CENTER_CENTER,
+        &fitted,
+        TEXT * s,
+        Color32::WHITE,
+    );
 }
 
 /// `style` drawn at `alpha` of its strength.
@@ -116,22 +182,6 @@ pub fn faded(mut style: BoxStyle, alpha: f32) -> BoxStyle {
 fn field(ui: &Ui, cx: &Cx, rect: Rect, hot: bool, alpha: f32) {
     cx.theme
         .game_box(ui.painter(), rect, faded(cx.field_style(hot), alpha));
-}
-
-/// The bar behind the chosen menu item: the game's name plate in orange, rounded at its left
-/// end and fading out over its right part.
-pub fn highlight_bar(ui: &Ui, cx: &Cx, rect: Rect, strength: f32) {
-    if strength <= 0.0 {
-        return;
-    }
-    let style = cx.plate_style(fade(color::CHOSEN, 0.92 * strength), rect.height() * 0.3);
-    cx.theme.game_box_with(
-        ui.painter(),
-        rect,
-        style,
-        ALL_SIDES,
-        Fade { from: 0.55, to: 0.0 },
-    );
 }
 
 /// The mark on a row the keyboard or gamepad is on: a light name plate with its outline in
@@ -210,9 +260,9 @@ pub fn menu_row(size: f32) -> f32 {
     size * 1.55
 }
 
-/// The big menu down the left of each screen: large lettering, with an orange bar, the game's
-/// arrow and its yellow Luma on the item the pointer is over (or, with the pointer elsewhere,
-/// on `cursor`). The arrow keys and the gamepad move `cursor`; a click moves it too. Returns
+/// The big menu down the left of each screen: large white lettering, with the game's white
+/// select button and its cyan glow under the item the pointer is over (or, with the pointer
+/// elsewhere, on `cursor`). The arrow keys and the gamepad move `cursor`; a click moves it too. Returns
 /// the item picked with a click, Enter or the A button.
 #[allow(clippy::too_many_arguments)]
 pub fn menu(
@@ -301,36 +351,31 @@ pub fn menu(
     }
     ui.ctx().data_mut(|d| d.insert_temp(shown_id, shown));
 
+    // The game's white select button under the chosen item, its cyan glow round it.
     let bar = Rect::from_min_size(
-        pos2(left - 26.0 * s, rows[shown].top() + row * 0.08),
-        vec2(width + 26.0 * s, row * 0.84),
+        pos2(left - 26.0 * s, rows[shown].top() + row * 0.06),
+        vec2((width + 26.0 * s).min(size * 9.6), row * 0.88),
     );
-    highlight_bar(ui, cx, bar, 1.0);
-
-    // The game's arrow, pointing at the item and nudging towards it.
-    let nudge = (cx.time as f32 * 5.5).sin().abs() * 5.0 * s;
-    let arrow = Rect::from_center_size(
-        pos2(left - 40.0 * s + nudge, bar.center().y),
-        vec2(row * 0.42, row * 0.62),
-    );
+    let pulse = 0.72 + 0.28 * (cx.time as f32 * 2.6).sin().abs();
+    let around = bar.expand(4.0 * s);
     cx.theme
-        .pic(ui.painter(), Pic::Arrow, arrow, Color32::WHITE, true);
+        .game_box(ui.painter(), around, cx.glow_style(around.height(), 0.85 * pulse));
+    cx.theme
+        .game_box(ui.painter(), bar, cx.menu_button_style(bar.height()));
 
-    let mut shown_right = left;
     for (i, (item, rect)) in items.iter().zip(&rows).enumerate() {
         let on_bar = i == shown;
         let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(left + width, rect.bottom()));
-        let ink = if !item.enabled {
+        let ink = if on_bar && item.enabled {
+            Ink::plain(color::BUTTON_TEXT)
+        } else if !item.enabled {
             Ink::plain(fade(color::FAINT, 0.7))
-        } else if on_bar {
-            cx.white_ink()
         } else if item.current {
             cx.gold_ink()
         } else {
-            Ink::gradient(color::DIM, mix(color::DIM, color::FAINT, 0.5))
-                .outlined(fade(color::INK, 0.8), 1.2 * s)
+            cx.menu_ink()
         };
-        let drawn = cx.theme.text_ink(
+        cx.theme.text_ink(
             ui.painter(),
             Face::Body,
             text_rect.left_center(),
@@ -339,48 +384,24 @@ pub fn menu(
             size,
             ink,
         );
-        if on_bar {
-            shown_right = drawn.right();
-        }
         if let Some(value) = &item.value {
             let value_ink = if on_bar {
-                cx.white_ink()
+                Ink::plain(fade(color::BUTTON_TEXT, 0.85))
             } else {
-                Ink::plain(color::FAINT)
+                Ink::plain(color::SKY_DIM).shadowed(Color32::from_rgba_unmultiplied(0, 0, 64, 110))
             };
+            // Kept inside the button while it is under this item.
+            let right = if on_bar { bar.right() - 18.0 * s } else { text_rect.right() - 8.0 * s };
             cx.theme.text_ink(
                 ui.painter(),
                 Face::Body,
-                pos2(text_rect.right() - 8.0 * s, text_rect.center().y),
+                pos2(right, text_rect.center().y),
                 Align2::RIGHT_CENTER,
                 value,
                 size * 0.62,
                 value_ink,
             );
         }
-    }
-
-    // The Luma, bobbing beside the item, with a sparkle.
-    let bob = (cx.time as f32 * 2.6).sin() * 4.5 * s;
-    let luma = Rect::from_center_size(
-        pos2(shown_right + row * 0.62, bar.center().y + bob - 2.0 * s),
-        vec2(row * 0.92, row * 0.92),
-    );
-    let has_value = items[shown].value.is_some();
-    if !has_value || luma.right() < left + width - size * 2.4 {
-        cx.theme
-            .pic(ui.painter(), Pic::Luma, luma, Color32::WHITE, false);
-        let twinkle = 0.5 + 0.5 * (cx.time as f32 * 3.1).sin();
-        cx.theme.pic(
-            ui.painter(),
-            Pic::Sparkle,
-            Rect::from_center_size(
-                luma.right_top() + vec2(-2.0 * s, 6.0 * s),
-                vec2(14.0 * s, 14.0 * s) * (0.7 + 0.4 * twinkle),
-            ),
-            super::theme::additive(fade(Color32::from_rgb(255, 240, 160), 0.4 + 0.6 * twinkle)),
-            false,
-        );
     }
 
     if let Some(sound) = picked.and_then(|i| items[i].sound) {
@@ -419,7 +440,8 @@ pub fn button(
             let primary = kind == Kind::Primary;
             let style = cx.button_style(drawn.height(), primary, hot > 0.0);
             cx.theme.game_box(ui.painter(), drawn, faded(style, alpha));
-            let text = if primary { color::ON_ACCENT } else { color::INK };
+            let _ = primary;
+            let text = color::BUTTON_TEXT;
             centered_ink(ui, cx, drawn, label, size, Ink::plain(fade(text, alpha)));
         }
         Kind::Quiet => {
@@ -433,7 +455,7 @@ pub fn button(
                 cx.theme
                     .dotted_line(ui.painter(), rule, color::CHOSEN, color::CHOSEN);
             }
-            let ink = Ink::plain(fade(mix(color::DIM, color::GOLD, hot), alpha));
+            let ink = Ink::plain(fade(mix(color::DIM, color::ACCENT, hot), alpha));
             centered_ink(ui, cx, drawn, label, size, ink);
         }
     }
@@ -678,7 +700,7 @@ pub fn slider(
             painter,
             Pic::Sparkle,
             Rect::from_center_size(pos2(x, y), vec2(star, star)),
-            fade(color::GOLD, alpha),
+            fade(color::ACCENT, alpha),
             false,
         );
     }
@@ -781,9 +803,9 @@ pub fn list_item(
         cx.theme.pic(ui.painter(), Pic::Arrow, mark, Color32::WHITE, true);
     }
     let ink = if selected {
-        Ink::plain(color::GOLD)
+        Ink::plain(color::ACCENT)
     } else if hovered || marked {
-        Ink::plain(Color32::WHITE)
+        Ink::plain(color::TEXT)
     } else {
         Ink::plain(color::DIM)
     };
@@ -959,7 +981,7 @@ pub fn bind_button(
         0.0
     };
     let mut style = cx.field_style(response.hovered());
-    style.edge = fade(color::ORANGE, lit(response.hovered()).max(pulse));
+    style.edge = fade(color::CHOSEN, lit(response.hovered()).max(pulse));
     if held {
         style.top = color::CHOSEN;
         style.bottom = color::CHOSEN;
@@ -967,7 +989,7 @@ pub fn bind_button(
     cx.theme.game_box(ui.painter(), rect, style);
     let unbound = label.is_empty();
     let text = if listening {
-        color::GOLD
+        color::ACCENT
     } else if held {
         color::ON_ACCENT
     } else if unbound {
@@ -993,7 +1015,7 @@ pub fn bind_button(
     (clicked, cleared)
 }
 
-/// A section heading in gold with the game's dotted rule under it in orange, fading out.
+/// A section heading in the game's teal with its grey dotted rule under it.
 pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
     cx.theme.text_ink(
         ui.painter(),
@@ -1002,7 +1024,7 @@ pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
         Align2::LEFT_CENTER,
         text,
         rect.height() * 0.66,
-        cx.gold_ink(),
+        Ink::plain(color::CHOSEN),
     );
     let rule = Rect::from_min_max(
         pos2(rect.left(), rect.bottom() - 2.0 * cx.s),
@@ -1011,14 +1033,16 @@ pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
     cx.theme.dotted_line(
         ui.painter(),
         rule,
-        fade(color::ORANGE, 0.9),
-        Color32::TRANSPARENT,
+        color::RULE,
+        color::RULE,
     );
 }
 
-/// Shows how far a scrolled area has moved, at its right edge: the game's dotted rule as the
-/// track, an orange name plate as the handle, and the Star Bit bank's arrows above and below
-/// while there is more that way. Drawn only when there is more than fits.
+/// The scroll bar of a scrolled area, at its right edge, built from the game's pieces: its
+/// dotted rule as the track, a name plate as the handle, and the Star Bit bank's arrows above
+/// and below while there is more that way. The handle can be dragged and stays under the
+/// pointer; pressing the track brings the handle there; the arrows step. Drawn only when there
+/// is more than fits.
 pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
     let view = out.inner_rect;
     let content = out.content_size.y;
@@ -1026,26 +1050,86 @@ pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
         return;
     }
     let s = cx.s;
-    let painter = ui.painter();
     let width = 8.0 * s;
     let arrow = vec2(22.0 * s, 18.0 * s);
     let x = view.right() - arrow.x * 0.5;
-    let travel = (out.state.offset.y / (content - view.height())).clamp(0.0, 1.0);
+    let range = content - view.height();
     let up = Rect::from_center_size(pos2(x, view.top() + arrow.y * 0.5), arrow);
     let down = Rect::from_center_size(pos2(x, view.bottom() - arrow.y * 0.5), arrow);
     let track = Rect::from_min_max(
         pos2(x - 1.5 * s, up.bottom() + 4.0 * s),
         pos2(x + 1.5 * s, down.top() - 4.0 * s),
     );
+    let handle_height = (track.height() * view.height() / content)
+        .max(28.0 * s)
+        .min(track.height());
+    let free = (track.height() - handle_height).max(1.0);
+    let mut offset = out.state.offset.y.clamp(0.0, range);
+    let handle_top = |offset: f32| track.top() + free * (offset / range).clamp(0.0, 1.0);
+
+    // Dragging: the handle keeps the point it was taken by under the pointer, so moving the
+    // pointer down moves the handle down with it. A press on the track beside the handle
+    // puts the handle's middle there.
+    let id = out.id.with("game_scroll_bar");
+    let reach = Rect::from_min_max(
+        pos2(x - arrow.x * 0.5, track.top()),
+        pos2(x + arrow.x * 0.5, track.bottom()),
+    );
+    let response = ui.interact(reach, id, Sense::click_and_drag());
+    let grip_id = id.with("grip");
+    if let Some(pointer) = response.interact_pointer_pos() {
+        if response.is_pointer_button_down_on() {
+            let held = ui.ctx().data(|d| d.get_temp::<f32>(grip_id));
+            let grip = held.unwrap_or_else(|| {
+                let top = handle_top(offset);
+                if (top..=top + handle_height).contains(&pointer.y) {
+                    pointer.y - top
+                } else {
+                    handle_height * 0.5
+                }
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(grip_id, grip));
+            let top = (pointer.y - grip).clamp(track.top(), track.top() + free);
+            offset = (top - track.top()) / free * range;
+        }
+    }
+    if !response.is_pointer_button_down_on() {
+        ui.ctx().data_mut(|d| d.remove::<f32>(grip_id));
+    }
+    // The arrows step a third of a page.
+    for (rect, direction, name) in [(up, -1.0, "up"), (down, 1.0, "down")] {
+        if ui.interact(rect, id.with(name), Sense::click()).clicked() {
+            offset = (offset + direction * view.height() * 0.33).clamp(0.0, range);
+        }
+    }
+    if (offset - out.state.offset.y).abs() > 0.01 {
+        let mut state = out.state;
+        state.offset.y = offset;
+        state.store(ui.ctx(), out.id);
+        ui.ctx().request_repaint();
+    }
+
+    let painter = ui.painter();
+    let travel = (offset / range).clamp(0.0, 1.0);
     let dots = fade(color::FAINT, 0.9);
     cx.theme.dotted_line(painter, track, dots, dots);
-    let handle_height = (track.height() * view.height() / content).max(28.0 * s);
-    let top = track.top() + (track.height() - handle_height) * travel;
     let handle = Rect::from_min_size(
-        pos2(x - width * 0.5, top),
+        pos2(x - width * 0.5, handle_top(offset)),
         vec2(width, handle_height),
     );
-    let mut style = cx.plate_style(color::CHOSEN, width * 0.5);
+    // Where the handle is, for the tests that drag it.
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(Id::new("scroll_bar_handle"), handle));
+    let held = response.is_pointer_button_down_on();
+    let mut style = cx.plate_style(
+        if held || response.hovered() {
+            color::SHINE
+        } else {
+            color::CHOSEN
+        },
+        width * 0.5,
+    );
     style.shadow = Color32::from_black_alpha(90);
     style.shadow_offset = vec2(1.0, 1.0) * s;
     cx.theme.game_box(painter, handle, style);

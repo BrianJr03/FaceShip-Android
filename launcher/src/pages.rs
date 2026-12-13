@@ -26,7 +26,7 @@ pub const LAUNCHER_NAME: &str = "Starship Launcher";
 /// Where things go on every screen.
 pub struct Layout {
     pub logo: Rect,
-    /// The launcher's name under the logo.
+    /// The line under the logo the menu starts below.
     pub brand: Rect,
     /// The big menu's column.
     pub menu: Rect,
@@ -51,7 +51,7 @@ pub fn layout(area: Rect, s: f32, logo_aspect: Option<f32>) -> Layout {
     );
     let brand = Rect::from_min_size(
         pos2(area.left() + margin, logo.bottom() + 2.0 * s),
-        vec2(menu_width + 40.0 * s, 32.0 * s),
+        vec2(menu_width + 40.0 * s, 0.0),
     );
     let menu_left = area.left() + margin + 46.0 * s;
     let menu = Rect::from_min_max(
@@ -163,7 +163,6 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_header(&self, ui: &Ui, cx: &Cx, l: &Layout) {
-        let s = cx.s;
         let painter = ui.painter();
         if !cx.theme.paint_logo(painter, l.logo, cx.time) {
             cx.theme.text_ink(
@@ -176,25 +175,6 @@ impl State {
                 cx.gold_ink(),
             );
         }
-        let luma = Rect::from_min_size(l.brand.min, vec2(l.brand.height(), l.brand.height()));
-        let has_luma = cx
-            .theme
-            .pic(painter, Pic::TitleLuma, luma, Color32::WHITE, false)
-            .is_some();
-        let x = if has_luma {
-            luma.right() + 8.0 * s
-        } else {
-            l.brand.left()
-        };
-        cx.theme.text_ink(
-            painter,
-            Face::Body,
-            pos2(x, l.brand.center().y),
-            Align2::LEFT_CENTER,
-            LAUNCHER_NAME,
-            24.0 * s,
-            cx.gold_ink(),
-        );
     }
 
     fn draw_footer(&self, ui: &Ui, cx: &Cx, l: &Layout) {
@@ -254,7 +234,7 @@ impl State {
                 Align2::CENTER_CENTER,
                 &format!("{}{}", cx.theme.arrow_up, cx.theme.arrow_down),
                 TEXT * s,
-                color::GOLD,
+                Color32::from_rgb(255, 216, 72),
             );
         }
     }
@@ -325,6 +305,9 @@ impl State {
             let out = egui::ScrollArea::vertical()
                 .id_salt(salt)
                 .auto_shrink([false, false])
+                // Dragging is the scroll bar's job; dragging the page itself would pull it
+                // the other way.
+                .drag_to_scroll(false)
                 // The scroll position is shown with the game's own pieces instead.
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
@@ -383,8 +366,7 @@ impl State {
             Some(QUIT) => self.want_quit = true,
             _ => {}
         }
-        let menu_middle = l.menu.top() + widgets::menu_row(MENU_TEXT * cx.s) * items.len() as f32 * 0.5;
-        self.home_panel(ui, cx, l.panel, menu_middle);
+        self.home_status(ui, cx, l);
     }
 
     /// The name of the music playing, from the game's own words.
@@ -407,160 +389,62 @@ impl State {
         )
     }
 
-    /// The panel about the game beside the Home menu, level with the menu (its middle at
-    /// `menu_middle` where it fits) and in the middle of the space across.
-    fn home_panel(&mut self, ui: &Ui, cx: &Cx, area: Rect, menu_middle: f32) {
+    /// Whether the game can start and what is playing, on a small glass plate at the bottom
+    /// right of Home: the game's name plate in the translucent white of its information
+    /// windows, lettered in their slate. The scene behind stays open.
+    fn home_status(&mut self, ui: &Ui, cx: &Cx, l: &Layout) {
         let s = cx.s;
         let painter = ui.painter();
-
-        // What the panel says about the game, one fact a line.
-        let mut facts: Vec<(&str, Check, String)> = Vec::new();
-        let id = sb4_settings::GAME_ID;
-        facts.push((
-            "Game",
-            Check::Good(String::new()),
-            format!("{id}  ({})", region(id)),
-        ));
-        let (files_check, files_text) = match (
-            &self.settings.game.extracted_dir,
-            &self.settings.game.disc_image,
-        ) {
-            (Some(dir), _) => (
-                self.checks.extracted_dir.clone(),
-                dir.display().to_string(),
-            ),
-            (None, Some(image)) => (self.checks.disc_image.clone(), image.display().to_string()),
-            (None, None) => (Check::Bad(String::new()), "Not chosen yet".to_string()),
-        };
-        facts.push(("Files", files_check, files_text));
-        let exe = crate::state::game_exe_name();
-        if self.game_built {
-            facts.push(("Recomp", Check::Good(String::new()), format!("{exe} ready")));
+        let mut lines: Vec<(Color32, String)> = Vec::new();
+        if self.checks.ready() {
+            let id = sb4_settings::GAME_ID;
+            lines.push((color::PLATE_TEXT, format!("Installed - {}", region(id))));
         } else {
-            facts.push(("Recomp", Check::Warn(String::new()), format!("{exe} not found")));
+            lines.push((color::ORANGE_DEEP, "Game files needed".to_string()));
         }
-        let music = if self.settings.launcher.mute_music {
-            "Off".to_string()
-        } else {
-            let note = cx.theme.note.map(|c| format!("{c} ")).unwrap_or_default();
-            format!("{note}{}", self.now_playing(cx).unwrap_or_else(|| "None".into()))
-        };
-        facts.push(("Music", Check::Note(String::new()), music));
+        if !self.game_built {
+            let exe = crate::state::game_exe_name();
+            lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
+        }
         if self.look_loading {
-            facts.push((
-                "Look",
-                Check::Note(String::new()),
-                "Reading your game files...".to_string(),
-            ));
+            lines.push((color::PLATE_TEXT, "Reading your game files...".to_string()));
         }
-
-        // The panel is as tall as what it holds and no wider than it needs, level with the
-        // menu beside it and in the middle of the space across, kept inside the panel area.
-        let pad = vec2(34.0 * s, 30.0 * s);
-        let side = (area.height() * 0.3).clamp(92.0 * s, 150.0 * s);
-        let line = 38.0 * s;
-        let height = (pad.y * 2.0 + side + 34.0 * s + line * facts.len() as f32).min(area.height());
-        let width = area.width().min(860.0 * s);
-        let top = (menu_middle - height * 0.5).clamp(area.top(), area.bottom() - height);
-        let left = area.left() + (area.width() - width) * 0.5;
-        let panel = Rect::from_min_size(pos2(left, top), vec2(width, height));
-        widgets::panel(ui, cx, panel);
-        let inner = panel.shrink2(pad);
-
-        // Mario in a small window of his own (the system window in blue), the game's name
-        // beside him.
-        let portrait = Rect::from_min_size(inner.min, vec2(side, side));
-        let mut style = cx.panel_style();
-        style.top = Color32::from_rgb(70, 112, 222);
-        style.bottom = Color32::from_rgb(34, 56, 150);
-        style.shadow_offset = vec2(3.0, 3.0) * s;
-        style.corner = 16.0 * s;
-        cx.theme.game_box(painter, portrait, style);
-        let face = portrait.shrink(side * 0.12);
-        if cx
-            .theme
-            .pic(painter, Pic::Portrait, face, Color32::WHITE, false)
-            .is_none()
+        if !self.settings.launcher.mute_music
+            && let Some(track) = self.now_playing(cx)
         {
-            cx.theme.pic(painter, Pic::Luma, face, Color32::WHITE, false);
+            let note = cx.theme.note.map(|c| format!("{c} ")).unwrap_or_default();
+            lines.push((color::PLATE_TEXT, format!("{note}{track}")));
         }
 
-        let text_left = portrait.right() + 24.0 * s;
-        let text_width = inner.right() - text_left;
-        let title = cx.theme.game_title.as_deref().unwrap_or(APP_NAME);
-        let title_size = 40.0 * s;
-        let fitted = cx.theme.fit(Face::Title, title, title_size, text_width);
-        cx.theme.text_ink(
+        let size = 17.0 * s;
+        let line = 27.0 * s;
+        let pad = vec2(26.0 * s, 13.0 * s);
+        let widest = lines
+            .iter()
+            .map(|(_, text)| cx.theme.measure(Face::Body, text, size))
+            .fold(0.0, f32::max);
+        let width = (widest + pad.x * 2.0).min(l.panel.width());
+        let height = line * lines.len() as f32 + pad.y * 2.0;
+        let plate = Rect::from_min_size(
+            pos2(l.footer.right() - width, l.footer.top() - 12.0 * s - height),
+            vec2(width, height),
+        );
+        cx.theme.game_box(
             painter,
-            Face::Title,
-            pos2(text_left, portrait.top() + side * 0.24),
-            Align2::LEFT_CENTER,
-            &fitted,
-            title_size,
-            cx.white_ink(),
+            plate,
+            cx.plate_style(fade(Color32::WHITE, 0.86), 18.0 * s),
         );
-        cx.theme.text(
-            painter,
-            Face::Body,
-            pos2(text_left, portrait.top() + side * 0.52),
-            Align2::LEFT_CENTER,
-            &format!("{APP_NAME}, recompiled for PC"),
-            SMALL * s,
-            color::DIM,
-        );
-        let ready = self.checks.ready();
-        let (state_check, state_text, state_color) = if ready {
-            (Check::Good(String::new()), "Installed", color::GOOD)
-        } else {
-            (Check::Bad(String::new()), "Game files needed", color::BAD)
-        };
-        let mark = Rect::from_min_size(
-            pos2(text_left, portrait.top() + side * 0.7),
-            vec2(24.0 * s, 24.0 * s),
-        );
-        widgets::check_mark(ui, cx, mark, &state_check);
-        cx.theme.text_ink(
-            painter,
-            Face::Body,
-            pos2(mark.right() + 8.0 * s, mark.center().y),
-            Align2::LEFT_CENTER,
-            state_text,
-            24.0 * s,
-            Ink::plain(state_color)
-                .outlined(fade(color::INK, 0.8), 1.2 * s)
-                .shadowed(Color32::from_black_alpha(90)),
-        );
-
-        // Facts, one per line, under the game's dotted rule.
-        let mut y = portrait.bottom() + 34.0 * s;
-        let rule = Rect::from_min_size(pos2(inner.left(), y - 19.0 * s), vec2(inner.width(), 5.0 * s));
-        cx.theme
-            .dotted_line(painter, rule, fade(color::ORANGE, 0.9), Color32::TRANSPARENT);
-        let label_width = 120.0 * s;
-        for (label, check, value) in &facts {
-            let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), line));
-            widgets::left_text(
-                ui,
-                cx,
-                Rect::from_min_size(row.min, vec2(label_width, line)),
-                label,
-                TEXT * s,
-                color::DIM,
+        for (i, (colour, text)) in lines.iter().enumerate() {
+            let fitted = cx.theme.fit(Face::Body, text, size, width - pad.x * 2.0);
+            cx.theme.text(
+                painter,
+                Face::Body,
+                pos2(plate.center().x, plate.top() + pad.y + line * (i as f32 + 0.5)),
+                Align2::CENTER_CENTER,
+                &fitted,
+                size,
+                *colour,
             );
-            let mark = Rect::from_center_size(
-                pos2(row.left() + label_width + 10.0 * s, row.center().y),
-                vec2(20.0 * s, 20.0 * s),
-            );
-            widgets::check_mark(ui, cx, mark, check);
-            widgets::left_text(
-                ui,
-                cx,
-                Rect::from_min_max(pos2(mark.right() + 10.0 * s, row.top()), row.max),
-                value,
-                TEXT * s,
-                color::TEXT,
-            );
-            y += line;
         }
     }
 
@@ -598,10 +482,11 @@ impl State {
 
         let s = cx.s;
         widgets::panel(ui, cx, l.panel);
-        // Inside the window's ring, with room at the right for the scroll marker.
+        widgets::panel_title(ui, cx, l.panel, "Game Files");
+        // On the window's white sheet, with room at the right for the scroll marker.
         let inner = Rect::from_min_max(
-            l.panel.min + vec2(10.0 * s, 24.0 * s),
-            l.panel.max - vec2(22.0 * s, 24.0 * s),
+            l.panel.min + vec2(12.0 * s, (widgets::BAND_TOP + 10.0) * s),
+            l.panel.max - vec2(24.0 * s, (widgets::BAND_BOTTOM + 8.0) * s),
         );
         self.scrolled_rows(ui, cx, inner, "files_panel", NavInput::default(), |state, ui, rows| {
             rows.heading(ui, cx, "Your game");
@@ -639,7 +524,7 @@ impl State {
                     ui,
                     cx,
                     "Reading fonts, pictures, sounds and music...",
-                    color::GOLD,
+                    color::ACCENT,
                 );
             } else {
                 rows.note(
@@ -703,7 +588,7 @@ impl State {
             widgets::focus_band(ui, cx, block);
         }
 
-        widgets::left_ink(ui, cx, title, label, TEXT * s, cx.gold_ink());
+        widgets::left_ink(ui, cx, title, label, TEXT * s, Ink::plain(color::CHOSEN));
         let clear = Rect::from_min_max(pos2(strip.right() - 92.0 * s, strip.top()), strip.max);
         let browse = Rect::from_min_max(
             pos2(clear.left() - 8.0 * s - 122.0 * s, strip.top()),
@@ -791,19 +676,12 @@ impl State {
         let s = cx.s;
         let panel = l.panel;
         widgets::panel(ui, cx, panel);
+        // The window's top band.
         let head = Rect::from_min_size(
-            panel.min + vec2(32.0 * s, 22.0 * s),
-            vec2(panel.width() - 64.0 * s, 44.0 * s),
+            panel.min + vec2(32.0 * s, 10.0 * s),
+            vec2(panel.width() - 64.0 * s, (widgets::BAND_TOP - 12.0) * s),
         );
-        cx.theme.text_ink(
-            ui.painter(),
-            Face::Title,
-            head.left_center(),
-            Align2::LEFT_CENTER,
-            self.tab.label(),
-            34.0 * s,
-            cx.gold_ink(),
-        );
+        widgets::panel_title(ui, cx, panel, self.tab.label());
         // Settings are written by themselves; say so for a moment after each write.
         if let Some(at) = self.saved_at {
             let alpha = (1.0 - ((cx.time - at) as f32 - 1.6) / 0.6).clamp(0.0, 1.0);
@@ -815,7 +693,7 @@ impl State {
                     Align2::RIGHT_CENTER,
                     "Saved",
                     TEXT * s,
-                    fade(color::GOOD, alpha),
+                    fade(Color32::WHITE, alpha),
                 );
                 cx.theme.pic(
                     ui.painter(),
@@ -824,25 +702,23 @@ impl State {
                         pos2(text.left() - 16.0 * s, text.center().y),
                         vec2(20.0 * s, 20.0 * s),
                     ),
-                    fade(color::GOOD, alpha),
+                    fade(Color32::WHITE, alpha),
                     false,
                 );
             }
         }
-        // The game's dotted rule under the heading, fading out.
-        let rule = Rect::from_min_size(
-            pos2(head.left(), head.bottom() + 1.0 * s),
-            vec2(head.width(), 5.0 * s),
-        );
-        cx.theme
-            .dotted_line(ui.painter(), rule, color::ORANGE, Color32::TRANSPARENT);
 
         let content = Rect::from_min_max(
-            pos2(panel.left() + 8.0 * s, rule.bottom() + 12.0 * s),
-            pos2(panel.right() - 22.0 * s, panel.bottom() - 24.0 * s),
+            pos2(panel.left() + 12.0 * s, panel.top() + (widgets::BAND_TOP + 10.0) * s),
+            pos2(panel.right() - 24.0 * s, panel.bottom() - (widgets::BAND_BOTTOM + 8.0) * s),
         );
+        if let Some(at) = Tab::ALL.iter().position(|t| *t == self.tab) {
+            widgets::panel_page(ui, cx, panel, &format!("{}/{}", at + 1, Tab::ALL.len()));
+        }
         let tab = self.tab;
-        let keys = if self.focus == Focus::Panel {
+        // The press that brought the keys into the page stays with the menu: only presses made
+        // once the page already had them reach its rows.
+        let keys = if in_panel && self.focus == Focus::Panel {
             nav
         } else {
             NavInput::default()
@@ -1265,7 +1141,7 @@ impl State {
             vec2(area.width(), area.width() / screen_aspect)
         };
         let screen = Rect::from_center_size(area.center(), screen_size);
-        cx.theme.fill(painter, screen.expand(2.0 * s), color::ORANGE);
+        cx.theme.fill(painter, screen.expand(2.0 * s), color::CHOSEN);
         cx.theme.fill(painter, screen, Color32::BLACK);
 
         // The picture inside the screen, showing the sky behind the launcher: bars appear when
@@ -1289,7 +1165,7 @@ impl State {
         let safe = Rect::from_center_size(picture.center(), vec2(safe_width, picture.height()));
         if picture_aspect > NATIVE_ASPECT + 0.01 {
             cx.theme
-                .outline(painter, safe, (1.5 * s).max(1.0), fade(color::GOLD, 0.8));
+                .outline(painter, safe, (1.5 * s).max(1.0), fade(color::ACCENT, 0.8));
             cx.theme.text(
                 painter,
                 Face::Body,
@@ -1297,7 +1173,7 @@ impl State {
                 Align2::CENTER_TOP,
                 "16:9",
                 12.0 * s,
-                color::GOLD,
+                color::ACCENT,
             );
         }
 
@@ -1321,7 +1197,7 @@ impl State {
                 .pic(painter, Pic::PowerStar, rect, Color32::WHITE, false)
                 .is_none()
             {
-                cx.theme.pic(painter, Pic::Sparkle, rect, color::GOLD, false);
+                cx.theme.pic(painter, Pic::Sparkle, rect, color::ACCENT, false);
             }
         }
 
@@ -1776,7 +1652,7 @@ impl State {
                         pos2(x + column - 16.0 * s, strip.center().y),
                         vec2(strip.height() * 0.3, strip.height() * 0.46),
                     ),
-                    color::GOLD,
+                    color::ACCENT,
                     false,
                 );
             }
@@ -1913,7 +1789,7 @@ impl State {
             cx.theme.game_box(
                 painter,
                 Rect::from_center_size(centre, egui::Vec2::splat(dead * 2.0)),
-                cx.plate_style(fade(color::GOLD, 0.3), dead),
+                cx.plate_style(fade(color::ACCENT, 0.3), dead),
             );
             let (x, y) = cx.pads.stick(i == 0);
             let live = (x * x + y * y).sqrt() > deadzone;
@@ -1964,6 +1840,9 @@ impl State {
         let playing_index = playing
             .as_deref()
             .and_then(|p| tracks.iter().position(|t| t.stream.eq_ignore_ascii_case(p)));
+        // The row last picked here, to tell apart two titles that are one recording.
+        let picked_id = Id::new("music_picked_row");
+        let picked_row = ui.ctx().data(|d| d.get_temp::<usize>(picked_id));
 
         let in_panel = self.focus == Focus::Panel;
         let nav_menu = self.panel_keys(nav);
@@ -1996,19 +1875,7 @@ impl State {
         let s = cx.s;
         let panel = l.panel;
         widgets::panel(ui, cx, panel);
-        let head = Rect::from_min_size(
-            panel.min + vec2(32.0 * s, 22.0 * s),
-            vec2(panel.width() - 64.0 * s, 44.0 * s),
-        );
-        cx.theme.text_ink(
-            ui.painter(),
-            Face::Title,
-            head.left_center(),
-            Align2::LEFT_CENTER,
-            "Music",
-            34.0 * s,
-            cx.gold_ink(),
-        );
+        widgets::panel_title(ui, cx, panel, "Music");
         let now = if self.settings.launcher.mute_music {
             "Music is off".to_string()
         } else {
@@ -2017,29 +1884,15 @@ impl State {
                 None => "Nothing playing".to_string(),
             }
         };
-        let fitted = cx.theme.fit(Face::Body, &now, TEXT * s, head.width() * 0.6);
-        cx.theme.text(
-            ui.painter(),
-            Face::Body,
-            head.right_center(),
-            Align2::RIGHT_CENTER,
-            &fitted,
-            TEXT * s,
-            color::DIM,
-        );
-        // The game's dotted rule under the heading, fading out.
-        let rule = Rect::from_min_size(
-            pos2(head.left(), head.bottom() + 1.0 * s),
-            vec2(head.width(), 5.0 * s),
-        );
-        cx.theme
-            .dotted_line(ui.painter(), rule, color::ORANGE, Color32::TRANSPARENT);
+        widgets::panel_foot(ui, cx, panel, &now);
         let content = Rect::from_min_max(
-            pos2(panel.left() + 8.0 * s, rule.bottom() + 10.0 * s),
-            pos2(panel.right() - 22.0 * s, panel.bottom() - 24.0 * s),
+            pos2(panel.left() + 12.0 * s, panel.top() + (widgets::BAND_TOP + 10.0) * s),
+            pos2(panel.right() - 24.0 * s, panel.bottom() - (widgets::BAND_BOTTOM + 8.0) * s),
         );
 
-        let keys = if self.focus == Focus::Panel {
+        // The press that brought the keys into the page stays with the menu: only presses made
+        // once the page already had them reach its rows.
+        let keys = if in_panel && self.focus == Focus::Panel {
             nav
         } else {
             NavInput::default()
@@ -2058,15 +1911,25 @@ impl State {
             for (i, track) in tracks.iter().enumerate() {
                 let rect = rows.row(ui, cx, 36.0);
                 let id = Id::new(("track", i));
+                // A piece the game plays from notes has no recording to play here.
+                let playable = !track.stream.is_empty();
                 let response = ui.interact(
                     rect.expand2(vec2(12.0 * s, 3.0 * s)),
                     id,
-                    Sense::click(),
+                    if playable { Sense::click() } else { Sense::hover() },
                 );
-                if response.hovered() {
+                if playable && response.hovered() {
                     cx.hover_tick(id);
                 }
-                let current = playing_index == Some(i) && !state.settings.launcher.mute_music;
+                // Two titles can be one recording; the row that was picked is the one marked.
+                let same = playing_index
+                    .is_some_and(|p| playable && tracks[p].stream.eq_ignore_ascii_case(&track.stream));
+                let current = !state.settings.launcher.mute_music
+                    && same
+                    && match picked_row {
+                        Some(row) if tracks.get(row).is_some_and(|t| t.stream.eq_ignore_ascii_case(&track.stream)) => row == i,
+                        _ => playing_index == Some(i),
+                    };
                 // A note beside the track that is playing.
                 if current {
                     if let Some(note) = cx.theme.note {
@@ -2078,30 +1941,41 @@ impl State {
                             Align2::CENTER_CENTER,
                             &note.to_string(),
                             TEXT * 1.15 * s,
-                            color::GOLD,
+                            color::ACCENT,
                         );
                     }
                 }
+                // Its number on the soundtrack, then its title.
+                cx.theme.text(
+                    ui.painter(),
+                    Face::Body,
+                    pos2(rect.left() + 62.0 * s, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    &(i + 1).to_string(),
+                    TEXT * s,
+                    if playable { color::DIM } else { color::FAINT },
+                );
                 let text_rect = Rect::from_min_max(
-                    pos2(rect.left() + 38.0 * s, rect.top()),
+                    pos2(rect.left() + 78.0 * s, rect.top()),
                     pos2(rect.right() - 8.0 * s, rect.bottom()),
                 );
                 let ink = if current {
-                    cx.gold_ink()
-                } else if response.hovered() {
-                    Ink::plain(Color32::WHITE)
-                } else {
+                    Ink::plain(color::CHOSEN)
+                } else if playable {
                     Ink::plain(color::TEXT)
+                } else {
+                    Ink::plain(color::FAINT)
                 };
                 widgets::left_ink(ui, cx, text_rect, &track.name, TEXT * 1.05 * s, ink);
                 let pressed = rows.keys().is_some_and(|k| k.select);
-                if response.clicked() || pressed {
+                if playable && (response.clicked() || pressed) {
                     cx.sfx(Sfx::Select);
                     chosen = Some(i);
                 }
             }
         });
         if let Some(i) = chosen {
+            ui.ctx().data_mut(|d| d.insert_temp(picked_id, i));
             let stream = tracks[i].stream.clone();
             self.settings.launcher.music_track = stream.clone();
             self.settings.launcher.mute_music = false;

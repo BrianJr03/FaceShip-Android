@@ -33,7 +33,7 @@ movements never pile sounds up.
 | Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page" |
 | Music | Shuffle, Music on/off, Back | Every track the launcher can play, named as the game names them |
 
-Keyboard and gamepad work everywhere: Up/Down (or the D-pad and left stick) move, Enter / Space
+Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A selects, Escape / Backspace / B goes back. On Settings, Right or Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
