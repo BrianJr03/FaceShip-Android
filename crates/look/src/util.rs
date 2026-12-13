@@ -102,6 +102,38 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 8000);
         assert_eq!(i16::from_le_bytes(bytes[50..52].try_into().unwrap()), 32767);
     }
+
+    #[test]
+    fn an_unchanged_icon_is_not_written_again() {
+        let path =
+            std::env::temp_dir().join(format!("sb4-launcher-ico-{}.ico", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let red: Vec<u8> = [255, 0, 0, 255].repeat(4);
+        let blue: Vec<u8> = [0, 0, 255, 255].repeat(4);
+        write_ico(&path, 2, &red).unwrap();
+        let first = std::fs::read(&path).unwrap();
+        // Seven sizes, the count in the header.
+        assert_eq!(first[..6], [0, 0, 1, 0, 7, 0]);
+
+        // Nothing can write to the file now, so the same picture succeeds only by leaving it
+        // alone, and another picture fails.
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        let same = write_ico(&path, 2, &red);
+        let other = write_ico(&path, 2, &blue);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(same.is_ok(), "the same icon again: {same:?}");
+        assert!(other.is_err(), "a read-only file took another icon");
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+
+        // Writable again, another picture replaces it.
+        write_ico(&path, 2, &blue).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), first);
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// `rgba` (a square picture `side` across) resized to `to` across: averaged when made smaller,
@@ -214,6 +246,11 @@ pub fn write_ico(path: &Path, side: u32, rgba: &[u8]) -> std::io::Result<()> {
     }
     for image in &images {
         file.extend(image);
+    }
+    // A file that already holds this icon is left alone: Cargo goes by the file's time, and
+    // writing it again would build the program it belongs to once more for nothing.
+    if std::fs::read(path).is_ok_and(|old| old == file) {
+        return Ok(());
     }
     std::fs::write(path, file)
 }

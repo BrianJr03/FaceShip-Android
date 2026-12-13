@@ -32,8 +32,9 @@ USAGE:
                                                   Generate Rust for every function (default out: game/code)
   sb4 build [extracted-dir] [--model <name>] [--no-hd]
                                                   Build everything, from the checkout: recompile the
-                                                  game, make the HD texture pack, build the game and
-                                                  the launcher (default folder: extracted)
+                                                  game, make the HD texture pack, build the launcher
+                                                  and the game, each with its icon from the game's
+                                                  files (default folder: extracted)
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
@@ -213,21 +214,41 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResul
         hd_pack(root, game, model, None)?;
     }
 
+    // The launcher comes before the game: it is the program that writes both icons, and each
+    // program takes its icon in as it is built.
+    let build_launcher = || run_step("building the launcher", root, "cargo", &[os("build"), os("--release"), os("-p"), os("sb4-launcher")]);
+    heading("Building the launcher (target/release)");
+    build_launcher()?;
+
+    // Each program's icon is a picture from the player's game files (its HD copy when the pack
+    // is built): the ship for the launcher, the save file's icon for the game. A program whose
+    // icon cannot be written is built all the same.
+    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
+    let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
+        let args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os(flag), game.as_os_str(), icon.as_os_str()];
+        match run_step("writing the icon", root, "cargo", &args) {
+            Ok(()) => true,
+            Err(e) => {
+                let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
+                println!("note: {e}; {program} {kept}");
+                false
+            }
+        }
+    };
+    // The game's first: once the launcher's own icon is there, Cargo builds the launcher again
+    // before running it.
+    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
+    if write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher") {
+        // Building again puts the icon in the launcher's program file. The launcher is built
+        // already: if this fails (a launcher left open cannot be written over), the game is
+        // still built, and the launcher keeps the program file it has.
+        if let Err(e) = build_launcher() {
+            println!("note: {e}; the launcher's program file keeps the icon it had");
+        }
+    }
+
     heading("Building the game (game/target/release)");
     run_step("building the game", &root.join("game"), "cargo", &[os("build"), os("--release")])?;
-
-    heading("Building the launcher (target/release)");
-    run_step("building the launcher", root, "cargo", &[os("build"), os("--release"), os("-p"), os("sb4-launcher")])?;
-
-    // The launcher's program icon is the game's picture of the ship (its HD copy when the pack
-    // is built); building again puts it in the program file.
-    heading("The launcher's icon");
-    let icon = root.join("launcher").join("icon.ico");
-    let icon_args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os("--write-icon"), game.as_os_str(), icon.as_os_str()];
-    match run_step("writing the icon", root, "cargo", &icon_args) {
-        Ok(()) => run_step("building the launcher", root, "cargo", &[os("build"), os("--release"), os("-p"), os("sb4-launcher")])?,
-        Err(e) => println!("note: {e}; the launcher keeps no program icon"),
-    }
 
     println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
     Ok(())

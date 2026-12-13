@@ -24,9 +24,10 @@ target/release/sb4 build                          # everything, from extracted/
 ```
 
 `sb4 build` recompiles the game's code into `game/code`, makes the HD texture pack, builds the
-game (`game/target/release/sb4-game.exe`) and the launcher (`target/release/sb4-launcher.exe`),
-and gives the launcher the game's picture of the ship as its icon. Each step skips what is
-already up to date. `sb4 build --no-hd` leaves the pack out.
+launcher (`target/release/sb4-launcher.exe`) and the game (`game/target/release/sb4-game.exe`),
+and gives each its icon from your game's files: the launcher the game's picture of the ship, the
+game its save file's icon. Each step skips what is already up to date. `sb4 build --no-hd`
+leaves the pack out.
 
 **HD texture pack.** Every texture in your game files (models, menus, HUD, fonts) upscaled 4x
 per side on your GPU by neural networks, with the game's own mipmaps rebuilt to match, and
@@ -52,8 +53,11 @@ By hand, the same steps are:
 ```
 target/release/sb4 recompile extracted            # generates game/code from your files
 target/release/sb4 hd-pack                        # the HD texture pack: hd/pack
-cd game && cargo build --release                  # the game: game/target/release/sb4-game.exe
 cargo build --release -p sb4-launcher             # the launcher: target/release/sb4-launcher.exe
+target/release/sb4-launcher --write-game-icon extracted game/app/icon.ico
+target/release/sb4-launcher --write-icon extracted launcher/icon.ico
+cargo build --release -p sb4-launcher             # the launcher again, now with its icon
+cd game && cargo build --release                  # the game: game/target/release/sb4-game.exe
 ```
 
 If the checkout sits in a deep folder, the Windows linker can fail with `LNK1104` (paths over 260
