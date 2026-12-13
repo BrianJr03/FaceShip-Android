@@ -116,12 +116,13 @@ pub fn find<'a>(messages: &'a [(String, String)], label: &str) -> Option<&'a str
         .map(|(_, t)| t.as_str())
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    #[cfg(test)]
     use super::*;
 
     /// A big-endian UTF-16 message file. A `\u{E}` in a text stands for one colour code.
-    pub(crate) fn build(messages: &[(&str, &str)]) -> Vec<u8> {
+    pub fn build(messages: &[(&str, &str)]) -> Vec<u8> {
         let section = |magic: &[u8; 4], body: Vec<u8>| -> Vec<u8> {
             let mut out = magic.to_vec();
             out.extend_from_slice(&(body.len() as u32).to_be_bytes());

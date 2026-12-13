@@ -39,8 +39,16 @@ pub struct Blocks {
     /// Values the registers cannot hold on their own: see [`extra`].
     pub extra: u32,
     /// Render-target pixels per framebuffer pixel across (an `f32`'s bits). The command stream
-    /// leaves it 0; the renderer fills it in.
+    /// leaves it 0; the renderer fills it in, and the ones after it.
     pub x_scale: u32,
+    /// The texture units whose mip level is picked as at the console's resolution (a bit each:
+    /// the low eight for all channels, the next eight for alpha only), and render-target pixels
+    /// per console pixel across and down (`f32` bits) to do it by.
+    pub native_lod: u32,
+    pub native_x: u32,
+    pub native_y: u32,
+    /// Samples a pixel of the render target.
+    pub samples: u32,
 }
 
 /// Layout of the "extra" block.
@@ -71,6 +79,9 @@ pub struct RenderState {
     pub line_width: u32,
     /// Depth comes from a texture (a "Z texture"), so the pixel shader writes it.
     pub depth_from_texture: bool,
+    /// The alpha test cuts a shape out of an unblended surface (leaves, flowers, hair), so its
+    /// edge can be smoothed by multisampling.
+    pub cutout: bool,
 }
 
 /// A texture bound to one of the eight texture units.
@@ -114,6 +125,11 @@ pub mod sampler {
         ((s >> 24) & 0xFF) as f32 / 16.0
     }
 
+    /// The same sampler with both wrap modes clamp.
+    pub fn clamped(s: u32) -> u32 {
+        s & !0xF
+    }
+
     pub fn pack(mode0: u32, mode1: u32) -> u32 {
         let wrap = mode0 & 0xF;
         let filters = mode0 & 0xF0;
@@ -137,6 +153,10 @@ pub struct Draw {
     pub blocks: Blocks,
     pub state: RenderState,
     pub textures: [TextureBinding; 8],
+    /// The kept geometry (see [`GeometryUpload`]) this draw reads, or 0 for a draw that reads
+    /// this frame's own `vertices` and `indices`. For kept geometry, `first_index` counts from
+    /// the start of its indices, which count from the start of its vertices.
+    pub geometry: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -213,10 +233,24 @@ pub struct TextureUpload {
     pub width: u32,
     pub height: u32,
     pub levels: u32,
+    /// The channels whose mip levels are not smaller copies of each other but painted to change
+    /// with distance, so they must be picked as the console picks them, whatever the resolution.
+    pub painted_mips: crate::texture::PaintedMips,
     pub rgba: Vec<u8>,
     /// The HD texture pack's copy to show in its place once it is loaded: its key in the pack
     /// (see `sb4_hd::texture_key`). `rgba` is shown until then, and if it cannot be loaded.
     pub hd: Option<u64>,
+}
+
+/// The vertices and indices of a run of draws that never change, to keep on the GPU and draw
+/// again in later frames by `id` (see [`Draw::geometry`]).
+#[derive(Clone, Debug)]
+pub struct GeometryUpload {
+    pub id: u64,
+    /// Vertices in the [`crate::vertex::Vertex`] layout.
+    pub vertices: Vec<u8>,
+    /// Indices into `vertices`.
+    pub indices: Vec<u32>,
 }
 
 /// Everything the renderer needs for one frame, in submission order.
@@ -231,15 +265,77 @@ pub struct Frame {
     pub uploads: Vec<TextureUpload>,
     /// Textures no longer referenced by anything.
     pub evictions: Vec<u64>,
+    /// Geometry to keep, to make before running the commands.
+    pub geometry_uploads: Vec<GeometryUpload>,
+    /// Kept geometry no longer referenced by anything.
+    pub geometry_evictions: Vec<u64>,
     /// Sequence number, counting from 1.
     pub number: u64,
     /// When the console would first show it (the start of the display's next field when the
     /// game finished it), if known.
     pub due: Option<std::time::Instant>,
+    /// Where the buffers go when the frame has been drawn, to be used for a later frame.
+    pool: Option<std::sync::Arc<FramePool>>,
 }
 
 impl Frame {
     pub fn is_empty(&self) -> bool {
-        self.commands.is_empty() && self.uploads.is_empty() && self.evictions.is_empty()
+        self.commands.is_empty() && self.uploads.is_empty() && self.evictions.is_empty() && self.geometry_uploads.is_empty()
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            pool.give(Frame {
+                vertices: std::mem::take(&mut self.vertices),
+                indices: std::mem::take(&mut self.indices),
+                consts: std::mem::take(&mut self.consts),
+                commands: std::mem::take(&mut self.commands),
+                uploads: std::mem::take(&mut self.uploads),
+                evictions: std::mem::take(&mut self.evictions),
+                geometry_uploads: std::mem::take(&mut self.geometry_uploads),
+                geometry_evictions: std::mem::take(&mut self.geometry_evictions),
+                number: 0,
+                due: None,
+                pool: None,
+            });
+        }
+    }
+}
+
+/// Frames whose buffers have been drawn and can be filled again, so that building a frame
+/// does not allocate (and the system does not fault in) tens of megabytes every time. A frame
+/// from [`FramePool::take`] returns here by itself when it is dropped, on whichever thread
+/// that happens.
+#[derive(Default)]
+pub struct FramePool {
+    spent: std::sync::Mutex<Vec<Frame>>,
+}
+
+/// Spent frames kept: a few more than are ever in flight.
+const POOLED_FRAMES: usize = 8;
+
+impl FramePool {
+    /// An empty frame, with the buffers of a spent one if there is one.
+    pub fn take(self: &std::sync::Arc<Self>) -> Frame {
+        let mut frame = self.spent.lock().unwrap().pop().unwrap_or_default();
+        frame.pool = Some(self.clone());
+        frame
+    }
+
+    fn give(&self, mut frame: Frame) {
+        frame.vertices.clear();
+        frame.indices.clear();
+        frame.consts.clear();
+        frame.commands.clear();
+        frame.uploads.clear();
+        frame.evictions.clear();
+        frame.geometry_uploads.clear();
+        frame.geometry_evictions.clear();
+        let mut spent = self.spent.lock().unwrap();
+        if spent.len() < POOLED_FRAMES {
+            spent.push(frame);
+        }
     }
 }

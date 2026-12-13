@@ -229,7 +229,9 @@ pub fn poll(cpu: &mut Cpu) {
 
 /// The scheduler's idle loop: nothing is runnable, so block until an interrupt arrives.
 pub fn idle(cpu: &mut Cpu) {
+    let idle = sb4_perf::idle_begin();
     machine().irq.wait(Duration::from_millis(100));
+    sb4_perf::idle_end(idle);
     poll(cpu);
 }
 

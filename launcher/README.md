@@ -32,7 +32,7 @@ movements never pile sounds up.
 |---|---|---|
 | Home | Play, Game Files, Settings, Music, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
-| Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page" |
+| Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
@@ -168,7 +168,7 @@ play = "SE_SY_TITLE_BUTTON_A"
 
 | Path | What it does |
 |---|---|
-| `src/formats/` | Readers for the game's formats: Yaz0, RARC and U8 archives, GX textures, TPL, BTI and model textures, BRFNT fonts, BRLYT layouts, BCSV tables, MSBT text, AST music streams, wave tables and ADPCM, the sound bank and its sound-effect sequences |
+| `crates/formats/` (outside the launcher, re-exported as `formats`) | Readers for the game's formats, shared with the game and its overlay; Yaz0, RARC and U8 come from `crates/assets`: Yaz0, RARC and U8 archives, GX textures, TPL, BTI and model textures, BRFNT fonts, BRLYT layouts, BCSV tables, MSBT text, AST music streams, wave tables and ADPCM, the sound bank and its sound-effect sequences |
 | `src/gamefiles.rs` | Finds and checks the disc image, key file and extracted folder |
 | `src/assets.rs` | Chooses the look, world skies, sounds and music from the game files; listing and dumping |
 | `src/jukebox.rs` | The soundtrack list: album titles paired with the game's music streams |

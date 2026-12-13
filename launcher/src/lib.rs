@@ -10,7 +10,7 @@ pub mod audio;
 pub mod capture;
 #[cfg(test)]
 mod click_tests;
-pub mod formats;
+pub use sb4_formats as formats;
 pub mod gamefiles;
 pub mod jukebox;
 pub mod monitors;

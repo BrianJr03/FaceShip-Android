@@ -118,8 +118,28 @@ fn raise_timer_resolution() {
     unsafe extern "system" {
         fn timeBeginPeriod(period_ms: u32) -> u32;
     }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessInformation(process: isize, class: i32, information: *const PowerThrottling, size: u32) -> i32;
+    }
+    /// `PROCESS_POWER_THROTTLING_STATE`: which policies the process decides itself, and what it wants of them.
+    #[repr(C)]
+    struct PowerThrottling {
+        version: u32,
+        control: u32,
+        state: u32,
+    }
+    const PROCESS_POWER_THROTTLING: i32 = 4;
+    const IGNORE_TIMER_RESOLUTION: u32 = 4;
+    // Windows 11 goes back to coarse sleeps while a program's window is covered or silent, unless
+    // it says otherwise. (Older ones know no such policy and refuse, which is as well.)
+    let honoured = PowerThrottling { version: 1, control: IGNORE_TIMER_RESOLUTION, state: 0 };
     // Sleeps default to ~15 ms granularity, far too coarse for 60 Hz video timing.
-    unsafe { timeBeginPeriod(1) };
+    unsafe {
+        timeBeginPeriod(1);
+        SetProcessInformation(GetCurrentProcess(), PROCESS_POWER_THROTTLING, &honoured, size_of::<PowerThrottling>() as u32);
+    }
 }
 
 #[cfg(not(windows))]

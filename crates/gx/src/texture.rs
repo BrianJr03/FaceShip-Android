@@ -2,7 +2,8 @@
 //! decodes a texture again when its bytes change.
 
 use crate::frame::TextureUpload;
-use std::collections::{HashMap, HashSet};
+use crate::hash::FastMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub mod format {
@@ -155,13 +156,15 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
                     let c0 = u16::from_be_bytes([sub[0], sub[1]]);
                     let c1 = u16::from_be_bytes([sub[2], sub[3]]);
                     let (a, b) = (rgb565(c0), rgb565(c1));
-                    let mix = |p: u32, q: u32, d: u32| -> [u8; 4] {
-                        std::array::from_fn(|k| ((a[k] as u32 * p + b[k] as u32 * q) / d) as u8)
-                    };
+                    // The console blends in eighths (5/8 and 3/8), not thirds. Its see-through
+                    // texel keeps the half-way colour rather than black: surfaces that ignore
+                    // alpha show it, and filtering at a cut-out's edge mixes it in.
+                    let mix = |p: u32, q: u32| -> [u8; 4] { std::array::from_fn(|k| ((a[k] as u32 * p + b[k] as u32 * q) >> 3) as u8) };
                     let colors = if c0 > c1 {
-                        [a, b, mix(2, 1, 3), mix(1, 2, 3)]
+                        [a, b, mix(5, 3), mix(3, 5)]
                     } else {
-                        [a, b, mix(1, 1, 2), [0, 0, 0, 0]]
+                        let half = mix(4, 4);
+                        [a, b, half, [half[0], half[1], half[2], 0]]
                     };
                     let (sx, sy) = (x0 + (s % 2) * 4, y0 + (s / 2) * 4);
                     for row in 0..4 {
@@ -188,6 +191,53 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
                 }
             }
         }
+    }
+}
+
+/// How far a mip level's average colour or alpha (0–255) may be from the largest level's and the
+/// level still count as a smaller copy of it. Shrinking keeps the average, whatever the filter: of
+/// the game's textures, plain ones stay within 8 and painted ones go past 12.
+const PLAIN_MIP_DRIFT: f32 = 12.0;
+
+/// Which channels of a texture are painted to change with distance: its mip levels are not smaller
+/// copies of each other there. The game uses it for clouds that thin out into haze (colour), and
+/// for the cracks, stones and blades of a ground that fade out over another layer (alpha).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintedMips {
+    pub color: bool,
+    pub alpha: bool,
+}
+
+impl PaintedMips {
+    /// Whether any channel is painted.
+    pub fn any(self) -> bool {
+        self.color || self.alpha
+    }
+
+    /// Finds out from a texture's decoded levels, back to back in `rgba`.
+    pub fn of(rgba: &[u8], width: u32, height: u32, levels: u32) -> PaintedMips {
+        let mut first = [0.0f32; 4];
+        let mut painted = PaintedMips::default();
+        let mut at = 0;
+        for level in 0..levels.max(1) {
+            let texels = ((width >> level).max(1) * (height >> level).max(1)) as usize;
+            let Some(data) = rgba.get(at..at + 4 * texels) else { break };
+            at += 4 * texels;
+            let mut sums = [0u64; 4];
+            for texel in data.chunks_exact(4) {
+                for (sum, &v) in sums.iter_mut().zip(texel) {
+                    *sum += u64::from(v);
+                }
+            }
+            let mean = sums.map(|sum| sum as f32 / texels as f32);
+            if level == 0 {
+                first = mean;
+            }
+            let drifted = |c: usize| (mean[c] - first[c]).abs() > PLAIN_MIP_DRIFT;
+            painted.color |= (0..3).any(drifted);
+            painted.alpha |= drifted(3);
+        }
+        painted
     }
 }
 
@@ -218,30 +268,20 @@ struct Entry {
 
 /// A fast non-cryptographic hash, good enough to notice that texture bytes changed.
 pub fn hash_bytes(data: &[u8], seed: u64) -> u64 {
-    const K: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut h = seed ^ (data.len() as u64).wrapping_mul(K);
-    let mut chunks = data.chunks_exact(8);
-    for c in &mut chunks {
-        let v = u64::from_le_bytes(c.try_into().unwrap());
-        h = (h.rotate_left(23) ^ v).wrapping_mul(K);
-    }
-    for &b in chunks.remainder() {
-        h = (h.rotate_left(8) ^ b as u64).wrapping_mul(K);
-    }
-    h ^ (h >> 29)
+    crate::hash::hash_block(data, seed)
 }
 
 /// Textures already sent to the renderer.
 #[derive(Default)]
 pub struct TextureCache {
-    entries: HashMap<TextureKey, Entry>,
+    entries: FastMap<TextureKey, Entry>,
     next_id: u64,
     /// The keys of the textures the HD pack has, when it is used.
     hd_pack: Option<Arc<HashSet<u64>>>,
 }
 
-/// Decodes every level of a texture for the renderer.
-fn decode_upload(id: u64, key: &TextureKey, data: &[u8], palette: &[u8], hd: Option<u64>) -> TextureUpload {
+/// Decodes every level of a texture, back to back, and finds which channels are painted.
+fn decode_levels(key: &TextureKey, data: &[u8], palette: &[u8]) -> (Vec<u8>, PaintedMips) {
     let mut rgba = Vec::new();
     let mut offset = 0usize;
     for level in 0..key.levels {
@@ -251,7 +291,14 @@ fn decode_upload(id: u64, key: &TextureKey, data: &[u8], palette: &[u8], hd: Opt
         decode_level(key.format, w, h, src, palette, key.tlut >> 16, &mut rgba);
         offset += size;
     }
-    TextureUpload { id, width: key.width, height: key.height, levels: key.levels, rgba, hd }
+    let painted_mips = PaintedMips::of(&rgba, key.width, key.height, key.levels);
+    (rgba, painted_mips)
+}
+
+/// Decodes every level of a texture for the renderer.
+fn decode_upload(id: u64, key: &TextureKey, data: &[u8], palette: &[u8], hd: Option<u64>) -> TextureUpload {
+    let (rgba, painted_mips) = decode_levels(key, data, palette);
+    TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd }
 }
 
 /// Frames a texture may go unused before the renderer is told to drop it.
@@ -314,11 +361,15 @@ impl TextureCache {
         self.next_id += 1;
         let id = self.next_id;
         let hash = hash_bytes(data, hash_bytes(palette, 0));
-        let hd_key = self.hd_key(&key, data);
+        let (rgba, painted_mips) = decode_levels(&key, data, palette);
+        // Mip levels painted to change with distance are picked as the console picks them; the
+        // HD pack's copies have plain smaller copies there, so such textures keep their own.
+        let hd_key = if painted_mips.any() { None } else { self.hd_key(&key, data) };
         let variant = usize::from(hd && hd_key.is_some());
         let mut ids = [None; 2];
         ids[variant] = Some(id);
-        uploads.push(decode_upload(id, &key, data, palette, hd_key.filter(|_| variant == 1)));
+        let hd = hd_key.filter(|_| variant == 1);
+        uploads.push(TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd });
         self.entries.insert(key, Entry { hash, ids, hd_key, checked: frame, used: frame });
         id
     }
@@ -380,6 +431,34 @@ mod tests {
         assert_eq!(&out[..4], &[255, 255, 255, 255]);
         // Texel (4,0) is in sub-block 1: c0 == c1 == 0, index 0 → black, opaque.
         assert_eq!(&out[16..20], &[0, 0, 0, 255]);
+        // Red and blue, red first: indices 0–3 along the first row, blended in eighths.
+        src[0..2].copy_from_slice(&0xF800u16.to_be_bytes());
+        src[2..4].copy_from_slice(&0x001Fu16.to_be_bytes());
+        src[4] = 0b00_01_10_11;
+        out.clear();
+        decode_level(format::CMPR, 8, 8, &src, &[], 0, &mut out);
+        assert_eq!(&out[..16], &[255, 0, 0, 255, 0, 0, 255, 255, 159, 0, 95, 255, 95, 0, 159, 255]);
+        // Blue first: the third is half-way, and the see-through one keeps that colour.
+        src.copy_within(0..2, 8);
+        src.copy_within(2..4, 0);
+        src.copy_within(8..10, 2);
+        src[8..10].fill(0);
+        out.clear();
+        decode_level(format::CMPR, 8, 8, &src, &[], 0, &mut out);
+        assert_eq!(&out[8..16], &[127, 0, 127, 255, 127, 0, 127, 0]);
+    }
+
+    #[test]
+    fn mips_painted_to_fade_are_told_from_smaller_copies() {
+        // 4×4, 2×2 and 1×1 levels, each one colour.
+        let levels = |colors: [[u8; 4]; 3]| [vec![colors[0]; 16], vec![colors[1]; 4], vec![colors[2]; 1]].concat().concat();
+        let of = |colors| PaintedMips::of(&levels(colors), 4, 4, 3);
+        assert_eq!(of([[90, 80, 70, 255], [92, 79, 70, 255], [88, 84, 66, 250]]), PaintedMips::default());
+        // A fade that only the smallest level shows.
+        assert_eq!(of([[90, 80, 70, 255], [90, 80, 70, 250], [91, 80, 70, 140]]), PaintedMips { color: false, alpha: true });
+        assert_eq!(of([[40; 4], [60; 4], [200; 4]]), PaintedMips { color: true, alpha: true });
+        // No smaller levels: nothing to paint.
+        assert_eq!(PaintedMips::of(&[10; 64], 4, 4, 1), PaintedMips::default());
     }
 
     #[test]

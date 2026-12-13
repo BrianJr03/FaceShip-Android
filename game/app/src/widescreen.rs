@@ -20,10 +20,11 @@
 //!   anchor: menu backdrops, cinema bars) are stretched to cover the wider one, edge to edge.
 //!   They are known by their own size, so text or a glow that grows through that width as it
 //!   pops in is never taken for one.
-//! - Banners: groups of panes with no anchor at all ("You got a Power Star!", "Time's up!") would
-//!   stretch with the picture; they are narrowed back to their 16:9 shape about the group's
-//!   position, which is left where it is. Panes wide enough to cover the picture are left to
-//!   cover it.
+//! - Banners: groups of panes with no anchor at all ("You got a Star!", "Welcome to the
+//!   Galaxy!", "Time's up!") would stretch with the picture; they are narrowed about the group's
+//!   position, which is left where it is. Their lettering, which the console stretches from 4:3
+//!   to 16:9 already, gets the shape it was made in; pictures get their 16:9 shape. Pictures
+//!   wide enough to cover the picture are left to cover it.
 //! - An anchor inside an anchor (the pointer's arrows) is narrowed by the console's 608/812, not
 //!   the port's, so the two levels together keep the console's shape.
 //! - In the centred HUD, a pane hanging from an anchor the layout docks to the screen is not drawn
@@ -55,6 +56,15 @@ const LAYOUT_SPACE_WIDTH: f32 = 608.0;
 /// Its only reader is the layout setup at 0x8047bb20, which hands it to each layout's draw info.
 const HUD_SCALE: u32 = 0x807e_14f4;
 
+/// Layout units across a 16:9 picture for each unit layouts are made in (812/608), in the game's
+/// constant data. Its only reader, at 0x8047c8d0, places the sparkles and glows that go with a
+/// pane (a star bit collected by its counter) where the pane is.
+const EFFECT_SCALE: u32 = 0x807e_14f8;
+
+/// Half the 16:9 layout width (406), in the game's constant data. Its only reader, at 0x80493cf0,
+/// makes the point in the middle of the screen the pointer starts from.
+const SCREEN_CENTRE_X: u32 = 0x807e_1738;
+
 /// nw4r layout draw info: the anchors' narrowing across (from [`HUD_SCALE`]), the flag byte,
 /// and its "location adjust" bit.
 const DRAW_INFO_ADJUST_X: u32 = 0x44;
@@ -68,6 +78,7 @@ const PANE_LINK: u32 = 0x04;
 const PANE_PARENT: u32 = 0x0c;
 const PANE_CHILDREN: u32 = 0x14;
 const PANE_TRANSLATE_X: u32 = 0x2c;
+const PANE_SCALE_X: u32 = 0x44;
 const PANE_WIDTH: u32 = 0x4c;
 /// The pane's matrix into the layout's view, 3×4 row-major; row 0 gives x.
 const PANE_GLOBAL_MATRIX: u32 = 0x84;
@@ -80,6 +91,8 @@ const PANE_LOCATION_ADJUST: u8 = 0x04;
 /// and windows).
 const NULL_PANE_VTABLE: u32 = 0x8070_c3a0;
 const PICTURE_VTABLE: u32 = 0x8070_c468;
+/// The class of a pane of text.
+const TEXT_VTABLE: u32 = 0x8070_c4e0;
 
 /// How wide, as a share of a 16:9 screen, a pane must be on a 16:9 console to count as made to
 /// cover it. The game's backdrops are 810 to 832 units wide, against 812 for the screen.
@@ -115,6 +128,10 @@ pub fn trace(on: bool) {
 }
 
 unsafe extern "Rust" {
+    /// GX `GXBegin(primitive, format, vertices)`.
+    safe fn fn_805cc730(c: &mut Cpu);
+    /// Writes a vertex's position (f1, f2, f3) to the graphics pipe.
+    safe fn fn_80063f20(c: &mut Cpu);
     /// The render mode's framebuffer height (456).
     safe fn fn_8001c5f0(c: &mut Cpu);
     /// nw4r `Pane::CalculateMtx(this, drawInfo)`: the pane's matrices, then its children's.
@@ -132,6 +149,11 @@ unsafe extern "Rust" {
     safe fn orig_fn_8048d650(c: &mut Cpu);
     /// The heat-shimmer board's placement in front of the camera, every frame.
     safe fn orig_fn_80474780(c: &mut Cpu);
+    /// The width kept clear of the screen's edges, in layout units.
+    safe fn orig_fn_80058590(c: &mut Cpu);
+    /// Framebuffer position to layout units, and back.
+    safe fn orig_fn_80058780(c: &mut Cpu);
+    safe fn orig_fn_80058840(c: &mut Cpu);
 }
 
 /// The prologue actor's sky model (`PeachPrologueSky`), as a field of the actor.
@@ -145,6 +167,8 @@ const ACTOR_SCALE_X: u32 = 0x2c;
 const WIPE_MODELS: [u32; 3] = [0x2c, 0x30, 0x34];
 /// The scenario select layout's sky model (`ScenarioSelectSky`), as a field of the layout.
 const SCENARIO_SKY: u32 = 0x6c;
+/// The framebuffer's width, which the whole picture's width is drawn in.
+const FRAME_WIDTH: f32 = 640.0;
 /// The framebuffer height the camera's aspect ratio is over.
 const FRAME_HEIGHT: f32 = 456.0;
 
@@ -216,6 +240,52 @@ pub fn configure(mem: &Mem, aspect: f64, hud_at_edges: bool) {
     LAYOUT_WIDTH.store(width, Ordering::Relaxed);
     HUD_AT_EDGES.store(hud_at_edges, Ordering::Relaxed);
     mem.wf32(HUD_SCALE, LAYOUT_SPACE_WIDTH / width as f32);
+    mem.wf32(EFFECT_SCALE, width as f32 / LAYOUT_SPACE_WIDTH);
+    mem.wf32(SCREEN_CENTRE_X, width as f32 / 2.0);
+}
+
+/// How much wider than 16:9 the picture is.
+fn widening() -> f32 {
+    LAYOUT_WIDTH.load(Ordering::Relaxed) as f32 / NATIVE_WIDTH as f32
+}
+
+/// The width kept clear of the screen's edges (`r3`), in layout units: the same share of the
+/// wider picture.
+#[unsafe(no_mangle)]
+pub fn hle_safe_width(c: &mut Cpu) {
+    orig_fn_80058590(c);
+    c.r[3] = (c.r[3] as i32 as f32 * widening()).round() as i32 as u32;
+}
+
+/// The left edge of that width (`r3`): centred in the layout width.
+#[unsafe(no_mangle)]
+pub fn hle_safe_left(c: &mut Cpu) {
+    hle_safe_width(c);
+    c.r[3] = ((LAYOUT_WIDTH.load(Ordering::Relaxed) as i32 - c.r[3] as i32) / 2) as u32;
+}
+
+/// The right edge of that width (`r3`).
+#[unsafe(no_mangle)]
+pub fn hle_safe_right(c: &mut Cpu) {
+    hle_safe_width(c);
+    c.r[3] = ((LAYOUT_WIDTH.load(Ordering::Relaxed) as i32 + c.r[3] as i32) / 2) as u32;
+}
+
+/// A position in the framebuffer (`r4`: x, y) in layout units (into `r3`). The game works it out
+/// with the 16:9 width written into the code.
+#[unsafe(no_mangle)]
+pub fn hle_to_screen(c: &mut Cpu) {
+    let (out, mem) = (c.r[3], c.mem);
+    orig_fn_80058780(c);
+    mem.wf32(out, mem.rf32(out) * widening());
+}
+
+/// A position in layout units (`r4`: x, y) in the framebuffer (into `r3`).
+#[unsafe(no_mangle)]
+pub fn hle_to_framebuffer(c: &mut Cpu) {
+    let (out, mem) = (c.r[3], c.mem);
+    orig_fn_80058840(c);
+    mem.wf32(out, mem.rf32(out) / widening());
 }
 
 /// The game's layout width (`r3`): 608 or 812 by the console's aspect setting; here the width
@@ -266,6 +336,34 @@ pub fn hle_cull_aspect(c: &mut Cpu) {
     fn_8001c5f0(c);
     let height = f64::from(c.r[3]);
     c.f[1] = Ps::s(f64::from(LAYOUT_WIDTH.load(Ordering::Relaxed)) / height);
+}
+
+/// The circle that fades out Mario's shadow towards the edge of the square it is drawn in, 160
+/// pixels of the framebuffer, before it is copied and laid on the ground (`r3`: the centre, `f1`:
+/// the radius, `r4` and `r5`: the colours in the middle and at the rim, `r6`: its corners). The
+/// game gives it in layout units, so on a wide screen it is too narrow for the square, and an arm
+/// held out past it leaves a hard-edged piece of shadow. Here it is as wide as it is high in the
+/// framebuffer, whatever the screen's shape.
+#[unsafe(no_mangle)]
+pub fn hle_shadow_edge(c: &mut Cpu) {
+    const TRIANGLE_FAN: u32 = 0xa0;
+    const PIPE: u32 = 0xcc00_8000;
+    let mem = c.mem;
+    let centre = [0, 4, 8].map(|o| mem.rf32(c.r[3] + o));
+    let (radius, middle, rim, corners) = (c.f[1].0 as f32, c.r[4], c.r[5], c.r[6].max(3));
+    let across = radius * LAYOUT_WIDTH.load(Ordering::Relaxed) as f32 / FRAME_WIDTH;
+    let vertex = |c: &mut Cpu, x: f32, y: f32, color: u32| {
+        (c.f[1], c.f[2], c.f[3]) = (Ps::s(f64::from(x)), Ps::s(f64::from(y)), Ps::s(f64::from(centre[2])));
+        fn_80063f20(c);
+        mem.w32(PIPE, color);
+    };
+    (c.r[3], c.r[4], c.r[5]) = (TRIANGLE_FAN, 0, corners + 2);
+    fn_805cc730(c);
+    vertex(c, centre[0], centre[1], middle);
+    for i in 0..=corners {
+        let (sin, cos) = (std::f32::consts::TAU * i as f32 / corners as f32).sin_cos();
+        vertex(c, centre[0] - across * cos, centre[1] + radius * sin, rim);
+    }
 }
 
 /// Whether a pane `width` units wide in the layout's view, under an anchor, was made to cover a
@@ -330,6 +428,33 @@ fn holds_anchor(mem: Mem, pane: u32) -> bool {
     false
 }
 
+/// Whether everything drawn in the pane tree `group` is text, and there is some.
+fn all_text(mem: Mem, group: u32) -> bool {
+    let mut stack = vec![group];
+    let (mut visited, mut text) = (0, false);
+    while let Some(p) = stack.pop() {
+        visited += 1;
+        if visited > 4096 || p == 0 {
+            return false;
+        }
+        match mem.r32(p) {
+            TEXT_VTABLE => text = true,
+            NULL_PANE_VTABLE => {}
+            _ => return false,
+        }
+        let list = p + PANE_CHILDREN;
+        let mut node = mem.r32(list);
+        for _ in 0..1024 {
+            if node == list || node == 0 {
+                break;
+            }
+            stack.push(node - PANE_LINK);
+            node = mem.r32(node);
+        }
+    }
+    text
+}
+
 /// For a pane under no anchor: the top-level group it belongs to (the root pane's child it hangs
 /// from, or itself), if that group holds no anchor at all. `None` for the root pane.
 fn free_group(mem: Mem, pane: u32) -> Option<u32> {
@@ -379,6 +504,14 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
         mem.wf32(pane + PANE_TRANSLATE_X, x / widen);
         x
     });
+    // A banner of nothing but text is narrowed as a whole, at its group: some are animated letter
+    // by letter, each placed from the group's matrix and not from the text pane's.
+    let banner = (!anchor && !under_anchor).then(|| free_group(mem, pane)).flatten().filter(|&group| all_text(mem, group));
+    let narrowed = (banner == Some(pane)).then(|| {
+        let scale = mem.rf32(pane + PANE_SCALE_X);
+        mem.wf32(pane + PANE_SCALE_X, scale * LAYOUT_SPACE_WIDTH / width as f32);
+        scale
+    });
     // An anchor inside an anchor: its outer anchor has made up for the wider picture already.
     let nested = (anchor && under_anchor).then(|| {
         let adjust = mem.rf32(info + DRAW_INFO_ADJUST_X);
@@ -386,6 +519,9 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
         adjust
     });
     orig_fn_805a7390(c);
+    if let Some(scale) = narrowed {
+        mem.wf32(pane + PANE_SCALE_X, scale);
+    }
     if let Some(x) = pulled_in {
         mem.wf32(pane + PANE_TRANSLATE_X, x);
     }
@@ -399,6 +535,15 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
         let drawn = mem.rf32(pane + PANE_WIDTH) * mem.rf32(m).hypot(mem.rf32(m + 16));
         if backdrop_sized(mem, pane) && covers_16_9(drawn, widen) {
             narrow(mem, m, 0.0, backdrop_stretch(drawn, widen));
+        }
+    } else if banner.is_some() {
+        // Narrowed with its group.
+    } else if mem.r32(pane) == TEXT_VTABLE {
+        // Text beside an anchor rather than under one (the countdown's "GO!") is a banner too:
+        // it is narrowed about the pane it hangs from.
+        let about = free_group(mem, pane).unwrap_or_else(|| mem.r32(pane + PANE_PARENT));
+        if about != 0 {
+            narrow(mem, m, mem.rf32(about + PANE_GLOBAL_MATRIX + 12), LAYOUT_SPACE_WIDTH / width as f32);
         }
     } else if mem.r32(pane) != NULL_PANE_VTABLE && mem.rf32(pane + PANE_WIDTH) < COVERS_PICTURE {
         if let Some(group) = free_group(mem, pane) {

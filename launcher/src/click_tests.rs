@@ -339,6 +339,16 @@ fn graphics_page_controls_change_the_settings() {
     assert!(!h.state.settings.graphics.hd_textures);
     h.click(Id::new("hd_textures").with(1usize));
     assert!(h.state.settings.graphics.hd_textures);
+    h.click(Id::new("performance_overlay").with(2usize));
+    assert_eq!(
+        h.state.settings.graphics.performance_overlay,
+        sb4_settings::PerformanceOverlay::Dev
+    );
+    h.click(Id::new("performance_overlay").with(1usize));
+    assert_eq!(
+        h.state.settings.graphics.performance_overlay,
+        sb4_settings::PerformanceOverlay::Fps
+    );
     // There is no graphics API to choose: the game draws with Vulkan.
     assert!(h.ctx.read_response(Id::new("api").with(0usize)).is_none());
 

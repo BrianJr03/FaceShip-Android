@@ -459,6 +459,54 @@ impl TextureFilter {
     }
 }
 
+/// What the game draws over the picture to show how it is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceOverlay {
+    /// A small frame-rate counter in the style of the game's own counters.
+    Fps,
+    /// A panel with frame times, a graph of them, 1% lows, processor, graphics card and memory use.
+    Dev,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl PerformanceOverlay {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fps, Self::Dev];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fps => "On",
+            Self::Dev => "Dev",
+        }
+    }
+
+    /// The word used in the settings file and by the game's `--overlay` option.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fps => "fps",
+            Self::Dev => "dev",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The one after this, wrapping round: what the game's overlay key switches to.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Fps,
+            Self::Fps => Self::Dev,
+            Self::Dev => Self::Off,
+        }
+    }
+}
+
 /// MSAA sample counts the runtime accepts.
 pub const MSAA_LEVELS: [u8; 4] = [1, 2, 4, 8];
 /// Anisotropic filtering levels the runtime accepts.
@@ -484,6 +532,8 @@ pub struct GraphicsSettings {
     pub hd_textures: bool,
     /// Draw frames between game ticks by interpolating transforms.
     pub frame_interpolation: bool,
+    /// The frame-rate counter drawn over the picture: off, a small counter, or the developer panel.
+    pub performance_overlay: PerformanceOverlay,
     // There is no graphics API choice: the PC build renders with Vulkan only. Settings files
     // written before that still say `api = ...`; the key is ignored when read.
 }
@@ -500,6 +550,7 @@ impl Default for GraphicsSettings {
             texture_filter: TextureFilter::Game,
             hd_textures: true,
             frame_interpolation: true,
+            performance_overlay: PerformanceOverlay::Off,
         }
     }
 }
@@ -723,6 +774,7 @@ mod tests {
         s.graphics.texture_filter = TextureFilter::Linear;
         s.graphics.hd_textures = false;
         s.graphics.frame_interpolation = false;
+        s.graphics.performance_overlay = PerformanceOverlay::Dev;
         s.audio.master_volume = 0.5;
         s.audio.music_volume = 0.25;
         s.audio.effects_volume = 0.75;
@@ -757,6 +809,7 @@ mod tests {
         assert_eq!(s.graphics.framerate_cap, FramerateCap::Uncapped);
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
+        assert_eq!(s.graphics.performance_overlay, PerformanceOverlay::Off);
         assert_eq!(s.display.aspect_ratio, AspectRatio::Auto);
         assert_eq!(s.display.hud, HudPlacement::Centered16x9);
         assert_eq!(s.input.pointer_source, PointerSource::Mouse);
@@ -885,6 +938,7 @@ mod tests {
             "framerate_cap = \"custom\"",
             "texture_filter = \"linear\"",
             "hd_textures = false",
+            "performance_overlay = \"dev\"",
             "music_shuffle = true",
             "pointer_source = \"right_stick\"",
             "a = \"Enter\"",
@@ -899,12 +953,39 @@ mod tests {
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
             "framerate_cap = \"uncapped\"",
+            "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {
             assert!(
                 defaults.contains(needle),
                 "missing `{needle}` in:\n{defaults}"
             );
+        }
+    }
+
+    #[test]
+    fn performance_overlay_names_and_cycle() {
+        for overlay in PerformanceOverlay::ALL {
+            assert_eq!(PerformanceOverlay::from_name(overlay.name()), Some(overlay));
+        }
+        assert_eq!(PerformanceOverlay::from_name(" DEV "), Some(PerformanceOverlay::Dev));
+        assert_eq!(PerformanceOverlay::from_name("on"), None);
+        let mut seen = vec![PerformanceOverlay::Off];
+        for _ in 0..3 {
+            seen.push(seen.last().unwrap().next());
+        }
+        assert_eq!(seen, [PerformanceOverlay::Off, PerformanceOverlay::Fps, PerformanceOverlay::Dev, PerformanceOverlay::Off]);
+        let s = Settings::from_toml("[graphics]\nperformance_overlay = \"fps\"").unwrap();
+        assert_eq!(s.graphics.performance_overlay, PerformanceOverlay::Fps);
+        let s = Settings::from_toml("[graphics]\nmsaa = 4\nperformance_overlay = \"loud\"").unwrap();
+        assert_eq!(s.graphics.performance_overlay, PerformanceOverlay::Off);
+    }
+
+    #[test]
+    fn the_overlay_key_cannot_collide_with_a_default_binding() {
+        let s = Settings::default();
+        for action in Action::ALL {
+            assert_ne!(s.input.keyboard.get(action), Some(InputBind::Key(Key::F3)), "{action:?}");
         }
     }
 

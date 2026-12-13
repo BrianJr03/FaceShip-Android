@@ -42,6 +42,35 @@ impl Vertex {
     }
 }
 
+/// The parts of the vertex arrays that decoding read, for each array (see [`cp::ARRAY_BASE`])
+/// the lowest address and the end of the highest, as the addresses the command stream gave.
+#[derive(Clone, Copy, Debug)]
+pub struct Footprint {
+    pub arrays: [(u32, u32); 12],
+    /// Something indexed outside RAM, which reads as zeros.
+    pub outside: bool,
+}
+
+impl Default for Footprint {
+    fn default() -> Self {
+        Footprint { arrays: [(u32::MAX, 0); 12], outside: false }
+    }
+}
+
+impl Footprint {
+    #[inline]
+    fn note(&mut self, array: usize, address: u32, len: u32) {
+        let a = &mut self.arrays[array];
+        a.0 = a.0.min(address);
+        a.1 = a.1.max(address.wrapping_add(len));
+    }
+
+    /// The arrays that were read, with the range of each.
+    pub fn used(&self) -> impl Iterator<Item = (usize, u32, u32)> + '_ {
+        self.arrays.iter().enumerate().filter(|(_, a)| a.0 < a.1).map(|(i, a)| (i, a.0, a.1))
+    }
+}
+
 /// How one attribute is stored.
 #[derive(Clone, Copy, Debug, Default)]
 struct Attr {
@@ -231,6 +260,7 @@ impl Loader {
         cp_regs: &[u32; 256],
         mem: Mem,
         scratch: &'a mut [u8; 64],
+        footprint: &mut Footprint,
     ) -> &'a [u8] {
         match attr.desc {
             1 => {
@@ -248,9 +278,11 @@ impl Loader {
                 let base = cp_regs[cp::ARRAY_BASE + attr.array] & 0x3FFF_FFFF;
                 let stride = cp_regs[cp::ARRAY_STRIDE + attr.array] & 0xFF;
                 let addr = base.wrapping_add(index * stride);
+                footprint.note(attr.array, addr, element as u32);
                 match mem.bytes(addr, element as u32) {
                     Some(b) => b,
                     None => {
+                        footprint.outside = true;
                         scratch[..element].fill(0);
                         &scratch[..element]
                     }
@@ -261,8 +293,8 @@ impl Loader {
     }
 
     /// Decodes `count` vertices from `data` (which holds exactly `count * size` bytes),
-    /// appending them to `out`.
-    pub fn decode(&self, data: &[u8], count: usize, cp_regs: &[u32; 256], mem: Mem, out: &mut Vec<u8>) {
+    /// appending them to `out`, and notes in `footprint` what it read from arrays.
+    pub fn decode(&self, data: &[u8], count: usize, cp_regs: &[u32; 256], mem: Mem, out: &mut Vec<u8>, footprint: &mut Footprint) {
         out.reserve(count * VERTEX_SIZE);
         let mut scratch = [0u8; 64];
         for n in 0..count {
@@ -283,7 +315,7 @@ impl Loader {
 
             let p = &self.position;
             let size = p.element_size(false);
-            let b = self.fetch(p, size, data, &mut at, cp_regs, mem, &mut scratch);
+            let b = self.fetch(p, size, data, &mut at, cp_regs, mem, &mut scratch, footprint);
             if !b.is_empty() {
                 let cs = component_size(p.format);
                 for i in 0..p.count as usize {
@@ -298,13 +330,13 @@ impl Loader {
                 if self.normal_three_indices && nrm.desc >= 2 {
                     // Three indices: the k-th picks vector k of its own array element.
                     for (k, vector) in vectors.iter_mut().enumerate() {
-                        let b = self.fetch(nrm, 9 * cs, data, &mut at, cp_regs, mem, &mut scratch);
+                        let b = self.fetch(nrm, 9 * cs, data, &mut at, cp_regs, mem, &mut scratch, footprint);
                         for i in 0..3 {
                             vector[i] = read_component(&b[(3 * k + i) * cs..], nrm.format, nrm.scale);
                         }
                     }
                 } else {
-                    let b = self.fetch(nrm, nrm.element_size(false), data, &mut at, cp_regs, mem, &mut scratch);
+                    let b = self.fetch(nrm, nrm.element_size(false), data, &mut at, cp_regs, mem, &mut scratch, footprint);
                     for (k, vector) in vectors.iter_mut().enumerate().take(nrm.count as usize / 3) {
                         for i in 0..3 {
                             vector[i] = read_component(&b[(3 * k + i) * cs..], nrm.format, nrm.scale);
@@ -318,7 +350,7 @@ impl Loader {
 
             for (i, col) in self.colors.iter().enumerate() {
                 if col.desc != 0 {
-                    let b = self.fetch(col, col.element_size(true), data, &mut at, cp_regs, mem, &mut scratch);
+                    let b = self.fetch(col, col.element_size(true), data, &mut at, cp_regs, mem, &mut scratch, footprint);
                     v.color[i] = read_color(b, col.format);
                 }
             }
@@ -326,7 +358,7 @@ impl Loader {
             for (i, t) in self.texcoords.iter().enumerate() {
                 if t.desc != 0 {
                     let cs = component_size(t.format);
-                    let b = self.fetch(t, t.element_size(false), data, &mut at, cp_regs, mem, &mut scratch);
+                    let b = self.fetch(t, t.element_size(false), data, &mut at, cp_regs, mem, &mut scratch, footprint);
                     for k in 0..t.count as usize {
                         v.texcoord[i][k] = read_component(&b[k * cs..], t.format, t.scale);
                     }
@@ -335,6 +367,54 @@ impl Loader {
             out.extend_from_slice(v.as_bytes());
         }
     }
+}
+
+/// The topology of primitive `kind` (bits 3–5 of the draw command).
+pub fn primitive_topology(kind: u8) -> Topology {
+    match kind {
+        0..=4 => Topology::Triangles,
+        5 | 6 => Topology::Lines,
+        _ => Topology::Points,
+    }
+}
+
+/// How many indices [`primitive_indices`] makes for `count` vertices of primitive `kind`.
+pub fn index_count(kind: u8, count: u32) -> u32 {
+    match kind {
+        0 | 1 => count / 4 * 6,
+        2 => count / 3 * 3,
+        3 | 4 => count.saturating_sub(2) * 3,
+        5 => count / 2 * 2,
+        6 => count.saturating_sub(1) * 2,
+        _ => count,
+    }
+}
+
+/// The texture coordinate sets (a bit each) that stay between 0 and 1 in all of `vertices` (in the
+/// [`Vertex`] layout): whatever draws them shows one copy of a texture at most, not a repeated one.
+pub fn coordinates_within_one(vertices: &[u8]) -> u8 {
+    const SLACK: f32 = 1.0 / 512.0;
+    let first = std::mem::offset_of!(Vertex, texcoord);
+    let mut within = 0xFFu8;
+    for v in vertices.chunks_exact(VERTEX_SIZE) {
+        for set in 0..8 {
+            if within >> set & 1 == 0 {
+                continue;
+            }
+            let at = first + 8 * set;
+            let inside = |at: usize| {
+                let t = f32::from_ne_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
+                (-SLACK..=1.0 + SLACK).contains(&t)
+            };
+            if !inside(at) || !inside(at + 4) {
+                within &= !(1 << set);
+            }
+        }
+        if within == 0 {
+            break;
+        }
+    }
+    within
 }
 
 /// Appends indices that draw `count` vertices starting at `base` as primitive `kind` (bits 3–5
@@ -410,7 +490,7 @@ mod tests {
         assert_eq!(loader.size, 1 + 6 + 4 + 2);
         let data = [6u8, 0x00, 0x10, 0xFF, 0xE0, 0x00, 0x08, 1, 2, 3, 4, 128, 64];
         let mut out = Vec::new();
-        loader.decode(&data, 1, &cp, Mem::new(), &mut out);
+        loader.decode(&data, 1, &cp, Mem::new(), &mut out, &mut Footprint::default());
         let v = vertices(&out)[0];
         assert_eq!(v.matrix[0], 6);
         assert_eq!(v.position, [1.0, -2.0, 0.5]);
@@ -434,8 +514,33 @@ mod tests {
         mem.write_bytes(0x8000_2000, &array);
         let loader = Loader::new(&cp, 0);
         let mut out = Vec::new();
-        loader.decode(&[1], 1, &cp, mem, &mut out);
+        loader.decode(&[1], 1, &cp, mem, &mut out, &mut Footprint::default());
         assert_eq!(vertices(&out)[0].position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn index_counts_match_the_indices() {
+        for kind in 0..8 {
+            for count in 0..20 {
+                let mut out = Vec::new();
+                let topology = primitive_indices(kind, 0, count, &mut out);
+                assert_eq!((out.len() as u32, topology), (index_count(kind, count), primitive_topology(kind)), "kind {kind} count {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn coordinates_that_leave_one_copy_are_told() {
+        let vertex = |s: f32, t: f32| {
+            let mut v = Vertex::default();
+            v.texcoord[0] = [s, t];
+            v.texcoord[1] = [s * 2.0, t];
+            v.as_bytes().to_vec()
+        };
+        let quad = [vertex(0.0, 0.0), vertex(1.0, 0.0), vertex(1.0, 1.0)].concat();
+        assert_eq!(coordinates_within_one(&quad), 0b1111_1101);
+        let beyond = [vertex(0.0, 0.0), vertex(0.2, -0.5)].concat();
+        assert_eq!(coordinates_within_one(&beyond), 0b1111_1100);
     }
 
     #[test]

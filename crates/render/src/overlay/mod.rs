@@ -1,0 +1,460 @@
+//! The performance overlay: a frame-rate counter, or a developer panel, drawn over the finished
+//! picture on the swapchain image of every frame that is shown (so at the window's own
+//! resolution, between game frames too, and never inside the game's framebuffer copies).
+//!
+//! It is drawn with the game's own lettering and box pictures, read from the game's files the
+//! first time it is switched on (see [`art`]); where they cannot be read it stays off and says
+//! why in the log. While it is off nothing is measured and nothing is drawn.
+
+mod art;
+mod layout;
+
+use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
+use art::{ATLAS_LEVELS, ATLAS_SIZE, Art};
+use ash::vk;
+use layout::{Info, Instance, View};
+use sb4_perf::stats::{Frame, FrameStats};
+use sb4_settings::PerformanceOverlay;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// Compiled from `shaders/overlay.wgsl` by `cargo run -p sb4-shaders`.
+static SHADER: &[u8] = include_bytes!("../../shaders/overlay.spv");
+
+/// Most rectangles drawn in a frame.
+const MAX_INSTANCES: usize = 8192;
+/// How often the numbers are read afresh, so that they can be read.
+const REFRESH: Duration = Duration::from_millis(250);
+/// Frames the graph can show.
+const GRAPH_FRAMES: usize = 1024;
+
+/// What the renderer tells the overlay about the frame it has just drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Facts {
+    /// Where the picture is in the window: left, top, right, bottom.
+    pub picture: [f32; 4],
+    pub internal: (u32, u32),
+    pub msaa: u32,
+    pub present: &'static str,
+}
+
+enum State {
+    Idle,
+    Loading(Receiver<std::result::Result<Art, String>>),
+    Ready(Box<Drawer>),
+    Failed,
+}
+
+pub struct Overlay {
+    mode: PerformanceOverlay,
+    files: PathBuf,
+    state: State,
+    stats: FrameStats,
+    last_present_us: Option<u64>,
+    refresh_ms: Option<f32>,
+    /// Draws and triangles of the frame drawn last.
+    counts: (u32, u64),
+    info: Info,
+    text: Vec<Instance>,
+    shown: Option<(View, PerformanceOverlay)>,
+    refreshed: Instant,
+    vram: Option<(u64, u64)>,
+    vram_read: Option<Instant>,
+}
+
+/// What drawing needs, once the art is in the GPU.
+struct Drawer {
+    art: Art,
+    atlas: Image,
+    sampler: vk::Sampler,
+    set_layout: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    shader: vk::ShaderModule,
+    pipeline: Option<(vk::Format, vk::Pipeline)>,
+    instances: Vec<HostBuffer>,
+}
+
+impl Overlay {
+    /// `files` is the game's `files` folder; `refresh_hz` the monitor's refresh rate.
+    pub fn new(files: PathBuf, mode: PerformanceOverlay, refresh_hz: Option<u32>) -> Overlay {
+        let mut overlay = Overlay {
+            mode: PerformanceOverlay::Off,
+            files,
+            state: State::Idle,
+            stats: FrameStats::default(),
+            last_present_us: None,
+            refresh_ms: refresh_hz.filter(|hz| *hz > 0).map(|hz| 1000.0 / hz as f32),
+            counts: (0, 0),
+            info: Info::default(),
+            text: Vec::new(),
+            shown: None,
+            refreshed: Instant::now(),
+            vram: None,
+            vram_read: None,
+        };
+        overlay.set_mode(mode);
+        overlay
+    }
+
+    pub fn mode(&self) -> PerformanceOverlay {
+        self.mode
+    }
+
+    /// Whether frame times are being recorded: not while off, and not once the pictures proved unusable, as nothing could show them.
+    pub fn measuring(&self) -> bool {
+        self.mode != PerformanceOverlay::Off && !matches!(self.state, State::Failed)
+    }
+
+    /// Whether the overlay is on and can be drawn.
+    pub fn drawing(&self) -> bool {
+        self.measuring() && matches!(self.state, State::Ready(_))
+    }
+
+    pub fn set_mode(&mut self, mode: PerformanceOverlay) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        self.shown = None;
+        if !self.measuring() {
+            sb4_perf::set_mode(sb4_perf::OFF);
+            self.stats.clear();
+            self.last_present_us = None;
+            return;
+        }
+        sb4_perf::set_mode(match mode {
+            PerformanceOverlay::Off => sb4_perf::OFF,
+            PerformanceOverlay::Fps => sb4_perf::FPS,
+            PerformanceOverlay::Dev => sb4_perf::DEV,
+        });
+        sb4_perf::system::name_render_thread();
+        sb4_perf::system::start_sampler();
+        if matches!(self.state, State::Idle) {
+            let (tx, rx) = channel();
+            let files = self.files.clone();
+            let spawned = std::thread::Builder::new().name("overlay-art".into()).spawn(move || {
+                let _ = tx.send(Art::load(&files));
+            });
+            if spawned.is_ok() {
+                self.state = State::Loading(rx);
+            } else {
+                eprintln!("[render] performance overlay: could not start loading its pictures");
+                self.state = State::Failed;
+                sb4_perf::set_mode(sb4_perf::OFF);
+                return;
+            }
+        }
+    }
+
+    /// Records that a frame was presented, having taken `cpu_ms` of the render thread's work and
+    /// `wait_ms` of its waiting, and drew `draws` draws of `triangles` triangles.
+    pub fn presented(&mut self, cpu_ms: f32, wait_ms: f32, draws: u32, triangles: u64) {
+        let now = sb4_perf::now_us();
+        if let Some(before) = self.last_present_us {
+            self.stats.push(Frame { at_us: now, interval_ms: (now - before) as f32 / 1000.0, cpu_ms, wait_ms });
+        }
+        self.last_present_us = Some(now);
+        self.counts = (draws, triangles);
+    }
+
+    /// The graphics card's time on a frame presented at `at_us`.
+    pub fn gpu_time(&mut self, at_us: u64, ms: f32) {
+        self.stats.push_gpu(at_us, ms);
+    }
+
+    /// Takes the loaded pictures into the GPU once the loading thread has them.
+    pub fn poll(&mut self, gpu: &Gpu, alloc: &mut Allocator, setup: vk::CommandBuffer) {
+        let State::Loading(rx) = &self.state else { return };
+        let art = match rx.try_recv() {
+            Ok(art) => art,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("the loading thread ended early".into()),
+        };
+        self.state = match art.and_then(|art| Drawer::new(gpu, alloc, art, setup)) {
+            Ok(drawer) => State::Ready(Box::new(drawer)),
+            Err(e) => {
+                eprintln!("[render] performance overlay unavailable: {e}");
+                sb4_perf::set_mode(sb4_perf::OFF);
+                self.stats.clear();
+                self.last_present_us = None;
+                State::Failed
+            }
+        };
+    }
+
+    /// Fills `info` with what is measured now.
+    fn refresh(&mut self, gpu: &Gpu, facts: &Facts) {
+        let now = sb4_perf::now_us();
+        let summary = self.stats.summary(now);
+        let game = sb4_perf::game_frames(now.saturating_sub(sb4_perf::stats::RECENT_US));
+        let game_fps = match (game.first(), game.last()) {
+            (Some(a), Some(b)) if game.len() > 1 && b.at_us > a.at_us => (game.len() - 1) as f32 * 1_000_000.0 / (b.at_us - a.at_us) as f32,
+            _ => 0.0,
+        };
+        let mean = |f: fn(&sb4_perf::GameFrame) -> u32| if game.is_empty() { 0.0 } else { game.iter().map(|g| f(g) as f32).sum::<f32>() / game.len() as f32 / 1000.0 };
+        let system = sb4_perf::system::latest();
+        if self.vram_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.vram = gpu.vram_usage();
+            self.vram_read = Some(Instant::now());
+        }
+        // Windows' own per-process figure where it has one, else the card's busy time over wall time.
+        let gpu_usage = system.gpu_usage.or_else(|| self.stats.gpu_busy_share(now, 2_000_000).map(|s| s * 100.0));
+        self.info = Info {
+            summary,
+            game_fps,
+            game_ms: mean(|g| g.busy_us),
+            blocked_ms: mean(|g| g.blocked_us),
+            system,
+            gpu_usage,
+            vram: self.vram,
+            internal: facts.internal,
+            msaa: facts.msaa,
+            present: facts.present,
+            draws: self.counts.0,
+            triangles: self.counts.1,
+        };
+    }
+
+    /// Draws the overlay on swapchain image `index`, which holds the finished picture and is in
+    /// the transfer-destination layout; leaves it in the colour-attachment layout.
+    pub fn record(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, sc: &Swapchain, index: u32, facts: &Facts) -> Result<bool> {
+        let view = View { width: sc.extent.width as f32, height: sc.extent.height as f32, picture: facts.picture };
+        if !self.drawing() {
+            return Ok(false);
+        }
+        if self.shown != Some((view, self.mode)) || self.refreshed.elapsed() >= REFRESH {
+            self.refresh(gpu, facts);
+            self.refreshed = Instant::now();
+            self.shown = Some((view, self.mode));
+            let State::Ready(drawer) = &self.state else { return Ok(false) };
+            self.text = match self.mode {
+                PerformanceOverlay::Fps => layout::fps_counter(&drawer.art, &view, self.info.summary.fps_now),
+                PerformanceOverlay::Dev => layout::dev_panel(&drawer.art, &view, &self.info),
+                PerformanceOverlay::Off => Vec::new(),
+            };
+        }
+        let State::Ready(drawer) = &mut self.state else { return Ok(false) };
+        let graph = if self.mode == PerformanceOverlay::Dev {
+            layout::dev_graph(&drawer.art, &view, &self.stats.last_intervals(GRAPH_FRAMES), self.refresh_ms)
+        } else {
+            Vec::new()
+        };
+        drawer.draw(gpu, cmd, slot, sc, index, [&self.text, &graph])?;
+        Ok(true)
+    }
+
+    /// Frees what the GPU holds. The GPU must be idle.
+    pub fn destroy(&mut self, gpu: &Gpu, alloc: &mut Allocator) {
+        if let State::Ready(drawer) = std::mem::replace(&mut self.state, State::Idle) {
+            drawer.destroy(gpu, alloc);
+        }
+    }
+}
+
+impl Drawer {
+    fn new(gpu: &Gpu, alloc: &mut Allocator, art: Art, setup: vk::CommandBuffer) -> Result<Drawer> {
+        let d = &gpu.device;
+        let extent = vk::Extent2D { width: ATLAS_SIZE, height: ATLAS_SIZE };
+        let atlas = gpu.create_image(
+            alloc,
+            vk::Format::R8G8B8A8_UNORM,
+            extent,
+            ATLAS_LEVELS,
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+            vk::ImageAspectFlags::COLOR,
+        )?;
+        let total: usize = art.mips.iter().map(Vec::len).sum();
+        let mut staging = gpu.create_host_buffer(total as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        let mut regions = Vec::new();
+        let mut offset = 0usize;
+        for (level, mip) in art.mips.iter().enumerate() {
+            staging.write(offset, mip);
+            let size = ATLAS_SIZE >> level;
+            regions.push(
+                vk::BufferImageCopy::default()
+                    .buffer_offset(offset as u64)
+                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level as u32).layer_count(1))
+                    .image_extent(vk::Extent3D { width: size, height: size, depth: 1 }),
+            );
+            offset += mip.len();
+        }
+        let upload = crate::renderer::Renderer::one_off(gpu, setup, |cmd| {
+            let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+            let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
+            let read = (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ);
+            barrier(d, cmd, atlas.image, vk::ImageAspectFlags::COLOR, none, dst);
+            unsafe { d.cmd_copy_buffer_to_image(cmd, staging.buffer, atlas.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions) };
+            barrier(d, cmd, atlas.image, vk::ImageAspectFlags::COLOR, dst, read);
+        });
+        gpu.destroy_host_buffer(&mut staging);
+        upload?;
+
+        let sampler = unsafe {
+            d.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .max_lod((ATLAS_LEVELS - 1) as f32),
+                None,
+            )
+        }
+        .map_err(|e| format!("create overlay sampler: {e}"))?;
+        let binding = |n: u32, kind: vk::DescriptorType| {
+            vk::DescriptorSetLayoutBinding::default().binding(n).descriptor_type(kind).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        };
+        let bindings = [binding(0, vk::DescriptorType::SAMPLED_IMAGE), binding(1, vk::DescriptorType::SAMPLER)];
+        let set_layout = unsafe {
+            d.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR).bindings(&bindings),
+                None,
+            )
+        }
+        .map_err(|e| format!("create overlay descriptor set layout: {e}"))?;
+        let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(8)];
+        let set_layouts = [set_layout];
+        let layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None) }
+            .map_err(|e| format!("create overlay pipeline layout: {e}"))?;
+        let code = ash::util::read_spv(&mut std::io::Cursor::new(SHADER)).map_err(|e| format!("read overlay shader: {e}"))?;
+        let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
+            .map_err(|e| format!("create overlay shader module: {e}"))?;
+        let mut instances = Vec::new();
+        for _ in 0..crate::renderer::FRAMES_IN_FLIGHT {
+            instances.push(gpu.create_host_buffer((MAX_INSTANCES * std::mem::size_of::<Instance>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER)?);
+        }
+        Ok(Drawer { art, atlas, sampler, set_layout, layout, shader, pipeline: None, instances })
+    }
+
+    fn pipeline(&mut self, gpu: &Gpu, format: vk::Format) -> Result<vk::Pipeline> {
+        if let Some((have, pipeline)) = self.pipeline {
+            if have == format {
+                return Ok(pipeline);
+            }
+            unsafe { gpu.device.destroy_pipeline(pipeline, None) };
+            self.pipeline = None;
+        }
+        let d = &gpu.device;
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_overlay"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_overlay"),
+        ];
+        let bindings = [vk::VertexInputBindingDescription::default()
+            .binding(0)
+            .stride(std::mem::size_of::<Instance>() as u32)
+            .input_rate(vk::VertexInputRate::INSTANCE)];
+        let attribute = |location: u32, format: vk::Format, offset: u32| {
+            vk::VertexInputAttributeDescription::default().location(location).binding(0).format(format).offset(offset)
+        };
+        let attributes = [
+            attribute(0, vk::Format::R32G32B32A32_SFLOAT, 0),
+            attribute(1, vk::Format::R32G32B32A32_SFLOAT, 16),
+            attribute(2, vk::Format::R8G8B8A8_UNORM, 32),
+            attribute(3, vk::Format::R8G8B8A8_UNORM, 36),
+        ];
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default().vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
+        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let attachments = [vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA)];
+        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        let formats = [format];
+        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&multisample)
+            .color_blend_state(&blend)
+            .dynamic_state(&dynamic)
+            .layout(self.layout)
+            .push_next(&mut rendering);
+        let pipeline = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
+            .map_err(|(_, e)| format!("create overlay pipeline: {e}"))?[0];
+        self.pipeline = Some((format, pipeline));
+        Ok(pipeline)
+    }
+
+    fn draw(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, sc: &Swapchain, index: u32, parts: [&[Instance]; 2]) -> Result<()> {
+        let d = &gpu.device;
+        let pipeline = self.pipeline(gpu, sc.format)?;
+        let slots = self.instances.len();
+        let buffer = &mut self.instances[slot % slots];
+        let mut count = 0;
+        for part in parts {
+            let part = &part[..part.len().min(MAX_INSTANCES - count)];
+            // SAFETY: `Instance` is plain data (`repr(C)`, no padding).
+            let bytes = unsafe { std::slice::from_raw_parts(part.as_ptr().cast::<u8>(), std::mem::size_of_val(part)) };
+            buffer.write(count * std::mem::size_of::<Instance>(), bytes);
+            count += part.len();
+        }
+        let image = sc.images[index as usize];
+        let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        let attach = (
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+        );
+        barrier(d, cmd, image, vk::ImageAspectFlags::COLOR, dst, attach);
+        let color = [vk::RenderingAttachmentInfo::default()
+            .image_view(sc.views[index as usize])
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::LOAD)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: sc.extent };
+        let info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color);
+        let image_info = [vk::DescriptorImageInfo::default().image_view(self.atlas.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let sampler_info = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+        let writes = [
+            vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
+            vk::WriteDescriptorSet::default().dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+        ];
+        let size = [sc.extent.width as f32, sc.extent.height as f32];
+        // SAFETY: recording into `cmd`, which is in the recording state; every handle is live.
+        unsafe {
+            d.cmd_begin_rendering(cmd, &info);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: size[0], height: size[1], min_depth: 0.0, max_depth: 1.0 }]);
+            d.cmd_set_scissor(cmd, 0, &[area]);
+            d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX, 0, std::slice::from_raw_parts(size.as_ptr().cast::<u8>(), 8));
+            gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &writes);
+            d.cmd_bind_vertex_buffers(cmd, 0, &[buffer.buffer], &[0]);
+            d.cmd_draw(cmd, 6, count as u32, 0, 0);
+            d.cmd_end_rendering(cmd);
+        }
+        Ok(())
+    }
+
+    fn destroy(mut self, gpu: &Gpu, alloc: &mut Allocator) {
+        let d = &gpu.device;
+        unsafe {
+            if let Some((_, pipeline)) = self.pipeline.take() {
+                d.destroy_pipeline(pipeline, None);
+            }
+            d.destroy_shader_module(self.shader, None);
+            d.destroy_pipeline_layout(self.layout, None);
+            d.destroy_descriptor_set_layout(self.set_layout, None);
+            d.destroy_sampler(self.sampler, None);
+        }
+        for buffer in &mut self.instances {
+            gpu.destroy_host_buffer(buffer);
+        }
+        gpu.destroy_image(alloc, &self.atlas);
+    }
+}

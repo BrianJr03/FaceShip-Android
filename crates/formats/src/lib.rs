@@ -1,4 +1,4 @@
-//! Readers for the game's own file formats, so the launcher can show the fonts, textures and
+//! Readers for the game's own file formats, so the launcher and the game can show the fonts, textures and
 //! sounds that are already in the player's copy of the game. Nothing here is specific to one
 //! file: each module reads one container or encoding and returns plain pixels or samples.
 //!
@@ -12,7 +12,7 @@ pub mod bcsv;
 pub mod brfnt;
 pub mod brlyt;
 pub mod bti;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod encode;
 pub mod gxtex;
 pub mod hd;

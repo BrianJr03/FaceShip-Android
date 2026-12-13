@@ -18,6 +18,14 @@ struct Blocks {
     extra: u32,
     // Render-target pixels per framebuffer pixel across (an f32's bits).
     x_scale: u32,
+    // Texture units whose mip level is picked as at the console's resolution (a bit each: the low
+    // eight for all channels, the next eight for alpha only), and render-target pixels per
+    // console pixel across and down (f32 bits).
+    native_lod: u32,
+    native_x: u32,
+    native_y: u32,
+    // Samples a pixel of the render target.
+    samples: u32,
 }
 
 var<immediate> pc: Blocks;
@@ -60,6 +68,299 @@ fn xrf(r: u32) -> f32 {
 // Pixel-side register r.
 fn bpr(r: u32) -> u32 {
     return consts[pc.bp + r];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Specialisation words. The registers that decide the shape of the computation (which stages
+// run, what they combine, which lights are on, how coordinates are made, ...) are read through
+// the `sp_` functions. In the generic pipeline (`spec_generic` set) they read the registers, as
+// every draw's pipeline did before. A pipeline made for one material has them as Vulkan
+// specialisation constants instead, so the driver folds the loops and switches away. The
+// variables below only mark the constants: tools/shaders turns each one into a specialisation
+// constant (its number is the literal's low bits) and reads of it into uses of that constant.
+// Their values, masked to the bits that are read, are worked out by the renderer (`specialize`).
+// ---------------------------------------------------------------------------------------------
+
+var<private> spec_generic: u32 = 0x5BEC0000u;
+var<private> spec_genmode: u32 = 0x5BEC0001u;
+var<private> spec_order0: u32 = 0x5BEC0002u;
+var<private> spec_order1: u32 = 0x5BEC0003u;
+var<private> spec_order2: u32 = 0x5BEC0004u;
+var<private> spec_order3: u32 = 0x5BEC0005u;
+var<private> spec_order4: u32 = 0x5BEC0006u;
+var<private> spec_order5: u32 = 0x5BEC0007u;
+var<private> spec_order6: u32 = 0x5BEC0008u;
+var<private> spec_order7: u32 = 0x5BEC0009u;
+var<private> spec_cenv0: u32 = 0x5BEC000Au;
+var<private> spec_cenv1: u32 = 0x5BEC000Bu;
+var<private> spec_cenv2: u32 = 0x5BEC000Cu;
+var<private> spec_cenv3: u32 = 0x5BEC000Du;
+var<private> spec_cenv4: u32 = 0x5BEC000Eu;
+var<private> spec_cenv5: u32 = 0x5BEC000Fu;
+var<private> spec_cenv6: u32 = 0x5BEC0010u;
+var<private> spec_cenv7: u32 = 0x5BEC0011u;
+var<private> spec_cenv8: u32 = 0x5BEC0012u;
+var<private> spec_cenv9: u32 = 0x5BEC0013u;
+var<private> spec_cenv10: u32 = 0x5BEC0014u;
+var<private> spec_cenv11: u32 = 0x5BEC0015u;
+var<private> spec_cenv12: u32 = 0x5BEC0016u;
+var<private> spec_cenv13: u32 = 0x5BEC0017u;
+var<private> spec_cenv14: u32 = 0x5BEC0018u;
+var<private> spec_cenv15: u32 = 0x5BEC0019u;
+var<private> spec_aenv0: u32 = 0x5BEC001Au;
+var<private> spec_aenv1: u32 = 0x5BEC001Bu;
+var<private> spec_aenv2: u32 = 0x5BEC001Cu;
+var<private> spec_aenv3: u32 = 0x5BEC001Du;
+var<private> spec_aenv4: u32 = 0x5BEC001Eu;
+var<private> spec_aenv5: u32 = 0x5BEC001Fu;
+var<private> spec_aenv6: u32 = 0x5BEC0020u;
+var<private> spec_aenv7: u32 = 0x5BEC0021u;
+var<private> spec_aenv8: u32 = 0x5BEC0022u;
+var<private> spec_aenv9: u32 = 0x5BEC0023u;
+var<private> spec_aenv10: u32 = 0x5BEC0024u;
+var<private> spec_aenv11: u32 = 0x5BEC0025u;
+var<private> spec_aenv12: u32 = 0x5BEC0026u;
+var<private> spec_aenv13: u32 = 0x5BEC0027u;
+var<private> spec_aenv14: u32 = 0x5BEC0028u;
+var<private> spec_aenv15: u32 = 0x5BEC0029u;
+var<private> spec_ksel0: u32 = 0x5BEC002Au;
+var<private> spec_ksel1: u32 = 0x5BEC002Bu;
+var<private> spec_ksel2: u32 = 0x5BEC002Cu;
+var<private> spec_ksel3: u32 = 0x5BEC002Du;
+var<private> spec_ksel4: u32 = 0x5BEC002Eu;
+var<private> spec_ksel5: u32 = 0x5BEC002Fu;
+var<private> spec_ksel6: u32 = 0x5BEC0030u;
+var<private> spec_ksel7: u32 = 0x5BEC0031u;
+var<private> spec_icmd0: u32 = 0x5BEC0032u;
+var<private> spec_icmd1: u32 = 0x5BEC0033u;
+var<private> spec_icmd2: u32 = 0x5BEC0034u;
+var<private> spec_icmd3: u32 = 0x5BEC0035u;
+var<private> spec_icmd4: u32 = 0x5BEC0036u;
+var<private> spec_icmd5: u32 = 0x5BEC0037u;
+var<private> spec_icmd6: u32 = 0x5BEC0038u;
+var<private> spec_icmd7: u32 = 0x5BEC0039u;
+var<private> spec_icmd8: u32 = 0x5BEC003Au;
+var<private> spec_icmd9: u32 = 0x5BEC003Bu;
+var<private> spec_icmd10: u32 = 0x5BEC003Cu;
+var<private> spec_icmd11: u32 = 0x5BEC003Du;
+var<private> spec_icmd12: u32 = 0x5BEC003Eu;
+var<private> spec_icmd13: u32 = 0x5BEC003Fu;
+var<private> spec_icmd14: u32 = 0x5BEC0040u;
+var<private> spec_icmd15: u32 = 0x5BEC0041u;
+var<private> spec_indorder: u32 = 0x5BEC0042u;
+var<private> spec_atest: u32 = 0x5BEC0043u;
+var<private> spec_ztex: u32 = 0x5BEC0044u;
+var<private> spec_fog: u32 = 0x5BEC0045u;
+var<private> spec_calpha: u32 = 0x5BEC0046u;
+var<private> spec_chan0: u32 = 0x5BEC0047u;
+var<private> spec_chan1: u32 = 0x5BEC0048u;
+var<private> spec_chan2: u32 = 0x5BEC0049u;
+var<private> spec_chan3: u32 = 0x5BEC004Au;
+var<private> spec_tgcount: u32 = 0x5BEC004Bu;
+var<private> spec_tginfo0: u32 = 0x5BEC004Cu;
+var<private> spec_tginfo1: u32 = 0x5BEC004Du;
+var<private> spec_tginfo2: u32 = 0x5BEC004Eu;
+var<private> spec_tginfo3: u32 = 0x5BEC004Fu;
+var<private> spec_tginfo4: u32 = 0x5BEC0050u;
+var<private> spec_tginfo5: u32 = 0x5BEC0051u;
+var<private> spec_tginfo6: u32 = 0x5BEC0052u;
+var<private> spec_tginfo7: u32 = 0x5BEC0053u;
+var<private> spec_xmisc: u32 = 0x5BEC0054u;
+
+fn sp_genmode() -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0u);
+    }
+    return spec_genmode;
+}
+
+fn sp_order(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0x28u + k);
+    }
+    switch k {
+        case 0u: { return spec_order0; }
+        case 1u: { return spec_order1; }
+        case 2u: { return spec_order2; }
+        case 3u: { return spec_order3; }
+        case 4u: { return spec_order4; }
+        case 5u: { return spec_order5; }
+        case 6u: { return spec_order6; }
+        default: { return spec_order7; }
+    }
+}
+
+fn sp_cenv(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0xC0u + 2u * k);
+    }
+    switch k {
+        case 0u: { return spec_cenv0; }
+        case 1u: { return spec_cenv1; }
+        case 2u: { return spec_cenv2; }
+        case 3u: { return spec_cenv3; }
+        case 4u: { return spec_cenv4; }
+        case 5u: { return spec_cenv5; }
+        case 6u: { return spec_cenv6; }
+        case 7u: { return spec_cenv7; }
+        case 8u: { return spec_cenv8; }
+        case 9u: { return spec_cenv9; }
+        case 10u: { return spec_cenv10; }
+        case 11u: { return spec_cenv11; }
+        case 12u: { return spec_cenv12; }
+        case 13u: { return spec_cenv13; }
+        case 14u: { return spec_cenv14; }
+        default: { return spec_cenv15; }
+    }
+}
+
+fn sp_aenv(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0xC1u + 2u * k);
+    }
+    switch k {
+        case 0u: { return spec_aenv0; }
+        case 1u: { return spec_aenv1; }
+        case 2u: { return spec_aenv2; }
+        case 3u: { return spec_aenv3; }
+        case 4u: { return spec_aenv4; }
+        case 5u: { return spec_aenv5; }
+        case 6u: { return spec_aenv6; }
+        case 7u: { return spec_aenv7; }
+        case 8u: { return spec_aenv8; }
+        case 9u: { return spec_aenv9; }
+        case 10u: { return spec_aenv10; }
+        case 11u: { return spec_aenv11; }
+        case 12u: { return spec_aenv12; }
+        case 13u: { return spec_aenv13; }
+        case 14u: { return spec_aenv14; }
+        default: { return spec_aenv15; }
+    }
+}
+
+fn sp_ksel(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0xF6u + k);
+    }
+    switch k {
+        case 0u: { return spec_ksel0; }
+        case 1u: { return spec_ksel1; }
+        case 2u: { return spec_ksel2; }
+        case 3u: { return spec_ksel3; }
+        case 4u: { return spec_ksel4; }
+        case 5u: { return spec_ksel5; }
+        case 6u: { return spec_ksel6; }
+        default: { return spec_ksel7; }
+    }
+}
+
+fn sp_icmd(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0x10u + k);
+    }
+    switch k {
+        case 0u: { return spec_icmd0; }
+        case 1u: { return spec_icmd1; }
+        case 2u: { return spec_icmd2; }
+        case 3u: { return spec_icmd3; }
+        case 4u: { return spec_icmd4; }
+        case 5u: { return spec_icmd5; }
+        case 6u: { return spec_icmd6; }
+        case 7u: { return spec_icmd7; }
+        case 8u: { return spec_icmd8; }
+        case 9u: { return spec_icmd9; }
+        case 10u: { return spec_icmd10; }
+        case 11u: { return spec_icmd11; }
+        case 12u: { return spec_icmd12; }
+        case 13u: { return spec_icmd13; }
+        case 14u: { return spec_icmd14; }
+        default: { return spec_icmd15; }
+    }
+}
+
+fn sp_indorder() -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0x27u);
+    }
+    return spec_indorder;
+}
+
+fn sp_atest() -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0xF3u);
+    }
+    return spec_atest;
+}
+
+fn sp_ztex() -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0xF5u);
+    }
+    return spec_ztex;
+}
+
+fn sp_fog() -> u32 {
+    if (spec_generic != 0u) {
+        return (((bpr(0xF1u) >> 20u) & 15u) | (((bpr(0xE8u) >> 10u) & 1u) << 4u));
+    }
+    return spec_fog;
+}
+
+fn sp_calpha() -> u32 {
+    if (spec_generic != 0u) {
+        return bpr(0x42u);
+    }
+    return spec_calpha;
+}
+
+fn sp_chan(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return xr(0x0Eu + k);
+    }
+    switch k {
+        case 0u: { return spec_chan0; }
+        case 1u: { return spec_chan1; }
+        case 2u: { return spec_chan2; }
+        default: { return spec_chan3; }
+    }
+}
+
+fn sp_tgcount() -> u32 {
+    if (spec_generic != 0u) {
+        return min(xr(0x3Fu), 8u);
+    }
+    return spec_tgcount;
+}
+
+fn sp_tginfo(k: u32) -> u32 {
+    if (spec_generic != 0u) {
+        return xr(0x40u + k);
+    }
+    switch k {
+        case 0u: { return spec_tginfo0; }
+        case 1u: { return spec_tginfo1; }
+        case 2u: { return spec_tginfo2; }
+        case 3u: { return spec_tginfo3; }
+        case 4u: { return spec_tginfo4; }
+        case 5u: { return spec_tginfo5; }
+        case 6u: { return spec_tginfo6; }
+        default: { return spec_tginfo7; }
+    }
+}
+
+fn sp_xmisc() -> u32 {
+    if (spec_generic != 0u) {
+        return (xr(0x12u) & 1u) | (select(0u, 1u, xr(0x26u) != 0u) << 1u);
+    }
+    return spec_xmisc;
+}
+
+// Whether the post-transform matrix of texture coordinate i normalises its input first.
+fn sp_post_norm(i: u32) -> bool {
+    if (spec_generic != 0u) {
+        return ((xr(0x50u + i) >> 8u) & 1u) != 0u;
+    }
+    return ((spec_xmisc >> (8u + i)) & 1u) != 0u;
 }
 
 fn rgba(w: u32) -> vec4<f32> {
@@ -119,6 +420,83 @@ struct Varyings {
     @location(9) tc7: vec3<f32>,
 }
 
+// The same, for cut-outs: taken within the triangle, not outside it where only part of a pixel is
+// covered. Past the triangle's edge a coordinate is past the edge of the texture too, and picks up
+// its other side. (Only for them: it upsets how coordinates change from pixel to pixel at edges,
+// and with it the mip level, which shows on large smooth surfaces such as skies.)
+struct InsideVaryings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(perspective, centroid) color0: vec4<f32>,
+    @location(1) @interpolate(perspective, centroid) color1: vec4<f32>,
+    @location(2) @interpolate(perspective, centroid) tc0: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) tc1: vec3<f32>,
+    @location(4) @interpolate(perspective, centroid) tc2: vec3<f32>,
+    @location(5) @interpolate(perspective, centroid) tc3: vec3<f32>,
+    @location(6) @interpolate(perspective, centroid) tc4: vec3<f32>,
+    @location(7) @interpolate(perspective, centroid) tc5: vec3<f32>,
+    @location(8) @interpolate(perspective, centroid) tc6: vec3<f32>,
+    @location(9) @interpolate(perspective, centroid) tc7: vec3<f32>,
+}
+
+// k.x + k.y·c + k.z·c², where a factor of zero leaves its term out whatever c is. The game leaves
+// the direction of lights that shine all round unset, so c can be anything, infinite or not a
+// number included, which must not put the light out.
+fn attenuation(k: vec3<f32>, c: f32) -> f32 {
+    var sum = k.x;
+    if (k.y != 0.0) {
+        sum += k.y * c;
+    }
+    if (k.z != 0.0) {
+        sum += k.z * c * c;
+    }
+    return sum;
+}
+
+// The light i's share of a lighting channel.
+fn light_term(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let b = pc.lights + i * 16u;
+    let color = rgba(word(b + 3u));
+    let cosatt = vec3<f32>(float(b + 4u), float(b + 5u), float(b + 6u));
+    let distatt = vec3<f32>(float(b + 7u), float(b + 8u), float(b + 9u));
+    let lpos = vec3<f32>(float(b + 10u), float(b + 11u), float(b + 12u));
+    let ldir = vec3<f32>(float(b + 13u), float(b + 14u), float(b + 15u));
+    var dir = lpos - pos;
+    var attn = 1.0;
+    if (attn_fn == 3u) {
+        // Spotlight with distance attenuation.
+        let dist2 = dot(dir, dir);
+        let dist = sqrt(dist2);
+        dir = select(dir, dir / dist, dist > 0.0);
+        let c = max(0.0, dot(dir, ldir));
+        let num = max(0.0, attenuation(cosatt, c));
+        let den = attenuation(distatt, dist);
+        attn = select(0.0, num / den, den != 0.0);
+    } else if (attn_fn == 1u) {
+        // Specular.
+        dir = safe_normalize(dir);
+        var c = 0.0;
+        if (dot(n, dir) >= 0.0) {
+            c = max(0.0, dot(n, ldir));
+        }
+        var d = distatt;
+        if (diffuse != 0u) {
+            d = safe_normalize(distatt);
+        }
+        let num = max(0.0, attenuation(cosatt, c));
+        let den = attenuation(d, c);
+        attn = select(0.0, num / den, den != 0.0);
+    } else {
+        dir = safe_normalize(dir);
+    }
+    var lit = 1.0;
+    if (diffuse == 1u) {
+        lit = dot(dir, n);
+    } else if (diffuse == 2u) {
+        lit = max(0.0, dot(dir, n));
+    }
+    return attn * lit * color;
+}
+
 // One lighting channel (colour or alpha control word).
 fn light_channel(ctrl: u32, material: vec4<f32>, ambient: vec4<f32>, vcolor: vec4<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     var mat = material;
@@ -135,53 +513,100 @@ fn light_channel(ctrl: u32, material: vec4<f32>, ambient: vec4<f32>, vcolor: vec
     let mask = ((ctrl >> 2u) & 15u) | (((ctrl >> 11u) & 15u) << 4u);
     let diffuse = (ctrl >> 7u) & 3u;
     let attn_fn = (ctrl >> 9u) & 3u;
-    for (var i = 0u; i < 8u; i++) {
-        if ((mask & (1u << i)) == 0u) {
-            continue;
-        }
-        let b = pc.lights + i * 16u;
-        let color = rgba(word(b + 3u));
-        let cosatt = vec3<f32>(float(b + 4u), float(b + 5u), float(b + 6u));
-        let distatt = vec3<f32>(float(b + 7u), float(b + 8u), float(b + 9u));
-        let lpos = vec3<f32>(float(b + 10u), float(b + 11u), float(b + 12u));
-        let ldir = vec3<f32>(float(b + 13u), float(b + 14u), float(b + 15u));
-        var dir = lpos - pos;
-        var attn = 1.0;
-        if (attn_fn == 3u) {
-            // Spotlight with distance attenuation.
-            let dist2 = dot(dir, dir);
-            let dist = sqrt(dist2);
-            dir = select(dir, dir / dist, dist > 0.0);
-            let c = max(0.0, dot(dir, ldir));
-            let num = max(0.0, cosatt.x + cosatt.y * c + cosatt.z * c * c);
-            let den = dot(distatt, vec3<f32>(1.0, dist, dist2));
-            attn = select(0.0, num / den, den != 0.0);
-        } else if (attn_fn == 1u) {
-            // Specular.
-            dir = safe_normalize(dir);
-            var c = 0.0;
-            if (dot(n, dir) >= 0.0) {
-                c = max(0.0, dot(n, ldir));
+    if (spec_generic != 0u) {
+        for (var i = 0u; i < 8u; i++) {
+            if ((mask & (1u << i)) != 0u) {
+                acc += light_term(i, diffuse, attn_fn, pos, n);
             }
-            var d = distatt;
-            if (diffuse != 0u) {
-                d = safe_normalize(distatt);
-            }
-            let num = max(0.0, dot(cosatt, vec3<f32>(1.0, c, c * c)));
-            let den = dot(d, vec3<f32>(1.0, c, c * c));
-            attn = select(0.0, num / den, den != 0.0);
-        } else {
-            dir = safe_normalize(dir);
         }
-        var lit = 1.0;
-        if (diffuse == 1u) {
-            lit = dot(dir, n);
-        } else if (diffuse == 2u) {
-            lit = max(0.0, dot(dir, n));
+    } else {
+        if ((mask & 1u) != 0u) {
+            acc += light_term(0u, diffuse, attn_fn, pos, n);
         }
-        acc += attn * lit * color;
+        if ((mask & 2u) != 0u) {
+            acc += light_term(1u, diffuse, attn_fn, pos, n);
+        }
+        if ((mask & 4u) != 0u) {
+            acc += light_term(2u, diffuse, attn_fn, pos, n);
+        }
+        if ((mask & 8u) != 0u) {
+            acc += light_term(3u, diffuse, attn_fn, pos, n);
+        }
+        if ((mask & 16u) != 0u) {
+            acc += light_term(4u, diffuse, attn_fn, pos, n);
+        }
+        if ((mask & 32u) != 0u) {
+            acc += light_term(5u, diffuse, attn_fn, pos, n);
+        }
+        if ((mask & 64u) != 0u) {
+            acc += light_term(6u, diffuse, attn_fn, pos, n);
+        }
+        if ((mask & 128u) != 0u) {
+            acc += light_term(7u, diffuse, attn_fn, pos, n);
+        }
     }
     return mat * clamp(acc, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// The vertex's inputs texture coordinate generation reads, and what it makes.
+var<private> v_position: vec3<f32>;
+var<private> v_normal: vec3<f32>;
+var<private> v_binormal: vec3<f32>;
+var<private> v_tangent: vec3<f32>;
+var<private> v_color0: vec4<f32>;
+var<private> tc: array<vec2<f32>, 8>;
+var<private> tm: array<u32, 8>;
+var<private> gen: array<vec3<f32>, 8>;
+var<private> gen_colors: array<vec4<f32>, 2>;
+
+// Texture coordinate i.
+fn texgen(i: u32) {
+    var o = vec3<f32>(0.0, 0.0, 1.0);
+    let info = sp_tginfo(i);
+    let stq = ((info >> 1u) & 1u) != 0u;
+    let abc1 = ((info >> 2u) & 1u) != 0u;
+    let kind = (info >> 4u) & 7u;
+    let row = (info >> 7u) & 31u;
+    var src = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    switch row {
+        case 0u: { src = vec4<f32>(v_position, 1.0); }
+        case 1u: { src = vec4<f32>(v_normal, 1.0); }
+        case 2u: { src = v_color0; }
+        case 3u: { src = vec4<f32>(v_binormal, 1.0); }
+        case 4u: { src = vec4<f32>(v_tangent, 1.0); }
+        default: {
+            if (row >= 5u && row <= 12u) {
+                src = vec4<f32>(tc[row - 5u], 1.0, 1.0);
+            }
+        }
+    }
+    if (!abc1) {
+        src.z = 1.0;
+    }
+    if (kind == 0u) {
+        let m = tm[i];
+        var q = 1.0;
+        if (stq) {
+            q = dot(mrow(m, 2u), src);
+        }
+        o = vec3<f32>(dot(mrow(m, 0u), src), dot(mrow(m, 1u), src), q);
+        if ((sp_xmisc() & 1u) != 0u) {
+            if (sp_post_norm(i)) {
+                o = safe_normalize(o);
+            }
+            let pmx = xr(0x50u + i) & 63u;
+            let o4 = vec4<f32>(o, 1.0);
+            o = vec3<f32>(dot(prow(pmx, 0u), o4), dot(prow(pmx, 1u), o4), dot(prow(pmx, 2u), o4));
+        }
+    } else if (kind == 1u) {
+        // Emboss: the source coordinate (light offset not applied yet).
+        o = gen[min((info >> 12u) & 7u, 7u)];
+    } else if (kind == 2u) {
+        o = vec3<f32>(gen_colors[0].x, gen_colors[0].y, 1.0);
+    } else {
+        o = vec3<f32>(gen_colors[1].x, gen_colors[1].y, 1.0);
+    }
+    gen[i] = o;
 }
 
 @vertex
@@ -199,7 +624,7 @@ fn vs_main(v: VertexIn) -> Varyings {
     let p4p = xrf(0x24u);
     let p5 = xrf(0x25u);
     var clip: vec4<f32>;
-    if (xr(0x26u) == 0u) {
+    if ((sp_xmisc() & 2u) == 0u) {
         clip = vec4<f32>(p0 * pos.x + p1 * pos.z, p2 * pos.y + p3 * pos.z, p4p * pos.z + p5, -pos.z);
     } else {
         clip = vec4<f32>(p0 * pos.x + p1, p2 * pos.y + p3, p4p * pos.z + p5, 1.0);
@@ -222,69 +647,58 @@ fn vs_main(v: VertexIn) -> Varyings {
         }
         let mat = rgba(xr(0x0Cu + c));
         let amb = rgba(xr(0x0Au + c));
-        let rgb = light_channel(xr(0x0Eu + c), mat, amb, vcolor, pos, n).rgb;
-        let a = light_channel(xr(0x10u + c), mat, amb, vcolor, pos, n).a;
+        let rgb = light_channel(sp_chan(c), mat, amb, vcolor, pos, n).rgb;
+        let a = light_channel(sp_chan(2u + c), mat, amb, vcolor, pos, n).a;
         colors[c] = vec4<f32>(rgb, a);
     }
     out.color0 = colors[0];
     out.color1 = colors[1];
 
     // Texture coordinate generation.
-    var tc = array<vec2<f32>, 8>(v.tc01.xy, v.tc01.zw, v.tc23.xy, v.tc23.zw, v.tc45.xy, v.tc45.zw, v.tc67.xy, v.tc67.zw);
-    var tm = array<u32, 8>(v.mtx0.y, v.mtx0.z, v.mtx0.w, v.mtx1.x, v.mtx1.y, v.mtx1.z, v.mtx1.w, v.mtx2.x);
-    var gen: array<vec3<f32>, 8>;
-    let count = min(xr(0x3Fu), 8u);
-    let dual = (xr(0x12u) & 1u) != 0u;
-    for (var i = 0u; i < 8u; i++) {
-        var o = vec3<f32>(0.0, 0.0, 1.0);
-        if (i < count) {
-            let info = xr(0x40u + i);
-            let stq = ((info >> 1u) & 1u) != 0u;
-            let abc1 = ((info >> 2u) & 1u) != 0u;
-            let kind = (info >> 4u) & 7u;
-            let row = (info >> 7u) & 31u;
-            var src = vec4<f32>(0.0, 0.0, 1.0, 1.0);
-            switch row {
-                case 0u: { src = vec4<f32>(v.position, 1.0); }
-                case 1u: { src = vec4<f32>(v.normal, 1.0); }
-                case 2u: { src = v.color0; }
-                case 3u: { src = vec4<f32>(v.binormal, 1.0); }
-                case 4u: { src = vec4<f32>(v.tangent, 1.0); }
-                default: {
-                    if (row >= 5u && row <= 12u) {
-                        src = vec4<f32>(tc[row - 5u], 1.0, 1.0);
-                    }
-                }
-            }
-            if (!abc1) {
-                src.z = 1.0;
-            }
-            if (kind == 0u) {
-                let m = tm[i];
-                var q = 1.0;
-                if (stq) {
-                    q = dot(mrow(m, 2u), src);
-                }
-                o = vec3<f32>(dot(mrow(m, 0u), src), dot(mrow(m, 1u), src), q);
-                if (dual) {
-                    let post = xr(0x50u + i);
-                    if (((post >> 8u) & 1u) != 0u) {
-                        o = safe_normalize(o);
-                    }
-                    let pmx = post & 63u;
-                    let o4 = vec4<f32>(o, 1.0);
-                    o = vec3<f32>(dot(prow(pmx, 0u), o4), dot(prow(pmx, 1u), o4), dot(prow(pmx, 2u), o4));
-                }
-            } else if (kind == 1u) {
-                // Emboss: the source coordinate (light offset not applied yet).
-                o = gen[min((info >> 12u) & 7u, 7u)];
-            } else if (kind == 2u) {
-                o = vec3<f32>(colors[0].x, colors[0].y, 1.0);
-            } else {
-                o = vec3<f32>(colors[1].x, colors[1].y, 1.0);
-            }
+    v_position = v.position;
+    v_normal = v.normal;
+    v_binormal = v.binormal;
+    v_tangent = v.tangent;
+    v_color0 = v.color0;
+    tc = array<vec2<f32>, 8>(v.tc01.xy, v.tc01.zw, v.tc23.xy, v.tc23.zw, v.tc45.xy, v.tc45.zw, v.tc67.xy, v.tc67.zw);
+    tm = array<u32, 8>(v.mtx0.y, v.mtx0.z, v.mtx0.w, v.mtx1.x, v.mtx1.y, v.mtx1.z, v.mtx1.w, v.mtx2.x);
+    gen_colors = colors;
+    let count = sp_tgcount();
+    if (spec_generic != 0u) {
+        for (var i = 0u; i < count; i++) {
+            texgen(i);
         }
-        gen[i] = o;
+    } else {
+        if (count > 0u) {
+            texgen(0u);
+        }
+        if (count > 1u) {
+            texgen(1u);
+        }
+        if (count > 2u) {
+            texgen(2u);
+        }
+        if (count > 3u) {
+            texgen(3u);
+        }
+        if (count > 4u) {
+            texgen(4u);
+        }
+        if (count > 5u) {
+            texgen(5u);
+        }
+        if (count > 6u) {
+            texgen(6u);
+        }
+        if (count > 7u) {
+            texgen(7u);
+        }
+    }
+    // Coordinates not made are 0, 0, 1 (to emboss, those after it were not made yet: zeros).
+    for (var i = 0u; i < 8u; i++) {
+        if (i >= count) {
+            gen[i] = vec3<f32>(0.0, 0.0, 1.0);
+        }
     }
     out.tc0 = gen[0];
     out.tc1 = gen[1];
@@ -309,7 +723,31 @@ fn project(t: vec3<f32>) -> vec2<f32> {
     return t.xy / q;
 }
 
-fn sample_map(map: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+// The alpha of map `map` at mip level `lod`.
+fn sample_alpha_at(map: u32, uv: vec2<f32>, lod: f32) -> f32 {
+    var a: f32;
+    switch map {
+        case 0u: { a = textureSampleLevel(tex0, smp0, uv, lod).a; }
+        case 1u: { a = textureSampleLevel(tex1, smp1, uv, lod).a; }
+        case 2u: { a = textureSampleLevel(tex2, smp2, uv, lod).a; }
+        case 3u: { a = textureSampleLevel(tex3, smp3, uv, lod).a; }
+        case 4u: { a = textureSampleLevel(tex4, smp4, uv, lod).a; }
+        case 5u: { a = textureSampleLevel(tex5, smp5, uv, lod).a; }
+        case 6u: { a = textureSampleLevel(tex6, smp6, uv, lod).a; }
+        default: { a = textureSampleLevel(tex7, smp7, uv, lod).a; }
+    }
+    return a;
+}
+
+fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    // Mip levels painted to change with distance: the level a console pixel would get.
+    var dx = ddx;
+    var dy = ddy;
+    let native = vec2<f32>(bitcast<f32>(pc.native_x), bitcast<f32>(pc.native_y));
+    if (((pc.native_lod >> map) & 1u) != 0u) {
+        dx *= native.x;
+        dy *= native.y;
+    }
     var c: vec4<f32>;
     switch map {
         case 0u: { c = textureSampleGrad(tex0, smp0, uv, dx, dy); }
@@ -321,12 +759,117 @@ fn sample_map(map: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32
         case 6u: { c = textureSampleGrad(tex6, smp6, uv, dx, dy); }
         default: { c = textureSampleGrad(tex7, smp7, uv, dx, dy); }
     }
+    if (((pc.native_lod >> (map + 8u)) & 1u) != 0u) {
+        // Only the fade follows the console; the colour keeps its detail.
+        let size = map_size(map);
+        let texels = max(length(ddx * size) * native.x, length(ddy * size) * native.y);
+        c.a = sample_alpha_at(map, uv, log2(max(texels, 1e-6)));
+    }
     return c;
 }
 
+// The colour at `uv` of map `map`'s largest level, filtered linearly over the texels that can be
+// seen: each counts by its alpha, so what is stored in the see-through ones around a shape does
+// not darken its edge. `otherwise` where none can be seen.
+fn sample_seen_color(map: u32, uv: vec2<f32>, size: vec2<f32>, otherwise: vec3<f32>) -> vec3<f32> {
+    var r: vec4<f32>;
+    var g: vec4<f32>;
+    var b: vec4<f32>;
+    var a: vec4<f32>;
+    switch map {
+        case 0u: {
+            r = textureGather(0, tex0, smp0, uv);
+            g = textureGather(1, tex0, smp0, uv);
+            b = textureGather(2, tex0, smp0, uv);
+            a = textureGather(3, tex0, smp0, uv);
+        }
+        case 1u: {
+            r = textureGather(0, tex1, smp1, uv);
+            g = textureGather(1, tex1, smp1, uv);
+            b = textureGather(2, tex1, smp1, uv);
+            a = textureGather(3, tex1, smp1, uv);
+        }
+        case 2u: {
+            r = textureGather(0, tex2, smp2, uv);
+            g = textureGather(1, tex2, smp2, uv);
+            b = textureGather(2, tex2, smp2, uv);
+            a = textureGather(3, tex2, smp2, uv);
+        }
+        case 3u: {
+            r = textureGather(0, tex3, smp3, uv);
+            g = textureGather(1, tex3, smp3, uv);
+            b = textureGather(2, tex3, smp3, uv);
+            a = textureGather(3, tex3, smp3, uv);
+        }
+        case 4u: {
+            r = textureGather(0, tex4, smp4, uv);
+            g = textureGather(1, tex4, smp4, uv);
+            b = textureGather(2, tex4, smp4, uv);
+            a = textureGather(3, tex4, smp4, uv);
+        }
+        case 5u: {
+            r = textureGather(0, tex5, smp5, uv);
+            g = textureGather(1, tex5, smp5, uv);
+            b = textureGather(2, tex5, smp5, uv);
+            a = textureGather(3, tex5, smp5, uv);
+        }
+        case 6u: {
+            r = textureGather(0, tex6, smp6, uv);
+            g = textureGather(1, tex6, smp6, uv);
+            b = textureGather(2, tex6, smp6, uv);
+            a = textureGather(3, tex6, smp6, uv);
+        }
+        default: {
+            r = textureGather(0, tex7, smp7, uv);
+            g = textureGather(1, tex7, smp7, uv);
+            b = textureGather(2, tex7, smp7, uv);
+            a = textureGather(3, tex7, smp7, uv);
+        }
+    }
+    // The hardware picks the four texels at 1/256 of a texel; a hair more agrees with it.
+    let f = fract(uv * size - 0.5 + 1.0 / 512.0);
+    let w = a * vec4<f32>((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    let total = dot(w, vec4<f32>(1.0));
+    if (total < 0.01) {
+        return otherwise;
+    }
+    return vec3<f32>(dot(r, w), dot(g, w), dot(b, w)) / total;
+}
+
+// Set while shading a cut-out.
+var<private> cutting_out: bool = false;
+
+// The texel `t` sampled for a cut-out, refined where texels are larger than pixels, as they
+// were not on the console. These textures keep alpha in one bit, so drawn large their outline
+// follows the texels in steps; a cubic B-spline over the 4×4 texels around (four linear samples)
+// gives the curve they trace. The colour leaves the see-through texels out.
+fn refine_cutout(map: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, t: vec4<f32>) -> vec4<f32> {
+    let linear = (bpr(select(0xA0u + map - 4u, 0x80u + map, map < 4u)) & 16u) != 0u;
+    let size = map_size(map);
+    let texels = max(length(dx * size), length(dy * size));
+    if (!linear || texels >= 1.0) {
+        return t;
+    }
+    let p = uv * size - 0.5;
+    let f = fract(p);
+    let i = p - f;
+    let g = 1.0 - f;
+    let w0 = g * g * g / 6.0;
+    let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let w3 = f * f * f / 6.0;
+    let low = w0 + w1;
+    let high = 1.0 - low;
+    let at0 = (i - 0.5 + w1 / low) / size;
+    let at1 = (i + 1.5 + w3 / high) / size;
+    let smoothed = low.y * (low.x * sample_alpha_at(map, at0, 0.0) + high.x * sample_alpha_at(map, vec2<f32>(at1.x, at0.y), 0.0))
+        + high.y * (low.x * sample_alpha_at(map, vec2<f32>(at0.x, at1.y), 0.0) + high.x * sample_alpha_at(map, at1, 0.0));
+    let refined = vec4<f32>(sample_seen_color(map, uv, size, t.rgb), smoothed);
+    return mix(refined, t, smoothstep(0.5, 1.0, texels));
+}
+
 fn swap(c: vec4<i32>, table: u32) -> vec4<i32> {
-    let rg = bpr(0xF6u + 2u * table);
-    let ba = bpr(0xF7u + 2u * table);
+    let rg = sp_ksel(2u * table);
+    let ba = sp_ksel(2u * table + 1u);
     var v = c;
     return vec4<i32>(v[rg & 3u], v[(rg >> 2u) & 3u], v[ba & 3u], v[(ba >> 2u) & 3u]);
 }
@@ -406,15 +949,16 @@ fn fog_k(i: u32) -> f32 {
 // Fog: blends towards the fog colour by how far the pixel is, from its 24-bit depth `z` and
 // its x position in native framebuffer pixels.
 fn apply_fog(rgb: vec3<i32>, z: u32, x: f32) -> vec3<i32> {
-    let p3 = bpr(0xF1u);
-    let kind = (p3 >> 21u) & 7u;
+    let fogword = sp_fog();
+    let kind = (fogword >> 1u) & 7u;
     if (kind == 0u) {
         return rgb;
     }
+    let p3 = bpr(0xF1u);
     let a = fog_float(bpr(0xEEu));
     let c = fog_float(p3);
     var ze: f32;
-    if (((p3 >> 20u) & 1u) == 0u) {
+    if ((fogword & 1u) == 0u) {
         // Perspective: ze = a / (b - (z >> shift)).
         let denom = i32(bpr(0xEFu) & 0xFFFFFFu) - i32(z >> (bpr(0xF0u) & 31u));
         ze = select(a * 16777216.0 / f32(denom), 3.4e38, denom == 0);
@@ -422,7 +966,7 @@ fn apply_fog(rgb: vec3<i32>, z: u32, x: f32) -> vec3<i32> {
         ze = a * f32(z) / 16777216.0;
     }
     let range = bpr(0xE8u);
-    if (((range >> 10u) & 1u) != 0u) {
+    if ((fogword & 16u) != 0u) {
         let wd = xrf(0x1Au);
         let center = f32(i32(range & 1023u) - 342) / wd - 1.0;
         let offset = x / wd - 1.0 - center;
@@ -446,8 +990,7 @@ fn apply_fog(rgb: vec3<i32>, z: u32, x: f32) -> vec3<i32> {
 }
 
 fn konst_fraction(sel: u32) -> i32 {
-    var table = array<i32, 8>(255, 223, 191, 159, 128, 96, 64, 32);
-    return table[sel & 7u];
+    return (255 * (8 - i32(sel & 7u)) + 4) / 8;
 }
 
 fn konst_color(sel: u32) -> vec3<i32> {
@@ -596,6 +1139,13 @@ struct FragOutDepth {
     @builtin(frag_depth) depth: f32,
 }
 
+// The same, for cut-outs (leaves, flowers, hair): the samples of the pixel the shape covers.
+struct FragOutCutout {
+    @location(0) @blend_src(0) color: vec4<f32>,
+    @location(0) @blend_src(1) blend: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
 struct Shaded {
     color: vec4<f32>,
     // Final depth, 0–1: the Z texture's when one is in use.
@@ -621,20 +1171,254 @@ fn fs_ztex(in: Varyings) -> FragOutDepth {
     return out;
 }
 
+// Cut-outs: alpha tested surfaces drawn without blending. The test cuts whole pixels, which
+// multisampling cannot smooth, so here it is taken as an edge across the pixel: the shape covers
+// as many samples as alpha is past the reference, measured in how much it changes in a pixel.
+@fragment
+fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
+    let i = inside;
+    let in = Varyings(i.position, i.color0, i.color1, i.tc0, i.tc1, i.tc2, i.tc3, i.tc4, i.tc5, i.tc6, i.tc7);
+    cutting_out = true;
+    let s = shade_untested(in);
+    let alpha = s.color.a * 255.0;
+    let covered = cutout_coverage(alpha, length(vec2<f32>(dpdx(alpha), dpdy(alpha))));
+    let n = pc.samples;
+    let count = u32(round(covered * f32(n)));
+    if (count == 0u) {
+        discard;
+    }
+    // Which samples go first turns from pixel to pixel, so a flat edge does not show a pattern.
+    let at = vec2<u32>(in.position.xy);
+    let turn = (at.x + 2u * at.y) % n;
+    let run = (1u << count) - 1u;
+    var out: FragOutCutout;
+    out.color = written(s.color);
+    out.blend = vec4<f32>(s.color.a);
+    out.mask = ((run << turn) | (run >> (n - turn))) & ((1u << n) - 1u);
+    return out;
+}
+
+// The alpha test register: its comparisons and how they join are the material's shape, the
+// reference values are not.
+fn alpha_test_word() -> u32 {
+    return (sp_atest() & 0xFF0000u) | (bpr(0xF3u) & 0xFFFFu);
+}
+
+// How far alpha `a` (0–255) is past one half of the alpha test, in pixels, over each of which
+// alpha changes by `slope`, with half a pixel added: 0 and below fails, 1 and above passes.
+fn cutout_side(func: u32, a: f32, reference: f32, slope: f32) -> f32 {
+    // No wider than lets a solid or an empty pixel beside the edge count as that.
+    let wide = clamp(slope, 1.0, max(2.0 * min(reference, 255.0 - reference) - 2.0, 1.0));
+    switch func {
+        case 0u: { return -1000.0; }
+        case 1u: { return (reference - 0.5 - a) / wide + 0.5; }
+        case 3u: { return (reference + 0.5 - a) / wide + 0.5; }
+        case 4u: { return (a - reference - 0.5) / wide + 0.5; }
+        case 6u: { return (a - reference + 0.5) / wide + 0.5; }
+        default: { return 1000.0; }
+    }
+}
+
+fn cutout_coverage(a: f32, slope: f32) -> f32 {
+    let at = alpha_test_word();
+    let side0 = cutout_side((at >> 16u) & 7u, a, f32(at & 255u), slope);
+    let side1 = cutout_side((at >> 19u) & 7u, a, f32((at >> 8u) & 255u), slope);
+    // Both halves must pass, or either (the only ways of joining them cut-outs are drawn with).
+    let side = select(min(side0, side1), max(side0, side1), ((at >> 22u) & 3u) == 1u);
+    return clamp(side, 0.0, 1.0);
+}
+
 // Constant alpha replaces what is written, not what blending uses.
 fn written(color: vec4<f32>) -> vec4<f32> {
     var c = color;
-    let const_alpha = bpr(0x42u);
-    if (((const_alpha >> 8u) & 1u) != 0u) {
-        c.a = f32(const_alpha & 255u) / 255.0;
+    if ((sp_calpha() & 256u) != 0u) {
+        c.a = f32(bpr(0x42u) & 255u) / 255.0;
     }
     return c;
 }
 
+// Colour and depth after the alpha test.
 fn shade(in: Varyings) -> Shaded {
+    let s = shade_untested(in);
+    let a = i32(round(s.color.a * 255.0));
+    let at = alpha_test_word();
+    let pass0 = alpha_compare((at >> 16u) & 7u, a, i32(at & 255u));
+    let pass1 = alpha_compare((at >> 19u) & 7u, a, i32((at >> 8u) & 255u));
+    var passed = pass0 && pass1;
+    switch (at >> 22u) & 3u {
+        case 1u: { passed = pass0 || pass1; }
+        case 2u: { passed = pass0 != pass1; }
+        case 3u: { passed = pass0 == pass1; }
+        default: {}
+    }
+    if (!passed) {
+        discard;
+    }
+    return s;
+}
+
+// What the stages share while the pixel is shaded.
+var<private> st: array<vec2<f32>, 8>;
+var<private> ddx: array<vec2<f32>, 8>;
+var<private> ddy: array<vec2<f32>, 8>;
+var<private> c0: vec4<i32>;
+var<private> c1: vec4<i32>;
+var<private> coords: u32;
+var<private> ind_stages: u32;
+// An (s, t, u) offset per indirect stage, from alpha, blue and green of its lookup.
+var<private> ind: array<vec3<i32>, 4>;
+// The last texel sampled, before the swap table: the Z texture.
+var<private> last_tex: vec4<i32>;
+var<private> tevcoord: vec2<i32>;
+var<private> bump: i32;
+var<private> last_c: u32;
+var<private> last_a: u32;
+
+// Indirect lookup i.
+fn ind_lookup(i: u32) {
+    ind[i] = vec3<i32>(0);
+    if (i < ind_stages) {
+        let iref = sp_indorder() >> (6u * i);
+        let map = iref & 7u;
+        var tc = (iref >> 3u) & 7u;
+        if (tc >= coords) {
+            tc = 0u;
+        }
+        let sc = bpr(0x25u + i / 2u) >> (8u * (i & 1u));
+        let shift = vec2<u32>(sc & 15u, (sc >> 4u) & 15u);
+        let size = map_size(map);
+        let fixed = fixed_coord(st[tc], tc) >> shift;
+        let k = coord_scale(tc) / (size * vec2<f32>(vec2<u32>(1u) << shift));
+        let t = vec4<i32>(round(sample_map(map, vec2<f32>(fixed) / (128.0 * size), ddx[tc] * k, ddy[tc] * k) * 255.0));
+        ind[i] = vec3<i32>(t.a, t.b, t.g);
+    }
+}
+
+// TEV stage s.
+fn tev_stage(s: u32) {
+    let order = (sp_order(s / 2u) >> (12u * (s & 1u))) & 0xFFFu;
+    let cenv = sp_cenv(s);
+    let aenv = sp_aenv(s);
+    let ksel = sp_ksel(s / 2u);
+    let kc = (ksel >> (4u + 10u * (s & 1u))) & 31u;
+    let ka = (ksel >> (9u + 10u * (s & 1u))) & 31u;
+    let tci = (order >> 3u) & 7u;
+    let map = order & 7u;
+
+    // Indirect texturing: this stage's coordinate, offset by an indirect lookup.
+    let icmd = sp_icmd(s);
+    let bt = icmd & 3u;
+    let ifmt = (icmd >> 2u) & 3u;
+    let fixed = fixed_coord(st[tci], tci);
+    // A stage naming a lookup past the enabled ones gets neither offset nor bump alpha; the
+    // console gives noise there. Wrapping and adding the previous coordinate still apply.
+    let has_lookup = bt < ind_stages;
+    let bump_sel = (icmd >> 7u) & 3u;
+    if (has_lookup && bump_sel != 0u) {
+        // Bump alpha is the lookup's low bits (all eight for the 8-bit format, then 3, 4 and 5),
+        // moved to the top: 5 bits at most. (The shifts are worked out, here and below: AMD's
+        // driver mixed up two tables of them in pipelines that are not specialised.)
+        var off = ind[bt];
+        bump = (off[bump_sel - 1u] << select(6u - ifmt, 0u, ifmt == 0u)) & 248;
+    }
+    let indirect = (icmd & 0x17FE00u) != 0u;
+    if (indirect) {
+        var trans = vec2<i32>(0);
+        let mid = (icmd >> 9u) & 15u;
+        if (has_lookup && (mid & 3u) != 0u) {
+            // The offset is the lookup's high bits: 8, 5, 4 or 3 of them.
+            var off = ind[bt] >> vec3<u32>(select(2u + ifmt, 0u, ifmt == 0u));
+            let bias = (icmd >> 4u) & 7u;
+            let add = select(1, -128, ifmt == 0u);
+            if ((bias & 1u) != 0u) {
+                off.x += add;
+            }
+            if ((bias & 2u) != 0u) {
+                off.y += add;
+            }
+            if ((bias & 4u) != 0u) {
+                off.z += add;
+            }
+            let m = ind_matrix((mid & 3u) - 1u);
+            switch mid >> 2u {
+                case 0u: { trans = vec2<i32>(idot3(m.r0, off), idot3(m.r1, off)) >> vec2<u32>(3u); }
+                case 1u: { trans = (fixed * off.xx) >> vec2<u32>(8u); }
+                case 2u: { trans = (fixed * off.yy) >> vec2<u32>(8u); }
+                default: {}
+            }
+            trans = ind_shift(trans, m.shift);
+        }
+        let wrapped = vec2<i32>(ind_wrap(fixed.x, (icmd >> 13u) & 7u), ind_wrap(fixed.y, (icmd >> 16u) & 7u));
+        if (((icmd >> 20u) & 1u) != 0u) {
+            tevcoord += wrapped + trans;
+        } else {
+            tevcoord = wrapped + trans;
+        }
+        // The coordinate is 24 bits, signed.
+        tevcoord = (tevcoord << vec2<u32>(8u)) >> vec2<u32>(8u);
+    } else {
+        tevcoord = fixed;
+    }
+
+    var tex = vec4<i32>(255);
+    if (coords == 0u) {
+        // With no texture coordinates the texture input reads black (as Dolphin has it).
+        tex = vec4<i32>(0);
+    } else if (((order >> 6u) & 1u) != 0u) {
+        var uv = st[tci];
+        var dx = ddx[tci];
+        var dy = ddy[tci];
+        if (indirect) {
+            // Level of detail from the coordinate before the offset.
+            let size = map_size(map);
+            let k = coord_scale(tci) / size;
+            uv = vec2<f32>(tevcoord) / (128.0 * size);
+            dx *= k;
+            dy *= k;
+        }
+        var t = sample_map(map, uv, dx, dy);
+        if (cutting_out) {
+            t = refine_cutout(map, uv, dx, dy, t);
+        }
+        last_tex = vec4<i32>(round(t * 255.0));
+        tex = swap(last_tex, (aenv >> 2u) & 3u);
+    }
+    var ras = vec4<i32>(0);
+    let chan = (order >> 7u) & 7u;
+    if (chan == 0u) {
+        ras = c0;
+    } else if (chan == 1u) {
+        ras = c1;
+    } else if (chan == 5u) {
+        ras = vec4<i32>(bump);
+    } else if (chan == 6u) {
+        ras = vec4<i32>(bump | (bump >> 5u));
+    }
+    ras = swap(ras, aenv & 3u);
+
+    let kcol = konst_color(kc);
+    let kalp = konst_alpha(ka);
+    let ca = color_input((cenv >> 12u) & 15u, tex, ras, kcol);
+    let cb = color_input((cenv >> 8u) & 15u, tex, ras, kcol);
+    let cc = color_input((cenv >> 4u) & 15u, tex, ras, kcol);
+    let cd = color_input(cenv & 15u, tex, ras, kcol);
+    let aa = alpha_input((aenv >> 13u) & 7u, tex, ras, kalp);
+    let ab = alpha_input((aenv >> 10u) & 7u, tex, ras, kalp);
+    let ac = alpha_input((aenv >> 7u) & 7u, tex, ras, kalp);
+    let ad = alpha_input((aenv >> 4u) & 7u, tex, ras, kalp);
+
+    let m = vec3<i32>(255);
+    let cr = tev_op(vec4<i32>(ca & m, 0), vec4<i32>(cb & m, 0), vec4<i32>(cc & m, 0), vec4<i32>(cd, 0), cenv, ca, cb);
+    let ar = tev_op(vec4<i32>(aa & 255), vec4<i32>(ab & 255), vec4<i32>(ac & 255), vec4<i32>(ad), aenv, ca, cb);
+    last_c = (cenv >> 22u) & 3u;
+    last_a = (aenv >> 22u) & 3u;
+    regs[last_c] = vec4<i32>(cr.rgb, regs[last_c].a);
+    regs[last_a].a = ar.x;
+}
+
+fn shade_untested(in: Varyings) -> Shaded {
     // Coordinates and their screen-space derivatives, taken here in uniform control flow so
-    // the stage loop can sample any unit with explicit gradients.
-    var st: array<vec2<f32>, 8>;
+    // the stages can sample any unit with explicit gradients.
     st[0] = project(in.tc0);
     st[1] = project(in.tc1);
     st[2] = project(in.tc2);
@@ -643,8 +1427,6 @@ fn shade(in: Varyings) -> Shaded {
     st[5] = project(in.tc5);
     st[6] = project(in.tc6);
     st[7] = project(in.tc7);
-    var ddx: array<vec2<f32>, 8>;
-    var ddy: array<vec2<f32>, 8>;
     ddx[0] = dpdx(st[0]);
     ddy[0] = dpdy(st[0]);
     ddx[1] = dpdx(st[1]);
@@ -670,180 +1452,82 @@ fn shade(in: Varyings) -> Shaded {
         konst[r] = vec4<i32>(i32(word(k)), i32(word(k + 1u)), i32(word(k + 2u)), i32(word(k + 3u)));
     }
 
-    let c0 = vec4<i32>(round(clamp(in.color0, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
-    let c1 = vec4<i32>(round(clamp(in.color1, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    c0 = vec4<i32>(round(clamp(in.color0, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    c1 = vec4<i32>(round(clamp(in.color1, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
 
-    let genmode = bpr(0u);
+    let genmode = sp_genmode();
     let stages = ((genmode >> 10u) & 15u) + 1u;
-    let coords = genmode & 15u;
+    coords = genmode & 15u;
+    ind_stages = (genmode >> 16u) & 7u;
 
-    // Indirect lookups: an (s, t, u) offset per indirect stage, from alpha, blue and green.
-    let ind_stages = (genmode >> 16u) & 7u;
-    var ind: array<vec3<i32>, 4>;
-    for (var i = 0u; i < 4u; i++) {
-        ind[i] = vec3<i32>(0);
-        if (i < ind_stages) {
-            let iref = bpr(0x27u) >> (6u * i);
-            let map = iref & 7u;
-            var tc = (iref >> 3u) & 7u;
-            if (tc >= coords) {
-                tc = 0u;
-            }
-            let sc = bpr(0x25u + i / 2u) >> (8u * (i & 1u));
-            let shift = vec2<u32>(sc & 15u, (sc >> 4u) & 15u);
-            let size = map_size(map);
-            let fixed = fixed_coord(st[tc], tc) >> shift;
-            let k = coord_scale(tc) / (size * vec2<f32>(vec2<u32>(1u) << shift));
-            let t = vec4<i32>(round(sample_map(map, vec2<f32>(fixed) / (128.0 * size), ddx[tc] * k, ddy[tc] * k) * 255.0));
-            ind[i] = vec3<i32>(t.a, t.b, t.g);
+    // The loops are written out for the specialised pipelines, where nothing is left to decide.
+    if (spec_generic != 0u) {
+        for (var i = 0u; i < 4u; i++) {
+            ind_lookup(i);
         }
-    }
-
-    var last_c = 0u;
-    var last_a = 0u;
-    // The last texel sampled, before the swap table: the Z texture.
-    var last_tex = vec4<i32>(0);
-    var tevcoord = vec2<i32>(0);
-    var bump = 0;
-    for (var s = 0u; s < stages; s++) {
-        let order = (bpr(0x28u + s / 2u) >> (12u * (s & 1u))) & 0xFFFu;
-        let cenv = bpr(0xC0u + 2u * s);
-        let aenv = bpr(0xC1u + 2u * s);
-        let ksel = bpr(0xF6u + s / 2u);
-        let kc = (ksel >> (4u + 10u * (s & 1u))) & 31u;
-        let ka = (ksel >> (9u + 10u * (s & 1u))) & 31u;
-        let tci = (order >> 3u) & 7u;
-        let map = order & 7u;
-
-        // Indirect texturing: this stage's coordinate, offset by an indirect lookup.
-        let icmd = bpr(0x10u + s);
-        let bt = icmd & 3u;
-        let ifmt = (icmd >> 2u) & 3u;
-        let fixed = fixed_coord(st[tci], tci);
-        // A stage naming a lookup past the enabled ones gets neither offset nor bump alpha; the
-        // console gives noise there. Wrapping and adding the previous coordinate still apply.
-        let has_lookup = bt < ind_stages;
-        let bump_sel = (icmd >> 7u) & 3u;
-        if (has_lookup && bump_sel != 0u) {
-            // Bump alpha is the lookup's low bits (all eight for the 8-bit format), moved to the
-            // top: 5 bits at most.
-            var shifts = array<u32, 4>(0u, 5u, 4u, 3u);
-            var off = ind[bt];
-            bump = (off[bump_sel - 1u] << shifts[ifmt]) & 248;
+        for (var s = 0u; s < stages; s++) {
+            tev_stage(s);
         }
-        let indirect = (icmd & 0x17FE00u) != 0u;
-        if (indirect) {
-            var trans = vec2<i32>(0);
-            let mid = (icmd >> 9u) & 15u;
-            if (has_lookup && (mid & 3u) != 0u) {
-                // The offset is the lookup's high bits: 8, 5, 4 or 3 of them.
-                var shifts = array<u32, 4>(0u, 3u, 4u, 5u);
-                var off = ind[bt] >> vec3<u32>(shifts[ifmt]);
-                let bias = (icmd >> 4u) & 7u;
-                let add = select(1, -128, ifmt == 0u);
-                if ((bias & 1u) != 0u) {
-                    off.x += add;
-                }
-                if ((bias & 2u) != 0u) {
-                    off.y += add;
-                }
-                if ((bias & 4u) != 0u) {
-                    off.z += add;
-                }
-                let m = ind_matrix((mid & 3u) - 1u);
-                switch mid >> 2u {
-                    case 0u: { trans = vec2<i32>(idot3(m.r0, off), idot3(m.r1, off)) >> vec2<u32>(3u); }
-                    case 1u: { trans = (fixed * off.xx) >> vec2<u32>(8u); }
-                    case 2u: { trans = (fixed * off.yy) >> vec2<u32>(8u); }
-                    default: {}
-                }
-                trans = ind_shift(trans, m.shift);
-            }
-            let wrapped = vec2<i32>(ind_wrap(fixed.x, (icmd >> 13u) & 7u), ind_wrap(fixed.y, (icmd >> 16u) & 7u));
-            if (((icmd >> 20u) & 1u) != 0u) {
-                tevcoord += wrapped + trans;
-            } else {
-                tevcoord = wrapped + trans;
-            }
-            // The coordinate is 24 bits, signed.
-            tevcoord = (tevcoord << vec2<u32>(8u)) >> vec2<u32>(8u);
-        } else {
-            tevcoord = fixed;
+    } else {
+        ind_lookup(0u);
+        ind_lookup(1u);
+        ind_lookup(2u);
+        ind_lookup(3u);
+        if (stages > 0u) {
+            tev_stage(0u);
         }
-
-        var tex = vec4<i32>(255);
-        if (coords == 0u) {
-            // With no texture coordinates the texture input reads black (as Dolphin has it).
-            tex = vec4<i32>(0);
-        } else if (((order >> 6u) & 1u) != 0u) {
-            var uv = st[tci];
-            var dx = ddx[tci];
-            var dy = ddy[tci];
-            if (indirect) {
-                // Level of detail from the coordinate before the offset.
-                let size = map_size(map);
-                let k = coord_scale(tci) / size;
-                uv = vec2<f32>(tevcoord) / (128.0 * size);
-                dx *= k;
-                dy *= k;
-            }
-            let t = sample_map(map, uv, dx, dy);
-            last_tex = vec4<i32>(round(t * 255.0));
-            tex = swap(last_tex, (aenv >> 2u) & 3u);
+        if (stages > 1u) {
+            tev_stage(1u);
         }
-        var ras = vec4<i32>(0);
-        let chan = (order >> 7u) & 7u;
-        if (chan == 0u) {
-            ras = c0;
-        } else if (chan == 1u) {
-            ras = c1;
-        } else if (chan == 5u) {
-            ras = vec4<i32>(bump);
-        } else if (chan == 6u) {
-            ras = vec4<i32>(bump | (bump >> 5u));
+        if (stages > 2u) {
+            tev_stage(2u);
         }
-        ras = swap(ras, aenv & 3u);
-
-        let kcol = konst_color(kc);
-        let kalp = konst_alpha(ka);
-        let ca = color_input((cenv >> 12u) & 15u, tex, ras, kcol);
-        let cb = color_input((cenv >> 8u) & 15u, tex, ras, kcol);
-        let cc = color_input((cenv >> 4u) & 15u, tex, ras, kcol);
-        let cd = color_input(cenv & 15u, tex, ras, kcol);
-        let aa = alpha_input((aenv >> 13u) & 7u, tex, ras, kalp);
-        let ab = alpha_input((aenv >> 10u) & 7u, tex, ras, kalp);
-        let ac = alpha_input((aenv >> 7u) & 7u, tex, ras, kalp);
-        let ad = alpha_input((aenv >> 4u) & 7u, tex, ras, kalp);
-
-        let m = vec3<i32>(255);
-        let cr = tev_op(vec4<i32>(ca & m, 0), vec4<i32>(cb & m, 0), vec4<i32>(cc & m, 0), vec4<i32>(cd, 0), cenv, ca, cb);
-        let ar = tev_op(vec4<i32>(aa & 255), vec4<i32>(ab & 255), vec4<i32>(ac & 255), vec4<i32>(ad), aenv, ca, cb);
-        last_c = (cenv >> 22u) & 3u;
-        last_a = (aenv >> 22u) & 3u;
-        regs[last_c] = vec4<i32>(cr.rgb, regs[last_c].a);
-        regs[last_a].a = ar.x;
+        if (stages > 3u) {
+            tev_stage(3u);
+        }
+        if (stages > 4u) {
+            tev_stage(4u);
+        }
+        if (stages > 5u) {
+            tev_stage(5u);
+        }
+        if (stages > 6u) {
+            tev_stage(6u);
+        }
+        if (stages > 7u) {
+            tev_stage(7u);
+        }
+        if (stages > 8u) {
+            tev_stage(8u);
+        }
+        if (stages > 9u) {
+            tev_stage(9u);
+        }
+        if (stages > 10u) {
+            tev_stage(10u);
+        }
+        if (stages > 11u) {
+            tev_stage(11u);
+        }
+        if (stages > 12u) {
+            tev_stage(12u);
+        }
+        if (stages > 13u) {
+            tev_stage(13u);
+        }
+        if (stages > 14u) {
+            tev_stage(14u);
+        }
+        if (stages > 15u) {
+            tev_stage(15u);
+        }
     }
     let result = vec4<i32>(regs[last_c].rgb, regs[last_a].a) & vec4<i32>(255);
-
-    // Alpha test.
-    let at = bpr(0xF3u);
-    let pass0 = alpha_compare((at >> 16u) & 7u, result.a, i32(at & 255u));
-    let pass1 = alpha_compare((at >> 19u) & 7u, result.a, i32((at >> 8u) & 255u));
-    var passed = pass0 && pass1;
-    switch (at >> 22u) & 3u {
-        case 1u: { passed = pass0 || pass1; }
-        case 2u: { passed = pass0 != pass1; }
-        case 3u: { passed = pass0 == pass1; }
-        default: {}
-    }
-    if (!passed) {
-        discard;
-    }
 
     // Depth in the hardware's 24-bit units; a Z texture (the last texel sampled, before the swap
     // table) replaces it or is added to it.
     var z = u32(clamp(in.position.z * 16777216.0, 0.0, 16777215.0));
-    let ztex = bpr(0xF5u);
+    let ztex = sp_ztex();
     let zop = (ztex >> 2u) & 3u;
     if (zop != 0u) {
         let t = vec4<u32>(last_tex & vec4<i32>(255));

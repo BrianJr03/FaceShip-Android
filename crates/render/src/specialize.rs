@@ -1,0 +1,354 @@
+//! Pipelines made for one material each.
+//!
+//! The uber shader decodes the raw GX registers of every draw: loops over the TEV stages, switches
+//! on every operand, lights, coordinate generators. A pipeline made for one material gets the
+//! registers that decide the *shape* of that work (which stages run and what they combine, which
+//! lights are on, how coordinates are made, the alpha test's comparisons, fog's kind, ...) as
+//! Vulkan specialisation constants, so the driver folds the loops and switches away. What is only
+//! a value (colours, konstants, matrices, light positions, texture sizes, alpha references, fog
+//! parameters) is still read from the register block, so one pipeline serves every draw of a
+//! material whatever the values.
+//!
+//! The words are worked out here from a draw's registers ([`words`]), and name the same
+//! constants the shader's `sp_` functions read: the constant `n + 1` is word `n`, and constant 0
+//! is the shader's "generic" switch, which a specialised pipeline turns off. Words that cannot
+//! matter (the stages past the last, the lights a channel does not use) are zero, so draws that
+//! differ only there share a pipeline.
+//!
+//! A specialised pipeline takes the driver a while to compile, so a draw uses the generic
+//! pipeline (the shader as it is, which needs no constants) until its own is ready; a few
+//! background threads compile them, those wanted most first, and the pipeline cache is kept on
+//! disk between runs. The generic ones take longest of all, and a draw cannot do without its
+//! own, so those for the kinds of draw the game makes are made ahead of time
+//! (`renderer::KINDS`).
+
+use ash::vk;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// How many specialisation words there are.
+pub const WORDS: usize = 84;
+
+/// The words, in the order of their constants.
+pub type Words = [u32; WORDS];
+
+const GENMODE: usize = 0;
+const ORDER: usize = 1;
+const CENV: usize = 9;
+const AENV: usize = 25;
+const KSEL: usize = 41;
+const ICMD: usize = 49;
+const INDORDER: usize = 65;
+const ATEST: usize = 66;
+const ZTEX: usize = 67;
+const FOG: usize = 68;
+const CALPHA: usize = 69;
+const CHAN: usize = 70;
+const TGCOUNT: usize = 74;
+const TGINFO: usize = 75;
+const XMISC: usize = 83;
+
+/// The specialisation words of a draw, from its pixel-side registers `bp` (256) and its
+/// transform registers `xf` (0x1000 up, 0x58).
+pub fn words(bp: &[u32], xf: &[u32]) -> Words {
+    let mut w = [0u32; WORDS];
+    let genmode = bp[0] & 0x0007_3C0F;
+    let stages = (((genmode >> 10) & 15) + 1) as usize;
+    let ind_stages = ((genmode >> 16) & 7).min(4);
+    w[GENMODE] = genmode;
+    let mut swaps = 0u32;
+    for s in 0..stages {
+        w[ORDER + s / 2] |= bp[0x28 + s / 2] & (0xFFF << (12 * (s & 1)));
+        w[CENV + s] = bp[0xC0 + 2 * s] & 0xFF_FFFF;
+        let aenv = bp[0xC1 + 2 * s] & 0xFF_FFFF;
+        w[AENV + s] = aenv;
+        w[ICMD + s] = bp[0x10 + s] & 0x1F_FFFF;
+        // Each stage's two konstant selectors, in the register that also holds swap tables.
+        w[KSEL + s / 2] |= bp[0xF6 + s / 2] & (0x3FF << (4 + 10 * (s & 1)));
+        swaps |= 1 << (aenv & 3) | 1 << ((aenv >> 2) & 3);
+    }
+    // A swap table is the low bits of two of those registers; only those in use count.
+    for table in 0..4 {
+        if swaps & (1 << table) != 0 {
+            w[KSEL + 2 * table] |= bp[0xF6 + 2 * table] & 15;
+            w[KSEL + 2 * table + 1] |= bp[0xF7 + 2 * table] & 15;
+        }
+    }
+    w[INDORDER] = bp[0x27] & ((1u32 << (6 * ind_stages)) - 1);
+    w[ATEST] = bp[0xF3] & 0x00FF_0000;
+    w[ZTEX] = bp[0xF5] & 15;
+    let fog = bp[0xF1];
+    if (fog >> 21) & 7 != 0 {
+        w[FOG] = ((fog >> 20) & 15) | (((bp[0xE8] >> 10) & 1) << 4);
+    }
+    w[CALPHA] = bp[0x42] & 0x100;
+
+    for c in 0..4 {
+        w[CHAN + c] = xf[0x0E + c] & 0x7FFF;
+    }
+    let count = xf[0x3F].min(8) as usize;
+    w[TGCOUNT] = count as u32;
+    let dual = xf[0x12] & 1;
+    w[XMISC] = dual | (u32::from(xf[0x26] != 0) << 1);
+    for i in 0..count {
+        w[TGINFO + i] = xf[0x40 + i] & 0x7FF6;
+        if dual != 0 {
+            w[XMISC] |= ((xf[0x50 + i] >> 8) & 1) << (8 + i);
+        }
+    }
+    w
+}
+
+/// What a background thread makes: the pipeline for `key`, specialised to `words` or, without them, generic.
+pub struct Job {
+    pub key: crate::renderer::PipelineKey,
+    pub words: Option<Arc<Words>>,
+    /// How many times a draw wanted it and had to do without: the busiest go first.
+    pub need: Arc<AtomicU32>,
+}
+
+/// A pipeline a thread made, or why it could not.
+pub struct Done {
+    pub key: crate::renderer::PipelineKey,
+    pub pipeline: Result<vk::Pipeline, String>,
+}
+
+struct Queue {
+    jobs: Vec<Job>,
+    stop: bool,
+    /// Pipelines were made since the cache was last saved.
+    dirty: bool,
+    saved: Instant,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+/// The threads compiling specialised pipelines.
+pub struct Pool {
+    shared: Arc<Shared>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    pub done: Receiver<Done>,
+}
+
+/// How often the pipeline cache is written out at most.
+const SAVE_EVERY: Duration = Duration::from_secs(20);
+
+impl Pool {
+    /// Starts `threads` threads, each making pipelines with `build` and saving the cache with
+    /// `save` now and then, while idle.
+    pub fn new(
+        threads: usize,
+        build: impl Fn(&Job) -> Result<vk::Pipeline, String> + Send + Sync + 'static,
+        save: impl Fn() + Send + Sync + 'static,
+    ) -> Pool {
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), stop: false, dirty: false, saved: Instant::now() }), wake: Condvar::new() });
+        let (send, done) = std::sync::mpsc::channel();
+        let build = Arc::new(build);
+        let save = Arc::new(save);
+        let threads = (0..threads)
+            .filter_map(|n| {
+                let (shared, send, build, save) = (shared.clone(), send.clone(), build.clone(), save.clone());
+                std::thread::Builder::new().name(format!("pipelines {n}")).spawn(move || work(&shared, &send, &*build, &*save)).ok()
+            })
+            .collect();
+        Pool { shared, threads, done }
+    }
+
+    pub fn push(&self, job: Job) {
+        self.shared.queue.lock().unwrap().jobs.push(job);
+        self.shared.wake.notify_one();
+    }
+
+    /// Says the pipeline cache has something new to save.
+    pub fn touch(&self) {
+        self.shared.queue.lock().unwrap().dirty = true;
+    }
+
+    /// Drops the jobs not yet started and waits for those under way.
+    pub fn stop(&mut self) {
+        {
+            let mut queue = self.shared.queue.lock().unwrap();
+            queue.stop = true;
+            queue.jobs.clear();
+        }
+        self.shared.wake.notify_all();
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+fn work(shared: &Shared, send: &Sender<Done>, build: &(dyn Fn(&Job) -> Result<vk::Pipeline, String> + Send + Sync), save: &(dyn Fn() + Send + Sync)) {
+    lower_priority();
+    let mut queue = shared.queue.lock().unwrap();
+    loop {
+        if queue.stop {
+            return;
+        }
+        // The job wanted most, the oldest of those.
+        let best = queue.jobs.iter().enumerate().max_by_key(|(i, j)| (j.need.load(Ordering::Relaxed), std::cmp::Reverse(*i))).map(|(i, _)| i);
+        if let Some(i) = best {
+            let job = queue.jobs.remove(i);
+            drop(queue);
+            let pipeline = build(&job);
+            let ok = pipeline.is_ok();
+            if send.send(Done { key: job.key, pipeline }).is_err() {
+                return;
+            }
+            queue = shared.queue.lock().unwrap();
+            queue.dirty |= ok;
+            continue;
+        }
+        if queue.dirty && queue.saved.elapsed() >= SAVE_EVERY {
+            queue.dirty = false;
+            queue.saved = Instant::now();
+            drop(queue);
+            save();
+            queue = shared.queue.lock().unwrap();
+            continue;
+        }
+        let wait = if queue.dirty { SAVE_EVERY.saturating_sub(queue.saved.elapsed()).max(Duration::from_millis(100)) } else { Duration::from_secs(3600) };
+        queue = shared.wake.wait_timeout(queue, wait).unwrap().0;
+    }
+}
+
+/// The compiling threads must not take the game's own work from it.
+fn lower_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// FNV-1a over bytes: identifies the shader a cache was made for, and guards its contents.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3))
+}
+
+const CACHE_MAGIC: &[u8; 4] = b"SB4P";
+const CACHE_VERSION: u32 = 1;
+/// Magic, version, shader hash, data hash, data length.
+const CACHE_HEADER: usize = 4 + 4 + 8 + 8 + 8;
+
+/// The pipeline cache saved at `path` for this device (`id`: see `Gpu::cache_id`) and this shader,
+/// or nothing when there is none, it is for another device or shader, or it is damaged.
+pub fn load_cache(path: &Path, id: &[u8; 24], shader: &[u8]) -> Vec<u8> {
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let valid = bytes.len() >= CACHE_HEADER
+        && &bytes[..4] == CACHE_MAGIC
+        && bytes[4..8] == CACHE_VERSION.to_le_bytes()
+        && word(8) == fnv(shader)
+        && word(24) == (bytes.len() - CACHE_HEADER) as u64
+        && word(16) == fnv(&bytes[CACHE_HEADER..]);
+    let data = &bytes[CACHE_HEADER.min(bytes.len())..];
+    // The Vulkan header: its length, version 1, then the vendor, device and cache identifiers.
+    let device = data.len() >= 32
+        && u32::from_le_bytes(data[..4].try_into().unwrap()) >= 32
+        && data[4..8] == 1u32.to_le_bytes()
+        && data[8..32] == id[..];
+    if valid && device { data.to_vec() } else { Vec::new() }
+}
+
+/// Writes the pipeline cache `data` to `path` in one piece: a damaged file never replaces a good one.
+pub fn save_cache(path: &Path, shader: &[u8], data: &[u8]) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(CACHE_HEADER + data.len());
+    bytes.extend_from_slice(CACHE_MAGIC);
+    bytes.extend_from_slice(&CACHE_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&fnv(shader).to_le_bytes());
+    bytes.extend_from_slice(&fnv(data).to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(data);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Another run may be writing its own at the same time: each has a file of its own to write first.
+    let mut temporary: PathBuf = path.into();
+    temporary.set_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temporary, &bytes)?;
+    std::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_stages_and_lights_leave_no_trace() {
+        let mut bp = vec![0u32; 256];
+        let mut xf = vec![0u32; 0x58];
+        // Two stages.
+        bp[0] = 1 << 10;
+        bp[0xC0] = 0x0F_0ABC;
+        bp[0xC1] = 0x08_0123;
+        let a = words(&bp, &xf);
+        // Stage 5's registers, and a texture coordinate past the count, change nothing.
+        bp[0xC0 + 10] = 0x123456;
+        xf[0x40 + 3] = 0x7FFF;
+        assert_eq!(a, words(&bp, &xf));
+        // Values (colours and references) are not in the words, shapes are.
+        bp[0xF3] = 0x0012_00FF;
+        let b = words(&bp, &xf);
+        assert_ne!(a, b);
+        bp[0xF3] = 0x0012_0000;
+        assert_eq!(b, words(&bp, &xf));
+    }
+
+    #[test]
+    fn the_shader_has_a_constant_for_every_word() {
+        let spv = include_bytes!("../shaders/uber.spv");
+        let words: Vec<u32> = spv.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        let (mut at, mut ids) = (5, Vec::new());
+        while at < words.len() {
+            let (op, len) = (words[at] & 0xFFFF, (words[at] >> 16) as usize);
+            // OpDecorate <target> SpecId <number>
+            if op == 71 && words[at + 2] == 1 {
+                ids.push(words[at + 3]);
+            }
+            at += len;
+        }
+        ids.sort();
+        assert_eq!(ids, (0..=WORDS as u32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_damaged_cache_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("sb4-cache-test-{}", std::process::id()));
+        let path = dir.join("pipelines.bin");
+        let mut id = [7u8; 24];
+        id[..4].copy_from_slice(&1u32.to_le_bytes());
+        let mut data = vec![0u8; 64];
+        data[..4].copy_from_slice(&32u32.to_le_bytes());
+        data[4..8].copy_from_slice(&1u32.to_le_bytes());
+        data[8..32].copy_from_slice(&id);
+        save_cache(&path, b"shader", &data).unwrap();
+        assert_eq!(load_cache(&path, &id, b"shader"), data);
+        assert!(load_cache(&path, &id, b"another shader").is_empty());
+        let mut other = id;
+        other[20] = 0;
+        assert!(load_cache(&path, &other, b"shader").is_empty());
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(load_cache(&path, &id, b"shader").is_empty());
+        std::fs::write(&path, b"junk").unwrap();
+        assert!(load_cache(&path, &id, b"shader").is_empty());
+        assert!(load_cache(&dir.join("missing.bin"), &id, b"shader").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

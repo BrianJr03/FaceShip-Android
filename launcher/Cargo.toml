@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 sb4-settings = { path = "../crates/settings" }
-sb4-assets = { path = "../crates/assets" }
+sb4-formats = { path = "../crates/formats" }
 sb4-hd = { path = "../crates/hd" }
 # Drawn through wgpu restricted to Vulkan (see `app::run`): the PC build renders with Vulkan only.
 eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
@@ -41,4 +41,4 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 # The container writers, to build test archives.
-sb4-assets = { path = "../crates/assets", features = ["encode"] }
+sb4-formats = { path = "../crates/formats", features = ["test-support"] }
