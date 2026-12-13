@@ -390,8 +390,9 @@ pub fn menu(
             } else {
                 Ink::plain(color::SKY_DIM).shadowed(Color32::from_rgba_unmultiplied(0, 0, 64, 110))
             };
-            // Kept inside the button while it is under this item.
-            let right = if on_bar { bar.right() - 18.0 * s } else { text_rect.right() - 8.0 * s };
+            // Inside the button's span on every item, so the values line up and stay inside the
+            // button when it moves under them.
+            let right = bar.right() - 18.0 * s;
             cx.theme.text_ink(
                 ui.painter(),
                 Face::Body,
