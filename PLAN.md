@@ -396,9 +396,10 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
   (`performance_overlay`: off / on / dev, see "Performance overlay"). There is no graphics API
   choice: the PC build renders with Vulkan only.
-- **Audio**: master, music, and effects volume; output device. The game applies the master
-  volume and the device; its music and effects come out of the DSP already mixed together,
-  so their own volumes apply in the launcher only.
+- **Audio**: master, music, and effects volume; output device. The game applies all four: the
+  master volume and the device at its sound output, the music and the effects volume inside
+  its own sound system, where the two kinds of sound are still apart (see *Phase 6: what
+  exists (audio)*).
 - **Input**: per-action bindings for keyboard/mouse and gamepad, pointer source, motion-shake
   binding, deadzones.
 
@@ -427,14 +428,22 @@ overrides.
   list, then from the page to the menu of pages, then out of the menu; the Back item and F2
   close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
-  open the game hears nothing, nor does it hear the press that closed it. In-game menu
-  sounds are not played yet, so Audio's "Play a Sound" is greyed there.
+  open the game hears nothing, nor does it hear the press that closed it.
+- **Its sounds** are the launcher's, at the launcher's levels: the same four of the game's menu
+  sound effects, read with the look (`assets::load_menu`), asked for by the same page code
+  (`Cx::sfx`), handed to the program through `MenuHost::play_sound` and added to the game's
+  sound at its output, at the effects volume times the master volume (`crates/audio`,
+  `oneshot.rs`). A run that plays no sound plays none of these either. The Audio page's "Test
+  effects" row with its "Play a Sound" button is the launcher's alone: in the game its own
+  sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
   (the render target is made again), anisotropic and texture filtering (the samplers are made
   again, `Renderer::set_quality`), HUD placement (the layout hooks read it every frame),
-  master volume (ramped over about 10 ms), the sound output device (opened on a thread of
-  its own while the old one plays on), every control setting and binding
+  master volume (ramped over about 10 ms), music and effects volume (the game's own sound
+  system applies them to its music and to its effects, there within about 100 ms), the sound
+  output device (opened on a thread of its own while the old one plays on), every control
+  setting and binding
   (`sb4_input::configure`), and in a headset the VR settings as before.
 - **What waits for the next start**, each saying so in the launcher's orange note under the
   option while it differs from what the game started with: window mode, monitor, resolution
@@ -442,8 +451,7 @@ overrides.
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
   count), HD textures (the pack is found and its keys handed to the texture cache at start).
-  Music and effects volume and the launcher's music switch are saved for the launcher: the
-  game's music and effects reach the PC already mixed together.
+  The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
   when the menu closes or the game ends; a write that fails is tried again a second later).
@@ -471,7 +479,7 @@ overrides.
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
-| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio device and master volume settings reach the game (music and effects volumes are the launcher's own, see the launcher contract); about 560 frames a second uncapped |
+| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
 | 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: PBRify V4 chosen, then joined by HDcube3 for drawn art and HDcube-Alpha for transparency and font letters after AI artifacts showed in Mario's eyes and on text; 3,267 textures upscaled and kept true to the originals in about 40 minutes on an RTX 5090 (1.2 GB); 43 left as the originals; game and launcher load it, and the switch turns it off for both |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
@@ -505,7 +513,8 @@ set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
-file as it plays, whether or not it is heard),
+file as it plays, whether or not it is heard: with the music and effects volumes in it, and the
+settings menu's sounds, but before the master volume),
 `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote button once
 at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
 C`, and `SPIN`, a shake of the remote; give several to press buttons together),
@@ -792,6 +801,41 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   keep that queue level, so the console's clock and the device's never meet in a gap. The
   launcher's master volume and output device apply (the default device if the named one is
   missing). `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+- **Sounds over the game's** (`oneshot.rs`): the settings menu's interface sounds are short
+  mono recordings, each played once: resampled to the device's rate (4-point cubic), added to
+  both sides after the game's stream has been filled, at the sound's level times the effects
+  volume times the master volume (a new gain is reached over about 10 ms), twelve at most at
+  once. They take no part in the stream's pacing and play whether or not the game has sound
+  queued. `--dump-audio`'s file gets them too, mixed at the game's rate, at the effects volume.
+- **Music and effects volume** (`volumes.rs`, `hle_sound_mix` in `game/app/src/hooks.rs`): the
+  DSP only sees voices of samples, and sequenced music and effects both play instrument
+  samples there, so the two are told apart one level up, in the game's sound system (JAudio2).
+  It has three kinds of sound, which are also the three sections of the game's sound table:
+  sound effects (`SE_`, 5,525 of them: everything the player, enemies, objects and menus do,
+  voices and ambience included), sequences (`BGM_` and `MBGM_`, 203: tunes played from
+  instrument samples, the jingles among them) and streams (`STM_`, 94: the recorded tracks).
+  Each frame it works out every playing sound's volume in one routine (80596440: the sound's
+  own parameters, its kind's, and its fade level), called from one place for each kind. The
+  hook multiplies the fade level by the music volume for sequences and streams and by the
+  effects volume for sound effects, so the volume acts on the sound before anything is mixed,
+  reverb sends included. Four sound effects are music by the game's own names and follow the
+  music volume: the tune of the title screen and file select, which the game plays as two
+  system sound effects (`SE_SY_LV_TITLE_BGM` and `..._RHYTHM`), and the two star jingles
+  (`SE_SY_STAR_GET_JINGLE`, `SE_SY_GRAND_STAR_GET_JINGLE`). A new volume is reached in steps
+  over about 100 ms, and the DSP ramps each voice from one of its frames to the next, so
+  nothing clicks; at 100 % the hook changes nothing.
+
+Checked with `--dump-audio` on a trip from the title screen through the file select and the
+Starship into the first galaxy: every sound's number was in the section its call came from
+(effects 0, sequences 1, streams 2); at full volumes the dump is the unchanged game's sample for
+sample (over the title screen, where two runs can be lined up; later the effects fall on
+different samples of the music from run to run, with or without the hook); with the music at 0
+the title screen is silent and the effects remain, with the effects at 0 the music is the full
+run's sample for sample and the stretches with effects alone are silent; a slider moved in the
+menu moves the gain by at most 4 % from one 2.5 ms DSP frame to the next, and back at 100 % the
+sound is the full run's again, sample for sample. The menu's sounds arrive in the dump as the
+launcher's samples times the launcher's level times the effects volume, exact to a unit of the
+last place.
 
 Checked against the game's own files: in a dumped run the title music (the stream
 `AudioRes/Stream/SMG2_title_strm.ast`, PCM at 32 kHz) plays in order without skips, at the

@@ -62,8 +62,12 @@ pub struct Options {
 pub trait MenuHost: Send + Sync {
     /// The settings were changed in the menu from `before` to `after`: put in effect what of
     /// that change can take effect while the game runs (the HUD's placement, the sound's
-    /// volume and device), and nothing that was not changed.
+    /// volumes and device), and nothing that was not changed.
     fn apply(&self, before: &sb4_settings::Settings, after: &sb4_settings::Settings);
+    /// Plays one of the menu's interface sounds once, over the game's own sound: mono
+    /// `samples` from -1 to 1, `rate` of them a second, at `level` (0 to 1) of the effects
+    /// volume.
+    fn play_sound(&self, samples: &std::sync::Arc<[f32]>, rate: f32, level: f32);
     /// The sound output devices there are now, by name.
     fn audio_devices(&self) -> Vec<String>;
     /// The sound output: whether it is open, and what to say about it.

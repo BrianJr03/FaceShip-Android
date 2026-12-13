@@ -1325,17 +1325,77 @@ fn load_logo(game: &GameDir, overrides: &ThemeOverrides) -> Option<Logo> {
         .or_else(|| build_logo(game))
 }
 
-/// Only what the settings screen is drawn with: the fonts, the logo, the window, button, field
-/// and picture pieces and the first world's sky (for the Display page's preview), without the
-/// launcher's backdrop, sounds and music. The game reads this for its own settings menu,
-/// which is the launcher's settings screen.
+/// Only what the settings screen is drawn and heard with: the fonts, the logo, the window,
+/// button, field and picture pieces, the first world's sky (for the Display page's preview)
+/// and the interface sounds, without the launcher's backdrop and music. The game reads this
+/// for its own settings menu, which is the launcher's settings screen.
 pub fn load_menu(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
     let mut assets = ThemeAssets::default();
     load_fonts(game, overrides, &mut assets);
     assets.logo = load_logo(game, overrides);
     assets.worlds = load_world_skies(game, 1);
     assets.kit = load_kit(game);
+    load_sounds(game, overrides, &mut assets);
     assets
+}
+
+/// The interface sounds: the game's own menu sound effects, played from its sound bank;
+/// without a bank, raw waves from a file whose name marks it as interface sounds. The override
+/// file's choices come first.
+fn load_sounds(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAssets) {
+    let bank_bytes = find_sound_bank(game);
+    let bank = bank_bytes.as_deref().and_then(SoundBank::parse);
+    let groups = match &bank {
+        Some(bank) => bank.wave_groups.clone(),
+        None => find_wave_groups(game),
+    };
+    let effect = |names: &[&str]| -> Option<Sound> {
+        let bank = bank.as_ref()?;
+        names
+            .iter()
+            .find_map(|name| render_effect(game, bank, name))
+    };
+    let mut sounds = SoundSet {
+        hover: effect(&HOVER_EFFECTS),
+        select: effect(&SELECT_EFFECTS),
+        back: effect(&BACK_EFFECTS),
+        play: effect(&PLAY_EFFECTS),
+    };
+    if sounds.count() == 0 {
+        sounds = pick_sounds(game, &groups);
+    }
+    let chosen = |reference: &Option<String>, auto: Option<Sound>| -> Option<Sound> {
+        reference
+            .as_deref()
+            .and_then(|r| load_sound(game, &groups, bank.as_ref(), r))
+            .or(auto)
+    };
+    sounds = SoundSet {
+        hover: chosen(&overrides.sounds.hover, sounds.hover),
+        select: chosen(&overrides.sounds.select, sounds.select),
+        back: chosen(&overrides.sounds.back, sounds.back),
+        play: chosen(&overrides.sounds.play, sounds.play),
+    };
+    if sounds.count() == 0 {
+        assets.notes.push(format!(
+            "No interface sounds chosen ({} wave files listed; pick them in {THEME_FILE_NAME})",
+            groups.len()
+        ));
+    } else {
+        for (role, sound) in [
+            ("hover", &sounds.hover),
+            ("select", &sounds.select),
+            ("back", &sounds.back),
+            ("play", &sounds.play),
+        ] {
+            if let Some(sound) = sound {
+                assets
+                    .notes
+                    .push(format!("Sound ({role}): {}", sound.source));
+            }
+        }
+    }
+    assets.sounds = sounds;
 }
 
 pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) -> ThemeAssets {
@@ -1423,61 +1483,8 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
         .notes
         .push(format!("Music tracks named: {}", assets.tracks.len()));
 
-    // Sounds: the game's own menu sound effects, played from its sound bank. Without a bank,
-    // fall back to raw waves from a file whose name marks it as interface sounds.
-    let bank_bytes = find_sound_bank(game);
-    let bank = bank_bytes.as_deref().and_then(SoundBank::parse);
-    let groups = match &bank {
-        Some(bank) => bank.wave_groups.clone(),
-        None => find_wave_groups(game),
-    };
-    let effect = |names: &[&str]| -> Option<Sound> {
-        let bank = bank.as_ref()?;
-        names
-            .iter()
-            .find_map(|name| render_effect(game, bank, name))
-    };
-    let mut sounds = SoundSet {
-        hover: effect(&HOVER_EFFECTS),
-        select: effect(&SELECT_EFFECTS),
-        back: effect(&BACK_EFFECTS),
-        play: effect(&PLAY_EFFECTS),
-    };
-    if sounds.count() == 0 {
-        sounds = pick_sounds(game, &groups);
-    }
-    let chosen = |reference: &Option<String>, auto: Option<Sound>| -> Option<Sound> {
-        reference
-            .as_deref()
-            .and_then(|r| load_sound(game, &groups, bank.as_ref(), r))
-            .or(auto)
-    };
-    sounds = SoundSet {
-        hover: chosen(&overrides.sounds.hover, sounds.hover),
-        select: chosen(&overrides.sounds.select, sounds.select),
-        back: chosen(&overrides.sounds.back, sounds.back),
-        play: chosen(&overrides.sounds.play, sounds.play),
-    };
-    if sounds.count() == 0 {
-        assets.notes.push(format!(
-            "No interface sounds chosen ({} wave files listed; pick them in {THEME_FILE_NAME})",
-            groups.len()
-        ));
-    } else {
-        for (role, sound) in [
-            ("hover", &sounds.hover),
-            ("select", &sounds.select),
-            ("back", &sounds.back),
-            ("play", &sounds.play),
-        ] {
-            if let Some(sound) = sound {
-                assets
-                    .notes
-                    .push(format!("Sound ({role}): {}", sound.source));
-            }
-        }
-    }
-    assets.sounds = sounds;
+    // Sounds: the game's own menu sound effects.
+    load_sounds(game, overrides, &mut assets);
 
     // Music: the stream asked for, or the game's title-screen stream.
     assets.music = overrides
@@ -2373,7 +2380,14 @@ pub mod tests {
         assert_eq!(menu.logo.as_ref().map(|l| l.pieces.len()), full.logo.as_ref().map(|l| l.pieces.len()));
         assert_eq!(menu.worlds.len(), full.worlds.len().min(1));
         assert!(menu.backdrop.is_empty());
-        assert!(menu.music.is_none() && menu.sounds.hover.is_none() && menu.tracks.is_empty());
+        assert!(menu.music.is_none() && menu.tracks.is_empty());
+        // The interface sounds are the launcher's, sample for sample.
+        assert_eq!(menu.sounds.count(), 4);
+        let sound = |s: &Option<Sound>| s.as_ref().map(|s| (s.source.clone(), s.rate, s.samples.to_vec()));
+        assert_eq!(sound(&menu.sounds.hover), sound(&full.sounds.hover));
+        assert_eq!(sound(&menu.sounds.select), sound(&full.sounds.select));
+        assert_eq!(sound(&menu.sounds.back), sound(&full.sounds.back));
+        assert_eq!(sound(&menu.sounds.play), sound(&full.sounds.play));
         let _ = std::fs::remove_dir_all(root);
     }
 

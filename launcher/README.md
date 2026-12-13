@@ -54,12 +54,21 @@ the menu of pages, the open page in its window and the key hints are drawn by th
 here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
 the game is played in a headset.
 
+It sounds the same too: the tick, select and back sounds are these same sounds of the game,
+at the same levels, played over the game's own sound at the effects volume. Only the Audio
+page's "Test effects" row with its "Play a Sound" button is left out there, where the game's
+own sound is the test.
+
 What the running game can change takes effect at once: the frame-rate cap, vsync, frame
 interpolation, the FPS counter, internal resolution, anisotropic and texture filtering, HUD
-placement, master volume, the output device, and every control setting and binding. Window
-mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD textures apply the
-next time the game starts, and say so under the option in the game. Music and effects volume
-and "Launcher music" are the launcher's own and are only saved there.
+placement, the master, music and effects volume, the output device, and every control setting
+and binding. Window mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD
+textures apply the next time the game starts, and say so under the option in the game.
+"Launcher music" is the launcher's own and is only saved there.
+
+In the game the music volume acts on what the game itself plays as music (its sequenced and
+streamed tracks and its jingles, and the title screen's tune) and the effects volume on every
+other sound, voices and ambience included; each is multiplied by the master volume, as here.
 
 The game writes each change to the settings file at once, only the values changed. The
 launcher looks at the file once a second and takes in every page the game changed (unless
