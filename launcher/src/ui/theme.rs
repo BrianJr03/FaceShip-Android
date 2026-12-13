@@ -48,6 +48,8 @@ pub enum Pic {
     PowerStar,
     /// Mario's portrait.
     Portrait,
+    /// The player's ship, the launcher's mark.
+    Ship,
     /// The yellow Luma that follows the menu cursor.
     Luma,
     /// The red Luma of the title logo.
@@ -252,6 +254,7 @@ pub struct Theme {
     cross: Option<Picture>,
     power_star: Option<Picture>,
     portrait: Option<Picture>,
+    ship: Option<Picture>,
     luma: Option<Picture>,
     title_luma: Option<Picture>,
     minus: Option<Picture>,
@@ -574,6 +577,7 @@ impl Theme {
             cross: picture(&kit.cross),
             power_star: picture(&kit.power_star),
             portrait: picture(&kit.portrait),
+            ship: picture(&kit.ship),
             luma: picture(&kit.luma),
             title_luma: picture(&kit.title_luma),
             minus: picture(&kit.minus),
@@ -1144,6 +1148,7 @@ impl Theme {
             Pic::Cross => self.cross.as_ref(),
             Pic::PowerStar => self.power_star.as_ref(),
             Pic::Portrait => self.portrait.as_ref(),
+            Pic::Ship => self.ship.as_ref(),
             Pic::Luma => self.luma.as_ref(),
             Pic::TitleLuma => self.title_luma.as_ref(),
             Pic::Minus => self.minus.as_ref(),

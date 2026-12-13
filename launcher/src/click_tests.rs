@@ -11,7 +11,7 @@ use crate::jukebox::Track;
 use crate::state::{CaptureKind, Focus, PathTarget, Screen, State, Tab};
 use crate::ui::theme::{Face, Theme};
 use crate::ui::{Cx, NavInput};
-use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, vec2};
+use eframe::egui::{self, Event, Id, Key, PointerButton, Pos2, Rect, pos2, vec2};
 use sb4_settings::{
     Action, AspectRatio, FramerateCap, HudPlacement, InputBind, PointerSource, Settings,
     WindowMode,
@@ -703,5 +703,71 @@ fn every_screen_draws_from_the_games_pieces_at_every_size() {
                 "{tab:?} at {width}x{height} drew {shapes} shapes"
             );
         }
+    }
+}
+
+#[test]
+fn the_scroll_bar_handle_follows_the_pointer() {
+    let mut h = Harness::new("scroll_bar");
+    // The Controls page lists every binding, so it is always longer than the window.
+    h.open_settings(Tab::Controls);
+    let handle = |h: &Harness| {
+        h.ctx
+            .data(|d| d.get_temp::<Rect>(Id::new("scroll_bar_handle")))
+            .expect("the page is long enough to scroll")
+    };
+    let before = handle(&h);
+    let from = before.center();
+    let to = pos2(from.x, from.y + 60.0);
+    h.frame(vec![Event::PointerMoved(from)]);
+    h.frame(vec![Harness::press(from, true)]);
+    h.frame(vec![Event::PointerMoved(to)]);
+    h.frame(vec![Event::PointerMoved(to)]);
+    // Pulled down, the handle goes down, and stays under the pointer.
+    let during = handle(&h);
+    assert!(
+        (during.center().y - to.y).abs() < 1.5,
+        "handle at {} with the pointer at {}",
+        during.center().y,
+        to.y
+    );
+    h.frame(vec![Harness::press(to, false)]);
+    h.frame(vec![]);
+    let after = handle(&h);
+    assert!(after.top() > before.top() + 50.0, "{before:?} -> {after:?}");
+    // Pulled back up, it comes back.
+    let up = pos2(to.x, to.y - 40.0);
+    h.frame(vec![Harness::press(to, true)]);
+    h.frame(vec![Event::PointerMoved(up)]);
+    h.frame(vec![Event::PointerMoved(up)]);
+    h.frame(vec![Harness::press(up, false)]);
+    h.frame(vec![]);
+    let back = handle(&h);
+    assert!(back.top() < after.top() - 30.0, "{after:?} -> {back:?}");
+}
+
+#[test]
+fn going_into_a_page_with_the_keys_changes_no_setting() {
+    let mut h = Harness::new("enter_page");
+    h.pointer_away();
+    h.key(Key::ArrowDown);
+    h.key(Key::ArrowDown);
+    h.key(Key::Enter);
+    assert_eq!(h.state.screen, Screen::Settings);
+    for tab in Tab::ALL {
+        assert_eq!(h.state.tab, tab);
+        let before = format!("{:?}", h.state.settings);
+        // Select (Enter, or A on a gamepad) goes into the page and leaves its first row alone.
+        h.key(Key::Enter);
+        assert_eq!((h.state.focus, h.state.row), (Focus::Panel, 0));
+        assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on Select");
+        h.key(Key::Escape);
+        assert_eq!(h.state.focus, Focus::Menu);
+        // So does Right.
+        h.key(Key::ArrowRight);
+        assert_eq!((h.state.focus, h.state.row), (Focus::Panel, 0));
+        assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on Right");
+        h.key(Key::Escape);
+        h.key(Key::ArrowDown);
     }
 }

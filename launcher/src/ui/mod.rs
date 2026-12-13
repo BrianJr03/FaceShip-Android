@@ -17,18 +17,18 @@ use theme::{BoxKind, BoxStyle, Ink, Theme};
 pub mod color {
     use eframe::egui::Color32;
 
-    pub const TEXT: Color32 = Color32::from_rgb(250, 248, 240);
-    pub const DIM: Color32 = Color32::from_rgb(194, 202, 228);
-    pub const FAINT: Color32 = Color32::from_rgb(128, 140, 178);
+    pub const TEXT: Color32 = Color32::from_rgb(44, 46, 54);
+    pub const DIM: Color32 = Color32::from_rgb(96, 104, 120);
+    pub const FAINT: Color32 = Color32::from_rgb(156, 162, 174);
     /// The logo's gold, and the orange of its "2".
     pub const GOLD: Color32 = Color32::from_rgb(255, 216, 72);
     pub const ORANGE: Color32 = Color32::from_rgb(255, 140, 26);
     pub const ORANGE_DEEP: Color32 = Color32::from_rgb(226, 78, 14);
-    pub const ACCENT: Color32 = GOLD;
-    pub const ON_ACCENT: Color32 = Color32::from_rgb(40, 20, 4);
-    pub const GOOD: Color32 = Color32::from_rgb(112, 232, 120);
-    pub const WARN: Color32 = Color32::from_rgb(255, 202, 92);
-    pub const BAD: Color32 = Color32::from_rgb(255, 104, 92);
+    pub const ACCENT: Color32 = CHOSEN;
+    pub const ON_ACCENT: Color32 = Color32::WHITE;
+    pub const GOOD: Color32 = Color32::from_rgb(16, 160, 96);
+    pub const WARN: Color32 = Color32::from_rgb(226, 120, 14);
+    pub const BAD: Color32 = Color32::from_rgb(230, 90, 90);
     /// Dark edges around text.
     pub const INK: Color32 = Color32::from_rgb(12, 10, 34);
     /// The night-blue insides of panels, top and bottom.
@@ -37,14 +37,26 @@ pub mod color {
     /// Thin rules.
     pub const LINE: Color32 = Color32::from_rgba_premultiplied(70, 86, 150, 150);
     /// The inside of a panel, at its top and at its bottom.
-    pub const PANEL_TOP: Color32 = Color32::from_rgb(20, 28, 74);
-    pub const PANEL: Color32 = Color32::from_rgb(13, 18, 52);
+    pub const PANEL_TOP: Color32 = Color32::from_rgb(250, 250, 250);
+    pub const PANEL: Color32 = Color32::from_rgb(232, 237, 243);
     /// A field inside a panel, its edge, and both under the pointer.
-    pub const FIELD: Color32 = Color32::from_rgb(25, 35, 88);
-    pub const FIELD_EDGE: Color32 = Color32::from_rgb(56, 72, 140);
-    pub const FIELD_HOT: Color32 = Color32::from_rgb(36, 50, 118);
+    pub const FIELD: Color32 = Color32::from_rgb(218, 226, 236);
+    pub const FIELD_EDGE: Color32 = Color32::from_rgb(176, 190, 208);
+    pub const FIELD_HOT: Color32 = Color32::from_rgb(196, 234, 242);
     /// What is chosen: a setting's value, the menu bar.
-    pub const CHOSEN: Color32 = Color32::from_rgb(255, 150, 34);
+    pub const CHOSEN: Color32 = Color32::from_rgb(0, 180, 180);
+    /// The grey the game letters its white buttons in.
+    pub const BUTTON_TEXT: Color32 = Color32::from_rgb(80, 80, 80);
+    /// The slate the game letters its white information windows in.
+    pub const PLATE_TEXT: Color32 = Color32::from_rgb(70, 80, 110);
+    /// The cyan the game lights a pointed-at button with.
+    pub const SHINE: Color32 = Color32::from_rgb(0, 255, 255);
+    /// The grey of the game's dotted rules.
+    pub const RULE: Color32 = Color32::from_rgb(200, 200, 200);
+    /// Quiet lettering over the sky.
+    pub const SKY_DIM: Color32 = Color32::from_rgb(194, 202, 228);
+    /// The dark fade behind the menu column.
+    pub const SHADE: Color32 = Color32::from_rgb(0, 13, 46);
 }
 
 /// Blends `a` towards `b` by `t` (0.0 to 1.0), channel by channel.
@@ -208,14 +220,14 @@ impl Cx<'_> {
         }
     }
 
-    /// The window behind each screen: the game's system window, its ring in the logo's orange
-    /// round a night-blue inside, over its own shadow moved down and right, as the game sets it.
+    /// The game's system window as the game colours it: a white ring round its teal inside,
+    /// over its own shadow moved down and right.
     pub fn panel_style(&self) -> BoxStyle {
         BoxStyle {
             kind: BoxKind::Window,
-            rim: color::ORANGE,
-            top: color::PANEL_TOP,
-            bottom: color::PANEL,
+            rim: Color32::WHITE,
+            top: color::CHOSEN,
+            bottom: color::CHOSEN,
             edge: Color32::TRANSPARENT,
             shine: Color32::TRANSPARENT,
             shadow: Color32::from_black_alpha(100),
@@ -234,12 +246,12 @@ impl Cx<'_> {
             top: inside,
             bottom: inside,
             edge: if hot {
-                color::ORANGE
+                color::CHOSEN
             } else {
                 Color32::TRANSPARENT
             },
             shine: Color32::TRANSPARENT,
-            shadow: Color32::from_black_alpha(90),
+            shadow: Color32::from_black_alpha(36),
             shadow_offset: egui::vec2(2.0, 2.0) * self.s,
             corner: 12.0 * self.s,
         }
@@ -262,26 +274,22 @@ impl Cx<'_> {
 
     /// The game's select button, `height` tall: white with a blue rim over a shadow, as on
     /// its pause menu and system windows, with its cyan shine laid over it while `hot`.
-    /// `primary` makes it orange.
+    /// `primary` deepens the blue it fades to.
     pub fn button_style(&self, height: f32, primary: bool, hot: bool) -> BoxStyle {
-        let (rim, inside, shine) = if primary {
-            (
-                color::ORANGE_DEEP,
-                color::CHOSEN,
-                Color32::from_rgb(255, 236, 140),
-            )
+        // The game has one button: white with a blue rim. A primary one ends in pale blue.
+        let rim = Color32::from_rgb(0, 160, 255);
+        let inside = Color32::WHITE;
+        let shine = color::SHINE;
+        let lower = if primary {
+            Color32::from_rgb(170, 205, 240)
         } else {
-            (
-                Color32::from_rgb(0, 160, 255),
-                Color32::WHITE,
-                Color32::from_rgb(0, 255, 255),
-            )
+            Color32::from_rgb(214, 230, 248)
         };
         BoxStyle {
             kind: BoxKind::Button,
             rim,
             top: inside,
-            bottom: inside,
+            bottom: lower,
             edge: Color32::TRANSPARENT,
             shine: if hot {
                 fade(shine, 0.35)
@@ -292,6 +300,31 @@ impl Cx<'_> {
             shadow_offset: egui::vec2(0.0, 3.0) * self.s,
             corner: height * 0.5,
         }
+    }
+
+    /// The select button under the big menu's chosen item: white fading to the pale blue the
+    /// game's lit buttons end in.
+    pub fn menu_button_style(&self, height: f32) -> BoxStyle {
+        let mut style = self.button_style(height, false, false);
+        style.bottom = Color32::from_rgb(170, 205, 240);
+        style
+    }
+
+    /// The button's shape in the game's cyan, drawn a little larger under it as its glow.
+    pub fn glow_style(&self, height: f32, strength: f32) -> BoxStyle {
+        let cyan = fade(color::SHINE, strength);
+        let mut style = self.button_style(height, false, false);
+        style.rim = cyan;
+        style.top = cyan;
+        style.bottom = cyan;
+        style.shadow = Color32::TRANSPARENT;
+        style
+    }
+
+    /// White lettering with the soft shadow the game's layouts put under their words, for the
+    /// big menu over the sky.
+    pub fn menu_ink(&self) -> Ink {
+        Ink::plain(Color32::WHITE).shadowed(Color32::from_rgba_unmultiplied(0, 0, 64, 130))
     }
 
     /// The game's talk balloon, white inside its outline, for messages.

@@ -17,6 +17,10 @@ sb4-launcher [options]: the Starship launcher
                                  in archives whose path contains it
   --dump-assets <folder> <text> <out>
                                  write those pictures (PNG) and sounds (WAV) to <out>
+  --write-icon <folder> <out.ico>
+                                 write the game's picture of the player's ship as a Windows
+                                 icon; saved as launcher/icon.ico it becomes the program
+                                 file's icon the next time the launcher is built
 
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
@@ -111,6 +115,18 @@ fn run() -> Result<(), String> {
                 let written =
                     assets::dump_assets(&game, &filter, &out).map_err(|e| e.to_string())?;
                 println!("wrote {written} files to {}", out.display());
+                return Ok(());
+            }
+            "--write-icon" => {
+                attach_console();
+                let game = game_dir(&value(&mut i, "--write-icon")?)?;
+                let out = PathBuf::from(value(&mut i, "--write-icon")?);
+                let ship = assets::ship_picture(&game)
+                    .filter(|p| p.width == p.height)
+                    .ok_or("the game's picture of the ship was not found in that folder")?;
+                sb4_launcher::util::write_ico(&out, ship.width, &ship.rgba)
+                    .map_err(|e| format!("{}: {e}", out.display()))?;
+                println!("wrote {}", out.display());
                 return Ok(());
             }
             other => return Err(format!("unknown option `{other}`\n\n{USAGE}")),

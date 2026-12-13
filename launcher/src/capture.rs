@@ -351,7 +351,8 @@ pub const AXIS_BIND_THRESHOLD: f32 = 0.6;
 /// How close to rest an axis must return before it can be bound again.
 const AXIS_REST_THRESHOLD: f32 = 0.25;
 
-/// A menu move made on a gamepad: the D-pad or left stick, A to choose, B to go back.
+/// A menu move made on a gamepad: the D-pad, A to choose, B (or Circle) to go back. The sticks
+/// do not move through the menus: they are for the game, and for the stick test on Controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
     Up,
@@ -361,12 +362,6 @@ pub enum Nav {
     Select,
     Back,
 }
-
-/// How far the left stick must lean to move through a menu, and how long it waits before
-/// moving again while held.
-const NAV_STICK: f32 = 0.6;
-const NAV_REPEAT_FIRST: f64 = 0.38;
-const NAV_REPEAT: f64 = 0.11;
 
 /// The gamepads, through gilrs.
 pub struct Pads {
@@ -378,8 +373,6 @@ pub struct Pads {
     rested: [bool; PadAxis::ALL.len()],
     /// Menu moves since the interface last asked.
     nav: Vec<Nav>,
-    /// The direction the left stick is held in, and when it next repeats.
-    stick_held: Option<(Nav, f64)>,
 }
 
 impl Default for Pads {
@@ -404,7 +397,6 @@ impl Pads {
             pressed: None,
             rested: [true; PadAxis::ALL.len()],
             nav: Vec::new(),
-            stick_held: None,
         }
     }
 
@@ -413,39 +405,9 @@ impl Pads {
         std::mem::take(&mut self.nav)
     }
 
-    /// Turns the left stick's lean into repeated menu moves, like a held D-pad.
-    fn poll_stick(&mut self, now: f64) {
-        let (x, y) = self.stick(true);
-        let leaning = if y > NAV_STICK {
-            Some(Nav::Up)
-        } else if y < -NAV_STICK {
-            Some(Nav::Down)
-        } else if x > NAV_STICK {
-            Some(Nav::Right)
-        } else if x < -NAV_STICK {
-            Some(Nav::Left)
-        } else {
-            None
-        };
-        match (leaning, self.stick_held) {
-            (None, _) => self.stick_held = None,
-            (Some(dir), Some((held, next))) if dir == held => {
-                if now >= next {
-                    self.nav.push(dir);
-                    self.stick_held = Some((dir, now + NAV_REPEAT));
-                }
-            }
-            (Some(dir), _) => {
-                self.nav.push(dir);
-                self.stick_held = Some((dir, now + NAV_REPEAT_FIRST));
-            }
-        }
-    }
-
     /// Drains pending gamepad events. Call once per frame, with the time in seconds.
-    pub fn poll(&mut self, now: f64) {
+    pub fn poll(&mut self, _now: f64) {
         self.poll_events();
-        self.poll_stick(now);
         // Keep the queue short if nothing is reading it.
         if self.nav.len() > 16 {
             self.nav.drain(..self.nav.len() - 16);

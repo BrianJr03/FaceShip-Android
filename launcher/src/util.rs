@@ -103,3 +103,117 @@ mod tests {
         assert_eq!(i16::from_le_bytes(bytes[50..52].try_into().unwrap()), 32767);
     }
 }
+
+/// `rgba` (a square picture `side` across) resized to `to` across: averaged when made smaller,
+/// blended between pixels when made larger. Colour is weighted by opacity so edges stay clean.
+fn resize_square(rgba: &[u8], side: u32, to: u32) -> Vec<u8> {
+    let (side, to) = (side as usize, to as usize);
+    let at = |x: usize, y: usize| -> [f32; 4] {
+        let i = (y.min(side - 1) * side + x.min(side - 1)) * 4;
+        let a = rgba[i + 3] as f32;
+        [rgba[i] as f32 * a, rgba[i + 1] as f32 * a, rgba[i + 2] as f32 * a, a]
+    };
+    let mut out = vec![0u8; to * to * 4];
+    let scale = side as f32 / to as f32;
+    for y in 0..to {
+        for x in 0..to {
+            let mut sum = [0f32; 4];
+            let mut weight = 0f32;
+            if scale > 1.0 {
+                let (x0, x1) = ((x as f32 * scale) as usize, (((x + 1) as f32 * scale).ceil() as usize).min(side));
+                let (y0, y1) = ((y as f32 * scale) as usize, (((y + 1) as f32 * scale).ceil() as usize).min(side));
+                for sy in y0..y1.max(y0 + 1) {
+                    for sx in x0..x1.max(x0 + 1) {
+                        let p = at(sx, sy);
+                        for k in 0..4 {
+                            sum[k] += p[k];
+                        }
+                        weight += 1.0;
+                    }
+                }
+            } else {
+                let (fx, fy) = (((x as f32 + 0.5) * scale - 0.5).max(0.0), ((y as f32 + 0.5) * scale - 0.5).max(0.0));
+                let (x0, y0) = (fx as usize, fy as usize);
+                let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                for (sx, sy, w) in [
+                    (x0, y0, (1.0 - tx) * (1.0 - ty)),
+                    (x0 + 1, y0, tx * (1.0 - ty)),
+                    (x0, y0 + 1, (1.0 - tx) * ty),
+                    (x0 + 1, y0 + 1, tx * ty),
+                ] {
+                    let p = at(sx, sy);
+                    for k in 0..4 {
+                        sum[k] += p[k] * w;
+                    }
+                }
+                weight = 1.0;
+            }
+            let a = sum[3] / weight;
+            let o = (y * to + x) * 4;
+            for k in 0..3 {
+                out[o + k] = if sum[3] > 0.0 { (sum[k] / sum[3]).round().clamp(0.0, 255.0) as u8 } else { 0 };
+            }
+            out[o + 3] = a.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+/// Writes a Windows icon file holding a square picture at the sizes Windows asks for (16 to
+/// 256 pixels), for the program file's icon.
+pub fn write_ico(path: &Path, side: u32, rgba: &[u8]) -> std::io::Result<()> {
+    if side == 0 || rgba.len() != (side * side * 4) as usize {
+        return Err(std::io::Error::other("the icon picture is not square"));
+    }
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256];
+    let mut images: Vec<Vec<u8>> = Vec::new();
+    for &size in &sizes {
+        let pixels = resize_square(rgba, side, size);
+        if size == 256 {
+            // The largest size is stored as a PNG, as Windows expects.
+            let mut png_bytes = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut png_bytes, size, size);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
+                writer.write_image_data(&pixels).map_err(std::io::Error::other)?;
+            }
+            images.push(png_bytes);
+            continue;
+        }
+        // The others as bitmaps: a header, the pixels bottom row first as BGRA, then an
+        // (empty) one-bit mask.
+        let mut bmp = Vec::new();
+        bmp.extend(40u32.to_le_bytes());
+        bmp.extend((size as i32).to_le_bytes());
+        bmp.extend((size as i32 * 2).to_le_bytes());
+        bmp.extend(1u16.to_le_bytes());
+        bmp.extend(32u16.to_le_bytes());
+        bmp.extend([0u8; 24]);
+        for y in (0..size as usize).rev() {
+            for x in 0..size as usize {
+                let p = &pixels[(y * size as usize + x) * 4..][..4];
+                bmp.extend([p[2], p[1], p[0], p[3]]);
+            }
+        }
+        bmp.extend(vec![0u8; (size.div_ceil(32) * 4 * size) as usize]);
+        images.push(bmp);
+    }
+    let mut file = Vec::new();
+    file.extend([0u16.to_le_bytes(), 1u16.to_le_bytes(), (sizes.len() as u16).to_le_bytes()].concat());
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (size, image) in sizes.iter().zip(&images) {
+        let dimension = if *size >= 256 { 0 } else { *size as u8 };
+        file.extend([dimension, dimension, 0, 0]);
+        file.extend(1u16.to_le_bytes());
+        file.extend(32u16.to_le_bytes());
+        file.extend((image.len() as u32).to_le_bytes());
+        file.extend(offset.to_le_bytes());
+        offset += image.len() as u32;
+    }
+    for image in &images {
+        file.extend(image);
+    }
+    std::fs::write(path, file)
+}

@@ -83,9 +83,95 @@ fn galaxy_names(game: &GameDir) -> HashMap<String, String> {
     HashMap::new()
 }
 
-/// Every track the launcher can play from this game folder: the title and ship themes, then the
-/// world maps in order, then the galaxies by name.
+/// The soundtrack as the Music screen lists it: the album's titles in the album's order, each
+/// with the recording in the game's files that it is. `None` where no recording was found for a
+/// title: the game plays that piece from notes (jingles, some bosses and galaxies), or it is
+/// not among the game's recordings at all. Those titles are left off the list. The pairings
+/// follow the game's own stage table and the recordings' lengths.
+pub const SOUNDTRACK: [(&str, Option<&str>); 59] = [
+    ("Overture", Some("SMG2_title_strm")),
+    ("A New Story", Some("SMG2_ev_prolo02_strm")),
+    ("The Lost Luma", None),
+    ("Sky Station Galaxy", Some("SMG2_galaxy06_strm")),
+    ("Peewee Piranha", Some("SMG2_boss05a_strm")),
+    ("Unknown Star", Some("SMG2_galaxy_inter_strm")),
+    ("The Starship Appears", None),
+    ("Starship Mario, Blasting Off!", None),
+    ("Yoshi Star Galaxy", Some("SMG2_galaxy32_strm")),
+    ("Starship Mario 1", Some("SMG2_mario_ship01_strm")),
+    ("Worlds 1 & 2", Some("SMG2_worldmap06_multi")),
+    ("The Starship's Journey", None),
+    ("Spin-Dig Galaxy", Some("SMG2_galaxy09_strm")),
+    ("Digga-Leg", Some("SMG2_boss08a_strm")),
+    ("Flip-Swap Galaxy", Some("SMG2_galaxy04_strm")),
+    ("Puzzle Plank Galaxy", Some("SMG2_galaxy29_strm")),
+    ("Wild Glide Galaxy", Some("SMG2_ev_glider_strm")),
+    ("You Got a Star!", None),
+    ("Cosmic Cove Galaxy", Some("SMG2_galaxy02_strm")),
+    ("Hightail Falls Galaxy", None),
+    ("World 3", Some("SMG2_worldmap00_multi")),
+    ("Slider", None),
+    ("Freezy Flake Galaxy", Some("SMG2_galaxy19_strm")),
+    ("Cloudy Court Galaxy", Some("SMG2_galaxy07_strm")),
+    ("Megahammer", Some("SMG2_boss03a_multi")),
+    ("Starship Mario 2", Some("SMG2_mario_ship02_strm")),
+    ("World 4", Some("SMG2_worldmap04_multi")),
+    ("Honeyhop Galaxy", Some("SMG2_galaxy13_strm")),
+    ("Chompworks Galaxy", Some("SMG2_galaxy14_strm")),
+    ("Glamdozer", Some("SMG2_boss02a_strm")),
+    ("Starshine Beach Galaxy", Some("SMG2_galaxy27_multi")),
+    ("Bowser's Lava Lair", Some("SMG2_galaxy15_strm")),
+    ("You Got a Grand Star!", None),
+    ("World 5", Some("SMG2_worldmap08_multi")),
+    ("Space Storm Galaxy", Some("SMG2_galaxy12_strm")),
+    ("Upside Dizzy Galaxy", Some("SMG2_galaxy03_multi")),
+    ("Haunty Halls Galaxy", Some("SMG2_galaxy11_strm")),
+    ("Slipsand Galaxy", Some("SMG2_galaxy01_multi")),
+    ("Squizzard", None),
+    ("Bowser Jr.'s Fiery Flotilla", Some("SMG2_galaxy31_strm")),
+    ("Starship Mario 3", Some("SMG2_mario_ship03_strm")),
+    ("World 6", Some("SMG2_worldmap07_multi")),
+    ("Melty Monster Galaxy", Some("SMG2_galaxy30_strm")),
+    ("Throwback Galaxy", Some("SMG2_galaxy21_strm")),
+    ("Sweet Mystery Galaxy", Some("SMG2_galaxy10_strm")),
+    ("Fleet Glide Galaxy", Some("SMG2_galaxy28_strm")),
+    ("Gobblegut", Some("SMG2_boss01a_strm")),
+    ("Boss Blitz Galaxy", None),
+    ("Speed Run", Some("SMG2_galaxy_hurry_strm")),
+    ("World S", Some("SMG2_worldmap03_multi")),
+    ("A Tense Moment", Some("SMG2_galaxy_danger_strm")),
+    ("Bowser's Galaxy Generator", Some("SMG2_galaxy20_strm")),
+    ("King Bowser's Might", Some("SMG2_boss07_multi")),
+    ("Fated Battle", Some("SMG2_boss10_multi")),
+    ("Precious One", Some("SMG2_ev_epilogue01_strm")),
+    ("Super Mario Galaxy 2 Credits", Some("SMG2_staffroll_strm")),
+    ("The Luma and the Hat", Some("SMG2_ev_ending01_strm")),
+    ("Green Star", Some("SMG2_worldmap05_multi")),
+    ("Super Mario Galaxy 2 Trailer Theme", None),
+];
+
+/// The Music screen's list: the titles of [`SOUNDTRACK`] whose recording this game folder has,
+/// in the album's order. A title with no recording is left out, so the list holds only music
+/// that plays and its numbers run without gaps.
 pub fn find_tracks(game: &GameDir) -> Vec<Track> {
+    let files = game.files_in(STREAM_FOLDER);
+    SOUNDTRACK
+        .iter()
+        .filter_map(|(name, stem)| {
+            let wanted = format!("{}.ast", (*stem)?);
+            let file = files.iter().find(|n| n.eq_ignore_ascii_case(&wanted))?;
+            Some(Track {
+                name: name.to_string(),
+                stream: format!("{STREAM_FOLDER}/{file}"),
+                world: None,
+            })
+        })
+        .collect()
+}
+
+/// Every recording the game's own tables name, under the game's own names: the title and ship
+/// themes, then the world maps in order, then the galaxies by name.
+pub fn tracks_from_tables(game: &GameDir) -> Vec<Track> {
     // Stream files by their common form, without the `_strm` / `_multi` ending.
     let files: HashMap<String, String> = game
         .files_in(STREAM_FOLDER)
@@ -306,7 +392,7 @@ mod tests {
         }
 
         let game = GameDir::locate(&root).unwrap();
-        let tracks = find_tracks(&game);
+        let tracks = tracks_from_tables(&game);
         let listed: Vec<(&str, &str, Option<u8>)> = tracks
             .iter()
             .map(|t| (t.name.as_str(), t.stream.rsplit('/').next().unwrap(), t.world))
