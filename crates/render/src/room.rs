@@ -239,59 +239,9 @@ impl Room {
     pub fn frame(&mut self, view: &sb4_xr::View, units: (u32, u32), at: Instant) -> Option<Frame> {
         self.take_loaded();
         let frame_no = at.saturating_duration_since(self.started).as_secs_f64() * ANIMATION_FPS;
-        let (eye_in_room, scale) = match &self.placed {
-            Some(p) => (eye_in_room(&p.scene, view), p.scene.scale),
-            None => (eye_in_room_default(view), 100.0),
-        };
-        let fov = view.fov;
-        let eye = feed::Eye {
-            view: math::inverse(&eye_in_room).unwrap_or(math::IDENTITY),
-            projection: feed::perspective(fov.angle_left, fov.angle_right, fov.angle_up, fov.angle_down, NEAR_METRES * scale, FAR_UNITS),
-            width: units.0,
-            height: units.1,
-        };
-        let mut picture = Picture::begin(eye, LIGHT);
-        if let Some(placed) = &self.placed {
-            let scene = &placed.scene;
-            let eye_at = [eye_in_room[0][3], eye_in_room[1][3], eye_in_room[2][3]];
-            let mut hidden = Vec::new();
-            for piece in &scene.pieces {
-                let loaded = &scene.loaded[piece.loaded];
-                let pose = match &loaded.joints {
-                    Some(anim) => anim.pose(&loaded.model, frame_no),
-                    None => loaded.model.rest_pose(),
-                };
-                let tex: Vec<(u16, u8, TexSrt)> = match &loaded.textures {
-                    Some((anim, materials)) => {
-                        anim.at(frame_no).zip(materials).filter_map(|((_, slot, srt), m)| m.map(|m| (m, slot, srt))).collect()
-                    }
-                    None => Vec::new(),
-                };
-                let colors: Vec<(u16, ColorReg, [i16; 4])> = match &loaded.colors {
-                    Some((anim, materials)) => {
-                        anim.at(frame_no).zip(materials).filter_map(|((_, reg, rgba), m)| m.map(|m| (m, reg, rgba))).collect()
-                    }
-                    None => Vec::new(),
-                };
-                hidden.clear();
-                if let Some(visibility) = &loaded.visibility {
-                    hidden.extend(visibility.hidden(frame_no));
-                }
-                let world = if piece.sky { math::mul(&math::translation(eye_at), &piece.world) } else { piece.world };
-                picture.draw(&feed::Instance {
-                    model: &loaded.model,
-                    base: placed.bases[piece.loaded],
-                    world,
-                    pose: &pose,
-                    tex: &tex,
-                    colors: &colors,
-                    lighting: scene.lights.get(piece.light),
-                    hidden: &hidden,
-                });
-            }
-        }
+        let picture = picture(self.placed.as_ref(), view, units, frame_no);
         self.commands.clear();
-        self.commands.extend_from_slice(&picture.finish().bytes);
+        self.commands.extend_from_slice(&picture.bytes);
         let mut markers = Vec::new();
         self.stream.write(&self.commands, self.mem, &mut markers);
         let mut frame = None;
@@ -303,6 +253,65 @@ impl Room {
         namespace(&mut frame);
         Some(frame)
     }
+}
+
+/// One eye's picture of a placed scene (of nothing, before one has been read), `frame_no`
+/// animation frames after the room started, as GX commands.
+fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
+    let (eye_in_room, scale) = match placed {
+        Some(p) => (eye_in_room(&p.scene, view), p.scene.scale),
+        None => (eye_in_room_default(view), 100.0),
+    };
+    let fov = view.fov;
+    let eye = feed::Eye {
+        view: math::inverse(&eye_in_room).unwrap_or(math::IDENTITY),
+        projection: feed::perspective(fov.angle_left, fov.angle_right, fov.angle_up, fov.angle_down, NEAR_METRES * scale, FAR_UNITS),
+        width: units.0,
+        height: units.1,
+    };
+    let mut picture = Picture::begin(eye, LIGHT);
+    if let Some(placed) = placed {
+        let scene = &placed.scene;
+        let eye_at = [eye_in_room[0][3], eye_in_room[1][3], eye_in_room[2][3]];
+        let mut hidden = Vec::new();
+        for piece in &scene.pieces {
+            let loaded = &scene.loaded[piece.loaded];
+            let pose = match &loaded.joints {
+                Some(anim) => anim.pose(&loaded.model, frame_no),
+                None => loaded.model.rest_pose(),
+            };
+            let tex: Vec<(u16, u8, TexSrt)> = match &loaded.textures {
+                Some((anim, materials)) => {
+                    anim.at(frame_no).zip(materials).filter_map(|((_, slot, srt), m)| m.map(|m| (m, slot, srt))).collect()
+                }
+                None => Vec::new(),
+            };
+            let colors: Vec<(u16, ColorReg, [i16; 4])> = match &loaded.colors {
+                Some((anim, materials)) => {
+                    anim.at(frame_no).zip(materials).filter_map(|((_, reg, rgba), m)| m.map(|m| (m, reg, rgba))).collect()
+                }
+                None => Vec::new(),
+            };
+            hidden.clear();
+            if let Some(visibility) = &loaded.visibility {
+                hidden.extend(visibility.hidden(frame_no));
+            }
+            let world = if piece.sky { math::mul(&math::translation(eye_at), &piece.world) } else { piece.world };
+            picture.draw(&feed::Instance {
+                model: &loaded.model,
+                base: placed.bases[piece.loaded],
+                world,
+                pose: &pose,
+                tex: &tex,
+                colors: &colors,
+                lighting: scene.lights.get(piece.light),
+                hidden: &hidden,
+                // The game draws a sky, see-through layers and all, before anything else.
+                sky: piece.sky,
+            });
+        }
+    }
+    picture.finish()
 }
 
 /// The highest level of detail a room's texture is sampled down to: past any texture's last.
@@ -540,7 +549,11 @@ fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result
         let lifted = [point.at[0], point.at[1] + MINIATURE_LIFT, point.at[2]];
         match kind.as_str() {
             "WorldWarpPoint" => place(reader, pieces, "MiniWorldWarpPoint", Anims { joints: Some("Open"), textures: Some("Open"), ..Anims::DEFAULT }, point.at, LightKind::Planet),
-            "StarCheckPoint" => place(reader, pieces, "MiniStarCheckPoint", Anims { joints: Some("Standby"), ..Anims::DEFAULT }, point.at, LightKind::Planet),
+            // A star gate stands on its point as a block, wider than the point, until the player
+            // has the stars for it; opened (`Open.bck`), it shrinks to nothing and the map shows
+            // the bare point from then on. Everything here is shown open, so no gate is placed:
+            // drawn waiting (`Standby.bck`), World S's first gate filled the view below the seat.
+            "StarCheckPoint" => {}
             "StarPieceMine" => place(reader, pieces, "MiniStarPieceMine", Anims::DEFAULT, point.at, LightKind::Planet),
             "TicoRouteCreator" => place(reader, pieces, "MiniTicoMaster", Anims::DEFAULT, lifted, LightKind::Planet),
             "EarthenPipe" => place(reader, pieces, "MiniEarthenPipe", Anims::DEFAULT, point.at, LightKind::Planet),
@@ -1032,6 +1045,135 @@ mod tests {
                 })
             };
             assert!(behind(1.0) && behind(-1.0), "world {world}'s scenery does not reach behind the seat");
+        }
+    }
+
+    /// A theme's scene with its models at the addresses a room would give them.
+    fn placed(files: &Path, theme: VrTheme) -> Placed {
+        let scene = read_scene(files, theme).unwrap_or_else(|e| panic!("{}: {e}", theme.label()));
+        let mut next = HALVES[0];
+        let bases = scene
+            .loaded
+            .iter()
+            .map(|loaded| {
+                let base = next;
+                next = (next + loaded.model.bytes.len() as u32).next_multiple_of(32);
+                base
+            })
+            .collect();
+        Placed { scene, bases }
+    }
+
+    /// The eye at the seat, turned `yaw` degrees to the left and looking `pitch` degrees up.
+    fn looking(yaw: f32, pitch: f32) -> sb4_xr::View {
+        let (sy, cy) = (yaw.to_radians() / 2.0).sin_cos();
+        let (sp, cp) = (pitch.to_radians() / 2.0).sin_cos();
+        sb4_xr::View { pose: sb4_xr::Posef { orientation: sb4_xr::Quaternionf { x: cy * sp, y: cp * sy, z: -sy * sp, w: cy * cp }, ..sb4_xr::Posef::IDENTITY }, ..straight_ahead() }
+    }
+
+    /// The shapes a picture's commands draw, in order, as (model, shape): the display lists
+    /// called that are a shape's.
+    fn shapes_drawn(placed: &Placed, commands: &[u8]) -> Vec<(usize, u16)> {
+        let mut lists = HashMap::new();
+        for (l, loaded) in placed.scene.loaded.iter().enumerate() {
+            for (s, shape) in loaded.model.shapes.iter().enumerate() {
+                for packet in &shape.packets {
+                    lists.insert(placed.bases[l] + packet.list.start as u32, (l, s as u16));
+                }
+            }
+        }
+        let (mut at, mut out) = (0, Vec::new());
+        while at < commands.len() {
+            match commands[at] {
+                0x61 => at += 5,
+                0x08 => at += 6,
+                0x10 => at += 5 + 4 * (u16::from_be_bytes([commands[at + 1], commands[at + 2]]) as usize + 1),
+                0x40 => {
+                    let address = u32::from_be_bytes(commands[at + 1..at + 5].try_into().unwrap()) & 0x7FFF_FFFF;
+                    // A shape of several packets counts once.
+                    if let Some(&shape) = lists.get(&address).filter(|shape| out.last() != Some(*shape)) {
+                        out.push(shape);
+                    }
+                    at += 9;
+                }
+                other => panic!("unexpected command {other:#x} at {at}"),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn see_through_layers_are_drawn_model_by_model_in_material_order_from_every_side() {
+        let Some(files) = game_files() else { return };
+        for theme in VrTheme::ALL {
+            let placed = placed(&files, theme);
+            let scene = &placed.scene;
+            let material_of = |l: usize, s: u16| scene.loaded[l].model.draws.iter().find(|d| d.0 == s).map(|d| d.1).unwrap();
+            let translucent = |l: usize, s: u16| scene.loaded[l].model.materials[material_of(l, s) as usize].translucent;
+            // Each model's see-through shapes as the game draws them: in material order.
+            let layers: Vec<Vec<u16>> = scene
+                .loaded
+                .iter()
+                .map(|loaded| {
+                    let hidden: Vec<u16> = loaded.visibility.as_ref().map(|v| v.hidden(0.0).collect()).unwrap_or_default();
+                    let mut draws: Vec<(u16, u16)> = loaded.model.draws.iter().copied().filter(|(s, m)| loaded.model.materials[*m as usize].translucent && !hidden.contains(s)).collect();
+                    draws.sort_by_key(|d| d.1);
+                    draws.into_iter().map(|d| d.0).collect()
+                })
+                .collect();
+            let sky = scene.pieces.iter().find(|p| p.sky).unwrap().loaded;
+            for pitch in [-40.0, 0.0, 40.0] {
+                for yaw in (0..360).step_by(20) {
+                    let at = format!("{} turned {yaw}, looking {pitch} up", theme.label());
+                    let drawn = shapes_drawn(&placed, &picture(Some(&placed), &looking(yaw as f32, pitch), (1024, 1024), 0.0).bytes);
+                    // The sky first and whole, its layers after its dome.
+                    let after_sky = drawn.iter().position(|d| d.0 != sky).unwrap();
+                    assert!(drawn[after_sky..].iter().all(|d| d.0 != sky), "{at}: the sky is drawn in two parts");
+                    let sky_layers: Vec<u16> = drawn[..after_sky].iter().filter(|d| translucent(d.0, d.1)).map(|d| d.1).collect();
+                    assert_eq!(sky_layers, layers[sky], "{at}: the sky's layers");
+                    // Every other model's layers together and in its own order, once per place.
+                    let rest: Vec<(usize, u16)> = drawn[after_sky..].iter().copied().filter(|d| translucent(d.0, d.1)).collect();
+                    let mut k = 0;
+                    while k < rest.len() {
+                        let l = rest[k].0;
+                        let own: Vec<u16> = rest[k..].iter().take(layers[l].len()).take_while(|d| d.0 == l).map(|d| d.1).collect();
+                        assert_eq!(own, layers[l], "{at}: the layers of model {l} ({})", scene.loaded[l].model.materials[0].name);
+                        assert!(!own.is_empty(), "{at}: model {l} draws a layer it should hide");
+                        k += own.len();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn star_gates_are_shown_opened_which_is_not_at_all() {
+        let Some(files) = game_files() else { return };
+        // The game's own opening ends with nothing left of the gate: every shape shrunk to a
+        // thousandth of its size, the game's way of putting a model away.
+        let mut reader = Reader { objects: files.join("ObjectData"), loaded: Vec::new(), keys: Vec::new() };
+        let gate = reader.load_with("MiniStarCheckPoint", Anims { joints: Some("Open"), ..Anims::DEFAULT }).unwrap();
+        let (model, open) = (&reader.loaded[gate].model, reader.loaded[gate].joints.as_ref().expect("Open.bck"));
+        assert_eq!(open.looping, sb4_j3d::anim::Loop::Once);
+        let size = |frame: f64| {
+            let draws = model.draw_matrix_values(&model.world_matrices(&open.pose(model, frame)));
+            model
+                .shapes
+                .iter()
+                .map(|shape| {
+                    let m = shape.packets[0].slots[0].map_or(math::IDENTITY, |d| draws[d as usize]);
+                    (0..3).map(|j| (m[0][j].powi(2) + m[1][j].powi(2) + m[2][j].powi(2)).sqrt()).fold(0.0, f32::max)
+                })
+                .fold(0.0, f32::max)
+        };
+        assert!(size(0.0) > 0.5, "the gate starts at {} of its size", size(0.0));
+        assert!(size(open.duration as f64) < 0.01, "the opened gate is still {} of its size", size(open.duration as f64));
+        // So a room places none, on any map.
+        for world in 1..=7u8 {
+            let mut reader = Reader { objects: files.join("ObjectData"), loaded: Vec::new(), keys: Vec::new() };
+            let mut pieces = Vec::new();
+            read_world(&mut reader, &mut pieces, world).unwrap();
+            assert!(reader.keys.iter().all(|k| !k.starts_with("MiniStarCheckPoint ")), "world {world} shows a closed star gate");
         }
     }
 

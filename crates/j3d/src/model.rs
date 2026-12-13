@@ -90,7 +90,8 @@ pub struct TexMatrix {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     pub name: String,
-    /// Drawn in the second pass, after everything opaque, back to front.
+    /// See-through: drawn after the opaque shapes, in material order within its model (see
+    /// [`crate::feed::Picture`]).
     pub translucent: bool,
     /// The precompiled GX state (`MDL3`), as a range of the file's bytes, when the file has it.
     pub display_list: Option<Range<usize>>,

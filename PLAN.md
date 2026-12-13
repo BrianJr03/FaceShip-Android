@@ -842,13 +842,27 @@ usual.
   routes its textures are stretched into streaks, its sheets of cloud and bands of stars end in
   straight cuts behind the seat, and its largest pieces (World 6's black hole, World 4's swirl) fill
   the view. The room first drew both: everything was there twice, and two shells of deep space at
-  almost one distance flickered against each other as the head moved. The room's textures get every
-  mip level down to one texel as they are uploaded, and its draws blend between them: the game shows
-  most of them at one size and stores no smaller levels, and from a seat that turns, a sky's stars
-  or clouds drawn smaller than their texels sparkled. Textures with painted mip levels are left as
-  the game samples them; an HD copy has only the levels its pack file holds, down to the original's
-  size. A new room is read on a thread of its own, one at a time, and the old one stays until it is
-  ready.
+  almost one distance flickered against each other as the head moved. See-through shapes are drawn
+  in the game's order (`sb4_j3d::feed::Picture`): the game never orders them by distance, each model
+  draws its own in its material order whatever the view (many write depth and count on the layer
+  drawn before them, and the artists name materials to set the order: `AWingMat`, `GalaxyMat`,
+  `GlowMat`), and the sky is drawn whole before everything else. The room keeps that order inside a
+  model and orders only whole models, far to near by their origins, since it is seen from every side
+  and the game's one fixed order of models suits only its map camera. Ordered shape by shape by
+  distance, as the room first had it, a model's layers swapped as the head moved: World 4's glow was
+  drawn before the swirl it lies on and cut a flat disc with a hard rim out of it, the swirl's own
+  rim turned hard, and a warp point's backing glow covered its swirl. Star gates are not placed: an
+  opened one is gone from the map (its `Open.bck` ends with nothing), and everything is shown open.
+  The streaks overhead in World 1's sky (the Starship theme's too, which is that sky) and round
+  World 6's black hole are the skies as the game has them, a texture projected through the dome
+  (texture matrix mode 8): the game's first-person view on the Starship shows the same when it
+  looks up. World 2's pale beams are its sun's rays and World S's flat green its sky's own colour.
+  The room's textures get every mip level down to one texel as they are uploaded, and its draws
+  blend between them: the game shows most of them at one size and stores no smaller levels, and from
+  a seat that turns, a sky's stars or clouds drawn smaller than their texels sparkled. Textures with
+  painted mip levels are left as the game samples them; an HD copy has only the levels its pack file
+  holds, down to the original's size. A new room is read on a thread of its own, one at a time, and
+  the old one stays until it is ready.
 - **Controls**: the headset's controllers are a Wii Remote (right hand, pointing at the screen)
   and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
   controller points whenever it aims at the screen, and the mouse or right stick points otherwise

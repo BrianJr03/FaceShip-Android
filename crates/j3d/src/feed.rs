@@ -126,14 +126,39 @@ pub struct Instance<'a> {
     pub lighting: Option<&'a Lighting>,
     /// Shapes not drawn (the parts the game hides, such as a route's closed look).
     pub hidden: &'a [u16],
+    /// A sky: its see-through shapes follow its opaque ones at once, before anything drawn
+    /// after it, as the game draws its sky (opaque, then see-through) before everything else.
+    pub sky: bool,
 }
 
-/// A picture being written: opaque draws go out at once, translucent ones are kept and sorted
-/// back to front when it is finished.
+/// A see-through shape kept until the picture is finished.
+struct Kept {
+    /// How far its model's own origin is from the eye: one value for all of the model's
+    /// shapes, which a turn of the head does not change (only moving it does).
+    distance: f32,
+    /// Which model of the picture it belongs to, counted as they are drawn.
+    instance: u32,
+    material: u16,
+    commands: Commands,
+}
+
+/// A picture being written: opaque draws go out at once, see-through ones are kept until it
+/// is finished.
+///
+/// The game never orders see-through shapes by distance. Each model's draw buffer draws them
+/// in the model's own material order, whatever the view (the artists name materials to set
+/// it: `AWingMat`, `GalaxyMat`, `GlowMat` in a sky; `a_InnerMat`, `b_FaceMat` in a crystal),
+/// and many of them write depth, so a later layer counts on the earlier ones being there. A
+/// picture keeps that order inside a model and orders only whole models, far to near: the
+/// game has one fixed order of models that suits its map camera, and a room is seen from
+/// every side. Ordering single shapes by the distance of their middles, as this first did,
+/// swapped a model's layers as the head moved: a sky's glow drawn before the swirl it lies
+/// on cut a flat disc out of it, and a warp point's backing glow covered its swirl.
 pub struct Picture {
     eye: Eye,
     pub commands: Commands,
-    translucent: Vec<(f32, Commands)>,
+    translucent: Vec<Kept>,
+    instances: u32,
 }
 
 impl Picture {
@@ -178,7 +203,7 @@ impl Picture {
             }
             c.xf(0x600 + slot * 16, &words);
         }
-        Picture { eye, commands: c, translucent: Vec::new() }
+        Picture { eye, commands: c, translucent: Vec::new(), instances: 0 }
     }
 
     /// Draws every shape of a placed model.
@@ -188,6 +213,10 @@ impl Picture {
         let draw_matrices = model.draw_matrix_values(&world);
         let room_to_eye = math::mul(&self.eye.view, &instance.world);
         let lights = instance.lighting.map(|l| self.lights(l));
+        let number = self.instances;
+        self.instances += 1;
+        let distance = (room_to_eye[0][3].powi(2) + room_to_eye[1][3].powi(2) + room_to_eye[2][3].powi(2)).sqrt();
+        let first_kept = self.translucent.len();
         for &(s, m) in &model.draws {
             if instance.hidden.contains(&s) {
                 continue;
@@ -220,12 +249,16 @@ impl Picture {
                 c.call(instance.base + packet.list.start as u32, packet.list.len() as u32);
             }
             if material.translucent {
-                let first = shape.packets.first().and_then(|p| p.slots.first().copied().flatten());
-                let draw = first.and_then(|d| draw_matrices.get(d as usize).copied()).unwrap_or(math::IDENTITY);
-                let center = math::transform(&math::mul(&room_to_eye, &draw), shape.center);
-                self.translucent.push((center[2], c));
+                self.translucent.push(Kept { distance, instance: number, material: m, commands: c });
             } else {
                 self.commands.extend(&c);
+            }
+        }
+        if instance.sky {
+            let mut own = self.translucent.split_off(first_kept);
+            own.sort_by_key(|kept| kept.material);
+            for kept in &own {
+                self.commands.extend(&kept.commands);
             }
         }
     }
@@ -312,12 +345,14 @@ impl Picture {
         }
     }
 
-    /// The finished commands: the opaque draws, the translucent ones from far to near, then
-    /// the copy that ends the picture.
+    /// The finished commands: the opaque draws (and the skies), the other models' see-through
+    /// shapes, model by model from far to near and in material order within each, then the
+    /// copy that ends the picture.
     pub fn finish(mut self) -> Commands {
-        self.translucent.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, c) in &self.translucent {
-            self.commands.extend(c);
+        // Stable: shapes of one material stay in the order the model draws them.
+        self.translucent.sort_by(|a, b| b.distance.total_cmp(&a.distance).then(a.instance.cmp(&b.instance)).then(a.material.cmp(&b.material)));
+        for kept in &self.translucent {
+            self.commands.extend(&kept.commands);
         }
         let (w, h) = (self.eye.width.clamp(1, 1024), self.eye.height.clamp(1, 1024));
         let c = &mut self.commands;
@@ -514,6 +549,124 @@ mod tests {
         let identity: Vec<u32> = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().map(|v| v.to_bits()).collect();
         assert_eq!(xf[60 * 4..60 * 4 + 12], identity[..], "texture matrix 60");
         assert_eq!(xf[0x500 + 61 * 4..0x500 + 61 * 4 + 12], identity[..], "post-transform matrix 61");
+    }
+
+    /// The display lists the commands call, in order, as addresses.
+    fn calls(bytes: &[u8]) -> Vec<u32> {
+        let (mut at, mut out) = (0, Vec::new());
+        while at < bytes.len() {
+            match bytes[at] {
+                0x61 => at += 5,
+                0x08 => at += 6,
+                0x10 => at += 5 + 4 * (u16::from_be_bytes([bytes[at + 1], bytes[at + 2]]) as usize + 1),
+                0x40 => {
+                    out.push(u32::from_be_bytes(bytes[at + 1..at + 5].try_into().unwrap()) & 0x7FFF_FFFF);
+                    at += 9;
+                }
+                other => panic!("unexpected command {other:#x} at {at}"),
+            }
+        }
+        out
+    }
+
+    /// A model of one joint whose shape `i` is drawn with material `draws[i].0` and has its
+    /// middle at `draws[i].1`; `translucent[m]` says which materials are see-through. Shape
+    /// `i`'s display list is at file offset `0x100 * (i + 1)`.
+    fn layered(translucent: &[bool], draws: &[(u16, [f32; 3])]) -> Model {
+        use crate::model::{DrawMatrix, Joint, Material, Packet, Shape};
+        Model {
+            bytes: Vec::new(),
+            joints: vec![Joint { name: "root".into(), scale: [1.0; 3], rotation: [0.0; 3], translation: [0.0; 3] }],
+            parents: vec![None],
+            draw_matrices: vec![DrawMatrix::Joint(0)],
+            envelopes: Vec::new(),
+            inverse_binds: vec![math::IDENTITY],
+            shapes: draws
+                .iter()
+                .enumerate()
+                .map(|(i, &(_, center))| Shape {
+                    kind: ShapeKind::Normal,
+                    attributes: Vec::new(),
+                    packets: vec![Packet { slots: vec![Some(0)], list: 0x100 * (i + 1)..0x100 * (i + 1) + 0x20 }],
+                    center,
+                    bounds: [center, center],
+                })
+                .collect(),
+            materials: translucent
+                .iter()
+                .enumerate()
+                .map(|(i, &translucent)| Material {
+                    name: format!("m{i}"),
+                    translucent,
+                    display_list: None,
+                    textures: [None; 8],
+                    texgens: Vec::new(),
+                    tex_matrices: [None; 10],
+                })
+                .collect(),
+            textures: Vec::new(),
+            arrays: [None; 13],
+            draws: draws.iter().enumerate().map(|(i, &(m, _))| (i as u16, m)).collect(),
+        }
+    }
+
+    fn instance<'a>(model: &'a Model, base: u32, world: Mtx, pose: &'a [Mtx], sky: bool) -> Instance<'a> {
+        Instance { model, base, world, pose, tex: &[], colors: &[], lighting: None, hidden: &[], sky }
+    }
+
+    fn eye_turned(yaw: f32) -> Eye {
+        Eye { view: math::rotation_y(yaw), projection: perspective(-0.8, 0.8, 0.8, -0.8, 1.0, 1.0e6), width: 640, height: 480 }
+    }
+
+    #[test]
+    fn a_models_see_through_shapes_keep_its_material_order_whatever_the_view() {
+        // A sky's layers as the game has them: a far wing, the swirl, and a glow nearer than
+        // both that must come last (it writes depth; drawn first it cuts a hole in the swirl).
+        // The scene graph lists the glow's shape first, to show the order is the materials'.
+        let model = layered(&[true, true, true], &[(2, [0.0, 0.0, -100.0]), (0, [0.0, 0.0, -900.0]), (1, [300.0, 0.0, -500.0])]);
+        let pose = model.rest_pose();
+        for step in 0..24 {
+            let mut picture = Picture::begin(eye_turned(step as f32 * 0.3), [0.0, -1.0, 0.0]);
+            picture.draw(&instance(&model, 0x10_0000, math::IDENTITY, &pose, false));
+            assert_eq!(calls(&picture.finish().bytes), [0x10_0200, 0x10_0300, 0x10_0100], "turned {step} steps");
+        }
+    }
+
+    #[test]
+    fn whole_models_are_ordered_far_to_near_and_a_turn_of_the_head_changes_nothing() {
+        // Two see-through shapes each; the near model is drawn first.
+        let model = layered(&[true, true], &[(0, [0.0, 0.0, 50.0]), (1, [0.0, 0.0, -50.0])]);
+        let pose = model.rest_pose();
+        let (near, far) = (math::translation([100.0, 0.0, -1000.0]), math::translation([-100.0, 0.0, -1100.0]));
+        for step in 0..24 {
+            let mut picture = Picture::begin(eye_turned(step as f32 * 0.3), [0.0, -1.0, 0.0]);
+            picture.draw(&instance(&model, 0x10_0000, near, &pose, false));
+            picture.draw(&instance(&model, 0x20_0000, far, &pose, false));
+            // The far one whole, then the near one whole: never shape by shape.
+            assert_eq!(calls(&picture.finish().bytes), [0x20_0100, 0x20_0200, 0x10_0100, 0x10_0200], "turned {step} steps");
+        }
+        // Models at one distance (a ship's parts about one origin) stay in the order drawn.
+        let mut picture = Picture::begin(eye_turned(0.0), [0.0, -1.0, 0.0]);
+        picture.draw(&instance(&model, 0x10_0000, near, &pose, false));
+        picture.draw(&instance(&model, 0x20_0000, near, &pose, false));
+        assert_eq!(calls(&picture.finish().bytes), [0x10_0100, 0x10_0200, 0x20_0100, 0x20_0200]);
+    }
+
+    #[test]
+    fn a_sky_is_drawn_whole_before_what_follows_it() {
+        // An opaque dome (material 1) under two see-through layers, then an opaque model with a
+        // see-through part, far beyond the sky's origin.
+        let sky = layered(&[true, false, true], &[(2, [0.0; 3]), (1, [0.0; 3]), (0, [0.0; 3])]);
+        let thing = layered(&[true, false], &[(0, [0.0; 3]), (1, [0.0; 3])]);
+        let (sky_pose, thing_pose) = (sky.rest_pose(), thing.rest_pose());
+        let mut picture = Picture::begin(eye_turned(0.4), [0.0, -1.0, 0.0]);
+        picture.draw(&instance(&sky, 0x10_0000, math::IDENTITY, &sky_pose, true));
+        picture.draw(&instance(&thing, 0x20_0000, math::translation([0.0, 0.0, -5000.0]), &thing_pose, false));
+        assert_eq!(
+            calls(&picture.finish().bytes),
+            // The sky's dome, its layers in material order; the thing's opaque shape; its glow.
+            [0x10_0200, 0x10_0300, 0x10_0100, 0x20_0200, 0x20_0100]
+        );
     }
 
     #[test]
