@@ -337,13 +337,30 @@ impl Job {
         }
     }
 
-    /// Words the job blends (the others are the later frame's).
-    fn blends(&self, word: usize) -> bool {
+    /// The runs of words the job blends, in order (the others are the later frame's).
+    fn each_blended(&self, mut run: impl FnMut(std::ops::Range<usize>)) {
         match self.kind {
-            Kind::Matrices => self.keep_rows >> (word / 4) & 1 == 0,
-            Kind::Normals => true,
-            Kind::Lights => LIGHT_PLACEMENT.contains(&(word % 16)),
-            Kind::XfRegs => PROJECTION.contains(&word),
+            Kind::Matrices => {
+                let mut row = 0;
+                while row < MATRIX_WORDS / 4 {
+                    if self.keep_rows >> row & 1 != 0 {
+                        row += 1;
+                        continue;
+                    }
+                    let start = row;
+                    while row < MATRIX_WORDS / 4 && self.keep_rows >> row & 1 == 0 {
+                        row += 1;
+                    }
+                    run(start * 4..row * 4);
+                }
+            }
+            Kind::Normals => run(0..NORMAL_WORDS),
+            Kind::Lights => {
+                for light in (0..LIGHT_WORDS).step_by(16) {
+                    run(light + LIGHT_PLACEMENT.start..light + LIGHT_PLACEMENT.end);
+                }
+            }
+            Kind::XfRegs => run(PROJECTION),
         }
     }
 
@@ -355,7 +372,9 @@ impl Job {
         if self.kind == Kind::XfRegs && x[PROJECTION_TYPE] != y[PROJECTION_TYPE] {
             return true;
         }
-        (0..self.len()).all(|w| !self.blends(w) || x[w] == y[w])
+        let mut same = true;
+        self.each_blended(|r| same &= x[r.clone()] == y[r]);
+        same
     }
 
     fn blend(&self, a: &Frame, b: &Frame, t: f32, out: &mut Vec<u32>) {
@@ -365,7 +384,14 @@ impl Job {
             out.extend(std::iter::repeat_n(0, len));
             return;
         };
-        out.extend((0..len).map(|w| if self.blends(w) { mix(x[w], y[w], t) } else { y[w] }));
+        let start = out.len();
+        out.extend_from_slice(y);
+        let blended = &mut out[start..];
+        self.each_blended(|r| {
+            for ((o, &u), &v) in blended[r.clone()].iter_mut().zip(&x[r.clone()]).zip(&y[r]) {
+                *o = mix(u, v, t);
+            }
+        });
     }
 }
 
@@ -504,5 +530,33 @@ mod tests {
         let p = Pairing::new(&a, &b);
         assert_eq!(blended_x(&p, &a, &b, 0.5).iter().map(|v| v.0).collect::<Vec<_>>(), vec![3.0, 7.0]);
         assert_eq!(mix(f32::INFINITY.to_bits(), 2.0f32.to_bits(), 0.5), 2.0f32.to_bits());
+    }
+
+    #[test]
+    fn blended_runs_are_the_words_each_block_moves() {
+        // Word by word: a matrix's rows but the texture matrices', the normals, the lights'
+        // positions and directions, the projection.
+        let blends = |job: &Job, w: usize| match job.kind {
+            Kind::Matrices => job.keep_rows >> (w / 4) & 1 == 0,
+            Kind::Normals => true,
+            Kind::Lights => LIGHT_PLACEMENT.contains(&(w % 16)),
+            Kind::XfRegs => PROJECTION.contains(&w),
+        };
+        let kept = [0, 0b111 | 0b111 << 30 | 1 << 63, 0x5555_5555_5555_5555, u64::MAX];
+        let jobs = kept
+            .iter()
+            .map(|&keep_rows| (Kind::Matrices, keep_rows))
+            .chain([(Kind::Normals, 0), (Kind::Lights, 0), (Kind::XfRegs, 0)])
+            .map(|(kind, keep_rows)| Job { kind, a: 0, b: 0, keep_rows });
+        for job in jobs {
+            let mut marked = vec![false; job.len()];
+            job.each_blended(|r| {
+                for w in r {
+                    assert!(!marked[w]);
+                    marked[w] = true;
+                }
+            });
+            assert_eq!(marked, (0..job.len()).map(|w| blends(&job, w)).collect::<Vec<_>>());
+        }
     }
 }

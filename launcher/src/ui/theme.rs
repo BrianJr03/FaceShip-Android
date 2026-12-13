@@ -12,9 +12,12 @@ use crate::formats::Image;
 use crate::formats::brfnt::BitmapFont;
 use crate::jukebox::Track;
 use eframe::egui::epaint::Vertex;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Id, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape,
-    TextureHandle, TextureOptions, TextureWrapMode, Vec2, pos2, vec2,
+    TextureHandle, TextureId, TextureOptions, TextureWrapMode, Vec2, pos2, vec2,
 };
 
 /// Which lettering to use.
@@ -30,12 +33,74 @@ pub enum Face {
 pub struct GameFont {
     font: BitmapFont,
     textures: Vec<TextureHandle>,
+    /// Each sheet's copies from the HD texture pack (see [`Picture::texture_for`]).
+    sharper: Vec<Sharper>,
 }
 
 /// A game picture uploaded as a texture.
 pub struct Picture {
     pub texture: TextureHandle,
     pub size: Vec2,
+    sharper: Sharper,
+}
+
+/// Copies of a texture from the HD texture pack: how many times as sharp each is on a side,
+/// and the copy, least sharp first.
+type Sharper = Vec<(f32, TextureHandle)>;
+
+/// How far a copy may be shrunk on screen. Without mipmaps (egui's renderer has none), a
+/// texture shrunk much further starts to shimmer, so a less sharp copy is drawn instead.
+const MOST_SHRINK: f32 = 1.5;
+
+/// Whether the HD texture pack's copies are drawn: the Graphics page's HD textures switch,
+/// which the launcher follows as it is flipped.
+static SHOW_HD: AtomicBool = AtomicBool::new(true);
+
+/// Draws the HD texture pack's copies, or the game's own pictures.
+pub fn show_hd(on: bool) {
+    SHOW_HD.store(on, Ordering::Relaxed);
+}
+
+/// The texture to draw: of `base` and its `sharper` copies, the sharpest one that is not
+/// shrunk by more than [`MOST_SHRINK`] when one of `base`'s texels covers `pixels` pixels across
+/// (a copy no larger than `base` always suits).
+fn sharpest_for(base: &TextureHandle, sharper: &Sharper, pixels: f32) -> TextureId {
+    if !SHOW_HD.load(Ordering::Relaxed) {
+        return base.id();
+    }
+    sharper
+        .iter()
+        .rev()
+        .find(|(times, _)| *times <= (MOST_SHRINK * pixels).max(1.0))
+        .map_or(base.id(), |(_, copy)| copy.id())
+}
+
+impl Picture {
+    /// The texture to draw the picture with when it is drawn `width` points wide (with `uv`
+    /// spanning `uv_width` of it): its HD copy, when that suits the size.
+    fn texture_for(&self, painter: &Painter, width: f32, uv_width: f32) -> TextureId {
+        let texels = (uv_width.abs() * self.size.x).max(1e-3);
+        let pixels = width.abs() * painter.ctx().pixels_per_point() / texels;
+        sharpest_for(&self.texture, &self.sharper, pixels)
+    }
+}
+
+/// Uploads the HD texture pack's copy of a texture `base_width` wide (four times as sharp,
+/// or as large as the texture for one already enlarged), and a copy at half that size too.
+fn upload_sharper(
+    ctx: &egui::Context,
+    name: &str,
+    base_width: u32,
+    (width, height, rgba): (u32, u32, &[u8]),
+    repeat: bool,
+) -> Sharper {
+    let times = width as f32 / base_width.max(1) as f32;
+    let mut copies = vec![(times, upload(ctx, &format!("{name} (HD)"), width, height, rgba, repeat))];
+    if times >= 4.0 {
+        let (hw, hh, half) = crate::formats::hd::half(width, height, rgba);
+        copies.insert(0, (times / 2.0, upload(ctx, &format!("{name} (HD half)"), hw, hh, &half, repeat)));
+    }
+    copies
 }
 
 /// The game's small pictures the interface uses by name.
@@ -171,9 +236,23 @@ struct Slices {
 /// Splits a corner picture into its light and dark texels and its whole shape, each a white
 /// mask. A picture whose texels are all light (the game's intensity textures) has no rim.
 fn split_piece(piece: &Image) -> (Image, Option<Image>, Image) {
+    let (mut ink, mut rim, mut whole, has_rim) = split_texels(piece);
+    // The HD copy splits the same way; whether there is a rim is the original's call.
+    if let Some(hd) = &piece.hd {
+        let (hd_ink, hd_rim, hd_whole, _) = split_texels(hd);
+        ink.hd = Some(Box::new(hd_ink));
+        rim.hd = Some(Box::new(hd_rim));
+        whole.hd = Some(Box::new(hd_whole));
+    }
+    (ink, has_rim.then_some(rim), whole)
+}
+
+/// One picture's light, dark and whole masks, and whether it has dark texels to speak of.
+fn split_texels(piece: &Image) -> (Image, Image, Image, bool) {
     let mask = |suffix: &str| {
         let mut image = piece.clone();
         image.name = format!("{}#{suffix}", piece.name);
+        image.hd = None;
         image
     };
     let (mut ink, mut rim, mut whole) = (mask("ink"), mask("rim"), mask("whole"));
@@ -190,7 +269,7 @@ fn split_piece(piece: &Image) -> (Image, Option<Image>, Image) {
             image.rgba[at + 3] = a;
         }
     }
-    (ink, has_rim.then_some(rim), whole)
+    (ink, rim, whole, has_rim)
 }
 
 fn upload_slices(ctx: &egui::Context, piece: &Image, outline: Option<&Image>) -> Slices {
@@ -278,7 +357,54 @@ pub struct Theme {
 const GLOW_STRENGTH: f32 = 0.42;
 const BLOOM_STRENGTH: f32 = 0.13;
 
+/// A texture's pixels, size and wrapping, as uploads are shared by.
+type UploadKey = (u64, u32, u32, bool);
+
+thread_local! {
+    /// While a look is being built (see [`SharedUploads`]): what it has uploaded so far.
+    static SHARED: RefCell<Option<HashMap<UploadKey, TextureHandle>>> = const { RefCell::new(None) };
+}
+
+/// While it lives, a picture or font sheet uploaded again with the same pixels, size and
+/// wrapping gets the texture already uploaded. A look uses some pictures twice (a font for two
+/// faces, a sky in two layers), and with their HD copies each costs tens of megabytes.
+struct SharedUploads;
+
+impl SharedUploads {
+    fn begin() -> SharedUploads {
+        SHARED.with(|s| *s.borrow_mut() = Some(HashMap::new()));
+        SharedUploads
+    }
+}
+
+impl Drop for SharedUploads {
+    fn drop(&mut self) {
+        SHARED.with(|s| *s.borrow_mut() = None);
+    }
+}
+
 fn upload(
+    ctx: &egui::Context,
+    name: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    repeat: bool,
+) -> TextureHandle {
+    let key = (xxhash_rust::xxh3::xxh3_64(rgba), width, height, repeat);
+    if let Some(shared) = SHARED.with(|s| s.borrow().as_ref().and_then(|m| m.get(&key).cloned())) {
+        return shared;
+    }
+    let handle = upload_new(ctx, name, width, height, rgba, repeat);
+    SHARED.with(|s| {
+        if let Some(m) = s.borrow_mut().as_mut() {
+            m.insert(key, handle.clone());
+        }
+    });
+    handle
+}
+
+fn upload_new(
     ctx: &egui::Context,
     name: &str,
     width: u32,
@@ -304,24 +430,37 @@ fn upload_font(ctx: &egui::Context, mut font: BitmapFont) -> GameFont {
         .iter()
         .enumerate()
         .map(|(i, sheet)| {
-            upload(
-                ctx,
-                &format!("font:{}:{i}", font.name),
-                sheet.width,
-                sheet.height,
-                &sheet.rgba,
-                false,
-            )
+            let name = format!("font:{}:{i}", font.name);
+            upload(ctx, &name, sheet.width, sheet.height, &sheet.rgba, false)
+        })
+        .collect();
+    // Glyphs are placed by their cells on the original sheet; the HD copies cover the same
+    // area, so they only sharpen them.
+    let sharper = font
+        .sheets
+        .iter()
+        .enumerate()
+        .map(|(i, sheet)| match &sheet.hd {
+            Some((w, h, rgba)) => {
+                upload_sharper(ctx, &format!("font:{}:{i}", font.name), sheet.width, (*w, *h, rgba), false)
+            }
+            None => Vec::new(),
         })
         .collect();
     // The pixels live on the GPU now; keep only the sheet sizes.
     for sheet in &mut font.sheets {
         sheet.rgba = Vec::new();
+        sheet.hd = None;
     }
-    GameFont { font, textures }
+    GameFont { font, textures, sharper }
 }
 
+/// Uploads a picture (its HD copy, when it has one), keeping its own size for layout.
 fn upload_picture(ctx: &egui::Context, image: &Image, repeat: bool) -> Picture {
+    let sharper = match &image.hd {
+        Some(hd) => upload_sharper(ctx, &image.name, image.width, (hd.width, hd.height, &hd.rgba), repeat),
+        None => Vec::new(),
+    };
     Picture {
         texture: upload(
             ctx,
@@ -332,6 +471,7 @@ fn upload_picture(ctx: &egui::Context, image: &Image, repeat: bool) -> Picture {
             repeat,
         ),
         size: vec2(image.width as f32, image.height as f32),
+        sharper,
     }
 }
 
@@ -362,7 +502,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 fn textured(painter: &Painter, picture: &Picture, rect: Rect, uv: Rect, color: Color32) {
-    let mut mesh = Mesh::with_texture(picture.texture.id());
+    let mut mesh = Mesh::with_texture(picture.texture_for(painter, rect.width(), uv.width()));
     mesh.add_rect_with_uv(rect, uv, color);
     painter.add(Shape::mesh(mesh));
 }
@@ -427,6 +567,16 @@ fn cubic(x: f32) -> f32 {
 /// stretched over a whole window without blocks, and deepens its colours a little: the world
 /// map skies are made pale to sit behind the game's map.
 pub fn grade_sky(image: &Image, factor: u32) -> Image {
+    let mut graded = grade_texels(image, factor);
+    // The HD copy, graded the same way to the same size: it is already part of the way there,
+    // so it needs less enlarging and no guessing.
+    if let Some(hd) = image.hd.as_deref().filter(|_| factor % sb4_hd::SCALE == 0) {
+        graded.hd = Some(Box::new(grade_texels(hd, factor / sb4_hd::SCALE)));
+    }
+    graded
+}
+
+fn grade_texels(image: &Image, factor: u32) -> Image {
     let (w, h) = (image.width as usize, image.height as usize);
     let (ow, oh) = (w * factor as usize, h * factor as usize);
     let px = |x: isize, y: isize, c: usize| -> f32 {
@@ -470,6 +620,7 @@ pub fn grade_sky(image: &Image, factor: u32) -> Image {
         height: oh as u32,
         rgba,
         format: image.format,
+        hd: None,
     }
 }
 
@@ -499,6 +650,7 @@ impl Theme {
         if !assets.usable() {
             return None;
         }
+        let _shared = SharedUploads::begin();
         let max_side = ctx.input(|i| i.max_texture_side) as u32;
         let fits = |image: &Image| image.width <= max_side && image.height <= max_side;
         let picture = |image: &Option<Image>| -> Option<Picture> {
@@ -720,10 +872,12 @@ impl Theme {
         let scale = size / font.font.cell_height.max(1) as f32;
         let width = font.font.measure(text) as f32 * scale;
         let rect = align.anchor_size(pos, vec2(width, size));
+        let pixels = scale * painter.ctx().pixels_per_point();
         let new_meshes = || -> Vec<Mesh> {
             font.textures
                 .iter()
-                .map(|t| Mesh::with_texture(t.id()))
+                .zip(&font.sharper)
+                .map(|(t, sharper)| Mesh::with_texture(sharpest_for(t, sharper, pixels)))
                 .collect()
         };
         let mut meshes = new_meshes();
@@ -813,7 +967,9 @@ impl Theme {
                 (glyph.y + icons.font.cell_height) as f32 / sh,
             ),
         );
-        let mut mesh = Mesh::with_texture(texture.id());
+        let pixels = height * painter.ctx().pixels_per_point() / cell_h;
+        let sharper = icons.sharper.get(sheet)?;
+        let mut mesh = Mesh::with_texture(sharpest_for(texture, sharper, pixels));
         mesh.add_rect_with_uv(quad, uv, color);
         painter.add(Shape::mesh(mesh));
         Some(quad)
@@ -934,7 +1090,8 @@ impl Theme {
             (y0 + c, y1 - c, (ev, ev)),
             (y1 - c, y1, us(bottom, true)),
         ];
-        let mut mesh = Mesh::with_texture(piece.texture.id());
+        // A corner `c` across shows the whole corner picture.
+        let mut mesh = Mesh::with_texture(piece.texture_for(painter, c, 1.0));
         let mut add = |l: f32, r: f32, (u0, u1): (f32, f32), t: f32, b: f32, (v0, v1): (f32, f32)| {
             if r > l && b > t {
                 let at = Rect::from_min_max(pos2(l, t), pos2(r, b));
@@ -1084,7 +1241,7 @@ impl Theme {
                 [from, from, to, to],
             )
         };
-        let mut mesh = Mesh::with_texture(dot.texture.id());
+        let mut mesh = Mesh::with_texture(dot.texture_for(painter, rect.width(), uv.width()));
         quad4(&mut mesh, rect, uv, colors);
         painter.add(Shape::mesh(mesh));
     }
@@ -1115,7 +1272,7 @@ impl Theme {
         let (x0, x1, y0, y1) = (rect.left(), rect.right(), rect.top(), rect.bottom());
         let eu = 1.0 - 0.5 / piece.size.x.max(1.0);
         let ev = 1.0 - 0.5 / piece.size.y.max(1.0);
-        let mut mesh = Mesh::with_texture(piece.texture.id());
+        let mut mesh = Mesh::with_texture(piece.texture_for(painter, c, 1.0));
         let mut quad = |l: f32, t: f32, r: f32, b: f32, u0: f32, v0: f32, u1: f32, v1: f32| {
             if r > l && b > t {
                 mesh.add_rect_with_uv(
@@ -1408,6 +1565,22 @@ impl Theme {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_look_uploads_the_same_picture_once() {
+        let ctx = egui::Context::default();
+        let rgba = [10u8, 20, 30, 255].repeat(16);
+        let other = [10u8, 20, 31, 255].repeat(16);
+        let id = |rgba: &[u8], repeat| super::upload(&ctx, "t", 4, 4, rgba, repeat).id();
+        {
+            let _shared = super::SharedUploads::begin();
+            assert_eq!(id(&rgba, false), id(&rgba, false));
+            assert_ne!(id(&rgba, false), id(&other, false));
+            assert_ne!(id(&rgba, false), id(&rgba, true));
+        }
+        // Outside a look being built, nothing is shared (or kept alive).
+        assert_ne!(id(&rgba, false), id(&rgba, false));
+    }
+
     use super::*;
 
     #[test]
@@ -1450,6 +1623,7 @@ mod tests {
             height: h,
             rgba,
             format: crate::formats::gxtex::RGBA8,
+            hd: None,
         };
         let big = grade_sky(&image, 4);
         assert_eq!((big.width, big.height), (32, 16));

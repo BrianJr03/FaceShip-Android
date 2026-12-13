@@ -535,7 +535,8 @@ fn is_colour(format: u32) -> bool {
 /// any colour. Other pictures are returned unchanged.
 fn as_mask(mut image: Image) -> Image {
     if matches!(image.format, gxtex::I4 | gxtex::I8) {
-        for px in image.rgba.chunks_exact_mut(4) {
+        let hd = image.hd.as_mut().map(|hd| hd.rgba.chunks_exact_mut(4)).into_iter().flatten();
+        for px in image.rgba.chunks_exact_mut(4).chain(hd) {
             px[0] = 255;
             px[1] = 255;
             px[2] = 255;

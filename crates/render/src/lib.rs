@@ -4,10 +4,12 @@
 //! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback.
 
 mod gpu;
+mod hd;
 mod interpolate;
 #[cfg(windows)]
 mod placement;
 mod renderer;
+mod stats;
 #[cfg(windows)]
 mod window;
 

@@ -359,6 +359,11 @@ impl CommandStream {
         self.sink = Some(sink);
     }
 
+    /// Shows the HD texture pack's copies, for the textures whose keys are given, or none.
+    pub fn set_hd_pack(&mut self, keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
+        self.textures.set_hd_pack(keys);
+    }
+
     /// Size in bytes of one vertex for vertex format `vat`, from the current descriptors.
     pub fn vertex_size(&self, vat: usize) -> u32 {
         Loader::new(&self.cp, vat).size as u32
@@ -654,14 +659,17 @@ impl CommandStream {
                 used |= 1 << (order & 7);
             }
         }
-        let indirect = ((gen_mode >> 16) & 7) as usize;
-        for i in 0..indirect.min(4) {
-            used |= 1 << ((self.bp[bp::IND_ORDER] >> (6 * i)) & 7);
-        }
-        used
+        used | self.indirect_texture_maps()
     }
 
-    fn bind_texture(&mut self, map: usize, mem: Mem) -> TextureBinding {
+    /// Texture units the current indirect stages read offsets from.
+    fn indirect_texture_maps(&self) -> u8 {
+        let indirect = ((self.bp[bp::GEN_MODE] >> 16) & 7) as usize;
+        (0..indirect.min(4)).fold(0, |used, i| used | 1 << ((self.bp[bp::IND_ORDER] >> (6 * i)) & 7))
+    }
+
+    /// The texture in unit `map`; with `hd`, the HD pack's copy where it has one.
+    fn bind_texture(&mut self, map: usize, mem: Mem, hd: bool) -> TextureBinding {
         let (bank, unit) = if map < 4 { (0x80, map) } else { (0xA0, map - 4) };
         let mode0 = self.bp[bank + unit];
         let mode1 = self.bp[bank + 4 + unit];
@@ -697,7 +705,7 @@ impl CommandStream {
             (&[][..], 0)
         };
         let key = TextureKey { address, width, height, format: fmt, levels, tlut: tlut_key };
-        let id = self.textures.resolve(key, data, palette, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
+        let id = self.textures.resolve(key, data, palette, hd, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
         binding(id)
     }
 
@@ -737,9 +745,11 @@ impl CommandStream {
         let state = self.render_state();
         let mut textures = [TextureBinding::default(); 8];
         let used = self.used_texture_maps();
+        // HD copies only stand in for colours: indirect offsets and depth values stay exact.
+        let exact = if state.depth_from_texture { 0xFF } else { self.indirect_texture_maps() };
         for (map, binding) in textures.iter_mut().enumerate() {
             if used & (1 << map) != 0 {
-                *binding = self.bind_texture(map, mem);
+                *binding = self.bind_texture(map, mem, exact & (1 << map) == 0);
             }
         }
         if self.tracing() {

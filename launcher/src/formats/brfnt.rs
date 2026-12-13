@@ -28,6 +28,8 @@ pub struct Sheet {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The HD texture pack's sharper copy, drawn in its place: its width, height and pixels.
+    pub hd: Option<(u32, u32, Vec<u8>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,8 +122,10 @@ pub fn decode(data: &[u8], name: &str) -> Option<BitmapFont> {
     for i in 0..sheet_count {
         let bytes = data.get(sheet_data.checked_add(i.checked_mul(sheet_size)?)?..)?;
         let mut rgba = gxtex::decode(sheet_format, sheet_width, sheet_height, bytes, None)?;
+        let mut hd = super::hd::copy_of(sheet_format, sheet_width, sheet_height, bytes);
         if matches!(sheet_format, gxtex::I4 | gxtex::I8) {
-            for px in rgba.chunks_exact_mut(4) {
+            let hd_pixels = hd.as_mut().map(|(_, _, p)| p.chunks_exact_mut(4)).into_iter().flatten();
+            for px in rgba.chunks_exact_mut(4).chain(hd_pixels) {
                 px[0] = 255;
                 px[1] = 255;
                 px[2] = 255;
@@ -131,6 +135,7 @@ pub fn decode(data: &[u8], name: &str) -> Option<BitmapFont> {
             width: sheet_width,
             height: sheet_height,
             rgba,
+            hd,
         });
     }
     let cells_per_sheet = cells_per_row * cells_per_column;

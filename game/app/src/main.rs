@@ -91,6 +91,10 @@ fn parse_options() -> Result<Options, String> {
             frame_cap: sb4_settings::FramerateCap::Uncapped,
             frame_cap_custom: 144,
             dump: None,
+            hd_pack: None,
+            frame_log: None,
+            pipeline_cache: None,
+            covers_monitor: false,
         },
         scale: None,
         vk_validation: false,
@@ -136,6 +140,7 @@ fn parse_options() -> Result<Options, String> {
                 dump_blend = Some(t.ok_or(format!("--dump-blend takes a share from 0 to 1, not {text}"))?);
             }
             "--vk-validation" => options.vk_validation = true,
+            "--frame-log" => options.render.frame_log = Some(PathBuf::from(value()?)),
             "--trace-gx" => options.trace_gx = Some(parse_frames(&value()?).map_err(|e| format!("--trace-gx {e}"))?),
             "--aspect" => options.aspect = Some(parse_aspect(&value()?)?),
             "--window" => {
@@ -351,6 +356,26 @@ fn find_disc(given: Option<&Path>, game: &sb4_settings::GameSettings) -> Result<
     ))
 }
 
+/// A finished HD texture pack and the keys of the textures it has: `hd/pack` in this checkout,
+/// else `hd/pack` beside this program.
+fn find_hd_pack() -> Option<(PathBuf, std::collections::HashSet<u64>)> {
+    let places = [
+        checkout_game_dir().and_then(|game| Some(sb4_hd::pack_dir_in_checkout(game.parent()?))),
+        std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::pack_dir_in_checkout(exe.parent()?))),
+    ];
+    let dir = places.into_iter().flatten().find(|dir| sb4_hd::is_complete(dir))?;
+    let keys = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let hex = name.to_str()?.strip_suffix(".dds")?;
+            (hex.len() == 16).then(|| u64::from_str_radix(hex, 16).ok()).flatten()
+        })
+        .collect();
+    Some((dir, keys))
+}
+
 /// The console's internal storage (saves): `--nand`, else `game/nand` in this checkout (where
 /// runs from `game/` have always kept it), else `nand` beside this program.
 fn find_nand(given: Option<PathBuf>) -> PathBuf {
@@ -410,7 +435,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-blend <0-1>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-blend <0-1>]] [--vk-validation] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -524,6 +549,16 @@ fn main() -> ExitCode {
         _ => Some(f64::from(settings.display.aspect(1, 1))),
     });
 
+    // The HD texture pack, when the settings want it and `sb4 build` has made it.
+    let hd_pack = if options.headless || !settings.graphics.hd_textures { None } else { find_hd_pack() };
+    match &hd_pack {
+        Some((dir, keys)) => eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display()),
+        None if settings.graphics.hd_textures && !options.headless => {
+            eprintln!("HD texture pack: none built (run `sb4 build` or `sb4 hd-pack`); showing the game's own textures")
+        }
+        None => {}
+    }
+
     // The window belongs to this (the process's main) thread; the guest runs on its own.
     let display = if options.headless {
         None
@@ -540,6 +575,13 @@ fn main() -> ExitCode {
                 interpolate: settings.graphics.frame_interpolation,
                 frame_cap: settings.graphics.framerate_cap,
                 frame_cap_custom: settings.graphics.framerate_custom,
+                hd_pack: hd_pack.as_ref().map(|(dir, _)| dir.clone()),
+                // Compiled pipelines are kept beside the settings, for the next start.
+                pipeline_cache: Some(match options.settings.as_deref().and_then(Path::parent) {
+                    Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+                    Some(_) => PathBuf::from("."),
+                    None => sb4_settings::Settings::default_dir(),
+                }),
                 ..options.render.clone()
             },
             aspect_from_window: fixed_aspect.is_none(),
@@ -556,8 +598,12 @@ fn main() -> ExitCode {
         };
         match sb4_render::create(render_options) {
             Ok((display, mut sink)) => {
-                sb4_hw::set_frame_sink(Box::new(move |frame| {
+                if let Some((_, keys)) = hd_pack {
+                    sb4_hw::set_hd_pack(Some(Arc::new(keys)));
+                }
+                sb4_hw::set_frame_sink(Box::new(move |mut frame| {
                     shown.store(frame.number, Ordering::Relaxed);
+                    frame.due = sb4_hw::next_field();
                     sink(frame)
                 }));
                 if let Some(frames) = options.trace_gx.clone() {

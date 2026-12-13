@@ -70,6 +70,7 @@ fn overrides_for(state: &State) -> ThemeOverrides {
 /// Reads the look from the game folder in the settings, starting with the music the player
 /// chose. `None` when there is no game there.
 fn load_look(state: &State) -> Option<ThemeAssets> {
+    state.use_hd_pack();
     let game = state
         .settings
         .game
@@ -303,6 +304,7 @@ impl LauncherApp {
         };
         let overrides = overrides_for(&self.state);
         let track = self.state.settings.launcher.music_track.clone();
+        self.state.use_hd_pack();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(assets::load_with_music(&game, &overrides, &track));
@@ -698,6 +700,17 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
         }
     }
 }
+
+/// Returns once the desktop has shown its next refresh.
+#[cfg(windows)]
+fn wait_for_refresh() {
+    // Fails at once only where the desktop does not compose, which Windows 8 and later always do.
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+}
+
+/// Elsewhere vsync is left to do it.
+#[cfg(not(windows))]
+fn wait_for_refresh() {}
 
 /// Asks Windows to round the window's corners, to draw its one-pixel edge in the logo's orange,
 /// and to keep the window's shadow (which needs its frame reaching one pixel into the window).
@@ -1113,9 +1126,18 @@ impl eframe::App for LauncherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The sky and the prompts animate, so draw continuously.
-        ctx.request_repaint();
+        // The sky and the prompts animate, so draw continuously; minimised (behind the game,
+        // say), nothing shows, so only look now and then (the game's end, the next track).
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else {
+            // A driver setting can override vsync and present at once, which drew thousands of
+            // frames a second: wait for the desktop's next refresh instead.
+            wait_for_refresh();
+            ctx.request_repaint();
+        }
         self.frame += 1;
+        crate::ui::theme::show_hd(self.state.settings.graphics.hd_textures);
         let now = ctx.input(|i| i.time);
 
         self.poll_jobs(ctx, now);

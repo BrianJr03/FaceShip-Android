@@ -59,6 +59,7 @@ fn decode_one(data: &[u8], entry: usize) -> Option<Image> {
         height,
         rgba,
         format,
+        hd: Image::hd_copy(format, width, height, pixels),
     })
 }
 

@@ -1,0 +1,10 @@
+[package]
+name = "sb4-hd"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "The HD texture pack: texture keys and the DDS files the upscaled textures are stored in"
+
+[dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+bcdec_rs = "0.2"

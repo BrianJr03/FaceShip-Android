@@ -214,6 +214,9 @@ pub struct TextureUpload {
     pub height: u32,
     pub levels: u32,
     pub rgba: Vec<u8>,
+    /// The HD texture pack's copy to show in its place once it is loaded: its key in the pack
+    /// (see `sb4_hd::texture_key`). `rgba` is shown until then, and if it cannot be loaded.
+    pub hd: Option<u64>,
 }
 
 /// Everything the renderer needs for one frame, in submission order.
@@ -230,6 +233,9 @@ pub struct Frame {
     pub evictions: Vec<u64>,
     /// Sequence number, counting from 1.
     pub number: u64,
+    /// When the console would first show it (the start of the display's next field when the
+    /// game finished it), if known.
+    pub due: Option<std::time::Instant>,
 }
 
 impl Frame {

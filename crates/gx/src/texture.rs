@@ -2,7 +2,8 @@
 //! decodes a texture again when its bytes change.
 
 use crate::frame::TextureUpload;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub mod format {
     pub const I4: u32 = 0x0;
@@ -204,7 +205,11 @@ pub struct TextureKey {
 
 struct Entry {
     hash: u64,
-    id: u64,
+    /// The renderer's ids for the texture as the game made it and for its HD copy, each made
+    /// the first time it is asked for.
+    ids: [Option<u64>; 2],
+    /// The HD pack's key for these bytes, when the pack has a copy.
+    hd_key: Option<u64>,
     /// Frame the contents were last checked in.
     checked: u64,
     /// Frame the texture was last bound in.
@@ -231,51 +236,90 @@ pub fn hash_bytes(data: &[u8], seed: u64) -> u64 {
 pub struct TextureCache {
     entries: HashMap<TextureKey, Entry>,
     next_id: u64,
+    /// The keys of the textures the HD pack has, when it is used.
+    hd_pack: Option<Arc<HashSet<u64>>>,
+}
+
+/// Decodes every level of a texture for the renderer.
+fn decode_upload(id: u64, key: &TextureKey, data: &[u8], palette: &[u8], hd: Option<u64>) -> TextureUpload {
+    let mut rgba = Vec::new();
+    let mut offset = 0usize;
+    for level in 0..key.levels {
+        let (w, h) = ((key.width >> level).max(1), (key.height >> level).max(1));
+        let size = level_size(key.format, w, h) as usize;
+        let src = data.get(offset..offset + size).unwrap_or(&[]);
+        decode_level(key.format, w, h, src, palette, key.tlut >> 16, &mut rgba);
+        offset += size;
+    }
+    TextureUpload { id, width: key.width, height: key.height, levels: key.levels, rgba, hd }
 }
 
 /// Frames a texture may go unused before the renderer is told to drop it.
 const KEEP_FRAMES: u64 = 600;
 
 impl TextureCache {
+    /// Uses the HD texture pack holding these keys, or none.
+    pub fn set_hd_pack(&mut self, keys: Option<Arc<HashSet<u64>>>) {
+        self.hd_pack = keys;
+    }
+
+    /// The HD pack's key for a texture, when the pack has it.
+    fn hd_key(&self, key: &TextureKey, data: &[u8]) -> Option<u64> {
+        let pack = self.hd_pack.as_ref()?;
+        // The pack keys paletted textures by the palette stored with them, which TMEM does not
+        // keep apart; and the game has none.
+        if is_paletted(key.format) {
+            return None;
+        }
+        let base = data.get(..level_size(key.format, key.width, key.height) as usize)?;
+        let k = sb4_hd::texture_key(key.format, key.width, key.height, base, None);
+        pack.contains(&k).then_some(k)
+    }
+
     /// The renderer's id for this texture, decoding it into `uploads` if it is new or changed.
-    /// `data` holds every mip level; `palette` the TLUT bytes for paletted formats.
+    /// `data` holds every mip level; `palette` the TLUT bytes for paletted formats. With `hd`,
+    /// the id is that of the HD pack's copy, when the pack has one.
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         &mut self,
         key: TextureKey,
         data: &[u8],
         palette: &[u8],
+        hd: bool,
         frame: u64,
         uploads: &mut Vec<TextureUpload>,
         evictions: &mut Vec<u64>,
     ) -> u64 {
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = frame;
-            if e.checked == frame {
-                return e.id;
+            let changed = e.checked != frame && {
+                e.checked = frame;
+                hash_bytes(data, hash_bytes(palette, 0)) != e.hash
+            };
+            if !changed {
+                let variant = usize::from(hd && e.hd_key.is_some());
+                if let Some(id) = e.ids[variant] {
+                    return id;
+                }
+                self.next_id += 1;
+                let id = self.next_id;
+                e.ids[variant] = Some(id);
+                uploads.push(decode_upload(id, &key, data, palette, e.hd_key.filter(|_| variant == 1)));
+                return id;
             }
-            e.checked = frame;
-            let hash = hash_bytes(data, hash_bytes(palette, 0));
-            if hash == e.hash {
-                return e.id;
-            }
-            evictions.push(e.id);
+            evictions.extend(e.ids.iter().flatten());
             self.entries.remove(&key);
         }
 
         self.next_id += 1;
         let id = self.next_id;
         let hash = hash_bytes(data, hash_bytes(palette, 0));
-        let mut rgba = Vec::new();
-        let mut offset = 0usize;
-        for level in 0..key.levels {
-            let (w, h) = ((key.width >> level).max(1), (key.height >> level).max(1));
-            let size = level_size(key.format, w, h) as usize;
-            let src = data.get(offset..offset + size).unwrap_or(&[]);
-            decode_level(key.format, w, h, src, palette, key.tlut >> 16, &mut rgba);
-            offset += size;
-        }
-        uploads.push(TextureUpload { id, width: key.width, height: key.height, levels: key.levels, rgba });
-        self.entries.insert(key, Entry { hash, id, checked: frame, used: frame });
+        let hd_key = self.hd_key(&key, data);
+        let variant = usize::from(hd && hd_key.is_some());
+        let mut ids = [None; 2];
+        ids[variant] = Some(id);
+        uploads.push(decode_upload(id, &key, data, palette, hd_key.filter(|_| variant == 1)));
+        self.entries.insert(key, Entry { hash, ids, hd_key, checked: frame, used: frame });
         id
     }
 
@@ -284,7 +328,7 @@ impl TextureCache {
         self.entries.retain(|_, e| {
             let keep = frame.saturating_sub(e.used) < KEEP_FRAMES;
             if !keep {
-                evictions.push(e.id);
+                evictions.extend(e.ids.iter().flatten());
             }
             keep
         });
@@ -354,12 +398,34 @@ mod tests {
         let key = TextureKey { address: 0x1000, width: 4, height: 4, format: format::I8, levels: 1, tlut: 0 };
         let (mut up, mut ev) = (Vec::new(), Vec::new());
         let data = vec![1u8; 32];
-        let a = cache.resolve(key, &data, &[], 1, &mut up, &mut ev);
-        let b = cache.resolve(key, &data, &[], 2, &mut up, &mut ev);
+        let a = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        let b = cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev);
         assert_eq!((a, up.len()), (b, 1));
         let changed = vec![2u8; 32];
-        let c = cache.resolve(key, &changed, &[], 3, &mut up, &mut ev);
+        let c = cache.resolve(key, &changed, &[], false, 3, &mut up, &mut ev);
         assert_ne!(a, c);
         assert_eq!(ev, vec![a]);
+    }
+
+    #[test]
+    fn hd_copies_have_their_own_id() {
+        let key = TextureKey { address: 0x1000, width: 4, height: 4, format: format::I8, levels: 1, tlut: 0 };
+        let data = vec![1u8; 32];
+        let hd_key = sb4_hd::texture_key(format::I8, 4, 4, &data, None);
+        let mut cache = TextureCache::default();
+        cache.set_hd_pack(Some(Arc::new(HashSet::from([hd_key]))));
+        let (mut up, mut ev) = (Vec::new(), Vec::new());
+        // The same texture as an indirect map (exact) and as a colour map (HD) in one frame.
+        let exact = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        let hd = cache.resolve(key, &data, &[], true, 1, &mut up, &mut ev);
+        assert_ne!(exact, hd);
+        assert_eq!(up.iter().map(|u| u.hd).collect::<Vec<_>>(), vec![None, Some(hd_key)]);
+        assert_eq!(up[1].rgba, up[0].rgba, "the HD upload carries the original to show until loaded");
+        assert_eq!(cache.resolve(key, &data, &[], true, 2, &mut up, &mut ev), hd);
+        // Changed bytes drop both; a texture the pack lacks gets no HD id.
+        let other = cache.resolve(key, &[2u8; 32], &[], true, 3, &mut up, &mut ev);
+        assert_eq!(ev, vec![exact, hd]);
+        assert_eq!(up.last().map(|u| (u.id, u.hd)), Some((other, None)));
+        assert_eq!(cache.resolve(key, &[2u8; 32], &[], false, 3, &mut up, &mut ev), other);
     }
 }

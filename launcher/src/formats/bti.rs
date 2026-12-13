@@ -33,6 +33,7 @@ fn decode_at(data: &[u8], header: usize) -> Option<Image> {
         height,
         rgba,
         format,
+        hd: Image::hd_copy(format, width, height, pixels),
     })
 }
 

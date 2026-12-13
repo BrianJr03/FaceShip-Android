@@ -6,10 +6,12 @@
 //!
 //! Between game frames the message loop draws frames of its own (see [`crate::interpolate`]):
 //! the latest game frame, its transforms blended from the frame before by how far the time has
-//! come towards the next one. A game frame is shown in full one game frame after it arrives,
-//! so the picture runs that much behind the game. They are drawn as fast as the screen takes
-//! them (vsync: also capped just above the refresh rate, as some drivers present faster), or
-//! up to the frame-rate cap, or as fast as they can be.
+//! come towards the next one. A game frame is shown in full one game frame after it starts to
+//! be drawn, so the picture runs that much behind the game. It starts at a steady time before
+//! the console would show it, not when it comes: the game finishes some frames sooner than
+//! others, and the console's display, not the game, sets the pace it is seen at. They are drawn
+//! as fast as the screen takes them (vsync: also capped just above the refresh rate, as some
+//! drivers present faster), or up to the frame-rate cap, or as fast as they can be.
 
 use crate::interpolate::Pairing;
 use crate::renderer::Renderer;
@@ -18,6 +20,7 @@ use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
 use sb4_settings::{FramerateCap, WindowMode};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
@@ -59,9 +62,18 @@ struct Pace {
     before: Option<Frame>,
     current: Option<Frame>,
     pairing: Option<Pairing>,
-    /// When `current` arrived, and the time between game frames (a running average), in seconds.
+    /// When drawing towards `current` started, and the time between it and the frame before
+    /// (the console's, or a running average), in seconds.
     arrived: Instant,
     period: f64,
+    /// When the console would show `current`.
+    current_due: Option<Instant>,
+    /// A game frame that came before its time to start (see [`Pace::start_time`]): the frame,
+    /// that time and when it came.
+    held: Option<(Frame, Instant, Instant)>,
+    /// How long before the console would show them the latest game frames came, in seconds
+    /// (negative: after).
+    leads: VecDeque<f64>,
     /// `current` has been shown in full: nothing to draw until the next game frame.
     settled: bool,
     /// `current` was last drawn as the game made it (shown or not), not blended: its
@@ -79,6 +91,27 @@ struct Pace {
 }
 
 impl Pace {
+    /// When to start drawing towards `frame`, which came at `received`: as long before the
+    /// console would show it as nearly all the latest frames came, so that the game finishing
+    /// some frames sooner than others does not make the picture move unevenly; at once if it
+    /// came later than that.
+    fn start_time(&mut self, frame: &Frame, received: Instant) -> Instant {
+        let (Some(due), None) = (frame.due, self.fixed) else { return received };
+        let lead = match due.checked_duration_since(received) {
+            Some(early) => early.as_secs_f64(),
+            None => -received.duration_since(due).as_secs_f64(),
+        };
+        if self.leads.len() >= LEAD_SAMPLES {
+            self.leads.pop_front();
+        }
+        self.leads.push_back(lead);
+        let mut sorted: Vec<f64> = self.leads.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        let usual = sorted[((sorted.len() - 1) as f64 * LEAD_SHARE) as usize].clamp(-MAX_PERIOD, MAX_PERIOD);
+        let start = if usual >= 0.0 { due.checked_sub(Duration::from_secs_f64(usual)) } else { Some(due + Duration::from_secs_f64(-usual)) };
+        start.map_or(received, |s| s.max(received))
+    }
+
     /// A frame was shown: the next may be one interval of the cap after this one was due, so
     /// waking a little late does not lower the frame rate; after a stall it starts afresh.
     fn shown_now(&mut self) {
@@ -98,6 +131,11 @@ const VSYNC_MARGIN: f64 = 1.02;
 
 /// The time between game frames to start from: the console's 60 a second.
 const GAME_PERIOD: f64 = 1.0 / 60.0;
+
+/// Game frames start this share of the latest ones later than they came (see
+/// [`Pace::start_time`]), counting this many.
+const LEAD_SHARE: f64 = 0.05;
+const LEAD_SAMPLES: usize = 120;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -168,7 +206,27 @@ impl App {
     /// Draws every frame the game has queued, at least once each, in order, and shows it if
     /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
-        while let Ok(frame) = self.frames.try_recv() {
+        loop {
+            let (frame, start, received) = match self.pace.held.take() {
+                Some(held) => held,
+                None => match self.frames.try_recv() {
+                    Ok(frame) => {
+                        let received = Instant::now();
+                        let start = self.pace.start_time(&frame, received);
+                        (frame, start, received)
+                    }
+                    Err(_) => break,
+                },
+            };
+            // Until it is time to start towards the next frame, the one shown now goes on; not in
+            // a modal loop (moving, sizing, a menu), where nothing would take it when its time
+            // came.
+            let pace = &self.pace;
+            let modal = MODAL.with(|m| m.get());
+            if pace.interpolate && pace.current.is_some() && !pace.split && !modal && shows(&frame) && start > Instant::now() {
+                self.pace.held = Some((frame, start, received));
+                break;
+            }
             // The frame before is drawn as the game made it before the next, shown or not: the
             // next may read its framebuffer copies.
             if !self.pace.exact {
@@ -176,24 +234,41 @@ impl App {
             }
             let pace = &mut self.pace;
             if !pace.interpolate || !shows(&frame) || pace.split {
+                self.renderer.log_arrival(&frame, received, Duration::ZERO);
+                let pace = &mut self.pace;
                 pace.split = !shows(&frame) && !frame.commands.is_empty();
                 (pace.before, pace.current, pace.pairing) = (None, None, None);
+                pace.current_due = None;
                 let show = self.due().is_none();
                 self.draw(&frame, show);
                 continue;
             }
-            let now = Instant::now();
-            pace.before = pace.current.take().inspect(|_| {
-                // A stall (loading) says nothing about the game's pace, and frames that come
-                // together after one say little.
-                let gap = now.duration_since(pace.arrived).as_secs_f64();
-                if gap < MAX_PERIOD {
-                    pace.period = 0.9 * pace.period + 0.1 * gap.clamp(MIN_PERIOD, MAX_PERIOD);
+            pace.before = pace.current.take();
+            if pace.before.is_some() {
+                let shown_apart = match (frame.due, pace.current_due) {
+                    (Some(due), Some(before)) => due.checked_duration_since(before).map(|d| d.as_secs_f64()),
+                    _ => None,
+                };
+                match shown_apart {
+                    // The console shows them this far apart: the frames between go at its pace.
+                    Some(gap) if gap > 0.0 && gap < MAX_PERIOD => pace.period = gap.max(MIN_PERIOD),
+                    // A stall (loading) says nothing about the game's pace, and frames that come
+                    // together after one say little.
+                    _ => {
+                        let gap = start.saturating_duration_since(pace.arrived).as_secs_f64();
+                        if gap < MAX_PERIOD {
+                            pace.period = 0.9 * pace.period + 0.1 * gap.clamp(MIN_PERIOD, MAX_PERIOD);
+                        }
+                    }
                 }
-            });
+            }
+            pace.current_due = frame.due;
+            let pairing = Instant::now();
             pace.pairing = pace.before.as_ref().map(|before| Pairing::new(before, &frame));
+            self.renderer.log_arrival(&frame, received, pairing.elapsed());
+            let pace = &mut self.pace;
             pace.current = Some(frame);
-            pace.arrived = now;
+            pace.arrived = start;
             pace.settled = false;
             pace.exact = false;
             if self.due().is_none() {
@@ -238,7 +313,9 @@ impl App {
         pace.exact = t >= 1.0;
         let result = if t < 1.0 {
             let (Some(before), Some(pairing)) = (&pace.before, &pace.pairing) else { return };
+            let blending = Instant::now();
             pairing.blend(before, current, t, &mut pace.extra, &mut pace.blocks);
+            self.renderer.log_blend(blending.elapsed(), t);
             self.renderer.render_blended(current, Some((&pace.extra, &pace.blocks)), true)
         } else {
             pace.settled = true;
@@ -264,12 +341,18 @@ impl App {
     /// Draws the next frame between game frames if one is due. Returns how long to wait for
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
+        // A game frame waiting for its time to start is taken when that comes.
+        let held = self.pace.held.as_ref().map(|(_, start, _)| start.saturating_duration_since(Instant::now()));
+        if held == Some(Duration::ZERO) {
+            self.draw_pending();
+            return Some(Duration::ZERO);
+        }
         let pace = &self.pace;
         if pace.current.is_none() || pace.settled || unsafe { IsIconic(self.hwnd) } != 0 {
-            return None;
+            return held;
         }
         if let Some(wait) = self.due() {
-            return Some(wait);
+            return Some(held.map_or(wait, |h| h.min(wait)));
         }
         self.draw_current(true);
         self.update_title();
@@ -301,6 +384,9 @@ thread_local! {
     static MOUSE_HELD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// A leave notification has been requested for the cursor.
     static TRACKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Windows runs a modal loop of its own (moving or sizing the window, a menu): the message
+    /// loop's ticks do not run.
+    static MODAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Client-area pixel → picture coordinates (x right, y down, -1 to 1 across the picture).
@@ -432,6 +518,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             0
         }
         WM_ERASEBKGND => 1,
+        WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
+            MODAL.with(|m| m.set(true));
+            with_app(App::draw_pending);
+            0
+        }
+        WM_EXITSIZEMOVE | WM_EXITMENULOOP => {
+            MODAL.with(|m| m.set(false));
+            0
+        }
         // Fullscreen gives the desktop its display mode back while the game is in the
         // background, and takes its own again on return.
         WM_ACTIVATEAPP if placement::is_fullscreen() => {
@@ -541,6 +636,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
 
         let size = client_size(hwnd);
         let mut settings = options.settings.clone();
+        settings.covers_monitor = !framed;
         if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
             settings.aspect = f64::from(size.0) / f64::from(size.1);
         }
@@ -570,6 +666,9 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             pairing: None,
             arrived: Instant::now(),
             period: GAME_PERIOD,
+            current_due: None,
+            held: None,
+            leads: VecDeque::with_capacity(LEAD_SAMPLES),
             settled: true,
             exact: true,
             fixed: settings.dump.as_ref().and_then(|d| d.blend),

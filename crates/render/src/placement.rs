@@ -32,7 +32,7 @@ pub struct Monitor {
 static FULLSCREEN: Mutex<Option<(Monitor, DevMode, bool)>> = Mutex::new(None);
 
 /// A display mode to ask for.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct DevMode {
     width: u32,
     height: u32,
@@ -103,12 +103,17 @@ pub fn chosen_monitor(display: &DisplaySettings) -> Option<Monitor> {
 
 /// The monitor's refresh rate in Hz, as it is set now; `None` if the system does not say.
 pub fn refresh_rate(monitor: &Monitor) -> Option<u32> {
+    current_mode(&monitor.device).map(|m| m.refresh).filter(|&hz| hz > 1)
+}
+
+/// The mode `device` is in now.
+fn current_mode(device: &[u16; 32]) -> Option<DevMode> {
     // SAFETY: DEVMODEW is plain data; `dmSize` tells the system its size.
     let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
     dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
     // SAFETY: `device` is NUL-terminated (from the system); `dm` is a valid out-parameter.
-    let ok = unsafe { EnumDisplaySettingsW(monitor.device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0;
-    (ok && dm.dmDisplayFrequency > 1).then_some(dm.dmDisplayFrequency)
+    let ok = unsafe { EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0;
+    ok.then_some(DevMode { width: dm.dmPelsWidth, height: dm.dmPelsHeight, refresh: dm.dmDisplayFrequency })
 }
 
 /// Switches `device` to `mode`; whether it took it. CDS_FULLSCREEN makes the change temporary:
@@ -140,11 +145,29 @@ fn area_now(monitor: &Monitor) -> Option<RECT> {
     monitors().into_iter().find(|m| name(&m.device) == name(&monitor.device)).map(|m| m.area)
 }
 
-/// For fullscreen: switches `monitor` to the settings' resolution and refresh rate and returns
-/// its area afterwards. `None` if the monitor would not take the mode (then nothing changed).
+/// For fullscreen: switches `monitor` to the settings' resolution and refresh rate (the one it
+/// has now, if they say none) and returns its area afterwards. `None` if the monitor would not
+/// take the mode (then nothing changed). A mode the monitor is in already is left as it is:
+/// switching to it would black the screen out for nothing, at the start and at every return
+/// from the background.
 pub fn enter_fullscreen(monitor: &Monitor, display: &DisplaySettings) -> Option<RECT> {
-    let mode = DevMode { width: display.width, height: display.height, refresh: display.refresh_rate };
-    if !set_mode(&monitor.device, mode) {
+    let current = current_mode(&monitor.device);
+    let mut mode = DevMode { width: display.width, height: display.height, refresh: display.refresh_rate };
+    if mode.refresh == 0
+        && let Some(now) = current
+    {
+        mode.refresh = now.refresh;
+    }
+    if current == Some(mode) {
+        return Some(monitor.area);
+    }
+    // A refresh rate the settings left open that the new resolution lacks: the system's choice.
+    let taken = set_mode(&monitor.device, mode)
+        || (display.refresh_rate == 0 && {
+            mode.refresh = 0;
+            set_mode(&monitor.device, mode)
+        });
+    if !taken {
         eprintln!("[window] {} would not switch to {}x{}: using borderless", name(&monitor.device), mode.width, mode.height);
         return None;
     }
@@ -170,7 +193,8 @@ pub fn fullscreen_active(active: bool) -> Option<RECT> {
     None
 }
 
-/// Whether the window is fullscreen (with its own display mode).
+/// Whether the window is fullscreen with a display mode of its own (one the desktop did not
+/// have).
 pub fn is_fullscreen() -> bool {
     FULLSCREEN.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }

@@ -173,8 +173,11 @@ port widens the game by changing that one number rather than every projection:
   turned more than about 37°) is shown as it is; when most matched draws jump, it is a camera
   cut and nothing is blended. Draws without a partner are shown as they are, so nothing
   disappears.
-- Timing: the share of the way is the time since the game frame arrived over the measured
-  time between game frames. Frames are drawn as fast as they can be, at the frame-rate cap
+- Timing: each game frame carries when the console would show it, the next field after the
+  game finished it. The window starts towards a game frame as long before that time as 95% of
+  the last 120 frames arrived ahead of it, holding one that comes earlier, and the share of the
+  way is the time since that start over the console's time between the two frames. Frames are
+  drawn as fast as they can be, at the frame-rate cap
   (the monitor's refresh rate or a custom number; a frame missed by waking late does not lower
   the rate), or with vsync at the screen's rate: FIFO presentation, each frame waiting until the
   one before is on screen where the GPU offers present wait, and a cap 2% over the refresh
@@ -185,8 +188,78 @@ port widens the game by changing that one number rather than every projection:
   the first time: its first copy into a texture goes into a second image kept for that
   texture, and until a drawing has made that copy, its draws read the image as it was.
 - Costs on an RTX 5090: about 6 µs to blend a frame, 50 µs to pair one game frame with the
-  next, 0.1 ms to record a frame; uncapped, about 560 frames a second in the 3D prologue at
-  21:9 with 4× MSAA, the limit being the driver's presentation.
+  next, 0.1 ms to record a frame; uncapped frame rates are under *Performance*, the limit
+  being the driver's presentation.
+
+## Performance
+
+Measured with `--frame-log <file>`: one row per window frame (CPU, GPU-timestamp, present and
+wait times, what was drawn and uploaded), one per game frame, and GPU memory, working set and
+CPU use every 250 ms. The route is scripted: title and file select, the story intro, and a
+minute of the first level. Windowed 1920×1080, 21:9, 4× MSAA, uncapped, interpolation on, RTX
+5090. Pictures are checked by dumping every 30th frame (`--dump-frames`, exact and with
+`--dump-blend 0.5`) and comparing them pixel by pixel with the build before.
+
+- **Pipelines**: the pipelines the game used are listed in `pipelines.txt`, and the driver's
+  compiled pipelines are kept in `pipelines.bin`, both beside the settings file. At start a
+  thread makes the listed ones while the game boots, so no draw waits for a compile the first
+  time its blend state is seen. Both files are written again only when something changed.
+- **Per draw**: viewport, scissor, cull mode, depth state and line width are set only when they
+  change. The pipeline is looked up only when its key changes.
+- **Blending**: the words a blended frame mixes (matrix rows, normals, light placement, the
+  projection) are walked in runs, and the rest copied in one piece, instead of each word being
+  tested.
+- **Drawing a game frame again** (unshown, for its framebuffer copies): the display copy is
+  skipped. Nothing else can go: in 85% of level frames, the next frame reads a copy made 98% of
+  the way through the frame before, before remaking it.
+- **Pacing**: see the timing bullet under *Uncapped framerate*. Game frames arrive unevenly
+  (12–24 ms apart for 16.7 ms frames), and starting from arrival made the picture speed up and
+  stall.
+- **Memory**: device memory comes in 64 MiB blocks, and an emptied block goes back to the
+  driver (one spare is kept). An image over 32 MiB (render targets at high resolutions) gets a
+  block of its own size, so it leaves no holes too small for the next. When a frame uploads more than 16 MiB (HD textures), texture data
+  goes into the staging buffer on up to four threads.
+- **Alt-tab**: when the window covers its monitor (borderless or fullscreen), the swapchain is
+  made with full-screen exclusive mode disallowed (`VK_EXT_full_screen_exclusive`, where the
+  driver has it). The desktop then always composes the game: switching away no longer blacks out
+  the screen, minimises the window or remakes the swapchain. Composing costs about 5% of the
+  frame rate at 5120×2160. A framed window is left to the driver, because there the flag only
+  slows presenting. Fullscreen at the desktop's own mode does not switch modes.
+- **Launcher**: each frame waits for the desktop's next refresh, because a driver setting can
+  turn vsync off (it drew 5,500 frames a second). Minimised (behind the game), it checks four
+  times a second instead of drawing continuously.
+
+Before → after, windowed 1920×1080 with the HD pack (3 and 2 runs), and 5120×2160 borderless:
+
+| Scene | avg FPS | peak FPS | 1% low | 0.1% low | CPU per frame |
+|---|---|---|---|---|---|
+| Title and file select | 752 → 746 | 1057 → 866 | 330 → 366 | 320 → 331 | 152 → 95 µs |
+| Story intro | 858 → 836 | 5332 → 5324 | 308 → 299 | 226 → 216 | 200 → 142 µs |
+| First level | 450 → 590 | 612 → 608 | 276 → 323 | 187 → 213 | 617 → 336 µs |
+| 5K title | 227 → 213 | 351 → 318 | 97 → 95 | 94 → 93 | 175 → 134 µs |
+| 5K intro | 207 → 194 | 654 → 605 | 88 → 86 | 70 → 72 | 385 → 329 µs |
+| 5K level | 175 → 168 | 196 → 184 | 93 → 90 | 88 → 85 | 825 → 619 µs |
+
+- Without the HD pack the windowed figures move the same way (level 464 → 592 FPS, 1% low
+  275 → 317). Windowed at 2.67× scale (a 5K-sized GPU load the desktop does not compose),
+  before and after are level: level 174 → 175 FPS.
+- The title's peak was one second where frames piled up around a late game frame (40 in one
+  game frame, 11 normally); its frame times are now steadier (rms 0.74 → 0.52 ms).
+- Pipelines: base compiled 5 in the title and 12 in the intro (2.8 ms) on every run; now only
+  the first run does, and later runs make none while drawing.
+- Device memory reserved: 256 → 192 MB through the title and intro, with the same 256 MB peak
+  in the level; at 2.67× scale, 1040 → 948 MB through the level, peak 1040 → 1034 MB.
+  Composing 5K borderless costs the driver about 320 MB more.
+- Private bytes in the level: 943 → 884 MB. Uncapped, CPU and GPU time per second hardly
+  change, because more frames are drawn; per frame, the CPU does about half the work in the
+  level.
+- Alt-tab, six switches each: fullscreen used to minimise and remake the swapchain on every
+  switch (15–36 ms, gaps up to 99 ms) and now does neither (longest gap 12.3 ms); borderless's
+  longest gap went from 22.4 to 12.3 ms.
+- Launcher: a full core → 5.6% of one, drawing the monitor's 165 frames a second; minimised,
+  3.1% → 0.6%.
+- Heavy GPU loads (5K, 2.67× scale) make the game itself miss about 100–200 of its 60 Hz ticks
+  on this route, before and after alike: a lead for later.
 
 ## Graphics API
 
@@ -211,6 +284,71 @@ in the settings. This applies to the game and the launcher.
   multisampled; before a framebuffer copy, the screen or a dumped frame reads it, the region
   read (and a pixel around it) is resolved into single-sample images with a dynamic-rendering
   resolve (colour averaged, depth from sample zero).
+
+## HD texture pack
+
+Built on the player's machine from their own files, never shipped: `tools/hd-pack` (its own
+cargo workspace, for its GPU inference stack) finds every texture in `extracted/` (J3D models,
+TPL layout pictures, BRFNT font sheets, JPA particles, BTI files, inside Yaz0/RARC/U8
+archives), 3,412 distinct ones, 58.3 million texels.
+
+- **Upscaling**: 4x models run on the GPU with Burn (Vulkan), in tiles of up to 256 texels with
+  16 of padding that follows each texture's wrap mode (clamp, repeat, mirror), so tiles and
+  repeating edges meet without seams. Alpha is upscaled on its own; cut-out alpha stays cut-out.
+  Intensity and gray textures go through once.
+- **Which model**: three share the work (`tools/hd-pack/src/upscale.rs`). Alpha channels and the
+  letter sheets of fonts go through 4xHDcube-Alpha: PBRify drew cut-out edges ragged and sharpened
+  the soft glyph edges some text styles turn into outlines, leaving them hollow and speckled
+  (the title's copyright line, the HUD's star counter). Colour goes through PBRify V4 or the more
+  faithful 4xHDcube3. Layout pictures, fonts and particle effects always take HDcube3; a model's
+  texture takes it too unless its copy holds 1.5 times the fine detail of PBRify's (it invented
+  grain on a surface, where PBRify's material detail is better). PBRify turned the hard edges of
+  painted art into jagged lines with specks (Mario's eyes on the file-select screen). The rule
+  came from blind side-by-side judgements of both copies of 276 of the game's textures: HDcube3
+  was better on 46 of 52 decided drawn textures and PBRify on 48 of 79 surfaces, and the rule picks
+  the better copy in about three cases in four, more often where the difference is clear. A copy
+  the fidelity check refuses gives way to the other colour network's before the original is
+  kept: HDcube3 brightens some one-channel textures (environment and highlight maps, glow masks)
+  evenly, which the check counts as redrawn, and PBRify's copies of those pass. CMPR textures get their colour spread under
+  transparent texels first, so edges do not darken. Textures of 8x8 or less and one-colour
+  textures are left as they are. The weights are downloaded at build time, pinned by SHA-256,
+  into `hd/models`; DAT, ESRGAN and Compact networks are implemented in Rust.
+- **Fidelity**: each copy is brought back to the original's size and compared with it
+  (`tools/hd-pack/src/fidelity.rs`). Colour or brightness the network shifted over areas is put
+  back in every copy. Where it smoothed away fine grain or dither as if it were compression noise
+  (keeping under three quarters of what plain magnification keeps), the original's fine detail
+  is put back too, leaving out differences of 2/255 or less, which are compression noise. Two
+  kinds of copy are refused and the game keeps the original: noise maps (fine detail of 25/255
+  or more making up most of the texture's variation), where a network can only invent something
+  else, and copies that differ from the original by over 5.75/255 more than plain magnification
+  does, which were redrawn (soft glows and reflection maps turned into hard shapes). The
+  thresholds were set by looking at every copy near them; `sb4-hd-pack audit` lists and lays out
+  copies by these measures (on a pack built before the pass, what it would do with each).
+  A colour difference counts only as much as the texel is seen in both the original and the
+  copy, so a thin cut-out line the network dropped does not tint what lies beside it.
+- **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
+  level 1 halves it. From level 2, the original's size, the levels are the original's own: each
+  halves the one above, except levels the game drew differently from a filtered copy (some are),
+  which are kept as drawn. Surfaces no larger on screen than the console drew them look as they
+  did.
+- **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
+  bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
+  and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
+  the three models and their SHA-256, the detail ratio and the fidelity thresholds, and a pack
+  built with different ones starts over. A refused copy leaves an empty `<key>.original` file, so a
+  repeated build does not upscale it again.
+- **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
+  Copies are read and decoded on four background threads and swapped in, at most 96 MB a frame,
+  so loading never stalls a frame and a texture shows its original until its copy is ready. The
+  sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
+  meaning. Indirect-texture maps and textures read as depth always use the exact original. GPUs
+  without BC7 get the copies decoded to RGBA8.
+- **In the launcher**: every game picture and font sheet it draws takes its copy from the same
+  pack, uploaded at 4x and 2x beside the original; with no mipmaps in egui, each draw picks the
+  sharpest one that is not shrunk by more than half again. It follows the HD textures switch as
+  it is flipped. A picture the look uses twice (its font for two faces, a sky in two layers) is
+  uploaded once, matched by its pixels; with the pack the launcher settles at the same working
+  set as without it (about 230 MB), and starts in about 1.2 s.
 
 ## Launcher contract
 
@@ -244,6 +382,7 @@ The launcher starts the game executable with `--settings <path>` and stays out o
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio device and master volume settings reach the game (music and effects volumes are the launcher's own, see the launcher contract); about 560 frames a second uncapped |
+| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: PBRify V4 chosen, then joined by HDcube3 for drawn art and HDcube-Alpha for transparency and font letters after AI artifacts showed in Mario's eyes and on text; 3,267 textures upscaled and kept true to the originals in about 40 minutes on an RTX 5090 (1.2 GB); 43 left as the originals; game and launcher load it, and the switch turns it off for both |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
 on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working

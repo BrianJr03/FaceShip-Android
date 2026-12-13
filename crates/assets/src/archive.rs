@@ -1,7 +1,7 @@
 //! The two archive containers found on the disc: RARC (most `.arc` files) and U8.
 //! Either may be wrapped in Yaz0.
 
-use super::{be, yaz0};
+use crate::{be, yaz0};
 
 /// One file inside an [`Archive`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,7 +189,7 @@ fn read_u8(d: &[u8]) -> Option<Vec<ArchiveFile>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::encode::{rarc_build, u8_build, yaz0_encode};
+    use crate::encode::{rarc_build, u8_build, yaz0_encode};
     use super::*;
 
     fn sample() -> Vec<(&'static str, Vec<u8>)> {

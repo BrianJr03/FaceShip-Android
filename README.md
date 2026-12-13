@@ -20,7 +20,38 @@ Windows, a Vulkan 1.3 GPU and a recent stable Rust.
 
 ```
 cargo build --release -p sb4                      # the tools
+target/release/sb4 build                          # everything, from extracted/
+```
+
+`sb4 build` recompiles the game's code into `game/code`, makes the HD texture pack, builds the
+game (`game/target/release/sb4-game.exe`) and the launcher (`target/release/sb4-launcher.exe`),
+and gives the launcher the game's picture of the ship as its icon. Each step skips what is
+already up to date. `sb4 build --no-hd` leaves the pack out.
+
+**HD texture pack.** Every texture in your game files (models, menus, HUD, fonts) upscaled 4x
+per side on your GPU by neural networks, with the game's own mipmaps rebuilt to match, and
+compressed as BC7 into `hd/pack` (about 1.2 GB). Each copy is checked against the original:
+colour the network shifted and fine grain it smoothed away are put back, and the few textures it
+redrew, and noise maps, stay as the game has them. The first build takes the better part of an hour
+on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted run
+stopped. The model's weights are downloaded once into `hd/models` and checked against a pinned
+SHA-256. The game and the launcher both draw from the pack by default; Settings, Graphics, HD
+textures turns it off for both. Like the rest of your game's files, the pack is git-ignored. Three models share
+the work, each where it draws best:
+[4x-PBRify_UpscalerV4](https://github.com/Kim2091/Kim2091-Models) by Kim2091 (CC0) for the
+colour of material surfaces (rock, soil, wood, metal), and two of Venomalia's
+[HDcube](https://github.com/Venomalia/HDcube) models, trained on GameCube and Wii textures:
+4xHDcube3 for the colour of drawn art (menus, HUD icons, fonts, effects, and painted model
+textures such as faces and eyes), and 4xHDcube-Alpha for transparency and font letter shapes,
+which keeps cut-out edges and text outlines smooth. `sb4 hd-pack --model <name>` picks another
+surface model; `sb4-hd-pack build` also takes `--drawn-model` and `--alpha-model`, and
+`tools/hd-pack/target/release/sb4-hd-pack models` lists them all.
+
+By hand, the same steps are:
+
+```
 target/release/sb4 recompile extracted            # generates game/code from your files
+target/release/sb4 hd-pack                        # the HD texture pack: hd/pack
 cd game && cargo build --release                  # the game: game/target/release/sb4-game.exe
 cargo build --release -p sb4-launcher             # the launcher: target/release/sb4-launcher.exe
 ```

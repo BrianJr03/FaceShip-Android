@@ -57,6 +57,27 @@ pub struct Machine {
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
 
+/// When the display's next field starts, in nanoseconds after [`CLOCK_START`] (0 before the
+/// first is timed). Kept outside the locks, for the frame sink to read.
+static NEXT_FIELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLOCK_START: OnceLock<Instant> = OnceLock::new();
+
+fn set_next_field(at: Instant) {
+    let start = *CLOCK_START.get_or_init(Instant::now);
+    let ns = at.saturating_duration_since(start).as_nanos() as u64;
+    NEXT_FIELD.store(ns.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// When the display starts its next field: when the console would first show a frame the
+/// game finishes now. `None` before the display runs.
+pub fn next_field() -> Option<Instant> {
+    let ns = NEXT_FIELD.load(std::sync::atomic::Ordering::Relaxed);
+    if ns == 0 {
+        return None;
+    }
+    Some(*CLOCK_START.get()? + Duration::from_nanos(ns))
+}
+
 pub(crate) fn machine() -> &'static Machine {
     MACHINE.get().expect("machine is installed")
 }
@@ -157,18 +178,22 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
     }));
 
     raise_timer_resolution();
-    m.timers.schedule(Event::VideoField, Instant::now() + bus::FIELD_PERIOD);
+    let first = Instant::now() + bus::FIELD_PERIOD;
+    set_next_field(first);
+    m.timers.schedule(Event::VideoField, first);
     std::thread::Builder::new()
         .name("timers".into())
         .spawn(move || {
             m.timers.run(|event, due| match event {
                 Event::Decrementer => m.irq.fire_decrementer(),
                 Event::VideoField => {
-                    m.video_field();
                     // Keep a steady cadence, but do not try to catch up after a long stall.
                     let next = due + bus::FIELD_PERIOD;
                     let now = Instant::now();
-                    m.timers.schedule(Event::VideoField, if next > now { next } else { now + bus::FIELD_PERIOD });
+                    let next = if next > now { next } else { now + bus::FIELD_PERIOD };
+                    set_next_field(next);
+                    m.video_field();
+                    m.timers.schedule(Event::VideoField, next);
                 }
                 Event::AudioFrame => m.audio_frame(due),
             })
@@ -187,6 +212,12 @@ pub fn request_state_dump() {
 /// parsed and counted but nothing is built for display.
 pub fn set_frame_sink(sink: gx::FrameSink) {
     machine().bus.graphics.lock().unwrap().stream.set_sink(sink);
+}
+
+/// Shows the HD texture pack's copies of the textures whose keys are given (see
+/// `sb4_hd::texture_key`) in their place, or, with `None`, the game's own textures.
+pub fn set_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
+    machine().bus.graphics.lock().unwrap().stream.set_hd_pack(keys);
 }
 
 /// Sends the sound the game plays to `sink`, a buffer at a time. Without a sink the audio

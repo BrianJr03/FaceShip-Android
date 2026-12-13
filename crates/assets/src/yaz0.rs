@@ -1,6 +1,6 @@
 //! Yaz0 run-length/LZ compression, used for most of the game's archives (`.arc`, `.szs`).
 
-use super::be;
+use crate::be;
 
 /// Largest decompressed size accepted; anything bigger is treated as a corrupt header.
 const MAX_SIZE: usize = 512 << 20;
@@ -72,7 +72,7 @@ pub fn decode_if_needed(data: Vec<u8>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::encode::yaz0_encode;
+    use crate::encode::yaz0_encode;
     use super::*;
 
     #[test]

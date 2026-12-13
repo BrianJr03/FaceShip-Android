@@ -203,6 +203,8 @@ pub struct State {
     /// Where the game program is expected: next to the launcher.
     pub game_exe: PathBuf,
     pub game_built: bool,
+    /// The finished HD texture pack, when `sb4 build` has made one.
+    pub hd_pack: Option<PathBuf>,
     /// The look is being read from the game files right now.
     pub look_loading: bool,
     /// When the screen last changed, for the transition.
@@ -272,6 +274,17 @@ pub fn find_game_exe(launcher_dir: &std::path::Path) -> PathBuf {
         .unwrap_or(beside)
 }
 
+/// The finished HD texture pack: `hd/pack` beside the launcher, else in the development checkout
+/// it was built in (the launcher being in `target/<profile>`).
+pub fn find_hd_pack(launcher_dir: &std::path::Path) -> Option<PathBuf> {
+    let checkout = launcher_dir.parent().and_then(|target| target.parent());
+    [Some(launcher_dir), checkout]
+        .into_iter()
+        .flatten()
+        .map(sb4_hd::pack_dir_in_checkout)
+        .find(|dir| sb4_hd::is_complete(dir))
+}
+
 /// In a development checkout, the folder the tools extract the disc into (`extracted/` at the
 /// checkout root), when it holds a usable game. Lets a first run start with the game's look
 /// without anyone having to browse for the folder.
@@ -323,6 +336,7 @@ impl State {
             dialog: None,
             game_built: game_exe.is_file(),
             game_exe,
+            hd_pack: find_hd_pack(&exe_dir),
             look_loading: false,
             screen_changed: 0.0,
             want_play: false,
@@ -501,6 +515,14 @@ impl State {
             }
         }
         self.game_built = self.game_exe.is_file();
+        self.hd_pack = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().and_then(find_hd_pack));
+    }
+
+    /// Draws the launcher's pictures from the HD texture pack, when there is one.
+    pub fn use_hd_pack(&self) {
+        crate::formats::hd::use_pack(self.hd_pack.as_deref());
     }
 
     /// Sets one of the game paths and re-checks them.

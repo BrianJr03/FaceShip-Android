@@ -480,6 +480,8 @@ pub struct GraphicsSettings {
     /// Anisotropic filtering: 1 (off), 2, 4, 8 or 16.
     pub anisotropy: u8,
     pub texture_filter: TextureFilter,
+    /// Show the HD texture pack's upscaled copies of the game's textures, where it has them.
+    pub hd_textures: bool,
     /// Draw frames between game ticks by interpolating transforms.
     pub frame_interpolation: bool,
     // There is no graphics API choice: the PC build renders with Vulkan only. Settings files
@@ -496,6 +498,7 @@ impl Default for GraphicsSettings {
             msaa: 4,
             anisotropy: 16,
             texture_filter: TextureFilter::Game,
+            hd_textures: true,
             frame_interpolation: true,
         }
     }
@@ -718,6 +721,7 @@ mod tests {
         s.graphics.msaa = 8;
         s.graphics.anisotropy = 4;
         s.graphics.texture_filter = TextureFilter::Linear;
+        s.graphics.hd_textures = false;
         s.graphics.frame_interpolation = false;
         s.audio.master_volume = 0.5;
         s.audio.music_volume = 0.25;
@@ -752,6 +756,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.graphics.framerate_cap, FramerateCap::Uncapped);
         assert!(s.graphics.frame_interpolation);
+        assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
         assert_eq!(s.display.aspect_ratio, AspectRatio::Auto);
         assert_eq!(s.display.hud, HudPlacement::Centered16x9);
         assert_eq!(s.input.pointer_source, PointerSource::Mouse);
@@ -879,6 +884,7 @@ mod tests {
             "hud = \"edges\"",
             "framerate_cap = \"custom\"",
             "texture_filter = \"linear\"",
+            "hd_textures = false",
             "music_shuffle = true",
             "pointer_source = \"right_stick\"",
             "a = \"Enter\"",

@@ -406,6 +406,9 @@ impl State {
             let exe = crate::state::game_exe_name();
             lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
         }
+        if self.settings.graphics.hd_textures && self.hd_pack.is_none() {
+            lines.push((color::ORANGE_DEEP, "HD textures not built".to_string()));
+        }
         if self.look_loading {
             lines.push((color::PLATE_TEXT, "Reading your game files...".to_string()));
         }
@@ -1354,6 +1357,13 @@ impl State {
         ) {
             graphics.texture_filter = filters[i];
         }
+        Self::switch_row(ui, cx, rows, "HD textures", "hd_textures", &mut graphics.hd_textures);
+        let hd_note = match (&self.hd_pack, graphics.hd_textures) {
+            (None, _) => "The HD texture pack is not built yet: `sb4 build` makes it.",
+            (Some(_), true) => "The game's textures, upscaled 4x per side from your own game files.",
+            (Some(_), false) => "The game's own textures, as the console shows them.",
+        };
+        rows.note(ui, cx, hd_note, color::FAINT);
         rows.note(
             ui,
             cx,

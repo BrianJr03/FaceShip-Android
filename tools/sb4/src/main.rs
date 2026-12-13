@@ -30,6 +30,13 @@ USAGE:
                                                   List instructions whose disassembly contains <text>
   sb4 recompile <main.dol | extracted-dir> [--out <dir>] [--parts <n>] [--config <file>]
                                                   Generate Rust for every function (default out: game/code)
+  sb4 build [extracted-dir] [--model <name>] [--no-hd]
+                                                  Build everything, from the checkout: recompile the
+                                                  game, make the HD texture pack, build the game and
+                                                  the launcher (default folder: extracted)
+  sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
+                                                  Make or update the HD texture pack (hd/pack) alone:
+                                                  every texture upscaled 4x per side on the GPU
 
 The common key file holds the 16-byte Wii common key (raw bytes or 32 hex digits). It is not
 included with these tools. Alternatively, extract the disc with Dolphin and point the dol,
@@ -40,11 +47,18 @@ struct Args {
     flags: HashMap<String, String>,
 }
 
+/// Flags that take no value.
+const SWITCHES: &[&str] = &["no-hd"];
+
 fn parse_args(raw: &[String]) -> AnyResult<Args> {
     let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
     let mut it = raw.iter();
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
+            if SWITCHES.contains(&name) {
+                args.flags.insert(name.to_string(), String::new());
+                continue;
+            }
             let value = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
             args.flags.insert(name.to_string(), value.clone());
         } else {
@@ -108,12 +122,105 @@ fn run(raw: &[String]) -> AnyResult<()> {
             functions_in(&dol, from, to)
         }
         "functions" => functions(&load_dol(Path::new(pos(0, "main.dol path")?))?, args.flags.get("list").is_some_and(|v| v == "indirect")),
+        "build" | "hd-pack" => {
+            let no_hd = args.flags.contains_key("no-hd");
+            let root = checkout_root()?;
+            let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
+            let model = args.flags.get("model").map(String::as_str);
+            if command == "hd-pack" {
+                hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
+            } else {
+                build(&root, &game, model, no_hd)
+            }
+        }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
         }
         other => Err(format!("unknown command `{other}`\n\n{USAGE}").into()),
     }
+}
+
+/// The checkout these tools belong to: the working folder when it is one, else the one this
+/// program was built in (`<checkout>/target/<profile>/sb4`).
+fn checkout_root() -> AnyResult<PathBuf> {
+    let is_checkout = |dir: &Path| dir.join("game").join("Cargo.toml").is_file() && dir.join("tools").join("hd-pack").join("Cargo.toml").is_file();
+    let cwd = std::env::current_dir()?;
+    if is_checkout(&cwd) {
+        return Ok(cwd);
+    }
+    let exe = std::env::current_exe()?;
+    exe.ancestors()
+        .find(|dir| is_checkout(dir))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "run this from the checkout (the folder with game/ and tools/)".into())
+}
+
+/// Runs a program, failing with `what` if it does not succeed.
+fn run_step(what: &str, dir: &Path, program: &str, args: &[&std::ffi::OsStr]) -> AnyResult<()> {
+    let status = std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .map_err(|e| format!("{what}: could not start {program}: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})").into()) }
+}
+
+/// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
+/// pack is up to date and resumes where an earlier run stopped.
+fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -> AnyResult<()> {
+    let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
+    let (pack, models) = (root.join("hd").join("pack"), root.join("hd").join("models"));
+    use std::ffi::OsStr;
+    let mut args: Vec<&OsStr> = ["run", "--release", "--quiet", "--manifest-path"].into_iter().map(OsStr::new).collect();
+    args.extend([manifest.as_os_str(), OsStr::new("--"), OsStr::new("build"), game.as_os_str()]);
+    args.extend([OsStr::new("--pack"), pack.as_os_str(), OsStr::new("--models"), models.as_os_str()]);
+    if let Some(model) = model {
+        args.extend([OsStr::new("--model"), OsStr::new(model)]);
+    }
+    if let Some(limit) = limit {
+        args.extend([OsStr::new("--limit"), OsStr::new(limit)]);
+    }
+    run_step("the HD texture pack", root, "cargo", &args)
+}
+
+/// `sb4 build`: everything, in order, from the player's extracted game files.
+fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResult<()> {
+    let started = std::time::Instant::now();
+    let steps = if no_hd { 4 } else { 5 };
+    let mut step = 0;
+    let mut heading = |what: &str| {
+        step += 1;
+        println!("\n==> [{step}/{steps}] {what}");
+    };
+    let os = |s: &'static str| -> &std::ffi::OsStr { s.as_ref() };
+
+    heading("Recompiling the game's code (game/code)");
+    recompile(&load_dol(game)?, &root.join("game").join("code"), 96, &root.join("game").join("sb4.cfg"))?;
+
+    if !no_hd {
+        heading("HD texture pack (hd/pack)");
+        hd_pack(root, game, model, None)?;
+    }
+
+    heading("Building the game (game/target/release)");
+    run_step("building the game", &root.join("game"), "cargo", &[os("build"), os("--release")])?;
+
+    heading("Building the launcher (target/release)");
+    run_step("building the launcher", root, "cargo", &[os("build"), os("--release"), os("-p"), os("sb4-launcher")])?;
+
+    // The launcher's program icon is the game's picture of the ship (its HD copy when the pack
+    // is built); building again puts it in the program file.
+    heading("The launcher's icon");
+    let icon = root.join("launcher").join("icon.ico");
+    let icon_args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os("--write-icon"), game.as_os_str(), icon.as_os_str()];
+    match run_step("writing the icon", root, "cargo", &icon_args) {
+        Ok(()) => run_step("building the launcher", root, "cargo", &[os("build"), os("--release"), os("-p"), os("sb4-launcher")])?,
+        Err(e) => println!("note: {e}; the launcher keeps no program icon"),
+    }
+
+    println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
+    Ok(())
 }
 
 fn parse_hex(s: &str) -> AnyResult<u32> {
@@ -427,4 +534,20 @@ fn grep(dol: &Dol, needle: &str, limit: usize) -> AnyResult<()> {
     }
     println!("{total} matches");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switches_take_no_value() {
+        let raw: Vec<String> = ["extracted", "--no-hd", "--model", "hdcube3"].iter().map(|s| s.to_string()).collect();
+        let args = parse_args(&raw).unwrap();
+        assert_eq!(args.positional, ["extracted"]);
+        assert!(args.flags.contains_key("no-hd"));
+        assert_eq!(args.flags["model"], "hdcube3");
+        assert!(parse_args(&["--no-hd".to_string()]).is_ok(), "last on the line");
+        assert!(parse_args(&["--model".to_string()]).is_err(), "a flag with no value");
+    }
 }

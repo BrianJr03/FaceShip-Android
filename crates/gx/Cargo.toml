@@ -7,3 +7,4 @@ description = "The Wii graphics command stream: register state, vertex and textu
 
 [dependencies]
 sb4-runtime = { path = "../runtime" }
+sb4-hd = { path = "../hd" }

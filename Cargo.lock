@@ -329,6 +329,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "bcdec_rs"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d521509f38a9ab0fce76656a0416161ee5d42c1eab6672b958391e2ac7a0e31"
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2821,6 +2827,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-assets"
+version = "0.1.0"
+
+[[package]]
 name = "sb4-audio"
 version = "0.1.0"
 dependencies = [
@@ -2839,7 +2849,16 @@ version = "0.1.0"
 name = "sb4-gx"
 version = "0.1.0"
 dependencies = [
+ "sb4-hd",
  "sb4-runtime",
+]
+
+[[package]]
+name = "sb4-hd"
+version = "0.1.0"
+dependencies = [
+ "bcdec_rs",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -2870,10 +2889,13 @@ dependencies = [
  "png 0.17.16",
  "raw-window-handle",
  "rfd",
+ "sb4-assets",
+ "sb4-hd",
  "sb4-settings",
  "serde",
  "toml",
  "windows-sys 0.59.0",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -2895,6 +2917,7 @@ dependencies = [
  "ash",
  "png 0.17.16",
  "sb4-gx",
+ "sb4-hd",
  "sb4-input",
  "sb4-settings",
  "windows-sys 0.61.2",
@@ -4314,6 +4337,12 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

@@ -121,10 +121,15 @@ fn run() -> Result<(), String> {
                 attach_console();
                 let game = game_dir(&value(&mut i, "--write-icon")?)?;
                 let out = PathBuf::from(value(&mut i, "--write-icon")?);
+                // From the HD texture pack's copy of the picture, when the pack is built.
+                let exe_dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+                let pack = exe_dir.as_deref().and_then(sb4_launcher::state::find_hd_pack);
+                sb4_launcher::formats::hd::use_pack(pack.as_deref());
                 let ship = assets::ship_picture(&game)
                     .filter(|p| p.width == p.height)
                     .ok_or("the game's picture of the ship was not found in that folder")?;
-                sb4_launcher::util::write_ico(&out, ship.width, &ship.rgba)
+                let pixels = ship.sharpest();
+                sb4_launcher::util::write_ico(&out, pixels.width, &pixels.rgba)
                     .map_err(|e| format!("{}: {e}", out.display()))?;
                 println!("wrote {}", out.display());
                 return Ok(());

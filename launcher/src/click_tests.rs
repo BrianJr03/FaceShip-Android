@@ -334,6 +334,11 @@ fn graphics_page_controls_change_the_settings() {
         h.state.settings.graphics.texture_filter,
         sb4_settings::TextureFilter::Nearest
     );
+    assert!(h.state.settings.graphics.hd_textures);
+    h.click(Id::new("hd_textures").with(0usize));
+    assert!(!h.state.settings.graphics.hd_textures);
+    h.click(Id::new("hd_textures").with(1usize));
+    assert!(h.state.settings.graphics.hd_textures);
     // There is no graphics API to choose: the game draws with Vulkan.
     assert!(h.ctx.read_response(Id::new("api").with(0usize)).is_none());
 

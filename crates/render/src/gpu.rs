@@ -10,14 +10,19 @@ fn vk_err(what: &str) -> impl Fn(vk::Result) -> String + '_ {
 }
 
 /// Device-local memory, sub-allocated from large blocks so thousands of textures do not need
-/// thousands of driver allocations.
+/// thousands of driver allocations. A block left empty goes back to the driver, but one, kept
+/// for the next allocations.
 pub struct Allocator {
-    blocks: Vec<Block>,
+    /// Blocks by number (an allocation names its block); `None` where one was given back.
+    blocks: Vec<Option<Block>>,
+    /// Bytes handed out and not yet freed.
+    used: u64,
 }
 
 struct Block {
     memory: vk::DeviceMemory,
     type_index: u32,
+    size: u64,
     /// Free ranges as (offset, size), sorted by offset.
     free: Vec<(u64, u64)>,
 }
@@ -30,11 +35,42 @@ pub struct Allocation {
     size: u64,
 }
 
-const BLOCK_SIZE: u64 = 128 << 20;
+const BLOCK_SIZE: u64 = 64 << 20;
+
+/// [`HostBuffer::write_many`]: a thread for each this many bytes, up to this many threads.
+const PER_THREAD: usize = 8 << 20;
+const MAX_THREADS: usize = 4;
+
+/// `copies` cut into `threads` lists of pieces of about the same size, in order.
+fn shares<'a>(copies: &[(usize, &'a [u8])], threads: usize) -> Vec<Vec<(usize, &'a [u8])>> {
+    let total: usize = copies.iter().map(|c| c.1.len()).sum();
+    let share = total.div_ceil(threads).max(1);
+    let mut shares: Vec<Vec<(usize, &[u8])>> = vec![Vec::new(); threads];
+    let (mut t, mut filled) = (0, 0);
+    for &(offset, data) in copies {
+        let mut done = 0;
+        while done < data.len() {
+            if filled == share && t + 1 < threads {
+                (t, filled) = (t + 1, 0);
+            }
+            // The last share takes whatever is left.
+            let room = if t + 1 == threads { usize::MAX } else { share - filled };
+            let n = room.min(data.len() - done);
+            shares[t].push((offset + done, &data[done..done + n]));
+            (done, filled) = (done + n, filled + n);
+        }
+    }
+    shares
+}
 
 impl Allocator {
     pub fn new() -> Self {
-        Allocator { blocks: Vec::new() }
+        Allocator { blocks: Vec::new(), used: 0 }
+    }
+
+    /// Bytes reserved from the driver in blocks, and bytes of them in use.
+    pub fn totals(&self) -> (u64, u64) {
+        (self.blocks.iter().flatten().map(|b| b.size).sum(), self.used)
     }
 
     pub fn alloc(&mut self, gpu: &Gpu, req: vk::MemoryRequirements) -> Result<Allocation> {
@@ -43,9 +79,7 @@ impl Allocator {
             .ok_or("no device-local memory type for an image")?;
         let align = req.alignment.max(1);
         for (b, block) in self.blocks.iter_mut().enumerate() {
-            if block.type_index != type_index {
-                continue;
-            }
+            let Some(block) = block.as_mut().filter(|block| block.type_index == type_index) else { continue };
             for i in 0..block.free.len() {
                 let (off, size) = block.free[i];
                 let start = off.div_ceil(align) * align;
@@ -59,23 +93,40 @@ impl Allocator {
                         replacement.push((start + req.size, off + size - start - req.size));
                     }
                     block.free.splice(i..=i, replacement);
+                    self.used += req.size;
                     return Ok(Allocation { memory: block.memory, offset: start, block: b, size: req.size });
                 }
             }
         }
-        let size = BLOCK_SIZE.max(req.size);
+        // Large images (render targets at high resolutions) get a block of their own size, given
+        // back when they go: in shared blocks they would leave holes too small for the next.
+        let size = if req.size > BLOCK_SIZE / 2 { req.size } else { BLOCK_SIZE };
         let info = vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(type_index);
         let memory = unsafe { gpu.device.allocate_memory(&info, None) }.map_err(vk_err("allocate image memory"))?;
         let mut free = Vec::new();
         if req.size < size {
             free.push((req.size, size - req.size));
         }
-        self.blocks.push(Block { memory, type_index, free });
-        Ok(Allocation { memory, offset: 0, block: self.blocks.len() - 1, size: req.size })
+        let block = Some(Block { memory, type_index, free, size });
+        let b = match self.blocks.iter().position(Option::is_none) {
+            Some(b) => {
+                self.blocks[b] = block;
+                b
+            }
+            None => {
+                self.blocks.push(block);
+                self.blocks.len() - 1
+            }
+        };
+        self.used += req.size;
+        Ok(Allocation { memory, offset: 0, block: b, size: req.size })
     }
 
-    pub fn free(&mut self, a: Allocation) {
-        let free = &mut self.blocks[a.block].free;
+    /// Gives back an allocation the GPU no longer uses.
+    pub fn free(&mut self, device: &ash::Device, a: Allocation) {
+        self.used -= a.size;
+        let Some(block) = self.blocks[a.block].as_mut() else { return };
+        let free = &mut block.free;
         let at = free.partition_point(|&(off, _)| off < a.offset);
         free.insert(at, (a.offset, a.size));
         // Merge with the following and preceding ranges.
@@ -87,10 +138,26 @@ impl Allocator {
             free[at - 1].1 += free[at].1;
             free.remove(at);
         }
+        // Emptied: kept only as the one spare block of the usual size.
+        let empty = |b: &Block| b.free.len() == 1 && b.free[0] == (0, b.size);
+        if !empty(block) {
+            return;
+        }
+        let (size, type_index) = (block.size, block.type_index);
+        let spare_already = self
+            .blocks
+            .iter()
+            .enumerate()
+            .any(|(i, b)| i != a.block && b.as_ref().is_some_and(|b| b.type_index == type_index && b.size == BLOCK_SIZE && empty(b)));
+        if size != BLOCK_SIZE || spare_already {
+            if let Some(block) = self.blocks[a.block].take() {
+                unsafe { device.free_memory(block.memory, None) };
+            }
+        }
     }
 
     pub fn destroy(&mut self, device: &ash::Device) {
-        for b in self.blocks.drain(..) {
+        for b in self.blocks.drain(..).flatten() {
             unsafe { device.free_memory(b.memory, None) };
         }
     }
@@ -120,6 +187,46 @@ impl HostBuffer {
     pub fn write(&mut self, offset: usize, data: &[u8]) {
         assert!(offset + data.len() <= self.size as usize);
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(offset), data.len()) };
+    }
+
+    /// Copies each `(offset, data)` into the buffer, which must be large enough for all; much
+    /// data is copied by several threads at once, as one thread cannot fill the memory's
+    /// bandwidth.
+    pub fn write_many(&mut self, copies: &[(usize, &[u8])]) {
+        for &(offset, data) in copies {
+            assert!(offset + data.len() <= self.size as usize);
+        }
+        let total: usize = copies.iter().map(|c| c.1.len()).sum();
+        let threads = (total / PER_THREAD).clamp(1, MAX_THREADS);
+        if threads == 1 {
+            for &(offset, data) in copies {
+                self.write(offset, data);
+            }
+            return;
+        }
+        let shares = shares(copies, threads);
+        struct Target(*mut u8);
+        // SAFETY: each thread writes its own ranges of the mapping, all inside it (checked above).
+        unsafe impl Sync for Target {}
+        impl Target {
+            fn write(&self, offset: usize, data: &[u8]) {
+                unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.0.add(offset), data.len()) };
+            }
+        }
+        let target = Target(self.ptr);
+        let copy = |pieces: Vec<(usize, &[u8])>| {
+            for (offset, data) in pieces {
+                target.write(offset, data);
+            }
+        };
+        std::thread::scope(|s| {
+            let mut shares = shares.into_iter();
+            let here = shares.next().unwrap_or_default();
+            for pieces in shares {
+                s.spawn(|| copy(pieces));
+            }
+            copy(here);
+        });
     }
 
     pub fn read(&self, len: usize) -> &[u8] {
@@ -154,6 +261,15 @@ pub struct Gpu {
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub limits: vk::PhysicalDeviceLimits,
     pub wide_lines: bool,
+    /// The GPU samples BC7-compressed textures (the HD texture pack's format).
+    pub bc7: bool,
+    /// The queue writes timestamps (for `--frame-log`'s GPU times).
+    pub timestamps: bool,
+    /// The driver reports this process's memory use (`VK_EXT_memory_budget`).
+    pub memory_budget: bool,
+    /// Swapchains can say whether the driver may take the screen for itself
+    /// (`VK_EXT_full_screen_exclusive`).
+    pub exclusive_control: bool,
     pub device_name: String,
 }
 
@@ -175,7 +291,15 @@ impl Gpu {
             .application_name(c"sb4-recomp")
             .engine_name(c"sb4-render")
             .api_version(vk::API_VERSION_1_3);
-        let extensions = [ash::khr::surface::NAME.as_ptr(), ash::khr::win32_surface::NAME.as_ptr()];
+        // Surface capabilities 2 is what full-screen exclusive control needs of the instance.
+        let instance_exts = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+        let caps2 = instance_exts
+            .iter()
+            .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::khr::get_surface_capabilities2::NAME);
+        let mut extensions = vec![ash::khr::surface::NAME.as_ptr(), ash::khr::win32_surface::NAME.as_ptr()];
+        if caps2 {
+            extensions.push(ash::khr::get_surface_capabilities2::NAME.as_ptr());
+        }
         let validation_layer = c"VK_LAYER_KHRONOS_validation";
         let layers: Vec<*const i8> = if validation { vec![validation_layer.as_ptr()] } else { vec![] };
         let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&extensions).enabled_layer_names(&layers);
@@ -211,6 +335,9 @@ impl Gpu {
             }
         }
         let (physical, queue_family, _) = best.ok_or("no GPU with Vulkan 1.3 can draw to this window")?;
+        let timestamps = unsafe { instance.get_physical_device_queue_family_properties(physical) }
+            .get(queue_family as usize)
+            .is_some_and(|f| f.timestamp_valid_bits > 0);
         let props = unsafe { instance.get_physical_device_properties(physical) };
         let device_name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }.to_string_lossy().into_owned();
 
@@ -244,9 +371,13 @@ impl Gpu {
             unsafe { instance.get_physical_device_features2(physical, &mut query) };
         }
         let present_wait = id_features.present_id == vk::TRUE && wait_features.present_wait == vk::TRUE;
+        let memory_budget = has(ash::ext::memory_budget::NAME);
+        let exclusive_control = caps2 && has(ash::ext::full_screen_exclusive::NAME);
 
         let wide_lines = supported.wide_lines == vk::TRUE;
+        let bc7 = supported.texture_compression_bc == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
+            .texture_compression_bc(bc7)
             .logic_op(true)
             .dual_src_blend(true)
             .sampler_anisotropy(true)
@@ -265,6 +396,9 @@ impl Gpu {
         if present_wait {
             device_exts.extend([ash::khr::present_id::NAME.as_ptr(), ash::khr::present_wait::NAME.as_ptr()]);
             info = info.push_next(&mut id_on).push_next(&mut wait_on);
+        }
+        if exclusive_control {
+            device_exts.push(ash::ext::full_screen_exclusive::NAME.as_ptr());
         }
         let info = info.enabled_extension_names(&device_exts);
         let device = unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?;
@@ -289,8 +423,28 @@ impl Gpu {
             memory,
             limits: props.limits,
             wide_lines,
+            bc7,
+            timestamps: timestamps && props.limits.timestamp_period > 0.0,
+            memory_budget,
+            exclusive_control,
             device_name,
         })
+    }
+
+    /// The device-local memory this process uses and its budget, as the driver counts them.
+    pub fn vram_usage(&self) -> Option<(u64, u64)> {
+        if !self.memory_budget {
+            return None;
+        }
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut props = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        unsafe { self.instance.get_physical_device_memory_properties2(self.physical, &mut props) };
+        let memory = props.memory_properties;
+        let heaps = memory.memory_heap_count as usize;
+        let local = |i: &usize| memory.memory_heaps[*i].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+        let used = (0..heaps).filter(local).map(|i| budget.heap_usage[i]).sum();
+        let total = (0..heaps).filter(local).map(|i| budget.heap_budget[i]).sum();
+        Some((used, total))
     }
 
     pub fn memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
@@ -298,7 +452,9 @@ impl Gpu {
             .find(|&i| bits & (1 << i) != 0 && self.memory.memory_types[i as usize].property_flags.contains(flags))
     }
 
-    pub fn create_swapchain(&self, width: u32, height: u32, vsync: bool, old: vk::SwapchainKHR) -> Result<Swapchain> {
+    /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
+    /// for itself.
+    pub fn create_swapchain(&self, width: u32, height: u32, vsync: bool, covers_monitor: bool, old: vk::SwapchainKHR) -> Result<Swapchain> {
         let caps = unsafe { self.surface_fn.get_physical_device_surface_capabilities(self.physical, self.surface) }
             .map_err(vk_err("read surface capabilities"))?;
         let formats = unsafe { self.surface_fn.get_physical_device_surface_formats(self.physical, self.surface) }
@@ -331,7 +487,12 @@ impl Gpu {
         if caps.max_image_count != 0 {
             count = count.min(caps.max_image_count);
         }
-        let info = vk::SwapchainCreateInfoKHR::default()
+        // Covering the whole monitor, the window stays one the desktop composes: a driver taking
+        // the screen for itself (exclusive fullscreen) blacks it out for a moment and stalls each
+        // time the game goes to the background and back. A framed window is left to the driver:
+        // asking there only makes presenting slower.
+        let mut composed = vk::SurfaceFullScreenExclusiveInfoEXT::default().full_screen_exclusive(vk::FullScreenExclusiveEXT::DISALLOWED);
+        let mut info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(count)
             .image_format(format.format)
@@ -345,6 +506,9 @@ impl Gpu {
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old);
+        if covers_monitor && self.exclusive_control {
+            info = info.push_next(&mut composed);
+        }
         let handle = unsafe { self.swapchain_fn.create_swapchain(&info, None) }.map_err(vk_err("create swapchain"))?;
         let images = unsafe { self.swapchain_fn.get_swapchain_images(handle) }.map_err(vk_err("get swapchain images"))?;
         let rendered = images
@@ -401,14 +565,35 @@ impl Gpu {
             .initial_layout(vk::ImageLayout::UNDEFINED);
         let image = unsafe { self.device.create_image(&info, None) }.map_err(vk_err("create image"))?;
         let req = unsafe { self.device.get_image_memory_requirements(image) };
-        let memory = alloc.alloc(self, req)?;
-        unsafe { self.device.bind_image_memory(image, memory.memory, memory.offset) }.map_err(vk_err("bind image memory"))?;
+        // A failure part of the way gives back what was made so far: callers may carry on (an HD
+        // texture that does not fit is skipped, not fatal).
+        let memory = match alloc.alloc(self, req) {
+            Ok(memory) => memory,
+            Err(e) => {
+                unsafe { self.device.destroy_image(image, None) };
+                return Err(e);
+            }
+        };
+        let undo = |alloc: &mut Allocator| {
+            unsafe { self.device.destroy_image(image, None) };
+            alloc.free(&self.device, memory);
+        };
+        if let Err(e) = unsafe { self.device.bind_image_memory(image, memory.memory, memory.offset) } {
+            undo(alloc);
+            return Err(vk_err("bind image memory")(e).into());
+        }
         let view_info = vk::ImageViewCreateInfo::default()
             .image(image)
             .view_type(vk::ImageViewType::TYPE_2D)
             .format(format)
             .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(aspect).level_count(levels).layer_count(1));
-        let view = unsafe { self.device.create_image_view(&view_info, None) }.map_err(vk_err("create image view"))?;
+        let view = match unsafe { self.device.create_image_view(&view_info, None) } {
+            Ok(view) => view,
+            Err(e) => {
+                undo(alloc);
+                return Err(vk_err("create image view")(e).into());
+            }
+        };
         Ok(Image { image, view, memory, extent })
     }
 
@@ -417,7 +602,7 @@ impl Gpu {
             self.device.destroy_image_view(image.view, None);
             self.device.destroy_image(image.image, None);
         }
-        alloc.free(image.memory);
+        alloc.free(&self.device, image.memory);
     }
 
     pub fn create_host_buffer(&self, size: u64, usage: vk::BufferUsageFlags) -> Result<HostBuffer> {
@@ -491,6 +676,45 @@ impl Drop for Gpu {
             self.device.destroy_device(None);
             self.surface_fn.destroy_surface(self.surface, None);
             self.instance.destroy_instance(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shares;
+
+    #[test]
+    fn shares_cover_every_byte_once_in_even_parts() {
+        let data: Vec<u8> = (0..=255u8).cycle().take(10_000).collect();
+        // Copies of assorted sizes, one empty, at offsets with gaps between.
+        let sizes = [3000, 0, 1, 4999, 2000];
+        let (mut copies, mut at, mut offset) = (Vec::new(), 0, 7);
+        for size in sizes {
+            copies.push((offset, &data[at..at + size]));
+            (at, offset) = (at + size, offset + size + 13);
+        }
+        for threads in 1..=5 {
+            let split = shares(&copies, threads);
+            assert_eq!(split.len(), threads);
+            // Written out, the pieces give what the copies give.
+            let mut want = vec![0u8; offset];
+            for &(o, d) in &copies {
+                want[o..o + d.len()].copy_from_slice(d);
+            }
+            let mut got = vec![0u8; offset];
+            let mut written = vec![false; offset];
+            for &(o, d) in split.iter().flatten() {
+                assert!(written[o..o + d.len()].iter().all(|w| !w), "a byte written twice");
+                written[o..o + d.len()].fill(true);
+                got[o..o + d.len()].copy_from_slice(d);
+            }
+            assert_eq!(got, want);
+            let total: usize = sizes.iter().sum();
+            for share in &split {
+                let size: usize = share.iter().map(|p| p.1.len()).sum();
+                assert!(size <= total.div_ceil(threads), "{threads} threads: a share of {size}");
+            }
         }
     }
 }
