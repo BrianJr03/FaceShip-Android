@@ -7,19 +7,21 @@ It writes `%APPDATA%\sb4-recomp\settings.toml` (the schema is the `sb4-settings`
 
 ## Screens and navigation
 
-The window has no Windows title bar: the name and minimize / maximize / close buttons (the
-game's own marks) sit straight over the sky at the top, with no band or line dividing them
+The window has no Windows title bar: the game's picture of the player's ship, the launcher's
+name and minimize / maximize / close buttons (the game's own marks) sit straight over the sky
+at the top, with no band or line dividing them
 from the rest. Drag along the top to move the window; double-click there to maximize; drag any
 edge or corner to resize. On Windows 11 the window has rounded corners and a thin orange edge,
 the orange of the logo's "2".
 
-Below it, the game's logo sits top left with "Starship Launcher" under it. A large menu runs
-down the left. An orange bar, an arrow and a Luma mark the item the pointer is on, or, with
-the pointer elsewhere, the item the keys or a click last chose. On Settings the open page's
-name stays gold while the bar is on another item, and pointing at an item does not turn the
-page: a click or Enter does. The right panel shows the chosen screen. Key hints along the
-bottom are the game's own button pictures. On Home the panel about the game sits level with the
-menu, in the middle of the space to its right.
+Below it, the game's logo sits top left. A large menu in white lettering runs down the left:
+the game's white select button, with its cyan glow round it, sits under the item the pointer
+is on, or, with the pointer elsewhere, the item the keys or a click last chose. On Settings
+the open page's name stays gold while the button is on another item, and pointing at an item
+does not turn the page: the keys or a click do. Game Files, Settings and Music open in a panel
+to the right. Key hints along the bottom are the game's own button pictures. Home has no
+panel: a small glass plate at the bottom right says whether the game can start and what is
+playing.
 
 Everything reacts to the pointer at once, with no easing. A short tick plays when the pointer
 reaches another menu item or list line; other controls light up silently. Each sound waits a
@@ -28,17 +30,18 @@ movements never pile sounds up.
 
 | Screen | Menu | Panel |
 |---|---|---|
-| Home | Play, Game Files, Settings, Music, Quit | Mario's portrait, the game's title, Installed or what is missing, and the game / files / recomp / music facts |
+| Home | Play, Game Files, Settings, Music, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
 | Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page" |
-| Music | Shuffle, Music on/off, Back | Every track the launcher can play, named as the game names them |
+| Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A selects, Escape / Backspace / B goes back. On Settings, Right or Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
 
-Settings save themselves 0.6 s after the last change; "Saved" fades in beside the page title.
+Settings save themselves 0.6 s after the last change; "Saved" and the game's check mark fade
+in at the right of the page's title band.
 
 The renderer is wgpu with **Vulkan only** (no Direct3D, OpenGL or fallback), as is the game.
 If no Vulkan driver is present the launcher says so and exits.
@@ -51,22 +54,20 @@ launcher starts, decoded in memory, and never copied or cached.
 
 | What you see or hear | Where it comes from in the game files |
 |---|---|
-| All text | The game's message font (`LocalizeData/<language>/LayoutData/Font.arc`), with an outline and a gold or white gradient |
-| Key hints, arrows, music notes | The game's button picture font (`PictureFont.brfnt` in the same archive) |
+| All text | The game's message font (`LocalizeData/<language>/LayoutData/Font.arc`), mostly in one colour; the key hints along the bottom in a white gradient and the open Settings page's name in a gold one, each with an outline |
+| Arrows and music notes | The message font's own characters |
+| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive) |
 | Title logo | The title layout (`LayoutData/TitleLogo.arc`): each picture placed where the layout file puts it |
-| Window icon | The squarest solid picture of that logo |
+| Ship beside "Starship Launcher", window and taskbar icon | The game's picture of the player's ship from its credits (`ObjectData/StaffRollDecorateFaceShip.arc`); without it the icon is the squarest solid picture of the title logo, and the title strip shows the name alone |
 | Main backdrop | The world map skies of Worlds 1 to 6 and World S (`LayoutData/ResultMapBG.arc`), enlarged smoothly with a slow pan of its own (it does not follow the pointer); every 10 s another one, picked at random, fades in |
 | Star field and glow over the skies | The title-screen sky model (`ObjectData/BeyondTitleSky.arc`) |
-| Panels, list boxes, Mario's frame, the stick rings | The system window (`LayoutData/SysInfoWindow.arc`, `MySysInfoWindow.tpl`): its ring in orange round a night-blue inside, over the same shape as a shadow, as the game's own windows are built |
-| Boxes that hold text (paths, lists, steppers, bindings, choices), the menu bar, list highlights, slider tracks, the scroll handle | The galaxy name plate (`LayoutData/GalaxyNamePlate.arc`, `MyFileNamePlate.tpl`), with its outline piece as the shadow and, on a lit box, as an orange edge |
-| Buttons (Browse, Play a Sound and the like) | The select button piece the game's pause menu and system windows use: white with a blue rim over a shadow, with the game's cyan shine while pointed at; the main action's button is orange |
-| "Saved" and other short messages | The talk balloon (`LayoutData/TalkBalloonStretch.arc`), white with dark text |
-| Rules under headings, between choices, under the Home portrait, scroll tracks | The dotted line from the galaxy information window (`MyDotLine.tpl`) repeated |
+| Panels, dialogs, open drop-down lists, the stick rings | The system window (`LayoutData/SysInfoWindow.arc`, `MySysInfoWindow.tpl`): its white ring round a teal inside, over the same shape as a shadow. A panel has a white sheet across the middle, as the game's "Select an icon" window does; a dialog is the window all teal; an open drop-down list is a white sheet in a teal ring |
+| Boxes that hold text (paths, lists, steppers, bindings, choices), list highlights, slider tracks, the scroll handle | The galaxy name plate (`LayoutData/GalaxyNamePlate.arc`, `MyFileNamePlate.tpl`), with its outline piece as the shadow and, on a lit box, as a teal edge |
+| Buttons (Browse, Play a Sound and the like), the big menu's chosen item | The select button piece the game's pause menu and system windows use: white with a blue rim over a shadow, with the game's cyan shine while pointed at; the main action's fades to a deeper blue. Under the big menu's chosen item it sits in a glow of the same cyan |
+| Short messages over the window | The talk balloon (`LayoutData/TalkBalloonStretch.arc`), white with dark text |
+| Rules under headings, between choices, scroll tracks | The dotted line from the galaxy information window (`MyDotLine.tpl`) repeated |
 | Scroll arrows | The Star Bit bank's up/down arrow (`LayoutData/StarPieceBank.arc`) |
-| Discs | The select button's corner piece as the game draws it |
-| Menu arrow, list arrows | The Mii-select arrow |
-| Luma beside the menu, the mark beside "Starship Launcher" | The Luma icons from the game's layouts |
-| Mario's portrait | His face icon from the game's layouts |
+| The mark on a list's chosen line, stepper arrows | The Mii-select arrow |
 | Ticks and crosses | The game's own check and cross marks |
 | Slider knobs, track markers | The power star |
 | Minimize / maximize / close | The game's minus, square and cross marks |
@@ -76,7 +77,9 @@ launcher starts, decoded in memory, and never copied or cached.
 | Music | Any of the game's streams (see below), with its own loop point |
 
 The only things the launcher supplies are the words, the layout, and the colours the game's
-pieces are tinted with.
+pieces are tinted with. A complete game folder has every piece named here. If one is missing,
+the launcher makes do with what it has: another of the game's pieces or fonts, plain letters
+in the game's font, a flat colour, the system's own pointer or icon, or nothing.
 
 Because of this the launcher cannot draw anything without the game. If it has no usable game
 folder when it starts, it asks for one with the operating system's own message and folder
@@ -86,12 +89,13 @@ Screenshots show game art, so none are kept in the repository.
 
 ## Music
 
-The Music screen lists the title theme, the Starship Mario themes, the world maps (World 1 to
-World S) and every galaxy with a recorded stream: 42 tracks on the North American disc. Names
-come from the game itself: `ScenarioBgmInfo` (stage → music), `MultiBgmInfo` (music → stream
-file) and the galaxy names in `GalaxyName.msbt`. Sequenced music the game plays from notes is
-left out. The chosen track is remembered (`launcher.music_track`); Shuffle (`music_shuffle`)
-picks another when one ends.
+The Music screen lists the soundtrack album's titles in the album's order, each paired with
+the game's recording of it (`AudioRes/Stream/*.ast`); the pairings follow the game's own stage
+table and the recordings' lengths. Titles are words the launcher supplies, like its other
+text; what plays is always the game's recording. Titles the game has no recording for (music
+it plays from notes, such as jingles and some bosses) are left out, so the list is numbered
+without gaps. The chosen track is remembered (`launcher.music_track`); Shuffle
+(`music_shuffle`) picks another when one ends.
 
 ## Building and running
 
@@ -124,6 +128,8 @@ program is looked for beside the launcher, then in a development checkout at
                                and the windows and pictures of matching layout archives
 --dump-assets <folder> <text> <out>
                                write matching pictures (PNG) and sounds (WAV) to <out>
+--write-icon <folder> <out.ico>
+                               write the game's picture of the player's ship as an icon file
 --screenshot <file.png>        save a picture of the window, then quit
 --page <name>                  open on home, files, music, settings, or a settings page:
                                display, graphics, audio, controls
@@ -134,6 +140,12 @@ program is looked for beside the launcher, then in a development checkout at
 A scripted run (`--screenshot`) never opens dialogs: without a usable game folder it prints
 what is missing and exits.
 
+The program file's own icon (in Explorer and on the taskbar before the window opens) is made
+from the player's game files too, so it is not in the repository: run
+`sb4-launcher --write-icon <game folder> launcher/icon.ico`, and the next build puts it into
+the program (`build.rs`). Without that file the program has no icon of its own; its window
+still shows the ship. `launcher/icon.ico` is git-ignored.
+
 ## Choosing different game assets
 
 The automatic choices can be replaced in `launcher-theme.toml`, next to `settings.toml`, using
@@ -143,7 +155,7 @@ the references `--list-assets` prints:
 body_font = "LocalizeData/UsEnglish/LayoutData/Font.arc:MessageFont26.brfnt"
 logo = "LayoutData/TitleLogo.arc:timg/MyTitleLogo.tpl#0"       # one picture instead of the layout
 backdrop = ["ObjectData/GalaxySky.arc:GalaxySky.bdl#0"]        # tiled layers, back to front
-music = "AudioRes/Stream/SMG2_mario_ship01_strm.ast"           # used when no track is chosen
+music = "AudioRes/Stream/SMG2_mario_ship01_strm.ast"           # played instead of the chosen track
 
 [sounds]
 hover = "SE_SY_CURSOR_1"       # a sound effect, by the game's own name for it
@@ -159,7 +171,7 @@ play = "SE_SY_TITLE_BUTTON_A"
 | `src/formats/` | Readers for the game's formats: Yaz0, RARC and U8 archives, GX textures, TPL, BTI and model textures, BRFNT fonts, BRLYT layouts, BCSV tables, MSBT text, AST music streams, wave tables and ADPCM, the sound bank and its sound-effect sequences |
 | `src/gamefiles.rs` | Finds and checks the disc image, key file and extracted folder |
 | `src/assets.rs` | Chooses the look, world skies, sounds and music from the game files; listing and dumping |
-| `src/jukebox.rs` | Names the game's music streams from its own tables and text |
+| `src/jukebox.rs` | The soundtrack list: album titles paired with the game's music streams |
 | `src/ui/theme.rs` | Draws text, frames, fills, pictures, skies, logo and pointer from the game's pieces |
 | `src/ui/widgets.rs` | The menu and the controls, assembled from those |
 | `src/ui/mod.rs` | Colours, sounds and keyboard / gamepad navigation shared by every screen |
