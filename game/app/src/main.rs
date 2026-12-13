@@ -12,8 +12,8 @@ use sb4_hw::{GuestOs, Paths, boot};
 use sb4_runtime::{Mem, install_functions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Guest calls nest as host calls, so the guest's first thread gets a deep host stack.
@@ -474,11 +474,7 @@ fn find_disc(given: Option<&Path>, game: &sb4_settings::GameSettings) -> Result<
 /// A finished HD texture pack and the keys of the textures it has: `hd/pack` in this checkout,
 /// else `hd/pack` beside this program.
 fn find_hd_pack() -> Option<(PathBuf, std::collections::HashSet<u64>)> {
-    let places = [
-        checkout_game_dir().and_then(|game| Some(sb4_hd::pack_dir_in_checkout(game.parent()?))),
-        std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::pack_dir_in_checkout(exe.parent()?))),
-    ];
-    let dir = places.into_iter().flatten().find(|dir| sb4_hd::is_complete(dir))?;
+    let dir = hd_pack_dir()?;
     let keys = std::fs::read_dir(&dir)
         .ok()?
         .flatten()
@@ -491,6 +487,16 @@ fn find_hd_pack() -> Option<(PathBuf, std::collections::HashSet<u64>)> {
     Some((dir, keys))
 }
 
+/// Where the finished HD texture pack is, if one has been built: in this checkout, else beside
+/// this program.
+fn hd_pack_dir() -> Option<PathBuf> {
+    let places = [
+        checkout_game_dir().and_then(|game| Some(sb4_hd::pack_dir_in_checkout(game.parent()?))),
+        std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::pack_dir_in_checkout(exe.parent()?))),
+    ];
+    places.into_iter().flatten().find(|dir| sb4_hd::is_complete(dir))
+}
+
 /// The console's internal storage (saves): `--nand`, else `game/nand` in this checkout (where
 /// runs from `game/` have always kept it), else `nand` beside this program.
 fn find_nand(given: Option<PathBuf>) -> PathBuf {
@@ -500,43 +506,155 @@ fn find_nand(given: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("nand"))
 }
 
+/// The game's sound output, which the settings menu turns up and down and moves to another
+/// device while the game runs.
+struct Sound {
+    /// The open output: none in a silent run, or when no device could be opened.
+    output: Mutex<Option<sb4_audio::output::Output>>,
+    /// The volume and device wanted now.
+    wanted: Mutex<sb4_audio::output::Settings>,
+    /// The run plays no sound at all (muted, windowless or scripted).
+    silent: bool,
+    /// Whether sound is playing, and what to say about it, as the launcher's Audio page says it.
+    status: Mutex<(bool, String)>,
+    /// A thread is moving the sound to the device wanted.
+    moving: AtomicBool,
+}
+
+impl Sound {
+    /// Opens the device `settings` names (the default one if it is not there) and says where
+    /// the sound went.
+    fn open(settings: &sb4_audio::output::Settings) -> (Option<sb4_audio::output::Output>, (bool, String)) {
+        match sb4_audio::output::Output::open(settings) {
+            Ok(output) => {
+                let status = if !settings.device.is_empty() && output.device() != settings.device {
+                    format!("\"{}\" not found; playing on {}", settings.device, output.device())
+                } else {
+                    format!("Playing on {}", output.device())
+                };
+                (Some(output), (true, status))
+            }
+            Err(e) => (None, (false, format!("No sound: {e}"))),
+        }
+    }
+
+    /// Puts the settings menu's volume and device in effect. A new device is opened on a
+    /// thread of its own (it takes a moment), and the old one plays until it is.
+    fn apply(self: &Arc<Self>, audio: &sb4_settings::AudioSettings) {
+        if self.silent {
+            return;
+        }
+        let device_changed = {
+            let mut wanted = self.wanted.lock().unwrap();
+            let changed = wanted.device != audio.output_device;
+            wanted.volume = audio.master_volume;
+            wanted.device = audio.output_device.clone();
+            changed
+        };
+        if let Some(output) = &*self.output.lock().unwrap() {
+            output.set_volume(audio.master_volume);
+        }
+        if !device_changed || self.moving.swap(true, Ordering::AcqRel) {
+            // The thread already moving the sound takes the latest device wanted.
+            return;
+        }
+        let sound = self.clone();
+        let spawned = std::thread::Builder::new().name("audio-device".into()).spawn(move || {
+            loop {
+                let wanted = sound.wanted.lock().unwrap().clone();
+                let (output, status) = Sound::open(&wanted);
+                match output {
+                    Some(output) => {
+                        // The old output stops outside the lock: stopping waits for its thread.
+                        let old = sound.output.lock().unwrap().replace(output);
+                        drop(old);
+                        // Turned up or down while it was being opened: the volume wanted now,
+                        // set once the new output is the one a later change reaches.
+                        let volume = sound.wanted.lock().unwrap().volume;
+                        if let Some(output) = &*sound.output.lock().unwrap() {
+                            output.set_volume(volume);
+                        }
+                        *sound.status.lock().unwrap() = status;
+                    }
+                    None => {
+                        let playing = sound.output.lock().unwrap().is_some();
+                        let mut said = sound.status.lock().unwrap();
+                        *said = (playing, if playing { format!("{}; the sound stays where it was", status.1) } else { status.1 });
+                    }
+                }
+                sound.moving.store(false, Ordering::Release);
+                // Changed again meanwhile: once more, unless another thread has taken it up.
+                if sound.wanted.lock().unwrap().device == wanted.device || sound.moving.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+            }
+        });
+        if spawned.is_err() {
+            self.moving.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// What the settings menu asks of this program: what only it can put in effect while the game
+/// runs, and how its sound is doing.
+struct MenuHost {
+    sound: Arc<Sound>,
+}
+
+impl sb4_render::MenuHost for MenuHost {
+    fn apply(&self, before: &sb4_settings::Settings, after: &sb4_settings::Settings) {
+        if after.display.hud != before.display.hud {
+            widescreen::set_hud_at_edges(after.display.hud == sb4_settings::HudPlacement::Edges);
+        }
+        let sound = |s: &sb4_settings::Settings| (s.audio.master_volume, s.audio.output_device.clone());
+        if sound(after) != sound(before) {
+            self.sound.apply(&after.audio);
+        }
+    }
+
+    fn audio_devices(&self) -> Vec<String> {
+        sb4_audio::output::devices()
+    }
+
+    fn audio_status(&self) -> (bool, String) {
+        self.sound.status.lock().unwrap().clone()
+    }
+}
+
 /// Plays the game's sound on the output device chosen in the launcher, at its master volume,
 /// unless the run is muted, windowless or scripted (without `--sound`); and writes it to
 /// `--dump-audio`'s file.
 /// The game mixes music and effects together, so their separate volumes cannot apply.
-fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<(), String> {
+fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<Arc<Sound>, String> {
     let scripted = (!options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty())
         && !options.sound;
     let silent = options.mute || options.headless || scripted;
-    let output = if silent {
-        None
+    let wanted = sb4_audio::output::Settings { volume: audio.master_volume, device: audio.output_device.clone() };
+    let (output, status) = if silent {
+        (None, (false, "This run plays no sound".to_string()))
     } else {
-        let settings = sb4_audio::output::Settings { volume: audio.master_volume, device: audio.output_device.clone() };
-        match sb4_audio::output::Output::open(&settings) {
-            Ok(output) => {
-                if !audio.output_device.is_empty() && output.device() != audio.output_device {
-                    eprintln!("sound device {:?} not found; using {}", audio.output_device, output.device());
-                } else {
-                    eprintln!("sound on {}", output.device());
-                }
-                Some(output)
+        let (output, status) = Sound::open(&wanted);
+        match &output {
+            Some(output) if !audio.output_device.is_empty() && output.device() != audio.output_device => {
+                eprintln!("sound device {:?} not found; using {}", audio.output_device, output.device())
             }
-            Err(e) => {
-                eprintln!("no sound: {e}");
-                None
-            }
+            Some(output) => eprintln!("sound on {}", output.device()),
+            None => eprintln!("{}", status.1.replacen("No sound", "no sound", 1)),
         }
+        (output, status)
     };
+    let sound = Arc::new(Sound { output: Mutex::new(output), wanted: Mutex::new(wanted), silent, status: Mutex::new(status), moving: AtomicBool::new(false) });
     let mut wav = match &options.dump_audio {
         Some(path) => Some(sb4_audio::wav::WavFile::create(path).map_err(|e| format!("{}: {e}", path.display()))?),
         None => None,
     };
-    if output.is_none() && wav.is_none() {
-        return Ok(());
+    if silent && wav.is_none() {
+        return Ok(sound);
     }
     let path = options.dump_audio.clone();
+    let playing = sound.clone();
     sb4_hw::set_audio_sink(Box::new(move |samples, rate| {
-        if let Some(output) = &output {
+        if let Some(output) = &*playing.output.lock().unwrap() {
             output.push(samples, rate);
         }
         if let Some(Err(e)) = wav.as_mut().map(|w| w.push(samples, rate)) {
@@ -544,7 +662,7 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
             wav = None;
         }
     }));
-    Ok(())
+    Ok(sound)
 }
 
 fn main() -> ExitCode {
@@ -660,10 +778,13 @@ fn main() -> ExitCode {
         dol.entry
     );
 
-    if let Err(e) = start_sound(&options, &settings.audio) {
-        eprintln!("error: {e}");
-        return ExitCode::FAILURE;
-    }
+    let sound = match start_sound(&options, &settings.audio) {
+        Ok(sound) => sound,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     if let Some(seconds) = options.timeout {
         std::thread::spawn(move || {
@@ -735,6 +856,8 @@ fn main() -> ExitCode {
             vr: settings.vr.enabled.then(|| settings.vr.clone()),
             settings_file: Some(options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
             hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
+            hd_pack_built: hd_pack.is_some() || hd_pack_dir().is_some(),
+            menu_host: Some(sb4_render::MenuHostRef(Arc::new(MenuHost { sound }))),
         };
         match sb4_render::create(render_options) {
             Ok((display, mut sink)) => {

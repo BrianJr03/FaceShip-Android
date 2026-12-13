@@ -3,7 +3,7 @@ name = "sb4-look"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "The launcher's look: the game's own fonts, frames and pictures drawn with egui, shared by the launcher and the game's VR options"
+description = "The launcher's look: the game's own fonts, frames and pictures drawn with egui, shared by the launcher and the game's settings menu"
 
 [features]
 # The test game builder (`assets::tests::build_test_game`), for other crates' tests.
@@ -20,6 +20,10 @@ png = "0.17"
 serde = { version = "1", features = ["derive"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 toml = "1"
+
+[target.'cfg(windows)'.dependencies]
+# The monitors and their display modes, for the Display page.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
 [dev-dependencies]
 sb4-formats = { path = "../formats", features = ["test-support"] }

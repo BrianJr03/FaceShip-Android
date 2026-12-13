@@ -2163,6 +2163,24 @@ impl Renderer {
         }
     }
 
+    /// The settings menu: the internal resolution, anisotropic filtering and texture filtering,
+    /// from the next frame. New filtering waits for the GPU: every sampler is made afresh.
+    pub fn set_quality(&mut self, scale: f32, anisotropy: u8, texture_filter: TextureFilter) -> Result<()> {
+        if self.settings.scale != scale {
+            self.settings.scale = scale;
+            self.recreate = true;
+        }
+        if (self.settings.anisotropy, self.settings.texture_filter) != (anisotropy, texture_filter) {
+            self.wait_idle()?;
+            self.settings.anisotropy = anisotropy;
+            self.settings.texture_filter = texture_filter;
+            for (_, sampler) in self.samplers.drain() {
+                unsafe { self.gpu.device.destroy_sampler(sampler, None) };
+            }
+        }
+        Ok(())
+    }
+
     /// What an OpenXR session is made with: the Vulkan instance, GPU, device and queue family.
     pub fn vulkan_handles(&self) -> (vk::Instance, vk::PhysicalDevice, vk::Device, u32) {
         (self.gpu.instance.handle(), self.gpu.physical, self.gpu.device.handle(), self.gpu.queue_family)

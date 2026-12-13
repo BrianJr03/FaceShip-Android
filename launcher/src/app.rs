@@ -13,9 +13,8 @@ use crate::audio::Audio;
 use crate::capture::{self, Pads};
 use crate::gamefiles::GameDir;
 use crate::pages::LAUNCHER_NAME;
-use crate::state::{CAPTURE_SECONDS, CaptureKind, PathTarget, Screen, State, Tab};
+use crate::state::{PathTarget, Screen, State, Tab};
 use crate::ui::theme::{Face, Ink, Pic, Theme};
-use crate::ui::widgets::{self, Kind, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use eframe::egui::viewport::ResizeDirection;
 use eframe::egui::{
@@ -23,6 +22,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use sb4_look::page;
+use sb4_look::settings::message_box;
 use sb4_settings::Settings;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
 const SCREENSHOT_AFTER_FRAMES: u64 = 90;
 
 /// Height of the window's title strip at scale 1.
-pub const TITLE_STRIP: f32 = 38.0;
+pub use sb4_look::settings::TITLE_STRIP;
 /// Width of the window's grab edges at scale 1.
 const EDGE: f32 = 6.0;
 
@@ -573,16 +573,7 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
             );
             shade(ui, cx, screen);
             // A dark fade behind the menu column, so its white lettering reads over any sky.
-            let column = Rect::from_min_max(
-                screen.min,
-                pos2(screen.left() + screen.width() * 0.46, screen.bottom()),
-            );
-            cx.theme.fill_h(
-                ui.painter(),
-                column,
-                crate::ui::fade(crate::ui::color::SHADE, 0.62),
-                egui::Color32::TRANSPARENT,
-            );
+            sb4_look::settings::column_shade(ui.painter(), cx, screen);
 
             let strip = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_STRIP * s));
             let area = Rect::from_min_max(pos2(screen.left(), strip.bottom()), screen.max);
@@ -941,82 +932,11 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     page::draw_popup(&mut state.popup, &mut state.popup_result, ctx, cx, below);
 }
 
-/// A centred box in the game's window frame, with a heading, some lines of text, and
-/// optionally an OK button. Returns true when OK was pressed.
-fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bool) -> bool {
-    let s = cx.s;
-    let screen = ui.ctx().screen_rect();
-    let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-    let line = 26.0 * s;
-    let height = 84.0 * s + line * lines.len() as f32 + if ok { 84.0 * s } else { 30.0 * s };
-    let rect = Rect::from_center_size(screen.center(), vec2(width, height));
-    // The game's own system window: all teal inside its white ring, lettered white.
-    cx.theme.game_box(ui.painter(), rect, cx.panel_style());
-    cx.theme.text(
-        ui.painter(),
-        Face::Title,
-        pos2(rect.center().x, rect.top() + 44.0 * s),
-        Align2::CENTER_CENTER,
-        title,
-        32.0 * s,
-        Color32::WHITE,
-    );
-    for (i, text) in lines.iter().enumerate() {
-        let strip = Rect::from_min_size(
-            pos2(
-                rect.left() + 30.0 * s,
-                rect.top() + 78.0 * s + line * i as f32,
-            ),
-            vec2(rect.width() - 60.0 * s, line),
-        );
-        widgets::centered_text(ui, cx, strip, text, TEXT * s, Color32::WHITE);
-    }
-    if !ok {
-        return false;
-    }
-    let button = Rect::from_center_size(
-        pos2(rect.center().x, rect.bottom() - 48.0 * s),
-        vec2(180.0 * s, 48.0 * s),
-    );
-    widgets::button(
-        ui,
-        cx,
-        button,
-        Id::new("message_ok"),
-        "OK",
-        Kind::Primary,
-        true,
-    )
-}
-
 fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     draw_popup(state, ctx, cx);
 
     // "Press a key or button" prompt.
-    if let Some(capture) = &state.capture {
-        let left = (CAPTURE_SECONDS - (cx.time - capture.started))
-            .ceil()
-            .max(0.0) as u32;
-        let (what, cancel) = match capture.kind {
-            CaptureKind::Keyboard => (
-                "Press a key or a mouse button",
-                format!("Cancels by itself in {left} s"),
-            ),
-            CaptureKind::Gamepad => (
-                "Press a button, or push a stick or trigger",
-                format!("Click anywhere to cancel ({left} s)"),
-            ),
-        };
-        let title = format!("Binding: {}", capture.action.label());
-        let lines = [what.to_string(), cancel];
-        let kind = capture.kind;
-        let missed = overlay(ctx, cx, "capture", 0.6, |ui| {
-            message_box(ui, cx, &title, &lines, false);
-        });
-        if missed && kind == CaptureKind::Gamepad {
-            state.capture = None;
-        }
-    }
+    sb4_look::settings::draw_capture(&mut state.capture, ctx, cx, below_title(ctx, cx));
 
     // Waiting for the system file dialog, which is its own window.
     if state.dialog.is_some() {
@@ -1127,8 +1047,8 @@ impl eframe::App for LauncherApp {
             || self.state.capture.is_some()
             || self.state.popup.is_some();
         if self.options.screenshot.is_none() {
-            // The game's own VR options may have changed the settings file.
-            self.state.follow_vr_on_disk(now);
+            // The game's own settings menu may have changed the settings file.
+            self.state.follow_disk(now);
             self.state.autosave(now, busy);
         }
 

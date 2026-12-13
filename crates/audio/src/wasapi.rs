@@ -187,27 +187,60 @@ unsafe fn friendly_name(device: &Com) -> Option<String> {
     name
 }
 
-/// The active output device called `wanted`, if there is one.
-unsafe fn find_device(enumerator: &Com, wanted: &str) -> Option<Com> {
+/// The active output devices, each with its name.
+unsafe fn active_devices(enumerator: &Com) -> Vec<(Com, Option<String>)> {
     let enumerate: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> Hresult =
         enumerator.slot(slot::ENUM_AUDIO_ENDPOINTS);
     let mut devices = Com(null_mut());
     if enumerate(enumerator.0, E_RENDER, DEVICE_STATE_ACTIVE, &mut devices.0) < 0 {
-        return None;
+        return Vec::new();
     }
     let count_fn: unsafe extern "system" fn(*mut c_void, *mut u32) -> Hresult = devices.slot(slot::COLLECTION_GET_COUNT);
     let item: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> Hresult = devices.slot(slot::COLLECTION_ITEM);
     let mut count = 0;
     if count_fn(devices.0, &mut count) < 0 {
-        return None;
+        return Vec::new();
     }
+    let mut found = Vec::new();
     for i in 0..count {
         let mut device = Com(null_mut());
-        if item(devices.0, i, &mut device.0) >= 0 && friendly_name(&device).as_deref() == Some(wanted) {
-            return Some(device);
+        if item(devices.0, i, &mut device.0) >= 0 {
+            let name = friendly_name(&device);
+            found.push((device, name));
         }
     }
-    None
+    found
+}
+
+/// The active output device called `wanted`, if there is one.
+unsafe fn find_device(enumerator: &Com, wanted: &str) -> Option<Com> {
+    active_devices(enumerator).into_iter().find(|(_, name)| name.as_deref() == Some(wanted)).map(|(device, _)| device)
+}
+
+/// The names of the active output devices, in the system's order, each once. Asked on a
+/// thread of its own, so the caller's COM state does not matter.
+pub fn devices() -> Vec<String> {
+    let listing = std::thread::Builder::new().name("audio-devices".into()).spawn(|| unsafe {
+        let com = CoInitializeEx(null_mut(), COINIT_MULTITHREADED) >= 0;
+        let mut names: Vec<String> = Vec::new();
+        {
+            let mut enumerator = Com(null_mut());
+            if CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator.0) >= 0 {
+                for (_, name) in active_devices(&enumerator) {
+                    if let Some(name) = name
+                        && !names.contains(&name)
+                    {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        if com {
+            CoUninitialize();
+        }
+        names
+    });
+    listing.ok().and_then(|thread| thread.join().ok()).unwrap_or_default()
 }
 
 struct Stream {
@@ -319,11 +352,11 @@ impl Stream {
         Ok(stream)
     }
 
-    unsafe fn play(&self, shared: &Shared, volume: f32) -> Ended {
+    unsafe fn play(&self, shared: &Shared) -> Ended {
         let padding_fn: unsafe extern "system" fn(*mut c_void, *mut u32) -> Hresult = self.client.slot(slot::CLIENT_GET_CURRENT_PADDING);
         let get_buffer: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> Hresult = self.render.slot(slot::RENDER_GET_BUFFER);
         let release_buffer: unsafe extern "system" fn(*mut c_void, u32, u32) -> Hresult = self.render.slot(slot::RENDER_RELEASE_BUFFER);
-        let mut feeder = Feeder::new(self.rate, volume);
+        let mut feeder = Feeder::new(self.rate, shared.volume());
         let mut frames: Vec<Frame> = vec![[0.0; 2]; self.buffer_frames as usize];
         loop {
             if shared.stop.load(Ordering::Relaxed) {
@@ -339,6 +372,7 @@ impl Stream {
                 continue;
             }
             let gaps = feeder.gaps;
+            feeder.set_volume(shared.volume());
             feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]);
             if feeder.gaps != gaps {
                 eprintln!("[audio] the game's sound arrived late; gap {} in playback", feeder.gaps);
@@ -370,7 +404,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Ok(stream.name.clone()));
                     }
-                    match stream.play(&shared, settings.volume) {
+                    match stream.play(&shared) {
                         Ended::Stopped => break,
                         Ended::Lost(e) => {
                             eprintln!("[audio] lost {}: {e}; opening it again", stream.name);

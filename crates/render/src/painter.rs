@@ -4,7 +4,7 @@
 //! `shaders/egui.wgsl`), premultiplied blending and a scissor for each clip rectangle.
 //!
 //! One layout, in egui points, is drawn on any canvas at a scale and an offset (see
-//! [`placement`]): the game's VR options are laid out once and drawn on the window and on the
+//! [`placement`]): the game's settings menu is laid out once and drawn on the window and on the
 //! headset's screen.
 
 use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, barrier};
@@ -381,7 +381,7 @@ impl Painter {
             let indices: &[u8] = bytemuck::cast_slice(&mesh.indices);
             if vertex_at + vertices.len() > self.vertices[slot].size as usize || index_at + indices.len() > self.indices[slot].size as usize {
                 if !self.overflowed {
-                    eprintln!("[render] the VR options did not fit their buffers this frame; part of them is not drawn");
+                    eprintln!("[render] the settings menu did not fit its buffers this frame; part of it is not drawn");
                     self.overflowed = true;
                 }
                 break;

@@ -13,13 +13,13 @@ mod painter;
 mod placement;
 mod renderer;
 mod room;
+mod settings_menu;
 mod specialize;
 mod stats;
 #[cfg(windows)]
 mod titlebar;
 #[cfg(windows)]
 mod vr;
-mod vr_menu;
 #[cfg(windows)]
 mod window;
 
@@ -49,6 +49,35 @@ pub struct Options {
     pub settings_file: Option<std::path::PathBuf>,
     /// The HD texture pack's keys, for VR's room to show its copies too.
     pub hd_keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>,
+    /// The HD texture pack has been built, whether or not this run shows it (the settings menu
+    /// says so beside its switch).
+    pub hd_pack_built: bool,
+    /// What the settings menu asks of the program around the window.
+    pub menu_host: Option<MenuHostRef>,
+}
+
+/// What the game's settings menu (F2) asks of the program the window is part of: the window
+/// and the renderer apply what is theirs (frame pacing, the FPS counter, internal resolution,
+/// filtering, the controls), the program the rest.
+pub trait MenuHost: Send + Sync {
+    /// The settings were changed in the menu from `before` to `after`: put in effect what of
+    /// that change can take effect while the game runs (the HUD's placement, the sound's
+    /// volume and device), and nothing that was not changed.
+    fn apply(&self, before: &sb4_settings::Settings, after: &sb4_settings::Settings);
+    /// The sound output devices there are now, by name.
+    fn audio_devices(&self) -> Vec<String>;
+    /// The sound output: whether it is open, and what to say about it.
+    fn audio_status(&self) -> (bool, String);
+}
+
+/// A [`MenuHost`] to hand over with the [`Options`].
+#[derive(Clone)]
+pub struct MenuHostRef(pub std::sync::Arc<dyn MenuHost>);
+
+impl std::fmt::Debug for MenuHostRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MenuHost")
+    }
 }
 
 /// Frames the game may run ahead of the screen before it waits.

@@ -711,12 +711,12 @@ fn load_kit(game: &GameDir) -> Kit {
     }
 }
 
-/// The sky of every world map, in world order.
-fn load_world_skies(game: &GameDir) -> Vec<Image> {
+/// The sky of the first `count` world maps, in world order.
+fn load_world_skies(game: &GameDir, count: usize) -> Vec<Image> {
     let Some(archive) = open_archive(game, WORLD_SKIES) else {
         return Vec::new();
     };
-    (1..=WORLD_SKY_COUNT)
+    (1..=count.min(WORLD_SKY_COUNT))
         .map_while(|n| {
             let file = archive.find_suffix(&format!("/MyWorldMapBG{n}.tpl"))?;
             let mut image = decode_pictures(archive.bytes(file), file.name())
@@ -1314,12 +1314,26 @@ fn load_fonts(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAsse
     assets.title_font = title.map(|f| f.font);
 }
 
-/// Only what a settings panel is drawn with: the fonts and the window, button, field and
-/// picture pieces, without the launcher's logo, sky, sounds and music. The game reads this for
-/// its VR options, which look as the launcher's VR page does.
-pub fn load_panel(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
+/// The logo: the picture the overrides name, or the one assembled the way the game's own title
+/// layout arranges it.
+fn load_logo(game: &GameDir, overrides: &ThemeOverrides) -> Option<Logo> {
+    overrides
+        .logo
+        .as_deref()
+        .and_then(|r| load_image(game, r))
+        .map(single_piece_logo)
+        .or_else(|| build_logo(game))
+}
+
+/// Only what the settings screen is drawn with: the fonts, the logo, the window, button, field
+/// and picture pieces and the first world's sky (for the Display page's preview), without the
+/// launcher's backdrop, sounds and music. The game reads this for its own settings menu,
+/// which is the launcher's settings screen.
+pub fn load_menu(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
     let mut assets = ThemeAssets::default();
     load_fonts(game, overrides, &mut assets);
+    assets.logo = load_logo(game, overrides);
+    assets.worlds = load_world_skies(game, 1);
     assets.kit = load_kit(game);
     assets
 }
@@ -1331,12 +1345,7 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
     load_fonts(game, overrides, &mut assets);
 
     // Logo: assembled the way the game's own title layout arranges it.
-    assets.logo = overrides
-        .logo
-        .as_deref()
-        .and_then(|r| load_image(game, r))
-        .map(single_piece_logo)
-        .or_else(|| build_logo(game));
+    assets.logo = load_logo(game, overrides);
     match &assets.logo {
         Some(logo) => {
             let names: Vec<&str> = logo
@@ -1395,7 +1404,7 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
     }
 
     // The world maps' skies, behind everything on the main screen.
-    assets.worlds = load_world_skies(game);
+    assets.worlds = load_world_skies(game, WORLD_SKY_COUNT);
     assets.notes.push(match assets.worlds.len() {
         0 => "No world map skies found".to_string(),
         n => format!("World skies: {n} from {WORLD_SKIES}"),
@@ -2350,19 +2359,21 @@ pub mod tests {
     }
 
     #[test]
-    fn a_panel_reads_the_same_fonts_and_pieces_and_nothing_else() {
-        let root = build_test_game("panel");
+    fn the_menu_reads_the_same_fonts_logo_and_pieces_and_one_sky() {
+        let root = build_test_game("menu");
         let game = GameDir::locate(&root).unwrap();
         let full = load(&game, &ThemeOverrides::default());
-        let panel = load_panel(&game, &ThemeOverrides::default());
-        assert!(panel.usable(), "notes: {:?}", panel.notes);
+        let menu = load_menu(&game, &ThemeOverrides::default());
+        assert!(menu.usable(), "notes: {:?}", menu.notes);
         let name = |f: &Option<BitmapFont>| f.as_ref().map(|f| f.name.clone());
-        assert_eq!(name(&panel.body_font), name(&full.body_font));
-        assert_eq!(name(&panel.title_font), name(&full.title_font));
-        assert_eq!(name(&panel.icon_font), name(&full.icon_font));
-        assert_eq!(panel.kit.count(), full.kit.count());
-        assert!(panel.logo.is_none() && panel.backdrop.is_empty() && panel.worlds.is_empty());
-        assert!(panel.music.is_none() && panel.sounds.hover.is_none() && panel.tracks.is_empty());
+        assert_eq!(name(&menu.body_font), name(&full.body_font));
+        assert_eq!(name(&menu.title_font), name(&full.title_font));
+        assert_eq!(name(&menu.icon_font), name(&full.icon_font));
+        assert_eq!(menu.kit.count(), full.kit.count());
+        assert_eq!(menu.logo.as_ref().map(|l| l.pieces.len()), full.logo.as_ref().map(|l| l.pieces.len()));
+        assert_eq!(menu.worlds.len(), full.worlds.len().min(1));
+        assert!(menu.backdrop.is_empty());
+        assert!(menu.music.is_none() && menu.sounds.hover.is_none() && menu.tracks.is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -1,5 +1,5 @@
 //! The launcher's interface: how the game's text and pictures are drawn, and the controls
-//! built from them. The game draws its VR options with the same controls.
+//! built from them. The game draws its own settings menu with the same controls.
 
 pub mod theme;
 pub mod widgets;

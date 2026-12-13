@@ -32,7 +32,7 @@ movements never pile sounds up.
 |---|---|---|
 | Home | Play, Game Files, Settings, Music, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
-| Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
+| Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
@@ -45,6 +45,26 @@ in at the right of the page's title band.
 
 The renderer is wgpu with **Vulkan only** (no Direct3D, OpenGL or fallback), as is the game.
 If no Vulkan driver is present the launcher says so and exits.
+
+## The same settings inside the game
+
+F2 in the game (or both sticks held a moment) opens this same Settings screen over the game:
+the menu of pages, the open page in its window and the key hints are drawn by the same code
+(`crates/look/src/settings.rs`), from the same game files, so it looks and works as it does
+here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
+the game is played in a headset.
+
+What the running game can change takes effect at once: the frame-rate cap, vsync, frame
+interpolation, the FPS counter, internal resolution, anisotropic and texture filtering, HUD
+placement, master volume, the output device, and every control setting and binding. Window
+mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD textures apply the
+next time the game starts, and say so under the option in the game. Music and effects volume
+and "Launcher music" are the launcher's own and are only saved there.
+
+The game writes each change to the settings file at once, only the values changed. The
+launcher looks at the file once a second and takes in every page the game changed (unless
+that page has an unsaved change of its own here), so its next save does not put the old
+values back.
 
 ## Everything on screen and everything you hear comes from the game
 
@@ -180,11 +200,14 @@ play = "SE_SY_TITLE_BUTTON_A"
 | `src/ui/theme.rs` | Draws text, frames, fills, pictures, skies, logo and pointer from the game's pieces |
 | `src/ui/widgets.rs` | The menu and the controls, assembled from those |
 | `src/ui/mod.rs` | Colours, sounds and keyboard / gamepad navigation shared by every screen |
-| `src/pages.rs` | The layout and the four screens |
+| `crates/look/src/settings.rs` (shared with the game) | The Settings screen: its menu of pages, the Display, Graphics, Audio and Controls pages, the binding prompt, the screens' layout |
+| `crates/look/src/page.rs` (shared with the game) | Settings rows, drop-down lists, short messages, key hints, the VR page |
+| `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
+| `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |
 | `src/state.rs` | What the screens edit: settings, focus, sky rotation, auto-save |
 | `src/app.rs` | Start-up, the borderless window and its title strip, music jobs, overlays |
 | `src/audio.rs` | Output mixing: crossfaded looping music and one-shot sound effects |
-| `src/capture.rs`, `src/monitors.rs` | Key, mouse and gamepad capture and menu moves; real monitor modes |
+| `src/capture.rs` | Key, mouse and gamepad capture and menu moves |
 | `src/click_tests.rs` | Drives the interface with synthetic clicks and keys and checks the settings |
 
 Tests need game-shaped data, so they build a small folder of flat-colour test patterns in the

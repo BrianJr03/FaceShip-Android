@@ -186,6 +186,20 @@ impl Settings {
         }
     }
 
+    /// Makes in `self` the changes that turn `before` into `after`, value by value, and leaves
+    /// everything else in `self` as it is. For a program that edits settings while another may
+    /// have written the file since: the game's own settings menu changes the file it reads
+    /// afresh, so what the launcher saved in the meantime is kept.
+    pub fn apply_changes(&mut self, before: &Settings, after: &Settings) -> Result<(), SettingsError> {
+        let value = |s: &Settings| toml::Value::try_from(s).map_err(SettingsError::Serialize);
+        let mut mine = value(self)?;
+        merge_changes(&mut mine, &value(before)?, &value(after)?);
+        let mut merged: Settings = mine.try_into().map_err(SettingsError::Parse)?;
+        merged.sanitize();
+        *self = merged;
+        Ok(())
+    }
+
     /// Clamps every value into its valid range. Called after loading.
     pub fn sanitize(&mut self) {
         self.version = SCHEMA_VERSION;
@@ -194,6 +208,29 @@ impl Settings {
         self.audio.sanitize();
         self.input.sanitize();
         self.vr.sanitize();
+    }
+}
+
+/// Puts into `target` every value of `after` that differs from `before`'s, table by table; a
+/// key `after` no longer has is taken out.
+fn merge_changes(target: &mut toml::Value, before: &toml::Value, after: &toml::Value) {
+    use toml::Value::Table;
+    match (target, before, after) {
+        (Table(target), Table(before), Table(after)) => {
+            for (key, new) in after {
+                match (before.get(key), target.get_mut(key)) {
+                    (Some(old), _) if old == new => {}
+                    (Some(old), Some(slot)) => merge_changes(slot, old, new),
+                    _ => {
+                        target.insert(key.clone(), new.clone());
+                    }
+                }
+            }
+            for key in before.keys().filter(|key| !after.contains_key(key.as_str())) {
+                target.remove(key);
+            }
+        }
+        (slot, _, new) => *slot = new.clone(),
     }
 }
 
@@ -1399,6 +1436,42 @@ mod tests {
         assert!((s.display.aspect(1920, 1080) - 4.0 / 3.0).abs() < 1e-6);
 
         assert!((s.audio.music_gain() - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn changes_are_applied_value_by_value_over_what_another_program_wrote() {
+        // The game's menu opened on these, and changed three things.
+        let before = customized();
+        let mut after = before.clone();
+        after.graphics.msaa = 2;
+        after.audio.master_volume = 0.25;
+        after.input.keyboard.set(Action::A, None);
+        after.game.common_key = None;
+        // Meanwhile the launcher wrote other things to the file.
+        let mut on_disk = before.clone();
+        on_disk.graphics.vsync = !before.graphics.vsync;
+        on_disk.vr.screen_width = 6.5;
+        on_disk.launcher.mute_music = !before.launcher.mute_music;
+        on_disk.input.keyboard.set(Action::B, Some(InputBind::Key(Key::KeyQ)));
+        let theirs = on_disk.clone();
+
+        on_disk.apply_changes(&before, &after).unwrap();
+        assert_eq!(on_disk.graphics.msaa, 2);
+        assert_eq!(on_disk.audio.master_volume, 0.25);
+        assert_eq!(on_disk.input.keyboard.get(Action::A), None);
+        assert_eq!(on_disk.game.common_key, None, "a value taken away is taken away");
+        // Everything else is as the file had it.
+        let mut expected = theirs;
+        expected.graphics.msaa = 2;
+        expected.audio.master_volume = 0.25;
+        expected.input.keyboard.set(Action::A, None);
+        expected.game.common_key = None;
+        assert_eq!(on_disk, expected);
+
+        // Nothing changed: nothing is touched.
+        let mut same = expected.clone();
+        same.apply_changes(&after, &after).unwrap();
+        assert_eq!(same, expected);
     }
 
     #[test]

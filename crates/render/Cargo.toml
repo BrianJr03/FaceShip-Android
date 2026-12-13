@@ -15,7 +15,7 @@ sb4-formats = { path = "../formats" }
 sb4-j3d = { path = "../j3d" }
 sb4-runtime = { path = "../runtime" }
 sb4-xr = { path = "../xr" }
-# The launcher's look, for the VR options (drawn with egui, painted by `painter`).
+# The launcher's look, for the game's settings menu (drawn with egui, painted by `painter`).
 sb4-look = { path = "../look" }
 egui = { version = "0.29", default-features = false, features = ["bytemuck", "default_fonts"] }
 bytemuck = "1"

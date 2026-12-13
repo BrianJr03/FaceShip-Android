@@ -1255,6 +1255,7 @@ dependencies = [
  "sb4-settings",
  "serde",
  "toml",
+ "windows-sys",
  "xxhash-rust",
 ]
 
