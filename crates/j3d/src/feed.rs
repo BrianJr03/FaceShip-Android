@@ -122,8 +122,19 @@ pub struct Instance<'a> {
     pub tex: &'a [(u16, u8, TexSrt)],
     /// Animated TEV colours: (material, register, red, green, blue, alpha).
     pub colors: &'a [(u16, ColorReg, [i16; 4])],
+    /// Textures shown in place of the materials' own: (material, texture map, texture), as a
+    /// texture pattern animation gives them.
+    pub patterns: &'a [(u16, u8, u16)],
+    /// Material colours set over the materials' own: (material, red, green, blue, alpha) of the
+    /// first colour channel, as a material colour animation gives them.
+    pub material_colors: &'a [(u16, [u8; 4])],
     /// The game's lights for the model; without, the picture's one white light.
     pub lighting: Option<&'a Lighting>,
+    /// For a skinned model: the guest address of its normal array turned into model space for
+    /// this pose ([`Model::posed_normals`]), read in place of the file's. The game skins such a
+    /// model's normals on the CPU; with the file's own, each in its joint's space, a highlight
+    /// mapped by the normals breaks into patches where the joints are turned differently.
+    pub normals: Option<u32>,
     /// Shapes not drawn (the parts the game hides, such as a route's closed look).
     pub hidden: &'a [u16],
     /// A sky: its see-through shapes follow its opaque ones at once, before anything drawn
@@ -228,8 +239,14 @@ impl Picture {
             if let Some(lights) = &lights {
                 c.extend(lights);
             }
-            self.material(&mut c, instance, m as usize, &room_to_eye);
+            self.material(&mut c, instance, m as usize);
             vertex_layout(&mut c, instance, shape.attributes.as_slice());
+            // With posed normals they are the model's own throughout: every normal is in model
+            // space. Else they follow each packet's first matrix (below), and should a shape's
+            // first packet name none, the model's own stands in.
+            if instance.normals.is_some() || shape.packets.first().is_none_or(|p| p.slots.first().copied().flatten().is_none()) {
+                self.texture_matrices(&mut c, instance, m as usize, &room_to_eye, &instance.world, true);
+            }
             for packet in &shape.packets {
                 for (slot, d) in packet.slots.iter().enumerate() {
                     let Some(d) = d else { continue };
@@ -240,9 +257,17 @@ impl Picture {
                         ShapeKind::BillboardY => mv = billboard_y(&mv),
                         _ => {}
                     }
+                    // The texture matrices that follow the view or the model are made from
+                    // the packet's first matrix, joint and all, as J3D makes them when it
+                    // loads that matrix: a highlight mapped by the normals of a part hung on
+                    // a turned joint is else looked up as if the joint were not turned.
+                    if slot == 0 && instance.normals.is_none() {
+                        self.texture_matrices(&mut c, instance, m as usize, &mv, &math::mul(&instance.world, &draw), true);
+                    }
                     let words: Vec<f32> = mv.iter().flatten().copied().collect();
                     c.xf_f32(slot as u16 * 12, &words);
-                    let n = math::normal_matrix(&mv);
+                    // Posed normals are in model space already: only the model's turn is left.
+                    let n = math::normal_matrix(if instance.normals.is_some() { &room_to_eye } else { &mv });
                     let words: Vec<f32> = n.iter().flatten().copied().collect();
                     c.xf_f32(0x400 + slot as u16 * 9, &words);
                 }
@@ -288,8 +313,9 @@ impl Picture {
         c
     }
 
-    /// The material's precompiled state, then what J3D fills in at draw time.
-    fn material(&self, c: &mut Commands, instance: &Instance, m: usize, room_to_eye: &Mtx) {
+    /// The material's precompiled state, then what J3D fills in at draw time, but for the
+    /// texture matrices that follow the view or the model (see [`Picture::texture_matrices`]).
+    fn material(&self, c: &mut Commands, instance: &Instance, m: usize) {
         let model = instance.model;
         let material = &model.materials[m];
         if let Some(list) = &material.display_list {
@@ -307,9 +333,14 @@ impl Picture {
             c.bp(0xE0 + place as u8 * 2, field(r) | field(a) << 12 | konst);
             c.bp(0xE1 + place as u8 * 2, field(b) | field(g) << 12 | konst);
         }
+        // A material colour over the material's own: the first channel's, in the transform unit.
+        for &(_, rgba) in instance.material_colors.iter().filter(|e| e.0 as usize == m) {
+            c.xf(0x100C, &[u32::from_be_bytes(rgba)]);
+        }
         // Texture addresses (the state holds texture numbers in their place) and palettes.
         for (unit, t) in material.textures.iter().enumerate() {
-            let Some(t) = t.and_then(|t| model.textures.get(t as usize)) else { continue };
+            let shown = instance.patterns.iter().find(|p| p.0 as usize == m && p.1 as usize == unit).map(|p| p.2);
+            let Some(t) = shown.or(*t).and_then(|t| model.textures.get(t as usize)) else { continue };
             let bank = if unit < 4 { 0x80 + unit as u8 } else { 0xA0 + unit as u8 - 4 };
             c.bp(bank + 0x14, (instance.base + t.data as u32) >> 5);
             if let Some((format, count, at)) = t.palette {
@@ -330,16 +361,26 @@ impl Picture {
         c.cp(0x30, a);
         c.cp(0x40, b);
         c.xf(0x1018, &[a, b]);
-        // The texture matrices, animated or not, for the room and this eye.
-        let model_to_room = instance.world;
+        // The texture matrices that are the same wherever the model is and however it is seen.
+        self.texture_matrices(c, instance, m, &math::IDENTITY, &math::IDENTITY, false);
+    }
+
+    /// A material's texture matrices, animated or not: with `mapped`, the ones whose mapping
+    /// mode takes the view or the model in (highlights, reflections, projections), made for a
+    /// shape drawn with `model_to_eye` and `model_to_room`; without, the plain ones.
+    fn texture_matrices(&self, c: &mut Commands, instance: &Instance, m: usize, model_to_eye: &Mtx, model_to_room: &Mtx, mapped: bool) {
+        let material = &instance.model.materials[m];
         for g in &material.texgens {
             let k = (g.matrix as usize).wrapping_sub(30) / 3;
             if g.matrix < 30 || g.matrix >= 60 || (g.matrix - 30) % 3 != 0 {
                 continue;
             }
             let Some(tm) = material.tex_matrices.get(k).copied().flatten() else { continue };
+            if tm.is_mapped() != mapped {
+                continue;
+            }
             let animated = instance.tex.iter().find(|(mm, slot, _)| *mm as usize == m && *slot as usize == k).map(|t| t.2);
-            let mtx = texture_matrix(&tm, animated, room_to_eye, &model_to_room, &self.eye.projection);
+            let mtx = texture_matrix(&tm, animated, model_to_eye, model_to_room, &self.eye.projection);
             let words: Vec<f32> = mtx.iter().flatten().copied().collect();
             c.xf_f32(g.matrix as u16 * 4, &words);
         }
@@ -401,7 +442,11 @@ fn vertex_layout(c: &mut Commands, instance: &Instance, attributes: &[(u32, u32)
             _ => continue,
         };
         let Some(array) = model.arrays[slot] else { continue };
-        c.cp(0xA0 + gx_array as u8, instance.base + array.offset as u32);
+        let address = match instance.normals {
+            Some(posed) if slot == 1 => posed,
+            _ => instance.base + array.offset as u32,
+        };
+        c.cp(0xA0 + gx_array as u8, address);
         c.cp(0xB0 + gx_array as u8, array.stride(slot));
         let (n, f, q) = (array.components & 1, array.kind & 7, array.frac as u32 & 31);
         match attr {
@@ -611,11 +656,136 @@ mod tests {
     }
 
     fn instance<'a>(model: &'a Model, base: u32, world: Mtx, pose: &'a [Mtx], sky: bool) -> Instance<'a> {
-        Instance { model, base, world, pose, tex: &[], colors: &[], lighting: None, hidden: &[], sky }
+        Instance { model, base, world, pose, tex: &[], colors: &[], patterns: &[], material_colors: &[], lighting: None, normals: None, hidden: &[], sky }
     }
 
     fn eye_turned(yaw: f32) -> Eye {
         Eye { view: math::rotation_y(yaw), projection: perspective(-0.8, 0.8, 0.8, -0.8, 1.0, 1.0e6), width: 640, height: 480 }
+    }
+
+    #[test]
+    fn a_material_colour_is_written_for_its_material_only() {
+        let model = layered(&[false, false], &[(0, [0.0; 3]), (1, [0.0; 3])]);
+        let pose = model.rest_pose();
+        let mut picture = Picture::begin(eye_turned(0.0), [0.0, -1.0, 0.0]);
+        let before = picture.commands.bytes.len();
+        picture.draw(&Instance { material_colors: &[(1, [161, 83, 117, 255])], ..instance(&model, 0x10_0000, math::IDENTITY, &pose, false) });
+        // The first channel's material colour (XF 0x100C), once: for the second shape's material.
+        let bytes = &picture.commands.bytes[before..];
+        let write = [0x10, 0x00, 0x00, 0x10, 0x0C, 161, 83, 117, 255];
+        let found: Vec<usize> = (0..bytes.len().saturating_sub(write.len())).filter(|&at| bytes[at..at + write.len()] == write).collect();
+        assert_eq!(found.len(), 1);
+        let second_shape = (0..bytes.len() - 5).find(|&at| bytes[at] == 0x40 && bytes[at + 1..at + 5] == 0x8010_0200u32.to_be_bytes()).unwrap();
+        let first_shape = (0..bytes.len() - 5).find(|&at| bytes[at] == 0x40 && bytes[at + 1..at + 5] == 0x8010_0100u32.to_be_bytes()).unwrap();
+        assert!(first_shape < found[0] && found[0] < second_shape);
+    }
+
+    /// The last write of `count` words to XF address `address` in the commands, as floats.
+    fn xf_written(bytes: &[u8], address: u16, count: usize) -> Option<Vec<f32>> {
+        let (mut at, mut found) = (0, None);
+        while at < bytes.len() {
+            match bytes[at] {
+                0x61 => at += 5,
+                0x08 => at += 6,
+                0x40 => at += 9,
+                0x10 => {
+                    let n = u16::from_be_bytes([bytes[at + 1], bytes[at + 2]]) as usize + 1;
+                    if u16::from_be_bytes([bytes[at + 3], bytes[at + 4]]) == address && n == count {
+                        found = Some((0..n).map(|k| f32::from_be_bytes(bytes[at + 5 + 4 * k..at + 9 + 4 * k].try_into().unwrap())).collect());
+                    }
+                    at += 5 + 4 * n;
+                }
+                other => panic!("unexpected command {other:#x} at {at}"),
+            }
+        }
+        found
+    }
+
+    /// One shape on a second joint turned a quarter about X, its material with a highlight
+    /// mapped by the normals (texture matrix 0, the old environment mapping).
+    fn jointed_with_a_highlight() -> Model {
+        use crate::model::{DrawMatrix, Joint, TexGen, VertexArray};
+        let mut model = layered(&[false], &[(0, [0.0; 3])]);
+        model.joints.push(Joint { name: "turned".into(), scale: [1.0; 3], rotation: [std::f32::consts::FRAC_PI_2, 0.0, 0.0], translation: [0.0, 50.0, 0.0] });
+        model.parents.push(Some(0));
+        model.inverse_binds.push(math::IDENTITY);
+        model.draw_matrices = vec![DrawMatrix::Joint(1)];
+        model.shapes[0].attributes = vec![(9, 3), (10, 3)];
+        model.arrays[0] = Some(VertexArray { offset: 0x400, components: 1, kind: 4, frac: 0 });
+        model.arrays[1] = Some(VertexArray { offset: 0x800, components: 0, kind: 4, frac: 0 });
+        model.materials[0].texgens = vec![TexGen { kind: 1, source: 1, matrix: 30 }];
+        model.materials[0].tex_matrices[0] =
+            Some(TexMatrix { projection: 1, mode: 6, maya: false, center: [0.5; 3], scale: [1.0; 2], rotation: 0.0, translation: [0.0; 2], effect: [[0.0; 4]; 4] });
+        model
+    }
+
+    #[test]
+    fn a_highlight_follows_the_joint_its_shape_hangs_on() {
+        let model = jointed_with_a_highlight();
+        let pose = model.rest_pose();
+        let joint = model.world_matrices(&pose)[1];
+        let eye = eye_turned(0.7);
+        let world = math::translation([10.0, 0.0, -300.0]);
+        let tm = model.materials[0].tex_matrices[0].unwrap();
+        let mut picture = Picture::begin(eye, [0.0, -1.0, 0.0]);
+        picture.draw(&instance(&model, 0x10_0000, world, &pose, false));
+        let bytes = picture.finish().bytes;
+        // The texture matrix is made from the joint's matrix, turn and all: the file keeps
+        // the shape's normals in the joint's space.
+        let with_joint = texture_matrix(&tm, None, &math::mul(&math::mul(&eye.view, &world), &joint), &math::mul(&world, &joint), &eye.projection);
+        let without = texture_matrix(&tm, None, &math::mul(&eye.view, &world), &world, &eye.projection);
+        let written = xf_written(&bytes, 30 * 4, 12).expect("texture matrix 0");
+        let flat = |m: &Mtx| m.iter().flatten().copied().collect::<Vec<f32>>();
+        assert_eq!(written, flat(&with_joint));
+        assert_ne!(written, flat(&without));
+        // And the normals are read from the file.
+        assert!(bytes.windows(6).any(|w| w == [0x08, 0xA1, 0x00, 0x10, 0x08, 0x00]));
+    }
+
+    #[test]
+    fn posed_normals_are_read_in_place_of_the_files_and_turned_by_the_model_alone() {
+        let model = jointed_with_a_highlight();
+        let pose = model.rest_pose();
+        let eye = eye_turned(0.7);
+        let world = math::translation([10.0, 0.0, -300.0]);
+        let tm = model.materials[0].tex_matrices[0].unwrap();
+        let mut picture = Picture::begin(eye, [0.0, -1.0, 0.0]);
+        picture.draw(&Instance { normals: Some(0x30_0000), ..instance(&model, 0x10_0000, world, &pose, false) });
+        let bytes = picture.finish().bytes;
+        // The normal array is the posed one; the positions are still the file's.
+        assert!(bytes.windows(6).any(|w| w == [0x08, 0xA1, 0x00, 0x30, 0x00, 0x00]));
+        assert!(bytes.windows(6).any(|w| w == [0x08, 0xA0, 0x00, 0x10, 0x04, 0x00]));
+        // Posed normals are in model space: the highlight's matrix and the normal matrix are
+        // the model's, without the joint's turn, while positions keep the joint's matrix.
+        let model_to_eye = math::mul(&eye.view, &world);
+        let flat = |m: &Mtx| m.iter().flatten().copied().collect::<Vec<f32>>();
+        assert_eq!(xf_written(&bytes, 30 * 4, 12).unwrap(), flat(&texture_matrix(&tm, None, &model_to_eye, &world, &eye.projection)));
+        let normal: Vec<f32> = math::normal_matrix(&model_to_eye).iter().flatten().copied().collect();
+        assert_eq!(xf_written(&bytes, 0x400, 9).unwrap(), normal);
+        let joint = model.world_matrices(&pose)[1];
+        assert_eq!(xf_written(&bytes, 0, 12).unwrap(), flat(&math::mul(&model_to_eye, &joint)));
+    }
+
+    #[test]
+    fn a_texture_pattern_shows_its_texture_in_place_of_the_materials() {
+        use crate::model::Texture;
+        let mut model = layered(&[false], &[(0, [0.0; 3])]);
+        let texture = |data: usize| Texture { name: String::new(), format: 14, width: 32, height: 32, wrap_s: 0, wrap_t: 0, palette: None, min_filter: 1, mag_filter: 1, min_lod: 0, max_lod: 0, levels: 1, lod_bias: 0, data };
+        model.textures = vec![texture(0x1000), texture(0x2000)];
+        model.materials[0].textures[0] = Some(0);
+        let pose = model.rest_pose();
+        let address = |patterns: &[(u16, u8, u16)]| {
+            let mut picture = Picture::begin(eye_turned(0.0), [0.0, -1.0, 0.0]);
+            picture.draw(&Instance { patterns, ..instance(&model, 0x10_0000, math::IDENTITY, &pose, false) });
+            // The first texture unit's image address register (BP 0x94), in 32-byte units.
+            let bytes = picture.finish().bytes;
+            let at = bytes.windows(2).rposition(|w| w == [0x61, 0x94]).expect("a texture address");
+            u32::from_be_bytes([0, bytes[at + 2], bytes[at + 3], bytes[at + 4]]) << 5
+        };
+        assert_eq!(address(&[]), 0x10_1000);
+        assert_eq!(address(&[(0, 0, 1)]), 0x10_2000);
+        // Another material's or another map's pattern leaves it alone.
+        assert_eq!(address(&[(1, 0, 1), (0, 1, 1)]), 0x10_1000);
     }
 
     #[test]

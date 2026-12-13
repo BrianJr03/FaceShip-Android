@@ -13,7 +13,7 @@
 use sb4_formats::archive::Archive;
 use sb4_formats::bcsv::{Table, Value};
 use sb4_gx::{Command, CommandStream, Frame};
-use sb4_j3d::anim::{ColorAnim, ColorReg, JointAnim, ShapeVisibility, TexAnim, TexSrt};
+use sb4_j3d::anim::{ColorAnim, ColorReg, JointAnim, MaterialColorAnim, ShapeVisibility, TexAnim, TexPattern, TexSrt};
 use sb4_j3d::feed::{self, Light, Lighting, Picture};
 use sb4_j3d::math::{self, Mtx};
 use sb4_j3d::Model;
@@ -51,7 +51,13 @@ struct Loaded {
     joints: Option<JointAnim>,
     textures: Option<(TexAnim, Vec<Option<u16>>)>,
     colors: Option<(ColorAnim, Vec<Option<u16>>)>,
+    material_colors: Option<(MaterialColorAnim, Vec<Option<u16>>)>,
+    patterns: Option<(TexPattern, Vec<Option<u16>>)>,
     visibility: Option<ShapeVisibility>,
+    /// The frame its texture, colour, material colour and texture pattern animations are
+    /// stopped at, when they are lists of looks the game picks from and not motion (see
+    /// [`Anims::held`]).
+    held: Option<u16>,
 }
 
 /// Which of the game's light sets a model is lit with.
@@ -93,6 +99,10 @@ struct Piece {
     world: Mtx,
     sky: bool,
     light: LightKind,
+    /// Carried by a joint of an earlier piece (its place in the pieces, and the joint), as
+    /// the game hangs one model on another: `world` is then its place in that joint's space.
+    /// The carrier is a piece with a place of its own: not a sky, nor carried itself.
+    on: Option<(usize, u16)>,
 }
 
 /// What a room is made of, read from the game's files.
@@ -113,6 +123,9 @@ struct Scene {
 struct Placed {
     scene: Scene,
     bases: Vec<u32>,
+    /// For each skinned model: where its normals, posed anew for every picture, are kept, and
+    /// which draw matrix each of them moves with (see [`pose_normals`]).
+    normals: Vec<Option<(u32, Vec<Option<u16>>)>>,
 }
 
 /// The room.
@@ -221,17 +234,27 @@ impl Room {
         let start = HALVES[self.half];
         let mut next = start;
         let mut bases = Vec::with_capacity(scene.loaded.len());
+        let mut normals = Vec::with_capacity(scene.loaded.len());
         for loaded in &scene.loaded {
+            // A skinned model's normals get room of their own after its file, apart from it and
+            // from the next model by the size of the pieces of memory the command stream watches
+            // for change (256 bytes): they are written anew for every picture, and a display
+            // list sharing such a piece with them would be read anew every time too.
+            let users = Some(&loaded.model).filter(|m| m.skinned()).and_then(Model::normal_users);
+            let posed = users.as_ref().and_then(|users| loaded.model.posed_normals(users, &[])).map_or(0, |n| n.len() as u32);
+            let apart = if posed > 0 { 256 } else { 32 };
             let len = loaded.model.bytes.len() as u32;
-            if next + len > start + HALF_SIZE {
+            let normals_at = (next + len).next_multiple_of(apart);
+            if normals_at + posed > start + HALF_SIZE {
                 eprintln!("[vr] the room's models do not fit in its memory");
                 return;
             }
             self.mem.write_bytes(next, &loaded.model.bytes);
             bases.push(next);
-            next = (next + len).next_multiple_of(32);
+            normals.push(users.filter(|_| posed > 0).map(|users| (normals_at, users)));
+            next = (normals_at + posed).next_multiple_of(apart);
         }
-        self.placed = Some(Placed { scene, bases });
+        self.placed = Some(Placed { scene, bases, normals });
     }
 
     /// The room as one eye sees it at `at`: its GX frame, made by the room's command stream.
@@ -239,6 +262,9 @@ impl Room {
     pub fn frame(&mut self, view: &sb4_xr::View, units: (u32, u32), at: Instant) -> Option<Frame> {
         self.take_loaded();
         let frame_no = at.saturating_duration_since(self.started).as_secs_f64() * ANIMATION_FPS;
+        if let Some(placed) = &self.placed {
+            pose_normals(placed, self.mem, frame_no);
+        }
         let picture = picture(self.placed.as_ref(), view, units, frame_no);
         self.commands.clear();
         self.commands.extend_from_slice(&picture.bytes);
@@ -255,8 +281,31 @@ impl Room {
     }
 }
 
+/// A model's joints as its animation has them `frame_no` frames after the room started.
+fn pose_of(loaded: &Loaded, frame_no: f64) -> Vec<Mtx> {
+    match &loaded.joints {
+        Some(anim) => anim.pose(&loaded.model, frame_no),
+        None => loaded.model.rest_pose(),
+    }
+}
+
+/// Writes every skinned model's normals, turned into model space as the model is posed at
+/// `frame_no`, to their place in the room's memory, for the pictures of that moment to read
+/// (the game does this for its skinned models each frame; see `Model::posed_normals`).
+fn pose_normals(placed: &Placed, mem: Mem, frame_no: f64) {
+    for (loaded, normals) in placed.scene.loaded.iter().zip(&placed.normals) {
+        let Some((at, users)) = normals else { continue };
+        let model = &loaded.model;
+        let draws = model.draw_matrix_values(&model.world_matrices(&pose_of(loaded, frame_no)));
+        if let Some(posed) = model.posed_normals(users, &draws) {
+            mem.write_bytes(*at, &posed);
+        }
+    }
+}
+
 /// One eye's picture of a placed scene (of nothing, before one has been read), `frame_no`
-/// animation frames after the room started, as GX commands.
+/// animation frames after the room started, as GX commands. A skinned model's normals are
+/// read where [`pose_normals`] writes them: it has to have run for the same moment.
 fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
     let (eye_in_room, scale) = match placed {
         Some(p) => (eye_in_room(&p.scene, view), p.scene.scale),
@@ -276,27 +325,46 @@ fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), fram
         let mut hidden = Vec::new();
         for piece in &scene.pieces {
             let loaded = &scene.loaded[piece.loaded];
-            let pose = match &loaded.joints {
-                Some(anim) => anim.pose(&loaded.model, frame_no),
-                None => loaded.model.rest_pose(),
-            };
+            let pose = pose_of(loaded, frame_no);
+            // A list of looks is shown at the frame the game stops it on; motion runs.
+            let look = loaded.held.map_or(frame_no, f64::from);
             let tex: Vec<(u16, u8, TexSrt)> = match &loaded.textures {
                 Some((anim, materials)) => {
-                    anim.at(frame_no).zip(materials).filter_map(|((_, slot, srt), m)| m.map(|m| (m, slot, srt))).collect()
+                    anim.at(look).zip(materials).filter_map(|((_, slot, srt), m)| m.map(|m| (m, slot, srt))).collect()
                 }
                 None => Vec::new(),
             };
             let colors: Vec<(u16, ColorReg, [i16; 4])> = match &loaded.colors {
                 Some((anim, materials)) => {
-                    anim.at(frame_no).zip(materials).filter_map(|((_, reg, rgba), m)| m.map(|m| (m, reg, rgba))).collect()
+                    anim.at(look).zip(materials).filter_map(|((_, reg, rgba), m)| m.map(|m| (m, reg, rgba))).collect()
                 }
+                None => Vec::new(),
+            };
+            let patterns: Vec<(u16, u8, u16)> = match &loaded.patterns {
+                Some((anim, materials)) => anim.at(look).zip(materials).filter_map(|((_, map, texture), m)| m.map(|m| (m, map, texture))).collect(),
+                None => Vec::new(),
+            };
+            let material_colors: Vec<(u16, [u8; 4])> = match &loaded.material_colors {
+                Some((anim, materials)) => anim.at(look).zip(materials).filter_map(|((_, rgba), m)| m.map(|m| (m, rgba))).collect(),
                 None => Vec::new(),
             };
             hidden.clear();
             if let Some(visibility) = &loaded.visibility {
                 hidden.extend(visibility.hidden(frame_no));
             }
-            let world = if piece.sky { math::mul(&math::translation(eye_at), &piece.world) } else { piece.world };
+            let world = match piece.on {
+                // Carried: the carrier's place, its joint as it is posed now, then its own.
+                Some((carrier, joint)) => {
+                    // Without its carrier it has no place: not drawn.
+                    let Some(carrier) = scene.pieces.get(carrier) else { continue };
+                    let model = &scene.loaded[carrier.loaded].model;
+                    let joints = model.world_matrices(&pose_of(&scene.loaded[carrier.loaded], frame_no));
+                    let joint = joints.get(joint as usize).copied().unwrap_or(math::IDENTITY);
+                    math::mul(&math::mul(&carrier.world, &joint), &piece.world)
+                }
+                None if piece.sky => math::mul(&math::translation(eye_at), &piece.world),
+                None => piece.world,
+            };
             picture.draw(&feed::Instance {
                 model: &loaded.model,
                 base: placed.bases[piece.loaded],
@@ -304,7 +372,10 @@ fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), fram
                 pose: &pose,
                 tex: &tex,
                 colors: &colors,
+                patterns: &patterns,
+                material_colors: &material_colors,
                 lighting: scene.lights.get(piece.light),
+                normals: placed.normals[piece.loaded].as_ref().map(|n| n.0),
                 hidden: &hidden,
                 // The game draws a sky, see-through layers and all, before anything else.
                 sky: piece.sky,
@@ -490,7 +561,7 @@ fn read_scene(files: &Path, theme: VrTheme) -> Result<Scene, String> {
 }
 
 fn piece(loaded: usize, world: Mtx, light: LightKind) -> Piece {
-    Piece { loaded, world, sky: false, light }
+    Piece { loaded, world, sky: false, light, on: None }
 }
 
 /// Places a model, unturned, at `at`.
@@ -555,7 +626,13 @@ fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result
             // drawn waiting (`Standby.bck`), World S's first gate filled the view below the seat.
             "StarCheckPoint" => {}
             "StarPieceMine" => place(reader, pieces, "MiniStarPieceMine", Anims::DEFAULT, point.at, LightKind::Planet),
-            "TicoRouteCreator" => place(reader, pieces, "MiniTicoMaster", Anims::DEFAULT, lifted, LightKind::Planet),
+            "TicoRouteCreator" => {
+                let before = pieces.len();
+                place(reader, pieces, "MiniTicoMaster", Anims::DEFAULT, lifted, LightKind::Planet);
+                if pieces.len() > before {
+                    star_bits(reader, pieces, before);
+                }
+            }
             "EarthenPipe" => place(reader, pieces, "MiniEarthenPipe", Anims::DEFAULT, point.at, LightKind::Planet),
             _ => {}
         }
@@ -586,6 +663,23 @@ fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result
     })
 }
 
+/// The star bits a hungry Luma holds up on its two sticks: the game's star bit model on the
+/// joints the Luma's model has for them (`StarPieceL`, `StarPieceR`, which also give their size),
+/// with the star bit's look for the world map (`WorldMap.btk`). A star bit's colour is one frame
+/// of `StarPieceCC`, six in all, which the game picks as it makes one; which two this Luma holds
+/// is not in its files, so the first two are taken.
+fn star_bits(reader: &mut Reader, pieces: &mut Vec<Piece>, luma: usize) {
+    for (joint, color) in [("StarPieceL", 0), ("StarPieceR", 1)] {
+        let model = &reader.loaded[pieces[luma].loaded].model;
+        let Some(joint) = model.joints.iter().position(|j| j.name == joint) else { continue };
+        let anims = Anims { joints: Some(""), textures: Some("WorldMap"), colors: Some(""), material_colors: Some("StarPieceCC"), held: Some(color), ..Anims::DEFAULT };
+        match reader.load_with("StarPiece", anims) {
+            Ok(loaded) => pieces.push(Piece { on: Some((luma, joint as u16)), ..piece(loaded, math::IDENTITY, pieces[luma].light) }),
+            Err(e) => eprintln!("[vr] {e}"),
+        }
+    }
+}
+
 /// Starship Mario as the hub's stage places it once it has changed into the ship: the hull and
 /// its core, the dressing room, the helm with its wheel and panel, the chimney, the tree, the
 /// jets, the star list board, Lubba by the wheel and a Luma; under the first world map's sky.
@@ -598,7 +692,10 @@ fn read_ship(reader: &mut Reader, pieces: &mut Vec<Piece>) -> Result<(), String>
     let parts: [(&str, Anims, [f32; 3], [f32; 3], LightKind); 14] = [
         ("MarioFaceShipPlanet", Anims::DEFAULT, [0.0, 0.0, 200.0], [0.0; 3], LightKind::Planet),
         ("MarioFaceShipPlanetCore", Anims::DEFAULT, [0.0, 0.0, 200.0], [0.0; 3], LightKind::Planet),
-        ("ChangeRoom", Anims { joints: Some("Wait"), colors: Some("ChangeRoom"), textures: Some("ChangeRoom"), ..Anims::DEFAULT }, [0.0, 0.0, 200.0], [0.0; 3], LightKind::Strong),
+        // The dressing room's colour and texture animations are three looks, one a frame (its
+        // stone ring plain, red or green, and the sign on it): the game stops on the first
+        // while nobody is changing. Played, the ring flashed through all three 20 times a second.
+        ("ChangeRoom", Anims { joints: Some("Wait"), colors: Some("ChangeRoom"), textures: Some("ChangeRoom"), held: Some(0), ..Anims::DEFAULT }, [0.0, 0.0, 200.0], [0.0; 3], LightKind::Strong),
         ("ItemRoomDoor", Anims::DEFAULT, [0.0, 0.0, 200.0], [0.0; 3], LightKind::Strong),
         ("WorldMapAccessPanel", Anims { joints: none, colors: Some("Yellow"), ..Anims::DEFAULT }, [-3.0, 2116.0, 1595.0], [0.0; 3], LightKind::Strong),
         ("MarioFaceShipRudder", Anims::DEFAULT, [0.0, 2293.0, 1595.0], [0.0; 3], LightKind::Strong),
@@ -608,7 +705,15 @@ fn read_ship(reader: &mut Reader, pieces: &mut Vec<Piece>) -> Result<(), String>
         ("MarioFaceShipJet", Anims::DEFAULT, [5.78, 787.28, -1385.69], [78.27, -178.61, 1.55], LightKind::Strong),
         ("MarioFaceShipJet", Anims::DEFAULT, [-1396.05, 539.52, -557.99], [-28.17, -11.94, 89.23], LightKind::Strong),
         ("StarListBoard", Anims::DEFAULT, [469.8, 2100.0, 1031.3], [180.0, -30.0, 180.0], LightKind::Strong),
-        ("Meister", Anims { joints: Some("MeisterAnim/Wait"), visibility: Some("MeisterAnim/Open"), ..Anims::DEFAULT }, [-401.2, 2130.0, 1201.7], [0.0, 157.5, 0.0], LightKind::Strong),
+        // Lubba as he waits in the game: mouth shut (`Close.bva`; `Open.bva` is for talking) and
+        // eyes open (his own texture pattern; the model's eye material names the shut eye).
+        (
+            "Meister",
+            Anims { joints: Some("MeisterAnim/Wait"), visibility: Some("MeisterAnim/Close"), patterns: Some("MeisterAnim/Meister"), ..Anims::DEFAULT },
+            [-401.2, 2130.0, 1201.7],
+            [0.0, 157.5, 0.0],
+            LightKind::Strong,
+        ),
         ("Tico", Anims { joints: Some("Wait"), colors: none, ..Anims::DEFAULT }, [-547.0, 2130.0, -51.0], [0.0, 124.0, 0.0], LightKind::Strong),
     ];
     for (name, anims, at, rotation, light) in parts {
@@ -630,10 +735,19 @@ struct Anims<'a> {
     textures: Option<&'a str>,
     colors: Option<&'a str>,
     visibility: Option<&'a str>,
+    /// The material colour animation, by name only: none unless asked for.
+    material_colors: Option<&'a str>,
+    /// The texture pattern animation, by name only: none unless asked for.
+    patterns: Option<&'a str>,
+    /// The frame the texture, colour, material colour and texture pattern animations are
+    /// stopped at, for the ones that are not motion but a list of looks of which the game shows
+    /// one (a star bit's six colours, the dressing room's three). Played, they flash through
+    /// every look.
+    held: Option<u16>,
 }
 
 impl Anims<'_> {
-    const DEFAULT: Anims<'static> = Anims { joints: None, textures: None, colors: None, visibility: Some("") };
+    const DEFAULT: Anims<'static> = Anims { joints: None, textures: None, colors: None, visibility: Some(""), material_colors: Some(""), patterns: Some(""), held: None };
 }
 
 /// Reads models from `ObjectData`, each with its animations once.
@@ -677,7 +791,17 @@ impl Reader {
             (anim, materials)
         });
         let visibility = self.animation(&archive, name, anims.visibility, "bva").and_then(|d| ShapeVisibility::parse(&d));
-        self.loaded.push(Loaded { model, joints, textures, colors, visibility });
+        let material_colors = anims.material_colors.filter(|pick| !pick.is_empty()).and_then(|pick| {
+            let anim = MaterialColorAnim::parse(&self.animation(&archive, name, Some(pick), "bpk")?)?;
+            let materials = materials_of(&model, anim.entries.iter().map(|e| e.material.as_str()));
+            Some((anim, materials))
+        });
+        let patterns = anims.patterns.filter(|pick| !pick.is_empty()).and_then(|pick| {
+            let anim = TexPattern::parse(&self.animation(&archive, name, Some(pick), "btp")?)?;
+            let materials = materials_of(&model, anim.entries.iter().map(|e| e.material.as_str()));
+            Some((anim, materials))
+        });
+        self.loaded.push(Loaded { model, joints, textures, colors, material_colors, patterns, visibility, held: anims.held });
         self.keys.push(key);
         Ok(self.loaded.len() - 1)
     }
@@ -1061,7 +1185,192 @@ mod tests {
                 base
             })
             .collect();
-        Placed { scene, bases }
+        let normals = vec![None; scene.loaded.len()];
+        Placed { scene, bases, normals }
+    }
+
+    /// The pieces of a world map, or of the Starship (world 0), as read from the game's files.
+    fn pieces_of(files: &Path, world: u8) -> (Reader, Vec<Piece>) {
+        let mut reader = Reader { objects: files.join("ObjectData"), loaded: Vec::new(), keys: Vec::new() };
+        let mut pieces = Vec::new();
+        match world {
+            0 => read_ship(&mut reader, &mut pieces).unwrap(),
+            _ => drop(read_world(&mut reader, &mut pieces, world).unwrap()),
+        }
+        (reader, pieces)
+    }
+
+    #[test]
+    fn a_hungry_luma_holds_a_star_bit_on_each_stick() {
+        let Some(files) = game_files() else { return };
+        for world in 1..=7u8 {
+            let (reader, pieces) = pieces_of(&files, world);
+            let name = |p: &Piece| reader.keys[p.loaded].split(' ').next().unwrap().to_string();
+            let lumas: Vec<usize> = (0..pieces.len()).filter(|&i| name(&pieces[i]) == "MiniTicoMaster").collect();
+            assert!(!lumas.is_empty(), "world {world} has no hungry Luma");
+            for &luma in &lumas {
+                let model = &reader.loaded[pieces[luma].loaded].model;
+                let bits: Vec<&Piece> = pieces.iter().filter(|p| p.on.is_some_and(|(carrier, _)| carrier == luma)).collect();
+                // The game's star bit model, one on each of the joints the Luma has for them.
+                let mut joints: Vec<&str> = bits.iter().map(|p| model.joints[p.on.unwrap().1 as usize].name.as_str()).collect();
+                joints.sort();
+                assert_eq!(joints, ["StarPieceL", "StarPieceR"], "world {world}");
+                assert!(bits.iter().all(|p| name(p) == "StarPiece"));
+                // Each in one of the star bit's own colours, held, and the two not alike.
+                let colors: Vec<[u8; 4]> = bits
+                    .iter()
+                    .map(|p| {
+                        let loaded = &reader.loaded[p.loaded];
+                        let (anim, materials) = loaded.material_colors.as_ref().expect("StarPieceCC.bpk");
+                        assert!(materials.iter().all(Option::is_some), "the colour's material is not the star bit's");
+                        anim.at(f64::from(loaded.held.expect("a held colour"))).next().unwrap().1
+                    })
+                    .collect();
+                assert_ne!(colors[0], colors[1]);
+                assert!(colors.iter().all(|c| c[3] == 255 && c[..3].iter().any(|&v| v > 100)), "{colors:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_carried_piece_goes_where_its_joint_is_now() {
+        let Some(files) = game_files() else { return };
+        let placed = placed(&files, VrTheme::World2);
+        let scene = &placed.scene;
+        let (bit, (luma, joint)) = scene.pieces.iter().enumerate().find_map(|(i, p)| Some((i, p.on?))).expect("a star bit");
+        let list = |frame: f64| {
+            // The star bit's first matrix as the picture loads it: the last position matrix
+            // written before its display list is called.
+            let commands = picture(Some(&placed), &straight_ahead(), (1024, 1024), frame).bytes;
+            let shape = placed.bases[scene.pieces[bit].loaded] + scene.loaded[scene.pieces[bit].loaded].model.shapes[0].packets[0].list.start as u32;
+            let (mut at, mut matrix, mut found) = (0, [0f32; 12], None);
+            while at < commands.len() {
+                match commands[at] {
+                    0x61 => at += 5,
+                    0x08 => at += 6,
+                    0x10 => {
+                        let count = u16::from_be_bytes([commands[at + 1], commands[at + 2]]) as usize + 1;
+                        if u16::from_be_bytes([commands[at + 3], commands[at + 4]]) == 0 && count == 12 {
+                            for (k, v) in matrix.iter_mut().enumerate() {
+                                *v = f32::from_be_bytes(commands[at + 5 + 4 * k..at + 9 + 4 * k].try_into().unwrap());
+                            }
+                        }
+                        at += 5 + 4 * count;
+                    }
+                    0x40 => {
+                        if u32::from_be_bytes(commands[at + 1..at + 5].try_into().unwrap()) & 0x7FFF_FFFF == shape {
+                            found.get_or_insert(matrix);
+                        }
+                        at += 9;
+                    }
+                    other => panic!("unexpected command {other:#x}"),
+                }
+            }
+            found.expect("the star bit is drawn")
+        };
+        // Where the Luma's joint is, by its animation, in the eye's space.
+        let expected = |frame: f64| {
+            let carrier = &scene.loaded[scene.pieces[luma].loaded];
+            let joints = carrier.model.world_matrices(&pose_of(carrier, frame));
+            let eye = math::inverse(&eye_in_room(scene, &straight_ahead())).unwrap();
+            math::mul(&eye, &math::mul(&scene.pieces[luma].world, &joints[joint as usize]))
+        };
+        for frame in [0.0, 20.0, 42.0] {
+            let (got, want) = (list(frame), expected(frame));
+            for (k, v) in want.iter().flatten().enumerate() {
+                assert!((got[k] - v).abs() <= 1e-2 * v.abs().max(1.0), "frame {frame}, entry {k}: {} for {v}", got[k]);
+            }
+        }
+        // And the Luma waves its sticks: the joint moves between those moments.
+        assert!((0..12).any(|k| (list(0.0)[k] - list(42.0)[k]).abs() > 1.0));
+    }
+
+    #[test]
+    fn the_dressing_rooms_looks_are_held_not_played() {
+        let Some(files) = game_files() else { return };
+        let (reader, pieces) = pieces_of(&files, 0);
+        let room = pieces.iter().find(|p| reader.keys[p.loaded].starts_with("ChangeRoom ")).expect("the dressing room");
+        let loaded = &reader.loaded[room.loaded];
+        // Its colour animation is three looks a frame apart (stone, red, green), not motion.
+        let (colors, _) = loaded.colors.as_ref().expect("ChangeRoom.brk");
+        assert!(colors.duration <= 3.0);
+        let look = |frame: f64| colors.at(frame).next().unwrap().2;
+        assert_ne!(look(0.0), look(1.0));
+        assert_ne!(look(1.0), look(2.0));
+        // So the room shows the first, at every moment.
+        assert_eq!(loaded.held, Some(0));
+        let placed = placed(&files, VrTheme::Starship);
+        let ring_writes = |frame: f64| {
+            let commands = picture(Some(&placed), &straight_ahead(), (1024, 1024), frame).bytes;
+            let [r, g, b, a] = look(0.0);
+            // The first look's colour as the picture writes it to TEV register C0.
+            let field = |v: i16| v as u32 & 0x7FF;
+            let words = [0xE2u32 << 24 | field(r) | field(a) << 12, 0xE3 << 24 | field(b) | field(g) << 12];
+            let wanted: Vec<u8> = words.iter().flat_map(|w| [&[0x61u8][..], &w.to_be_bytes()].concat()).collect();
+            commands.windows(wanted.len()).filter(|w| *w == &wanted[..]).count()
+        };
+        assert!(ring_writes(0.0) > 0);
+        assert_eq!(ring_writes(1.0), ring_writes(0.0));
+        assert_eq!(ring_writes(2.0), ring_writes(0.0));
+        assert_eq!(ring_writes(1234.5), ring_writes(0.0));
+    }
+
+    #[test]
+    fn lubba_waits_with_his_mouth_shut_and_his_eyes_open() {
+        let Some(files) = game_files() else { return };
+        let (reader, pieces) = pieces_of(&files, 0);
+        let lubba = &reader.loaded[pieces.iter().find(|p| reader.keys[p.loaded].starts_with("Meister ")).expect("Lubba").loaded];
+        let model = &lubba.model;
+        // The mouth's inside is hidden.
+        let hidden: Vec<u16> = lubba.visibility.as_ref().expect("Close.bva").hidden(0.0).collect();
+        let mouth = model.material("MeisterMouth_v").unwrap() as u16;
+        assert!(model.draws.iter().filter(|d| d.1 == mouth).all(|d| hidden.contains(&d.0)));
+        // The eye shows the open eye's texture, not the one its material names.
+        let (pattern, materials) = lubba.patterns.as_ref().expect("Meister.btp");
+        let eye = model.material("MeisterEye_v").unwrap();
+        assert_eq!(materials, &[Some(eye as u16)]);
+        let shown = pattern.at(0.0).next().unwrap();
+        assert_eq!((shown.1, model.textures[shown.2 as usize].name.as_str()), (0, "MeisterEye.0"));
+        let own = model.materials[eye].textures[0].expect("the eye's own texture");
+        assert_ne!(own, shown.2);
+        // A pattern changes which texels are read, not how: the two are of one kind and size.
+        let kind = |t: u16| {
+            let t = &model.textures[t as usize];
+            (t.format, t.width, t.height, t.levels, t.wrap_s, t.wrap_t, t.palette.is_some())
+        };
+        assert_eq!(kind(own), kind(shown.2));
+    }
+
+    #[test]
+    fn skinned_models_get_their_normals_posed_in_the_rooms_memory() {
+        let Some(files) = game_files() else { return };
+        let mut room = Room::new(files, VrTheme::Starship, None);
+        let started = Instant::now();
+        while room.placed.is_none() {
+            assert!(started.elapsed().as_secs() < 30, "not read in time");
+            room.take_loaded();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let placed = room.placed.as_ref().unwrap();
+        let (l, lubba) = placed.scene.loaded.iter().enumerate().find(|(_, l)| l.model.material("MeisterBody_v").is_some()).expect("Lubba");
+        let (at, users) = placed.normals[l].as_ref().expect("Lubba is skinned");
+        // Models of one joint keep the file's normals.
+        let ship = placed.scene.loaded.iter().position(|l| l.model.material("Lawn01_v").is_some()).unwrap();
+        assert!(placed.normals[ship].is_none());
+        // What is in memory after a frame is the model's own posing of that moment.
+        let frame_no = 30.0;
+        pose_normals(placed, room.mem, frame_no);
+        let draws = lubba.model.draw_matrix_values(&lubba.model.world_matrices(&pose_of(lubba, frame_no)));
+        let posed = lubba.model.posed_normals(users, &draws).unwrap();
+        assert!(posed.len() >= users.len() * 3);
+        assert!((0..posed.len() as u32).all(|k| room.mem.r8(at + k) == posed[k as usize]));
+        // It differs from the file's: Lubba's joints are turned.
+        let array = lubba.model.arrays[1].unwrap();
+        assert_ne!(&lubba.model.bytes[array.offset..array.offset + posed.len()], &posed[..]);
+        // And his draws read it there.
+        let commands = picture(Some(placed), &straight_ahead(), (1024, 1024), frame_no).bytes;
+        let wanted = [&[0x08u8, 0xA1][..], &at.to_be_bytes()].concat();
+        assert!(commands.windows(wanted.len()).any(|w| w == &wanted[..]));
     }
 
     /// The eye at the seat, turned `yaw` degrees to the left and looking `pitch` degrees up.
