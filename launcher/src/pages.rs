@@ -16,7 +16,7 @@ use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
 use sb4_settings::{
     ANISOTROPY_LEVELS, Action, AspectRatio, FramerateCap, HudPlacement, MSAA_LEVELS,
-    NATIVE_ASPECT, PointerSource, Settings, TextureFilter, WindowMode,
+    NATIVE_ASPECT, PerformanceOverlay, PointerSource, Settings, TextureFilter, WindowMode,
 };
 
 /// The recompilation's name.
@@ -1277,6 +1277,28 @@ impl State {
             ui,
             cx,
             "The game ticks 60 times a second; interpolation draws the frames in between.",
+            color::FAINT,
+        );
+
+        let overlays = PerformanceOverlay::ALL;
+        let labels: Vec<&str> = overlays.iter().map(|o| o.label()).collect();
+        let current = overlays.iter().position(|o| *o == graphics.performance_overlay);
+        if let Some(i) = Self::choice_row(
+            ui,
+            cx,
+            rows,
+            "FPS counter",
+            "performance_overlay",
+            &labels,
+            current,
+            true,
+        ) {
+            graphics.performance_overlay = overlays[i];
+        }
+        rows.note(
+            ui,
+            cx,
+            "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use. F3 switches in game.",
             color::FAINT,
         );
 

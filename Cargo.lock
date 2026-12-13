@@ -2836,6 +2836,10 @@ name = "sb4-dol"
 version = "0.1.0"
 
 [[package]]
+name = "sb4-formats"
+version = "0.1.0"
+
+[[package]]
 name = "sb4-gx"
 version = "0.1.0"
 dependencies = [
@@ -2849,6 +2853,7 @@ dependencies = [
  "sb4-audio",
  "sb4-disc",
  "sb4-gx",
+ "sb4-perf",
  "sb4-runtime",
 ]
 
@@ -2870,10 +2875,18 @@ dependencies = [
  "png 0.17.16",
  "raw-window-handle",
  "rfd",
+ "sb4-formats",
  "sb4-settings",
  "serde",
  "toml",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "sb4-perf"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2894,8 +2907,10 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "png 0.17.16",
+ "sb4-formats",
  "sb4-gx",
  "sb4-input",
+ "sb4-perf",
  "sb4-settings",
  "windows-sys 0.61.2",
 ]

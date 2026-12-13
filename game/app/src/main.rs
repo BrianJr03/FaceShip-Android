@@ -4,6 +4,7 @@
 mod hooks;
 mod remote;
 mod removed;
+mod warp;
 mod widescreen;
 
 use sb4_dol::Dol;
@@ -42,10 +43,20 @@ struct Options {
     /// settings file's.
     scale: Option<f32>,
     vk_validation: bool,
+    /// Development aid: open the window behind the others, without taking the focus.
+    background: bool,
     /// The launcher's settings file; the default location when not given.
     settings: Option<PathBuf>,
     /// Development aid: Wii Remote buttons to press, and when.
     presses: Vec<(When, u32)>,
+    /// Development aid: buttons held for a number of frames from a frame on.
+    holds: Vec<Hold>,
+    /// Development aid: the galaxy (and scenario) to go to from the Starship, and from which frame.
+    stage: Option<(String, u32, u64)>,
+    /// Development aid: put Mario here (the level's own coordinates) when this frame is shown.
+    places: Vec<(u64, [f32; 3])>,
+    /// Development aid: print where Mario is in these frames.
+    trace_mario: Option<std::ops::RangeInclusive<u64>>,
     /// Development aid: where the remote points (picture coordinates) from a frame on.
     points: Vec<(u64, [f32; 2])>,
     /// Development aid: where the Nunchuk stick is held from a frame on.
@@ -58,6 +69,19 @@ struct Options {
     window: Option<(u32, u32)>,
     /// Development aid: print the layout panes' placement in this frame.
     trace_panes: Option<std::ops::RangeInclusive<u64>>,
+    /// `--overlay`: the performance overlay shown to start with, over the settings file's.
+    overlay: Option<sb4_settings::PerformanceOverlay>,
+}
+
+/// Stands for a shake of the remote (the spin) among the bits of a scripted press: no button has it.
+const SPIN: u32 = 1 << 31;
+
+/// A button held for a number of frames from a frame on (`--hold`).
+#[derive(Clone, Copy)]
+struct Hold {
+    bits: u32,
+    at: u64,
+    frames: u64,
 }
 
 /// When a scripted press happens.
@@ -91,19 +115,26 @@ fn parse_options() -> Result<Options, String> {
             frame_cap: sb4_settings::FramerateCap::Uncapped,
             frame_cap_custom: 144,
             dump: None,
+            cache_dir: None,
         },
         scale: None,
         vk_validation: false,
+        background: false,
         settings: None,
         presses: Vec::new(),
+        holds: Vec::new(),
+        stage: None,
+        places: Vec::new(),
+        trace_mario: None,
         points: Vec::new(),
         sticks: Vec::new(),
         trace_gx: None,
         aspect: None,
         window: None,
         trace_panes: None,
+        overlay: None,
     };
-    let (mut dump_every, mut dump_from, mut dump_blend) = (60, 0, None);
+    let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend) = (60, 0, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -113,6 +144,10 @@ fn parse_options() -> Result<Options, String> {
             "--timeout" => options.timeout = Some(value()?.parse().map_err(|_| "--timeout takes seconds".to_string())?),
             "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--press" => options.presses.push(parse_press(&value()?)?),
+            "--hold" => options.holds.push(parse_hold(&value()?)?),
+            "--place" => options.places.push(parse_place(&value()?)?),
+            "--trace-mario" => options.trace_mario = Some(parse_frames(&value()?).map_err(|e| format!("--trace-mario {e}"))?),
+            "--stage" => options.stage = Some(parse_stage(&value()?)?),
             "--point" => options.points.push(parse_point(&value()?)?),
             "--stick" => options.sticks.push(parse_stick(&value()?)?),
             "--headless" => options.headless = true,
@@ -126,16 +161,18 @@ fn parse_options() -> Result<Options, String> {
             }
             "--vsync" => options.render.vsync = true,
             "--dump-frames" => {
-                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, blend: None })
+                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, to: None, blend: None })
             }
             "--dump-every" => dump_every = value()?.parse().map_err(|_| "--dump-every takes a frame count".to_string())?,
             "--dump-from" => dump_from = value()?.parse().map_err(|_| "--dump-from takes a frame number".to_string())?,
+            "--dump-to" => dump_to = Some(value()?.parse().map_err(|_| "--dump-to takes a frame number".to_string())?),
             "--dump-blend" => {
                 let text = value()?;
                 let t = text.parse::<f32>().ok().filter(|t| (0.0..=1.0).contains(t));
                 dump_blend = Some(t.ok_or(format!("--dump-blend takes a share from 0 to 1, not {text}"))?);
             }
             "--vk-validation" => options.vk_validation = true,
+            "--background" => options.background = true,
             "--trace-gx" => options.trace_gx = Some(parse_frames(&value()?).map_err(|e| format!("--trace-gx {e}"))?),
             "--aspect" => options.aspect = Some(parse_aspect(&value()?)?),
             "--window" => {
@@ -145,6 +182,10 @@ fn parse_options() -> Result<Options, String> {
                     size.filter(|&(w, h)| (320..=16384).contains(&w) && (240..=16384).contains(&h))
                         .ok_or(format!("--window takes a size like 1280x720, not {text}"))?,
                 );
+            }
+            "--overlay" => {
+                let text = value()?;
+                options.overlay = Some(sb4_settings::PerformanceOverlay::from_name(&text).ok_or(format!("--overlay takes off, fps or dev, not {text}"))?);
             }
             "--trace-panes" => options.trace_panes = Some(parse_frames(&value()?).map_err(|e| format!("--trace-panes {e}"))?),
             "-v" => options.verbosity = 2,
@@ -156,20 +197,21 @@ fn parse_options() -> Result<Options, String> {
     if let Some(dump) = options.render.dump.as_mut() {
         dump.every = dump_every.max(1);
         dump.from = dump_from;
+        dump.to = dump_to;
         dump.blend = dump_blend;
-    } else if dump_blend.is_some() {
-        return Err("--dump-blend goes with --dump-frames".into());
+    } else if dump_blend.is_some() || dump_to.is_some() {
+        return Err("--dump-blend and --dump-to go with --dump-frames".into());
     }
     // Without a window no frame is shown, so these would silently do nothing.
     if options.headless {
-        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() {
-            return Err("--trace-gx, --trace-panes and --dump-frames need the window: leave out --headless".into());
+        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() || options.trace_mario.is_some() || !options.places.is_empty() {
+            return Err("--trace-gx, --trace-panes, --trace-mario, --place and --dump-frames need the window: leave out --headless".into());
         }
         if options.presses.iter().any(|(when, _)| matches!(when, When::Frame(_))) {
             return Err("presses at a frame (<button>@f<frame>) need the window: leave out --headless".into());
         }
-        if !options.points.is_empty() || !options.sticks.is_empty() {
-            return Err("--point and --stick need the window: leave out --headless".into());
+        if !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty() {
+            return Err("--point, --stick and --hold need the window: leave out --headless".into());
         }
     }
     Ok(options)
@@ -198,14 +240,26 @@ fn parse_frames(text: &str) -> Result<std::ops::RangeInclusive<u64>, String> {
 
 /// `<button>@<seconds>` or `<button>@f<frame>`, e.g. `A@3.5` or `A@f3600`.
 fn parse_press(text: &str) -> Result<(When, u32), String> {
-    use sb4_input::button;
     let bad = || {
         format!(
-            "--press takes <button>@<seconds> or <button>@f<frame> with a button of A B 1 2 + - UP DOWN LEFT RIGHT Z C, not {text}"
+            "--press takes <button>@<seconds> or <button>@f<frame> with a button of A B 1 2 + - UP DOWN LEFT RIGHT Z C or SPIN (a shake of the remote), not {text}"
         )
     };
     let (name, at) = text.split_once('@').ok_or_else(bad)?;
-    let bit = match name.to_ascii_uppercase().as_str() {
+    let bit = parse_button(name).ok_or_else(bad)?;
+    let when = match at.strip_prefix(['f', 'F']) {
+        Some(frame) => When::Frame(frame.parse().map_err(|_| bad())?),
+        // A time from now: not negative, not NaN, and one a Duration can hold.
+        None => When::After(at.parse().ok().and_then(|s: f64| Duration::try_from_secs_f64(s).ok()).ok_or_else(bad)?),
+    };
+    Ok((when, bit))
+}
+
+/// The bit of a button's name (or [`SPIN`]).
+fn parse_button(name: &str) -> Option<u32> {
+    use sb4_input::button;
+    Some(match name.to_ascii_uppercase().as_str() {
+        "SPIN" => SPIN,
         "A" => button::A,
         "B" => button::B,
         "1" => button::ONE,
@@ -218,14 +272,46 @@ fn parse_press(text: &str) -> Result<(When, u32), String> {
         "RIGHT" => button::RIGHT,
         "Z" => button::Z,
         "C" => button::C,
-        _ => return Err(bad()),
+        _ => return None,
+    })
+}
+
+/// `<button>:<frames>@f<frame>`: from that frame on the button is held for that many frames.
+fn parse_hold(text: &str) -> Result<Hold, String> {
+    let bad = || format!("--hold takes <button>:<frames>@f<frame> with a button of A B 1 2 + - UP DOWN LEFT RIGHT Z C, not {text}");
+    let (what, frame) = text.split_once('@').ok_or_else(bad)?;
+    let at = frame.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or_else(bad)?;
+    let (name, frames) = what.split_once(':').ok_or_else(bad)?;
+    let bits = parse_button(name).filter(|&bits| bits != SPIN).ok_or_else(bad)?;
+    Ok(Hold { bits, at, frames: frames.parse().map_err(|_| bad())? })
+}
+
+/// `<x>,<y>,<z>@f<frame>`: Mario is put at that place in the level when that frame is shown.
+fn parse_place(text: &str) -> Result<(u64, [f32; 3]), String> {
+    let bad = || format!("--place takes <x>,<y>,<z>@f<frame> with the level's coordinates (see --trace-mario), not {text}");
+    let (at, frame) = text.split_once('@').ok_or_else(bad)?;
+    let frame = frame.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or_else(bad)?;
+    let coords: Vec<f32> = at.split(',').map(|v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(bad)).collect::<Result<_, _>>()?;
+    let [x, y, z] = coords[..] else { return Err(bad()) };
+    Ok((frame, [x, y, z]))
+}
+
+/// `<name>[:<scenario>][@f<frame>]`: a galaxy's name (a folder of the game's `StageData`) and scenario (1 when not
+/// given); the frame, counted in the game's own main loop frames, is the earliest it goes.
+fn parse_stage(text: &str) -> Result<(String, u32, u64), String> {
+    let bad = || format!("--stage takes <name>[:<scenario>][@f<frame>], like YosshiHomeGalaxy:2, not {text}");
+    let (what, frame) = match text.split_once('@') {
+        Some((what, frame)) => (what, frame.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or_else(bad)?),
+        None => (text, 0),
     };
-    let when = match at.strip_prefix(['f', 'F']) {
-        Some(frame) => When::Frame(frame.parse().map_err(|_| bad())?),
-        // A time from now: not negative, not NaN, and one a Duration can hold.
-        None => When::After(at.parse().ok().and_then(|s: f64| Duration::try_from_secs_f64(s).ok()).ok_or_else(bad)?),
+    let (name, scenario) = match what.split_once(':') {
+        Some((name, scenario)) => (name, scenario.parse().ok().filter(|s| (1..=99).contains(s)).ok_or_else(bad)?),
+        None => (what, 1),
     };
-    Ok((when, bit))
+    if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(bad());
+    }
+    Ok((name.to_string(), scenario, frame))
 }
 
 /// `<x>,<y>@f<frame>`: from that frame on, the remote points at (x, y), each from -1 to 1 across
@@ -261,6 +347,36 @@ fn script_positions(script: &[(u64, [f32; 2])], shown: Arc<AtomicU64>, what: &'s
     });
 }
 
+/// Presses the buttons in `bits` once, and shakes the remote if it has [`SPIN`].
+fn tap(bits: u32) {
+    if bits & SPIN != 0 {
+        sb4_input::tap_shake();
+    }
+    sb4_input::tap(bits & !SPIN);
+}
+
+/// Holds the scripted buttons from their frame for their number of frames.
+fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>) {
+    // Each change is (frame, bits, held from then on): a hold's start, and its end.
+    let mut changes: Vec<(u64, u32, bool)> = holds.iter().flat_map(|h| [(h.at, h.bits, true), (h.at.saturating_add(h.frames), h.bits, false)]).collect();
+    changes.sort_by_key(|&(frame, _, on)| (frame, on));
+    std::thread::spawn(move || {
+        // How many holds have each button down, so that a hold ending does not let go of a button another one still holds.
+        let mut counts = [0u32; 32];
+        for (frame, bits, on) in changes {
+            while shown.load(Ordering::Relaxed) < frame {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for (_, count) in counts.iter_mut().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0) {
+                *count = if on { *count + 1 } else { count.saturating_sub(1) };
+            }
+            let held = counts.iter().enumerate().fold(0u32, |held, (bit, &count)| if count > 0 { held | 1 << bit } else { held });
+            sb4_input::hold(held);
+            eprintln!("[input] scripted hold of {held:#x} from frame {frame}");
+        }
+    });
+}
+
 /// Presses the scripted buttons when their time or frame comes. `shown` is the number of the
 /// last frame shown.
 fn script_presses(presses: &[(When, u32)], shown: Arc<AtomicU64>) {
@@ -281,7 +397,7 @@ fn script_presses(presses: &[(When, u32)], shown: Arc<AtomicU64>) {
             for (when, bits) in timed {
                 let When::After(at) = when else { continue };
                 std::thread::sleep(at.saturating_sub(start.elapsed()));
-                sb4_input::tap(bits);
+                tap(bits);
                 eprintln!("[input] scripted press at {} s", at.as_secs_f64());
             }
         });
@@ -293,7 +409,7 @@ fn script_presses(presses: &[(When, u32)], shown: Arc<AtomicU64>) {
                 while shown.load(Ordering::Relaxed) < frame {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                sb4_input::tap(bits);
+                tap(bits);
                 eprintln!("[input] scripted press at frame {frame}");
             }
         });
@@ -365,7 +481,8 @@ fn find_nand(given: Option<PathBuf>) -> PathBuf {
 /// `--dump-audio`'s file.
 /// The game mixes music and effects together, so their separate volumes cannot apply.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<(), String> {
-    let scripted = (!options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty()) && !options.sound;
+    let scripted = (!options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty())
+        && !options.sound;
     let silent = options.mute || options.headless || scripted;
     let output = if silent {
         None
@@ -410,7 +527,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame>]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-blend <0-1>]] [--vk-validation] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--vk-validation] [--background] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -430,12 +547,23 @@ fn main() -> ExitCode {
     };
     sb4_input::configure(settings.input.clone());
     let shown = Arc::new(AtomicU64::new(0));
-    if !options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() {
+    if !options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty() {
         sb4_input::scripted_only();
+        script_holds(&options.holds, shown.clone());
         script_presses(&options.presses, shown.clone());
         script_positions(&options.points, shown.clone(), "pointer", |at| sb4_input::point(Some(at)));
         script_positions(&options.sticks, shown.clone(), "stick", sb4_input::stick);
     }
+    if let Some((stage, scenario, frame)) = &options.stage {
+        warp::request(stage, *scenario, *frame);
+    }
+    for &(frame, at) in &options.places {
+        warp::place(frame, at);
+    }
+    if let Some(frames) = options.trace_mario.clone() {
+        warp::trace_mario(frames);
+    }
+    warp::follow(shown.clone());
     if let Some(frames) = options.trace_panes.clone() {
         let shown = shown.clone();
         std::thread::spawn(move || {
@@ -456,6 +584,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some((stage, scenario, _)) = &options.stage {
+        if let Err(e) = warp::check_stage(&disc, stage, *scenario) {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     let nand = find_nand(options.nand.clone());
     eprintln!("game files from {}, saves in {}", disc.display(), nand.display());
     let dol_path = disc.join("sys").join("main.dol");
@@ -540,6 +674,11 @@ fn main() -> ExitCode {
                 interpolate: settings.graphics.frame_interpolation,
                 frame_cap: settings.graphics.framerate_cap,
                 frame_cap_custom: settings.graphics.framerate_custom,
+                // Next to the settings file, wherever it is.
+                cache_dir: Some(match &options.settings {
+                    Some(path) => path.parent().map(PathBuf::from).unwrap_or_default(),
+                    None => sb4_settings::Settings::default_dir(),
+                }),
                 ..options.render.clone()
             },
             aspect_from_window: fixed_aspect.is_none(),
@@ -553,6 +692,9 @@ fn main() -> ExitCode {
                 None => settings.display.clone(),
             },
             validation: options.vk_validation,
+            background: options.background,
+            overlay: options.overlay.unwrap_or(settings.graphics.performance_overlay),
+            game_files: disc.join("files"),
         };
         match sb4_render::create(render_options) {
             Ok((display, mut sink)) => {

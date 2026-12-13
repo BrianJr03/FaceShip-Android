@@ -241,6 +241,10 @@ struct Host {
     desk: Desk,
     /// Buttons pressed by [`tap`], for the next sample only.
     tapped: u32,
+    /// A shake of the remote asked for by [`tap_shake`], for the next sample only.
+    tapped_shake: bool,
+    /// Buttons held by [`hold`] until it says otherwise.
+    held: u32,
     focused: bool,
     /// Only scripted presses count (a scripted run that should not depend on the mouse).
     scripted_only: bool,
@@ -261,6 +265,8 @@ impl Host {
             settings: InputSettings::default(),
             desk: Desk::default(),
             tapped: 0,
+            tapped_shake: false,
+            held: 0,
             focused: true,
             scripted_only: false,
             scripted_pointer: None,
@@ -290,15 +296,17 @@ impl Host {
         if !self.focused || self.scripted_only {
             // Scripted presses and pointing still count; the player's input goes to another window.
             return Remote {
-                buttons: std::mem::take(&mut self.tapped),
+                buttons: std::mem::take(&mut self.tapped) | self.held,
                 pointer: self.scripted_pointer,
                 stick: self.scripted_stick,
+                shake: std::mem::take(&mut self.tapped_shake),
                 ..Remote::default()
             };
         }
         let pad = self.read_pad();
         let mut remote = map(&self.settings, &self.desk, pad.as_ref());
-        remote.buttons |= std::mem::take(&mut self.tapped);
+        remote.buttons |= std::mem::take(&mut self.tapped) | self.held;
+        remote.shake |= std::mem::take(&mut self.tapped_shake);
         self.desk.clear_taps();
         remote.pointer = match self.settings.pointer_source {
             PointerSource::Mouse => self.desk.cursor.filter(|c| c.iter().all(|v| (-1.0..=1.0).contains(v))),
@@ -388,6 +396,16 @@ pub fn focus(focused: bool) {
 /// scripted test runs).
 pub fn tap(buttons: u32) {
     with_host(|h| h.tapped |= buttons);
+}
+
+/// Shakes the remote once (the spin) at the next sample, whatever the player does (for scripted test runs).
+pub fn tap_shake() {
+    with_host(|h| h.tapped_shake = true);
+}
+
+/// Holds exactly `buttons` ([`button`]) from now on, on top of taps, until the next call (`0` lets go).
+pub fn hold(buttons: u32) {
+    with_host(|h| h.held = buttons);
 }
 
 /// From now on the remote only does what [`tap`] and [`point`] say: keys, mouse, gamepads and
@@ -515,6 +533,20 @@ mod tests {
         assert_eq!(h.sample().pointer, None);
         h.scripted_pointer = Some([-0.5, 0.25]);
         assert_eq!(h.sample().pointer, Some([-0.5, 0.25]));
+    }
+
+    #[test]
+    fn a_scripted_hold_lasts_and_a_scripted_shake_counts_once() {
+        let mut h = Host::new();
+        h.scripted_only = true;
+        h.held = button::A | button::Z;
+        h.tapped_shake = true;
+        let first = h.sample();
+        assert_eq!((first.buttons, first.shake), (button::A | button::Z, true));
+        let second = h.sample();
+        assert_eq!((second.buttons, second.shake), (button::A | button::Z, false));
+        h.held = 0;
+        assert_eq!(h.sample().buttons, 0);
     }
 
     #[test]

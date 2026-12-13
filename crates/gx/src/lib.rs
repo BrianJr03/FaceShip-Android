@@ -4,9 +4,11 @@
 //! Nothing here talks to a host graphics API; `sb4-render` draws the frames with Vulkan.
 
 pub mod frame;
+pub mod geometry;
+pub mod hash;
 pub mod stream;
 pub mod texture;
 pub mod vertex;
 
-pub use frame::{Command, Frame};
+pub use frame::{Command, Frame, FramePool};
 pub use stream::{CommandStream, FrameSink, Marker, Stats};

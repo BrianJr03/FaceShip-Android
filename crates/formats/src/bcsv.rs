@@ -118,12 +118,12 @@ impl Table {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
 
     /// Builds a table whose columns are all either text (pooled strings) or 32-bit numbers.
-    pub(crate) fn build(columns: &[&str], rows: &[Vec<Value>]) -> Vec<u8> {
+    pub fn build(columns: &[&str], rows: &[Vec<Value>]) -> Vec<u8> {
         let row_size = columns.len() * 4;
         let data_offset = 16 + columns.len() * 12;
         let mut out = Vec::new();

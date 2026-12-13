@@ -134,14 +134,28 @@ port widens the game by changing that one number rather than every projection:
     the 26 menu backdrops and cinema bars) are stretched edge to edge, with 0.2% to spare.
     They are known by their own size, so a glow growing through that width is never taken
     for one.
-  - Banners: groups with no anchor at all ("You got a Power Star!", "Time's up!", the race and
-    countdown texts) are narrowed back to their 16:9 shape about the group's position.
+  - Banners: groups with no anchor at all ("You got a Star!", "Welcome to the Galaxy!", "Time's
+    up!", the race and countdown texts) are narrowed about the group's position. Pictures get
+    their 16:9 shape back; lettering gets the shape the font was made in, which the console
+    itself stretches from 4:3 to 16:9. A group of nothing but text is narrowed as a whole, as
+    some are animated letter by letter from the group's matrix.
   - An anchor inside an anchor (the pointer's arrows) keeps the console's `608/812`, so the
     two levels together keep the console's shape.
   - Centred HUD: a pane hanging from an anchor docked to the screen is not drawn while it lies
     wholly outside the 16:9 area, where the console's screen edge hides it, so panels parked
     just past that edge do not sit beside it (`hook 805a7690 pane_draw`, nw4r `Pane::Draw`).
     Nothing is cut: a glow or a sliding panel that reaches into the area is drawn whole.
+- **Positions shared by the 3D view and the layouts.** The sparkles that go with a HUD pane (a
+  star bit reaching its counter) are placed by a constant `812/608` (`0x807e14f8`), which becomes
+  `W/608`, and the pointer's starting point by half of 812 (`0x807e1738`), which becomes `W/2`.
+  The conversions between framebuffer and layout positions (`hook 80058780 to_screen`,
+  `80058840 to_framebuffer`) and the edges kept clear for markers that follow something off the
+  screen (`80058590`, `80058670`, `800586c0`) have 812 written into their code and scale with the
+  picture instead.
+- **Mario's shadow** is drawn into a 160×160-pixel corner of the framebuffer and faded out
+  towards its edge by a circle given in layout units, so on a wide screen the circle was too
+  narrow and an arm held out (a spin) left a hard-edged piece of shadow beside it. `hook 80064190
+  shadow_edge` draws the circle as round in the framebuffer, as it is in the game at 4:3.
 - **3D framed to 16:9.** The prologue's story-book page keeps the 16:9 projection for its
   one pass (`hook 8001cf00 set_fovy`), and its sky model is widened by `W/812`, plus a tenth
   for the off-centre camera (`hook 80141060 prologue_init`). Other models drawn to fill the
@@ -164,24 +178,41 @@ port widens the game by changing that one number rather than every projection:
   with the display list it came from (`crates/gx`).
 - Between game frames the window draws the latest game frame again with its transforms put
   part of the way from the frame before (`crates/render/src/interpolate.rs`), so the picture
-  runs one game frame behind the game. Draws are matched across the two frames by source
-  (display list, or for immediate draws their index count and first texture) and primitive
-  type; several instances of one source pair with their mutual nearest neighbour by position,
-  so particles that are born and die keep their own partners. Blended: position and normal
-  matrices (not texture matrices), light positions and directions, and the projection when
-  its type is unchanged. A draw that jumps (moved far for its distance from the camera, or
-  turned more than about 37°) is shown as it is; when most matched draws jump, it is a camera
-  cut and nothing is blended. Draws without a partner are shown as they are, so nothing
-  disappears.
-- Timing: the share of the way is the time since the game frame arrived over the measured
-  time between game frames. Frames are drawn as fast as they can be, at the frame-rate cap
+  runs one game frame behind the game.
+  - The camera's movement between the two frames comes first: each draw that is alone of its
+    kind in both frames gives the movement that would take it from one to the other if it stood
+    still in the world, and the one shared by the most things (each matrix counted once,
+    however many draws use it) is the camera's.
+  - Draws are matched by source (display list, or for immediate draws their index count), state,
+    primitive type and first texture; several instances of one source pair with their mutual
+    nearest neighbour by position once the camera's movement is taken out. So what stands still
+    (a field of flowers, coins, shadows) is matched exactly, however fast the camera goes, and
+    particles that are born and die keep their own partners. What is left over is matched
+    again without the texture, for animated ones.
+  - Blended: position and normal matrices (not texture matrices), the positions and directions
+    of lights that kept their colour, and the projection when its type is unchanged.
+  - A draw without a partner (a particle just born), or one that jumps (moved far for its
+    distance from the camera, or turned more than about 37°), is taken to stand still in the
+    world: it moves with the camera. Unmoved, it would slide against everything round it and
+    jump into place at the next game frame.
+  - When the camera turns more than 30° in a frame, or most matched draws jump and the camera
+    was not already moving that fast the same way, it is a camera cut and nothing is blended.
+- Timing: the share of the way is the time since the game frame began to be shown over the
+  measured time between game frames. The game takes more or less of its 60th of a second over a
+  frame, so frames arrive a few milliseconds early or late; they begin to be shown by a clock that
+  runs at their average rate (`window.rs`, `steady_start`), which makes a frame on time wait 2.5 ms.
+  Without it everything that moved stopped or skipped by up to 2 ms twenty to thirty times a
+  second. After a stall the clock starts afresh. The host's timers are kept at 1 ms also while
+  the window is covered or silent, when Windows 11 would go back to 15.6 ms and the game's 60 Hz
+  with it (`crates/hw`, `raise_timer_resolution`). Frames are drawn as fast as they can be, at the frame-rate cap
   (the monitor's refresh rate or a custom number; a frame missed by waking late does not lower
   the rate), or with vsync at the screen's rate: FIFO presentation, each frame waiting until the
   one before is on screen where the GPU offers present wait, and a cap 2% over the refresh
   rate, as some drivers present faster than the screen with vsync on.
 - Framebuffer copies: before the next game frame is drawn, the one before is drawn as the game
   made it (unshown if it was last shown blended, or if the cap kept it from being shown), so
-  the next reads the game's own copies. Drawing a game frame again reads the copies it read
+  the next reads the game's own copies; not when the next makes all those copies again before it
+  reads them and the framebuffer was cleared (`exact.rs`), as in most frames. Drawing a game frame again reads the copies it read
   the first time: its first copy into a texture goes into a second image kept for that
   texture, and until a drawing has made that copy, its draws read the image as it was.
 - Costs on an RTX 5090: about 6 µs to blend a frame, 50 µs to pair one game frame with the
@@ -220,7 +251,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Display**: window mode (windowed / borderless / fullscreen), resolution, monitor, aspect ratio
   (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
-  scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off. There is no graphics API
+  scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
+  (`performance_overlay`: off / on / dev, see "Performance overlay"). There is no graphics API
   choice: the PC build renders with Vulkan only.
 - **Audio**: master, music, and effects volume; output device. The game applies the master
   volume and the device; its music and effects come out of the DSP already mixed together,
@@ -267,22 +299,36 @@ with it), `--scale <0.25-8>`
 file's), `--aspect <w:h>` (the picture's aspect ratio, as `21:9` or a number, over the
 settings file's), `--window <w>x<h>` (a framed window with that client size, over the
 settings file's window mode), `--trace-panes <frame>[-<last>]` (prints every 2D layout pane laid
-out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>]`
-(PNG of every n-th shown frame, starting at a frame; frames are the game's own, unless
+out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>]`
+(PNG of every n-th shown frame, starting at a frame and optionally ending at one; frames are the game's own, unless
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
 frames between game frames are), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
+`--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
 file as it plays, whether or not it is heard),
 `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote button once
 at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
-C`; give several to press buttons together), `--point <x>,<y>@f<frame>` (from that frame on,
+C`, and `SPIN`, a shake of the remote; give several to press buttons together),
+`--hold <button>:<frames>@f<frame>` (holds a button, not `SPIN`, for that many frames from that
+frame on), `--point <x>,<y>@f<frame>` (from that frame on,
 the remote points at x, y, each from -1 to 1 across the picture, x right and y down; until
 then it points away from the screen), `--stick <x>,<y>@f<frame>` (from that frame on, the
 Nunchuk stick is at x, y, each from -1 to 1, y up; any `--press`, `--point` or `--stick` makes
-the run scripted only, so the keyboard, mouse and gamepad are ignored), `--trace-gx <frame>[-<last>]`
+the run scripted only, so the keyboard, mouse and gamepad are ignored; so does `--hold`),
+`--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on the Starship for a few seconds,
+and not before that main loop frame (counted in the game's own main loop frames, unlike the shown frames of
+the other options; the hub script's request goes out at 1313), goes to that galaxy and scenario, 1 when not given, as the world
+map does: the game's own request for a galaxy, then the scenario select answered as a click on
+the scenario's star would; the level loads, its intro camera plays and Mario can then be moved.
+Galaxy names are the folders of `StageData`, as `IslandFleetGalaxy` (Sky Station) or `YosshiHomeGalaxy` (Yoshi Star);
+it needs a save that has reached the Starship hub (the scenario need not be open in it); a galaxy
+that is not on the disc, or a scenario beyond the galaxy's own, is refused before the game starts;
+it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
+level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
+(prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`
 (prints every draw, its textures and render state, and every framebuffer copy in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
@@ -356,9 +402,35 @@ errors.
 - **Vertices** (`vertex.rs`): every attribute type, direct or indexed, fixed-point scaling,
   normal/binormal/tangent with one or three indices, matrix indices resolved per vertex; quads,
   strips and fans become triangle lists.
+- **Kept geometry** (`geometry.rs`): most draws come from display lists over arrays that never
+  change, so a run of consecutive draw commands in a list (nothing but no-ops between them) is
+  decoded once, sent to the renderer as an upload into device-local buffers, and drawn from
+  there in later frames by one draw per run. A run is found by the address it starts at and the
+  registers it reads (descriptors, formats, matrix indices, base and stride of the arrays it
+  indexes); it stays valid while its own bytes and the parts of the arrays it read are
+  unchanged. Memory is watched in 256-byte chunks, hashed when first needed after each display
+  list call (the game's code runs between calls and may write). Memory that changed within the
+  last 10 frames (skinned vertices, lists built every frame) is never kept: those runs are
+  decoded into the frame each time. Kept runs unused for 600 frames are dropped, and a few
+  megabytes a frame are added at most. `SB4_CHECK_GEOMETRY=1` decodes every kept run again on
+  each use and reports differences, `SB4_NO_GEOMETRY_CACHE=1` turns the cache off, and
+  `SB4_GX_TIMING=1` prints the time the command stream and the renderer's recording take, and
+  each second the frames shown, their 1% low and the slowest.
+  Frames hand their buffers back when dropped (`FramePool`), so building one does not allocate.
 - **Textures** (`texture.rs`): all formats including CMPR and the three palette formats,
   mipmaps, decoded to RGBA8 once and re-decoded only when their bytes change (hash checked
-  once per frame); unused textures are released after 600 frames.
+  once per frame); unused textures are released after 600 frames. CMPR's in-between colours are
+  mixed in eighths (5:3), and the see-through colour of its three-colour blocks keeps the colour
+  half way between its two, as on the console: black there showed as black lines along the
+  edges of leaves and grass once filtered.
+- **Painted mip levels**: many of the game's textures have mip levels that are not smaller
+  copies of the largest but are painted to change with distance: clouds that thin out into haze,
+  cracks and grass blades that fade out over another layer. A higher resolution and anisotropic
+  filtering both pick larger levels than the console does, which put the near painting in the
+  distance (streaks across the skies). They are known by the average colour or alpha of a level
+  being more than 12 from the largest level's (`PaintedMips`; shrinking keeps the average).
+  Where the colour is painted, the level is the one a console pixel would get; where only the
+  alpha is, the colour keeps its detail and the alpha alone comes from that level.
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
   embedded framebuffer is a colour + depth render target scaled across and down to the
   picture's shape and size on screen (see Ultrawide); display copies are letterboxed in the
@@ -369,7 +441,31 @@ errors.
   and orthographic projection, GX depth range, both lighting channels with all eight lights
   (diffuse, specular and spot attenuation), all texture coordinate generation modes with
   post-transform matrices, up to 16 TEV stages with swap tables, konstant selection, every
-  colour/alpha input, bias/scale/clamp and the compare modes, and the alpha test.
+  colour/alpha input, bias/scale/clamp and the compare modes, and the alpha test. A light's
+  attenuation term with a factor of zero is left out rather than multiplied: the game leaves
+  garbage in the directions of lights that do not use them, and infinity times zero made those
+  enemies and trees go dark now and then.
+- **Cut-outs** (leaves, grass, fences: an alpha test on an opaque draw): with MSAA the alpha
+  test decides how many of a pixel's samples are covered, by how far the alpha is from the
+  threshold over the pixel's width, instead of all or none (`fs_cutout`). Magnified textures are
+  read for the test through a cubic B-spline, so the outline is a smooth curve rather than the
+  texture's own steps. `tools/shaders` makes the sample mask an array in the compiled shader,
+  as Vulkan requires: naga writes a single number, which crashed AMD's driver.
+- **Pipelines made for one material** (`specialize.rs`): the uber shader reads what a draw does
+  from the raw registers, which costs a loop and a switch at every step. The registers that decide
+  the shape of the work (stages, their inputs and operations, lights, coordinate generators, the
+  alpha test's comparisons, fog's kind) are also Vulkan specialisation constants; what is only a
+  value is not, so one pipeline serves every draw of a material. A draw asks for its material's
+  pipeline and uses the generic one until it is ready; three threads of the lowest priority make
+  them, those most wanted first. The generic ones for the kinds of draw the game makes
+  (`renderer.rs`, `KINDS`) are made first of all, as a draw has to wait for its own. All are kept in
+  `pipelines.bin` beside the settings file, for this device, driver and shader only. WGSL has no
+  such constants in naga's SPIR-V writer, so `tools/shaders` makes them out of marked private
+  variables, and marks the arithmetic `NoContraction`, so that folding cannot change rounding:
+  pictures are the same bit for bit either way. `SB4_PIPELINES=generic` leaves them out, and
+  `SB4_PIPELINES=wait` waits for each (for frame dumps). At 3440×1440 with 4× MSAA on an RX 7900 XT
+  the heaviest places found went from about 75 to 360 frames a second (Haunty Halls) and from 130
+  to 700 (Space Storm).
 - **Depth textures** (Z textures): the last TEV stage's texel, as an 8, 16 or 24-bit value,
   replaces or offsets the fragment's depth when depth is tested after texturing. The title
   screen's first draw clears depth this way; without it nothing behind the logo was visible.
@@ -396,6 +492,40 @@ errors.
   was inside the driver left processes that Windows could not finish terminating.)
 - **Framebuffer reads by the CPU** (physical 0x08000000–0x08FFFFFF, `GXPeekZ`/`GXPeekARGB`):
   answered with far depth and transparent black; writes are ignored.
+
+### Performance overlay
+
+The FPS counter (`graphics.performance_overlay`: `off`, `fps` or `dev`; F3 in the game steps through
+them, and `--overlay` sets it for a run) is drawn by `crates/render/src/overlay` over the finished
+picture, on the swapchain image of every frame that is shown, so it is sharp at the window's own
+resolution, appears between game frames too, and is never part of a framebuffer copy or of a frame
+dump of the game's own picture. With a dump running, the overlay's frames are dumped as they are on
+screen instead. Everything it draws comes from the game's files, read when it is first switched on:
+the HUD's gold numerals (`NumberFont`) and the menu lettering (`MenuFont64`) for the compact counter,
+the message font (`MessageFont26`), the name plate, its outline and the dotted rule for the panel, and
+the white fill texture for bars and the graph. If a piece cannot be read the overlay stays off and the
+log says which, and nothing is measured then either. An unknown word in the settings file reads as `off`. While it is off nothing is measured; on, it costs about 35 µs of the render thread's
+time a frame.
+
+- `fps`: the frame rate (frames shown a second over the last second), in the top centre, refreshed
+  four times a second.
+- `dev`: a panel at the left with the frame rate now and on average, the 1% and 0.1% lows (the
+  average frame rate of the slowest 1% and 0.1% of the frames of the last 8 seconds, at least one
+  frame; `crates/perf/src/stats.rs`), game speed (game frames a second against 60), frame time now,
+  on average and worst, a graph of the last frame times with lines at 16.7 ms and at the display's
+  refresh interval (the top of the axis is printed), where the time goes per frame (the game thread, its hand-over waiting for room in
+  the renderer's queue, the render thread, the GPU), processor use of the process and of its
+  busiest thread, graphics card use and memory, memory committed by the game (its private bytes) and used by the system, and
+  resolution, MSAA, presentation mode, draws and triangles.
+- Measuring (`crates/perf`): the game thread's time for a frame is the time from the end of its last
+  hand-over to the start of the next, less the time all guest threads were idle (`sched::idle`, waiting
+  for the retrace); the hand-over's own wait is the queue wait. The render thread's time is that of
+  its frame call less its waits (for the GPU, the swapchain image, the screen). The GPU's time is
+  from timestamp queries: the work of the frame up to the picture being put on the swapchain image
+  plus the rest from after the wait for that image. GPU use is Windows' own per-process counter
+  (the busiest engine, as Task Manager shows), or those timestamps over wall time where Windows
+  has none. Memory budget is `VK_EXT_memory_budget`. Processor, memory and graphics counters are read
+  twice a second by a thread that runs only while the overlay is on.
 
 ### Still open in phase 5
 

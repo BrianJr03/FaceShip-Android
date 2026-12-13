@@ -127,9 +127,49 @@ impl HostBuffer {
     }
 }
 
+/// A device-local buffer of `units` equal-sized elements that pieces of geometry are placed in.
+pub struct Arena {
+    pub buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    /// Free ranges as (first unit, units), sorted.
+    free: Vec<(u64, u64)>,
+}
+
+impl Arena {
+    /// The first unit of `units` free ones, if there are that many together.
+    pub fn alloc(&mut self, units: u64) -> Option<u64> {
+        let i = self.free.iter().position(|&(_, n)| n >= units)?;
+        let (start, n) = self.free[i];
+        if n == units {
+            self.free.remove(i);
+        } else {
+            self.free[i] = (start + units, n - units);
+        }
+        Some(start)
+    }
+
+    pub fn free(&mut self, start: u64, units: u64) {
+        let at = self.free.partition_point(|&(s, _)| s < start);
+        self.free.insert(at, (start, units));
+        if at + 1 < self.free.len() && self.free[at].0 + self.free[at].1 == self.free[at + 1].0 {
+            self.free[at].1 += self.free[at + 1].1;
+            self.free.remove(at + 1);
+        }
+        if at > 0 && self.free[at - 1].0 + self.free[at - 1].1 == self.free[at].0 {
+            self.free[at - 1].1 += self.free[at].1;
+            self.free.remove(at);
+        }
+    }
+}
+
 pub struct Swapchain {
     pub handle: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
+    /// A view of each image, for drawing on it (the performance overlay).
+    pub views: Vec<vk::ImageView>,
+    pub format: vk::Format,
+    /// The images can be read back (for dumping what is on screen).
+    pub readable: bool,
     pub extent: vk::Extent2D,
     pub mode: vk::PresentModeKHR,
     /// Signalled when rendering to image i is done; waited on by presentation.
@@ -153,8 +193,14 @@ pub struct Gpu {
     pub present_wait: Option<ash::khr::present_wait::Device>,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub limits: vk::PhysicalDeviceLimits,
+    /// Bits of a timestamp the graphics queue writes (0: it cannot).
+    pub timestamp_bits: u32,
+    /// The device reports memory use and budget (VK_EXT_memory_budget).
+    pub memory_budget: bool,
     pub wide_lines: bool,
     pub device_name: String,
+    /// What a pipeline cache saved by this device starts with: its vendor, device and cache identifiers.
+    pub cache_id: [u8; 24],
 }
 
 impl Gpu {
@@ -213,6 +259,10 @@ impl Gpu {
         let (physical, queue_family, _) = best.ok_or("no GPU with Vulkan 1.3 can draw to this window")?;
         let props = unsafe { instance.get_physical_device_properties(physical) };
         let device_name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }.to_string_lossy().into_owned();
+        let mut cache_id = [0u8; 24];
+        cache_id[..4].copy_from_slice(&props.vendor_id.to_le_bytes());
+        cache_id[4..8].copy_from_slice(&props.device_id.to_le_bytes());
+        cache_id[8..].copy_from_slice(&props.pipeline_cache_uuid);
 
         let supported = unsafe { instance.get_physical_device_features(physical) };
         let missing: Vec<&str> = [
@@ -256,6 +306,10 @@ impl Gpu {
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&priorities)];
         let mut device_exts = vec![ash::khr::swapchain::NAME.as_ptr(), ash::khr::push_descriptor::NAME.as_ptr()];
+        let memory_budget = has(ash::ext::memory_budget::NAME);
+        if memory_budget {
+            device_exts.push(ash::ext::memory_budget::NAME.as_ptr());
+        }
         let mut id_on = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
         let mut wait_on = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
         let mut info = vk::DeviceCreateInfo::default()
@@ -273,6 +327,7 @@ impl Gpu {
         let push_fn = ash::khr::push_descriptor::Device::new(&instance, &device);
         let present_wait = present_wait.then(|| ash::khr::present_wait::Device::new(&instance, &device));
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
+        let timestamp_bits = unsafe { instance.get_physical_device_queue_family_properties(physical) }[queue_family as usize].timestamp_valid_bits;
 
         Ok(Gpu {
             _entry: entry,
@@ -288,8 +343,11 @@ impl Gpu {
             present_wait,
             memory,
             limits: props.limits,
+            timestamp_bits,
+            memory_budget,
             wide_lines,
             device_name,
+            cache_id,
         })
     }
 
@@ -327,6 +385,8 @@ impl Gpu {
                 height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
             }
         };
+        let readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
+        let read = if readable { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
         let mut count = caps.min_image_count + 1;
         if caps.max_image_count != 0 {
             count = count.min(caps.max_image_count);
@@ -338,7 +398,7 @@ impl Gpu {
             .image_color_space(format.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            .image_usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT | read)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(caps.current_transform)
             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
@@ -352,13 +412,28 @@ impl Gpu {
             .map(|_| unsafe { self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) })
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(vk_err("create semaphore"))?;
-        Ok(Swapchain { handle, images, extent, mode, rendered, presented: 0 })
+        let views = images
+            .iter()
+            .map(|&image| {
+                let info = vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(format.format)
+                    .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1));
+                unsafe { self.device.create_image_view(&info, None) }
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(vk_err("create swapchain image view"))?;
+        Ok(Swapchain { handle, images, views, format: format.format, readable, extent, mode, rendered, presented: 0 })
     }
 
     pub fn destroy_swapchain(&self, s: &Swapchain) {
         unsafe {
             for &sem in &s.rendered {
                 self.device.destroy_semaphore(sem, None);
+            }
+            for &view in &s.views {
+                self.device.destroy_image_view(view, None);
             }
             self.swapchain_fn.destroy_swapchain(s.handle, None);
         }
@@ -435,6 +510,28 @@ impl Gpu {
         Ok(HostBuffer { buffer, memory, size, ptr })
     }
 
+    /// A device-local buffer for `units` elements of `unit_size` bytes.
+    pub fn create_arena(&self, units: u64, unit_size: u64, usage: vk::BufferUsageFlags) -> Result<Arena> {
+        let info = vk::BufferCreateInfo::default()
+            .size(units * unit_size)
+            .usage(usage | vk::BufferUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let buffer = unsafe { self.device.create_buffer(&info, None) }.map_err(vk_err("create buffer"))?;
+        let req = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+        let type_index = self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL).ok_or("no device-local memory type")?;
+        let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
+        let memory = unsafe { self.device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate geometry memory"))?;
+        unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind geometry memory"))?;
+        Ok(Arena { buffer, memory, free: vec![(0, units)] })
+    }
+
+    pub fn destroy_arena(&self, a: &Arena) {
+        unsafe {
+            self.device.destroy_buffer(a.buffer, None);
+            self.device.free_memory(a.memory, None);
+        }
+    }
+
     pub fn destroy_host_buffer(&self, b: &mut HostBuffer) {
         if b.buffer != vk::Buffer::null() {
             unsafe {
@@ -492,5 +589,32 @@ impl Drop for Gpu {
             self.surface_fn.destroy_surface(self.surface, None);
             self.instance.destroy_instance(None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arena(units: u64) -> Arena {
+        Arena { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), free: vec![(0, units)] }
+    }
+
+    #[test]
+    fn arena_places_pieces_one_after_another_and_reuses_freed_room() {
+        let mut a = arena(100);
+        assert_eq!(a.alloc(30), Some(0));
+        assert_eq!(a.alloc(30), Some(30));
+        assert_eq!(a.alloc(30), Some(60));
+        assert_eq!(a.alloc(30), None);
+        a.free(30, 30);
+        // Room left in the middle is not enough for more than it holds.
+        assert_eq!(a.alloc(40), None);
+        assert_eq!(a.alloc(10), Some(30));
+        a.free(0, 30);
+        a.free(30, 10);
+        a.free(60, 30);
+        // Everything freed is one range again.
+        assert_eq!(a.free, vec![(0, 100)]);
     }
 }

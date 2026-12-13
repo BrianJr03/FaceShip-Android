@@ -9,10 +9,15 @@
 //! The rest of the machine also needs the "draw done" and "token" markers the game waits on;
 //! those are reported whether or not anything is rendered.
 
-use crate::frame::{Blocks, Clear, Command, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, extra, sampler};
+use crate::frame::{
+    Blocks, Clear, Command, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology, extra, sampler,
+};
+use crate::geometry::{GeometryCache, Kept, layout_words};
+use crate::hash::FastMap;
 use crate::texture::{self, TextureCache, TextureKey};
-use crate::vertex::{Loader, VERTEX_SIZE, primitive_indices};
+use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive_indices, primitive_topology, coordinates_within_one};
 use sb4_runtime::Mem;
+use std::sync::Arc;
 
 /// Something in the stream the rest of the machine reacts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +68,7 @@ pub mod bp {
     pub const TLUT_SOURCE: usize = 0x64;
     pub const TLUT_LOAD: usize = 0x65;
     pub const TEV_COLOR: usize = 0xE0;
+    pub const ALPHA_TEST: usize = 0xF3;
     pub const ZTEX_BIAS: usize = 0xF4;
     pub const ZTEX_MODE: usize = 0xF5;
     pub const MASK: usize = 0xFE;
@@ -77,6 +83,9 @@ const ALL_BLOCKS: u8 = 0x7F;
 /// Frames are cut here even without a display copy, so a game that never shows anything
 /// does not grow one frame without bound.
 const MAX_COMMANDS: usize = 100_000;
+
+/// Bytes of the pipe's traffic kept to print when the stream is lost.
+const TAIL: usize = 512;
 
 /// Ids of framebuffer copies have this bit set, apart from the texture cache's.
 const COPY_ID: u64 = 1 << 63;
@@ -128,7 +137,9 @@ pub struct CommandStream {
     history: [Recent; 48],
     history_next: usize,
     /// The last bytes written to the pipe, for the same report.
-    tail: std::collections::VecDeque<u8>,
+    tail: Box<[u8; TAIL]>,
+    /// Bytes written to the pipe so far (the tail holds the last `TAIL` of them).
+    tail_total: usize,
     bp_mask: u32,
     tev_colors: [[i32; 4]; 4],
     tev_konst: [[i32; 4]; 4],
@@ -140,10 +151,12 @@ pub struct CommandStream {
     frame_number: u64,
     textures: TextureCache,
     /// Framebuffer copies to textures, by destination address.
-    copies: std::collections::HashMap<u32, CopiedTexture>,
+    copies: FastMap<u32, CopiedTexture>,
     next_copy: u64,
     /// Copy ids to drop once the frame that may still use them is drawn.
     retired: Vec<u64>,
+    /// Kept geometry found out of date, to drop once the frame that may still draw it is sent.
+    retired_geometry: Vec<u64>,
     dirty: u8,
     blocks: Blocks,
     /// The display list being run (its address), or 0 in the graphics pipe itself.
@@ -152,6 +165,33 @@ pub struct CommandStream {
     source: u32,
     /// Development aid: print the draws and copies of these frames.
     trace: Option<std::ops::RangeInclusive<u64>>,
+    /// Where frames come from and go back to once drawn.
+    pool: Arc<FramePool>,
+    /// The vertex layout of each vertex format, from the current descriptors; made when first
+    /// needed and dropped when a register it reads is written.
+    loaders: [Option<Loader>; 8],
+    /// The frame, textures and texture units of the state the draws now have, until a register
+    /// behind them changes.
+    bound: Option<(u64, [TextureBinding; 8], u8)>,
+    /// Runs of draws kept on the GPU between frames, if they may be.
+    geometry: GeometryCache,
+    geometry_on: bool,
+    /// Development aid: time spent in [`CommandStream::write`] since the last report.
+    timing: Option<std::time::Duration>,
+}
+
+/// A run of draw commands in a display list: draws, and no-ops between them, of one topology.
+struct Run {
+    /// Bytes from the first command to the end of the last draw.
+    len: usize,
+    topology: Topology,
+    index_count: u32,
+    /// Bytes from the start of the run to the first draw that makes anything.
+    source_offset: usize,
+    draws: u32,
+    vertices: u32,
+    /// The vertex formats the draws use, a bit each.
+    vats: u8,
 }
 
 /// A command as remembered for diagnostics.
@@ -188,6 +228,20 @@ fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
+/// Whether an alpha test (its register) keeps one side of a level of alpha and drops the other,
+/// as tests that cut out shapes do.
+fn cuts_out(test: u32) -> bool {
+    const NEVER: u32 = 0;
+    const EQUAL: u32 = 2;
+    const NOT_EQUAL: u32 = 5;
+    const ALWAYS: u32 = 7;
+    let funcs = [test >> 16 & 7, test >> 19 & 7];
+    let (and, or) = (test >> 22 & 3 == 0, test >> 22 & 3 == 1);
+    let one_sided = |f: u32| !matches!(f, NEVER | EQUAL | NOT_EQUAL | ALWAYS);
+    let whole = if or { NEVER } else { ALWAYS };
+    (and || or) && funcs.iter().any(|&f| one_sided(f)) && funcs.iter().all(|&f| one_sided(f) || f == whole)
+}
+
 fn sign11(v: u32) -> i32 {
     ((v << 21) as i32) >> 21
 }
@@ -200,6 +254,7 @@ impl Default for CommandStream {
 
 impl CommandStream {
     pub fn new() -> Self {
+        let pool = Arc::new(FramePool::default());
         CommandStream {
             pending: Vec::new(),
             need: 0,
@@ -210,23 +265,31 @@ impl CommandStream {
             desynced: false,
             history: [Recent::default(); 48],
             history_next: 0,
-            tail: std::collections::VecDeque::with_capacity(512),
+            tail: Box::new([0; TAIL]),
+            tail_total: 0,
             bp_mask: 0xFF_FFFF,
             tev_colors: [[0; 4]; 4],
             tev_konst: [[0; 4]; 4],
             tmem: vec![0; 0x10_0000],
             sink: None,
-            frame: Frame::default(),
             frame_number: 0,
             textures: TextureCache::default(),
-            copies: std::collections::HashMap::new(),
+            copies: FastMap::default(),
             next_copy: 0,
             retired: Vec::new(),
+            retired_geometry: Vec::new(),
             dirty: ALL_BLOCKS,
             blocks: Blocks::default(),
             list: 0,
             source: 0,
             trace: None,
+            frame: pool.take(),
+            pool,
+            loaders: Default::default(),
+            bound: None,
+            geometry: GeometryCache::new(std::env::var_os("SB4_CHECK_GEOMETRY").is_some_and(|v| v != "0")),
+            geometry_on: std::env::var_os("SB4_NO_GEOMETRY_CACHE").is_none(),
+            timing: std::env::var_os("SB4_GX_TIMING").map(|_| std::time::Duration::ZERO),
         }
     }
 
@@ -318,6 +381,26 @@ impl CommandStream {
             }
     }
 
+    /// The lighting setup, for traces: the first channel's control words, material and ambient
+    /// colours, and the lights it uses (colour, position, direction, attenuation).
+    fn describe_lights(&self) -> String {
+        let reg = |r: usize| self.xf[0x1000 + r];
+        let mask = |ctrl: u32| ((ctrl >> 2) & 15) | (((ctrl >> 11) & 15) << 4);
+        let used = mask(reg(0x0E)) | mask(reg(0x10));
+        let lights = (0..8).filter(|i| used >> i & 1 != 0).map(|i| {
+            let word = |w: usize| self.xf[0x600 + 16 * i + w];
+            let f = |w: usize| f32::from_bits(word(w));
+            format!(
+                "L{i} {:08x} at {:.0},{:.0},{:.0} to {:.2},{:.2},{:.2} cos {:.2},{:.2},{:.2} dist {:.2},{:.2},{:.2}",
+                word(3), f(10), f(11), f(12), f(13), f(14), f(15), f(4), f(5), f(6), f(7), f(8), f(9)
+            )
+        });
+        format!(
+            "chan {:04x}/{:04x} mat {:08x} amb {:08x} | {}",
+            reg(0x0E), reg(0x10), reg(0x0C), reg(0x0A), lights.collect::<Vec<_>>().join(" ; ")
+        )
+    }
+
     fn trace_draw(&self, topology: crate::frame::Topology, index_count: u32, used: u8, first_vertex: usize) {
         if index_count <= 12 {
             eprintln!("[gx-trace]   {} | {} | ras {:?} konst {:?}", self.describe_placement(first_vertex), self.describe_tev(), self.tev_colors, self.tev_konst);
@@ -349,7 +432,7 @@ impl CommandStream {
                     let (t, b) = ((1.0 - p(3)) / p(2), (-1.0 - p(3)) / p(2));
                     format!("ortho x {l:.1}..{r:.1} y {t:.1}..{b:.1}")
                 }
-            },
+            } + " | " + &self.describe_lights(),
             [0x101A, 0x101B, 0x101D, 0x101E].map(|r| f32::from_bits(self.xf[r]) as i32),
         );
     }
@@ -366,14 +449,31 @@ impl CommandStream {
 
     /// Appends bytes written to the pipe and processes every complete command.
     pub fn write(&mut self, bytes: &[u8], mem: Mem, markers: &mut Vec<Marker>) {
+        let started = self.timing.map(|_| std::time::Instant::now());
+        self.write_bytes(bytes, mem, markers);
+        if let (Some(total), Some(started)) = (&mut self.timing, started) {
+            *total += started.elapsed();
+        }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8], mem: Mem, markers: &mut Vec<Marker>) {
         if self.desynced {
             return;
         }
-        for &b in bytes {
-            if self.tail.len() == 512 {
-                self.tail.pop_front();
+        let kept = &bytes[bytes.len().saturating_sub(TAIL)..];
+        let at = (self.tail_total + bytes.len() - kept.len()) % TAIL;
+        let first = kept.len().min(TAIL - at);
+        self.tail[at..at + first].copy_from_slice(&kept[..first]);
+        self.tail[..kept.len() - first].copy_from_slice(&kept[first..]);
+        self.tail_total += bytes.len();
+        if self.pending.is_empty() && self.need <= bytes.len() {
+            // Whole commands go straight from what was written.
+            let (used, need) = self.run(bytes, mem, markers, true);
+            if !self.desynced {
+                self.pending.extend_from_slice(&bytes[used..]);
+                self.need = need;
             }
-            self.tail.push_back(b);
+            return;
         }
         self.pending.extend_from_slice(bytes);
         if self.pending.len() < self.need {
@@ -390,7 +490,7 @@ impl CommandStream {
 
     /// Length of the command at the start of `rest`, or of its header if the header is not all
     /// there yet. `None` for a byte that is not a command.
-    fn command_len(&self, rest: &[u8]) -> Option<usize> {
+    fn command_len(&mut self, rest: &[u8]) -> Option<usize> {
         Some(match rest[0] {
             op::NOP | op::INVALIDATE_CACHE => 1,
             op::LOAD_CP => 6,
@@ -408,7 +508,7 @@ impl CommandStream {
                 if rest.len() < 3 {
                     3
                 } else {
-                    3 + be16(&rest[1..]) as usize * self.vertex_size((rest[0] & 7) as usize) as usize
+                    3 + be16(&rest[1..]) as usize * self.cached_vertex_size((rest[0] & 7) as usize)
                 }
             }
             _ => return None,
@@ -433,7 +533,8 @@ impl CommandStream {
                 let from = at.saturating_sub(48);
                 eprintln!("[gx]   bytes from {from}: {:02x?}", &data[from..(at + 16).min(data.len())]);
                 if top_level {
-                    let tail: Vec<String> = self.tail.iter().map(|b| format!("{b:02x}")).collect();
+                    let (len, start) = (self.tail_total.min(TAIL), self.tail_total.saturating_sub(TAIL));
+                    let tail: Vec<String> = (start..start + len).map(|i| format!("{:02x}", self.tail[i % TAIL])).collect();
                     eprintln!("[gx]   last pipe bytes: {}", tail.join(""));
                 }
                 self.desynced = top_level;
@@ -445,6 +546,10 @@ impl CommandStream {
             if rest[0] == op::NOP {
                 self.execute(&rest[..len], mem, markers, top_level);
                 at += len;
+                continue;
+            }
+            if !top_level && matches!(rest[0], op::DRAW_FIRST..=op::DRAW_LAST) && self.sink.is_some() && self.geometry_on && !self.tracing() {
+                at += self.draw_run(rest, at, mem);
                 continue;
             }
             let mut head = [0u8; 9];
@@ -465,16 +570,20 @@ impl CommandStream {
 
     fn execute(&mut self, cmd: &[u8], mem: Mem, markers: &mut Vec<Marker>, top_level: bool) {
         match cmd[0] {
-            op::LOAD_CP => self.cp[cmd[1] as usize] = be32(&cmd[2..]),
+            op::LOAD_CP => {
+                let (register, value) = (cmd[1] as usize, be32(&cmd[2..]));
+                if self.cp[register] != value {
+                    self.cp[register] = value;
+                    // The descriptors and formats; array bases and strides are read as they are used.
+                    if (crate::vertex::cp::MATRIX_INDEX_A..crate::vertex::cp::ARRAY_BASE).contains(&register) {
+                        self.loaders = Default::default();
+                    }
+                }
+            }
             op::LOAD_XF => {
                 let count = be16(&cmd[1..]) as usize + 1;
                 let base = be16(&cmd[3..]) as usize;
-                for i in 0..count {
-                    if let Some(slot) = self.xf.get_mut(base + i) {
-                        *slot = be32(&cmd[5 + 4 * i..]);
-                    }
-                }
-                self.mark_xf(base, count);
+                self.write_xf(base, count, |i| be32(&cmd[5 + 4 * i..]));
             }
             op::LOAD_INDEXED_A | op::LOAD_INDEXED_B | op::LOAD_INDEXED_C | op::LOAD_INDEXED_D => {
                 let array = 12 + ((cmd[0] - op::LOAD_INDEXED_A) >> 3) as usize;
@@ -482,12 +591,7 @@ impl CommandStream {
                 let (index, count, base) = (word >> 16, ((word >> 12) & 0xF) as usize + 1, (word & 0xFFF) as usize);
                 let src = (self.cp[0xA0 + array] & 0x3FFF_FFFF).wrapping_add(index * (self.cp[0xB0 + array] & 0xFF));
                 if let Some(bytes) = mem.bytes(src, 4 * count as u32) {
-                    for i in 0..count {
-                        if let Some(slot) = self.xf.get_mut(base + i) {
-                            *slot = be32(&bytes[4 * i..]);
-                        }
-                    }
-                    self.mark_xf(base, count);
+                    self.write_xf(base, count, |i| be32(&bytes[4 * i..]));
                 }
             }
             op::CALL_LIST => {
@@ -495,6 +599,7 @@ impl CommandStream {
                 if top_level && size > 0 {
                     if let Some(list) = mem.bytes(addr, size) {
                         self.stats.display_lists += 1;
+                        self.geometry.begin_list();
                         self.list = addr;
                         self.run(list, mem, markers, false);
                         self.list = 0;
@@ -517,10 +622,22 @@ impl CommandStream {
         }
     }
 
-    fn mark_xf(&mut self, base: usize, count: usize) {
-        let end = base + count;
+    /// Writes `count` words of transform memory from `base`, and marks the blocks that hold
+    /// words that changed.
+    fn write_xf(&mut self, base: usize, count: usize, word: impl Fn(usize) -> u32) {
+        let (mut first, mut end) = (usize::MAX, 0);
+        for i in 0..count {
+            if let Some(slot) = self.xf.get_mut(base + i) {
+                let value = word(i);
+                if *slot != value {
+                    *slot = value;
+                    first = first.min(base + i);
+                    end = base + i + 1;
+                }
+            }
+        }
         for (i, &(lo, hi)) in XF_BLOCKS.iter().enumerate() {
-            if base < hi && end > lo {
+            if first < hi && end > lo {
                 self.dirty |= 1 << i;
             }
         }
@@ -531,10 +648,17 @@ impl CommandStream {
             self.bp_mask = value;
             return;
         }
-        let value = (self.bp[register] & !self.bp_mask) | (value & self.bp_mask);
+        let before = self.bp[register];
+        let value = (before & !self.bp_mask) | (value & self.bp_mask);
         self.bp_mask = 0xFF_FFFF;
         self.bp[register] = value;
-        self.dirty |= 1 << BLOCK_BP;
+        if value != before {
+            self.dirty |= 1 << BLOCK_BP;
+            // The setup of the texture units, and what decides which are used.
+            if matches!(register, bp::GEN_MODE | bp::IND_ORDER..=0x2F | 0x80..=0xBF) {
+                self.bound = None;
+            }
+        }
         match register {
             bp::DONE if value & 2 != 0 => {
                 self.stats.frames += 1;
@@ -544,6 +668,7 @@ impl CommandStream {
             bp::TOKEN_INTERRUPT => markers.push(Marker::Token { value: value as u16, interrupt: true }),
             bp::COPY_EXECUTE => self.copy(value, mem),
             bp::TLUT_LOAD => {
+                self.bound = None;
                 let src = (self.bp[bp::TLUT_SOURCE] & 0xFF_FFFF) << 5;
                 let dst = ((value & 0x3FF) << 9) as usize;
                 let len = ((value >> 10) & 0x7FF) * 32;
@@ -558,6 +683,7 @@ impl CommandStream {
                 let reg = (register - bp::TEV_COLOR) / 2;
                 let bank = if value >> 23 & 1 != 0 { &mut self.tev_konst } else { &mut self.tev_colors };
                 let (low, high) = (sign11(value & 0x7FF), sign11(value >> 12 & 0x7FF));
+                let before = bank[reg];
                 if register % 2 == 0 {
                     bank[reg][0] = low; // R
                     bank[reg][3] = high; // A
@@ -565,7 +691,9 @@ impl CommandStream {
                     bank[reg][2] = low; // B
                     bank[reg][1] = high; // G
                 }
-                self.dirty |= 1 << BLOCK_EXTRA;
+                if bank[reg] != before {
+                    self.dirty |= 1 << BLOCK_EXTRA;
+                }
             }
             _ => {}
         }
@@ -640,6 +768,7 @@ impl CommandStream {
             depth_from_texture: self.bp[bp::ZTEX_MODE] >> 2 & 3 != 0
                 && self.bp[bp::PE_CONTROL] >> 6 & 1 == 0
                 && self.bp[bp::DEPTH_MODE] & 1 != 0,
+            cutout: self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST]),
         }
     }
 
@@ -722,19 +851,81 @@ impl CommandStream {
         Some(copy.id)
     }
 
+    /// The layout of vertex format `vat` for the descriptors as they are.
+    fn loader(&mut self, vat: usize) -> &Loader {
+        let cp = &self.cp;
+        self.loaders[vat].get_or_insert_with(|| Loader::new(cp, vat))
+    }
+
+    fn cached_vertex_size(&mut self, vat: usize) -> usize {
+        self.loader(vat).size
+    }
+
+    /// A draw the game wrote to the pipe (or one of a run that is not kept): its vertices go
+    /// into the frame.
     fn draw(&mut self, opcode: u8, data: &[u8], count: usize, mem: Mem) {
-        let loader = Loader::new(&self.cp, (opcode & 7) as usize);
+        let vat = (opcode & 7) as usize;
+        self.loader(vat);
         let base = (self.frame.vertices.len() / VERTEX_SIZE) as u32;
-        loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices);
+        let loader = self.loaders[vat].as_ref().unwrap();
+        loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices, &mut Footprint::default());
         let first_index = self.frame.indices.len() as u32;
         let topology = primitive_indices((opcode >> 3) & 7, base, count as u32, &mut self.frame.indices);
         let index_count = self.frame.indices.len() as u32 - first_index;
         if index_count == 0 {
             return;
         }
+        let within_one = coordinates_within_one(&self.frame.vertices[base as usize * VERTEX_SIZE..]);
+        self.emit_draw(mem, topology, first_index, index_count, 0, base as usize, within_one);
+    }
 
-        self.flush_blocks();
-        let state = self.render_state();
+    /// Stops textures wrapping round in a cut-out that shows one copy of them at most. Filtering at
+    /// the edge of a repeated texture mixes in the opposite edge: a line narrower than a pixel of
+    /// the console's, but plain to see at a higher resolution where the quarters of a flower meet.
+    fn clamp_single_copies(&self, textures: &mut [TextureBinding; 8], used: u8, within_one: u8) {
+        let identity = |base: usize, rows: usize| {
+            (0..rows).all(|r| (0..4).all(|c| self.xf.get(base + 4 * r + c).is_some_and(|&w| f32::from_bits(w) == if r == c { 1.0 } else { 0.0 })))
+        };
+        // Coordinate `n` as the pixel side gets it is a vertex's own, unchanged.
+        let plain = |n: usize| {
+            let info = self.xf[0x1040 + n];
+            let (kind, source) = (info >> 4 & 7, (info >> 7 & 31) as usize);
+            let per_vertex_matrix = self.cp[crate::vertex::cp::VCD_LOW] >> (1 + n) & 1 != 0;
+            let index = if n < 4 { self.xf[0x1018] >> (6 + 6 * n) } else { self.xf[0x1019] >> (6 * (n - 4)) } & 63;
+            let post = self.xf[0x1012] & 1 == 0 || identity(0x500 + (self.xf[0x1050 + n] & 63) as usize * 4, 3);
+            kind == 0
+                && (5..13).contains(&source)
+                && within_one >> (source - 5) & 1 != 0
+                && !per_vertex_matrix
+                && identity(index as usize * 4, 2)
+                && post
+        };
+        if self.bp[bp::GEN_MODE] >> 16 & 7 != 0 {
+            return;
+        }
+        let mut repeats = !used;
+        let stages = ((self.bp[bp::GEN_MODE] >> 10) & 0xF) as usize + 1;
+        for s in 0..stages {
+            let order = self.bp[bp::TEV_ORDER + s / 2] >> (12 * (s & 1));
+            if order >> 6 & 1 != 0 && !plain((order >> 3 & 7) as usize) {
+                repeats |= 1 << (order & 7);
+            }
+        }
+        for (map, binding) in textures.iter_mut().enumerate() {
+            if repeats >> map & 1 == 0 {
+                binding.sampler = sampler::clamped(binding.sampler);
+            }
+        }
+    }
+
+    /// The textures the units the current setup samples are bound to, and which units those are.
+    fn current_textures(&mut self, mem: Mem) -> ([TextureBinding; 8], u8) {
+        let frame = self.frame_number + 1;
+        if let Some((at, textures, used)) = self.bound {
+            if at == frame {
+                return (textures, used);
+            }
+        }
         let mut textures = [TextureBinding::default(); 8];
         let used = self.used_texture_maps();
         for (map, binding) in textures.iter_mut().enumerate() {
@@ -742,13 +933,28 @@ impl CommandStream {
                 *binding = self.bind_texture(map, mem);
             }
         }
-        if self.tracing() {
-            self.trace_draw(topology, index_count, used, base as usize);
+        self.bound = Some((frame, textures, used));
+        (textures, used)
+    }
+
+    /// Adds a draw of `index_count` indices from `first_index` in the state the registers are
+    /// in. `geometry` is the kept geometry it reads, or 0 for this frame's own vertices, which
+    /// start at vertex `first_vertex`.
+    fn emit_draw(&mut self, mem: Mem, topology: Topology, first_index: u32, index_count: u32, geometry: u64, first_vertex: usize, within_one: u8) {
+        self.flush_blocks();
+        let state = self.render_state();
+        let (mut textures, used) = self.current_textures(mem);
+        if state.cutout && within_one != 0 {
+            self.clamp_single_copies(&mut textures, used, within_one);
+        }
+        if geometry == 0 && self.tracing() {
+            self.trace_draw(topology, index_count, used, first_vertex);
         }
 
         // Consecutive draws with the same state become one.
-        if let Some(Command::Draw(last)) = self.frame.commands.last_mut() {
-            if last.topology == topology
+        if let (0, Some(Command::Draw(last))) = (geometry, self.frame.commands.last_mut()) {
+            if last.geometry == 0
+                && last.topology == topology
                 && last.blocks == self.blocks
                 && last.state == state
                 && last.textures == textures
@@ -759,9 +965,167 @@ impl CommandStream {
             }
         }
         let source = self.source;
-        self.frame.commands.push(Command::Draw(Draw { source, topology, first_index, index_count, blocks: self.blocks, state, textures }));
+        self.frame.commands.push(Command::Draw(Draw {
+            source,
+            topology,
+            first_index,
+            index_count,
+            blocks: self.blocks,
+            state,
+            textures,
+            geometry,
+        }));
         if self.frame.commands.len() >= MAX_COMMANDS {
             self.finish_frame();
+        }
+    }
+
+    /// Finds the run of draws at the start of `rest`, without decoding anything.
+    fn scan_run(&mut self, rest: &[u8]) -> Run {
+        let mut run = Run { len: 0, topology: Topology::Triangles, index_count: 0, source_offset: 0, draws: 0, vertices: 0, vats: 0 };
+        let mut at = 0;
+        let mut first = true;
+        while at < rest.len() {
+            match rest[at] {
+                op::NOP => at += 1,
+                opcode @ op::DRAW_FIRST..=op::DRAW_LAST => {
+                    if rest.len() - at < 3 {
+                        break;
+                    }
+                    let vat = (opcode & 7) as usize;
+                    let count = be16(&rest[at + 1..]);
+                    let len = 3 + count as usize * self.cached_vertex_size(vat);
+                    let kind = (opcode >> 3) & 7;
+                    let topology = primitive_topology(kind);
+                    if at + len > rest.len() || (!first && topology != run.topology) {
+                        break;
+                    }
+                    if first {
+                        run.topology = topology;
+                        first = false;
+                    }
+                    let indices = index_count(kind, count);
+                    if indices > 0 && run.index_count == 0 {
+                        run.source_offset = at;
+                    }
+                    run.index_count += indices;
+                    run.draws += 1;
+                    run.vertices += count;
+                    run.vats |= 1 << vat;
+                    at += len;
+                    run.len = at;
+                }
+                _ => break,
+            }
+        }
+        run
+    }
+
+    /// Decodes the draws of `run`, which starts at `rest`, appending their vertices to `vertices`
+    /// and indices (counting from the first vertex in `vertices`) to `indices`.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_run(
+        loaders: &[Option<Loader>; 8],
+        cp: &[u32; 256],
+        rest: &[u8],
+        run: &Run,
+        mem: Mem,
+        vertices: &mut Vec<u8>,
+        indices: &mut Vec<u32>,
+        footprint: &mut Footprint,
+    ) {
+        let mut at = 0;
+        while at < run.len {
+            let opcode = rest[at];
+            if opcode == op::NOP {
+                at += 1;
+                continue;
+            }
+            let loader = loaders[(opcode & 7) as usize].as_ref().unwrap();
+            let count = be16(&rest[at + 1..]);
+            let data = &rest[at + 3..at + 3 + count as usize * loader.size];
+            at += 3 + data.len();
+            let kind = (opcode >> 3) & 7;
+            if index_count(kind, count) > 0 {
+                let base = (vertices.len() / VERTEX_SIZE) as u32;
+                loader.decode(data, count as usize, cp, mem, vertices, footprint);
+                primitive_indices(kind, base, count, indices);
+            }
+        }
+    }
+
+    /// Draws the run of draws at the start of `rest`, `at` bytes into the display list being
+    /// run, from kept geometry if it is kept, and keeps it if it can be. Returns the bytes the
+    /// run took.
+    fn draw_run(&mut self, rest: &[u8], at: usize, mem: Mem) -> usize {
+        let run = self.scan_run(rest);
+        let address = self.list.wrapping_add(at as u32);
+        self.stats.primitives += run.draws as u64;
+        self.stats.vertices += run.vertices as u64;
+        if run.index_count == 0 {
+            return run.len;
+        }
+        let mut layout = self.geometry.take_scratch();
+        layout_words(&self.cp, run.vats, &mut layout);
+        self.source = address.wrapping_add(run.source_offset as u32);
+
+        let hit = self.geometry.find(mem, address, run.len as u32, &layout, &mut self.retired_geometry);
+        if let Some(kept) = hit {
+            if self.geometry.checking() {
+                self.check_run(kept, rest, &run, mem, address);
+            }
+            self.emit_draw(mem, kept.topology, 0, kept.index_count, kept.id, 0, kept.within_one);
+        } else {
+            let (first_vertex, first_index) = (self.frame.vertices.len() / VERTEX_SIZE, self.frame.indices.len());
+            let mut footprint = Footprint::default();
+            Self::decode_run(&self.loaders, &self.cp, rest, &run, mem, &mut self.frame.vertices, &mut self.frame.indices, &mut footprint);
+            let index_count = (self.frame.indices.len() - first_index) as u32;
+            let template = Kept {
+                id: 0,
+                topology: run.topology,
+                index_count,
+                source_offset: run.source_offset as u32,
+                draws: run.draws,
+                vertices: run.vertices,
+                within_one: coordinates_within_one(&self.frame.vertices[first_vertex * VERTEX_SIZE..]),
+            };
+            let bytes = (self.frame.vertices.len() - first_vertex * VERTEX_SIZE) + 4 * index_count as usize;
+            let frame = &self.frame;
+            let reference = || {
+                let indices = frame.indices[first_index..].iter().map(|i| i - first_vertex as u32).collect();
+                (frame.vertices[first_vertex * VERTEX_SIZE..].to_vec(), indices)
+            };
+            let kept = self.geometry.keep(mem, address, run.len as u32, &layout, &footprint, template, bytes, reference);
+            match kept {
+                Some(kept) => {
+                    let vertices = self.frame.vertices.split_off(first_vertex * VERTEX_SIZE);
+                    let indices = self.frame.indices.drain(first_index..).map(|i| i - first_vertex as u32).collect();
+                    self.frame.geometry_uploads.push(GeometryUpload { id: kept.id, vertices, indices });
+                    self.emit_draw(mem, kept.topology, 0, kept.index_count, kept.id, 0, kept.within_one);
+                }
+                None => self.emit_draw(mem, run.topology, first_index as u32, index_count, 0, first_vertex, template.within_one),
+            }
+        }
+        self.geometry.give_scratch(layout);
+        run.len
+    }
+
+    /// Checking: decodes a kept run again and compares it with what was kept.
+    fn check_run(&mut self, kept: Kept, rest: &[u8], run: &Run, mem: Mem, address: u32) {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        Self::decode_run(&self.loaders, &self.cp, rest, run, mem, &mut vertices, &mut indices, &mut Footprint::default());
+        let same = self.geometry.reference(kept.id).is_some_and(|r| r.0 == vertices && r.1 == indices);
+        if !same {
+            self.geometry.stats.mismatches += 1;
+            let at = self.geometry.reference(kept.id).and_then(|r| r.0.iter().zip(&vertices).position(|(a, b)| a != b));
+            eprintln!(
+                "[geometry-check] frame {}: run at {address:08x} ({} bytes, {} draws) differs from what was kept (first differing vertex byte {at:?}, {} against {} bytes)",
+                self.frame_number + 1,
+                run.len,
+                run.draws,
+                self.geometry.reference(kept.id).map_or(0, |r| r.0.len()),
+                vertices.len(),
+            );
         }
     }
 
@@ -845,6 +1209,7 @@ impl CommandStream {
             }
             !overlaps
         });
+        self.bound = None;
         let Some(texture_format) = texture_format else {
             return;
         };
@@ -885,6 +1250,7 @@ impl CommandStream {
         self.frame_number += 1;
         if self.frame_number % 60 == 0 {
             self.textures.sweep(self.frame_number, &mut self.frame.evictions);
+            self.geometry.sweep(&mut self.frame.geometry_evictions);
             let (now, retired) = (self.frame_number, &mut self.retired);
             self.copies.retain(|_, c| {
                 let keep = now.saturating_sub(c.used) < COPY_KEEP_FRAMES;
@@ -900,12 +1266,29 @@ impl CommandStream {
         let Some(sink) = self.sink.as_mut() else {
             return;
         };
-        let mut frame = std::mem::take(&mut self.frame);
+        let mut frame = std::mem::replace(&mut self.frame, self.pool.take());
         frame.number = self.frame_number;
         sink(frame);
         // Draws in the frame just sent may still use these.
         self.frame.evictions.append(&mut self.retired);
+        self.frame.geometry_evictions.append(&mut self.retired_geometry);
         self.dirty = ALL_BLOCKS;
+        self.geometry.begin_frame(self.frame_number + 1);
+        if self.frame_number % 300 == 0 {
+            if let Some(total) = self.timing.as_mut() {
+                let stats = self.geometry.stats;
+                eprintln!(
+                    "[gx-timing] frames {}-{}: {:.3} ms a frame in the command stream; {} runs kept, {stats:?}",
+                    self.frame_number - 299,
+                    self.frame_number,
+                    total.as_secs_f64() * 1000.0 / 300.0,
+                    self.geometry.len(),
+                );
+                *total = std::time::Duration::ZERO;
+            } else if self.geometry.checking() {
+                eprintln!("[geometry-check] frame {}: {} runs kept, {:?}", self.frame_number, self.geometry.len(), self.geometry.stats);
+            }
+        }
     }
 }
 
@@ -1143,6 +1526,222 @@ mod tests {
         assert_eq!(gx.frame.evictions, vec![first.id, second.id]);
     }
 
+    const LIST: u32 = 0x8000_4000;
+    const ARRAY: u32 = 0x8000_2000;
+
+    /// Registers for draws of indexed positions (8-bit indices, `format` for the components).
+    fn indexed_setup(format: u32) -> Vec<u8> {
+        let mut s = load_cp(0x50, 2 << 9);
+        s.extend(load_cp(0x70, 1 | format << 1));
+        s.extend(load_cp(0xA0, ARRAY & 0x3FFF_FFFF));
+        s.extend(load_cp(0xB0, 12));
+        s
+    }
+
+    fn call_list(address: u32, size: u32) -> Vec<u8> {
+        let mut s = vec![op::CALL_LIST];
+        s.extend(address.to_be_bytes());
+        s.extend(size.to_be_bytes());
+        s
+    }
+
+    /// A display list of one triangle over three indices, padded with no-ops.
+    fn write_triangle_list(mem: Mem, indices: [u8; 3]) {
+        let mut list = vec![0x90, 0, 3];
+        list.extend(indices);
+        list.resize(32, op::NOP);
+        mem.write_bytes(LIST, &list);
+    }
+
+    fn write_array(mem: Mem, positions: &[[f32; 3]]) {
+        let bytes: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_be_bytes()).collect();
+        mem.write_bytes(ARRAY, &bytes);
+    }
+
+    fn the_draws(frame: &Frame) -> Vec<&Draw> {
+        frame.commands.iter().filter_map(|c| if let Command::Draw(d) = c { Some(d) } else { None }).collect()
+    }
+
+    fn positions(vertices: &[u8]) -> Vec<[f32; 3]> {
+        vertices.chunks(VERTEX_SIZE).map(|v| std::array::from_fn(|i| f32::from_le_bytes(v[4 * i..4 * i + 4].try_into().unwrap()))).collect()
+    }
+
+    /// Runs `frames` frames that each call the list once, with the array as `array`.
+    fn play(gx: &mut CommandStream, mem: Mem, frames: usize) {
+        let mut markers = Vec::new();
+        for _ in 0..frames {
+            let mut s = indexed_setup(4);
+            s.extend(call_list(LIST, 32));
+            s.extend(show());
+            gx.write(&s, mem, &mut markers);
+        }
+    }
+
+    const ARRAY_A: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 2.0, 2.0]];
+
+    #[test]
+    fn an_unchanged_list_is_kept_and_drawn_from_what_was_kept() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        write_array(mem, &ARRAY_A);
+        write_triangle_list(mem, [0, 1, 2]);
+        play(&mut gx, mem, 14);
+
+        let frames = frames.lock().unwrap();
+        // Decoded into each frame while the memory is new…
+        for f in &frames[..10] {
+            assert!(the_draws(f).iter().all(|d| d.geometry == 0));
+            assert_eq!(positions(&f.vertices), [ARRAY_A[0], ARRAY_A[1], ARRAY_A[2]]);
+        }
+        // …then kept once, and drawn from that.
+        let kept = &frames[10];
+        assert_eq!(kept.geometry_uploads.len(), 1);
+        assert!(kept.vertices.is_empty());
+        let id = kept.geometry_uploads[0].id;
+        assert_eq!(positions(&kept.geometry_uploads[0].vertices), [ARRAY_A[0], ARRAY_A[1], ARRAY_A[2]]);
+        assert_eq!(kept.geometry_uploads[0].indices, [0, 1, 2]);
+        for f in &frames[10..] {
+            let draws = the_draws(f);
+            assert_eq!(draws.len(), 1);
+            assert_eq!((draws[0].geometry, draws[0].index_count, draws[0].source), (id, 3, LIST));
+        }
+        assert!(frames[11..].iter().all(|f| f.geometry_uploads.is_empty() && f.vertices.is_empty()));
+        assert_eq!((gx.stats.primitives, gx.stats.vertices), (14, 42));
+    }
+
+    #[test]
+    fn a_changed_list_or_array_is_decoded_again_and_kept_again() {
+        for change in ["list", "array"] {
+            let mem = Mem::new();
+            let mut gx = CommandStream::new();
+            let frames = collect(&mut gx);
+            write_array(mem, &ARRAY_A);
+            write_triangle_list(mem, [0, 1, 2]);
+            play(&mut gx, mem, 12);
+            let id = frames.lock().unwrap()[10].geometry_uploads[0].id;
+            let moved = [ARRAY_A[0], ARRAY_A[1], [5.0, 5.0, 5.0], ARRAY_A[3]];
+            let expected = match change {
+                "list" => {
+                    write_triangle_list(mem, [3, 1, 2]);
+                    [ARRAY_A[3], ARRAY_A[1], ARRAY_A[2]]
+                }
+                _ => {
+                    write_array(mem, &moved);
+                    [moved[0], moved[1], moved[2]]
+                }
+            };
+            play(&mut gx, mem, 12);
+            let frames = frames.lock().unwrap();
+            // The first frame after the change is drawn from fresh vertices; the next one drops the old run.
+            assert!(frames[12].geometry_evictions.is_empty(), "{change}");
+            assert_eq!(frames[13].geometry_evictions, [id], "{change}");
+            assert!(the_draws(&frames[12]).iter().all(|d| d.geometry == 0), "{change}");
+            assert_eq!(positions(&frames[12].vertices), expected, "{change}");
+            // Once the memory has settled again it is kept again, as another run.
+            assert!(frames[13..22].iter().all(|f| f.geometry_uploads.is_empty() && !f.vertices.is_empty()), "{change}");
+            let again = &frames[22].geometry_uploads;
+            assert_eq!(again.len(), 1, "{change}");
+            assert_ne!(again[0].id, id, "{change}");
+            assert_eq!(positions(&again[0].vertices), expected, "{change}");
+        }
+    }
+
+    #[test]
+    fn an_array_rewritten_within_a_frame_is_never_drawn_stale() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        let (first, second) = (ARRAY_A, [[9.0, 9.0, 9.0], [8.0, 8.0, 8.0], [7.0, 7.0, 7.0], [6.0, 6.0, 6.0]]);
+        write_triangle_list(mem, [0, 1, 2]);
+        // The same list, called twice a frame over arrays that differ and are the same each frame.
+        for _ in 0..30 {
+            write_array(mem, &first);
+            let mut s = indexed_setup(4);
+            s.extend(call_list(LIST, 32));
+            gx.write(&s, mem, &mut markers);
+            write_array(mem, &second);
+            let mut s = call_list(LIST, 32);
+            s.extend(show());
+            gx.write(&s, mem, &mut markers);
+        }
+        let frames = frames.lock().unwrap();
+        let mut kept = std::collections::HashMap::new();
+        for f in frames.iter() {
+            for up in &f.geometry_uploads {
+                kept.insert(up.id, (positions(&up.vertices), up.indices.clone()));
+            }
+            let streamed = (positions(&f.vertices), f.indices.clone());
+            // The positions the frame draws, in order.
+            let mut drawn = Vec::new();
+            for d in the_draws(f) {
+                let (vertices, indices) = if d.geometry == 0 { &streamed } else { &kept[&d.geometry] };
+                drawn.extend((d.first_index..d.first_index + d.index_count).map(|i| vertices[indices[i as usize] as usize]));
+            }
+            assert_eq!(drawn, [first[0], first[1], first[2], second[0], second[1], second[2]], "frame {}", f.number);
+        }
+    }
+
+    #[test]
+    fn other_descriptors_make_another_run_from_the_same_list() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        write_array(mem, &ARRAY_A);
+        write_triangle_list(mem, [0, 1, 2]);
+        play(&mut gx, mem, 12);
+        let id = frames.lock().unwrap()[10].geometry_uploads[0].id;
+        // Positions as 16-bit integers with no fraction instead of floats.
+        let mut s = indexed_setup(3);
+        s.extend(call_list(LIST, 32));
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        play(&mut gx, mem, 1);
+        let frames = frames.lock().unwrap();
+        let (other, back) = (&frames[12], &frames[13]);
+        assert_eq!(other.geometry_uploads.len(), 1);
+        let other_id = other.geometry_uploads[0].id;
+        assert_ne!(other_id, id);
+        assert_eq!(the_draws(other)[0].geometry, other_id);
+        assert_ne!(positions(&other.geometry_uploads[0].vertices), positions(&frames[10].geometry_uploads[0].vertices));
+        // Back to the first: the run kept for it is used again, nothing is made.
+        assert!(back.geometry_uploads.is_empty());
+        assert_eq!(the_draws(back)[0].geometry, id);
+    }
+
+    #[test]
+    fn runs_not_used_for_a_long_time_are_dropped() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        write_array(mem, &ARRAY_A);
+        write_triangle_list(mem, [0, 1, 2]);
+        play(&mut gx, mem, 12);
+        let id = frames.lock().unwrap()[10].geometry_uploads[0].id;
+        for _ in 0..700 {
+            gx.write(&show(), mem, &mut markers);
+        }
+        let frames = frames.lock().unwrap();
+        let dropped: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.geometry_evictions == [id]).map(|(i, _)| i).collect();
+        // Last used in frame 12; dropped by the first sweep (every 60 frames) 600 frames after.
+        assert_eq!(dropped, [(12 + 600usize).div_ceil(60) * 60 - 1]);
+    }
+
+    #[test]
+    fn one_sided_alpha_tests_cut_shapes_out() {
+        let test = |op: u32, a: u32, b: u32| cuts_out(op << 22 | b << 19 | a << 16 | 0x80_80);
+        assert!(test(0, 6, 3)); // at least, and at most
+        assert!(test(0, 4, 7)); // above, and anything
+        assert!(test(1, 6, 0)); // at least, or never
+        assert!(!test(0, 7, 7)); // off
+        assert!(!test(1, 6, 7)); // or anything
+        assert!(!test(0, 5, 7)); // different from
+        assert!(!test(2, 6, 3)); // one but not the other
+    }
+
     #[test]
     fn z_textures_write_depth_only_when_depth_is_tested_after_texturing() {
         let mut gx = CommandStream::new();
@@ -1182,5 +1781,72 @@ mod tests {
         assert!(matches!(&f.commands[0], Command::Draw(d) if d.index_count == 6));
         assert!(matches!(f.commands[1], Command::Present { source: Rect { width: 640, height: 480, .. } }));
         assert!(matches!(f.commands[2], Command::Clear(c) if c.clear_color && c.clear_alpha && c.depth.is_none()));
+    }
+
+    fn resolve(frames: &[Frame]) -> Vec<(u64, Vec<[f32; 3]>, Vec<u64>)> {
+        let mut kept = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for f in frames {
+            for up in &f.geometry_uploads {
+                kept.insert(up.id, (positions(&up.vertices), up.indices.clone()));
+            }
+            let streamed = (positions(&f.vertices), f.indices.clone());
+            let mut drawn = Vec::new();
+            let mut ids = Vec::new();
+            for d in the_draws(f) {
+                ids.push(d.geometry);
+                let (vertices, indices) = if d.geometry == 0 { &streamed } else { &kept[&d.geometry] };
+                drawn.extend((d.first_index..d.first_index + d.index_count).map(|i| vertices[indices[i as usize] as usize]));
+            }
+            // Draws of geometry the same frame also evicts would be dropped by the renderer.
+            let lost: Vec<u64> = ids.iter().copied().filter(|i| f.geometry_evictions.contains(i)).collect();
+            out.push((f.number, drawn, lost));
+        }
+        out
+    }
+
+    #[test]
+    fn a_list_called_again_after_its_array_was_rewritten_is_drawn_fresh() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        let second = [[9.0, 9.0, 9.0], [8.0, 8.0, 8.0], [7.0, 7.0, 7.0], [6.0, 6.0, 6.0]];
+        write_array(mem, &ARRAY_A);
+        write_triangle_list(mem, [0, 1, 2]);
+        play(&mut gx, mem, 20);
+        let mut s = indexed_setup(4);
+        s.extend(call_list(LIST, 32));
+        gx.write(&s, mem, &mut markers);
+        write_array(mem, &second);
+        let mut s = call_list(LIST, 32);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        let r = resolve(&frames.lock().unwrap());
+        let last = r.last().unwrap();
+        assert!(last.2.is_empty(), "draw of evicted geometry in same frame: {:?}", last);
+        assert_eq!(last.1, [ARRAY_A[0], ARRAY_A[1], ARRAY_A[2], second[0], second[1], second[2]]);
+    }
+
+    #[test]
+    fn an_array_rewritten_in_the_frame_its_run_was_kept_is_not_missed() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        let second = [[9.0, 9.0, 9.0], [8.0, 8.0, 8.0], [7.0, 7.0, 7.0], [6.0, 6.0, 6.0]];
+        write_array(mem, &ARRAY_A);
+        write_triangle_list(mem, [0, 1, 2]);
+        play(&mut gx, mem, 10);
+        // frame 11 is where it gets kept
+        let mut s = indexed_setup(4);
+        s.extend(call_list(LIST, 32));
+        gx.write(&s, mem, &mut markers);
+        write_array(mem, &second);
+        let mut s = call_list(LIST, 32);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        let r = resolve(&frames.lock().unwrap());
+        assert_eq!(r.last().unwrap().1, [ARRAY_A[0], ARRAY_A[1], ARRAY_A[2], second[0], second[1], second[2]]);
     }
 }

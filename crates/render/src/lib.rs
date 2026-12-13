@@ -3,11 +3,14 @@
 //! The guest thread hands finished frames to a [`FrameSink`]; the window's message loop, on the
 //! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback.
 
+mod exact;
 mod gpu;
 mod interpolate;
+mod overlay;
 #[cfg(windows)]
 mod placement;
 mod renderer;
+mod specialize;
 #[cfg(windows)]
 mod window;
 
@@ -24,6 +27,12 @@ pub struct Options {
     pub display: sb4_settings::DisplaySettings,
     /// Load the Khronos validation layer (development aid).
     pub validation: bool,
+    /// Open the window behind the others and without the focus (development aid).
+    pub background: bool,
+    /// What the performance overlay shows to start with.
+    pub overlay: sb4_settings::PerformanceOverlay,
+    /// The game's `files` folder, which the overlay's lettering and boxes are read from.
+    pub game_files: std::path::PathBuf,
 }
 
 /// Frames the game may run ahead of the screen before it waits.

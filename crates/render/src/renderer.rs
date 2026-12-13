@@ -7,15 +7,21 @@
 //! its picture has the size, and so the shape, the picture has on screen, times the internal
 //! resolution setting.
 
-use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
+use crate::gpu::{Allocator, Arena, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
+use crate::overlay::{Facts, Overlay};
+use crate::specialize::{self, Job, Pool, Words};
 use ash::vk;
-use sb4_gx::frame::{Blocks, Command, Draw, Frame, Rect, TextureBinding, TextureCopy, Topology, sampler};
+use sb4_gx::frame::{Blocks, Command, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
+use sb4_gx::hash::{FastMap, FastSet};
+use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
 use sb4_gx::vertex::VERTEX_SIZE;
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
-const FRAMES_IN_FLIGHT: usize = 2;
+pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
@@ -25,6 +31,10 @@ const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 8.0;
 const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
+
+/// Timestamp queries a frame writes (see `PerFrame::queries`).
+const QUERIES: u32 = 4;
+
 
 /// Compiled from `shaders/uber.wgsl` by `cargo run -p sb4-shaders`.
 static SHADER: &[u8] = include_bytes!("../shaders/uber.spv");
@@ -63,6 +73,8 @@ pub struct Settings {
     pub frame_cap_custom: u32,
     /// Write shown frames as PNGs (development aid). Frames are drawn as the game made them.
     pub dump: Option<Dump>,
+    /// Where the pipeline cache is kept between runs (none: not at all).
+    pub cache_dir: Option<PathBuf>,
 }
 
 /// Which shown frames to write as PNGs, and where.
@@ -73,6 +85,8 @@ pub struct Dump {
     pub every: u64,
     /// …from this frame on.
     pub from: u64,
+    /// …up to and including this frame (none: to the end).
+    pub to: Option<u64>,
     /// Development aid: draw each frame this share of the way from the frame before, as
     /// frames between game frames are, rather than as the game made it.
     pub blend: Option<f32>,
@@ -88,18 +102,232 @@ struct PerFrame {
     staging: HostBuffer,
     /// Images to destroy once this frame's commands have finished.
     garbage: Vec<Image>,
+    /// Geometry to let go of once this frame's commands have finished.
+    geometry_garbage: Vec<Placement>,
     /// The game frame whose vertices, indices and register words the buffers hold (0: none).
     holds: u64,
+    /// Timestamps of the work recorded for this frame, for the overlay's GPU time: when it
+    /// starts, just before and just after the picture is put on the swapchain image, and when
+    /// it ends. Null when the device cannot write timestamps.
+    queries: vk::QueryPool,
+    /// Set when the queries hold a frame that was shown: when it was shown, in `sb4_perf::now_us` time.
+    timed_at: Option<u64>,
+}
+
+/// Where a piece of kept geometry is: which buffers, and from which vertex and index.
+#[derive(Clone, Copy)]
+struct Placement {
+    vertex_arena: usize,
+    first_vertex: u32,
+    vertices: u32,
+    index_arena: usize,
+    first_index: u32,
+    indices: u32,
+}
+
+/// Kept geometry (see [`sb4_gx::frame::GeometryUpload`]) in large device-local buffers.
+#[derive(Default)]
+struct Heap {
+    vertex: Vec<Arena>,
+    index: Vec<Arena>,
+    placed: FastMap<u64, Placement>,
+}
+
+/// Vertices and indices one buffer of the heap holds, unless a piece of geometry is bigger.
+const HEAP_VERTICES: u64 = 1 << 20;
+const HEAP_INDICES: u64 = 1 << 22;
+
+impl Heap {
+    /// Room for `units` in one of `arenas` (making another buffer if none has), as (buffer, first unit).
+    fn place(gpu: &Gpu, arenas: &mut Vec<Arena>, units: u64, make: u64, unit_size: u64, usage: vk::BufferUsageFlags) -> Result<(usize, u64)> {
+        for (i, arena) in arenas.iter_mut().enumerate() {
+            if let Some(first) = arena.alloc(units) {
+                return Ok((i, first));
+            }
+        }
+        let mut arena = gpu.create_arena(make.max(units), unit_size, usage)?;
+        let first = arena.alloc(units).ok_or("no room in a new buffer")?;
+        arenas.push(arena);
+        Ok((arenas.len() - 1, first))
+    }
+
+    fn release(&mut self, p: Placement) {
+        self.vertex[p.vertex_arena].free(p.first_vertex as u64, p.vertices as u64);
+        self.index[p.index_arena].free(p.first_index as u64, p.indices as u64);
+    }
+}
+
+/// What the commands recorded so far have set, so that a draw sets only what differs.
+#[derive(Default)]
+struct Bound {
+    pipeline: Option<(PipelineKey, vk::Pipeline)>,
+    textures: Option<[TextureBinding; 8]>,
+    /// Bits of the texture units whose mip levels are painted.
+    native_lod: u32,
+    state: Option<RenderState>,
+    blocks: Option<Blocks>,
+    /// Vertex and index buffers.
+    buffers: (vk::Buffer, vk::Buffer),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct PipelineKey {
+pub(crate) struct PipelineKey {
     /// Blend-mode bits that matter for the pipeline.
     blend: u32,
     has_alpha: bool,
     topology: Topology,
     /// The pixel shader writes depth (Z textures).
     depth_from_texture: bool,
+    /// The pixel shader picks the samples a cut-out shape covers.
+    cutout: bool,
+    /// The material the shaders are specialised to (see [`crate::specialize`]), or 0 for none.
+    material: u32,
+}
+
+/// How specialised pipelines are made: in the background while draws use the generic one (as
+/// played), waited for (`SB4_PIPELINES=wait`, so that dumped frames use them), or not at all
+/// (`SB4_PIPELINES=generic`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpecMode {
+    Background,
+    Wait,
+    Generic,
+}
+
+/// What making a pipeline takes: handles that stay valid as long as the renderer, so that it
+/// can be done on any thread.
+struct Builder {
+    device: ash::Device,
+    layout: vk::PipelineLayout,
+    shader: vk::ShaderModule,
+    cache: vk::PipelineCache,
+    samples: vk::SampleCountFlags,
+}
+
+impl Builder {
+    /// The pipeline for `key`, with the shader specialised to `words` or, without them, generic.
+    fn build(&self, key: &PipelineKey, words: Option<&Words>) -> Result<vk::Pipeline> {
+        // The shader's constants: 0 is its generic switch, which a specialised pipeline leaves off, and the
+        // words follow. A generic pipeline has the defaults.
+        let mut constants = [0u32; specialize::WORDS + 1];
+        if let Some(words) = words {
+            constants[1..].copy_from_slice(words);
+        }
+        let entries: Vec<vk::SpecializationMapEntry> =
+            (0..constants.len() as u32).map(|id| vk::SpecializationMapEntry { constant_id: id, offset: 4 * id, size: 4 }).collect();
+        let bytes: &[u8] = unsafe { std::slice::from_raw_parts(constants.as_ptr().cast(), constants.len() * 4) };
+        let specialization = vk::SpecializationInfo::default().map_entries(&entries).data(bytes);
+        let mut vertex = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main");
+        let mut fragment = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(self.shader)
+            .name(match key {
+                PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
+                PipelineKey { cutout: true, .. } => c"fs_cutout",
+                _ => c"fs_main",
+            });
+        if words.is_some() {
+            vertex = vertex.specialization_info(&specialization);
+            fragment = fragment.specialization_info(&specialization);
+        }
+        let stages = [vertex, fragment];
+        let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(VERTEX_SIZE as u32).input_rate(vk::VertexInputRate::VERTEX)];
+        let attr = |location: u32, format: vk::Format, offset: u32| {
+            vk::VertexInputAttributeDescription::default().location(location).binding(0).format(format).offset(offset)
+        };
+        let f3 = vk::Format::R32G32B32_SFLOAT;
+        let f4 = vk::Format::R32G32B32A32_SFLOAT;
+        let attributes = [
+            attr(0, f3, 0),
+            attr(1, f3, 12),
+            attr(2, f3, 24),
+            attr(3, f3, 36),
+            attr(4, vk::Format::R8G8B8A8_UNORM, 48),
+            attr(5, vk::Format::R8G8B8A8_UNORM, 52),
+            attr(6, f4, 56),
+            attr(7, f4, 72),
+            attr(8, f4, 88),
+            attr(9, f4, 104),
+            attr(10, vk::Format::R8G8B8A8_UINT, 120),
+            attr(11, vk::Format::R8G8B8A8_UINT, 124),
+            attr(12, vk::Format::R8G8B8A8_UINT, 128),
+        ];
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(&bindings)
+            .vertex_attribute_descriptions(&attributes);
+        let topology = match key.topology {
+            Topology::Triangles => vk::PrimitiveTopology::TRIANGLE_LIST,
+            Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
+            Topology::Points => vk::PrimitiveTopology::POINT_LIST,
+        };
+        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
+        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).line_width(1.0);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(self.samples);
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+
+        let b = key.blend;
+        let blend_on = b & 1 != 0;
+        let logic_on = b >> 1 & 1 != 0;
+        let mut mask = vk::ColorComponentFlags::empty();
+        if b >> 3 & 1 != 0 {
+            mask |= vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
+        }
+        if b >> 4 & 1 != 0 {
+            mask |= vk::ColorComponentFlags::A;
+        }
+        let mut attachment = vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask);
+        if blend_on {
+            let (src, dst, op) = if b >> 11 & 1 != 0 {
+                (vk::BlendFactor::ONE, vk::BlendFactor::ONE, vk::BlendOp::REVERSE_SUBTRACT)
+            } else {
+                (blend_factor(b >> 8 & 7, true, key.has_alpha), blend_factor(b >> 5 & 7, false, key.has_alpha), vk::BlendOp::ADD)
+            };
+            attachment = attachment
+                .blend_enable(true)
+                .src_color_blend_factor(src)
+                .dst_color_blend_factor(dst)
+                .color_blend_op(op)
+                .src_alpha_blend_factor(src)
+                .dst_alpha_blend_factor(dst)
+                .alpha_blend_op(op);
+        }
+        let attachments = [attachment];
+        let logic = b >> 12 & 0xF;
+        let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
+        if !blend_on && logic_on && logic != 3 {
+            blend = blend.logic_op_enable(true).logic_op(vk::LogicOp::from_raw(logic as i32));
+        }
+        let dynamic_states = [
+            vk::DynamicState::VIEWPORT,
+            vk::DynamicState::SCISSOR,
+            vk::DynamicState::LINE_WIDTH,
+            vk::DynamicState::CULL_MODE,
+            vk::DynamicState::FRONT_FACE,
+            vk::DynamicState::DEPTH_TEST_ENABLE,
+            vk::DynamicState::DEPTH_WRITE_ENABLE,
+            vk::DynamicState::DEPTH_COMPARE_OP,
+        ];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        let color_formats = [COLOR_FORMAT];
+        let mut rendering =
+            vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(DEPTH_FORMAT);
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&assembly)
+            .viewport_state(&viewport)
+            .rasterization_state(&raster)
+            .multisample_state(&multisample)
+            .depth_stencil_state(&depth)
+            .color_blend_state(&blend)
+            .dynamic_state(&dynamic)
+            .layout(self.layout)
+            .push_next(&mut rendering);
+        let pipeline = unsafe { self.device.create_graphics_pipelines(self.cache, &[info], None) }
+            .map_err(|(_, e)| format!("create pipeline: {e}"))?[0];
+        Ok(pipeline)
+    }
 }
 
 pub struct Renderer {
@@ -127,23 +355,45 @@ pub struct Renderer {
     layout: vk::PipelineLayout,
     shader: vk::ShaderModule,
     cache: vk::PipelineCache,
-    pipelines: HashMap<PipelineKey, vk::Pipeline>,
+    cache_path: Option<PathBuf>,
+    builder: Arc<Builder>,
+    pipelines: FastMap<PipelineKey, vk::Pipeline>,
+    /// The threads making specialised pipelines.
+    compiler: Option<Pool>,
+    spec: SpecMode,
+    /// The words of each material, the first being material 1, and their numbers.
+    materials: Vec<Arc<Words>>,
+    material_ids: FastMap<Arc<Words>, u32>,
+    /// The material of the draws whose register blocks start at these places in the frame being drawn.
+    material_cache: FastMap<(u32, u32), u32>,
+    /// The specialised pipelines asked for, and how many draws did without so far.
+    wanted: FastMap<PipelineKey, Arc<AtomicU32>>,
+    /// The specialised pipelines that could not be made.
+    failed: FastSet<PipelineKey>,
     /// Framebuffer copies to textures: colour and depth.
     copy: CopyPass,
-    samplers: HashMap<u32, vk::Sampler>,
-    textures: HashMap<u64, Image>,
+    /// By sampler word, and whether for a texture with painted mip levels.
+    samplers: FastMap<(u32, bool), vk::Sampler>,
+    textures: FastMap<u64, Image>,
+    /// Textures with mip levels painted to change with distance, and in which channels.
+    painted_mips: FastMap<u64, PaintedMips>,
+    /// Geometry kept on the GPU.
+    heap: Heap,
     /// For each framebuffer copy: a second image, so that a game frame drawn again reads what
     /// it read the first time. The game frame's first copy into a texture goes into the spare,
     /// and the texture as it was becomes the spare.
-    spares: HashMap<u64, Image>,
+    spares: FastMap<u64, Image>,
     /// The textures the game frame being drawn copies into (known from its first drawing)…
-    copied_this_frame: HashSet<u64>,
+    copied_this_frame: FastSet<u64>,
     /// …and those this drawing of it has copied into so far: until it has, it reads the spare.
-    copied_in_pass: HashSet<u64>,
+    copied_in_pass: FastSet<u64>,
     white: Image,
     readback: HostBuffer,
     /// The last game frame whose new textures were made and old ones let go.
     prepared: u64,
+    /// Development aid: time spent recording frames, and how many, since the last report.
+    timing: Option<(std::time::Duration, u32)>,
+    overlay: Overlay,
 }
 
 /// What copying framebuffer regions into textures takes.
@@ -249,6 +499,16 @@ impl CopyPass {
     }
 }
 
+/// Writes the pipeline cache out, if there is a place for it.
+fn save_pipeline_cache(device: &ash::Device, cache: vk::PipelineCache, path: Option<&std::path::Path>) {
+    let Some(path) = path else { return };
+    if let Ok(data) = unsafe { device.get_pipeline_cache_data(cache) }
+        && let Err(e) = specialize::save_cache(path, SHADER, &data)
+    {
+        eprintln!("[render] could not write {}: {e}", path.display());
+    }
+}
+
 fn vk_err(what: &'static str) -> impl Fn(vk::Result) -> String {
     move |e| format!("{what}: {e}")
 }
@@ -334,6 +594,70 @@ fn sample_count(wanted: u8, limits: &vk::PhysicalDeviceLimits) -> vk::SampleCoun
         .map_or(vk::SampleCountFlags::TYPE_1, |(_, flag)| flag)
 }
 
+/// The kinds of draw the game makes: the parts of a [`PipelineKey`] but the material, as [`blend_kind`]
+/// leaves them. Seen in the story and 41 galaxies, the commonest first; a kind that is not here
+/// works too, but holds the picture up for a moment (a third of a second) the first time.
+#[rustfmt::skip]
+const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
+    (0x000, false, Topology::Triangles, true, false),
+    (0x008, false, Topology::Triangles, false, false),
+    (0x008, false, Topology::Triangles, false, true),
+    (0x008, false, Topology::Triangles, true, false),
+    (0x010, false, Topology::Triangles, false, false),
+    (0x018, false, Topology::Triangles, false, false),
+    (0x018, false, Topology::Triangles, false, true),
+    (0x018, false, Topology::Triangles, true, false),
+    (0x129, false, Topology::Triangles, false, false),
+    (0x131, false, Topology::Triangles, false, false),
+    (0x429, false, Topology::Triangles, false, false),
+    (0x439, false, Topology::Triangles, false, false),
+    (0x4a9, false, Topology::Triangles, false, false),
+    (0x4b9, false, Topology::Triangles, false, false),
+    (0x611, true, Topology::Triangles, false, false),
+    (0x6f1, true, Topology::Triangles, false, false),
+    (0x6f9, true, Topology::Triangles, false, false),
+    (0x731, true, Topology::Triangles, false, false),
+    (0x7d9, true, Topology::Triangles, false, false),
+    (0x809, false, Topology::Triangles, false, false),
+    (0x811, false, Topology::Triangles, false, false),
+    (0x139, false, Topology::Triangles, false, false),
+    (0x429, false, Topology::Lines, false, false),
+    (0x449, false, Topology::Triangles, false, false),
+    (0x111, false, Topology::Triangles, false, false),
+    (0x179, false, Topology::Triangles, false, false),
+    (0x411, false, Topology::Triangles, false, false),
+    (0x639, true, Topology::Triangles, false, false),
+    (0x000, false, Topology::Triangles, false, false),
+    (0x209, false, Topology::Triangles, false, false),
+    (0x229, false, Topology::Triangles, false, false),
+    (0x819, false, Topology::Triangles, false, false),
+];
+
+/// What of a blend-mode register and the framebuffer having alpha makes a difference to a pipeline
+/// (see `Builder::build`): draws that differ in nothing else share theirs.
+fn blend_kind(b: u32, has_alpha: bool) -> (u32, bool) {
+    const BLEND: u32 = 1 << 0;
+    const LOGIC: u32 = 1 << 1;
+    const WRITES: u32 = 3 << 3;
+    const SUBTRACT: u32 = 1 << 11;
+    const FACTORS: u32 = 0x3F << 5;
+    const LOGIC_OP: u32 = 0xF << 12;
+    // The logic operation that writes the source as it is.
+    const COPY: u32 = 3 << 12;
+    let writes = b & WRITES;
+    if b & (BLEND | SUBTRACT) == BLEND | SUBTRACT {
+        (BLEND | SUBTRACT | writes, false)
+    } else if b & BLEND != 0 {
+        // Factors 6 and 7 are the framebuffer's alpha and its complement.
+        let reads_alpha = [b >> 5 & 7, b >> 8 & 7].iter().any(|&f| f >= 6);
+        (BLEND | b & FACTORS | writes, has_alpha && reads_alpha)
+    } else if b & LOGIC != 0 && b & LOGIC_OP != COPY {
+        (LOGIC | b & LOGIC_OP | writes, false)
+    } else {
+        (writes, false)
+    }
+}
+
 fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
     match f {
         0 => vk::BlendFactor::ZERO,
@@ -352,7 +676,7 @@ fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
 }
 
 impl Renderer {
-    pub fn new(hwnd: isize, hinstance: isize, size: (u32, u32), validation: bool, settings: Settings) -> Result<Renderer> {
+    pub fn new(hwnd: isize, hinstance: isize, size: (u32, u32), validation: bool, settings: Settings, overlay: Overlay) -> Result<Renderer> {
         let gpu = Gpu::new(hwnd, hinstance, validation)?;
         let d = gpu.device.clone();
         let mut alloc = Allocator::new();
@@ -385,7 +709,15 @@ impl Renderer {
                 consts: HostBuffer::null(),
                 staging: HostBuffer::null(),
                 garbage: Vec::new(),
+                geometry_garbage: Vec::new(),
                 holds: 0,
+                queries: if gpu.timestamp_bits > 0 {
+                    let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(QUERIES);
+                    unsafe { d.create_query_pool(&info, None) }.map_err(vk_err("create query pool"))?
+                } else {
+                    vk::QueryPool::null()
+                },
+                timed_at: None,
             });
         }
 
@@ -447,7 +779,24 @@ impl Renderer {
         let code = ash::util::read_spv(&mut std::io::Cursor::new(SHADER)).map_err(|e| format!("read shader: {e}"))?;
         let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
             .map_err(vk_err("create shader module"))?;
-        let cache = unsafe { d.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None) }.map_err(vk_err("create pipeline cache"))?;
+        let cache_path = settings.cache_dir.as_ref().map(|dir| dir.join("pipelines.bin"));
+        let saved = cache_path.as_ref().map(|path| specialize::load_cache(path, &gpu.cache_id, SHADER)).unwrap_or_default();
+        let cache = unsafe { d.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default().initial_data(&saved), None) }
+            .map_err(vk_err("create pipeline cache"))?;
+        let spec = match std::env::var("SB4_PIPELINES").as_deref() {
+            Ok("wait") => SpecMode::Wait,
+            Ok("generic") => SpecMode::Generic,
+            _ => SpecMode::Background,
+        };
+        let builder = Arc::new(Builder { device: d.clone(), layout, shader, cache, samples });
+        let compiler = (spec != SpecMode::Generic).then(|| {
+            let (build, save) = (builder.clone(), (d.clone(), cache, cache_path.clone()));
+            Pool::new(
+                if spec == SpecMode::Wait { 6 } else { 3 },
+                move |job: &Job| build.build(&job.key, job.words.as_deref()),
+                move || save_pipeline_cache(&save.0, save.1, save.2.as_deref()),
+            )
+        });
         let copy = CopyPass::new(&d)?;
 
         // One-time setup: framebuffer cleared to black and far depth, the 1×1 white texture.
@@ -471,7 +820,7 @@ impl Renderer {
             samples.as_raw(),
             swapchain.as_ref().map(|sc| sc.mode),
         );
-        Ok(Renderer {
+        let mut renderer = Renderer {
             gpu,
             alloc,
             swapchain,
@@ -491,17 +840,32 @@ impl Renderer {
             layout,
             shader,
             cache,
-            pipelines: HashMap::new(),
+            cache_path,
+            builder,
+            pipelines: FastMap::default(),
+            compiler,
+            spec,
+            materials: Vec::new(),
+            material_ids: FastMap::default(),
+            material_cache: FastMap::default(),
+            wanted: FastMap::default(),
+            failed: FastSet::default(),
             copy,
-            samplers: HashMap::new(),
-            textures: HashMap::new(),
-            spares: HashMap::new(),
-            copied_this_frame: HashSet::new(),
-            copied_in_pass: HashSet::new(),
+            samplers: FastMap::default(),
+            textures: FastMap::default(),
+            painted_mips: FastMap::default(),
+            heap: Heap::default(),
+            spares: FastMap::default(),
+            copied_this_frame: FastSet::default(),
+            copied_in_pass: FastSet::default(),
             white,
             readback: HostBuffer::null(),
             prepared: 0,
-        })
+            timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
+            overlay,
+        };
+        renderer.make_ahead();
+        Ok(renderer)
     }
 
     fn efb_attachment() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
@@ -525,7 +889,7 @@ impl Renderer {
     }
 
     /// Records `record` into `cmd`, submits it and waits for it to finish.
-    fn one_off(gpu: &Gpu, cmd: vk::CommandBuffer, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+    pub(crate) fn one_off(gpu: &Gpu, cmd: vk::CommandBuffer, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
         let d = &gpu.device;
         unsafe {
             d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).map_err(vk_err("reset command buffer"))?;
@@ -582,6 +946,15 @@ impl Renderer {
         &self.gpu.device_name
     }
 
+    pub fn overlay_mode(&self) -> sb4_settings::PerformanceOverlay {
+        self.overlay.mode()
+    }
+
+    /// Shows or hides the performance overlay.
+    pub fn set_overlay(&mut self, mode: sb4_settings::PerformanceOverlay) {
+        self.overlay.set_mode(mode);
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.window = (width, height);
         self.recreate = true;
@@ -616,118 +989,138 @@ impl Renderer {
         self.fit_efb((x1 - x0) as u32, (y1 - y0) as u32)
     }
 
+    /// The pipeline for `key`: its own when its material's has been made, otherwise the generic
+    /// one for the same state (made now, once), asking for the material's to be made.
     fn pipeline(&mut self, key: PipelineKey) -> Result<vk::Pipeline> {
         if let Some(&p) = self.pipelines.get(&key) {
             return Ok(p);
         }
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main"),
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(self.shader)
-                .name(if key.depth_from_texture { c"fs_ztex" } else { c"fs_main" }),
-        ];
-        let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(VERTEX_SIZE as u32).input_rate(vk::VertexInputRate::VERTEX)];
-        let attr = |location: u32, format: vk::Format, offset: u32| {
-            vk::VertexInputAttributeDescription::default().location(location).binding(0).format(format).offset(offset)
-        };
-        let f3 = vk::Format::R32G32B32_SFLOAT;
-        let f4 = vk::Format::R32G32B32A32_SFLOAT;
-        let attributes = [
-            attr(0, f3, 0),
-            attr(1, f3, 12),
-            attr(2, f3, 24),
-            attr(3, f3, 36),
-            attr(4, vk::Format::R8G8B8A8_UNORM, 48),
-            attr(5, vk::Format::R8G8B8A8_UNORM, 52),
-            attr(6, f4, 56),
-            attr(7, f4, 72),
-            attr(8, f4, 88),
-            attr(9, f4, 104),
-            attr(10, vk::Format::R8G8B8A8_UINT, 120),
-            attr(11, vk::Format::R8G8B8A8_UINT, 124),
-            attr(12, vk::Format::R8G8B8A8_UINT, 128),
-        ];
-        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
-            .vertex_binding_descriptions(&bindings)
-            .vertex_attribute_descriptions(&attributes);
-        let topology = match key.topology {
-            Topology::Triangles => vk::PrimitiveTopology::TRIANGLE_LIST,
-            Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
-            Topology::Points => vk::PrimitiveTopology::POINT_LIST,
-        };
-        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
-        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(self.samples);
-        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
-
-        let b = key.blend;
-        let blend_on = b & 1 != 0;
-        let logic_on = b >> 1 & 1 != 0;
-        let mut mask = vk::ColorComponentFlags::empty();
-        if b >> 3 & 1 != 0 {
-            mask |= vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
+        if key.material != 0 && self.spec != SpecMode::Generic {
+            self.want(key);
+            if self.spec == SpecMode::Wait
+                && let Some(p) = self.wait_for(key)
+            {
+                return Ok(p);
+            }
         }
-        if b >> 4 & 1 != 0 {
-            mask |= vk::ColorComponentFlags::A;
+        let generic = PipelineKey { material: 0, ..key };
+        if let Some(&p) = self.pipelines.get(&generic) {
+            return Ok(p);
         }
-        let mut attachment = vk::PipelineColorBlendAttachmentState::default().color_write_mask(mask);
-        if blend_on {
-            let (src, dst, op) = if b >> 11 & 1 != 0 {
-                (vk::BlendFactor::ONE, vk::BlendFactor::ONE, vk::BlendOp::REVERSE_SUBTRACT)
-            } else {
-                (blend_factor(b >> 8 & 7, true, key.has_alpha), blend_factor(b >> 5 & 7, false, key.has_alpha), vk::BlendOp::ADD)
-            };
-            attachment = attachment
-                .blend_enable(true)
-                .src_color_blend_factor(src)
-                .dst_color_blend_factor(dst)
-                .color_blend_op(op)
-                .src_alpha_blend_factor(src)
-                .dst_alpha_blend_factor(dst)
-                .alpha_blend_op(op);
+        // Being made ahead of time: now it goes before all others.
+        if let Some(need) = self.wanted.get(&generic) {
+            need.store(u32::MAX, Ordering::Relaxed);
+            if let Some(p) = self.wait_for(generic) {
+                return Ok(p);
+            }
         }
-        let attachments = [attachment];
-        let logic = b >> 12 & 0xF;
-        let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
-        if !blend_on && logic_on && logic != 3 {
-            blend = blend.logic_op_enable(true).logic_op(vk::LogicOp::from_raw(logic as i32));
+        let pipeline = self.builder.build(&generic, None)?;
+        self.pipelines.insert(generic, pipeline);
+        if let Some(c) = &self.compiler {
+            c.touch();
         }
-        let dynamic_states = [
-            vk::DynamicState::VIEWPORT,
-            vk::DynamicState::SCISSOR,
-            vk::DynamicState::LINE_WIDTH,
-            vk::DynamicState::CULL_MODE,
-            vk::DynamicState::FRONT_FACE,
-            vk::DynamicState::DEPTH_TEST_ENABLE,
-            vk::DynamicState::DEPTH_WRITE_ENABLE,
-            vk::DynamicState::DEPTH_COMPARE_OP,
-        ];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let color_formats = [COLOR_FORMAT];
-        let mut rendering =
-            vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(DEPTH_FORMAT);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&assembly)
-            .viewport_state(&viewport)
-            .rasterization_state(&raster)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth)
-            .color_blend_state(&blend)
-            .dynamic_state(&dynamic)
-            .layout(self.layout)
-            .push_next(&mut rendering);
-        let pipeline = unsafe { self.gpu.device.create_graphics_pipelines(self.cache, &[info], None) }
-            .map_err(|(_, e)| format!("create pipeline: {e}"))?[0];
-        self.pipelines.insert(key, pipeline);
         Ok(pipeline)
     }
 
-    fn sampler(&mut self, word: u32) -> Result<vk::Sampler> {
-        if let Some(&s) = self.samplers.get(&word) {
+    /// Waits for a pipeline the background threads are to make. `None` if they cannot.
+    fn wait_for(&mut self, key: PipelineKey) -> Option<vk::Pipeline> {
+        while !self.pipelines.contains_key(&key) && !self.failed.contains(&key) {
+            let done = self.compiler.as_ref().and_then(|c| c.done.recv().ok())?;
+            self.finish(done);
+        }
+        self.pipelines.get(&key).copied()
+    }
+
+    /// Has the generic pipelines for the kinds of draw the game makes made in the background.
+    fn make_ahead(&mut self) {
+        let Some(compiler) = &self.compiler else { return };
+        for &(blend, has_alpha, topology, depth_from_texture, cutout) in KINDS {
+            if cutout && self.samples == vk::SampleCountFlags::TYPE_1 {
+                continue;
+            }
+            let key = PipelineKey { blend, has_alpha, topology, depth_from_texture, cutout, material: 0 };
+            // Before any specialised one.
+            let need = Arc::new(AtomicU32::new(1 << 24));
+            self.wanted.insert(key, need.clone());
+            compiler.push(Job { key, words: None, need });
+        }
+    }
+
+    /// Has the pipeline for a material's draws made in the background, and counts the draw.
+    fn want(&mut self, key: PipelineKey) {
+        if let Some(need) = self.wanted.get(&key) {
+            need.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let Some(compiler) = &self.compiler else { return };
+        let need = Arc::new(AtomicU32::new(1));
+        self.wanted.insert(key, need.clone());
+        compiler.push(Job { key, words: Some(self.materials[key.material as usize - 1].clone()), need });
+    }
+
+    /// Takes in a pipeline a background thread made.
+    fn finish(&mut self, done: specialize::Done) {
+        match done.pipeline {
+            Ok(pipeline) => {
+                self.pipelines.insert(done.key, pipeline);
+            }
+            Err(e) => {
+                eprintln!("[render] a specialised pipeline failed, its draws stay generic: {e}");
+                self.failed.insert(done.key);
+            }
+        }
+    }
+
+    /// Whether game frame `number` is one to write out.
+    fn dumps(&self, number: u64) -> bool {
+        self.settings.dump.as_ref().is_some_and(|d| number >= d.from && d.to.is_none_or(|to| number <= to) && number % d.every.max(1) == 0)
+    }
+
+    /// Takes in the pipelines the background threads have made.
+    fn collect_pipelines(&mut self) {
+        while let Some(done) = self.compiler.as_ref().and_then(|c| c.done.try_recv().ok()) {
+            self.finish(done);
+        }
+    }
+
+    /// The material of a draw whose registers start at `blocks` (1 and up; 0 is no material:
+    /// the generic pipeline).
+    fn material(&mut self, blocks: &Blocks, consts: &[u32], extra: &[u32]) -> u32 {
+        if self.spec == SpecMode::Generic {
+            return 0;
+        }
+        if let Some(&m) = self.material_cache.get(&(blocks.bp, blocks.xf_regs)) {
+            return m;
+        }
+        let part = |at: u32, len: usize| -> Option<&[u32]> {
+            let at = at as usize;
+            if at + len <= consts.len() {
+                Some(&consts[at..at + len])
+            } else {
+                at.checked_sub(consts.len()).and_then(|at| extra.get(at..at + len))
+            }
+        };
+        let id = match (part(blocks.bp, 256), part(blocks.xf_regs, 0x58)) {
+            (Some(bp), Some(xf)) => {
+                let words = Arc::new(specialize::words(bp, xf));
+                match self.material_ids.get(&words) {
+                    Some(&id) => id,
+                    None => {
+                        self.materials.push(words.clone());
+                        let id = self.materials.len() as u32;
+                        self.material_ids.insert(words, id);
+                        id
+                    }
+                }
+            }
+            _ => 0,
+        };
+        self.material_cache.insert((blocks.bp, blocks.xf_regs), id);
+        id
+    }
+
+    fn sampler(&mut self, word: u32, painted_mips: bool) -> Result<vk::Sampler> {
+        if let Some(&s) = self.samplers.get(&(word, painted_mips)) {
             return Ok(s);
         }
         let address = |w: u32| match w {
@@ -747,9 +1140,9 @@ impl Renderer {
         let max_bias = self.gpu.limits.max_sampler_lod_bias;
         let (min_lod, max_lod) = if mip == 0 { (0.0, 0.0) } else { (sampler::min_lod(word), sampler::max_lod(word).max(sampler::min_lod(word))) };
         // Anisotropic filtering sharpens textures seen at a slant; it only means something when
-        // the texture is filtered.
+        // the texture is filtered. Painted mip levels fade with the slant: it would undo that.
         let anisotropy = f32::from(self.settings.anisotropy).min(self.gpu.limits.max_sampler_anisotropy);
-        let anisotropic = anisotropy > 1.0 && min;
+        let anisotropic = anisotropy > 1.0 && min && !painted_mips;
         let info = vk::SamplerCreateInfo::default()
             .address_mode_u(address(sampler::wrap_s(word)))
             .address_mode_v(address(sampler::wrap_t(word)))
@@ -763,7 +1156,7 @@ impl Renderer {
             .anisotropy_enable(anisotropic)
             .max_anisotropy(if anisotropic { anisotropy } else { 1.0 });
         let s = unsafe { self.gpu.device.create_sampler(&info, None) }.map_err(vk_err("create sampler"))?;
-        self.samplers.insert(word, s);
+        self.samplers.insert((word, painted_mips), s);
         Ok(s)
     }
 
@@ -772,8 +1165,6 @@ impl Renderer {
         if frame.uploads.is_empty() {
             return Ok(());
         }
-        let total: usize = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum();
-        self.gpu.ensure_host_buffer(&mut self.frames[f].staging, total as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
         let d = self.gpu.device.clone();
         let cmd = self.frames[f].cmd;
         let mut offset = 0usize;
@@ -816,8 +1207,65 @@ impl Renderer {
             if let Some(old) = self.textures.insert(up.id, image) {
                 self.frames[f].garbage.push(old);
             }
+            if up.painted_mips != PaintedMips::default() {
+                self.painted_mips.insert(up.id, up.painted_mips);
+            }
             offset += up.rgba.len().div_ceil(16) * 16;
         }
+        Ok(())
+    }
+
+    /// Records making the frame's new kept geometry: copies into the heap's buffers from the
+    /// staging buffer, after `offset` bytes of it (taken by the textures).
+    fn upload_geometry(&mut self, frame: &Frame, f: usize, mut offset: usize) -> Result<()> {
+        if frame.geometry_uploads.is_empty() {
+            return Ok(());
+        }
+        let d = self.gpu.device.clone();
+        let cmd = self.frames[f].cmd;
+        let mut copies: Vec<(vk::Buffer, vk::BufferCopy)> = Vec::new();
+        for up in &frame.geometry_uploads {
+            let vertices = (up.vertices.len() / VERTEX_SIZE) as u64;
+            let indices = up.indices.len() as u64;
+            let (vertex_arena, first_vertex) =
+                Heap::place(&self.gpu, &mut self.heap.vertex, vertices, HEAP_VERTICES, VERTEX_SIZE as u64, vk::BufferUsageFlags::VERTEX_BUFFER)?;
+            let (index_arena, first_index) =
+                Heap::place(&self.gpu, &mut self.heap.index, indices, HEAP_INDICES, 4, vk::BufferUsageFlags::INDEX_BUFFER)?;
+            let index_bytes: &[u8] = unsafe { std::slice::from_raw_parts(up.indices.as_ptr().cast(), up.indices.len() * 4) };
+            let staging = &mut self.frames[f].staging;
+            staging.write(offset, &up.vertices);
+            copies.push((
+                self.heap.vertex[vertex_arena].buffer,
+                vk::BufferCopy { src_offset: offset as u64, dst_offset: first_vertex * VERTEX_SIZE as u64, size: up.vertices.len() as u64 },
+            ));
+            offset += up.vertices.len();
+            staging.write(offset, index_bytes);
+            copies.push((
+                self.heap.index[index_arena].buffer,
+                vk::BufferCopy { src_offset: offset as u64, dst_offset: first_index * 4, size: index_bytes.len() as u64 },
+            ));
+            offset += index_bytes.len();
+            let placement = Placement {
+                vertex_arena,
+                first_vertex: first_vertex as u32,
+                vertices: vertices as u32,
+                index_arena,
+                first_index: first_index as u32,
+                indices: indices as u32,
+            };
+            if let Some(old) = self.heap.placed.insert(up.id, placement) {
+                self.frames[f].geometry_garbage.push(old);
+            }
+        }
+        for (buffer, region) in copies {
+            unsafe { d.cmd_copy_buffer(cmd, self.frames[f].staging.buffer, buffer, &[region]) };
+        }
+        let written = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT | vk::PipelineStageFlags2::INDEX_INPUT)
+            .dst_access_mask(vk::AccessFlags2::VERTEX_ATTRIBUTE_READ | vk::AccessFlags2::INDEX_READ)];
+        unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&written)) };
         Ok(())
     }
 
@@ -861,18 +1309,40 @@ impl Renderer {
         let d = self.gpu.device.clone();
         let f = self.current;
         self.current = (self.current + 1) % FRAMES_IN_FLIGHT;
+        self.overlay.poll(&self.gpu, &mut self.alloc, self.setup_cmd);
+        self.collect_pipelines();
+        self.material_cache.clear();
+        // What the overlay measures: this call's time, less what it spends waiting.
+        let measuring = self.overlay.measuring();
+        let started = measuring.then(Instant::now);
+        let mut waited = Duration::ZERO;
+        let waiting = measuring.then(Instant::now);
         unsafe {
             d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX).map_err(vk_err("wait for frame"))?;
             d.reset_fences(&[self.frames[f].fence]).map_err(vk_err("reset fence"))?;
         }
+        if let Some(waiting) = waiting {
+            waited += waiting.elapsed();
+        }
+        self.read_gpu_time(f);
         for image in std::mem::take(&mut self.frames[f].garbage) {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
+        for placement in std::mem::take(&mut self.frames[f].geometry_garbage) {
+            self.heap.release(placement);
+        }
+        let recording = std::time::Instant::now();
         let first_time = frame.number != self.prepared || frame.number == 0;
         if first_time {
             for id in &frame.evictions {
                 for image in [self.textures.remove(id), self.spares.remove(id)].into_iter().flatten() {
                     self.frames[f].garbage.push(image);
+                }
+                self.painted_mips.remove(id);
+            }
+            for id in &frame.geometry_evictions {
+                if let Some(placement) = self.heap.placed.remove(id) {
+                    self.frames[f].geometry_garbage.push(placement);
                 }
             }
             self.copied_this_frame.clear();
@@ -908,8 +1378,19 @@ impl Renderer {
             d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(vk_err("begin command buffer"))?;
         }
+        let queries = if measuring { self.frames[f].queries } else { vk::QueryPool::null() };
+        if queries != vk::QueryPool::null() {
+            unsafe { d.cmd_reset_query_pool(cmd, queries, 0, QUERIES) };
+            Self::timestamp(&d, cmd, queries, 0);
+        }
+        let (mut draws, mut triangles) = (0u32, 0u64);
+        let mut written = false;
         if first_time {
+            let textures: usize = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum();
+            let geometry: usize = frame.geometry_uploads.iter().map(|u| u.vertices.len() + 4 * u.indices.len()).sum();
+            self.gpu.ensure_host_buffer(&mut self.frames[f].staging, (textures + geometry) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
             self.upload_textures(frame, f)?;
+            self.upload_geometry(frame, f, textures)?;
             self.prepared = frame.number;
         }
 
@@ -917,7 +1398,12 @@ impl Renderer {
         let mut target = None;
         if show && frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
             if let Some(sc) = &self.swapchain {
-                match unsafe { self.gpu.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, self.frames[f].acquired, vk::Fence::null()) } {
+                let waiting = measuring.then(Instant::now);
+                let acquired = unsafe { self.gpu.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, self.frames[f].acquired, vk::Fence::null()) };
+                if let Some(waiting) = waiting {
+                    waited += waiting.elapsed();
+                }
+                match acquired {
                     Ok((index, suboptimal)) => {
                         target = Some(index);
                         if suboptimal {
@@ -930,23 +1416,22 @@ impl Renderer {
             }
         }
 
-        let dump_this =
-            first_time && self.settings.dump.as_ref().is_some_and(|d| frame.number >= d.from && frame.number % d.every.max(1) == 0);
+        let dump_this = first_time && self.dumps(frame.number);
         let mut dumped: Option<(u32, u32)> = None;
+        let mut dumped_bgra = false;
 
         self.begin_efb(cmd);
-        unsafe {
-            d.cmd_bind_vertex_buffers(cmd, 0, &[self.frames[f].vertices.buffer], &[0]);
-            d.cmd_bind_index_buffer(cmd, self.frames[f].indices.buffer, 0, vk::IndexType::UINT32);
-        }
-        let mut bound_pipeline = vk::Pipeline::null();
-        let mut bound_textures: Option<[TextureBinding; 8]> = None;
+        let mut bound = Bound::default();
         let mut presented = false;
         for (i, command) in frame.commands.iter().enumerate() {
             match command {
                 Command::Draw(draw) => {
+                    draws += 1;
+                    if draw.topology == Topology::Triangles {
+                        triangles += u64::from(draw.index_count / 3);
+                    }
                     let draw_blocks = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
-                    self.draw(cmd, f, draw, draw_blocks, &mut bound_pipeline, &mut bound_textures)?
+                    self.draw(cmd, f, draw, draw_blocks, (&frame.consts, extra), &mut bound)?
                 }
                 Command::Clear(clear) => {
                     let Some(rect) = scaled_rect(clear.rect, self.efb_scale, self.efb_extent()) else { continue };
@@ -983,8 +1468,45 @@ impl Renderer {
                         }
                     };
                     if let (Some(index), Some(sc), false) = (target, &self.swapchain, presented) {
-                        self.blit_to_swapchain(cmd, sc, index, picture, src);
+                        if queries != vk::QueryPool::null() {
+                            Self::timestamp(&d, cmd, queries, 1);
+                        }
+                        self.blit_to_swapchain(cmd, sc, index, picture, src, queries);
+                        written = queries != vk::QueryPool::null();
                         presented = true;
+                        let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
+                        let facts = Facts {
+                            picture: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
+                            internal: ((EFB_WIDTH as f32 * self.efb_scale[0]).round() as u32, (PICTURE_LINES as f32 * self.efb_scale[1]).round() as u32),
+                            msaa: self.samples.as_raw(),
+                            present: match sc.mode {
+                                vk::PresentModeKHR::MAILBOX => "Mailbox",
+                                vk::PresentModeKHR::IMMEDIATE => "Immediate",
+                                vk::PresentModeKHR::FIFO => "FIFO",
+                                _ => "Other",
+                            },
+                        };
+                        let drawn = self.overlay.record(&self.gpu, cmd, f, sc, index, &facts)?;
+                        // What is on screen, with the overlay: written out instead of the game's own picture.
+                        let screen = dump_this && dumped.is_none() && drawn && sc.readable;
+                        let shown = if drawn { Self::swapchain_drawn() } else { Self::swapchain_written() };
+                        let image = sc.images[index as usize];
+                        let present = (vk::ImageLayout::PRESENT_SRC_KHR, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+                        if screen {
+                            let read = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+                            barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, shown, read);
+                            let size = sc.extent.width as u64 * sc.extent.height as u64 * 4;
+                            self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+                            let region = vk::BufferImageCopy::default()
+                                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                                .image_extent(vk::Extent3D { width: sc.extent.width, height: sc.extent.height, depth: 1 });
+                            unsafe { d.cmd_copy_image_to_buffer(cmd, image, read.0, self.readback.buffer, &[region]) };
+                            dumped = Some((sc.extent.width, sc.extent.height));
+                            dumped_bgra = sc.format == vk::Format::B8G8R8A8_UNORM;
+                            barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, read, present);
+                        } else {
+                            barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, shown, present);
+                        }
                     }
                     if dump_this && dumped.is_none() {
                         let size = src.extent.width as u64 * src.extent.height as u64 * 4;
@@ -1002,21 +1524,40 @@ impl Renderer {
                         barrier(&d, cmd, self.efb_color.image, vk::ImageAspectFlags::COLOR, to_src, Self::efb_attachment());
                     }
                     self.begin_efb(cmd);
-                    bound_pipeline = vk::Pipeline::null();
+                    bound = Bound::default();
                 }
                 Command::CopyToTexture(copy) => {
                     unsafe { d.cmd_end_rendering(cmd) };
                     self.copy_to_texture(cmd, f, copy)?;
                     self.begin_efb(cmd);
                     // The copy pass has its own pipeline layout and descriptors.
-                    bound_pipeline = vk::Pipeline::null();
-                    bound_textures = None;
+                    bound = Bound::default();
                 }
             }
         }
-        unsafe {
-            d.cmd_end_rendering(cmd);
-            d.end_command_buffer(cmd).map_err(vk_err("end command buffer"))?;
+        unsafe { d.cmd_end_rendering(cmd) };
+        if queries != vk::QueryPool::null() {
+            // A frame that put nothing on the screen has all its work between the first and last.
+            if !written {
+                Self::timestamp(&d, cmd, queries, 1);
+                Self::timestamp(&d, cmd, queries, 2);
+            }
+            Self::timestamp(&d, cmd, queries, 3);
+        }
+        unsafe { d.end_command_buffer(cmd).map_err(vk_err("end command buffer"))? };
+        if let Some((total, count)) = &mut self.timing {
+            *total += recording.elapsed();
+            *count += 1;
+            if *count == 600 {
+                eprintln!(
+                    "[render-timing] {:.3} ms to record a frame of {} commands ({} vertices, {} consts streamed)",
+                    total.as_secs_f64() * 1000.0 / 600.0,
+                    frame.commands.len(),
+                    frame.vertices.len() / VERTEX_SIZE,
+                    frame.consts.len()
+                );
+                (*total, *count) = (std::time::Duration::ZERO, 0);
+            }
         }
 
         // Submit; if an image was acquired, wait for it and present it.
@@ -1040,7 +1581,12 @@ impl Renderer {
             if self.gpu.present_wait.is_some() {
                 info = info.push_next(&mut present_ids);
             }
-            match unsafe { self.gpu.swapchain_fn.queue_present(self.gpu.queue, &info) } {
+            let waiting = measuring.then(Instant::now);
+            let queued = unsafe { self.gpu.swapchain_fn.queue_present(self.gpu.queue, &info) };
+            if let Some(waiting) = waiting {
+                waited += waiting.elapsed();
+            }
+            match queued {
                 Ok(suboptimal) => self.recreate |= suboptimal,
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.recreate = true,
                 Err(e) => return Err(format!("present: {e}")),
@@ -1049,14 +1595,23 @@ impl Renderer {
             // more are drawn than are shown; only so long, in case it never shows (a hidden
             // window).
             if let (true, Some(waiter), 2..) = (self.settings.vsync, &self.gpu.present_wait, sc.presented) {
+                let waiting = measuring.then(Instant::now);
                 let _ = unsafe { waiter.wait_for_present(sc.handle, sc.presented - 1, 100_000_000) };
+                if let Some(waiting) = waiting {
+                    waited += waiting.elapsed();
+                }
+            }
+            if let Some(started) = started {
+                let total = started.elapsed();
+                self.overlay.presented(total.saturating_sub(waited).as_secs_f32() * 1000.0, waited.as_secs_f32() * 1000.0, draws, triangles);
+                self.frames[f].timed_at = (queries != vk::QueryPool::null()).then(sb4_perf::now_us);
             }
         }
 
         if let (Some((w, h)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let path = dump.dir.join(format!("frame-{:06}.png", frame.number));
-            if let Err(e) = write_png(&path, w, h, self.readback.read((w * h * 4) as usize)) {
+            if let Err(e) = write_png(&path, w, h, self.readback.read((w * h * 4) as usize), dumped_bgra) {
                 eprintln!("[render] could not write {}: {e}", path.display());
             }
         }
@@ -1250,7 +1805,7 @@ impl Renderer {
 
     /// Shows the `src` region of `picture` (the render target, or its resolved copy, ready to
     /// be copied from) on the swapchain image `index`.
-    fn blit_to_swapchain(&self, cmd: vk::CommandBuffer, sc: &Swapchain, index: u32, picture: vk::Image, src: vk::Rect2D) {
+    fn blit_to_swapchain(&self, cmd: vk::CommandBuffer, sc: &Swapchain, index: u32, picture: vk::Image, src: vk::Rect2D, queries: vk::QueryPool) {
         let d = &self.gpu.device;
         let image = sc.images[index as usize];
         let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
@@ -1265,6 +1820,10 @@ impl Renderer {
         let range = [vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)];
         unsafe { d.cmd_clear_color_image(cmd, image, dst.0, &vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] }, &range) };
         barrier(d, cmd, image, vk::ImageAspectFlags::COLOR, dst, dst);
+        if queries != vk::QueryPool::null() {
+            // Past the wait for the image: the clear is the first work that needs it.
+            Self::timestamp(d, cmd, queries, 2);
+        }
         let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
         let blit = vk::ImageBlit::default()
@@ -1286,25 +1845,45 @@ impl Renderer {
                 vk::Filter::LINEAR,
             )
         };
-        barrier(
-            d,
-            cmd,
-            image,
-            vk::ImageAspectFlags::COLOR,
-            dst,
-            (vk::ImageLayout::PRESENT_SRC_KHR, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
-        );
     }
 
-    fn draw(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        f: usize,
-        draw: &Draw,
-        blocks: Blocks,
-        bound_pipeline: &mut vk::Pipeline,
-        bound_textures: &mut Option<[TextureBinding; 8]>,
-    ) -> Result<()> {
+    /// The swapchain image's state after the picture is blitted onto it…
+    fn swapchain_written() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
+        (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE)
+    }
+
+    /// …and after the overlay is drawn over it.
+    fn swapchain_drawn() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
+        (
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+        )
+    }
+
+    fn timestamp(d: &ash::Device, cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32) {
+        unsafe { d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, pool, query) };
+    }
+
+    /// Takes the graphics card's time on the frame last recorded in slot `f`, now that it has
+    /// finished, to the overlay: the time from the start of its work to just before the picture
+    /// is put on the swapchain image, plus the time from after the wait for that image to the end.
+    fn read_gpu_time(&mut self, f: usize) {
+        let Some(at) = self.frames[f].timed_at.take() else { return };
+        let mut data = [0u64; QUERIES as usize];
+        let read = unsafe { self.gpu.device.get_query_pool_results(self.frames[f].queries, 0, &mut data, vk::QueryResultFlags::TYPE_64) };
+        if read.is_err() {
+            return;
+        }
+        let bits = self.gpu.timestamp_bits;
+        let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let span = |a: u64, b: u64| (b & mask).wrapping_sub(a & mask) & mask;
+        let ticks = span(data[0], data[1]) + span(data[2], data[3]);
+        let ms = ticks as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e6;
+        self.overlay.gpu_time(at, ms as f32);
+    }
+
+    fn draw(&mut self, cmd: vk::CommandBuffer, f: usize, draw: &Draw, blocks: Blocks, words: (&[u32], &[u32]), bound: &mut Bound) -> Result<()> {
         let s = &draw.state;
         let [across, down] = self.efb_scale;
         let [vx, vy, vw, vh] = s.viewport.map(f32::from_bits);
@@ -1314,56 +1893,86 @@ impl Renderer {
         let Some(scissor) = scaled_rect(s.scissor, self.efb_scale, self.efb_extent()) else {
             return Ok(());
         };
+        // Where the draw's vertices and indices are: this frame's own, or kept ones.
+        let (vertex_buffer, index_buffer, first_index, vertex_offset) = if draw.geometry == 0 {
+            (self.frames[f].vertices.buffer, self.frames[f].indices.buffer, draw.first_index, 0)
+        } else {
+            let Some(p) = self.heap.placed.get(&draw.geometry) else {
+                return Ok(());
+            };
+            (self.heap.vertex[p.vertex_arena].buffer, self.heap.index[p.index_arena].buffer, p.first_index + draw.first_index, p.first_vertex as i32)
+        };
+        let (blend, has_alpha) = blend_kind(s.blend, s.has_alpha);
         let key = PipelineKey {
-            blend: s.blend & 0xFFFF,
-            has_alpha: s.has_alpha,
+            blend,
+            has_alpha,
             topology: draw.topology,
             depth_from_texture: s.depth_from_texture,
+            cutout: s.cutout && self.samples != vk::SampleCountFlags::TYPE_1,
+            material: self.material(&blocks, words.0, words.1),
         };
-        let pipeline = self.pipeline(key)?;
-        let d = self.gpu.device.clone();
-        unsafe {
-            if pipeline != *bound_pipeline {
-                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                *bound_pipeline = pipeline;
-            }
-            d.cmd_set_viewport(
-                cmd,
-                0,
-                &[vk::Viewport { x: vx * across, y: vy * down, width: vw * across, height: vh * down, min_depth: 0.0, max_depth: 1.0 }],
-            );
-            d.cmd_set_scissor(cmd, 0, &[scissor]);
-            d.cmd_set_cull_mode(
-                cmd,
-                match s.cull {
-                    0 => vk::CullModeFlags::NONE,
-                    1 => vk::CullModeFlags::BACK,
-                    2 => vk::CullModeFlags::FRONT,
-                    _ => vk::CullModeFlags::FRONT_AND_BACK,
-                },
-            );
-            let test = s.depth & 1 != 0;
-            d.cmd_set_depth_test_enable(cmd, test);
-            d.cmd_set_depth_write_enable(cmd, test && s.depth >> 4 & 1 != 0);
-            d.cmd_set_depth_compare_op(cmd, vk::CompareOp::from_raw((s.depth >> 1 & 7) as i32));
-            let width = if self.gpu.wide_lines {
-                (f32::from_bits(s.line_width) * down).clamp(1.0, self.gpu.limits.line_width_range[1])
-            } else {
-                1.0
-            };
-            d.cmd_set_line_width(cmd, width);
-        }
-
-        if *bound_textures != Some(draw.textures) {
-            let mut views = [self.white.view; 8];
-            let mut samplers = [vk::Sampler::null(); 8];
+        let rebind = bound.pipeline.map(|(k, _)| k) != Some(key);
+        let pipeline = if rebind { self.pipeline(key)? } else { vk::Pipeline::null() };
+        // Textures and samplers, when the draw's differ from the last one's.
+        let mut views = [self.white.view; 8];
+        let mut samplers = [vk::Sampler::null(); 8];
+        let new_textures = bound.textures != Some(draw.textures);
+        if new_textures {
             for (i, t) in draw.textures.iter().enumerate() {
                 let before_copy = self.copied_this_frame.contains(&t.id) && !self.copied_in_pass.contains(&t.id);
                 if let Some(image) = if before_copy { self.spares.get(&t.id) } else { self.textures.get(&t.id) } {
                     views[i] = image.view;
                 }
-                samplers[i] = self.sampler(t.sampler)?;
+                samplers[i] = self.sampler(t.sampler, self.painted_mips.get(&t.id).is_some_and(|p| p.color))?;
             }
+            bound.native_lod = draw.textures.iter().enumerate().fold(0, |bits, (i, t)| match self.painted_mips.get(&t.id) {
+                Some(p) if p.color => bits | 1 << i,
+                Some(_) => bits | 1 << (8 + i),
+                None => bits,
+            });
+        }
+        let d = &self.gpu.device;
+        unsafe {
+            if rebind {
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                bound.pipeline = Some((key, pipeline));
+            }
+            if bound.state != Some(*s) {
+                d.cmd_set_viewport(
+                    cmd,
+                    0,
+                    &[vk::Viewport { x: vx * across, y: vy * down, width: vw * across, height: vh * down, min_depth: 0.0, max_depth: 1.0 }],
+                );
+                d.cmd_set_scissor(cmd, 0, &[scissor]);
+                d.cmd_set_cull_mode(
+                    cmd,
+                    match s.cull {
+                        0 => vk::CullModeFlags::NONE,
+                        1 => vk::CullModeFlags::BACK,
+                        2 => vk::CullModeFlags::FRONT,
+                        _ => vk::CullModeFlags::FRONT_AND_BACK,
+                    },
+                );
+                let test = s.depth & 1 != 0;
+                d.cmd_set_depth_test_enable(cmd, test);
+                d.cmd_set_depth_write_enable(cmd, test && s.depth >> 4 & 1 != 0);
+                d.cmd_set_depth_compare_op(cmd, vk::CompareOp::from_raw((s.depth >> 1 & 7) as i32));
+                let width = if self.gpu.wide_lines {
+                    (f32::from_bits(s.line_width) * down).clamp(1.0, self.gpu.limits.line_width_range[1])
+                } else {
+                    1.0
+                };
+                d.cmd_set_line_width(cmd, width);
+                bound.state = Some(*s);
+            }
+            if bound.buffers != (vertex_buffer, index_buffer) {
+                d.cmd_bind_vertex_buffers(cmd, 0, &[vertex_buffer], &[0]);
+                d.cmd_bind_index_buffer(cmd, index_buffer, 0, vk::IndexType::UINT32);
+                bound.buffers = (vertex_buffer, index_buffer);
+            }
+        }
+
+        if new_textures {
             let buffer_info = [vk::DescriptorBufferInfo { buffer: self.frames[f].consts.buffer, offset: 0, range: vk::WHOLE_SIZE }];
             let image_infos: [[vk::DescriptorImageInfo; 1]; 8] = std::array::from_fn(|i| {
                 [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: views[i], image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL }]
@@ -1371,35 +1980,41 @@ impl Renderer {
             let sampler_infos: [[vk::DescriptorImageInfo; 1]; 8] = std::array::from_fn(|i| {
                 [vk::DescriptorImageInfo { sampler: samplers[i], image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }]
             });
-            let mut writes = vec![
-                vk::WriteDescriptorSet::default()
-                    .dst_binding(0)
-                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(&buffer_info),
-            ];
+            let mut writes = [vk::WriteDescriptorSet::default(); 17];
+            writes[0] = vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&buffer_info);
             for i in 0..8 {
-                writes.push(
-                    vk::WriteDescriptorSet::default()
-                        .dst_binding(1 + i as u32)
-                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                        .image_info(&image_infos[i]),
-                );
-                writes.push(
-                    vk::WriteDescriptorSet::default()
-                        .dst_binding(9 + i as u32)
-                        .descriptor_type(vk::DescriptorType::SAMPLER)
-                        .image_info(&sampler_infos[i]),
-                );
+                writes[1 + 2 * i] = vk::WriteDescriptorSet::default()
+                    .dst_binding(1 + i as u32)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .image_info(&image_infos[i]);
+                writes[2 + 2 * i] = vk::WriteDescriptorSet::default()
+                    .dst_binding(9 + i as u32)
+                    .descriptor_type(vk::DescriptorType::SAMPLER)
+                    .image_info(&sampler_infos[i]);
             }
             unsafe { self.gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &writes) };
-            *bound_textures = Some(draw.textures);
+            bound.textures = Some(draw.textures);
         }
 
-        let blocks = Blocks { x_scale: across.to_bits(), ..blocks };
-        let blocks: &[u8] = unsafe { std::slice::from_raw_parts((&blocks as *const Blocks).cast(), std::mem::size_of::<Blocks>()) };
+        // A console pixel is 1/640 of a 16:9 picture's width, also where the picture is wider; in
+        // a narrower one the game's 16:9 view is squeezed, and the console's pixels with it.
+        let native_x = across * (16.0 / 9.0) / (self.settings.aspect as f32).max(16.0 / 9.0);
+        let blocks = Blocks {
+            x_scale: across.to_bits(),
+            native_lod: bound.native_lod,
+            native_x: native_x.max(1.0).to_bits(),
+            native_y: down.max(1.0).to_bits(),
+            samples: self.samples.as_raw(),
+            ..blocks
+        };
+        let d = &self.gpu.device;
         unsafe {
-            d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, blocks);
-            d.cmd_draw_indexed(cmd, draw.index_count, 1, draw.first_index, 0, 0);
+            if bound.blocks != Some(blocks) {
+                let words: &[u8] = std::slice::from_raw_parts((&blocks as *const Blocks).cast(), std::mem::size_of::<Blocks>());
+                d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, words);
+                bound.blocks = Some(blocks);
+            }
+            d.cmd_draw_indexed(cmd, draw.index_count, 1, first_index, vertex_offset, 0);
         }
         Ok(())
     }
@@ -1408,6 +2023,13 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         let d = self.gpu.device.clone();
+        if let Some(mut compiler) = self.compiler.take() {
+            compiler.stop();
+            while let Ok(done) = compiler.done.try_recv() {
+                self.finish(done);
+            }
+        }
+        save_pipeline_cache(&d, self.cache, self.cache_path.as_deref());
         unsafe {
             let _ = d.device_wait_idle();
             for (_, p) in self.pipelines.drain() {
@@ -1418,9 +2040,13 @@ impl Drop for Renderer {
             }
         }
         self.copy.destroy(&d);
+        self.overlay.destroy(&self.gpu, &mut self.alloc);
         let textures: Vec<Image> = self.textures.drain().chain(self.spares.drain()).map(|(_, i)| i).collect();
         for image in textures {
             self.gpu.destroy_image(&mut self.alloc, &image);
+        }
+        for arena in self.heap.vertex.iter().chain(&self.heap.index) {
+            self.gpu.destroy_arena(arena);
         }
         for pf in &mut self.frames {
             for image in std::mem::take(&mut pf.garbage) {
@@ -1432,6 +2058,7 @@ impl Drop for Renderer {
             unsafe {
                 d.destroy_fence(pf.fence, None);
                 d.destroy_semaphore(pf.acquired, None);
+                d.destroy_query_pool(pf.queries, None);
             }
         }
         for image in [&self.efb_color, &self.efb_depth, &self.white].into_iter().chain(self.efb_resolved.iter().flatten()) {
@@ -1452,7 +2079,8 @@ impl Drop for Renderer {
     }
 }
 
-fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
+/// Writes a picture as a PNG; `bgra` says its pixels are stored blue first.
+fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8], bgra: bool) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1462,8 +2090,30 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> st
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
     // The display ignores framebuffer alpha.
-    let opaque: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let opaque: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| if bgra { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] }).collect();
     writer.write_image_data(&opaque).map_err(std::io::Error::other)?;
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_matters_to_a_pipeline_is_in_its_key() {
+        // Neither blending nor a logic operation: the factors, the dithering bit and the operation do not matter.
+        assert_eq!(blend_kind(0x311C, true), (0x018, false));
+        assert_eq!(blend_kind(0x3118, false), (0x018, false));
+        assert_eq!(blend_kind(0x501A, false), (0x5000 | 0x1A, false));
+        // Blending: the factors do, the operation does not; the framebuffer's alpha only if a factor is made of it.
+        assert_eq!(blend_kind(0x34BD, true), (0x4B9, false));
+        assert_eq!(blend_kind(0x5611, true), (0x611, true));
+        assert_eq!(blend_kind(0x5611, false), (0x611, false));
+        // Subtracting has no factors.
+        assert_eq!(blend_kind(0x392D, true), (0x809, false));
+        for (n, &(blend, has_alpha, topology, ztex, cutout)) in KINDS.iter().enumerate() {
+            assert_eq!(blend_kind(blend, has_alpha), (blend, has_alpha));
+            assert!(KINDS[..n].iter().all(|&k| k != (blend, has_alpha, topology, ztex, cutout)), "twice: {blend:#x}");
+        }
+    }
+}

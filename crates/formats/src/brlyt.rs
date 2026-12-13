@@ -253,12 +253,13 @@ pub fn decode(d: &[u8]) -> Option<Layout> {
     Some(layout)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    #[cfg(test)]
     use super::*;
 
     /// A pane for [`build`]: kind, name, flags, alpha, translate, scale, size, material.
-    pub(crate) struct PaneSpec {
+    pub struct PaneSpec {
         pub kind: &'static [u8; 4],
         pub name: &'static str,
         pub flags: u8,
@@ -269,14 +270,14 @@ pub(crate) mod tests {
         pub material: u16,
     }
 
-    pub(crate) enum Item {
+    pub enum Item {
         Pane(PaneSpec),
         Open,
         Close,
     }
 
     /// Builds a layout file. Each material is (texture indices, black colour, white colour).
-    pub(crate) fn build(
+    pub fn build(
         textures: &[&str],
         materials: &[(&[u16], [i16; 4], [i16; 4])],
         items: &[Item],
@@ -377,7 +378,7 @@ pub(crate) mod tests {
         out
     }
 
-    pub(crate) fn pane(
+    pub fn pane(
         kind: &'static [u8; 4],
         name: &'static str,
         alpha: u8,

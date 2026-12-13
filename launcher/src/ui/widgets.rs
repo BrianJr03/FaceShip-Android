@@ -636,7 +636,13 @@ pub fn slider(
     text: &str,
     enabled: bool,
 ) -> bool {
-    let value_width = (rect.width() * 0.3).clamp(70.0 * cx.s, 160.0 * cx.s);
+    // Room for the value, in steps, so that the track keeps its length while digits change.
+    let step_width = 24.0 * cx.s;
+    let text_width = cx.theme.measure(Face::Body, text, TEXT * cx.s) + 10.0 * cx.s;
+    let value_width = (rect.width() * 0.3)
+        .clamp(70.0 * cx.s, 160.0 * cx.s)
+        .max((text_width / step_width).ceil() * step_width)
+        .min(rect.width() * 0.6);
     let track = Rect::from_min_max(rect.min, pos2(rect.right() - value_width, rect.bottom()));
     let knob = 14.0 * cx.s;
     let (x0, x1) = (track.left() + knob, track.right() - knob);

@@ -32,7 +32,7 @@ movements never pile sounds up.
 |---|---|---|
 | Home | Play, Game Files, Settings, Music, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
-| Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page" |
+| Settings | Display, Graphics, Audio, Controls, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space

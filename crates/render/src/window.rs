@@ -12,6 +12,7 @@
 //! up to the frame-rate cap, or as fast as they can be.
 
 use crate::interpolate::Pairing;
+use crate::overlay::Overlay;
 use crate::renderer::Renderer;
 use crate::{Options, QUEUE, placement};
 use sb4_gx::frame::Blocks;
@@ -45,6 +46,9 @@ struct App {
     title: String,
     /// Frames shown since `since`, for the title's frame rate.
     shown: u32,
+    /// Development aid (`SB4_GX_TIMING`): when a frame was last shown, and the times between
+    /// frames, in milliseconds, since they were last reported.
+    intervals: Option<(Instant, Vec<f32>)>,
     since: Instant,
     pace: Pace,
 }
@@ -59,14 +63,20 @@ struct Pace {
     before: Option<Frame>,
     current: Option<Frame>,
     pairing: Option<Pairing>,
-    /// When `current` arrived, and the time between game frames (a running average), in seconds.
+    /// When the last game frame arrived, and the time between game frames (a running average), in seconds.
     arrived: Instant,
     period: f64,
+    /// When `current` began to be shown: the in-between frames' share of the way counts from here.
+    start: Instant,
+    /// A game frame that has arrived but whose turn has not come, and when it does (see [`steady_start`]).
+    held: Option<(Frame, Instant)>,
     /// `current` has been shown in full: nothing to draw until the next game frame.
     settled: bool,
     /// `current` was last drawn as the game made it (shown or not), not blended: its
     /// framebuffer copies are then the game's own, for the next game frame to read.
     exact: bool,
+    /// `current` has been drawn at all, blended or not.
+    drawn: bool,
     /// Development aid: draw each game frame once, this share of the way from the one before.
     fixed: Option<f32>,
     /// The last frame received was not shown: a game frame cut in two. Its second part cannot
@@ -87,6 +97,30 @@ impl Pace {
         let next = self.next_show + min;
         self.next_show = if next + min < now { now + min } else { next };
     }
+}
+
+/// How long a game frame that arrives on time waits before it is shown, so that one arriving a
+/// little late still comes before its turn, in seconds.
+const HOLD: f64 = 0.0025;
+
+/// A game frame this far off its time (a stall, or catching up after one) starts the clock afresh, in seconds.
+const OUT_OF_STEP: f64 = 0.006;
+
+/// How much of a game frame's lateness the clock takes on.
+const CATCH_UP: f64 = 0.1;
+
+/// When a game frame that has just arrived (`now`) is to begin to be shown, the one before having begun at
+/// `last`. The game takes now more, now less of a 60th of a second over a frame, so frames arrive a
+/// few milliseconds early or late; shown as they arrive, everything that moves would stop and skip by that
+/// much. So they are shown by a clock that runs at their average rate and follows them slowly.
+fn steady_start(last: Instant, period: f64, now: Instant) -> Instant {
+    let expected = last + Duration::from_secs_f64(period);
+    let wanted = now + Duration::from_secs_f64(HOLD);
+    let late = wanted.saturating_duration_since(expected).as_secs_f64() - expected.saturating_duration_since(wanted).as_secs_f64();
+    if late.abs() > OUT_OF_STEP {
+        return now;
+    }
+    last + Duration::from_secs_f64(period + CATCH_UP * late)
 }
 
 /// The time between game frames is taken to be within these, in seconds.
@@ -165,13 +199,38 @@ fn shows(frame: &Frame) -> bool {
 }
 
 impl App {
-    /// Draws every frame the game has queued, at least once each, in order, and shows it if
+    /// The next game frame to draw, and when it begins to be shown, if there is one and its turn has come.
+    fn next_frame(&mut self) -> Option<(Frame, Instant)> {
+        let pace = &mut self.pace;
+        if pace.held.is_none() {
+            let frame = self.frames.try_recv().ok()?;
+            let now = Instant::now();
+            let mut start = now;
+            if pace.current.is_some() && pace.fixed.is_none() && shows(&frame) {
+                // A stall (loading) says nothing about the game's pace, and frames that come
+                // together after one say little.
+                let gap = now.duration_since(pace.arrived).as_secs_f64();
+                if gap < MAX_PERIOD {
+                    pace.period = 0.9 * pace.period + 0.1 * gap.clamp(MIN_PERIOD, MAX_PERIOD);
+                }
+                start = steady_start(pace.start, pace.period, now);
+            }
+            pace.arrived = now;
+            pace.held = Some((frame, start));
+        }
+        // With the window minimised nothing is drawn in between, so there is nothing to wait for.
+        let minimised = unsafe { IsIconic(self.hwnd) } != 0;
+        self.pace.held.take_if(|(_, start)| minimised || *start <= Instant::now())
+    }
+
+    /// Draws every frame the game has queued whose turn has come, at least once each, in order, and shows it if
     /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
-        while let Ok(frame) = self.frames.try_recv() {
+        while let Some((frame, start)) = self.next_frame() {
             // The frame before is drawn as the game made it before the next, shown or not: the
-            // next may read its framebuffer copies.
-            if !self.pace.exact {
+            // next may read its framebuffer copies, unless it cannot (see `exact::needed`).
+            let needed = || !self.pace.drawn || self.pace.current.as_ref().is_some_and(|current| crate::exact::needed(current, &frame));
+            if !self.pace.exact && needed() {
                 self.draw_current(false);
             }
             let pace = &mut self.pace;
@@ -182,20 +241,14 @@ impl App {
                 self.draw(&frame, show);
                 continue;
             }
-            let now = Instant::now();
-            pace.before = pace.current.take().inspect(|_| {
-                // A stall (loading) says nothing about the game's pace, and frames that come
-                // together after one say little.
-                let gap = now.duration_since(pace.arrived).as_secs_f64();
-                if gap < MAX_PERIOD {
-                    pace.period = 0.9 * pace.period + 0.1 * gap.clamp(MIN_PERIOD, MAX_PERIOD);
-                }
-            });
-            pace.pairing = pace.before.as_ref().map(|before| Pairing::new(before, &frame));
+            pace.before = pace.current.take();
+            let camera = pace.pairing.take().filter(|p| !p.cut).and_then(|p| p.camera);
+            pace.pairing = pace.before.as_ref().map(|before| Pairing::new(before, &frame, camera.as_ref()));
             pace.current = Some(frame);
-            pace.arrived = now;
+            pace.start = start;
             pace.settled = false;
             pace.exact = false;
+            pace.drawn = false;
             if self.due().is_none() {
                 self.draw_current(true);
             }
@@ -220,6 +273,7 @@ impl App {
         }
         let pace = &mut self.pace;
         let Some(current) = pace.current.as_ref() else { return };
+        pace.drawn = true;
         if !show {
             pace.exact = true;
             if let Err(e) = self.renderer.render_blended(current, None, false) {
@@ -230,7 +284,7 @@ impl App {
         let t = match (&pace.before, &pace.pairing, pace.fixed) {
             (Some(_), Some(p), Some(t)) if !p.cut => t.min(0.999),
             (_, _, Some(_)) => 1.0,
-            (Some(_), Some(p), None) if !p.cut => (pace.arrived.elapsed().as_secs_f64() / pace.period).min(1.0) as f32,
+            (Some(_), Some(p), None) if !p.cut => (pace.start.elapsed().as_secs_f64() / pace.period).min(1.0) as f32,
             _ => 1.0,
         };
         // A fixed share draws the frame once.
@@ -247,7 +301,7 @@ impl App {
         if let Err(e) = result {
             fail(format!("rendering: {e}"));
         }
-        self.shown += 1;
+        self.count_shown();
     }
 
     /// Draws a game frame as it is, and shows it if `show`.
@@ -256,7 +310,7 @@ impl App {
             fail(format!("rendering: {e}"));
         }
         if show && shows(frame) {
-            self.shown += 1;
+            self.count_shown();
             self.pace.shown_now();
         }
     }
@@ -264,21 +318,50 @@ impl App {
     /// Draws the next frame between game frames if one is due. Returns how long to wait for
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
-        let pace = &self.pace;
-        if pace.current.is_none() || pace.settled || unsafe { IsIconic(self.hwnd) } != 0 {
+        if unsafe { IsIconic(self.hwnd) } != 0 {
             return None;
         }
+        // The game frame waiting for its turn, if there is one, ends the wait for anything else.
+        let turn = self.pace.held.as_ref().map(|(_, start)| start.saturating_duration_since(Instant::now()));
+        if turn.is_some_and(|wait| wait.is_zero()) {
+            self.draw_pending();
+            return Some(Duration::ZERO);
+        }
+        if self.pace.current.is_none() || self.pace.settled {
+            return turn;
+        }
         if let Some(wait) = self.due() {
-            return Some(wait);
+            return Some(turn.map_or(wait, |turn| wait.min(turn)));
         }
         self.draw_current(true);
         self.update_title();
         Some(Duration::ZERO)
     }
 
+    fn count_shown(&mut self) {
+        self.shown += 1;
+        if let Some((last, times)) = &mut self.intervals {
+            times.push(last.elapsed().as_secs_f32() * 1000.0);
+            *last = Instant::now();
+        }
+    }
+
     fn update_title(&mut self) {
         let elapsed = self.since.elapsed();
         if elapsed >= Duration::from_secs(1) {
+            if let Some((_, times)) = &mut self.intervals
+                && !times.is_empty()
+            {
+                times.sort_by(f32::total_cmp);
+                eprintln!(
+                    "[frame-timing] {} frames shown in {:.2} s, 1% low {:.0} fps, slowest {:.1} ms",
+                    times.len(),
+                    elapsed.as_secs_f64(),
+                    sb4_perf::stats::low_fps(times, 0.01),
+                    times[times.len() - 1]
+                );
+                times.clear();
+            }
             let fps = self.shown as f64 / elapsed.as_secs_f64();
             let title = wide(&format!("{} - {fps:.0} fps - Vulkan on {}", self.title, self.renderer.device_name()));
             unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) };
@@ -345,6 +428,14 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             let key = sb4_input::scancode::key(code, extended);
             if let Some(key) = key {
                 sb4_input::key(key, down);
+            }
+            // F3 steps the performance overlay through off, on and dev (not when it repeats).
+            if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F3) && (lparam >> 30) & 1 == 0 {
+                with_app(|app| {
+                    let next = app.renderer.overlay_mode().next();
+                    app.renderer.set_overlay(next);
+                    eprintln!("[render] performance overlay: {}", next.name());
+                });
             }
             // Alt+F4 still closes the window; other Alt combinations must not open the
             // window menu, which would pause input.
@@ -536,7 +627,12 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 }
             }
         }
-        ShowWindow(hwnd, SW_SHOW);
+        if options.background {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
         let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
 
         let size = client_size(hwnd);
@@ -561,6 +657,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             }
             _ => limit,
         };
+        let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
         let pace = Pace {
             // Dumped frames are the game's own, unless asked to be blended.
             interpolate: settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
@@ -570,28 +667,36 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             pairing: None,
             arrived: Instant::now(),
             period: GAME_PERIOD,
+            start: Instant::now(),
+            held: None,
             settled: true,
             exact: true,
+            drawn: true,
             fixed: settings.dump.as_ref().and_then(|d| d.blend),
             split: false,
             next_show: Instant::now(),
             extra: Vec::new(),
             blocks: Vec::new(),
         };
-        let renderer = Renderer::new(hwnd as isize, instance as isize, size, options.validation, settings)?;
+        let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
+        let renderer = Renderer::new(hwnd as isize, instance as isize, size, options.validation, settings, overlay)?;
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         APP.with(|app| {
             *app.borrow_mut() =
-                Some(App { renderer, frames: rx, hwnd, title: options.title.clone(), shown: 0, since: Instant::now(), pace })
+                Some(App { renderer, frames: rx, hwnd, title: options.title.clone(), shown: 0, intervals, since: Instant::now(), pace })
         });
 
         let _ = WINDOW.set((PostTarget(hwnd), std::thread::current().id()));
         let target = PostTarget(hwnd);
+        let mut handover = sb4_perf::Handover::default();
         let sink: FrameSink = Box::new(move |frame| {
             let target = &target;
+            let shown = sb4_perf::enabled() && shows(&frame);
+            handover.begin();
             if tx.send(frame).is_ok() {
                 PostMessageW(target.0, WM_FRAMES, 0, 0);
             }
+            handover.end(shown);
         });
         Ok((Display { hwnd, aspect, refresh_rate }, sink))
     }
@@ -660,5 +765,40 @@ fn accent(hwnd: HWND) {
             &border as *const _ as *const _,
             std::mem::size_of_val(&border) as u32,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_that_arrive_unevenly_are_shown_evenly() {
+        // Arrivals up to 2 ms early or late, round a 60th of a second.
+        let off = [0.0, 1.5, -2.0, 0.5, 2.0, -1.0, -2.0, 1.0, 0.0, 2.0];
+        let began = Instant::now();
+        let mut start = began;
+        let mut gaps = Vec::new();
+        for n in 1..600 {
+            let arrival = began + Duration::from_secs_f64(n as f64 * GAME_PERIOD + 0.001 * off[n % off.len()]);
+            let next = steady_start(start, GAME_PERIOD, arrival);
+            if n > 60 {
+                // It has always arrived by its turn, and never waits long.
+                assert!(next >= arrival && next - arrival < Duration::from_millis(5), "{n}: {:?}", next.saturating_duration_since(arrival));
+                gaps.push((next - start).as_secs_f64());
+            }
+            start = next;
+        }
+        let spread = gaps.iter().copied().fold(f64::MIN, f64::max) - gaps.iter().copied().fold(f64::MAX, f64::min);
+        assert!(spread < 0.0006, "{spread}");
+    }
+
+    #[test]
+    fn after_a_stall_frames_are_shown_at_once() {
+        let last = Instant::now();
+        for gap in [0.4, 0.033, 0.004] {
+            let now = last + Duration::from_secs_f64(gap);
+            assert_eq!(steady_start(last, GAME_PERIOD, now), now);
+        }
     }
 }
