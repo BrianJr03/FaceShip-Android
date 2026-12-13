@@ -335,7 +335,12 @@ archives), 3,412 distinct ones, 58.3 million texels.
   the fidelity check refuses gives way to the other colour network's before the original is
   kept: HDcube3 brightens some one-channel textures (environment and highlight maps, glow masks)
   evenly, which the check counts as redrawn, and PBRify's copies of those pass. CMPR textures get their colour spread under
-  transparent texels first, so edges do not darken. Textures of 8x8 or less and one-colour
+  transparent texels first, so edges do not darken. Only black see-through texels are filled this way and stay
+  black in the copy: a CMPR block's see-through texel has the colour half-way between the block's two, the
+  game's decoder keeps it, and a surface that ignores alpha shows it. Hundreds of the game's opaque textures
+  have such texels, most often a one-texel border in the surface's own colour (the miniature galaxies' grass
+  and stone); painted black, as every see-through texel was until recipe 3, they drew a grid of black lines
+  wherever the texture repeats. Textures of 8x8 or less and one-colour
   textures are left as they are. The weights are downloaded at build time, pinned by SHA-256,
   into `hd/models`; DAT, ESRGAN and Compact networks are implemented in Rust.
 - **Fidelity**: each copy is brought back to the original's size and compared with it
@@ -360,7 +365,9 @@ archives), 3,412 distinct ones, 58.3 million texels.
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
   the three models and their SHA-256, the detail ratio and the fidelity thresholds, and a pack
-  built with different ones starts over. A refused copy leaves an empty `<key>.original` file, so a
+  built with different ones starts over, except one built by recipe 2 and otherwise the same: it keeps every
+  copy but those of CMPR textures with see-through texels, which are made anew (about 230 copies, two or
+  three minutes). A refused copy leaves an empty `<key>.original` file, so a
   repeated build does not upscale it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, at most 96 MB a frame,
@@ -766,16 +773,27 @@ usual.
   player looks (both grips held a second, or the launcher's Recenter). Each eye's resolution is the
   runtime's recommendation (`auto`) or a fixed size from the common per-eye sizes.
 - **The room** (`crates/render/src/room.rs`): one of the seven world maps or Starship Mario, read
-  from the player's copy of the game, lit with the stage's own lights, animated as the game
-  animates them, and drawn as GX commands into a command stream of its own (so the HD texture
-  pack applies). On a world map the seat is down among the map, above its routes and below the
-  miniature galaxies, every galaxy shown open; on Starship Mario it is on the deck at the helm,
-  in front of the wheel. The room's stream starts from zeroed XF memory, so
-  `sb4_j3d::feed::Picture::begin` loads the identity texture and post-transform matrices
-  (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's `GXInit` would. World 3's star bands are half
-  bands made for a camera facing one way, so a copy turned round the bands' own upright axis
-  closes them behind the seat. A new room is read on a thread of its own, one at a time, and the
-  old one stays until it is ready.
+  from the player's copy of the game, lit with the stage's own lights, animated as the game animates
+  them, and drawn as GX commands into a command stream of its own (so the HD texture pack applies).
+  On a world map the seat is down among the map, above its routes and below the miniature galaxies,
+  every galaxy shown open; on Starship Mario it is on the deck at the helm, in front of the wheel.
+  The room's stream starts from zeroed XF memory, so `sb4_j3d::feed::Picture::begin` loads the
+  identity texture and post-transform matrices (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's
+  `GXInit` would. On a world map the scenery all round is `WorldMapNNSky`: the world's suns, planets
+  and galaxies as the game sets them round Starship Mario while the ship is in that world, made to
+  be looked at in every direction from the middle (the Starship theme uses World 1's). The map
+  screen's own backdrop (`WorldMapNNModel` under the stars of `VR_GrandGalaxy`) is the same scenery
+  built as a stage set for the map's camera, far off and facing one way: from a seat among the
+  routes its textures are stretched into streaks, its sheets of cloud and bands of stars end in
+  straight cuts behind the seat, and its largest pieces (World 6's black hole, World 4's swirl) fill
+  the view. The room first drew both: everything was there twice, and two shells of deep space at
+  almost one distance flickered against each other as the head moved. The room's textures get every
+  mip level down to one texel as they are uploaded, and its draws blend between them: the game shows
+  most of them at one size and stores no smaller levels, and from a seat that turns, a sky's stars
+  or clouds drawn smaller than their texels sparkled. Textures with painted mip levels are left as
+  the game samples them; an HD copy has only the levels its pack file holds, down to the original's
+  size. A new room is read on a thread of its own, one at a time, and the old one stays until it is
+  ready.
 - **Controls**: the headset's controllers are a Wii Remote (right hand, pointing at the screen)
   and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
   controller points whenever it aims at the screen, and the mouse or right stick points otherwise
@@ -796,5 +814,10 @@ usual.
   everything else in it; an open launcher takes them in rather than writing its own back.
 - **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
   headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
+  `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>]]]` sets the turn
+  between pictures, the time between them, the first turn and how far the eye looks up (small
+  turns close together show what flickers as the head moves);
+  `SB4_ROOM_LIST=<theme> cargo test -p sb4-render lists_a_themes_shapes -- --ignored --nocapture`
+  lists a theme's sky and backdrop shape by shape, with where each lies as seen from the seat;
   `SB4_VR_TRACE=<first>-<last>` traces the room's own frames in that range; `SB4_VR_MENU=1` opens
   the VR options at the start, for frame dumps.

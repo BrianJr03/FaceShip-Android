@@ -81,17 +81,46 @@ impl Drop for App {
 /// Development aid, `SB4_VR_PREVIEW=<theme>` with `--dump-frames`: with no headset, the
 /// theater room is drawn every two seconds as the left eye would see it from the seat, turned
 /// 30° further each time, and written out as `room-NNNNNN.png` beside the frame dumps.
+/// `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>]]]` sets the
+/// turn between pictures, the time between them, the first picture's turn and how far the eye
+/// looks up: small steps close together show what flickers as the head moves.
 struct Preview {
     room: crate::room::Room,
     next: Instant,
     turns: u32,
+    step: PreviewStep,
+}
+
+/// How the preview's pictures follow one another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PreviewStep {
+    turn_degrees: f32,
+    every: Duration,
+    first_degrees: f32,
+    pitch_degrees: f32,
+}
+
+impl PreviewStep {
+    const DEFAULT: PreviewStep = PreviewStep { turn_degrees: 30.0, every: Duration::from_secs(2), first_degrees: 0.0, pitch_degrees: -10.0 };
+
+    /// From `SB4_VR_PREVIEW_STEP`'s text; what is left out or unreadable keeps its default.
+    fn parse(text: &str) -> PreviewStep {
+        let mut parts = text.split(',').map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
+        let mut next = || parts.next().flatten();
+        let d = Self::DEFAULT;
+        // Turns within ten times round: beyond that the sum of many steps is no angle any more.
+        let turn = |degrees: f32| degrees.clamp(-3600.0, 3600.0);
+        PreviewStep {
+            turn_degrees: next().map_or(d.turn_degrees, turn),
+            every: next().map_or(d.every, |ms| Duration::from_millis(ms.clamp(0.0, 60_000.0) as u64)),
+            first_degrees: next().map_or(d.first_degrees, turn),
+            pitch_degrees: next().unwrap_or(d.pitch_degrees).clamp(-89.0, 89.0),
+        }
+    }
 }
 
 impl Preview {
-    const EVERY: Duration = Duration::from_secs(2);
     const SIZE: (u32, u32) = (1600, 900);
-    const TURN_DEGREES: f32 = 30.0;
-    const PITCH_DEGREES: f32 = -10.0;
     const HALF_WIDE_DEGREES: f32 = 50.0;
 
     fn from_env(options: &Options, renderer: &mut Renderer) -> Option<Preview> {
@@ -101,13 +130,14 @@ impl Preview {
             return None;
         }
         eprintln!("[vr-preview] drawing the {} theme", theme.label());
-        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone()), next: Instant::now(), turns: 0 })
+        let step = std::env::var("SB4_VR_PREVIEW_STEP").map_or(PreviewStep::DEFAULT, |text| PreviewStep::parse(&text));
+        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone()), next: Instant::now(), turns: 0, step })
     }
 
     /// The left eye at the seat, turned `turns` steps to the left and looking a little down.
-    fn view(turns: u32) -> sb4_xr::View {
-        let yaw = (turns as f32 * Self::TURN_DEGREES).to_radians();
-        let pitch = Self::PITCH_DEGREES.to_radians();
+    fn view(turns: u32, step: &PreviewStep) -> sb4_xr::View {
+        let yaw = (step.first_degrees + turns as f32 * step.turn_degrees).to_radians();
+        let pitch = step.pitch_degrees.to_radians();
         let (sy, cy) = (yaw / 2.0).sin_cos();
         let (sp, cp) = (pitch / 2.0).sin_cos();
         let half_wide = Self::HALF_WIDE_DEGREES.to_radians();
@@ -585,10 +615,10 @@ impl App {
         if now < preview.next {
             return;
         }
-        preview.next = now + Preview::EVERY;
+        preview.next = now + preview.step.every;
         // Every frame the room makes is drawn: it carries the textures and models it uses
         // first, which it does not send again.
-        let Some(frame) = preview.room.frame(&Preview::view(preview.turns), self.renderer.eye_units(), now) else { return };
+        let Some(frame) = preview.room.frame(&Preview::view(preview.turns, &preview.step), self.renderer.eye_units(), now) else { return };
         if preview.room.ready() {
             preview.turns += 1;
         }
@@ -1304,5 +1334,28 @@ fn accent(hwnd: HWND) {
             &border as *const _ as *const _,
             std::mem::size_of_val(&border) as u32,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_step_reads_what_is_given_and_keeps_the_rest() {
+        let d = PreviewStep::DEFAULT;
+        assert_eq!(PreviewStep::parse(""), d);
+        assert_eq!(PreviewStep::parse("nonsense"), d);
+        assert_eq!(PreviewStep::parse("0.05"), PreviewStep { turn_degrees: 0.05, ..d });
+        let all = PreviewStep::parse(" 0.1, 50 ,120,15");
+        assert_eq!(all, PreviewStep { turn_degrees: 0.1, every: Duration::from_millis(50), first_degrees: 120.0, pitch_degrees: 15.0 });
+        // An unreadable part keeps its default; the ones after it are still read.
+        assert_eq!(PreviewStep::parse("x,100"), PreviewStep { every: Duration::from_millis(100), ..d });
+        // Straight up or down has no turn to show.
+        assert_eq!(PreviewStep::parse("1,1,0,500").pitch_degrees, 89.0);
+        assert_eq!(PreviewStep::parse("inf,-5").every, Duration::ZERO);
+        assert_eq!(PreviewStep::parse("inf,-5").turn_degrees, d.turn_degrees);
+        assert_eq!(PreviewStep::parse("3e38,40,-3e38").turn_degrees, 3600.0);
+        assert_eq!(PreviewStep::parse("3e38,40,-3e38").first_degrees, -3600.0);
     }
 }

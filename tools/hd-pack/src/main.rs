@@ -391,6 +391,10 @@ fn build(args: &[String]) -> Result<(), String> {
     let set = models::Set { surface: find(&model_id)?, drawn: find(&drawn_id)?, alpha: find(&alpha_id)? };
     let pack_dir = Path::new(&pack_dir);
     let mut found = scan::scan(&root);
+    // A pack built before see-through texels kept their colour keeps every copy but theirs.
+    if let Some(removed @ 1..) = pack::carry_over(&found, pack_dir, &set)? {
+        eprintln!("[hd-pack] {removed} copies are made anew (their see-through texels were painted black); the rest of the pack is kept");
+    }
     keep_only(&mut found, &only);
     found.truncate(limit);
     // Up to date: finished for these models with every texture there.

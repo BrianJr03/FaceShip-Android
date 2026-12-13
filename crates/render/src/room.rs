@@ -2,7 +2,7 @@
 //! drawn from the game's own models, textures and animations.
 //!
 //! The models are read from the player's copy of the game (its `files` folder) and placed as
-//! the game places them: a world map's backdrop and skies, its routes, and its galaxies'
+//! the game places them: a world's scenery all round, its map's routes, and its galaxies'
 //! miniatures on the map's points, from the map's own tables, every galaxy shown open; or the
 //! Starship with its parts, seen from its deck. Each model is lit with the game's own light set
 //! for its kind, from the stage's light data. Each eye's picture is written as GX commands into
@@ -59,7 +59,7 @@ struct Loaded {
 enum LightKind {
     /// The picture's own light: the skies, which the game does not light.
     Own,
-    /// Planets, and the world maps' backdrops and galaxies.
+    /// Planets, and the world maps' routes and galaxies.
     Planet,
     /// Objects and characters.
     Strong,
@@ -93,8 +93,6 @@ struct Piece {
     world: Mtx,
     sky: bool,
     light: LightKind,
-    /// Shapes never drawn here, whatever the model's animations say.
-    hidden: Vec<u16>,
 }
 
 /// What a room is made of, read from the game's files.
@@ -131,6 +129,8 @@ pub struct Room {
     half: usize,
     started: Instant,
     commands: Vec<u8>,
+    /// The room's textures whose mip levels are painted (see [`with_small_levels`]).
+    painted: HashSet<u64>,
 }
 
 impl Room {
@@ -162,6 +162,7 @@ impl Room {
             half: 0,
             started: Instant::now(),
             commands: Vec::new(),
+            painted: HashSet::new(),
         };
         room.load(theme);
         room
@@ -273,7 +274,6 @@ impl Room {
                     None => Vec::new(),
                 };
                 hidden.clear();
-                hidden.extend_from_slice(&piece.hidden);
                 if let Some(visibility) = &loaded.visibility {
                     hidden.extend(visibility.hidden(frame_no));
                 }
@@ -299,9 +299,97 @@ impl Room {
             frame = Some(f);
         }
         let mut frame = frame?;
+        with_small_levels(&mut frame, &mut self.painted);
         namespace(&mut frame);
         Some(frame)
     }
+}
+
+/// The highest level of detail a room's texture is sampled down to: past any texture's last.
+const SMALLEST_LEVEL: u32 = 10 * 16;
+
+/// Gives a room frame's textures every mip level down to one texel, and has its draws use
+/// them, blending between levels.
+///
+/// The game draws most of these textures at one size, from a camera that keeps its distance, and
+/// stores many with no smaller levels. The room shows them from a seat that turns and leans, a
+/// sky's stars or clouds far smaller than their texels: without smaller levels they
+/// sparkle with every movement of the head. Textures whose levels are painted (to fade with
+/// distance) are left as the game samples them; `painted` remembers which those are.
+fn with_small_levels(frame: &mut Frame, painted: &mut HashSet<u64>) {
+    for id in &frame.evictions {
+        painted.remove(id);
+    }
+    for upload in &mut frame.uploads {
+        if upload.painted_mips != Default::default() {
+            painted.insert(upload.id);
+            continue;
+        }
+        painted.remove(&upload.id);
+        add_small_levels(upload);
+    }
+    for command in &mut frame.commands {
+        let Command::Draw(draw) = command else { continue };
+        for t in draw.textures.iter_mut().filter(|t| t.id != 0 && !painted.contains(&t.id)) {
+            t.sampler = small_levels_sampler(t.sampler);
+        }
+    }
+}
+
+/// A sampler word that reads every level a texture has, blending between them, where the
+/// game's read one level or stopped at the game's smallest. Point-sampled textures stay so.
+fn small_levels_sampler(word: u32) -> u32 {
+    use sb4_gx::frame::sampler;
+    if !sampler::min_linear(word) {
+        return word;
+    }
+    // Linear between mips (mode 2), from the largest level to the smallest.
+    (word & !(3 << 5) & !(0xFF << 16) & !(0xFF << 24)) | 2 << 5 | SMALLEST_LEVEL << 16
+}
+
+/// Adds the levels a texture upload lacks, each half the one before, down to one texel. Colour
+/// is weighted by alpha, so see-through texels do not darken what is beside them; except in a
+/// texture whose every texel has one value for colour and alpha alike (the intensity formats),
+/// where alpha is brightness, not cover, and weighting by it would keep a faint star or glow at
+/// full brightness however small it is drawn.
+fn add_small_levels(upload: &mut sb4_gx::frame::TextureUpload) {
+    let intensity = upload.rgba.chunks_exact(4).all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3]);
+    let size = |level: u32| ((upload.width >> level).max(1) as usize, (upload.height >> level).max(1) as usize);
+    let levels = upload.levels.max(1);
+    let mut start: usize = (0..levels - 1).map(|l| size(l).0 * size(l).1 * 4).sum();
+    let (mut w, mut h) = size(levels - 1);
+    if upload.rgba.len() != start + w * h * 4 {
+        return;
+    }
+    let mut level = levels;
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = Vec::with_capacity(nw * nh * 4);
+        for y in 0..nh {
+            for x in 0..nw {
+                let (mut sum, mut weighted) = ([0u32; 4], [0u32; 3]);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (sx, sy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                    let p = &upload.rgba[start + (sy * w + sx) * 4..][..4];
+                    for c in 0..4 {
+                        sum[c] += p[c] as u32;
+                    }
+                    for c in 0..3 {
+                        weighted[c] += p[c] as u32 * p[3] as u32;
+                    }
+                }
+                for c in 0..3 {
+                    next.push(if sum[3] > 0 && !intensity { ((weighted[c] + sum[3] / 2) / sum[3]) as u8 } else { ((sum[c] + 2) / 4) as u8 });
+                }
+                next.push(((sum[3] + 2) / 4) as u8);
+            }
+        }
+        start += w * h * 4;
+        upload.rgba.extend_from_slice(&next);
+        (w, h) = (nw, nh);
+        level += 1;
+    }
+    upload.levels = level;
 }
 
 /// Marks every id in a room frame with [`ROOM_IDS`].
@@ -364,14 +452,6 @@ const WORLD_SEAT_BACK: f32 = 4_000.0;
 /// the player's marker floats as high.
 const MINIATURE_LIFT: f32 = 2_500.0;
 
-/// The world maps' backdrop shapes the game shows only while a world is being entered.
-const WORLD_HIDDEN_MATERIALS: [&str; 1] = ["XEnterLightMat_v"];
-
-/// Backdrop bands that go only half way round, in front of the map (all the game's camera ever
-/// sees), whose cut ends a seat that looks every way would see: a second copy of them, turned
-/// round, closes the ring. World 3's star bands are half cylinders ending at the map's middle.
-const WORLD_HALF_BANDS: [(u8, &[&str]); 1] = [(3, &["StarMat01_v", "StarMat02_v"])];
-
 /// The route models are a strip 1000 units long down +X.
 const ROUTE_LINE_LENGTH: f32 = 1000.0;
 
@@ -401,7 +481,7 @@ fn read_scene(files: &Path, theme: VrTheme) -> Result<Scene, String> {
 }
 
 fn piece(loaded: usize, world: Mtx, light: LightKind) -> Piece {
-    Piece { loaded, world, sky: false, light, hidden: Vec::new() }
+    Piece { loaded, world, sky: false, light }
 }
 
 /// Places a model, unturned, at `at`.
@@ -412,33 +492,22 @@ fn place(reader: &mut Reader, pieces: &mut Vec<Piece>, name: &str, anims: Anims,
     }
 }
 
-/// A world map: its skies round everything, its backdrop, its routes and points, the parts on
-/// them, the galaxies' miniatures (every one shown, and open) and the player's marker at the
-/// start. Gives the seat.
+/// A world map as the room shows it: the world's scenery all round, the map's routes and
+/// points, the parts on them, the galaxies' miniatures (every one shown, and open) and the
+/// player's marker at the start. Gives the seat.
+///
+/// The scenery is `WorldMapNNSky`: the world's suns, planets and galaxies as the game sets them
+/// round Starship Mario while the ship is in that world, made to be looked at in every direction
+/// from the middle. The map screen's own backdrop (`WorldMapNNModel` under the stars of
+/// `VR_GrandGalaxy`) is the same scenery built as a stage set for the map's camera, far off and
+/// facing one way: from a seat among the routes its textures are stretched into streaks, its
+/// sheets of cloud and bands of stars end in straight cuts behind the seat, and its largest
+/// pieces fill the view. Drawn together, as the room first drew them, the two put everything
+/// there twice and laid two shells of deep space at almost one distance, which flickered against
+/// each other as the head moved.
 fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result<[f32; 3], String> {
-    for name in ["VR_GrandGalaxy", &*format!("WorldMap{world:02}Sky")] {
-        if let Ok(loaded) = reader.load(name) {
-            pieces.push(Piece { sky: true, ..piece(loaded, math::IDENTITY, LightKind::Own) });
-        }
-    }
-    let backdrop = reader.load(&format!("WorldMap{world:02}Model"))?;
-    let model = &reader.loaded[backdrop].model;
-    let hidden = shapes_of(model, &WORLD_HIDDEN_MATERIALS);
-    pieces.push(Piece { hidden, ..piece(backdrop, math::IDENTITY, LightKind::Planet) });
-    if let Some((_, bands)) = WORLD_HALF_BANDS.iter().find(|(w, _)| *w == world) {
-        let bands = shapes_of(model, bands);
-        let hidden = (0..model.shapes.len() as u16).filter(|s| !bands.contains(s)).collect();
-        // Turned round the bands' own upright axis: the middle of their joint's space, wherever
-        // that joint puts it in the map.
-        let joint = bands
-            .first()
-            .and_then(|&s| model.shapes[s as usize].packets.first())
-            .and_then(|p| p.slots.first().copied().flatten())
-            .and_then(|d| model.draw_matrix_values(&model.world_matrices(&model.rest_pose())).get(d as usize).copied())
-            .unwrap_or(math::IDENTITY);
-        let turned = math::mul(&math::mul(&joint, &math::rotation_y(std::f32::consts::PI)), &math::inverse(&joint).unwrap_or(math::IDENTITY));
-        pieces.push(Piece { hidden, ..piece(backdrop, turned, LightKind::Planet) });
-    }
+    let scenery = reader.load(&format!("WorldMap{world:02}Sky"))?;
+    pieces.push(Piece { sky: true, ..piece(scenery, math::IDENTITY, LightKind::Own) });
 
     let map = reader.archive(&format!("WorldMap{world:02}"))?;
     let points = map_points(&map);
@@ -537,15 +606,6 @@ fn read_ship(reader: &mut Reader, pieces: &mut Vec<Piece>) -> Result<(), String>
         }
     }
     Ok(())
-}
-
-/// The shapes drawn with any of the named materials.
-fn shapes_of(model: &Model, materials: &[&str]) -> Vec<u16> {
-    let wanted: Vec<u16> = materials.iter().filter_map(|m| model.material(m)).map(|m| m as u16).collect();
-    let mut shapes: Vec<u16> = model.draws.iter().filter(|(_, m)| wanted.contains(m)).map(|&(s, _)| s).collect();
-    shapes.sort_unstable();
-    shapes.dedup();
-    shapes
 }
 
 /// The animations a model is shown with. Each names a file in the model's archive without its
@@ -766,7 +826,7 @@ mod tests {
     /// pass without looking when they are not there.
     fn game_files() -> Option<PathBuf> {
         let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/files");
-        files.join("ObjectData/WorldMap01Model.arc").exists().then_some(files)
+        files.join("ObjectData/WorldMap01Sky.arc").exists().then_some(files)
     }
 
     fn straight_ahead() -> sb4_xr::View {
@@ -790,7 +850,7 @@ mod tests {
                 assert!(set.is_some(), "{}: no {kind} light", theme.label());
             }
             if theme.world().is_some() {
-                // The backdrop, the seven galaxies' miniatures (some share one), and routes.
+                // The seven galaxies' miniatures (some share one), the routes and their points.
                 assert!(scene.pieces.len() - skies >= 8, "{}: {} pieces", theme.label(), scene.pieces.len());
                 let routes = scene.pieces.iter().filter(|p| scene.loaded[p.loaded].model.material("OpenMat_v").is_some()).count();
                 assert!(routes > 4, "{}: {routes} route pieces", theme.label());
@@ -822,34 +882,157 @@ mod tests {
         }
     }
 
+    /// Development aid: lists what a theme's sky and large models are made of, shape by shape, with
+    /// where each lies as seen from the seat (degrees to the right of straight ahead, degrees up,
+    /// distance in game units). `SB4_ROOM_LIST=<theme>` picks the theme:
+    /// `cargo test -p sb4-render lists_a_themes_shapes -- --ignored --nocapture`.
     #[test]
-    fn world_threes_half_star_bands_are_closed_by_a_turned_copy() {
+    #[ignore = "prints a listing; needs SB4_ROOM_LIST"]
+    fn lists_a_themes_shapes() {
         let Some(files) = game_files() else { return };
-        let mut reader = Reader { objects: files.join("ObjectData"), loaded: Vec::new(), keys: Vec::new() };
-        let mut pieces = Vec::new();
-        read_world(&mut reader, &mut pieces, 3).unwrap();
-        let backdrop = reader.keys.iter().position(|k| k.starts_with("WorldMap03Model")).expect("the backdrop");
-        let copies: Vec<&Piece> = pieces.iter().filter(|p| p.loaded == backdrop).collect();
-        assert_eq!(copies.len(), 2);
-        let model = &reader.loaded[backdrop].model;
-        let bands = shapes_of(model, &["StarMat01_v", "StarMat02_v"]);
-        assert_eq!(bands.len(), 2);
-        // The copy shows the bands alone, turned half round.
-        let shown: Vec<u16> = (0..model.shapes.len() as u16).filter(|s| !copies[1].hidden.contains(s)).collect();
-        assert_eq!(shown, bands);
-        // Each end of the turned copy lands on the other end of the bands as the map has them.
-        let joint = model.draw_matrix_values(&model.world_matrices(&model.rest_pose()))
-            [model.shapes[bands[0] as usize].packets[0].slots[0].unwrap() as usize];
-        for x in [211_475.0f32, -211_475.0] {
-            let end = math::transform(&math::mul(&copies[1].world, &joint), [x, 0.0, 0.0]);
-            let other = math::transform(&joint, [-x, 0.0, 0.0]);
-            assert!((0..3).all(|k| (end[k] - other[k]).abs() < 2.0), "{end:?} {other:?}");
+        let theme = VrTheme::from(std::env::var("SB4_ROOM_LIST").unwrap_or_default());
+        let scene = read_scene(&files, theme).unwrap();
+        println!("{}: seat {:?}, {} pieces", theme.label(), scene.seat, scene.pieces.len());
+        let mut listed = Vec::new();
+        for piece in &scene.pieces {
+            let model = &scene.loaded[piece.loaded].model;
+            // Skies and anything large; each model once, however often it is placed.
+            let large = model.shapes.iter().any(|s| (0..3).any(|k| s.bounds[1][k] - s.bounds[0][k] > 20_000.0));
+            if !(piece.sky || large) || listed.contains(&(piece.loaded, piece.world)) {
+                continue;
+            }
+            listed.push((piece.loaded, piece.world));
+            let draws = model.draw_matrix_values(&model.world_matrices(&model.rest_pose()));
+            println!("piece (sky {}, light {:?}), {} shapes, {} textures", piece.sky, piece.light, model.shapes.len(), model.textures.len());
+            for &(s, m) in &model.draws {
+                let (shape, material) = (&model.shapes[s as usize], &model.materials[m as usize]);
+                let joint = shape.packets.first().and_then(|p| p.slots.first().copied().flatten()).and_then(|d| draws.get(d as usize).copied()).unwrap_or(math::IDENTITY);
+                let to_room = math::mul(&piece.world, &joint);
+                let (mut az, mut el, mut dist) = ([f32::MAX, f32::MIN], [f32::MAX, f32::MIN], [f32::MAX, f32::MIN]);
+                for corner in 0..8 {
+                    let p = [0, 1, 2].map(|k| shape.bounds[(corner >> k) & 1][k]);
+                    let mut at = math::transform(&to_room, p);
+                    if !piece.sky {
+                        at = [at[0] - scene.seat[0], at[1] - scene.seat[1], at[2] - scene.seat[2]];
+                    }
+                    let flat = (at[0] * at[0] + at[2] * at[2]).sqrt();
+                    let (a, e, d) = (at[0].atan2(-at[2]).to_degrees(), at[1].atan2(flat).to_degrees(), (flat * flat + at[1] * at[1]).sqrt());
+                    az = [az[0].min(a), az[1].max(a)];
+                    el = [el[0].min(e), el[1].max(e)];
+                    dist = [dist[0].min(d), dist[1].max(d)];
+                }
+                let textures: Vec<&str> = material.textures.iter().flatten().filter_map(|&t| model.textures.get(t as usize)).map(|t| t.name.as_str()).collect();
+                println!(
+                    "  shape {s:3} {:<22} {} {:?} right {:5.0}..{:<5.0} up {:4.0}..{:<4.0} dist {:8.0}..{:<8.0} tex {:?}",
+                    material.name,
+                    if material.translucent { "blend " } else { "opaque" },
+                    shape.kind,
+                    az[0], az[1], el[0], el[1], dist[0], dist[1],
+                    textures
+                );
+            }
         }
-        // Other worlds have no copy.
-        let mut pieces = Vec::new();
-        read_world(&mut reader, &mut pieces, 1).unwrap();
-        let backdrop = reader.keys.iter().position(|k| k.starts_with("WorldMap01Model")).unwrap();
-        assert_eq!(pieces.iter().filter(|p| p.loaded == backdrop).count(), 1);
+    }
+
+    fn upload(width: u32, height: u32, levels: u32, rgba: Vec<u8>) -> sb4_gx::frame::TextureUpload {
+        sb4_gx::frame::TextureUpload { id: 7, width, height, levels, painted_mips: Default::default(), rgba, hd: None }
+    }
+
+    #[test]
+    fn small_levels_go_down_to_one_texel() {
+        // 4x2: one opaque red texel, the rest see-through black. Cover-weighted, the red stays red.
+        let mut texels = vec![0u8; 4 * 2 * 4];
+        texels[..4].copy_from_slice(&[200, 0, 0, 255]);
+        let mut up = upload(4, 2, 1, texels.clone());
+        add_small_levels(&mut up);
+        assert_eq!(up.levels, 3, "4x2, 2x1, 1x1");
+        assert_eq!(up.rgba.len(), (8 + 2 + 1) * 4);
+        assert_eq!(up.rgba[..32], texels[..], "the largest level is untouched");
+        assert_eq!(up.rgba[32..40], [200, 0, 0, 64, 0, 0, 0, 0]);
+        assert_eq!(up.rgba[40..44], [200, 0, 0, 32]);
+        // An intensity texture (one value for colour and alpha): a plain mean, so it fades.
+        let mut star = vec![0u8; 2 * 2 * 4];
+        star[..4].fill(255);
+        let mut up = upload(2, 2, 1, star);
+        add_small_levels(&mut up);
+        assert_eq!((up.levels, &up.rgba[16..]), (2, &[64u8, 64, 64, 64][..]));
+        // Levels the texture has are kept; only the missing ones are added.
+        let mut up = upload(4, 4, 2, [vec![10u8; 4 * 4 * 4], vec![90u8; 2 * 2 * 4]].concat());
+        add_small_levels(&mut up);
+        assert_eq!(up.levels, 3);
+        assert_eq!(up.rgba[64..80], [90u8; 16]);
+        assert_eq!(up.rgba[80..], [90u8; 4]);
+        // One texel already, or bytes that do not match the size: left alone.
+        let mut up = upload(1, 1, 1, vec![1, 2, 3, 4]);
+        add_small_levels(&mut up);
+        assert_eq!((up.levels, up.rgba.len()), (1, 4));
+        let mut up = upload(4, 4, 1, vec![0; 12]);
+        add_small_levels(&mut up);
+        assert_eq!((up.levels, up.rgba.len()), (1, 12));
+    }
+
+    #[test]
+    fn a_rooms_draws_blend_between_every_level_unless_point_sampled_or_painted() {
+        use sb4_gx::frame::sampler;
+        // Repeat and mirror, linear both ways, no mips, a bias, the game's one level.
+        let word = 1 | 2 << 2 | 1 << 4 | 1 << 7 | 0x12 << 8;
+        let all = small_levels_sampler(word);
+        assert_eq!((sampler::wrap_s(all), sampler::wrap_t(all), sampler::mag_linear(all), sampler::min_linear(all)), (1, 2, true, true));
+        assert_eq!((sampler::mip_mode(all), sampler::min_lod(all), sampler::max_lod(all)), (2, 0.0, 10.0));
+        assert_eq!(sampler::lod_bias(all), sampler::lod_bias(word));
+        // A texture the game stops at level 2 of, from level 1: the whole range now.
+        let limited = word | 1 << 5 | 0x20 << 16 | 0x10 << 24;
+        assert_eq!(small_levels_sampler(limited), all);
+        // Point-sampled: as the game has it.
+        let point = word & !(1 << 7);
+        assert_eq!(small_levels_sampler(point), point);
+
+        // In a frame: uploads get their levels and draws their sampler, but a texture with
+        // painted levels keeps both, also in later frames, until it is let go.
+        let mut painted = HashSet::new();
+        let mut frame = Frame::default();
+        let mut faded = upload(2, 2, 1, vec![9; 16]);
+        faded.id = 8;
+        faded.painted_mips.alpha = true;
+        frame.uploads = vec![upload(2, 2, 1, vec![9; 16]), faded];
+        with_small_levels(&mut frame, &mut painted);
+        assert_eq!((frame.uploads[0].levels, frame.uploads[1].levels), (2, 1));
+        assert!(painted.contains(&8) && !painted.contains(&7));
+        let mut later = Frame::default();
+        later.evictions = vec![8];
+        with_small_levels(&mut later, &mut painted);
+        assert!(painted.is_empty());
+    }
+
+    #[test]
+    fn a_world_room_has_the_worlds_scenery_once_and_all_round() {
+        let Some(files) = game_files() else { return };
+        for world in 1..=7u8 {
+            let mut reader = Reader { objects: files.join("ObjectData"), loaded: Vec::new(), keys: Vec::new() };
+            let mut pieces = Vec::new();
+            read_world(&mut reader, &mut pieces, world).unwrap();
+            let name = |p: &Piece| reader.keys[p.loaded].split(' ').next().unwrap().to_string();
+            // One piece of scenery, the one made to surround the viewer, and it follows the eye.
+            let skies: Vec<String> = pieces.iter().filter(|p| p.sky).map(name).collect();
+            assert_eq!(skies, [format!("WorldMap{world:02}Sky")], "world {world}");
+            // The map screen's stage set is not drawn with it: everything would be there twice.
+            for set in [format!("WorldMap{world:02}Model"), "VR_GrandGalaxy".to_string()] {
+                assert!(pieces.iter().all(|p| name(p) != set), "world {world} draws {set} too");
+            }
+            // It goes all the way round: some shape reaches behind the seat on both sides.
+            let model = &reader.loaded[pieces.iter().find(|p| p.sky).unwrap().loaded].model;
+            let draws = model.draw_matrix_values(&model.world_matrices(&model.rest_pose()));
+            let behind = |side: f32| {
+                model.shapes.iter().any(|shape| {
+                    let joint = shape.packets.first().and_then(|p| p.slots.first().copied().flatten()).and_then(|d| draws.get(d as usize).copied()).unwrap_or(math::IDENTITY);
+                    (0..8).any(|corner| {
+                        let at = math::transform(&joint, [0, 1, 2].map(|k| shape.bounds[(corner >> k) & 1][k]));
+                        at[2] > 10_000.0 && at[0] * side > 10_000.0
+                    })
+                })
+            };
+            assert!(behind(1.0) && behind(-1.0), "world {world}'s scenery does not reach behind the seat");
+        }
     }
 
     #[test]

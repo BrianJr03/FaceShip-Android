@@ -62,7 +62,7 @@ pub struct Kind {
     /// Alpha equals the intensity (I4, I8): one value per texel.
     pub intensity: bool,
     pub alpha: Alpha,
-    /// CMPR, whose transparent texels are black by definition.
+    /// CMPR, whose see-through texels keep a colour of their own (see [`filler`]).
     pub cmpr: bool,
     /// A font's glyph sheet in an intensity format: letter shapes the game draws as masks, some
     /// text styles turning their soft edges into outlines. Every channel goes through the
@@ -167,12 +167,21 @@ pub fn wrap_index(i: i64, n: i64, wrap: Wrap) -> i64 {
     }
 }
 
-/// Fills the colour of fully transparent texels from their opaque neighbours, so a network
-/// does not draw dark fringes from colours nobody sees.
+/// Whether a texel is filler: see-through and black. A CMPR block's see-through texel has the
+/// colour half-way between the block's two (see `sb4_gx::texture`), and a surface that ignores
+/// alpha shows it: many of the game's opaque textures have such texels, a one-texel border of
+/// them most often, in the surface's own colour. Painted black they show as dark lines wherever
+/// the texture repeats. Only a black one holds no colour of the picture's.
+pub fn filler(texel: &[u8]) -> bool {
+    texel[3] == 0 && texel[..3] == [0, 0, 0]
+}
+
+/// Fills the colour of filler texels (see [`filler`]) from their neighbours, so a network does
+/// not draw dark fringes from colours nobody sees. See-through texels with a colour keep it.
 fn bleed(img: &Rgba) -> Rgba {
     let (w, h) = (img.width as i64, img.height as i64);
     let mut out = img.clone();
-    let mut filled: Vec<bool> = img.pixels.chunks_exact(4).map(|p| p[3] != 0).collect();
+    let mut filled: Vec<bool> = img.pixels.chunks_exact(4).map(|p| !filler(p)).collect();
     if !filled.iter().any(|&f| f) {
         return out;
     }
@@ -377,7 +386,9 @@ impl Upscaler<'_> {
                     _ => to8(a[i]),
                 };
                 out[i * 4 + 3] = alpha;
-                if kind.cmpr && alpha == 0 {
+                // Filler stays black, as the game has it; a see-through texel with a colour
+                // keeps the colour drawn for it.
+                if kind.cmpr && alpha == 0 && filler(&img.at((i % ow) as u32 / s, (i / ow) as u32 / s)) {
                     out[i * 4..i * 4 + 3].fill(0);
                 }
             }
@@ -452,6 +463,29 @@ mod tests {
         // The same texture also held by a layout is drawn art, whichever copy the scan kept.
         let shared = ["ObjectData/Mario.arc:Mario.bdl (MarioEyeBall)".to_string(), "LayoutData/Face.arc:timg/Eye.tpl (Eye.tpl)".to_string()];
         assert!(kind_of(&model, &shared, &img).drawn);
+    }
+
+    #[test]
+    fn only_black_see_through_texels_are_filler() {
+        assert!(filler(&[0, 0, 0, 0]));
+        assert!(!filler(&[74, 170, 24, 0]), "a see-through texel with the surface's colour");
+        assert!(!filler(&[0, 0, 0, 255]), "opaque black");
+        assert!(!filler(&[0, 0, 0, 1]));
+    }
+
+    #[test]
+    fn bleeding_fills_filler_and_keeps_see_through_colours() {
+        // A row: opaque red, a see-through green (a colour of the picture's), three of filler.
+        let img = Rgba { width: 5, height: 1, pixels: vec![200, 0, 0, 255, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+        let out = bleed(&img);
+        assert_eq!(out.pixels[..8], img.pixels[..8], "what has a colour keeps it");
+        // The filler takes the colour beside it, texel by texel, and stays see-through.
+        for x in 2..5 {
+            assert_eq!(out.pixels[x * 4..x * 4 + 4], [0, 180, 0, 0], "texel {x}");
+        }
+        // Nothing but filler: nothing to spread.
+        let blank = Rgba { width: 2, height: 2, pixels: vec![0; 16] };
+        assert_eq!(bleed(&blank).pixels, blank.pixels);
     }
 
     #[test]

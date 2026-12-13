@@ -9,7 +9,7 @@
 //! needs [`crate::pack::RECIPE`] raised.
 
 use crate::pack::down2;
-use crate::upscale::{bilinear, wrap_index, Alpha, Kind, Rgba};
+use crate::upscale::{bilinear, filler, wrap_index, Alpha, Kind, Rgba};
 use sb4_assets::textures::Wrap;
 
 /// A copy that, at the original's size, differs from it by this much more than the original
@@ -210,14 +210,16 @@ pub fn true_to(original: &Rgba, copy: Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> R
     }
     let add = magnify(&add, w, h, wrap);
     let mut out = copy;
-    for (p, d) in out.pixels.chunks_exact_mut(4).zip(add.chunks_exact(4)) {
+    for (i, (p, d)) in out.pixels.chunks_exact_mut(4).zip(add.chunks_exact(4)).enumerate() {
         if p[3] == 0 && !fix_alpha {
             continue;
         }
         for c in 0..4 {
             p[c] = (p[c] as f32 + d[c]).round().clamp(0.0, 255.0) as u8;
         }
-        if kind.cmpr && p[3] == 0 {
+        // A texel made see-through over the original's filler is black, as the game has it.
+        let under = ((i / (w * 4)) / 4 * w + (i % (w * 4)) / 4) * 4;
+        if kind.cmpr && p[3] == 0 && filler(&original.pixels[under..under + 4]) {
             p[..3].fill(0);
         }
     }
@@ -384,6 +386,35 @@ mod tests {
             for x in 40..64 {
                 let i = (y * 64 + x) * 4;
                 assert_eq!(out.pixels[i..i + 4], copy.pixels[i..i + 4], "at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_filler_is_black_under_a_texel_made_see_through() {
+        // Smooth alpha over CMPR, all of it see-through: the left half green (a colour of the
+        // picture's), the right half filler. The copy has a colour on both halves.
+        let mut original = flat(8, 8, [0, 0, 0, 0]);
+        let mut copy = flat(32, 32, [6, 6, 6, 0]);
+        for y in 0..8 {
+            for x in 0..4 {
+                original.pixels[(y * 8 + x) * 4..][..4].copy_from_slice(&[74, 170, 24, 0]);
+            }
+        }
+        for y in 0..32 {
+            for x in 0..16 {
+                copy.pixels[(y * 32 + x) * 4..][..4].copy_from_slice(&[70, 165, 28, 0]);
+            }
+        }
+        let kind = Kind { alpha: Alpha::Smooth, cmpr: true, ..OPAQUE };
+        let out = true_to(&original, copy, kind, REPEAT).unwrap();
+        for (i, p) in out.pixels.chunks_exact(4).enumerate() {
+            let (x, y) = (i % 32, i / 32);
+            assert_eq!(p[3], 0);
+            if x < 16 {
+                assert_eq!(p[..3], [70, 165, 28], "the colour under a see-through texel changed at {x},{y}");
+            } else {
+                assert_eq!(p[..3], [0, 0, 0], "filler kept a colour at {x},{y}");
             }
         }
     }

@@ -21,7 +21,11 @@ const STAMP: &str = "build.txt";
 /// `sb4_hd::PACK_VERSION`.)
 /// 2: transparency and font glyph sheets through their own network; drawn art's colour through
 /// the faithful one; a refused copy gives way to the other colour network's.
-pub const RECIPE: u32 = 2;
+/// 3: a see-through CMPR texel that has a colour keeps it (see [`upscale::filler`]); before,
+/// every one was painted black, which showed as dark lines where such a texture repeats on a
+/// surface that ignores alpha. Only those textures' copies differ from recipe 2's (see
+/// [`carry_over`]).
+pub const RECIPE: u32 = 3;
 
 /// A mip level differing from the box-filtered largest level by more than this (mean absolute
 /// difference per channel, 0-255) was drawn by hand, and is kept as it is.
@@ -203,6 +207,47 @@ pub fn stamp(models: &Set) -> String {
     text + &format!("grainier = {}\nfidelity = \"{}\"\n", upscale::GRAINIER, fidelity::settings())
 }
 
+/// What `build.txt` holds for a pack built the same way by recipe `recipe`.
+fn stamp_of_recipe(models: &Set, recipe: u32) -> String {
+    stamp(models).replacen(&format!("recipe = {RECIPE}\n"), &format!("recipe = {recipe}\n"), 1)
+}
+
+/// Whether recipe 3 makes this texture's copy differently from recipe 2: CMPR textures with
+/// see-through texels, and no others.
+pub fn remade_since_recipe_2(t: &GameTexture) -> bool {
+    t.format == sb4_gx::texture::format::CMPR && upscale::decode_level(t, 0).pixels.chunks_exact(4).any(|p| p[3] == 0)
+}
+
+/// Brings a pack built by recipe 2, otherwise the same way, up to this recipe without starting
+/// over: the copies the recipe makes differently are removed, to be made anew by the build that
+/// follows, and every other copy stays. `found` is every texture in the game, whatever part of
+/// them that build is for. Gives how many copies were removed, or None when the pack is not such
+/// a pack (the build then keeps it or starts it over as before).
+pub fn carry_over(found: &[Found], pack: &Path, models: &Set) -> Result<Option<usize>, String> {
+    let stamp_path = pack.join(STAMP);
+    let current = std::fs::read_to_string(&stamp_path).unwrap_or_default();
+    if RECIPE != 3 || current.is_empty() || current != stamp_of_recipe(models, 2) {
+        return Ok(None);
+    }
+    // The manifest goes first: without it the pack counts as unfinished until the build ends.
+    let manifest = pack.join(sb4_hd::MANIFEST);
+    if manifest.is_file() {
+        std::fs::remove_file(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    }
+    let mut removed = 0;
+    for f in found.iter().filter(|f| remade_since_recipe_2(&f.texture)) {
+        for path in [file_for(pack, f.key), left_out_marker(pack, f.key)] {
+            if path.is_file() {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                removed += 1;
+            }
+        }
+    }
+    // The stamp last: stopped before it, the next build does this again.
+    std::fs::write(&stamp_path, stamp(models)).map_err(|e| format!("{}: {e}", stamp_path.display()))?;
+    Ok(Some(removed))
+}
+
 /// The layout version in a pack folder's `build.txt`, if any.
 pub fn built_version(pack: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(pack.join(STAMP)).ok()?;
@@ -327,6 +372,85 @@ mod tests {
         // Odd sizes repeat the last column.
         let img = Rgba { width: 3, height: 1, pixels: [10u8, 10, 10, 255].repeat(3) };
         assert_eq!(down2(&img).width, 1);
+    }
+
+    /// An 8x8 CMPR texture of one colour; with `see_through`, its first texel is see-through.
+    fn cmpr(see_through: bool, shade: u8) -> GameTexture {
+        // Four sub-blocks of two equal colours: index 0 is the colour, index 3 see-through.
+        let mut data = Vec::new();
+        for _ in 0..4 {
+            data.extend_from_slice(&[shade, 0x1F, shade, 0x1F, 0, 0, 0, 0]);
+        }
+        if see_through {
+            data[4] = 0b11_00_00_00;
+        }
+        GameTexture {
+            source: "ObjectData/Test.arc:Test.bdl".into(),
+            name: "Test".into(),
+            format: sb4_gx::texture::format::CMPR,
+            width: 8,
+            height: 8,
+            levels: 1,
+            wrap_s: sb4_assets::textures::Wrap::Repeat,
+            wrap_t: sb4_assets::textures::Wrap::Repeat,
+            data,
+            palette: None,
+        }
+    }
+
+    fn models() -> Set {
+        let find = |id| crate::models::find(id).unwrap();
+        Set { surface: find(crate::models::DEFAULT), drawn: find(crate::models::DEFAULT_DRAWN), alpha: find(crate::models::DEFAULT_ALPHA) }
+    }
+
+    #[test]
+    fn only_cmpr_textures_with_see_through_texels_are_remade() {
+        assert!(remade_since_recipe_2(&cmpr(true, 0x12)));
+        assert!(!remade_since_recipe_2(&cmpr(false, 0x12)));
+        // Another format's see-through texels were never painted black.
+        let mut other = cmpr(true, 0x12);
+        other.format = sb4_gx::texture::format::RGB5A3;
+        other.data = vec![0; 8 * 8 * 2];
+        assert!(!remade_since_recipe_2(&other));
+    }
+
+    #[test]
+    fn a_recipe_2_pack_keeps_every_copy_but_the_remade_ones() {
+        let pack = std::env::temp_dir().join(format!("sb4-hd-pack-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pack);
+        std::fs::create_dir_all(&pack).unwrap();
+        let models = models();
+        // Four textures: see-through with a copy, see-through left out, opaque with a copy,
+        // opaque left out.
+        let found: Vec<Found> = [(1u64, true), (2, true), (3, false), (4, false)]
+            .into_iter()
+            .map(|(key, clear)| Found { key, texture: cmpr(clear, key as u8), uses: Vec::new() })
+            .collect();
+        let write_all = |stamp_text: &str| {
+            for path in [file_for(&pack, 1), left_out_marker(&pack, 2), file_for(&pack, 3), left_out_marker(&pack, 4), pack.join(sb4_hd::MANIFEST)] {
+                std::fs::write(path, b"x").unwrap();
+            }
+            std::fs::write(pack.join(STAMP), stamp_text).unwrap();
+        };
+        let recipe_2 = stamp_of_recipe(&models, 2);
+        assert_ne!(recipe_2, stamp(&models));
+        write_all(&recipe_2);
+        assert_eq!(carry_over(&found, &pack, &models), Ok(Some(2)));
+        assert!(!file_for(&pack, 1).exists() && !left_out_marker(&pack, 2).exists(), "the see-through ones are made anew");
+        assert!(file_for(&pack, 3).exists() && left_out_marker(&pack, 4).exists(), "the others are kept");
+        assert!(!pack.join(sb4_hd::MANIFEST).exists(), "unfinished until the build ends");
+        assert_eq!(std::fs::read_to_string(pack.join(STAMP)).unwrap(), stamp(&models));
+        // Up to date: left alone.
+        std::fs::write(pack.join(sb4_hd::MANIFEST), b"x").unwrap();
+        assert_eq!(carry_over(&found, &pack, &models), Ok(None));
+        assert!(pack.join(sb4_hd::MANIFEST).exists());
+        // Built another way (other thresholds, say): not carried over; the build starts it over.
+        write_all(&recipe_2.replace("grainier = ", "grainier = 9"));
+        assert_eq!(carry_over(&found, &pack, &models), Ok(None));
+        assert!(file_for(&pack, 1).exists() && pack.join(sb4_hd::MANIFEST).exists());
+        // No pack yet.
+        let _ = std::fs::remove_dir_all(&pack);
+        assert_eq!(carry_over(&found, &pack, &models), Ok(None));
     }
 
     #[test]

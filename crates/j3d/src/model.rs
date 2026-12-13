@@ -53,6 +53,8 @@ pub struct Shape {
     pub packets: Vec<Packet>,
     /// The middle of its bounding box, in the space of its first matrix.
     pub center: [f32; 3],
+    /// The bounding box's least and greatest corners, in the same space.
+    pub bounds: [[f32; 3]; 2],
 }
 
 /// How a texture coordinate set is made.
@@ -388,6 +390,7 @@ impl Model {
                 attributes,
                 packets: shape_packets,
                 center: [0, 1, 2].map(|k| (min[k] + max[k]) / 2.0),
+                bounds: [min, max],
             });
         }
 
