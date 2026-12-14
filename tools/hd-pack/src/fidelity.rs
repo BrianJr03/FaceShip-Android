@@ -47,6 +47,58 @@ pub struct Measure {
     pub excess: f32,
     /// The original's fine detail as a share of all its variation (see [`spread`]).
     pub noise: f32,
+    /// How much of a cut-out shape the copy lost or filled (see [`shape_lost`]), 0-1.
+    pub shape: f32,
+    /// How much steeper the copy of a soft picture is than the picture (see [`hardened`]).
+    pub hard: f32,
+}
+
+/// Of a texture cut out by its alpha (all but solid or clear, and some of both), how much of the
+/// shape the copy changed: the texels it shows the other way round nearly whole, as a share of the
+/// solid or the clear ones, whichever are fewer. 0 for any other texture. A network that takes
+/// the thin bars of a grating for noise drops every other one, which the mean difference of the
+/// whole texture does not show.
+pub fn shape_lost(original: &Rgba, copy: &Rgba) -> f32 {
+    let small = down4(copy);
+    if (small.width, small.height) != (original.width, original.height) {
+        return 0.0;
+    }
+    let alpha = |img: &Rgba| img.pixels.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>();
+    let (from, to) = (alpha(original), alpha(&small));
+    let solid = from.iter().filter(|&&a| a >= 240).count();
+    let clear = from.iter().filter(|&&a| a <= 15).count();
+    if (solid + clear) * 100 < from.len() * 90 || solid.min(clear) * 100 < from.len() {
+        return 0.0;
+    }
+    let turned = from.iter().zip(&to).filter(|&(&a, &b)| a >= 240 && b < 64 || a <= 15 && b > 191).count();
+    turned as f32 / solid.min(clear) as f32
+}
+
+/// Of a soft picture (a glow, a highlight: no step between neighbouring texels over 90), how much
+/// steeper its copy's steepest place is: 1 for as soft, 4 where a ramp became an edge from one
+/// texel to the next. 0 for any other texture.
+pub fn hardened(original: &Rgba, copy: &Rgba) -> f32 {
+    let steepest = |img: &Rgba| {
+        let (w, h) = (img.width as usize, img.height as usize);
+        let mut steps = Vec::with_capacity(2 * w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let at = |x: usize, y: usize| &img.pixels[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                let step = |p: &[u8], q: &[u8]| (0..4).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0);
+                if x + 1 < w {
+                    steps.push(step(at(x, y), at(x + 1, y)));
+                }
+                if y + 1 < h {
+                    steps.push(step(at(x, y), at(x, y + 1)));
+                }
+            }
+        }
+        // (Not the very steepest few, which may be an odd texel.)
+        steps.sort_unstable();
+        steps.get(steps.len().saturating_sub(9)).copied().unwrap_or(0) as f32
+    };
+    let own = steepest(original);
+    if !(4.0..=90.0).contains(&own) { 0.0 } else { 4.0 * steepest(copy) / own }
 }
 
 /// The thresholds, as a pack's `build.txt` records them.
@@ -154,6 +206,8 @@ pub fn measure(original: &Rgba, copy: &Rgba, wrap: (Wrap, Wrap)) -> Measure {
         difference,
         excess: difference - mean_difference(original, &plain),
         noise: if spread > 0.0 { detail / spread } else { 0.0 },
+        shape: shape_lost(original, copy),
+        hard: hardened(original, copy),
     }
 }
 
@@ -459,6 +513,30 @@ mod tests {
                 assert!(red.abs_diff(100) <= 1, "{red} at {x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn a_grating_that_lost_its_bars_and_a_glow_made_hard_are_told() {
+        // Bars two texels wide, eight apart, and a copy without every other one.
+        let bars = |scale: u32, every: u32| {
+            let pixels = (0..(32 * scale) * (32 * scale)).flat_map(|i| {
+                let x = i % (32 * scale) / scale;
+                [90, 60, 30, if x % 8 < 2 && (x / 8) % every == 0 { 255 } else { 0 }]
+            });
+            Rgba { width: 32 * scale, height: 32 * scale, pixels: pixels.collect() }
+        };
+        assert_eq!(shape_lost(&bars(1, 1), &bars(4, 1)), 0.0);
+        assert!((shape_lost(&bars(1, 1), &bars(4, 2)) - 0.5).abs() < 0.01);
+        assert_eq!(shape_lost(&flat(32, 32, [1, 2, 3, 255]), &flat(128, 128, [1, 2, 3, 255])), 0.0);
+        // A ramp, the same ramp drawn finer, and a step in its place.
+        let across = |scale: u32, at: &dyn Fn(f32) -> f32| {
+            let w = 32 * scale;
+            let pixels = (0..w * w).flat_map(|i| [at((i % w) as f32 / scale as f32) as u8; 4]);
+            Rgba { width: w, height: w, pixels: pixels.collect() }
+        };
+        let (ramp, step) = (|x: f32| 8.0 * x, |x: f32| if x < 16.0 { 60.0 } else { 190.0 });
+        assert!(hardened(&across(1, &ramp), &across(4, &ramp)) < 1.6);
+        assert!(hardened(&across(1, &ramp), &across(4, &step)) > 4.0);
     }
 
     #[test]

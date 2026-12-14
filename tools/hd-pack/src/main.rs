@@ -30,7 +30,7 @@ USAGE:
                          Resumes where an earlier build stopped; does nothing when up to date.
                          --limit and --only (file or texture names containing any of the texts)
                          build part of the pack, for trying things out
-  sb4-hd-pack audit <game-folder> [--pack <dir>] [--worst <n>] [--min-detail <0-255>] [--sheets <out-folder>] [--by-excess] [--spread] [--only <text,...>]
+  sb4-hd-pack audit <game-folder> [--pack <dir>] [--worst <n>] [--min-detail <0-255>] [--sheets <out-folder>] [--by-excess | --by-shape | --by-hardness] [--spread] [--only <text,...>]
                          Compare each HD copy, at the original's size, with the original, and list
                          the textures whose fine detail (grain, dither) it kept least, or with
                          --by-excess those it strayed from most; --sheets lays them out side by
@@ -232,7 +232,7 @@ fn audit_command(args: &[String]) -> Result<(), String> {
     let mut worst = 40usize;
     let mut min_detail = 2.0f32;
     let mut sheets: Option<String> = None;
-    let mut by_excess = false;
+    let mut by: Option<fn(&fidelity::Measure) -> f32> = None;
     let mut spread = false;
     let mut only: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
@@ -243,7 +243,9 @@ fn audit_command(args: &[String]) -> Result<(), String> {
             "--worst" => worst = value()?.parse().map_err(|_| "bad --worst")?,
             "--min-detail" => min_detail = value()?.parse().map_err(|_| "bad --min-detail")?,
             "--sheets" => sheets = Some(value()?),
-            "--by-excess" => by_excess = true,
+            "--by-excess" => by = Some(|m| m.excess),
+            "--by-shape" => by = Some(|m| m.shape),
+            "--by-hardness" => by = Some(|m| m.hard),
             "--spread" => spread = true,
             "--only" => only = only_texts(&value()?),
             other if !other.starts_with("--") && game.is_none() => game = Some(other.to_string()),
@@ -279,9 +281,9 @@ fn audit_command(args: &[String]) -> Result<(), String> {
         let n = audits.iter().filter(|a| (low..high).contains(&a.measure.excess)).count();
         eprintln!("  difference beyond plain magnification {low} to {high}: {n}");
     }
-    let mut ranked: Vec<&audit::Audit> = if by_excess {
+    let mut ranked: Vec<&audit::Audit> = if let Some(by) = by {
         let mut r: Vec<_> = audits.iter().collect();
-        r.sort_by(|a, b| b.measure.excess.total_cmp(&a.measure.excess));
+        r.sort_by(|a, b| by(&b.measure).total_cmp(&by(&a.measure)));
         r
     } else {
         let mut r: Vec<_> = audits.iter().filter(|a| a.measure.detail >= min_detail).collect();
@@ -307,8 +309,8 @@ fn audit_command(args: &[String]) -> Result<(), String> {
         let (f, m) = (&found[a.index], &a.measure);
         let t = &f.texture;
         println!(
-            "{:016x} {:7} kept {:.2} detail {:5.1} diff {:5.1} excess {:5.1} noise {:.2}  {}|{} fmt {} {}x{} wrap {:?}/{:?}",
-            f.key, verdict(m), m.kept, m.detail, m.difference, m.excess, m.noise, t.source, t.name, t.format, t.width, t.height, t.wrap_s, t.wrap_t
+            "{:016x} {:7} kept {:.2} detail {:5.1} diff {:5.1} excess {:5.1} noise {:.2} shape {:.2} hard {:4.1}  {}|{} fmt {} {}x{} wrap {:?}/{:?}",
+            f.key, verdict(m), m.kept, m.detail, m.difference, m.excess, m.noise, m.shape, m.hard, t.source, t.name, t.format, t.width, t.height, t.wrap_s, t.wrap_t
         );
     }
     if let Some(out) = sheets {

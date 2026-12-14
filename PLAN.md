@@ -413,9 +413,16 @@ archives), 3,412 distinct ones, 58.3 million texels.
   interface icons whose only fault was a soft dark edge drawn as a hard black outline were taken
   off the list at the user's word: the copy is the sharper picture. One texture is listed from the
   game rather than the sheets: a miniature's water effect, whose copy looked fair but whose sharper
-  lines changed the patches the game makes by laying two moving copies of it over each other. The
-  list has 266 textures: 214 left out, 52 made by the other network. A change to the list reaches a
-  finished pack with the next build.
+  lines changed the patches the game makes by laying two moving copies of it over each other. A
+  third review drew recorded frames of every level with and without the pack (see *Checking
+  pictures against the console's*) and looked through every reflection, highlight and light map left: 42
+  more soft lights drawn as hard discs, rings or blobs, small in a picture that is faithful otherwise
+  (the shine on the glass of Bowser Jr.'s machines). `sb4-hd-pack audit --by-hardness` ranks soft
+  pictures by how much steeper the copy is, `--by-shape` cut-outs by how much of them the copy
+  lost. It also found gratings with every second bar gone: a copy is known by the largest level
+  alone, and three gratings have levels of their own below it in one model and others in another;
+  those keep the original. The list has 311 textures: 259 left out, 52 made by the other network. A
+  change to the list reaches a finished pack with the next build.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),

@@ -17,14 +17,24 @@
 # colour network and each new copy judged beside its original by two viewers, a third settling
 # the rows they disagreed on. A new copy two of them found fair is kept (`other`); the rest are
 # left out, with what was wrong with the second copy added to the note.
+#
+# Third review, 2026-12-14: what the second missed, found by drawing recorded frames of every
+# level with and without the pack, and by looking through every reflection, highlight and light
+# map that is left (the audit's `--by-hardness` ranks them): a small soft light in a picture that
+# is otherwise faithful is easy to overlook beside its original, and is magnified to a large part
+# of the surface that reflects it.
+001f7e08cdcc84b7 leave soft-to-hard whole major | BossStinkBugWing.arc Env03 | Blocks around a soft light drawn as hard patches.
 0161a4658b2231e9 other invented colour major | BellyDragonLv1Planet.arc RockPattern02 | Smooth stone replaced by a cellular blotchy pattern that is not in the original.
 01a8f3b4aa18b4d3 leave invented colour minor | Effect.arc IP2_mizutama1_ia | Concentric ripple lines added inside the sphere.
 0299a21b13071238 leave invented both minor | Rosetta.arc noise1 | Fine horizontal streaks added to a smooth noise texture. The other network's copy was found wrong too (soft noise made streaky; soft streaks lined).
 02a2cd8928b88d36 leave soft-to-hard both major | TakoHeiInk.arc noise | Soft noise became hard-edged cut-out blobs with invented dots in colour and alpha.
 0517a955194c48d4 other invented colour major | TwisterSanSlim.arc NewSandD | Soft sand turned into a hallucinated straw or fibre texture.
 051905e7f460100e leave invented alpha minor | Meister.arc MeisterHeadTopEnv | Glow got a hard core and a spurious streak.
+0554f0dd1b4df516 leave soft-to-hard highlight major | BombTimeAttackPlanet.arc TriPodPlanetEnvMapHiLight | Soft highlight in a reflection map redrawn as a ragged blob.
+060278b22895c4f5 leave soft-to-hard highlight major | YoshiFruit.arc FruitHilight | Soft highlight in a reflection map redrawn as a ragged blob.
 0610ac391aff0598 other invented colour minor | KoopaDemoChamber.arc KoopaSealRockB | Cellular blotch pattern added to the stone.
 06555376db378a90 leave seam both major | CloudAcrossValleyPlanet.arc RockPattern18_2 | Edge column and row differ from the rest, with dark border lines in alpha; the tile will show seams.
+067ba5d8df62345f leave soft-to-hard highlight major | BossStinkBug.arc Env01 | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 06d5ff8fa2b3eb2a other invented colour minor | BothSideLiftPlanet.arc SnowPattern00 | Cellular blotches added to smooth snow.
 06f9cd1bade28711 other invented colour minor | DandelionHillPlanet.arc TreeD | Added hatch lines across the tree rings.
 07c10331572d8fef leave soft-to-hard both major | MiniWorld01.arc GalaxyCloud05_64 | Soft wispy cloud turned into hard streaky shards, with invented detail in alpha.
@@ -45,16 +55,23 @@
 125488de5515e33f leave invented alpha minor | Pyudon.arc PyudonEnv2 | Soft highlight replaced by a bright noisy blotch.
 1380faac613f4821 other invented colour major | MemoryRoadTicoCollectField.arc Kw5_StoneTile01 | Soft stone replaced by invented cracks and cellular patches.
 138e64aaeeab613d leave soft-to-hard both minor | rv_cntrl_home_a.tpl rv_cntrl_home_a.tpl | Soft glowing house icon became a hard shape with a changed hole.
+15d6546b6d56f5b0 leave invented whole major | IceMeteor.arc IceRingRefLight | Soft facets of ice light replaced by grain and veins.
 1691728e1a2c51f0 leave invented both major | DemoKoopa.arc KoopaLipMask | Soft mask covered in invented fine cellular texture and streaks. The other network's copy was found wrong too (soft mask made hard and patterned; noisy invented pattern).
 16ddac009dda6611 leave soft-to-hard both minor | Effect.arc test_magic34 | Soft sparkle cloud turned into hard-edged speckle.
 177548b779d214a3 leave invented colour minor | GliderDossunRoadPlanet.arc ts_saku_01 | Hatch mesh pattern added to the fence texture. The other network's copy was found wrong too (weave on panels; weave).
+1776885e1ee926cd leave invented whole major | BigCake.arc GalaxyEnvCloud01_32 | Scratches and specks drawn into a soft reflection of an eye.
+17d98b5e8e49e3d4 leave soft-to-hard edge major | MonteStatue.arc MonteStatueEnv | Soft rim drawn as a hard edge with a light halo.
 1b244b7e3c4bb354 leave outline both major | Effect.arc mr_thunder_04_ia | Hard white outline outlines added inside the lightning glow.
 1c13f0e5c43c01c5 leave soft-to-hard both major | Effect.arc mr_steam03_ia | Soft steam turned into hard speckled blobs.
+1f1b4517acb2bd10 leave soft-to-hard whole major | MiniDimensionBigCastleGalaxy.arc GroundStarHiLight2 | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 1ff673ca7da8fa01 leave soft-to-hard alpha minor | StarCreekPlanetWater.arc Fall | Soft waterfall alpha became harsh with streaky spikes.
 200636a6d832dff7 leave halo colour major | GalaxyInfoTexture.arc FlowerHighlandGalaxy.bti | Bright light fringes added around the fruits.
 20bd2034b13a5d30 leave soft-to-hard colour major | TwoLegs.arc SunEnvTwoLegs | Smooth environment map became hard-edged camouflage blobs.
+21ac7afc17591153 leave soft-to-hard whole major | SpotMarkLight.arc SignPole | Soft curtain of light redrawn with spikes.
 2329472eaadde3a3 leave soft-to-hard both minor | Effect.arc mr_ring05_i | Soft glowing ring became a hard double-line ring.
+23ec82c8c6e3c0a6 leave soft-to-hard highlight major | BellyDragon.arc TeethEnv | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 261e1be53369660c leave soft-to-hard colour minor | my_DialogWindow_c.tpl my_DialogWindow_c.tpl | Soft edge gradient became a hard dark rim line.
+26af3782b80e5ce5 leave soft-to-hard highlight major | KoopaJrRobotPod.arc KoopaJrRobotEnv2 | The second spot of light on the cockpit glass drawn as a hard disc; the first stays soft.
 27cd830168aec11c leave invented both major | Watermelon.arc WatermelonHiLight | Soft highlight covered in invented scratchy streak texture. The other network's copy was found wrong too (soft glow made streaky; soft made streaked).
 2979acfa4c3c762e leave soft-to-hard alpha minor | th_mnsIcon_a.tpl th_mnsIcon_a.tpl | Soft gradient band alpha turned into a hard flat band.
 298b84b1a68fbbbc leave alpha-edge both minor | Effect.arc mr_mizutama01_ia | Alpha edge hardened and a grey rim ring appeared on the sphere.
@@ -62,8 +79,10 @@
 2a88ae58d01db018 leave invented both minor | FountainBig.arc Fall | Soft spray gained scattered hard specks and ragged edges. The other network's copy was found wrong too (speckled soft shape; soft splash made speckled and hard).
 2b50354cff9eed53 other invented colour minor | GoroRockSwanpAcrossPlanet.arc SnowPattern05 | Added speckle grain that is not in the smooth original.
 2c106ae964ff5f61 leave invented alpha minor | MiniPlayerRocket.arc MiniLown01_32 | Smooth soft alpha gained harsh noise grain.
+2cda8191f93b7e9d leave soft-to-hard highlight minor | MiniTamakoroPlanetGalaxy.arc HightLight00 | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 2d86d3331b799344 leave soft-to-hard alpha major | MemoryRoadSky.arc ForestTop | Soft feathery tree/cloud alpha turned into hard spiky cut-out shapes.
 2d8901de65d1764d leave other both major | Effect.arc mr_iron01_ia | Small particle blob reshaped with ragged dark edge blobs, distorted outline and altered alpha silhouette.
+2e1783fac3261e8b leave soft-to-hard whole major | MagmaMeteor.arc IceBoilEdge | Blurred weave drawn as ragged patches.
 2e87cacd7a4cdcec leave halo colour minor | OtaRock.arc OtaRock.Facetga | Dark outline fringe and ragged edge added at the blue shape boundary.
 2f268032c69d03af leave invented colour major | Effect.arc mr_draw00_rgb565 | Smooth pastel gradient gained a dotted/dither crosshatch pattern that is not in the original.
 2fa97029755567a1 leave invented alpha minor | CaretakerLow.arc CaretakerSoot | Soft soot alpha gained hard vertical streaks and invented detail.
@@ -74,9 +93,11 @@
 3458e00bbb73ad55 leave seam both minor | CaveInPartsBig.arc Rust00_3 | Mismatched edge strip on the left of the colour and a black line on the right edge in alpha.
 3493b63e3f0ec037 leave invented both minor | DemoKoopaArm.arc KoopaRingMask | Invented ring/arc edges and streak lines in the metal mask. The other network's copy was found wrong too (mask lines streaked; mask gets lines).
 34f5ee0c99423b3d leave soft-to-hard both major | Effect.arc mr_feather01_i | Soft feather changed to hard-edged cut-out with ragged fringe and dark streaks.
+351b60ab20c4d17d leave soft-to-hard highlight major | SkateHolePlanet.arc RockStageEnv | Soft highlight in a reflection map redrawn as a ragged blob.
 394f9585c711498b other invented colour minor | MuimuiAttackPlanet.arc MAPBlrick01 | Invented dotted mesh pattern over smooth brick.
 3b88d846ac931319 leave invented both minor | MiniGoroRockGalaxy.arc NoiseMachine_32 | Invented diagonal hatching over the soft noise texture. The other network's copy was found wrong too (hatching added; hatch and lines).
 3bf4030781255a39 leave invented alpha minor | DemoTitlePlanet.arc PlanetA05_128 | Grainy hatching texture added to the smooth cloud alpha.
+3ccf75e7a11eb265 leave soft-to-hard highlight major | PeachBubbleCage.arc PeachBubbleCageEnv | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 3d67d8cfe3828afe leave soft-to-hard both minor | Effect.arc mr_steam01_i | Soft steam puff became hard-edged blobby cells.
 3e0e585ae679bdb9 other invented colour minor | DinoPackunBattlePlanetLow.arc RockALow | Smooth rock turned into cell-like blotches.
 3fc5b735f9c337b2 other invented colour minor | WorldMap05Model.arc WldMap05Galaxy | Many sharp white star dots invented in a soft nebula.
@@ -85,6 +106,7 @@
 40f7ccd4d7b5f26d leave soft-to-hard both minor | DarkSpaceStormSky.arc DarkStormThunder | Soft lightning glow turned into hard spiky star at the top with a sharp bolt.
 41420b721e3a161e leave invented both minor | DemoTitlePlanet.arc PlanetA01_128 | Invented cracks and grain in the soft cloud. The other network's copy was found wrong too (soft cloud made cracked; soft cloud hardened).
 4298acdfdd0414c7 other invented colour minor | GliderDownFallPlanet.arc Walltexture04_2 | Invented vertical streak lines in a smooth metal panel.
+431fdbdd1c8e5e2c leave soft-to-hard highlight minor | EarthenPipe.arc EPipe | Soft streak of light given rings along its length.
 43bf96de796b82b8 leave invented both minor | MyTitleSpace.tpl MyTitleSpace.tpl | Many extra hard stars invented in the soft space texture.
 452ece720a258d2b leave halo colour minor | OldFortressTopCover.arc KoopaMark01 | Grey fringe line added along the curved edge.
 45c617b9bfb030a9 leave invented both minor | FileSelectDataPlanet.arc SoilPattern01 | Fine noise grain added to smooth alpha and colour. The other network's copy was found wrong too (faint soft content made noisy; speckled noise on smooth).
@@ -103,6 +125,7 @@
 53039bbef3bb5ba4 leave other both major | Effect.arc zl2_hahen_02 | Same damage as the iron-fragment particle: ragged dark blobs along the edge and a changed alpha silhouette.
 54fcb53b4ef76d61 leave soft-to-hard alpha minor | MagmaMeteor.arc IceBoil | Soft ice-boil alpha clouds became harder-edged dark blobs and cut-outs.
 55112210fc4d896e leave halo colour major | BossStinkBugBomb.arc Env04 | A bright white ring/outline was added around the edge of the grey env sphere that is not in the original.
+55f4f2f76a864a0f leave soft-to-hard highlight minor | LightFruit.arc LightFruitEnv | Soft highlight in a reflection map redrawn as a ragged blob.
 56ad1320b567b209 leave text both minor | rv_cntrl_btn_d.tpl rv_cntrl_btn_d.tpl | The faint POWER label was made hard and merged/illegible, and outlines became harder.
 57acc315b32ab916 other invented colour major | DinoPackunBattlePlanet.arc StrawTop2 | Soft straw texture was rewritten into a hallucinated blotchy camouflage pattern with a clear colour shift (colour 13).
 59464a3f123fcaa3 leave seam colour minor | Note.arc note | A vertical line appears along the left edge of the gradient in the copy.
@@ -127,6 +150,8 @@
 654b7705f30b9a75 other invented colour minor | BigTreePlanet.arc BigTreeWoodC | Concentric wood-ring centre replaced with a swirly invented knot.
 659f1913cb6984a7 leave invented colour minor | DashYoshiTimerBridgeCometPartsA.arc RockComet000 | Soft rock texture gained invented sharp veins and scratches. The other network's copy was found wrong too (crosshatch; weave).
 6712344fc40dd91d leave invented both major | DinoPackun.arc DinoPackunHead_env | Streaky horizontal comb patterns and a dark bordered square were invented in the env map colour and alpha. The other network's copy was found wrong too (streaks; soft glow turned streaky).
+694a6b85e2c4964c leave soft-to-hard highlight major | TreasureSpot.arc Env1 | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
+6abd14387ebbc17b leave soft-to-hard highlight major | TicoCoin.arc Hilight | Soft streak of the highlight drawn as a thin line with ripples beside it.
 6c1f71c5c4db41ad other invented colour major | SliderBranchZoneSlopeA.arc RailPattern01 | A crosshatch/mesh pattern was invented over smooth wood.
 6c3848642c3097c1 other invented colour minor | Polta.arc PoltaParts | Soft texture turned into patchy camouflage cells.
 6ca79ca6ce5f9f6c other invented colour major | MysteryCandyBrightPlanet.arc WH01 | Fine layered horizontal hatching and cracks were invented over the diamond pattern.
@@ -135,18 +160,24 @@
 6d8c34da0a6752c4 other invented colour minor | WaterSphereCoralPlanetLow.arc SoilPattern02_Low | Soft soil texture became hard blotchy cell shapes.
 6e511403fd4350d3 leave soft-to-hard alpha major | IceMagmaSkatePlanetIce.arc IceTex00 | Soft cloudy alpha was turned into hard-edged cellular blobs with dark ring outlines.
 6edceb90c70b858a leave soft-to-hard both major | Birikyu.arc Rif | Soft grainy gradient glow was rewritten as a hard black/white worm-maze pattern in colour and alpha.
+6f1d5859d1d6e9b2 leave invented whole minor | YoshiClipGhostRoomPlanet.arc GhostEnv | Scratches drawn over a soft reflection.
 7166c2a6392ce216 leave soft-to-hard both major | Effect.arc mr_steam04_ia | Soft smoke puff turned into hard-edged blobby cut-out shapes with high contrast.
 72373a1b176584fd leave invented colour major | SliderSnowFrontWall.arc SnowWallPattern000 | Soft mottled wall texture was rewritten into hallucinated ringed blobs with strong orange/brown colour shift. The other network's copy was found wrong too (lacy pattern invented; cell/web pattern).
 72d32d451752a572 leave outline both major | Effect.arc dka_kirakira00 | Soft sparkle glow became a hard outlined star with holes eaten into the alpha.
 750fd5256ebd916d other invented colour minor | FlowerHighlandPlanetB.arc hanasiba | White hair-like scratch lines invented across grass.
 75c44ace528e47d7 other invented colour minor | BattanKing.arc StonePuttern | Soft speckled stone turned into hard blotchy cells.
+75d9e2b8b56d07cc leave levels whole minor | ClipAppearBattleShip.arc Lattice00 | As the grating FDDPOutgate02: two models have the same largest level and other ones below.
 75f0ac08388e25ae leave soft-to-hard both major | th_btry_icon_b.tpl th_btry_icon_b.tpl | Soft glowing rectangle became a hard-edged sharp rectangle in colour and alpha.
+75fdab3d425d2d6e leave soft-to-hard highlight major | YoshiFruitBig.arc FruitHilight | Soft highlight in a reflection map redrawn as a ragged blob.
 769faec8b1dc75ec leave alpha-edge alpha minor | DemoKoopaArm.arc DemoKoopaArmMask | Soft bump alpha became ragged and jagged with extra dark cracks.
 76c95c5e9d817e05 leave soft-to-hard both major | DustCrystal.arc Crystal01_64 | Soft cloud alpha and colour turned into hard-edged cell/camouflage shapes.
+76d25c3571cb88e0 leave soft-to-hard whole major | MeterHiLight.tpl MeterHiLight.tpl | Soft highlight in a reflection map redrawn as a ragged blob.
 7822e6aa49525050 other invented colour minor | GliderCliffCreekPlanet.arc RockPattern17 | Smooth foliage turned into hard mosaic cells.
 78f02b2395f61696 leave invented colour major | ClipCutRoadPlanetLow.arc GhostWall02 | A crosshatch mesh pattern was invented over the stones. The other network's copy was found wrong too (crosshatch).
 7b19bad0292dfacb leave soft-to-hard both major | BattanBreak.arc BattanBreakEnv | Soft glow spots turned into hard solid discs with a hard-edged dark panel in the alpha.
 7bb01a08e79c4921 leave soft-to-hard both major | DemoKoopa.arc KoopaBodyMask | Soft bumpy texture and alpha were turned into hard high-contrast black/white cellular blobs.
+7be62a8616a7d19a leave invented edge minor | Effect.arc mr_smoke02_ia | Fine crosshatch along the edges of a soft puff.
+7c7013c221e587ab leave soft-to-hard highlight major | KoopaJrCastleCapsule.arc WaterBazookaCapsule_env | Soft highlight in a reflection map redrawn as a ragged blob.
 7c75567fd9b1cd97 other invented colour minor | SpaceShipStep.arc Step_orange | Grid hatch pattern invented on the stripes.
 7c7edbb38de54e89 leave invented colour minor | YoshiCaptureClimbPlanet.arc RockPattern27 | Hatch lines and hard cell outlines invented on rock. The other network's copy was found wrong too (weave).
 7c9bfdb9bbef2a05 leave invented colour minor | BothSideMazeRoomPlanet.arc Carpet01 | Diagonal scratch crosshatch invented over the carpet. The other network's copy was found wrong too (faint crosshatch; faint hatch).
@@ -163,14 +194,17 @@
 8348176d64a56997 leave halo both major | th_frm_b.tpl th_frm_b.tpl | th_frm_b.tpl: bright rim line added along the curved edge and soft alpha edge turned hard.
 8376dc476471b97c leave invented colour major | GalaxyInfoTexture.arc IslandFleetGalaxy.bti | IslandFleetGalaxy: brick chimney replaced by invented carved swirl pattern and altered shapes. The other network's copy was found wrong too (distorted details; ornament glyphs invented).
 83ee627fb52203c5 leave soft-to-hard both major | WorldMap02Model.arc WldMap02Asteroid | WldMap02Asteroid: soft glowing dots turned into small hard-edged specks in colour and alpha.
+8568dce61a9d0683 leave levels whole minor | ItemCollectionPlanet.arc metalamimip | As the grating FDDPOutgate02: two models have the same largest level and other ones below.
 8584d7548c8077cb other invented colour minor | BattleIceMerameraPlanet.arc Lawn128 | Lawn128: scratch lines invented on grass.
 862aefa71424d1fc leave soft-to-hard alpha minor | StrayTico.arc Silver | Silver: round soft alpha glow became a squarish blocky blob.
 86a4ecf58b79dd60 leave soft-to-hard alpha major | MiniWorld03.arc GalaxyStar01_16 | GalaxyStar01_16: soft star glow became hard spiky rays in alpha.
 86aba35dd92d7b34 other invented colour minor | KoopaFinalStarPlanet.arc hanasiba | hanasiba: scratch lines invented across smooth grass.
+86f590fa645ea1dc leave soft-to-hard edge major | WorldMap02Model.arc WldMap02PlanetShadow | Soft dark arch given ragged, streaked edges.
 879e61a6ceb90853 leave soft-to-hard both major | ChallengeGliderStartPlanet.arc LavaMsk | LavaMsk: soft smudgy blobs turned into hard cut-out fragments.
 89023d1b202554ab leave seam colour minor | RockReflector.arc Reflector04 | Reflector04: odd yellow edge column at right/bottom edge.
 89fbd5471ee72547 leave invented colour minor | DemoKoopa.arc KoopaMouth | KoopaMouth: invented crackle texture on smooth red surface. The other network's copy was found wrong too (crack lines invented; horizontal crack lines).
 8b0c58965abba5ca leave soft-to-hard both major | MiniComet.arc CometCore | CometCore: soft round glow turned into hard speckled/shard noise in colour and alpha.
+8b1a195487d8ba74 leave invented whole major | DinoPackunBabyShellCenter.arc DinoPackunEggShell_env2 | Blurred relief replaced by plates with cracks.
 8da8e9a226dcc00b other invented colour minor | TeresaPicture.arc TeresaPic | TeresaPic: speckled blotch texture invented across the smooth face.
 8feb6b49ebf86e05 leave alpha-edge alpha minor | MyMedal.tpl MyMedal.tpl | MyMedal: alpha outline became polygonal with small nubs at the edges.
 90e757431b607583 other invented colour minor | Sandy.arc QuickSand00 | QuickSand00: diagonal hatch pattern added to flat sand.
@@ -195,7 +229,9 @@ a3372169d3bcd33d leave other both minor | PenguinMaster.arc penguinMaster_eye.4 
 a37923e98809d9d3 leave outline both major | MyTitleLogoR.tpl MyTitleLogoR.tpl | MyTitleLogoR: soft ring of dots became a solid hard eye-shaped badge, shape changed.
 a37f0a325b66daec leave soft-to-hard both major | Effect.arc mr_steam02_ia | mr_steam02_ia: soft steam turned into hard speckled blobs with black holes.
 a47242294bf2bb66 leave alpha-edge alpha minor | HitPointHiLight.tpl HitPointHiLight.tpl | HitPointHiLight: soft round alpha became a hard-edged cut egg shape.
+a4862c2803f6d9e7 leave soft-to-hard edge major | my_Shade_b.tpl my_Shade_b.tpl | Edge of a soft round glow made sharp.
 a4deb76a1636cc30 leave invented alpha minor | MiniFlag.arc IndKuppaDoor01_16 | IndKuppaDoor01_16: smooth alpha replaced by sharp invented rock texture.
+a4e751ef9cc21640 leave soft-to-hard highlight minor | Togepin.arc PinEnv01 | Soft highlight in a reflection map redrawn as a ragged blob.
 a516e8c9b72d3879 leave invented both major | MiniWorld04.arc GaraxyStar03_32 | GaraxyStar03_32: faint soft haze replaced by sharp invented speckle/streak texture. The other network's copy was found wrong too (specks added; specks not in original).
 a72ce59bfb0797ee leave soft-to-hard both minor | Effect.arc mr_kirakira02_ia | mr_kirakira02_ia: soft sparkle glow made hard-edged with diagonal streaks.
 a77c1b31b21604e4 leave seam colour minor | OldFortressPlanet.arc new_kabe02 | new_kabe02: L-shaped straight seam line inside the copy.
@@ -204,6 +240,7 @@ a8f4e9f051359e60 leave soft-to-hard both major | MiniWorld03.arc GalaxyStar02_32
 aa7c288392cf9982 leave invented alpha minor | MagmaSeaWavePlanet.arc SurfacePattern08 | SurfacePattern08: noisy alpha re-drawn as hard invented leaf shapes.
 aad79191ad53f615 leave seam colour minor | DemoKoopa.arc KoopaHairMask | KoopaHairMask: block grid lines visible and hair strands invented.
 ac6a24899202cbec leave invented colour minor | SwitchingMoveBlockMainPlanetA.arc FloorPattern000 | Copy adds a fine crosshatch pattern not present in the soft original. The other network's copy was found wrong too (crosshatch; hatching).
+ac889e419473384c leave soft-to-hard highlight major | BarrelCloudActionPlanet.arc MetalEnv | Soft highlight in a reflection map redrawn as a ragged blob.
 accfee96fbbc470b leave invented alpha minor | SummerSky.arc OceanSkyCloud | Soft cloud alpha gains diagonal hatch lines that are not in the original.
 ad61582e2d087b99 leave invented colour minor | PeachCastleNightPlanet.arc OpeningBlockA | Crosshatch scratches added over the stone bricks. The other network's copy was found wrong too (crosshatch; weave hatch).
 ae039f3d2aff19de leave invented colour major | BattleMerameraPlanet.arc RockPattern05 | Mossy rock turned into crumpled foil-like shards, a very different hallucinated texture. The other network's copy was found wrong too (key not in caption (caption is ...18de); unverifiable, keep original).
@@ -212,12 +249,15 @@ ae9b735857ab5e06 leave invented colour minor | RotateSeesawTrampoline.arc Tile02
 af0331874c340c2a other invented colour minor | MiniPlayerRocket.arc MiniSand01 | Smooth sand gains ring-shaped blobs not in the original.
 afc9805f0f8d62c7 leave invented colour minor | CylinderLiftMovePlanet.arc RockPattern27yokobe | Fine woven hatch pattern added to a smooth surface. The other network's copy was found wrong too (weave; weave texture).
 b1520cbc8601eaf2 leave soft-to-hard both minor | Effect.arc mr_CocoBlur01_i | Soft blurred streak turned into sharp spiky streaks.
+b2c6f243527ed4f7 leave outline whole major | Tongari.arc TongariShellBump | The steps of soft slanting streaks drawn as contour lines.
 b2eabb657b0ca477 leave soft-to-hard alpha minor | MameMuimuiGreen.arc Hilight | Soft highlight in alpha became a grainy hard-edged disc with a ring.
 b398b0d81a13c50b leave halo colour minor | MyMiiTico.tpl MyMiiTico.tpl | Bright yellow fringe added along the bottom silhouette edge.
 b3da818634de0a85 leave invented colour minor | OldFortressPlanet.arc StoneFloor11 | Speckle blobs invented across the stone floor. The other network's copy was found wrong too (noisy, cracks softened; noisy hatch, lines lost).
 b5411826dfee3118 leave invented colour major | JumpBranch.arc RockPattern08 | Strong diagonal crosshatch pattern covering the whole camouflage texture. The other network's copy was found wrong too (stripes; strong hatching).
 b59cb4cd4f2b90e0 leave invented colour minor | FlowerHighlandPlanetA.arc LawnPattern00Yokobe | Scratchy white hatch strokes added to the grass. The other network's copy was refused by the build's own check.
+b6727299e17ad3a2 leave outline whole major | Tamakoro.arc Ring | The steps of a smooth shade drawn as contour lines.
 b78b769c07b0648a leave invented both minor | Caretaker.arc CaretakerSoot | Grunge and fibre detail invented in colour and alpha of a soft soot texture. The other network's copy was found wrong too (faint lines added; soft soot gets faint diagonal streaks; unsure).
+b7bd28d0bfdfe493 leave invented whole major | CaretakerMiddle.arc CaretakerSoot | Scratches and grids drawn over soft lights.
 b821502ea9073e04 leave soft-to-hard alpha major | MiniWorld06.arc GalaxyGas02_64 | Soft gas smoke turned into hard-edged cracked marble shapes.
 b83fe3f5b537f921 leave invented colour major | KoopaJrLv2FloatPlanet.arc RockPattern04 | Heavy diagonal crosshatch lattice invented over the rock. The other network's copy was found wrong too (crosshatch).
 b8ccb4307fc462f7 leave outline colour major | GalaxyInfoTexture.arc WhiteSnowGalaxy.bti | Filled snow-cloud Bowser face redrawn as outlined ring shapes.
@@ -228,9 +268,12 @@ bb286a3279380434 leave invented colour major | SnowDiskPlanet.arc BarkPattern02 
 bc830dc8622919db leave invented colour major | MemoryRoadTowerField.arc MemoryWall03 | Strong diagonal crosshatch overlay on the stone wall. The other network's copy was found wrong too (weave; crosshatch weave on the stones, mortar colour shifted).
 bcad93670475ba4a leave soft-to-hard both minor | rv_cntrl_sound_b.tpl rv_cntrl_sound_b.tpl | Soft glowing dots turned into hard-edged blobs.
 bd2a53469d8ce279 leave invented colour minor | PetitPorterPlanetA.arc WallPattern13 | Diagonal hatch strokes added across the blue brick. The other network's copy was found wrong too (hatching; fine crosshatch).
+be17148f2f454954 leave invented whole major | DinoPackunBabyBattlePlanetAir.arc DinoPackunEggShell_env | Lines and cracks drawn across a soft relief.
 be741d9f47837b6b leave invented alpha minor | KingTossin.arc KingTossinRockWarp | Soft smoky alpha replaced with sharp cell-like shapes.
 c1d731ac7365fbbc leave invented alpha minor | GrandStar.arc GroundStarHiLight3 | Extra ring and contour lines appear in the soft glow alpha.
+c38dbd787f8521d9 leave soft-to-hard highlight major | KingTossin.arc RockEnv | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 c4384b89759e2454 leave invented colour minor | AquariumPlanetA.arc RockPattern05 | Bright patches and veins not in the original rock. The other network's copy was found wrong too (faint weave; weave grid visible).
+c5268dff50aef7f2 leave soft-to-hard highlight minor | SandyCactusBallBig.arc SandyCactusBallBigEnv | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 c5968dd074252403 other invented colour minor | TamakoroFlipPanelPlanet.arc TFPPTape04 | Horizontal streak lines added to a smooth panel.
 c5ec444233f29b0b other invented colour major | BothSideWanwanPlanet.arc WallPattern04 | Brick layout and mortar lines redrawn differently from the original.
 c631bcba9f713def leave soft-to-hard both major | BeyondOrbitSky.arc BiyondOrbitPlanetCloudFar | Soft cloud turned into hard blobby cut-out shapes with holes.
@@ -243,12 +286,15 @@ c9fe4776277fb880 leave soft-to-hard both major | BeyondHellValleySky.arc HellVal
 ca2ea090389b629d leave invented both minor | MyMailIconKinopio.tpl MyMailIconKinopio.tpl | Added ring outline and distorted lettering in the stamp.
 ca61f92acf236ef5 leave text colour minor | TakoSho.arc TakoSho | Digits on the panel deformed and broken.
 ca758208615a0d79 leave soft-to-hard both major | BeyondOrbitSky.arc BiyondOrbitPlanetCloud | Soft cloud turned into sharp ragged blobs with invented edges.
+cc7f3cff5019b8cf leave soft-to-hard whole minor | GlareLine.arc GlareLineRainbow | Smooth rainbow drawn in steps.
 ccba992f76629894 leave soft-to-hard both minor | Effect.arc dka_halo01 | Soft halo became sharp spiky rays.
+cd56cf00b9c4e0c4 leave soft-to-hard highlight major | HoneyQueenMiddle.arc Queen_Env | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 cdf9ada610b79301 other invented colour major | GalaxyInfoTexture.arc TamakoroSliderGalaxy.bti | Blurry scene redrawn with chaotic outlined shapes and altered detail.
 ce2e78d57cf54131 leave invented both minor | defcursor_final_p2.tpl defcursor_final_p2.tpl | Noise grain added to the gradient area of the cursor.
 d25b214f3965d70b leave invented both minor | Yukkina.arc Eye00bump | Crosshatch weave added to the bump texture and its alpha. The other network's copy was found wrong too (texture added; scratch lines added).
 d44bc60bf2af0d9e leave halo colour minor | Effect.arc mr_crystal02_ia | Dark outline ring added around the crystal particle.
 d55b4b488d35ccb6 leave soft-to-hard both major | MiniWorld05.arc GalaxyGas01_64 | Soft wispy smoke turned into sharp veined rope-like shapes.
+d5fd6a42fd2dd7c7 leave soft-to-hard whole major | StarCreekPlanetIce.arc IceEdge | Blurred blotches drawn as hard patches.
 d63456d64b167169 leave invented alpha minor | KinopioGoodsStarPiece.arc HighLight3 | Added a thin ring line in the soft alpha gradient.
 d65f4b8eec582ae1 other invented colour minor | CaveInPartsBig.arc Rust00 | Added invented crack lines to the rust texture.
 d745e68b55ed5191 leave soft-to-hard both major | Effect.arc dka_PunchBlur00 | Soft punch-blur smoke became a hard-edged, dark-outlined cut-out blob in colour and alpha.
@@ -256,6 +302,7 @@ d7c7212b013ab864 leave soft-to-hard both major | Effect.arc mr_iron00_ia | Soft 
 d87ccb79fd562206 leave invented both major | Jugem.arc JugemShellEnv | Faint soft glow replaced by a hard bright blob with ring-like edge in colour and alpha. The other network's copy was found wrong too (shape invented; soft glow became hard shape).
 da0a1b854a196878 leave soft-to-hard both minor | OtaRockTankBreak.arc OtaRockTankBreakEnv | Soft env highlights became harder bright blobs with a ring.
 dba110541162ee00 leave invented colour minor | GhostTower2DPlanet.arc GT2DPWall03 | Added invented hatch lines on the stone bricks. The other network's copy was found wrong too (weave; weave pattern in stone).
+dbb826febe3d0f62 leave levels whole major | FollowerDrillDiskPlanet.arc FDDPOutgate02 | A grating whose second level has twice the bars in one model and not in another that starts out the same: the copy has the other one's levels, and every second bar of the fence was gone.
 dc88c51fd8407323 leave colour colour minor | MiniWorld07.arc GalaxySunEffect02_16 | Banded effect texture turned into sharp spikes with colour change.
 dcb4d4b515d22634 leave soft-to-hard both minor | GrandStar.arc GroundStarHiLight2 | Soft glow ring became hard rings and a hard-edged highlight.
 dd58df491d92ccd4 leave soft-to-hard both major | Effect.arc mr_ind_ami01_ia | Soft cloudy particle noise became high-contrast hard blobs, much harsher than the original alpha.
@@ -266,12 +313,14 @@ e293ff68b99e2886 other invented colour minor | AttackRockBreak.arc AttackRockBre
 e4710cacf0b2e58e leave invented both minor | Effect.arc mr_mizutama00_i | Added thin ring lines inside the bubble.
 e4ada9edfb71ae11 leave soft-to-hard both minor | th_let_icon_a.tpl th_let_icon_a.tpl | Soft glowing mail icon turned into hard-edged outline.
 e6ec5097fa21c147 other invented both minor | OtaKing.arc Env | Added an invented ring outline at the sphere edge.
+e8add992b9289c3d leave soft-to-hard highlight major | Bussun.arc MameMuimuiGreenEnv | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 e981bc1a488b7473 other invented colour minor | KoopaDemoChamber.arc KoopaBlockA | Added invented dark speckles on the stone blocks.
 ea5dbd02bbc08139 leave soft-to-hard both major | MagmaMonsterSky.arc MagmaMonsterSkyCloud | Soft blurry clouds turned into hard-edged crisp cloud shapes with much higher contrast in colour and alpha.
 ead916240527d942 leave invented both major | Effect.arc mr_SpinBlur | Soft radial spin blur gained invented concentric thin rings and hard arcs.
 eafc51402388d9e9 leave soft-to-hard both major | Effect.arc mr_smash00_ia | Soft glowing smash burst became a hard-edged spiky star with a heavy black outline.
 eb7103c6df7d9034 other invented colour major | OldFortressPlanet.arc RockPattern02 | Smooth soft rock texture replaced by invented straw-like fibre detail.
 ec68aee49944c5d3 leave invented both major | AttackRockFallBreak.arc AttackRockFallBreakEnv | Soft sphere env map gained heavy invented grain and speckle in both colour and alpha. The other network's copy was found wrong too (edge speckled; soft edge made speckled).
+ec6df2e5e91fcf5c leave soft-to-hard streaks minor | HopperLuigi.arc HighLight | Soft streaks with serrated edges.
 ed4da751cc5cdd2f other invented colour major | BattleAsteroidStartPlanet.arc Stone01 | Blurry cracked stone became crisp faceted rock with invented highlights and cracks.
 ef28740451afeb13 other invented colour major | CylinderLiftMovePlanet.arc SoilLayer04Mip | Soft soil gained an invented dotted scale pattern and stronger horizontal bands.
 f059e4fe209e1433 leave halo both minor | Effect.arc sdi_senko1_i | Bright hard edge line added along the cone.
@@ -280,6 +329,8 @@ f337804bbd59b26b leave soft-to-hard both minor | KoopaJrCastleCapsule.arc KoopaJ
 f37da52abed1e291 leave outline both major | Meister.arc MeisterBodyEnv | Soft env highlight turned into a hard blob with an added crescent ring line.
 f4e07cf60073d166 leave outline both major | KoopaJrRobotBreak.arc KoopaJrRobotBreakEnv | Soft highlight became a hard ring-like blob with extra dark crescent outlines.
 f7a10d1ef5d26732 leave invented both major | WorldMap05Model.arc WldMap05GalaxyMaskSmall2 | Soft smoky mask gained an invented vein or lightning structure with hard bright lines. The other network's copy was found wrong too (line artifacts; soft cloud gets line artifacts).
+fa629ac7f3ddcc04 leave soft-to-hard highlight major | BallOpenerTamakoro.arc Env4 | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 fc600fa361416349 leave outline both major | GliderBalloon.arc Hilight | Soft highlight became a hard bright blob with an added hard crescent edge.
 fca03e457a590d91 leave invented both major | MiniWorld03.arc GalaxyStars01_32 | Soft glow gained many invented bright speck dots. The other network's copy was found wrong too (specks added; soft glow gets specks).
+fd6ee45afab00e6c leave soft-to-hard highlight major | PowerUpLife.arc PowerUpLifeHilight | Soft spot of light in a reflection map drawn as a hard-edged disc or ring.
 ff9a13281eca6449 leave invented colour major | BothSideMazeRoomPlanet.arc ParmTree01 | Wood texture gained invented streaks and a strong colour and contrast change. The other network's copy was found wrong too (streaks exaggerated; crosshatch and fibres).
