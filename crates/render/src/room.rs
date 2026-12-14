@@ -1076,6 +1076,33 @@ mod tests {
     }
 
     #[test]
+    fn a_rooms_picture_is_copied_out_unfiltered_and_not_black() {
+        // The room's stream starts from zeroed registers: the picture sets the copy filter the
+        // game's start-up would, or its copy to the display has no weight on any line.
+        let eye = feed::Eye { view: math::IDENTITY, projection: feed::perspective(-0.5, 0.5, 0.5, -0.5, 1.0, 100.0), width: 640, height: 480 };
+        let commands = Picture::begin(eye, LIGHT).finish();
+        let mut stream = CommandStream::new();
+        let (tx, frames) = channel();
+        stream.set_sink(Box::new(move |frame| {
+            let _ = tx.send(frame);
+        }));
+        stream.write(&commands.bytes, Mem::new(), &mut Vec::new());
+        let frame = frames.try_recv().expect("a frame");
+        let shown: Vec<_> = frame
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Present { filter, gamma, .. } => Some((*filter, *gamma)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 1, "one copy to the display");
+        assert_eq!(shown[0].0.weights, [0, 64, 0], "all of each line's weight on the line itself");
+        assert_eq!(shown[0].1, 1.0, "no gamma");
+        assert_eq!(sb4_gx::frame::CopyFilter::from_registers(feed::COPY_FILTER_OFF[0], feed::COPY_FILTER_OFF[1], 0).weights, [0, 64, 0]);
+    }
+
+    #[test]
     fn small_levels_go_down_to_one_texel() {
         // 4x2: one opaque red texel, the rest see-through black. Cover-weighted, the red stays red.
         let mut texels = vec![0u8; 4 * 2 * 4];

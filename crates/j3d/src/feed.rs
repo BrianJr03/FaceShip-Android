@@ -17,6 +17,10 @@ const IDENTITY_MATRIX: u16 = 60;
 /// GX's identity post-transform matrix (`GX_PTIDENTITY`, 125, counted from 64).
 const POST_IDENTITY_MATRIX: u16 = 61;
 
+/// The copy filter registers (pixel engine 0x53 and 0x54) for a copy that filters nothing: the
+/// seven vertical taps, six bits each, 0, 0, 21, 22 in the first and 21, 0, 0 in the second.
+pub const COPY_FILTER_OFF: [u32; 2] = [21 << 12 | 22 << 18, 21];
+
 /// GX commands being written.
 #[derive(Default, Clone)]
 pub struct Commands {
@@ -181,6 +185,12 @@ impl Picture {
         c.bp(0x43, 0x40);
         c.bp(0x40, 0x17);
         c.bp(0x41, 0x18);
+        // The copy filter as the game's start-up leaves it with the vertical filter off: all of
+        // a line's weight (64) on the line itself, seven taps of 0, 0, 21, 22, 21, 0, 0. This
+        // stream starts from zeroed registers, and a picture copied out with no weight on any
+        // line is black.
+        c.bp(0x53, COPY_FILTER_OFF[0]);
+        c.bp(0x54, COPY_FILTER_OFF[1]);
         c.bp(0x59, (XY_OFFSET / 2) | (XY_OFFSET / 2) << 10);
         c.bp(0x20, XY_OFFSET | XY_OFFSET << 12);
         c.bp(0x21, (XY_OFFSET + h - 1) | (XY_OFFSET + w - 1) << 12);
