@@ -87,7 +87,7 @@ launcher starts, decoded in memory, and never copied or cached.
 |---|---|
 | All text | The game's message font (`LocalizeData/<language>/LayoutData/Font.arc`), mostly in one colour; the key hints along the bottom in a white gradient and the open Settings page's name in a gold one, each with an outline |
 | Arrows and music notes | The message font's own characters |
-| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive). For an Xbox pad, a PlayStation pad or the keyboard they are built in code on that font's own buttons, lettered with the message font (`crates/look/src/prompts.rs`): the one thing drawn rather than read, by decision, and still not stored anywhere |
+| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive). For an Xbox pad, a PlayStation pad, the keyboard or VR hand controllers they are built in code on that font's own buttons, lettered with the message font (`crates/look/src/prompts.rs`): the one thing drawn rather than read, by decision, and still not stored anywhere |
 | Title logo | The title layout (`LayoutData/TitleLogo.arc`): each picture placed where the layout file puts it |
 | Ship beside "Starship Launcher", window and taskbar icon | The game's picture of the player's ship from its credits (`ObjectData/StaffRollDecorateFaceShip.arc`); without it the icon is the squarest solid picture of the title logo, and the title strip shows the name alone |
 | Main backdrop | The world map skies of Worlds 1 to 6 and World S (`LayoutData/ResultMapBG.arc`), enlarged smoothly with a slow pan of its own (it does not follow the pointer); every 10 s another one, picked at random, fades in |
@@ -201,6 +201,7 @@ hover = "SE_SY_CURSOR_1"       # a sound effect, by the game's own name for it
 select = "SE_SY_DECIDE_1"
 back = "SE_SY_CANCEL_1"
 play = "SE_SY_TITLE_BUTTON_A"
+open = "SE_SY_PAUSE_ON"        # the settings menu popping up over the game (the game only)
 ```
 
 ## Code map
@@ -215,7 +216,7 @@ play = "SE_SY_TITLE_BUTTON_A"
 | `src/ui/widgets.rs` | The menu and the controls, assembled from those |
 | `src/ui/mod.rs` | Colours, sounds and keyboard / gamepad navigation shared by every screen |
 | `crates/look/src/settings.rs` (shared with the game) | The Settings screen: its menu of pages, the Display, Graphics, Audio and Controls pages, the binding prompt, the screens' layout |
-| `crates/look/src/prompts.rs` (shared with the game) | The button prompts of Xbox pads, PlayStation pads and the keyboard and mouse, built from the game's button art and font |
+| `crates/look/src/prompts.rs` (shared with the game) | The button prompts of Xbox pads, PlayStation pads, the keyboard and mouse and VR hand controllers, built from the game's button art and font |
 | `crates/look/src/page.rs` (shared with the game) | Settings rows, drop-down lists, short messages, key hints, the VR page |
 | `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
 | `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |

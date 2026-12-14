@@ -19,7 +19,7 @@ use sb4_look::monitors::Monitor;
 use sb4_look::page::{self, Popup};
 use sb4_look::settings::{self, Capture, Focus, Host, Pages, Tab, VrHost};
 use sb4_look::ui::theme::Theme;
-use sb4_look::ui::{Cx, NavInput, Sounds, fade, interface_scale};
+use sb4_look::ui::{Cx, NavInput, Sfx, Sounds, fade, interface_scale, play_sfx};
 use sb4_settings::{FramerateCap, GamepadBind, InputBind, Settings};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -331,6 +331,9 @@ impl settings::PadPresses for Presses {
 
 pub struct SettingsMenu {
     open: bool,
+    /// It was open when last looked at: its popping up has been heard (see
+    /// [`SettingsMenu::update`]).
+    heard_open: bool,
     /// Asked to open before its look was read: opens as soon as it is.
     pending_open: bool,
     /// Where the mouse is over the screen, kept while it is closed too.
@@ -368,6 +371,7 @@ impl SettingsMenu {
         let ctx = egui::Context::default();
         let mut menu = SettingsMenu {
             open: false,
+            heard_open: false,
             pending_open: false,
             pointer_at: None,
             settings: running.settings.clone(),
@@ -567,6 +571,15 @@ impl SettingsMenu {
         } else {
             self.chord = None;
         }
+        // Popped up since the last look, however it was opened (the F2 key, both sticks held
+        // on a gamepad or a headset's controllers, or asked for while its look was still
+        // being read): the game's own sound for its pause menu appearing.
+        if self.open && !self.heard_open {
+            if let Look::Ready(theme) = &self.look {
+                play_sfx(theme, world.sounds, Sfx::Open, self.start.elapsed().as_secs_f64());
+            }
+        }
+        self.heard_open = self.open;
         let last = std::mem::replace(&mut self.last, nav);
         // While a prompt waits for a key or button, what is pressed is for it, not the screen;
         // nor does a direction held for it start moving the rows afterwards.
@@ -1050,6 +1063,50 @@ mod tests {
     }
 
     #[test]
+    fn popping_up_makes_the_games_pause_sound_however_it_is_opened() {
+        let mut menu = menu(false, "open-sound");
+        let current = Settings::default();
+        let heard = Heard::default();
+        // The test game has no sound bank, so no pause sound of its own: one stands in.
+        let Look::Ready(theme) = &mut menu.look else { unreachable!() };
+        let mut pop = theme.sounds.play.clone().expect("the test game has the four sounds");
+        pop.source = "pop".into();
+        theme.sounds.open = Some(pop);
+        let mut at = Instant::now();
+        let mut look = |menu: &mut SettingsMenu, nav: Nav, after: u64| {
+            at += Duration::from_millis(after);
+            menu.update(nav, at, &World { sounds: &heard, ..world(&current) });
+        };
+        let pops = || heard.0.borrow().iter().filter(|(source, level)| source == "pop" && *level == 0.42).count();
+        // Toggled from outside (the F2 key): heard at the next look, once, and closing is silent.
+        look(&mut menu, NONE, 20);
+        assert!(heard.0.borrow().is_empty());
+        menu.toggle(&current);
+        look(&mut menu, NONE, 20);
+        look(&mut menu, NONE, 20);
+        assert_eq!((pops(), heard.0.borrow().len()), (1, 1));
+        // Still open once the sound's own gap is over: it does not play again.
+        std::thread::sleep(Duration::from_millis(450));
+        look(&mut menu, NONE, 20);
+        assert_eq!((pops(), heard.0.borrow().len()), (1, 1));
+        menu.toggle(&current);
+        look(&mut menu, NONE, 20);
+        assert_eq!((menu.is_open(), heard.0.borrow().len()), (false, 1));
+        // Both sticks held (a gamepad, or a headset's controllers): heard when it opens. The
+        // same sound does not play twice within its gap, which runs on the real clock.
+        std::thread::sleep(Duration::from_millis(450));
+        let both = Nav { both_sticks: true, ..NONE };
+        look(&mut menu, both, 20);
+        assert_eq!(pops(), 1);
+        look(&mut menu, both, CHORD_HOLD.as_millis() as u64 + 20);
+        assert!(menu.is_open());
+        assert_eq!(pops(), 2);
+        std::thread::sleep(Duration::from_millis(450));
+        look(&mut menu, NONE, 20);
+        assert_eq!(pops(), 2);
+    }
+
+    #[test]
     fn the_audio_page_has_no_sound_test_in_the_game() {
         let mut menu = menu(false, "audio-rows");
         let current = Settings::default();
@@ -1161,11 +1218,13 @@ mod tests {
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 4));
-        let update = press(&mut menu, RIGHT, &mut at, &current);
+        // The room a new settings file starts with is the list's last: left is the one before.
+        assert_eq!(VrTheme::ALL.last(), Some(&current.vr.theme));
+        let update = press(&mut menu, LEFT, &mut at, &current);
         let changed = changes(&update);
         assert_eq!(changed.len(), 1, "{:?}", update.effects);
         let themes = VrTheme::ALL;
-        assert_eq!(changed[0].1.vr.theme, themes[(themes.iter().position(|t| *t == current.vr.theme).unwrap() + 1) % themes.len()]);
+        assert_eq!(changed[0].1.vr.theme, themes[themes.len() - 2]);
         assert!(menu.screen.saved_at.is_some(), "saved, and the window says so");
     }
 

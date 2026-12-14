@@ -50,8 +50,8 @@ handled in `game/app/src/removed.rs`:
 - **The launcher uses only the game's own assets.** Nothing in its look or sound is created,
   generated or a stand-in: it reads the game's pictures, fonts, music and sounds from the user's
   extracted folder at run time, so none of it is stored in the repository. The one exception
-  is the button prompts of Xbox pads, PlayStation pads and the keyboard and mouse (see *Button
-  prompts*): they are built in code on the game's own button art and lettered with its font,
+  is the button prompts of Xbox pads, PlayStation pads, the keyboard and mouse and VR hand
+  controllers (see *Button prompts*): they are built in code on the game's own button art and lettered with its font,
   with a few plain drawn marks. No picture file of them exists anywhere.
 
 ## Architecture
@@ -432,7 +432,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `wii`).
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
   (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
   (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
@@ -469,12 +469,15 @@ overrides.
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
   open the game hears nothing, nor does it hear the press that closed it.
   The hints at the foot show the buttons of what is played on (A and B, Cross and Circle, Enter
-  and Esc, or the game's own A and B), as the game's prompts do.
+  and Esc, a headset's controllers' A and B or, where they have no B, their menu button, or the game's own A and B), as the game's prompts do.
 - **Its sounds** are the launcher's, at the launcher's levels: the same four of the game's menu
-  sound effects, read with the look (`assets::load_menu`), asked for by the same page code
+  sound effects (and a fifth for popping up, below), read with the look (`assets::load_menu`), asked for by the same page code
   (`Cx::sfx`), handed to the program through `MenuHost::play_sound` and added to the game's
   sound at its output, at the effects volume times the master volume (`crates/audio`,
-  `oneshot.rs`). A run that plays no sound plays none of these either. The Audio page's "Test
+  `oneshot.rs`). Popping up, however it was opened (F2, both sticks held, in a headset or
+  not), it makes the game's own sound for its pause menu appearing (`SE_SY_PAUSE_ON`; the look
+  has it as `open`, and the override file's `[sounds] open` can name another). The launcher
+  has no such moment and never plays it. A run that plays no sound plays none of these either. The Audio page's "Test
   effects" row with its "Play a Sound" button is the launcher's alone: in the game its own
   sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
@@ -1059,10 +1062,28 @@ windowed run with sound logged no playback gaps.
 
 The game shows its controls as pictures of the Wii Remote and Nunchuk. With the prompt setting
 (Controls page; `[input] prompts`) they become those of what is played on: `auto` (the
-default) follows the device in use and its kind, `xbox`, `playstation` and `keyboard` fix
-them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
+default) follows the device in use and its kind, `xbox`, `playstation`, `keyboard` and `vr`
+fix them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
 player's bindings: a rebound jump shows the new button, an action with only its alternate
 left shows that, an action with nothing bound a question mark.
+
+- **VR hand controllers** are a device like the others: played in a headset, the prompts and
+  the settings menu's hints show their inputs (before anything is touched too, whatever else
+  is connected), and a gamepad or the keyboard picked up takes over as between any two
+  devices. Their inputs are not bindings, each does one thing (`crates/xr/src/controls.rs`),
+  so what a prompt shows is fixed by the kind of controller (`sb4_settings::VrPad::shown`; a
+  test in `crates/xr` holds the two tables together): Touch (X and Y, A and B), Index (A and B
+  on both hands: the left ones are shown as LA and LB), Vive wands (trackpads, no lettered
+  buttons), Windows Mixed Reality, and the simple controller. The kind is the OpenXR
+  interaction profile the runtime says is current, asked for every 120 readings; until it
+  says, and for a runtime that names one this does not know, Touch. Shown: the right hand's A
+  for A and its trigger for B, the left trigger for Z and grip for C, the left stick, the
+  right stick with an arrow on the side it is pushed to for the D-pad, the sticks' presses for
+  1 and 2 (LS, RS), X for minus and Y for plus, B for the spin where there is one, else the
+  controller itself (a swing of the hand), which is also "on the Nunchuk" for the left hand.
+  An input a kind does not have shows the question mark (a wand has nothing for 1 or minus).
+  With the `vr` setting and no headset the pictures are Touch's. The launcher has no headset
+  input, so its own hints show VR pictures only with that setting.
 
 - **The pictures** (`crates/look/src/prompts.rs`) are built in code from the game's own art:
   the round button is the game's `-` button with its sign taken off (the dark texels well
@@ -1070,8 +1091,9 @@ left shows that, an action with nothing bound a question mark.
   trigger its B button, the stick and the D-pad its own (the D-pad's left and right arms are
   the game's lit up arm, turned). Letters come from the message font. Drawn as plain outlines:
   the four PlayStation shapes, the three lines, two windows and three rays of the menu
-  buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, and a
-  gamepad and a keyboard for "on the Nunchuk". Face buttons carry their pads' colours, toned
+  buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, a
+  trackpad's ring (lit inside when pressed), the arrow beside a stick pushed one way, and a
+  gamepad, a keyboard and a hand controller for "on the Nunchuk". Face buttons carry their pads' colours, toned
   down. With the HD texture pack everything is made the same way from the pack's copies of
   the two fonts, four times the size, so the prompts are as sharp as the glyphs beside them.
 - **In the game** (`crates/render/src/prompts.rs`): the texture cache hands every texture it
@@ -1147,8 +1169,29 @@ usual.
 - **The room** (`crates/render/src/room.rs`): one of the seven world maps or Starship Mario, read
   from the player's copy of the game, lit with the stage's own lights, animated as the game animates
   them, and drawn as GX commands into a command stream of its own (so the HD texture pack applies).
-  On a world map the seat is down among the map, above its routes and below the miniature galaxies,
-  every galaxy shown open; on Starship Mario it is on the deck at the helm, in front of the wheel.
+  Every galaxy of a world map is shown open. Starship Mario is the room a new settings file starts
+  with (`[vr] theme = "starship"`; a word the file has that is not a room reads as it too).
+- **The seat** is where the player's head is when the view is put straight, and the screen stands
+  straight ahead of it at eye height, hiding what is behind it. Each room has its own
+  (`WORLD_SEATS`, `SHIP_SEAT`). A world map is a strip of galaxies about 400 m long and 60 m deep
+  at the room's size: seen from its near side looking in, as the room first had it, the galaxies
+  in view stood behind the screen, the rest were specks to the sides and nothing was behind the
+  seat. Now each world's seat is among the galaxies and about level with them, where the most of
+  them stand large to both sides of the screen, none behind it and none within three metres, and
+  it faces a calm part of the sky (World 2's sun, World 3's nebula, World 4's swirl and World
+  6's black hole are found by looking round). The seats were found by scoring every place and
+  direction on a 4 m grid for that and picking from pictures of the best three of each world; a
+  test (`every_seat_has_the_galaxies_round_the_screen_and_none_behind_it`) holds them to it. On
+  Starship Mario the seat is on the ship itself, as the player asked: standing on the main deck
+  (level at 2120 from the bow garden to the helm, by the ship's collision file; the eyes 1.6 m
+  over it), on the path by the middle garden, facing across the ship to port. The screen stands
+  against the open sky over the rail, Lubba is to its left seven metres off with the wheel beyond
+  him, a Luma and the chimney to its right with the bow garden, the star list board and the tree
+  behind. It was found as the worlds' seats were, over every level spot of the deck. At the helm
+  facing the bow, where the seat first was, the screen hid the deck with its chimney and tree,
+  Lubba stood over the seat and the wheel was at the player's back; a seat above the stern,
+  looking over the whole deck as the game's camera does, the player turned down in the headset
+  (they liked the worlds' seats). The Starship's new seat was judged on the headset-free preview.
   The room's stream starts from zeroed XF memory, so `sb4_j3d::feed::Picture::begin` loads the
   identity texture and post-transform matrices (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's
   `GXInit` would. On a world map the scenery all round is `WorldMapNNSky`: the world's suns, planets
@@ -1204,11 +1247,14 @@ usual.
   opens the menu on the headset's screen and in the window, on the VR page at the place: VR
   mode (from the next start), place, screen width (with the degrees of view it fills),
   distance, curve, position (recenter), resolution per eye and Reset This Page (the defaults,
-  VR mode kept). The headset's controllers work it as the keys do (A or X selects, B or Y
-  goes back: from the page to the menu of pages, where the other pages are, then out).
+  VR mode kept). The headset's controllers work it as the keys do (A or X selects, B, Y or a
+  menu button goes back: from the page to the menu of pages, where the other pages are, then
+  out; the menu button is what a Vive wand or a simple controller goes back with).
   Changes take effect at once and are written to the settings file as the menu's other
   changes are.
-- **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
+- **Development aids**: `cargo test -p sb4-render lists_every_rooms_pieces -- --ignored
+  --nocapture` lists every room's seat and where each thing in it is, for working out a seat;
+  `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
   headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
   `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>[,<half view
   degrees>]]]]` sets the turn between pictures, the time between them, the first turn, how far the

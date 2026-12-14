@@ -520,13 +520,35 @@ fn eye_in_seat(view: &sb4_xr::View, scale: f32) -> Mtx {
 // The themes
 // ---------------------------------------------------------------------------------------------
 
-/// How big the world maps seem (game units to the metre), and where the seat is: down among
-/// the map, above its route (which lies at the height of the points) and below the miniature
-/// galaxies standing over them, a little in front of the nearest points, so the galaxies are
-/// close and large, beyond the screen and round to both sides.
+/// How big the world maps seem (game units to the metre).
 const WORLD_SCALE: f32 = 250.0;
-const WORLD_SEAT_HEIGHT: f32 = 1_500.0;
-const WORLD_SEAT_BACK: f32 = 4_000.0;
+
+/// Where the seat is in each world map's room, worlds 1 to 6 and S, and which way it faces
+/// (degrees to the left of -Z).
+///
+/// The game's screen stands straight ahead of the seat at eye height and hides what is behind
+/// it, and a world map is a strip of galaxies some 400 m long at this size and 60 m deep. Seen
+/// from its near side looking in, as the room first had it, the galaxies in view stood behind
+/// the screen and the rest were specks far off to both sides, with nothing behind the seat.
+/// Each seat here is among the galaxies, about level with them (they float 10 m over the
+/// route, which runs below), where the most of them stand large to both sides of the screen
+/// and none behind it or in the player's face, and it faces a calm part of the sky, so that
+/// the world's sun, nebula or black hole is found by looking round and does not glare round
+/// the picture. They were found by scoring every place and direction on a grid for that (what
+/// each galaxy's size in view is, how much of it the screen hides, whether both sides have
+/// their share), and picked from pictures of the best few of each world; a test holds them to
+/// it.
+const WORLD_SEATS: [([f32; 3], f32); 7] = [
+    // By the start of the route: Starship Mario's marker to the left, the galaxies trailing
+    // off to the right.
+    ([-47_000.0, 3_200.0, 2_900.0], -15.0),
+    ([-6_000.0, 2_300.0, 0.0], 0.0),
+    ([13_000.0, 2_600.0, -3_000.0], 165.0),
+    ([-25_000.0, 3_200.0, 0.0], 0.0),
+    ([-23_000.0, 2_000.0, 800.0], 0.0),
+    ([-7_000.0, 3_200.0, 0.0], 0.0),
+    ([4_000.0, 2_600.0, 6_000.0], 165.0),
+];
 
 /// A world map's miniature galaxies stand this far above their points unless the map says;
 /// the player's marker floats as high.
@@ -535,12 +557,20 @@ const MINIATURE_LIFT: f32 = 2_500.0;
 /// The route models are a strip 1000 units long down +X.
 const ROUTE_LINE_LENGTH: f32 = 1000.0;
 
-/// Starship Mario at about a person's size, and the seat on its deck: at the helm, in front of
-/// the wheel, looking back over the deck (down -Z) with the ship all round. The seat is where
-/// the eyes are, a seated person's height above the helm's floor.
+/// Starship Mario at about a person's size, and the seat: standing on the ship's main deck
+/// (its floor, from the ship's collision file, is level at 2120 from the bow garden back to
+/// the helm; the eyes are 1.6 m over it), on the path by the middle garden, facing across the
+/// ship to port (down -X). The screen stands against the open sky over the rail; Lubba is to
+/// the left of it seven metres off with the wheel beyond him, a Luma and the chimney to the
+/// right with the bow garden, and the star list board and the tree are behind. At the helm,
+/// where the seat first was, facing the bow, the screen hid the deck with its chimney and
+/// tree, Lubba stood over the seat four metres off and the wheel was at the player's back.
+/// The player asked to be on the ship itself: a seat tried above the stern, looking over the
+/// whole deck as the game's camera does, was turned down for that.
 const SHIP_SCALE: f32 = 100.0;
-const SHIP_SEAT: [f32; 3] = [0.0, 2_150.0 + 120.0, 1_330.0];
-const SHIP_YAW: f32 = 0.0;
+const SHIP_DECK: f32 = 2_120.0;
+const SHIP_SEAT: [f32; 3] = [100.0, SHIP_DECK + 160.0, 700.0];
+const SHIP_YAW: f32 = std::f32::consts::FRAC_PI_2;
 
 /// Reads a theme's models and where they go.
 fn read_scene(files: &Path, theme: VrTheme) -> Result<Scene, String> {
@@ -548,8 +578,9 @@ fn read_scene(files: &Path, theme: VrTheme) -> Result<Scene, String> {
     let mut pieces = Vec::new();
     let (stage, seat, yaw, scale) = match theme.world() {
         Some(world) => {
-            let seat = read_world(&mut reader, &mut pieces, world)?;
-            (format!("WorldMap{world:02}Galaxy"), seat, 0.0, WORLD_SCALE)
+            read_world(&mut reader, &mut pieces, world)?;
+            let (seat, faces) = WORLD_SEATS[(usize::from(world).max(1) - 1).min(WORLD_SEATS.len() - 1)];
+            (format!("WorldMap{world:02}Galaxy"), seat, faces.to_radians(), WORLD_SCALE)
         }
         None => {
             read_ship(&mut reader, &mut pieces)?;
@@ -574,7 +605,7 @@ fn place(reader: &mut Reader, pieces: &mut Vec<Piece>, name: &str, anims: Anims,
 
 /// A world map as the room shows it: the world's scenery all round, the map's routes and
 /// points, the parts on them, the galaxies' miniatures (every one shown, and open) and the
-/// player's marker at the start. Gives the seat.
+/// player's marker at the start. The seat is in [`WORLD_SEATS`].
 ///
 /// The scenery is `WorldMapNNSky`: the world's suns, planets and galaxies as the game sets them
 /// round Starship Mario while the ship is in that world, made to be looked at in every direction
@@ -585,7 +616,7 @@ fn place(reader: &mut Reader, pieces: &mut Vec<Piece>, name: &str, anims: Anims,
 /// pieces fill the view. Drawn together, as the room first drew them, the two put everything
 /// there twice and laid two shells of deep space at almost one distance, which flickered against
 /// each other as the head moved.
-fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result<[f32; 3], String> {
+fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result<(), String> {
     let scenery = reader.load(&format!("WorldMap{world:02}Sky"))?;
     pieces.push(Piece { sky: true, ..piece(scenery, math::IDENTITY, LightKind::Own) });
 
@@ -651,16 +682,7 @@ fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result
         let at = [start.at[0], start.at[1] + MINIATURE_LIFT, start.at[2]];
         place(reader, pieces, "MiniPlayerRocket", Anims { joints: Some("Wait"), colors: Some(""), ..Anims::DEFAULT }, at, LightKind::Player);
     }
-
-    let mut extent = [f32::MAX, f32::MIN, f32::MIN];
-    for p in points.values() {
-        extent = [extent[0].min(p.at[0]), extent[1].max(p.at[0]), extent[2].max(p.at[2])];
-    }
-    Ok(if extent[0] <= extent[1] {
-        [(extent[0] + extent[1]) / 2.0, WORLD_SEAT_HEIGHT, extent[2] + WORLD_SEAT_BACK]
-    } else {
-        [0.0, WORLD_SEAT_HEIGHT, WORLD_SEAT_BACK]
-    })
+    Ok(())
 }
 
 /// The star bits a hungry Luma holds up on its two sticks: the game's star bit model on the
@@ -1053,7 +1075,10 @@ mod tests {
                         at = [at[0] - scene.seat[0], at[1] - scene.seat[1], at[2] - scene.seat[2]];
                     }
                     let flat = (at[0] * at[0] + at[2] * at[2]).sqrt();
-                    let (a, e, d) = (at[0].atan2(-at[2]).to_degrees(), at[1].atan2(flat).to_degrees(), (flat * flat + at[1] * at[1]).sqrt());
+                    // Ahead is the seat's -Z turned by its yaw; right is its +X.
+                    let (sin, cos) = scene.yaw.sin_cos();
+                    let (ahead, across) = (-at[0] * sin - at[2] * cos, at[0] * cos - at[2] * sin);
+                    let (a, e, d) = (across.atan2(ahead).to_degrees(), at[1].atan2(flat).to_degrees(), (flat * flat + at[1] * at[1]).sqrt());
                     az = [az[0].min(a), az[1].max(a)];
                     el = [el[0].min(e), el[1].max(e)];
                     dist = [dist[0].min(d), dist[1].max(d)];
@@ -1067,6 +1092,124 @@ mod tests {
                     az[0], az[1], el[0], el[1], dist[0], dist[1],
                     textures
                 );
+            }
+        }
+    }
+
+    /// The box a placed model fills in the room, at rest.
+    fn bounds_in_room(scene: &Scene, piece: &Piece) -> ([f32; 3], [f32; 3]) {
+        let model = &scene.loaded[piece.loaded].model;
+        let draws = model.draw_matrix_values(&model.world_matrices(&model.rest_pose()));
+        let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for shape in &model.shapes {
+            let joint = shape.packets.first().and_then(|p| p.slots.first().copied().flatten()).and_then(|d| draws.get(d as usize).copied()).unwrap_or(math::IDENTITY);
+            let to_room = math::mul(&piece.world, &joint);
+            for corner in 0..8 {
+                let at = math::transform(&to_room, [0, 1, 2].map(|k| shape.bounds[(corner >> k) & 1][k]));
+                for k in 0..3 {
+                    low[k] = low[k].min(at[k]);
+                    high[k] = high[k].max(at[k]);
+                }
+            }
+        }
+        (low, high)
+    }
+
+    #[test]
+    fn the_starships_seat_is_on_its_deck_with_its_crew_to_both_sides() {
+        let Some(files) = game_files() else { return };
+        let scene = read_scene(&files, VrTheme::Starship).unwrap();
+        assert_eq!(scene.seat[1], SHIP_DECK + 160.0, "standing on the main deck");
+        let vr = sb4_settings::VrSettings::default();
+        let (half_wide, half_high) = ((vr.screen_width / 2.0).atan2(vr.screen_distance), (vr.screen_height() / 2.0).atan2(vr.screen_distance));
+        let (sin, cos) = scene.yaw.sin_cos();
+        let (mut left, mut right) = (0, 0);
+        // Everything but the hull and its core, which the seat stands on.
+        for piece in scene.pieces.iter().filter(|p| !p.sky && p.on.is_none()).skip(2) {
+            let (low, high) = bounds_in_room(&scene, piece);
+            let half = [0, 1, 2].map(|k| (high[k] - low[k]) / 2.0);
+            let to = [0, 1, 2].map(|k| (low[k] + high[k]) / 2.0 - scene.seat[k]);
+            // Two and a half metres clear of each thing's box.
+            let clear = (0..3).map(|k| (to[k].abs() - half[k]).max(0.0).powi(2)).sum::<f32>().sqrt();
+            assert!(clear >= 2.5 * scene.scale, "the seat is {:.1} m from something {to:?} off", clear / scene.scale);
+            // What stands on the deck near enough to be company: Lubba, the helm, the board,
+            // the Luma.
+            let far = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+            if high[1] < SHIP_DECK || far > 12.0 * scene.scale {
+                continue;
+            }
+            let (ahead, across) = (-to[0] * sin - to[2] * cos, to[0] * cos - to[2] * sin);
+            let (az, el) = (across.atan2(ahead), to[1].atan2((ahead * ahead + across * across).sqrt()));
+            assert!(az.abs() > half_wide || el.abs() > half_high, "something on deck is behind the screen ({:.0} degrees right)", az.to_degrees());
+            if az.abs().to_degrees() <= 110.0 {
+                if az < 0.0 { left += 1 } else { right += 1 }
+            }
+        }
+        assert!(left >= 2 && right >= 1, "{left} to the left of the screen (Lubba, the helm) and {right} to the right (the Luma)");
+    }
+
+    #[test]
+    fn every_seat_has_the_galaxies_round_the_screen_and_none_behind_it() {
+        let Some(files) = game_files() else { return };
+        // The screen as a new settings file has it, seen from the seat: half its width and
+        // height as angles.
+        let vr = sb4_settings::VrSettings::default();
+        let (half_wide, half_high) = ((vr.screen_width / 2.0).atan2(vr.screen_distance), (vr.screen_height() / 2.0).atan2(vr.screen_distance));
+        for theme in VrTheme::ALL.into_iter().filter(|t| t.world().is_some()) {
+            let scene = read_scene(&files, theme).unwrap();
+            let (sin, cos) = scene.yaw.sin_cos();
+            let (mut left, mut right) = (0, 0);
+            for piece in scene.pieces.iter().filter(|p| !p.sky && p.on.is_none()) {
+                let (low, high) = bounds_in_room(&scene, piece);
+                let half = [0, 1, 2].map(|k| (high[k] - low[k]) / 2.0);
+                let to = [0, 1, 2].map(|k| (low[k] + high[k]) / 2.0 - scene.seat[k]);
+                let far = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+                // Nothing within three metres of the seat, the routes below it included.
+                let reach = (half[0] * half[0] + half[2] * half[2]).sqrt().max(half[1]);
+                let inside = (0..3).all(|k| to[k].abs() < half[k] + 3.0 * scene.scale);
+                assert!(!inside, "{}: the seat is in or against something {far:.0} units off", theme.label());
+                // The routes and their points lie flat below; the galaxies and what stands on
+                // the points do not.
+                if half[1] < 200.0 || reach < 1_000.0 {
+                    continue;
+                }
+                // Ahead is the seat's -Z turned by its yaw; right is its +X.
+                let (ahead, across) = (-to[0] * sin - to[2] * cos, to[0] * cos - to[2] * sin);
+                let (az, el) = (across.atan2(ahead), to[1].atan2((ahead * ahead + across * across).sqrt()));
+                assert!(
+                    az.abs() > half_wide || el.abs() > half_high,
+                    "{}: a galaxy's middle is behind the screen ({:.0} degrees right, {:.0} up)",
+                    theme.label(),
+                    az.to_degrees(),
+                    el.to_degrees()
+                );
+                // Counted: in easy view to a side, and at least eight degrees across.
+                if az.abs().to_degrees() <= 110.0 && (reach / far).atan().to_degrees() >= 4.0 {
+                    if az < 0.0 { left += 1 } else { right += 1 }
+                }
+            }
+            // Some to both sides (the first world's seat has the Starship's marker alone to its
+            // left, large).
+            assert!(left >= 1 && right >= 1 && left + right >= 4, "{}: {left} galaxies in view to the left of the screen and {right} to the right", theme.label());
+        }
+    }
+
+    /// Development aid: every theme's seat and where each thing in the room is (its middle
+    /// and how far it reaches from it, in game units), one line each, for working out where
+    /// the seat should be:
+    /// `cargo test -p sb4-render lists_every_rooms_pieces -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints a listing"]
+    fn lists_every_rooms_pieces() {
+        let Some(files) = game_files() else { return };
+        for theme in VrTheme::ALL {
+            let scene = read_scene(&files, theme).unwrap();
+            println!("ROOM {} seat {:?} yaw {} scale {}", theme.name(), scene.seat, scene.yaw, scene.scale);
+            for piece in scene.pieces.iter().filter(|p| !p.sky && p.on.is_none()) {
+                let (low, high) = bounds_in_room(&scene, piece);
+                let middle = [0, 1, 2].map(|k| (low[k] + high[k]) / 2.0);
+                let reach = (0..3).map(|k| (high[k] - low[k]) / 2.0).fold(0.0f32, f32::max);
+                println!("PIECE {} {} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}", theme.name(), piece.loaded, middle[0], middle[1], middle[2], reach, (high[0] - low[0]) / 2.0, (high[1] - low[1]) / 2.0, (high[2] - low[2]) / 2.0);
             }
         }
     }

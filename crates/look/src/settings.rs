@@ -1188,6 +1188,7 @@ impl Pages<'_> {
         let note = match self.settings.input.prompts {
             PromptStyle::Auto => format!("Follows what you play on. Now: {}.", cx.theme.prompts().label()),
             PromptStyle::Wii => "The game's own Wii Remote and Nunchuk pictures.".to_string(),
+            PromptStyle::Vr => "A VR headset's hand controllers: the kind in use, else Touch controllers.".to_string(),
             _ => "Always these, whatever you play on.".to_string(),
         };
         rows.note(ui, cx, &note, color::DIM);
