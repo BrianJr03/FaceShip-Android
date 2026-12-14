@@ -13,6 +13,9 @@ use std::process::ExitCode;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
+/// The one game these tools build for: its six-character disc ID.
+const GAME_ID: &str = "SB4E01";
+
 const USAGE: &str = "\
 sb4 — recompilation tools
 
@@ -110,6 +113,7 @@ fn run(raw: &[String]) -> AnyResult<()> {
             grep(&dol, pos(1, "text to search for")?, limit)
         }
         "recompile" => {
+            check_game_folder(Path::new(pos(0, "main.dol path")?))?;
             let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
             let out = args.flags.get("out").map(String::as_str).unwrap_or("game/code");
             let parts = args.flags.get("parts").map(|s| s.parse::<usize>()).transpose()?.unwrap_or(96);
@@ -128,6 +132,7 @@ fn run(raw: &[String]) -> AnyResult<()> {
             let root = checkout_root()?;
             let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
             let model = args.flags.get("model").map(String::as_str);
+            check_game_folder(&game)?;
             if command == "hd-pack" {
                 hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
             } else {
@@ -155,6 +160,27 @@ fn checkout_root() -> AnyResult<PathBuf> {
         .find(|dir| is_checkout(dir))
         .map(Path::to_path_buf)
         .ok_or_else(|| "run this from the checkout (the folder with game/ and tools/)".into())
+}
+
+/// Fails with a plain sentence when `found`, a game ID, is not the game these tools build for.
+fn require_game(found: &str, what: &str) -> AnyResult<()> {
+    if found == GAME_ID {
+        return Ok(());
+    }
+    Err(format!("{what} is the game {found}, but Starship is made for {GAME_ID} only; use a copy of {GAME_ID}").into())
+}
+
+/// Checks the game's ID in `sys/boot.bin` of an extracted folder (or beside a `main.dol` given
+/// by itself), when that file is there: another region's folder would fail only after a long
+/// analysis, with an error that does not say why.
+fn check_game_folder(path: &Path) -> AnyResult<()> {
+    let sys = if path.is_dir() { Some(path.join("sys")).filter(|d| d.is_dir()).unwrap_or_else(|| path.join("DATA").join("sys")) } else { path.parent().unwrap_or(path).to_path_buf() };
+    let mut id = [0u8; 6];
+    let read = std::fs::File::open(sys.join("boot.bin")).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut id));
+    if read.is_ok() {
+        require_game(&String::from_utf8_lossy(&id), &format!("{}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Runs a program, failing with `what` if it does not succeed.
@@ -195,6 +221,14 @@ fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -
     run_step("the HD texture pack", root, "cargo", &args)
 }
 
+/// What `sb4 build` says of the HD texture pack when it could not be made.
+const HD_NOT_MADE: &str = "the game and launcher are built without it; run `sb4 hd-pack` to try again";
+
+/// The note printed where the pack step failed and the build goes on.
+fn hd_note(error: &dyn Error) -> String {
+    format!("note: {error}; {HD_NOT_MADE}")
+}
+
 /// `sb4 build`: everything, in order, from the player's extracted game files.
 fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResult<()> {
     let started = std::time::Instant::now();
@@ -209,9 +243,14 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResul
     heading("Recompiling the game's code (game/code)");
     recompile(&load_dol(game)?, &root.join("game").join("code"), 96, &root.join("game").join("sb4.cfg"))?;
 
+    // The pack is optional: when it cannot be made, the launcher and the game are built all the same.
+    let mut hd_failed = false;
     if !no_hd {
         heading("HD texture pack (hd/pack)");
-        hd_pack(root, game, model, None)?;
+        if let Err(e) = hd_pack(root, game, model, None) {
+            println!("{}", hd_note(&*e));
+            hd_failed = true;
+        }
     }
 
     // The launcher comes before the game: it is the program that writes both icons, and each
@@ -251,6 +290,9 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResul
     run_step("building the game", &root.join("game"), "cargo", &[os("build"), os("--release")])?;
 
     println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
+    if hd_failed {
+        println!("The HD texture pack is not finished: {HD_NOT_MADE}");
+    }
     Ok(())
 }
 
@@ -320,6 +362,7 @@ fn info(image_path: &Path, key_path: Option<&Path>) -> AnyResult<()> {
 fn extract(image_path: &Path, key_path: &Path, out: &Path) -> AnyResult<()> {
     let mut image = open_image(image_path)?;
     let header = DiscHeader::read(image.as_mut())?;
+    require_game(&header.game_id, &format!("{}", image_path.display()))?;
     let key = load_key_file(key_path)?;
     let entries = read_partition_table(image.as_mut())?;
     let entry = entries
@@ -570,6 +613,28 @@ fn grep(dol: &Dol, needle: &str, limit: usize) -> AnyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_games_folder_is_refused_at_once() {
+        let dir = std::env::temp_dir().join(format!("sb4-game-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sys")).unwrap();
+        assert!(check_game_folder(&dir).is_ok(), "no boot.bin: nothing to check");
+        std::fs::write(dir.join("sys").join("boot.bin"), b"SB4E01 more").unwrap();
+        assert!(check_game_folder(&dir).is_ok());
+        std::fs::write(dir.join("sys").join("boot.bin"), b"SB4P01 more").unwrap();
+        let said = check_game_folder(&dir).unwrap_err().to_string();
+        assert!(said.contains("SB4P01") && said.contains("SB4E01"), "{said}");
+        assert!(check_game_folder(&dir.join("sys").join("main.dol")).is_err(), "a main.dol given by itself");
+        assert!(require_game("SB4E01", "x").is_ok() && require_game("RMGE01", "this disc").unwrap_err().to_string().contains("RMGE01"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pack_step_says_how_to_try_again() {
+        let note = hd_note(&*Box::<dyn Error>::from("the HD texture pack failed (exit code: 1)"));
+        assert!(note.starts_with("note: the HD texture pack failed") && note.contains("`sb4 hd-pack`"), "{note}");
+    }
 
     #[test]
     fn switches_take_no_value() {

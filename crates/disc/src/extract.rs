@@ -73,7 +73,6 @@ pub fn extract_partition(
 
     let dol_header = part.read_vec(boot.dol_offset, 0x100)?;
     let dol_len = dol_size(&dol_header);
-    copy_range(part, boot.dol_offset, dol_len, &sys.join("main.dol"), &mut buf)?;
     copy_range(part, boot.fst_offset, boot.fst_size, &sys.join("fst.bin"), &mut buf)?;
     summary.bytes += 0x2440 + apploader_size + dol_len + boot.fst_size;
 
@@ -87,5 +86,70 @@ pub fn extract_partition(
         summary.files += 1;
         summary.bytes += file.size as u64;
     }
+    // Last: the folder passes for a complete one as soon as `sys/main.dol` is there, so an
+    // extraction that stops half-way must not have written it.
+    copy_range(part, boot.dol_offset, dol_len, &sys.join("main.dol"), &mut buf)?;
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::DiscImage;
+    use crate::wii::{DiscHeader, PartitionInfo, PartitionKind, WII_MAGIC};
+
+    struct Memory(Vec<u8>);
+
+    impl DiscImage for Memory {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            let from = offset as usize;
+            buf.copy_from_slice(self.0.get(from..from + buf.len()).ok_or_else(|| Error::Format("past the end".into()))?);
+            Ok(())
+        }
+        fn kind(&self) -> &'static str {
+            "memory"
+        }
+    }
+
+    /// A plain partition with one file, `f.bin`, whose data starts at `file_at`.
+    fn disc(file_at: u32) -> Memory {
+        let mut p = vec![0u8; 0x4000];
+        p[..6].copy_from_slice(b"SB4E01");
+        p[0x18..0x1C].copy_from_slice(&WII_MAGIC.to_be_bytes());
+        for (at, value) in [(0x420, 0x3000u32 >> 2), (0x424, 0x3800 >> 2), (0x428, 32 >> 2)] {
+            p[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        // A DOL with one section of 0x10 bytes at 0x100.
+        p[0x3000..0x3004].copy_from_slice(&0x100u32.to_be_bytes());
+        p[0x3090..0x3094].copy_from_slice(&0x10u32.to_be_bytes());
+        // Two FST entries: the root and the file, named `f.bin`.
+        let fst = &mut p[0x3800..0x3820];
+        fst[8..12].copy_from_slice(&2u32.to_be_bytes());
+        fst[12..16].copy_from_slice(&1u32.to_be_bytes());
+        fst[16..20].copy_from_slice(&(file_at >> 2).to_be_bytes());
+        fst[20..24].copy_from_slice(&0x10u32.to_be_bytes());
+        fst[24..30].copy_from_slice(b"\0f.bin");
+        Memory(p)
+    }
+
+    fn extract_to(file_at: u32, out: &Path) -> Result<ExtractSummary> {
+        let mut image = disc(file_at);
+        let header = DiscHeader { game_id: "SB4E01".into(), disc_number: 0, revision: 0, title: String::new(), is_wii: true, hashes_disabled: true, encryption_disabled: true };
+        let info = PartitionInfo { offset: 0, kind: PartitionKind::Data, title_id: [0; 8], encrypted_title_key: [0; 16], common_key_index: 0, tmd_offset: 0, tmd_size: 0, data_offset: 0, data_size: 0x4000 };
+        let mut part = PartitionReader::open(&mut image, &header, &info, None)?;
+        extract_partition(&mut part, out, |_, _, _| {})
+    }
+
+    #[test]
+    fn the_executable_is_written_last() {
+        let out = std::env::temp_dir().join(format!("sb4-disc-extract-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        // A file reaching past the end of the partition stops the extraction: no executable yet.
+        assert!(extract_to(0x10000, &out).is_err());
+        assert!(out.join("sys").join("boot.bin").is_file() && !out.join("sys").join("main.dol").exists());
+        let _ = fs::remove_dir_all(&out);
+        let summary = extract_to(0x3A00, &out).unwrap();
+        assert_eq!((summary.files, fs::metadata(out.join("sys").join("main.dol")).unwrap().len()), (1, 0x110));
+        let _ = fs::remove_dir_all(&out);
+    }
 }
