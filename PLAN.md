@@ -209,7 +209,11 @@ port widens the game by changing that one number rather than every projection:
     cast on the ground) and those that place a copy of the picture (the world map zooms away as
     one when a level or the Starship is entered). Left as the later frame has them, they ran a
     frame ahead and slid back with the surface sixty times a second: shines flickered, and the
-    whole map shook. Those that move a texture over its surface wrap around, and are not blended.
+    whole map shook. Those that move a texture over its surface are blended where it moves by up
+    to a 32nd of its width (rivers, lava, waterfalls, conveyor belts): further than that it has
+    started over, or shows another picture of several on one texture. A projected texture has
+    started over when its rows changed by about as much as what they are divided by, the last
+    column left out, which is how things are at the world's origin.
   - A draw without a partner (a particle just born), or one that jumps (moved far for its
     distance from the camera, or turned more than about 37°), is taken to stand still in the
     world: it moves with the camera. Unmoved, it would slide against everything round it and

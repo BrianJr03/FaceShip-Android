@@ -50,6 +50,11 @@ const TEXGENS: usize = 0x40;
 /// A texture moving by more than this between frames (in its own widths) has wrapped around.
 const TEXTURE_WRAPPED: f32 = 0.5;
 
+/// A texture that moves over its surface by up to this between frames (in its own widths) flows: a
+/// river, a conveyor belt. One that moves further has started over, or shows another picture of
+/// several on one texture (eyes that blink).
+const TEXTURE_FLOWS: f32 = 1.0 / 32.0;
+
 /// Matrix memory's first rows hold up to ten position matrices, three rows each.
 const POSITION_MATRICES: usize = 10;
 
@@ -502,23 +507,31 @@ fn texture_coordinate(frame: &Frame, d: &Draw, i: usize) -> Option<(u32, u32)> {
 }
 
 /// Matrix rows of a matched draw that are not blended: its texture matrices (and the rest of the
-/// memory they share), but for those that place a texture by where the surface is or faces, or
-/// that place a copy of the picture, in both frames.
+/// memory they share), but for those that place a texture by where the surface is or faces, that
+/// place a copy of the picture, or over which a texture flows, in both frames.
 fn kept_rows(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> u64 {
     let copies = copy_coordinates(b, db);
+    let of = |f: &Frame, d: &Draw, row: usize| -> [f32; 4] {
+        let words = block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row..4 * row + 4));
+        words.map_or([0.0; 4], |w| std::array::from_fn(|c| f32::from_bits(w[c])))
+    };
     // How far a row moves the texture between the frames, in its widths: by how much of what the
     // row is divided by it changed. (That is the matrix's third row, for coordinates that are
-    // projected, which a sky's clouds are too; else one.)
+    // projected, which a sky's clouds are too; else one.) The last column counts only where there
+    // is nothing else: it is how things are at the world's origin, which may be far off, and
+    // changes by much there when the camera turns a little.
     let moved = |row: usize, divided_by: Option<usize>| {
-        let of = |f: &Frame, d: &Draw, row: usize| -> [f32; 4] {
-            let words = block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row..4 * row + 4));
-            words.map_or([0.0; 4], |w| std::array::from_fn(|c| f32::from_bits(w[c])))
-        };
         let (from, to) = (of(a, da, row), of(b, db, row));
         let by = divided_by.map_or([0.0, 0.0, 0.0, 1.0], |row| of(b, db, row));
-        let along: f32 = (0..4).map(|c| (to[c] - from[c]) * by[c]).sum();
-        let size: f32 = by.iter().map(|v| v * v).sum();
+        let columns = if by[..3].iter().any(|&v| v != 0.0) { 0..3 } else { 3..4 };
+        let along: f32 = columns.clone().map(|c| (to[c] - from[c]) * by[c]).sum();
+        let size: f32 = columns.map(|c| by[c] * by[c]).sum();
         if size > 0.0 { (along / size).abs() } else { 0.0 }
+    };
+    let flows = |row: usize| {
+        let (from, to) = (of(a, da, row), of(b, db, row));
+        let size = |v: &[f32; 4], w: &[f32; 4]| (0..3).map(|c| (v[c] - w[c]).powi(2)).sum::<f32>().sqrt();
+        (to[3] - from[3]).abs() <= TEXTURE_FLOWS && size(&to, &from) <= size(&to, &[0.0; 4]) / 8.0
     };
     let (mut scrolling, mut by_surface, mut copied) = (0u64, 0u64, 0u64);
     for i in 0..8 {
@@ -530,6 +543,8 @@ fn kept_rows(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> u64 {
         if same && copies >> i & 1 != 0 {
             copied |= rows;
         } else if same && matches!(texgen >> 7 & 31, 0 | 1 | 3 | 4) && !wrapped() {
+            by_surface |= rows;
+        } else if same && divided_by.is_none() && (0..2).all(|r| flows(index as usize + r)) {
             by_surface |= rows;
         } else {
             scrolling |= rows;
@@ -1164,6 +1179,10 @@ mod tests {
         assert!((placed(0.2, 0.4, normal) - 0.3).abs() < 1e-6);
         assert!((placed(0.2, 0.4, position) - 0.3).abs() < 1e-6);
         assert_eq!(placed(0.95, 0.05, position), 0.05);
+        // A texture that flows over its surface does so in between too; one that starts over, or
+        // goes on to another of its pictures, does not.
+        assert!((placed(0.20, 0.21, own) - 0.205).abs() < 1e-6);
+        assert_eq!(placed(0.995, 0.005, own), 0.005);
         assert_eq!(placed(0.2, 0.4, own), 0.4);
         // A projection's numbers are not texture widths.
         assert!((placed(1500.0, 1510.0, position | 2) - 1505.0).abs() < 1e-3);
@@ -1203,6 +1222,29 @@ mod tests {
             assert!((placed(0.20, 0.21, by) - 0.205).abs() < 1e-4, "they drift");
             assert!((placed(0.9998, 0.0001, by) - 0.0001).abs() < 1e-4, "and start over");
         }
+    }
+
+    /// A shine projected from the camera onto a slide 16 000 from the world's origin, as the camera
+    /// turns by three degrees (both frames' numbers are the game's): it goes along.
+    #[test]
+    fn a_shine_far_from_the_origin_has_not_started_over() {
+        let slide = |rows: [[f32; 4]; 3]| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, 0.0)]);
+            let Command::Draw(d) = &f.commands[1] else { unreachable!() };
+            let (matrices, regs) = (d.blocks.matrices as usize, d.blocks.xf_regs as usize);
+            for (i, v) in rows.iter().flatten().enumerate() {
+                f.consts[matrices + 30 * 4 + i] = v.to_bits();
+            }
+            f.consts[regs + TEXGENS] = 6;
+            f
+        };
+        let a = slide([[0.1977, -0.22, 0.01135, 2591.0], [-3.051, -2.14, -1.586, 1020.0], [0.5983, -0.5743, 0.5587, 129.1]]);
+        let b = slide([[0.1972, -0.2196, 0.02202, 2429.0], [-2.957, -2.147, -1.745, 4212.0], [0.5689, -0.5727, 0.5902, -601.5]]);
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
+        let at = blocks[1].matrices as usize + 31 * 4 + 3;
+        let placed = f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()]));
+        assert!((placed - 2616.0).abs() < 0.1, "{placed}");
     }
 
     /// A draw that puts its own texture coordinates through the matrix it stands by still moves.
