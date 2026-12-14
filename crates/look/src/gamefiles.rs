@@ -117,11 +117,18 @@ pub fn check_common_key(path: Option<&Path>) -> Check {
     match std::fs::metadata(path) {
         Err(_) => Check::Bad("File not found".into()),
         Ok(m) if !m.is_file() => Check::Bad("That is a folder, not a key file".into()),
-        Ok(m) if m.len() == 16 => Check::Good("Key file found".into()),
-        Ok(m) => Check::Bad(format!(
-            "A key file is exactly 16 bytes; this one is {} bytes",
-            m.len()
-        )),
+        // Read as the disc reader reads it: 16 bytes, or the same written out in 32 hex digits.
+        Ok(m) if m.len() <= 4096 && sb4_disc::load_key_file(path).is_ok() => Check::Good("Key file found".into()),
+        Ok(m) if m.len() > 4096 => Check::Bad(format!("A key file is 16 bytes, or 32 hex digits; this one is {} bytes", m.len())),
+        Ok(m) => {
+            let digits = std::fs::read(path)
+                .map(|bytes| bytes.iter().filter(|b| b.is_ascii_hexdigit()).count())
+                .unwrap_or(0);
+            Check::Bad(format!(
+                "A key file is 16 bytes, or 32 hex digits; this one is {} bytes, with {digits} hex digits",
+                m.len()
+            ))
+        }
     }
 }
 
@@ -171,6 +178,11 @@ impl GameDir {
         id.iter()
             .all(|b| b.is_ascii_alphanumeric())
             .then(|| String::from_utf8_lossy(&id).into_owned())
+    }
+
+    /// The folder that holds `sys` (and `files`, and the partition's `tmd.bin` and `ticket.bin`).
+    pub fn root(&self) -> Option<&Path> {
+        self.sys.as_deref().and_then(Path::parent)
     }
 
     pub fn has_executable(&self) -> bool {
@@ -253,12 +265,51 @@ pub fn check_extracted_dir(path: Option<&Path>) -> Check {
     if !game.has_executable() {
         return Check::Warn("Game data found, but sys/main.dol is missing".into());
     }
-    match game.game_id() {
-        Some(_) => Check::Good(format!("Extracted game found: {GAME_ID}")),
-        None => Check::Good(
-            "Extracted game found. Its ID is not checked: sys/boot.bin is missing.".into(),
-        ),
+    // What the game reads before anything else: without one of these it cannot start.
+    let missing: Vec<&str> = match game.root() {
+        Some(root) => STARTING_FILES.iter().copied().filter(|name| !root.join(name).is_file()).collect(),
+        None => STARTING_FILES.to_vec(),
+    };
+    if !missing.is_empty() {
+        return Check::Warn(format!(
+            "Not a whole extraction: {} missing. Extract the game again.",
+            missing.join(", ")
+        ));
     }
+    Check::Good(format!("Extracted game found: {GAME_ID}"))
+}
+
+/// The files beside `files` the game reads as it starts, as Dolphin's "Extract Entire Disc" and
+/// the launcher's own extraction lay them out: the disc's header and file list, and the
+/// partition's title metadata and ticket (which say which title it is).
+const STARTING_FILES: [&str; 4] = ["sys/boot.bin", "sys/fst.bin", "tmd.bin", "ticket.bin"];
+
+/// What a game folder lacks of the files its disc lists (`sys/fst.bin`): one sentence naming
+/// how many are missing or of another size, and the first of them, or `None` when every file is
+/// there at its size (or there is no list to go by). The game reads zeros where a file is
+/// missing, and is likely to stop there. Looks at every file, a few thousand, so it is not for
+/// every frame.
+pub fn missing_files(game: &GameDir) -> Option<String> {
+    let list = std::fs::read(game.sys.as_ref()?.join("fst.bin")).ok()?;
+    let fst = match sb4_disc::Fst::parse(&list) {
+        Ok(fst) => fst,
+        Err(e) => return Some(format!("The disc's file list (sys/fst.bin) is damaged ({e}). Extract the game again.")),
+    };
+    let wrong: Vec<&str> = fst
+        .files
+        .iter()
+        // Not there, or shorter than the disc's list says: the game reads zeros for what is
+        // missing. A longer file is read up to the list's size, as a changed file may be.
+        .filter(|file| game.file_size(&file.path).is_none_or(|len| len < file.size as u64))
+        .map(|file| file.path.as_str())
+        .collect();
+    let first = wrong.first()?;
+    Some(format!(
+        "{} of the disc's {} files {} missing or cut short, such as {first}. Extract the game again.",
+        wrong.len(),
+        fst.files.len(),
+        if wrong.len() == 1 { "is" } else { "are" }
+    ))
 }
 
 /// The three checks of the game-files page, and whether together they are enough to play.
@@ -285,11 +336,26 @@ impl GameChecks {
         GameChecks { disc_image, common_key, extracted_dir: check_extracted_dir(game.extracted_dir.as_deref()) }
     }
 
-    /// True when the runtime has what it needs: a complete extracted folder, or a disc image
-    /// with its key.
+    /// The checks with what [`missing_files`] found in the extracted folder: a folder otherwise
+    /// good that lacks files of its disc is one to extract again.
+    pub fn with_missing_files(mut self, problem: Option<String>) -> GameChecks {
+        if let (Check::Good(_), Some(problem)) = (&self.extracted_dir, problem) {
+            self.extracted_dir = Check::Warn(problem);
+        }
+        self
+    }
+
+    /// True when the game has what it needs: a complete extracted folder. The game reads its
+    /// files from a folder, never from a disc image, which is extracted into one first (the
+    /// Game Files screen's Extract Disc).
     pub fn ready(&self) -> bool {
         matches!(self.extracted_dir, Check::Good(_))
-            || (self.disc_image.is_usable() && self.common_key.is_usable())
+    }
+
+    /// True when a disc image is set that can be extracted: it is usable, and so is its key
+    /// where it needs one.
+    pub fn can_extract(&self) -> bool {
+        self.disc_image.is_usable() && self.common_key.is_usable()
     }
 
     /// One sentence for the title screen.
@@ -297,7 +363,7 @@ impl GameChecks {
         if self.ready() {
             return "Game files ready".into();
         }
-        if let Check::Bad(why) = &self.extracted_dir {
+        if let Check::Bad(why) | Check::Warn(why) = &self.extracted_dir {
             return format!("Extracted folder: {why}");
         }
         if let Check::Bad(why) = &self.disc_image {
@@ -306,8 +372,8 @@ impl GameChecks {
         if self.disc_image.is_usable() && !self.common_key.is_usable() {
             return "Disc image set: add its key file, or an extracted folder".into();
         }
-        if let Check::Warn(why) = &self.extracted_dir {
-            return why.clone();
+        if self.can_extract() {
+            return "Disc image set: choose Extract Disc on the Game Files screen".into();
         }
         "Choose your game files to play".into()
     }
@@ -441,8 +507,25 @@ mod tests {
         if with_dol {
             write(&root.join("sys/main.dol"), &[&[0u8; 8]]);
         }
+        write(&root.join("sys/fst.bin"), &[&file_list()]);
+        write(&root.join("tmd.bin"), &[&[0u8; 0x208]]);
+        write(&root.join("ticket.bin"), &[&[0u8; 0x2A4]]);
         write(&root.join("files/LayoutData/b.arc"), &[b"0123456789"]);
         write(&root.join("files/LayoutData/A.arc"), &[b"x"]);
+    }
+
+    /// The disc's file list for [`make_extracted`]'s files: `LayoutData` with `A.arc` (1 byte)
+    /// and `b.arc` (10 bytes).
+    fn file_list() -> Vec<u8> {
+        let entry = |dir: bool, name: u32, offset: u32, size: u32| {
+            let mut e = (name | if dir { 1 << 24 } else { 0 }).to_be_bytes().to_vec();
+            e.extend(offset.to_be_bytes());
+            e.extend(size.to_be_bytes());
+            e
+        };
+        let mut list = [entry(true, 0, 0, 4), entry(true, 0, 0, 4), entry(false, 11, 0x1000, 1), entry(false, 17, 0x2000, 10)].concat();
+        list.extend(b"LayoutData\0A.arc\0b.arc\0");
+        list
     }
 
     #[test]
@@ -512,10 +595,10 @@ mod tests {
             let game = GameSettings { disc_image: Some(path.clone()), ..GameSettings::default() };
             let checks = GameChecks::run(&game);
             assert_eq!(checks.common_key, Check::Good(format!("No key needed for a {container} image")));
-            assert!(checks.ready(), "{container}");
+            assert!(checks.can_extract(), "{container}");
             // A key file left set from an image before, since moved, is not asked for either.
             let gone = GameSettings { disc_image: Some(path), common_key: Some(dir.join("moved.bin")), ..GameSettings::default() };
-            assert!(GameChecks::run(&gone).ready(), "{container} with a missing key file");
+            assert!(GameChecks::run(&gone).can_extract(), "{container} with a missing key file");
         }
         // A WBFS image still asks for one.
         let mut start = vec![0u8; 512];
@@ -525,11 +608,11 @@ mod tests {
         write(&wbfs, &[&start, &header]);
         let checks = GameChecks::run(&GameSettings { disc_image: Some(wbfs), ..GameSettings::default() });
         assert_eq!(checks.common_key, Check::Empty);
-        assert!(!checks.ready());
+        assert!(!checks.can_extract());
     }
 
     #[test]
-    fn readiness_needs_a_folder_or_a_disc_with_its_key() {
+    fn readiness_needs_a_whole_folder_and_a_disc_with_its_key_can_be_extracted() {
         let good = || Check::Good("ok".into());
         let mut checks = GameChecks {
             disc_image: Check::Empty,
@@ -539,10 +622,13 @@ mod tests {
         assert!(!checks.ready());
         assert_eq!(checks.summary(), "Choose your game files to play");
         checks.disc_image = good();
-        assert!(!checks.ready());
+        assert!(!checks.ready() && !checks.can_extract());
         assert!(checks.summary().contains("key file"));
         checks.common_key = good();
-        assert!(checks.ready());
+        // The game reads a folder, never the image: the image is extracted first.
+        assert!(!checks.ready());
+        assert!(checks.can_extract());
+        assert_eq!(checks.summary(), "Disc image set: choose Extract Disc on the Game Files screen");
         let folder_only = GameChecks {
             disc_image: Check::Empty,
             common_key: Check::Empty,
@@ -558,5 +644,51 @@ mod tests {
             !warn.ready(),
             "data without the executable can theme the launcher but not play"
         );
+    }
+    #[test]
+    fn a_folder_without_what_the_game_reads_first_is_not_ready() {
+        let dir = scratch("starting-files");
+        make_extracted(&dir.join("whole"), b"SB4E01", true);
+        assert!(matches!(check_extracted_dir(Some(&dir.join("whole"))), Check::Good(_)));
+        // As `sb4 extract` made it before: no title metadata or ticket beside `sys`.
+        make_extracted(&dir.join("partial"), b"SB4E01", true);
+        std::fs::remove_file(dir.join("partial/tmd.bin")).unwrap();
+        std::fs::remove_file(dir.join("partial/ticket.bin")).unwrap();
+        let check = check_extracted_dir(Some(&dir.join("partial")));
+        assert_eq!(check, Check::Warn("Not a whole extraction: tmd.bin, ticket.bin missing. Extract the game again.".into()));
+        assert!(check.is_usable(), "the launcher's look can still be read from it");
+        let checks = GameChecks { disc_image: Check::Empty, common_key: Check::Empty, extracted_dir: check };
+        assert!(!checks.ready(), "but the game cannot start from it");
+        assert!(checks.summary().starts_with("Extracted folder: Not a whole extraction"), "{}", checks.summary());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_the_disc_lists_that_are_not_there_are_named() {
+        let dir = scratch("missing-files");
+        let root = dir.join("game");
+        make_extracted(&root, b"SB4E01", true);
+        let game = GameDir::locate(&root).unwrap();
+        assert_eq!(missing_files(&game), None, "every file there at its size");
+        std::fs::remove_file(root.join("files/LayoutData/A.arc")).unwrap();
+        assert_eq!(
+            missing_files(&game).as_deref(),
+            Some("1 of the disc's 2 files is missing or cut short, such as LayoutData/A.arc. Extract the game again.")
+        );
+        // Cut short counts as well; longer does not, as the game reads it up to the list's size.
+        write(&root.join("files/LayoutData/b.arc"), &[b"0123456789AB"]);
+        assert!(missing_files(&game).unwrap().starts_with("1 of the disc's 2 files is missing"));
+        write(&root.join("files/LayoutData/b.arc"), &[b"01234"]);
+        assert!(missing_files(&game).unwrap().starts_with("2 of the disc's 2 files are missing"));
+        let checks = GameChecks { disc_image: Check::Empty, common_key: Check::Empty, extracted_dir: Check::Good("ok".into()) };
+        let checks = checks.with_missing_files(missing_files(&game));
+        assert!(matches!(checks.extracted_dir, Check::Warn(_)) && !checks.ready());
+        // A list that cannot be read is said, rather than every file passed.
+        write(&root.join("sys/fst.bin"), &[&[0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]]);
+        assert!(missing_files(&game).unwrap().contains("damaged"));
+        // With no list there is nothing to go by.
+        std::fs::remove_file(root.join("sys/fst.bin")).unwrap();
+        assert_eq!(missing_files(&game), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

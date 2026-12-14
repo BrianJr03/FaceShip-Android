@@ -18,6 +18,8 @@ sb4-look = { path = "../crates/look" }
 sb4-settings = { path = "../crates/settings" }
 sb4-formats = { path = "../crates/formats" }
 sb4-hd = { path = "../crates/hd" }
+# Extracting the game from the player's disc image (Extract Disc on the Game Files screen).
+sb4-disc = { path = "../crates/disc" }
 # Which device is in use, told the way the game tells it (`sb4_input::device`).
 sb4-input = { path = "../crates/input" }
 # Drawn through wgpu restricted to Vulkan (see `app::run`): the PC build renders with Vulkan only.

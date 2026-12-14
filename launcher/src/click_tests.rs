@@ -221,7 +221,7 @@ fn home_menu_opens_the_right_screens() {
     let home = |i: usize| Id::new("home_menu").with(i);
     h.click(home(1));
     assert_eq!(h.state.screen, Screen::Files);
-    h.click(Id::new("files_menu").with(6usize));
+    h.click(Id::new("files_menu").with(7usize));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(2));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
@@ -418,6 +418,78 @@ fn closing_during_an_update_asks_first_and_the_restart_can_be_stopped() {
     h.frame(vec![]);
     h.click(Id::new("update_restart_stop"));
     assert!(h.state.updates.restart_stopped && h.state.updates.restart_at.is_none());
+}
+
+/// The start of an RVZ image of the game, as much as the launcher reads to check one: enough
+/// to be offered for extraction, not to extract.
+fn fake_rvz(dir: &std::path::Path) -> PathBuf {
+    let image = dir.join("SB4E01 (USA) (En,Fr,Es).rvz");
+    let mut header = vec![0u8; 0x58 + 0x60];
+    header[..4].copy_from_slice(b"RVZ\x01");
+    header[0x58..0x5E].copy_from_slice(b"SB4E01");
+    header[0x58 + 0x18..0x58 + 0x1C].copy_from_slice(&0x5D1C_9EA3u32.to_be_bytes());
+    std::fs::write(&image, header).unwrap();
+    image
+}
+
+#[test]
+fn an_extraction_asks_before_closing_and_never_replaces_a_folder_that_plays_or_was_chosen() {
+    use crate::extract::Job;
+    let mut h = Harness::new("extract-quit");
+    let image = fake_rvz(&h.game);
+    // A game folder that plays is never extracted over: Extract Disc is for a player without one.
+    h.state.settings.game.extracted_dir = Some(h.game.clone());
+    h.state.settings.game.disc_image = Some(image.clone());
+    h.state.refresh_checks();
+    assert!(h.state.checks.ready() && h.state.checks.can_extract(), "{:?}", h.state.checks);
+    h.state.start_extraction(h.time);
+    assert!(h.state.extraction.is_none());
+
+    // Closing while one runs asks first; staying keeps it going, closing stops it.
+    h.state.screen = Screen::Files;
+    h.state.extraction = Some(Job::pretend(image.clone(), h.game.join("game-files"), 10, 3940));
+    assert!(!h.state.may_quit());
+    assert!(h.state.updates.ask_quit);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new("update_quit_keep"));
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit && h.state.extraction.is_some());
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new("update_quit_leave"));
+    assert!(h.state.want_quit && h.state.extraction.is_none(), "stopped before closing");
+    h.state.want_quit = false;
+    h.state.updates.quit_confirmed = false;
+    // Asked, and the extraction ends before the answer: the question goes, and the launcher stays.
+    h.state.extraction = Some(Job::pretend(image.clone(), h.game.join("game-files"), 10, 3940));
+    h.state.want_quit = true;
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    h.state.extraction = None;
+    h.frame(vec![]);
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit);
+
+    // Done: the extracted folder takes the place of the one set when it started, saved at once.
+    let summary = sb4_disc::ExtractSummary { files: 3940, ..Default::default() };
+    let made = h.game.join("game-files");
+    let job = Job::pretend(image.clone(), made.clone(), 3939, 3940);
+    let mut job = job;
+    job.folder_before = h.state.settings.game.extracted_dir.clone();
+    job.finish(Ok(summary.clone()));
+    h.state.extraction = Some(job);
+    h.state.poll_extraction(h.time);
+    assert!(h.state.extraction.is_none());
+    assert_eq!(h.state.settings.game.extracted_dir.as_ref(), Some(&made));
+    assert_eq!(h.state.saved.game.extracted_dir.as_ref(), Some(&made), "saved to the settings file");
+    // A folder chosen while it ran stays.
+    let mut job = Job::pretend(image, h.game.join("game-files-2"), 3939, 3940);
+    job.folder_before = Some(h.game.join("the folder when it started"));
+    job.finish(Ok(summary));
+    h.state.extraction = Some(job);
+    h.state.poll_extraction(h.time);
+    assert_eq!(h.state.settings.game.extracted_dir.as_ref(), Some(&made));
+    assert!(h.state.toast.as_ref().is_some_and(|(text, _)| text.contains("stays the game folder")), "{:?}", h.state.toast);
 }
 
 #[test]
@@ -1206,12 +1278,12 @@ fn the_game_files_menu_has_the_save_items_and_the_window_shows_the_save() {
     let (mut h, place, _) = saves_harness("save-menu");
     put(&place.save_file(), &made_save(3, 1767));
     h.frame(vec![]);
-    // The menu: the four path items, the two save items, then Back.
-    for index in 0..7usize {
+    // The menu: the three paths, Extract Disc and Reload Look, the two save items, then Back.
+    for index in 0..8usize {
         h.rect(Id::new("files_menu").with(index));
     }
     // The save is read for the window: where it is, and its files.
-    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("files_menu").with(5usize));
     assert!(h.state.popup.is_some(), "Import Save opens its list");
     h.key(Key::Escape);
     assert!(h.state.popup.is_none());
@@ -1227,7 +1299,7 @@ fn importing_asks_first_and_keeps_the_old_save() {
     let list_item = |i: usize| Id::new("save_import_list").with(("item", i));
 
     // Import Save lists Dolphin's save first, by date and stars.
-    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("files_menu").with(5usize));
     let items = h.state.popup.as_ref().unwrap().items.clone();
     assert_eq!(items.len(), 3);
     assert_eq!(items[0], "From Dolphin: 2000-01-02 00:00, 40 stars");
@@ -1246,7 +1318,7 @@ fn importing_asks_first_and_keeps_the_old_save() {
     assert!(list_backups(&place).is_empty());
 
     // Again, and this time say yes with the keys: Left to "Replace", Enter.
-    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("files_menu").with(5usize));
     h.click(list_item(0));
     assert!(h.state.saves.busy());
     h.key(Key::ArrowLeft);
@@ -1261,7 +1333,7 @@ fn importing_asks_first_and_keeps_the_old_save() {
     assert!(h.state.toast.as_ref().unwrap().0.contains("kept in the backups"));
 
     // Importing what is already there says so instead of asking.
-    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("files_menu").with(5usize));
     h.click(list_item(0));
     assert_eq!(h.state.modal.as_ref().unwrap().title, "Nothing to import");
 }
@@ -1273,7 +1345,7 @@ fn clicking_the_buttons_of_the_question_answers_it() {
     put(&place.save_file(), &made_save(1, 60));
     put(&dolphin_file(&dolphin), &made_save(2, 120));
     let open = |h: &mut Harness| {
-        h.click(Id::new("files_menu").with(4usize));
+        h.click(Id::new("files_menu").with(5usize));
         h.click(Id::new("save_import_list").with(("item", 0usize)));
     };
     open(&mut h);
@@ -1359,7 +1431,7 @@ fn save_options_back_up_restore_and_delete() {
     put(&place.save_file(), &original);
 
     // Back Up Save: a copy made by hand, with the date in its name.
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     assert_eq!(h.state.popup.as_ref().unwrap().items.len(), 5);
     h.click(option(0));
     let backups = list_backups(&place);
@@ -1369,14 +1441,14 @@ fn save_options_back_up_restore_and_delete() {
     assert!(h.state.toast.as_ref().unwrap().0.starts_with("Backed up your save"));
 
     // Delete Save asks, says what is lost, and then keeps a backup all the same.
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     h.click(option(4));
     assert!(h.state.saves.busy());
     let lines = h.state.saves_question_lines().unwrap();
     assert!(lines.iter().any(|l| l.contains("1: 6 stars")) && lines.iter().any(|l| l.contains("backup is kept")), "{lines:?}");
     h.click(Id::new(("save_confirm_button", 1)));
     assert!(place.save_file().is_file(), "Cancel keeps the save");
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     h.click(option(4));
     h.click(Id::new(("save_confirm_button", 0)));
     assert_eq!(read_present(&place), Present::Missing);
@@ -1388,7 +1460,7 @@ fn save_options_back_up_restore_and_delete() {
     // picture file that went with the save is made again from the game's files.
     crate::saves::made::add_banner_sources(&h.game);
     h.state.settings.game.extracted_dir = Some(h.game.clone());
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     h.click(option(1));
     let items = h.state.popup.as_ref().unwrap().items.clone();
     assert_eq!(items.len(), 2);
@@ -1404,14 +1476,14 @@ fn save_options_back_up_restore_and_delete() {
 fn there_is_nothing_to_restore_or_back_up_without_a_save() {
     let (mut h, place, _) = saves_harness("save-none");
     let option = |i: usize| Id::new("save_options_list").with(("item", i));
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     h.click(option(1));
     assert!(h.state.popup.is_none());
     assert!(h.state.toast.as_ref().unwrap().0.contains("no backups"));
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     h.click(option(0));
     assert_eq!(h.state.modal.take().unwrap().title, "Couldn't back up your save");
-    h.click(Id::new("files_menu").with(5usize));
+    h.click(Id::new("files_menu").with(6usize));
     h.click(option(4));
     assert_eq!(h.state.modal.take().unwrap().title, "Nothing to delete");
     assert!(!place.save_file().exists());
@@ -1426,7 +1498,7 @@ fn importing_into_a_console_that_never_played_brings_the_picture_file_along() {
     // Dolphin's folder has the picture file beside the save.
     put(&dolphin_file(&dolphin), &made_save(5, 600));
     put(&dolphin_file(&dolphin).with_file_name("banner.bin"), &crate::saves::made::picture());
-    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("files_menu").with(5usize));
     h.click(Id::new("save_import_list").with(("item", 0usize)));
     assert!(h.state.saves.busy());
     h.click(Id::new(("save_confirm_button", 0)));
@@ -1637,6 +1709,8 @@ fn reset(h: &mut Harness) {
     h.state.kits = None;
     h.state.texture_pack_files = None;
     h.state.updates = crate::updates::Updates::new(&h.state.settings_path);
+    h.state.extraction = None;
+    h.state.files_scan = None;
 }
 
 /// A path of a usual length on someone's PC: paths can be of any length, and are broken onto
@@ -1860,6 +1934,30 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     found.extend(look_at(h, "Game files missing", At::Screen(Screen::Files)));
     found.extend(look_at(h, "Game files missing", At::Screen(Screen::Home)));
 
+    // A disc image to extract the game from, the extraction going on, and a folder that lacks
+    // a file of its disc.
+    reset(h);
+    let image = fake_rvz(&h.game);
+    h.state.settings.game.disc_image = Some(image.clone());
+    h.state.refresh_checks();
+    assert!(h.state.checks.can_extract() && !h.state.checks.ready(), "{:?}", h.state.checks);
+    found.extend(look_at(h, "Disc image to extract", At::Screen(Screen::Files)));
+    found.extend(look_at(h, "Disc image to extract", At::Screen(Screen::Home)));
+    h.state.extraction = Some(crate::extract::Job::pretend(image, long_path(r"Starship\game-files-2"), 1234, 3940));
+    found.extend(look_at(h, "Extracting", At::Screen(Screen::Files)));
+    h.state.updates.ask_quit = true;
+    found.extend(look_at(h, "Close during an extraction", At::Screen(Screen::Files)));
+    reset(h);
+    h.state.settings.game.extracted_dir = Some(h.game.clone());
+    h.state.files_scan = Some((
+        h.game.clone(),
+        Some("1 of the disc's 3940 files is missing or cut short, such as StageData/TimerSwitchingPlatformGalaxy/TimerSwitchingPlatformGalaxyUseResource.arc. Extract the game again.".into()),
+    ));
+    h.state.refresh_checks();
+    assert!(!h.state.checks.ready(), "{:?}", h.state.checks);
+    found.extend(look_at(h, "A file missing", At::Screen(Screen::Files)));
+    found.extend(look_at(h, "A file missing", At::Screen(Screen::Home)));
+
     // Messages over the screens, with lines as long as they come.
     for (title, lines) in [
         (
@@ -1958,6 +2056,9 @@ fn every_text_shows_in_full_at_every_window_size() {
         "The game stopped",
         "That is Shoot, Tongue's input: choose another, or free it on the Controls page",
         "Folder not found",
+        "Extracting the game from your disc image: 1234 of 3940 files",
+        "Close during an extraction?",
+        "Keep Extracting",
     ] {
         assert!(SEEN.with(|seen| seen.borrow().contains(text)), "the sweep never drew {text:?}");
     }

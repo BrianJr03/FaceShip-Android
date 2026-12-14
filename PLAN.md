@@ -74,7 +74,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 
 | Crate | Job |
 |---|---|
-| `crates/disc` | WBFS, CISO, WIA, RVZ and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction. WIA and RVZ (Dolphin's formats: bzip2, LZMA, LZMA2, Zstandard or none, and RVZ's junk filler made again from its seed) keep the partitions' data decrypted, so they are read with no key; checked with test images the tests write, not yet with one made by Dolphin |
+| `crates/disc` | WBFS, CISO, WIA, RVZ and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction. WIA and RVZ (Dolphin's formats: bzip2, LZMA, LZMA2, Zstandard or none, and RVZ's junk filler made again from its seed) keep the partitions' data decrypted, so they are read with no key; checked against Dolphin: see *Disc images and the game folder* |
 | `crates/dol` | DOL executable loader: text/data sections, BSS, entry point |
 | `crates/ppc` | Broadway (Gekko-family) decoder and disassembler: integer, branch, FPU, paired-single, load/store-quantized, system instructions |
 | `crates/recomp` | Function discovery, control-flow graphs, jump-table recovery, Rust code generation |
@@ -1273,6 +1273,44 @@ it again.
   `text_speed` (`normal`, `fast`, `faster`, `instant`, see *Text speed*). On
   the Game page of the settings screen, in the launcher and in the game.
 
+**Disc images and the game folder.** The game plays from an extracted folder and never from
+the image itself. `sb4 extract`, and the launcher's Extract Disc (Game Files; and at start-up,
+where with no folder the launcher asks for the folder or a disc image), write Dolphin's whole
+layout: `sys/` and `files/`, and from outside the encrypted data `disc/header.bin`,
+`disc/region.bin`, `ticket.bin`, `tmd.bin`, `cert.bin` and `h3.bin`, read where the partition
+header says (`crates/disc/src/extract.rs`, `extract_image`). Files are written in the order they
+lie on the disc: in the list's order a compressed image unpacked the same group again at each
+jump (an RVZ of 8 MiB groups took ten times as long). The launcher extracts beside its program
+into `game-files` (or `game-files-2`, …: never into a folder that is there), first into
+`<name>.partial` with a marker file, renamed when whole; a failed one clears it away. Extract
+Disc is offered only while no game folder plays. Closing the launcher during one asks first, and
+Close Anyway stops it and waits up to 10 s while it clears what it wrote; restarting the
+launcher is refused until it ends. A `.partial` folder left all the same (a crash, a power cut,
+a clearing that outlasted those 10 s) is removed by the next extraction when it has the marker
+or is empty; one that has anything else is the user's, and is left. When an extraction ends, its
+folder becomes the game folder unless another was chosen meanwhile (`launcher/src/extract.rs`).
+A folder counts as ready only when it has `sys/boot.bin`, `sys/fst.bin`, `tmd.bin` and
+`ticket.bin`, and every file the disc's list names is there, no shorter than the list says
+(a longer one is read up to that size, as a changed file may be); otherwise Game Files
+says which file and to extract again (`crates/look/src/gamefiles.rs`, `missing_files`). The
+game says the same in its log (`[disc] … missing or cut short …`), since it reads zeros for a
+missing file. The user's own folder lacked one of the disc's 3,935 files
+(`StageData/TimerSwitchingPlatformGalaxy/TimerSwitchingPlatformGalaxyUseResource.arc`), never
+extracted, which is what turned this up.
+
+Checked on 14 December 2026 against Dolphin 2609b's DolphinTool, from the USA disc: 12 RVZ
+images (Zstandard levels 3 to 19, LZMA, LZMA2, bzip2 and none; groups of 32 KiB to 8 MiB; one
+scrubbed) and 4 WIA images (groups of 2 MiB; none, bzip2, LZMA, LZMA2) give a folder identical
+to Dolphin's own extraction, all 3,946 files; the game plays from it. Half-written images are
+refused with the reason. An extraction takes 2 to 7 s for an RVZ in Zstandard or a WIA with no
+compression, 40 to 45 s in bzip2 or LZMA (Dolphin itself: 150 s for the bzip2 WIA, 49 s for
+the LZMA2 RVZ). Two of Dolphin's own faults, which images made with them carry: converting a
+WBFS straight to RVZ or WIA asserts (`DataSizeType::Accurate`, `WIABlob.cpp`) and, if told to
+go on, records the size of a dual-layer disc (9,399,959,552 bytes); convert from an ISO
+instead. And DolphinTool crashes writing a WIA with groups over 2 MiB, in every compression,
+leaving a half-written file. Not checked: a `.wbfs` or `.iso` with a real common key, as none
+was set on this PC.
+
 The launcher also looks after the game's save (Game Files: Import Save, Save Options;
 `launcher/src/saves.rs`). The save is `GameData.bin` in the console's storage (12,448 bytes,
 big-endian): a check number (the sum of the 16-bit words after it in its upper half, the sum
@@ -1519,6 +1557,7 @@ renderer. Each phase ends with something you can run.
 ```
 cargo build --release -p sb4                      # the tools
 target/release/sb4 info <disc image>              # disc header and partitions
+target/release/sb4 extract <disc image> [--out extracted] [--common-key <file>]   # the game folder, as Dolphin lays it out
 target/release/sb4 functions extracted            # function discovery statistics
 target/release/sb4 recompile extracted            # writes game/code (generated, git-ignored)
 cd game && cargo build --release                  # compiles the generated crates + sb4-game
@@ -1594,7 +1633,9 @@ winit's `unicode-segmentation`) push paths over the limit. The game build avoids
 are precompiled, the window is plain Win32). Build the main workspace with a short target
 folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
 
-`extracted/` holds the files from your own disc image (`DATA/sys/main.dol`, `DATA/files/…`).
+`extracted/` holds the files from your own disc image (`DATA/sys/main.dol`, `DATA/files/…`),
+laid out as Dolphin's Extract Entire Disc lays it out, `tmd.bin` and `ticket.bin` included: the
+game does not start without them.
 
 ## Phase 4: what exists (runtime core)
 

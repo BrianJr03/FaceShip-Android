@@ -102,21 +102,79 @@ fn load_look(state: &State) -> Option<ThemeAssets> {
 /// Why the launcher cannot open yet, in words for a system message box.
 fn startup_problem(state: &State, found: Option<&ThemeAssets>) -> String {
     const NEEDS: &str = "This launcher draws everything on screen from your game's own files, so it needs \
-        your extracted game folder (the one that holds 'files' and 'sys') before it can open.";
+        your extracted game folder (the one that holds 'files' and 'sys') before it can open, or \
+        your disc image to extract that folder from.";
     match (&state.settings.game.extracted_dir, found) {
-        (None, _) => format!("{NEEDS}\n\nChoose that folder now?"),
+        (None, _) => NEEDS.to_string(),
         (Some(dir), None) => format!(
-            "{}\n\n{}\n\n{NEEDS}\n\nChoose another folder?",
+            "{}\n\n{}\n\n{NEEDS}",
             dir.display(),
             state.checks.extracted_dir.message()
         ),
         (Some(dir), Some(assets)) => format!(
             "{}\n\nThe game's font and button art could not be read from this folder, and the \
-             launcher has nothing else to draw with.\n\n{}\n\nChoose another folder?",
+             launcher has nothing else to draw with.\n\n{}",
             dir.display(),
             assets.notes.join("\n")
         ),
     }
+}
+
+/// The first start's way in with only a disc image: asks for the image (and its key file, where
+/// it keeps the game encrypted), extracts the game into a new folder beside the launcher, and
+/// makes that the game folder. `Ok(false)` when the player backed out.
+fn extract_at_start(state: &mut State) -> Result<bool, String> {
+    let Some(image) = rfd::FileDialog::new()
+        .set_title("Choose your disc image")
+        .add_filter("Disc images", &["wbfs", "iso", "rvz", "wia", "ciso"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+    else {
+        return Ok(false);
+    };
+    let header = crate::gamefiles::read_disc_header(&image)?;
+    if header.id != sb4_settings::GAME_ID {
+        return Err(format!("{}\n\nThis image is {}, not Super Mario Galaxy 2 ({}).", image.display(), header.id, sb4_settings::GAME_ID));
+    }
+    let key = if crate::extract::needs_key(&image)? {
+        let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
+        let picked = chosen.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Choose the common key file for this disc image")
+                .add_filter("Key files", &["bin", "key", "txt"])
+                .add_filter("All files", &["*"])
+                .pick_file()
+        });
+        let Some(key) = picked else { return Ok(false) };
+        Some(key)
+    } else {
+        None
+    };
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .ok_or("The launcher's own folder can't be told.")?;
+    let dest = crate::extract::destination(&dir);
+    let go = rfd::MessageDialog::new()
+        .set_title(WINDOW_TITLE)
+        .set_level(rfd::MessageLevel::Info)
+        .set_description(format!(
+            "The launcher will copy the game out of\n{}\ninto\n{}\n(about 1.3 GB).\n\nThis takes up to a minute, with nothing on screen; the launcher opens when it is done.",
+            image.display(),
+            dest.display()
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show();
+    if go != rfd::MessageDialogResult::Ok {
+        return Ok(false);
+    }
+    crate::extract::run(&image, key.as_deref(), &dest, |_, _| true)?;
+    state.set_path(PathTarget::DiscImage, Some(image));
+    if let Some(key) = key {
+        state.set_path(PathTarget::CommonKey, Some(key));
+    }
+    state.set_path(PathTarget::ExtractedDir, Some(dest));
+    Ok(true)
 }
 
 /// Gets a usable look before any window exists. Asks for the game folder with the operating
@@ -137,23 +195,41 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
         if !interactive {
             return Err(problem);
         }
+        // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
+        // is which.
         let answer = rfd::MessageDialog::new()
             .set_title(WINDOW_TITLE)
             .set_level(rfd::MessageLevel::Info)
-            .set_description(problem)
-            .set_buttons(rfd::MessageButtons::OkCancel)
+            .set_description(format!(
+                "{problem}\n\nYes: choose the extracted game folder.\nNo: choose your disc image (.wbfs, .iso, .rvz or .wia) for the launcher to extract.\nCancel: close."
+            ))
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
-        if answer != rfd::MessageDialogResult::Ok {
-            return Ok(None);
+        match answer {
+            rfd::MessageDialogResult::Yes => {
+                let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose your extracted game folder")
+                    .pick_folder()
+                else {
+                    continue;
+                };
+                state.set_path(PathTarget::ExtractedDir, Some(folder));
+                picked = true;
+            }
+            rfd::MessageDialogResult::No => match extract_at_start(state) {
+                Ok(true) => picked = true,
+                Ok(false) => {}
+                Err(why) => {
+                    rfd::MessageDialog::new()
+                        .set_title(WINDOW_TITLE)
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_description(format!("Couldn't extract the game.\n\n{why}"))
+                        .set_buttons(rfd::MessageButtons::Ok)
+                        .show();
+                }
+            },
+            _ => return Ok(None),
         }
-        let Some(folder) = rfd::FileDialog::new()
-            .set_title("Choose your extracted game folder")
-            .pick_folder()
-        else {
-            return Ok(None);
-        };
-        state.set_path(PathTarget::ExtractedDir, Some(folder));
-        picked = true;
     }
 }
 
@@ -463,6 +539,7 @@ impl LauncherApp {
             self.next_check = now + 2.0;
             self.state.refresh_checks();
         }
+        self.state.poll_extraction(now);
 
         // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
@@ -567,6 +644,10 @@ impl LauncherApp {
     fn restart(&mut self, now: f64) {
         if self.child.is_some() {
             self.state.show_toast("Close the game first, then restart the launcher.", now);
+            return;
+        }
+        if self.state.extraction.is_some() {
+            self.state.show_toast("The game is being extracted: restart the launcher when it is done.", now);
             return;
         }
         // What is being changed is kept for the next one.

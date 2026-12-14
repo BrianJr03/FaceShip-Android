@@ -191,6 +191,12 @@ pub struct State {
     pub want_track: Option<String>,
     /// The game's save: what the Game Files screen shows of it and its lists and questions.
     pub saves: crate::saves::SaveUi,
+    /// What the extracted folder lacks of its disc's files, with the folder it was counted for
+    /// (`gamefiles::missing_files`): counted when the folder is chosen, the first time the paths
+    /// are looked at and at Play, not each time they are looked at again.
+    pub files_scan: Option<(PathBuf, Option<String>)>,
+    /// The disc image being extracted into a folder beside the launcher (Extract Disc).
+    pub extraction: Option<crate::extract::Job>,
 }
 
 /// File name of the game program the launcher starts.
@@ -332,6 +338,8 @@ impl State {
             want_quit: false,
             want_reload_look: false,
             saves: Default::default(),
+            files_scan: None,
+            extraction: None,
         }
     }
 
@@ -352,11 +360,13 @@ impl State {
         }
     }
 
-    /// Writes the game folder now in the settings to the settings file straight away, leaving
-    /// any other unsaved change alone, so the next start finds the game without asking.
+    /// Writes the game section now in the settings (the game folder, and the disc image and key
+    /// it may have come from) to the settings file straight away, leaving every other unsaved
+    /// change alone, so the next start finds the game without asking.
     pub fn remember_game_folder(&mut self) {
         let mut on_disk = self.saved.clone();
-        on_disk.game.extracted_dir = self.settings.game.extracted_dir.clone();
+        // With the disc image and key it may have come from.
+        on_disk.game = self.settings.game.clone();
         if on_disk.save_to(&self.settings_path).is_ok() {
             self.saved = on_disk;
         }
@@ -476,6 +486,8 @@ impl State {
     /// or shows a message saying what is missing and returns `None`.
     pub fn prepare_play(&mut self, now: f64) -> Option<PathBuf> {
         self.want_play = false;
+        // Every file counted again: one may have gone since the folder was chosen.
+        self.files_scan = None;
         self.refresh_checks();
         if !self.checks.ready() {
             let summary = self.checks.summary();
@@ -510,6 +522,48 @@ impl State {
         Some(self.game_exe.clone())
     }
 
+    /// Starts taking the game out of the chosen disc image into a new folder beside the launcher
+    /// (Extract Disc on the Game Files screen), when the image can be read and nothing is being
+    /// extracted already.
+    pub fn start_extraction(&mut self, now: f64) {
+        // Only for a player without a whole game folder: one that plays is never replaced.
+        if self.extraction.is_some() || !self.checks.can_extract() || self.checks.ready() {
+            return;
+        }
+        let Some(image) = self.settings.game.disc_image.clone() else { return };
+        let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else {
+            self.show_modal("Couldn't extract the game", vec!["The launcher's own folder can't be told.".into()]);
+            return;
+        };
+        let dest = crate::extract::destination(&dir);
+        let mut job = crate::extract::Job::start(image, self.settings.game.common_key.clone(), dest);
+        job.folder_before = self.settings.game.extracted_dir.clone();
+        self.extraction = Some(job);
+        self.show_toast("Extracting the game from your disc image", now);
+    }
+
+    /// Takes in an extraction that has ended: its folder becomes the game folder, saved to the
+    /// settings file at once, unless another folder was chosen while it ran, which stays; or
+    /// what went wrong is shown.
+    pub fn poll_extraction(&mut self, now: f64) {
+        let Some(job) = &self.extraction else { return };
+        let Some(outcome) = job.finished() else { return };
+        let (dest, before) = (job.dest.clone(), job.folder_before.clone());
+        self.extraction = None;
+        match outcome {
+            Ok(summary) if self.settings.game.extracted_dir == before => {
+                self.set_path(PathTarget::ExtractedDir, Some(dest.clone()));
+                self.remember_game_folder();
+                self.show_toast(format!("Game extracted: {} files, in {}", summary.files, dest.display()), now);
+            }
+            Ok(_) => self.show_toast(
+                format!("Game extracted into {}; the folder you chose meanwhile stays the game folder", dest.display()),
+                now,
+            ),
+            Err(why) => self.show_modal("Couldn't extract the game", vec![why]),
+        }
+    }
+
     pub fn show_toast(&mut self, text: impl Into<String>, now: f64) {
         sb4_look::page::show_toast(&mut self.toast, text, now);
     }
@@ -533,7 +587,19 @@ impl State {
     }
 
     pub fn refresh_checks(&mut self) {
-        self.checks = GameChecks::run(&self.settings.game);
+        let checks = GameChecks::run(&self.settings.game);
+        let missing = match (&checks.extracted_dir, &self.settings.game.extracted_dir) {
+            (crate::gamefiles::Check::Good(_), Some(folder)) => match &self.files_scan {
+                Some((counted, missing)) if counted == folder => missing.clone(),
+                _ => {
+                    let missing = crate::gamefiles::GameDir::locate(folder).and_then(|game| crate::gamefiles::missing_files(&game));
+                    self.files_scan = Some((folder.clone(), missing.clone()));
+                    missing
+                }
+            },
+            _ => None,
+        };
+        self.checks = checks.with_missing_files(missing);
         // The game may be built while the launcher is open; look again where it could appear.
         if !self.game_exe.is_file() {
             if let Some(dir) = std::env::current_exe()
@@ -565,6 +631,7 @@ impl State {
             PathTarget::ExtractedDir => {
                 game.extracted_dir = path;
                 self.want_reload_look = true;
+                self.files_scan = None;
             }
             PathTarget::DiscImage => game.disc_image = path,
             PathTarget::CommonKey => game.common_key = path,

@@ -91,7 +91,7 @@ pub fn extract_image(
     image_path: &Path,
     common_key: Option<&[u8; 16]>,
     out_dir: &Path,
-    progress: impl FnMut(usize, usize, &str),
+    progress: impl FnMut(usize, usize, &str) -> Result<()>,
 ) -> Result<ExtractSummary> {
     let mut image = open_image(image_path)?;
     let header = DiscHeader::read(image.as_mut())?;
@@ -116,11 +116,12 @@ pub fn extract_image(
     Ok(summary)
 }
 
-/// Extracts everything. `progress(done_files, total_files, path)` is called before each file.
+/// Extracts everything. `progress(done_files, total_files, path)` is called before each file;
+/// an error from it stops the extraction there, and is what this returns.
 pub fn extract_partition(
     part: &mut PartitionReader,
     out_dir: &Path,
-    mut progress: impl FnMut(usize, usize, &str),
+    mut progress: impl FnMut(usize, usize, &str) -> Result<()>,
 ) -> Result<ExtractSummary> {
     let boot = BootInfo::read(part)?;
     let fst = Fst::read(part, &boot)?;
@@ -149,8 +150,13 @@ pub fn extract_partition(
         fs::create_dir_all(files.join(dir))?;
     }
     let total = fst.files.len();
-    for (i, file) in fst.files.iter().enumerate() {
-        progress(i, total, &file.path);
+    // In the order they lie on the disc, not the list's: the list's order jumps back and forth
+    // over the disc, and a compressed image unpacked a group of clusters again at each jump (an
+    // RVZ of 8 MiB groups was unpacked twelve times over, and took ten times as long).
+    let mut in_place: Vec<&crate::fst::FstFile> = fst.files.iter().collect();
+    in_place.sort_by_key(|file| file.offset);
+    for (i, file) in in_place.into_iter().enumerate() {
+        progress(i, total, &file.path)?;
         copy_range(part, file.offset, file.size as u64, &files.join(&file.path), &mut buf)?;
         summary.files += 1;
         summary.bytes += file.size as u64;

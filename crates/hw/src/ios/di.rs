@@ -94,6 +94,28 @@ impl DiscDrive {
         for file in &fst.files {
             extents.push(Extent { start: file.offset, len: file.size as u64, path: disc.join("files").join(&file.path) });
         }
+        // A file the disc lists that is not in the folder reads as zeros, and the game is likely
+        // to stop where it needs it: said in the log at the start, not only when it is read.
+        let listed: Vec<(String, PathBuf, u64)> =
+            fst.files.iter().map(|file| (file.path.clone(), disc.join("files").join(&file.path), file.size as u64)).collect();
+        let folder = disc.to_path_buf();
+        let _ = std::thread::Builder::new().name("disc-files".into()).spawn(move || {
+            let wrong: Vec<&str> = listed
+                .iter()
+                .filter(|(_, path, len)| std::fs::metadata(path).map(|m| m.len()).ok().is_none_or(|found| found < *len))
+                .map(|(name, _, _)| name.as_str())
+                .collect();
+            if let Some(first) = wrong.first() {
+                eprintln!(
+                    "[disc] {} of the disc's {} files {} missing or cut short in {}, such as {first}: the game reads zeros in {} place and may stop there. Extract the game again.",
+                    wrong.len(),
+                    listed.len(),
+                    if wrong.len() == 1 { "is" } else { "are" },
+                    folder.display(),
+                    if wrong.len() == 1 { "its" } else { "their" }
+                );
+            }
+        });
         extents.sort_by_key(|e| e.start);
 
         Ok(DiscDrive {

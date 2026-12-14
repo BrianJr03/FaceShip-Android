@@ -350,6 +350,7 @@ impl State {
             || self.capture.is_some()
             || self.dialog.is_some()
             || self.saves.busy()
+            || self.extraction.is_some()
             || self.updates.ask_quit;
         let u = &mut self.updates;
         if ready && settings.updates.install_by_itself && !u.restart_stopped && !scripted {
@@ -367,9 +368,10 @@ impl State {
         }
     }
 
-    /// Closing was asked for: while an update runs, ask first. Returns whether to close now.
+    /// Closing was asked for: while an update or an extraction runs, ask first. Returns whether
+    /// to close now.
     pub fn may_quit(&mut self) -> bool {
-        if self.updates.updating() && !self.updates.quit_confirmed {
+        if (self.updates.updating() || self.extraction.is_some()) && !self.updates.quit_confirmed {
             self.updates.ask_quit = true;
             return false;
         }

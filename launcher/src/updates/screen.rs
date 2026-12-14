@@ -307,14 +307,38 @@ impl State {
             Rect::from_min_max(pos2(screen.left(), screen.top() + sb4_look::settings::TITLE_STRIP * cx.s), screen.max)
         };
         let s = cx.s;
+        // What it asked about has ended while it was up: nothing to ask about now, and the
+        // launcher stays open, as it was when the question was not answered.
+        if self.updates.ask_quit && !self.updates.updating() && self.extraction.is_none() {
+            self.updates.ask_quit = false;
+            self.updates.quit_leave = false;
+            self.want_quit = false;
+        }
         if self.updates.ask_quit {
-            let lines = [
-                "An update is being installed.".to_string(),
-                "If you close the launcher now it stops, and the next time".to_string(),
-                "you open it you can go on with the update or go back.".to_string(),
-                String::new(),
-                String::new(),
-            ];
+            // The same question for an extraction, when no update is running.
+            let updating = self.updates.updating();
+            let (title, staying) = if updating {
+                ("Close during an update?", "Keep Updating")
+            } else {
+                ("Close during an extraction?", "Keep Extracting")
+            };
+            let lines = if updating {
+                [
+                    "An update is being installed.".to_string(),
+                    "If you close the launcher now it stops, and the next time".to_string(),
+                    "you open it you can go on with the update or go back.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            } else {
+                [
+                    "The game is being extracted from your disc image.".to_string(),
+                    "If you close the launcher now it stops, and what it".to_string(),
+                    "extracted so far is cleared away.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            };
             let (mut keep, mut leave) = (false, false);
             // The keys choose between the two buttons; Keep Updating is the one that is there first.
             if cx.nav.left || cx.nav.right {
@@ -323,13 +347,13 @@ impl State {
             }
             let leaving = self.updates.quit_leave;
             page::overlay(ctx, cx, "update_quit", below, 0.65, |ui| {
-                message_box(ui, cx, "Close during an update?", &lines, false);
+                message_box(ui, cx, title, &lines, false);
                 let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
                 let y = rect.bottom() - 52.0 * s;
                 let size = vec2(210.0 * s, 46.0 * s);
                 let stay = Rect::from_center_size(pos2(rect.center().x - 120.0 * s, y), size);
                 let go = Rect::from_center_size(pos2(rect.center().x + 120.0 * s, y), size);
-                keep = widgets::button(ui, cx, stay, Id::new("update_quit_keep"), "Keep Updating", if leaving { Kind::Normal } else { Kind::Primary }, true);
+                keep = widgets::button(ui, cx, stay, Id::new("update_quit_keep"), staying, if leaving { Kind::Normal } else { Kind::Primary }, true);
                 leave = widgets::button(ui, cx, go, Id::new("update_quit_leave"), "Close Anyway", if leaving { Kind::Primary } else { Kind::Normal }, true);
             });
             if keep || cx.nav.back || (cx.nav.select && !leaving) {
@@ -341,6 +365,10 @@ impl State {
                 self.updates.quit_leave = false;
                 self.updates.quit_confirmed = true;
                 self.want_quit = true;
+                // An extraction stops, and clears away what it wrote before the launcher closes.
+                if let Some(job) = self.extraction.take() {
+                    let _ = job.stop_and_wait(std::time::Duration::from_secs(10));
+                }
             }
         }
         if let (Some(at), Status::Done(done)) = (self.updates.restart_at, &self.updates.status) {

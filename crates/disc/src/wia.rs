@@ -386,10 +386,27 @@ fn decompress(method: Method, props: &[u8], stored: &[u8], bound: usize) -> Resu
             Ok(out)
         }
         Method::Zstd => {
-            let mut out = Vec::new();
+            // The frame decoder driven a megabyte at a time: through the streaming one's `Read`,
+            // each small read was a step of its own, and a group of 2 MiB took four times as long
+            // as Dolphin takes. One frame; whatever follows it is not read.
+            use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+            let mut decoder = FrameDecoder::new();
             let mut input = stored;
-            let decoder = ruzstd::decoding::StreamingDecoder::new(&mut input).map_err(|e| failed("Zstandard", &e))?;
-            decoder.take(bound as u64).read_to_end(&mut out).map_err(|e| failed("Zstandard", &e))?;
+            decoder.init(&mut input).map_err(|e| failed("Zstandard", &e))?;
+            let mut out = Vec::with_capacity(bound.min(4 << 20));
+            loop {
+                decoder.decode_blocks(&mut input, BlockDecodingStrategy::UptoBytes(1 << 20)).map_err(|e| failed("Zstandard", &e))?;
+                if let Some(bytes) = decoder.collect() {
+                    out.extend_from_slice(&bytes);
+                }
+                if out.len() >= bound || decoder.is_finished() {
+                    break;
+                }
+            }
+            if let Some(bytes) = decoder.collect() {
+                out.extend_from_slice(&bytes);
+            }
+            out.truncate(bound);
             Ok(out)
         }
         Method::Lzma | Method::Lzma2 => {

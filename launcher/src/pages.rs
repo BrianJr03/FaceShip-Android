@@ -361,9 +361,11 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_files(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const IMPORT: usize = 4;
-        const OPTIONS: usize = 5;
-        const BACK: usize = 6;
+        const EXTRACT: usize = 3;
+        const RELOAD: usize = 4;
+        const IMPORT: usize = 5;
+        const OPTIONS: usize = 6;
+        const BACK: usize = 7;
         // The save's lists open over the window at the right.
         let anchor_width = (l.panel.width() - 80.0 * cx.s).max(200.0 * cx.s);
         self.saves.anchor = Some(Rect::from_min_size(l.panel.min + vec2(40.0 * cx.s, 96.0 * cx.s), vec2(anchor_width, 40.0 * cx.s)));
@@ -373,6 +375,7 @@ impl State {
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
+            MenuItem::new("Extract Disc").enabled(self.checks.can_extract() && !self.checks.ready() && self.extraction.is_none()),
             MenuItem::new("Reload Look").enabled(can_reload),
             MenuItem::new("Import Save"),
             MenuItem::new("Save Options"),
@@ -390,7 +393,8 @@ impl State {
         ];
         match self.screen_menu(ui, cx, l, "files_menu", &items, nav) {
             Some(i) if i < 3 => self.browse(targets[i]),
-            Some(3) => self.want_reload_look = true,
+            Some(EXTRACT) => self.start_extraction(cx.time),
+            Some(RELOAD) => self.want_reload_look = true,
             Some(IMPORT) => self.open_import_list(cx.time),
             Some(OPTIONS) => self.open_options_list(cx.time),
             Some(BACK) => self.go(Screen::Home, cx.time),
@@ -420,7 +424,7 @@ impl State {
             rows.note(
                 ui,
                 cx,
-                "An extracted game folder, or a disc image together with its key file.",
+                "An extracted game folder, or a disc image to extract one from (with its key file, for a .wbfs or .iso).",
                 color::DIM,
             );
             rows.space(8.0);
@@ -433,15 +437,33 @@ impl State {
                 (
                     PathTarget::DiscImage,
                     "Disc image",
-                    "A .wbfs or .iso of your disc",
+                    "A .wbfs, .iso, .rvz or .wia of your disc",
                 ),
                 (
                     PathTarget::CommonKey,
                     "Common key file",
-                    "The 16-byte key for the disc image",
+                    "The 16-byte key, for a .wbfs or .iso",
                 ),
             ] {
                 state.path_block(ui, cx, rows, label, hint, target, lit == Some(target));
+            }
+            // The game reads a folder: a disc image is extracted into one beside the launcher.
+            if let Some(job) = &state.extraction {
+                let (done, total) = job.progress();
+                let text = if total == 0 {
+                    "Extracting the game from your disc image...".to_string()
+                } else {
+                    format!("Extracting the game from your disc image: {done} of {total} files")
+                };
+                rows.note(ui, cx, &text, color::ACCENT);
+                rows.note(ui, cx, &format!("Into {}", job.dest.display()), color::FAINT);
+            } else if state.checks.can_extract() && !state.checks.ready() {
+                rows.note(
+                    ui,
+                    cx,
+                    "The game plays from a folder: choose Extract Disc to copy it out of the disc image into one beside the launcher (about 1.3 GB).",
+                    color::ACCENT,
+                );
             }
 
             rows.space(4.0);

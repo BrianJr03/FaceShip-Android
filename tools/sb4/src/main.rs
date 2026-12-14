@@ -392,6 +392,7 @@ fn extract(image_path: &Path, key_path: Option<&Path>, out: &Path) -> AnyResult<
         if done % 200 == 0 {
             println!("  [{done}/{total}] {path}");
         }
+        Ok(())
     })?;
     println!(
         "Done: {} files, {:.1} MiB. Executable: {}",
