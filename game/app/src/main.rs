@@ -919,7 +919,7 @@ fn main() -> ExitCode {
                     sb4_hw::set_hd_pack(Some(keys));
                 }
                 sb4_hw::set_frame_sink(Box::new(move |mut frame| {
-                    shown.store(frame.number, Ordering::Relaxed);
+                    shown.store(frame.picture, Ordering::Relaxed);
                     frame.due = sb4_hw::next_field();
                     sink(frame)
                 }));

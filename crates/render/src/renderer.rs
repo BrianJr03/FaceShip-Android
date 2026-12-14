@@ -11,7 +11,7 @@ use crate::gpu::{Allocator, Arena, Gpu, HostBuffer, Image, Result, Swapchain, ba
 use crate::overlay::{self, Canvas, Facts, Overlay};
 use crate::specialize::{self, Job, Pool, Words};
 use ash::vk;
-use sb4_gx::frame::{Blocks, Command, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
+use sb4_gx::frame::{Blocks, Command, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
 use sb4_gx::hash::{FastMap, FastSet};
 use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
@@ -50,8 +50,38 @@ struct CopyParams {
     /// Source region in normalized framebuffer coordinates: left, top, right, bottom.
     source: [f32; 4],
     format: u32,
+    /// Bit 0: intensity; bit 1: the framebuffer has no alpha; bits 2 and 3: the filter stays
+    /// within the copy at its top and bottom; bits 4 and 5: a display copy's gamma; bit 6: a
+    /// display copy's lines are not mixed.
     flags: u32,
+    /// The copy filter's three weights, a byte each.
+    weights: u32,
+    /// One framebuffer line, in `source`'s units.
+    line: f32,
+    /// The middles of the copy's first and last line.
+    rows: [f32; 2],
     _pad: [u32; 2],
+}
+
+impl CopyParams {
+    /// For a copy of the framebuffer region `r` through `filter`, where a framebuffer line is
+    /// `line` high in the units of `source`'s y.
+    fn new(r: Rect, source: [f32; 4], line: f32, format: u32, flags: u32, filter: &CopyFilter) -> CopyParams {
+        let [above, at, below] = filter.weights.map(u32::from);
+        CopyParams {
+            source,
+            format,
+            flags: flags | (filter.clamp_top as u32) << 2 | (filter.clamp_bottom as u32) << 3,
+            weights: above | at << 8 | below << 16,
+            line,
+            rows: [(r.y as f32 + 0.5) * line, ((r.y + r.height) as f32 - 0.5) * line],
+            _pad: [0; 2],
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts((self as *const CopyParams).cast(), std::mem::size_of::<CopyParams>()) }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -181,10 +211,12 @@ struct Bound {
     data: u8,
     /// Bits of the texture units whose mip levels are painted.
     native_lod: u32,
-    state: Option<RenderState>,
+    /// The state set, and whether for triangles (lines and points are never culled).
+    state: Option<(RenderState, bool)>,
     blocks: Option<Blocks>,
-    /// Vertex and index buffers.
-    buffers: (vk::Buffer, vk::Buffer),
+    /// Vertex and index buffers, and whether the vertex buffer is bound a second time, a vertex
+    /// on, for lines (see `Builder::build`).
+    buffers: (vk::Buffer, vk::Buffer, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -234,7 +266,11 @@ impl Builder {
             (0..constants.len() as u32).map(|id| vk::SpecializationMapEntry { constant_id: id, offset: 4 * id, size: 4 }).collect();
         let bytes: &[u8] = unsafe { std::slice::from_raw_parts(constants.as_ptr().cast(), constants.len() * 4) };
         let specialization = vk::SpecializationInfo::default().map_entries(&entries).data(bytes);
-        let mut vertex = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_main");
+        let mut vertex = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(match key.topology {
+            Topology::Triangles => c"vs_main",
+            Topology::Lines => c"vs_line",
+            Topology::Points => c"vs_point",
+        });
         let mut fragment = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::FRAGMENT)
             .module(self.shader)
@@ -248,7 +284,11 @@ impl Builder {
             fragment = fragment.specialization_info(&specialization);
         }
         let stages = [vertex, fragment];
-        let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(VERTEX_SIZE as u32).input_rate(vk::VertexInputRate::VERTEX)];
+        // A line's shader also reads the vertex after its own, the segment's other end: the same
+        // buffer bound again, a vertex on.
+        let binding = |n: u32| vk::VertexInputBindingDescription::default().binding(n).stride(VERTEX_SIZE as u32).input_rate(vk::VertexInputRate::VERTEX);
+        let bindings = [binding(0), binding(1)];
+        let bindings = &bindings[..if key.topology == Topology::Lines { 2 } else { 1 }];
         let attr = |location: u32, format: vk::Format, offset: u32| {
             vk::VertexInputAttributeDescription::default().location(location).binding(0).format(format).offset(offset)
         };
@@ -268,16 +308,16 @@ impl Builder {
             attr(10, vk::Format::R8G8B8A8_UINT, 120),
             attr(11, vk::Format::R8G8B8A8_UINT, 124),
             attr(12, vk::Format::R8G8B8A8_UINT, 128),
+            // The other end's position and position matrix.
+            attr(13, f3, 0).binding(1),
+            attr(14, vk::Format::R8G8B8A8_UINT, 120).binding(1),
         ];
+        let attributes = &attributes[..if key.topology == Topology::Lines { 15 } else { 13 }];
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
-            .vertex_binding_descriptions(&bindings)
-            .vertex_attribute_descriptions(&attributes);
-        let topology = match key.topology {
-            Topology::Triangles => vk::PrimitiveTopology::TRIANGLE_LIST,
-            Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
-            Topology::Points => vk::PrimitiveTopology::POINT_LIST,
-        };
-        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
+            .vertex_binding_descriptions(bindings)
+            .vertex_attribute_descriptions(attributes);
+        // Lines and points come as the triangles of their rectangles (see `vertex::primitive`).
+        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
         let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(self.samples);
@@ -318,7 +358,6 @@ impl Builder {
         let dynamic_states = [
             vk::DynamicState::VIEWPORT,
             vk::DynamicState::SCISSOR,
-            vk::DynamicState::LINE_WIDTH,
             vk::DynamicState::CULL_MODE,
             vk::DynamicState::FRONT_FACE,
             vk::DynamicState::DEPTH_TEST_ENABLE,
@@ -452,6 +491,10 @@ pub struct Renderer {
     copied_in_pass: FastSet<u64>,
     white: Image,
     readback: HostBuffer,
+    /// Copies on their way back to the game's memory (see `Command::ReadCopy`): images of the
+    /// console's size they are brought down to, by size, and the buffer they are read from.
+    read_targets: FastMap<(u32, u32), Image>,
+    copy_back: HostBuffer,
     /// The last game frame whose new textures were made and old ones let go.
     prepared: u64,
     /// The same for the theater room's frames (VR), which are numbered on their own.
@@ -467,6 +510,14 @@ pub struct Renderer {
     /// VR: while the VR options are open, the kept picture with them drawn over it, on its way
     /// to the headset (the kept picture itself stays as the game left it).
     menu_screen: Option<Image>,
+    /// The picture of a display copy that has a copy filter or a gamma, made when one does.
+    filtered: Option<Image>,
+    /// Display copies mix each line with those above and below it as their copy filter says,
+    /// as the console does (`SB4_COPY_FILTER=console`). The game's own filter for the pictures
+    /// it shows is half the line above and half the line itself, which softens the whole
+    /// picture, by a console line however fine the picture is drawn; so by default the lines
+    /// are left unmixed, and only how bright the filter makes the picture is kept.
+    mix_shown_lines: bool,
     /// VR: the size of picture the game's render target is made for, instead of the window's.
     picture_size: Option<(u32, u32)>,
     /// `--frame-log`: the log, and the row each frame slot's timestamps are for.
@@ -484,6 +535,10 @@ struct CopyPass {
     shader: vk::ShaderModule,
     color: vk::Pipeline,
     depth: vk::Pipeline,
+    /// A display copy through the copy filter and gamma.
+    show: vk::Pipeline,
+    /// A copy brought down to the console's size, on its way back to the game's memory.
+    read: vk::Pipeline,
     sampler: vk::Sampler,
 }
 
@@ -565,13 +620,17 @@ impl CopyPass {
         };
         let color = pipeline(c"fs_copy_color")?;
         let depth = pipeline(c"fs_copy_depth")?;
-        Ok(CopyPass { set_layout, layout, shader, color, depth, sampler })
+        let show = pipeline(c"fs_show")?;
+        let read = pipeline(c"fs_read")?;
+        Ok(CopyPass { set_layout, layout, shader, color, depth, show, read, sampler })
     }
 
     fn destroy(&self, d: &ash::Device) {
         unsafe {
             d.destroy_pipeline(self.color, None);
             d.destroy_pipeline(self.depth, None);
+            d.destroy_pipeline(self.show, None);
+            d.destroy_pipeline(self.read, None);
             d.destroy_sampler(self.sampler, None);
             d.destroy_shader_module(self.shader, None);
             d.destroy_pipeline_layout(self.layout, None);
@@ -979,6 +1038,8 @@ impl Renderer {
             copied_in_pass: FastSet::default(),
             white,
             readback: HostBuffer::null(),
+            read_targets: FastMap::default(),
+            copy_back: HostBuffer::null(),
             prepared: 0,
             room_prepared: 0,
             eyes: [None, None],
@@ -986,6 +1047,8 @@ impl Renderer {
             vr_screen: false,
             screen: None,
             menu_screen: None,
+            filtered: None,
+            mix_shown_lines: std::env::var("SB4_COPY_FILTER").as_deref() == Ok("console"),
             picture_size: None,
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| (std::time::Duration::ZERO, 0)),
             overlay,
@@ -1769,7 +1832,7 @@ impl Renderer {
 
         let dump_this = first_time
             && match pass {
-                Pass::Game => self.dumps(frame.number),
+                Pass::Game => self.dumps(frame.picture),
                 Pass::Preview => self.settings.dump.is_some(),
                 Pass::Eye { .. } => false,
             };
@@ -1792,6 +1855,22 @@ impl Renderer {
                 self.copy_out(cmd, kept, origin, out, extent, Self::headset_ready());
             }
         }
+        // The copies the game waits to have back, and where in the buffer each goes: answered
+        // by the frame's first drawing.
+        let mut reads: Vec<(usize, &CopyRead)> = Vec::new();
+        if first_time && game {
+            let mut end = 0;
+            for command in &frame.commands {
+                if let Command::ReadCopy(read) = command {
+                    reads.push((end, read));
+                    end += read.width as usize * read.height as usize * 4;
+                }
+            }
+            if end > 0 {
+                self.gpu.ensure_host_buffer(&mut self.copy_back, end as u64, vk::BufferUsageFlags::TRANSFER_DST)?;
+            }
+        }
+        let mut read_back: Vec<(usize, &CopyRead)> = Vec::new();
         self.begin_efb(cmd);
         let mut bound = Bound::default();
         let mut presented = false;
@@ -1829,7 +1908,7 @@ impl Renderer {
                         unsafe { d.cmd_clear_attachments(cmd, &attachments, &rects) };
                     }
                 }
-                Command::Present { source } => {
+                Command::Present { source, filter, gamma } => {
                     let Some(src) = scaled_rect(*source, self.efb_scale, self.efb_extent()) else { continue };
                     // In VR: an eye's picture goes to the headset, and the game's pictures shown
                     // go to the headset's screen as well as the window.
@@ -1847,13 +1926,19 @@ impl Renderer {
                     }
                     unsafe { d.cmd_end_rendering(cmd) };
                     let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
-                    let picture = match self.resolve(cmd, vk::ImageAspectFlags::COLOR, src, to_src) {
+                    let mixed = self.mix_shown_lines && filter.mixes();
+                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0;
+                    let read = if mixed { self.with_filter_lines(src) } else { src };
+                    let picture = match self.resolve(cmd, vk::ImageAspectFlags::COLOR, read, to_src) {
                         Some(resolved) => resolved,
                         None => {
                             barrier(&d, cmd, self.efb_color.image, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
                             self.efb_color.image
                         }
                     };
+                    // What is shown, kept for the headset and written out is the picture as the
+                    // copy makes it; the framebuffer itself stays as it is.
+                    let picture = if plain { picture } else { self.filter_picture(cmd, f, *source, src, filter, mixed, *gamma)? };
                     if let Some((image, extent, ready)) = out {
                         self.copy_out(cmd, picture, src.offset, image, extent, ready);
                         copied_out = true;
@@ -1922,6 +2007,15 @@ impl Renderer {
                     self.copy_to_texture(cmd, f, copy)?;
                     self.begin_efb(cmd);
                     // The copy pass has its own pipeline layout and descriptors.
+                    bound = Bound::default();
+                }
+                Command::ReadCopy(read) => {
+                    let Some(&(offset, _)) = reads.iter().find(|(_, r)| std::ptr::eq(*r, read)) else { continue };
+                    unsafe { d.cmd_end_rendering(cmd) };
+                    if self.read_copy(cmd, read, offset)? {
+                        read_back.push((offset, read));
+                    }
+                    self.begin_efb(cmd);
                     bound = Bound::default();
                 }
             }
@@ -2012,10 +2106,18 @@ impl Renderer {
             }
         }
 
+        if !read_back.is_empty() {
+            unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for copies"))?;
+            for (offset, read) in read_back {
+                let end = offset + read.width as usize * read.height as usize * 4;
+                // The game may have given up waiting.
+                let _ = read.reply.try_send(self.copy_back.read(end)[offset..].to_vec());
+            }
+        }
         if let (Some((w, h)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let name = match pass {
-                Pass::Game => format!("frame-{:06}.png", frame.number),
+                Pass::Game => format!("frame-{:06}.png", frame.picture),
                 _ => format!("room-{:06}.png", frame.number & !crate::room::ROOM_IDS),
             };
             let path = dump.dir.join(name);
@@ -2291,6 +2393,7 @@ impl Renderer {
         let efb = self.efb_extent();
         let whole = vk::Rect2D { offset: vk::Offset2D::default(), extent: efb };
         let area = scaled_rect(copy.source, self.efb_scale, efb).unwrap_or(whole);
+        let area = if copy.filter.is_none() { area } else { self.with_filter_lines(area) };
         let multisampled = self.resolve(cmd, aspect, area, read).is_some();
         let source = match (&self.efb_resolved, copy.depth) {
             (Some([_, depth]), true) => depth,
@@ -2325,14 +2428,9 @@ impl Renderer {
         let info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color);
         let r = copy.source;
         let (u, v) = (across / efb.width as f32, down / efb.height as f32);
-        let params = CopyParams {
-            source: [r.x as f32 * u, r.y as f32 * v, (r.x + r.width) as f32 * u, (r.y + r.height) as f32 * v],
-            format: copy.format,
-            flags: copy.intensity as u32 | (!copy.alpha as u32) << 1,
-            _pad: [0; 2],
-        };
-        let params: &[u8] =
-            unsafe { std::slice::from_raw_parts((&params as *const CopyParams).cast(), std::mem::size_of::<CopyParams>()) };
+        let region = [r.x as f32 * u, r.y as f32 * v, (r.x + r.width) as f32 * u, (r.y + r.height) as f32 * v];
+        let params = CopyParams::new(r, region, v, copy.format, copy.intensity as u32 | (!copy.alpha as u32) << 1, &copy.filter);
+        let params = params.bytes();
         let image_info = [vk::DescriptorImageInfo {
             sampler: vk::Sampler::null(),
             image_view: source.view,
@@ -2366,6 +2464,132 @@ impl Renderer {
             barrier(&d, cmd, source.image, aspect, read, attached);
         }
         Ok(())
+    }
+
+    /// Records bringing the texture a framebuffer copy made (`read.id`, as the commands so far
+    /// leave it) down to the console's size and into the copy-back buffer at `offset`, as
+    /// RGBA8 row by row. `false` if there is no such texture. Called outside a render pass.
+    fn read_copy(&mut self, cmd: vk::CommandBuffer, read: &CopyRead, offset: usize) -> Result<bool> {
+        let Some(source) = self.textures.get(&read.id).map(|image| image.view) else { return Ok(false) };
+        let extent = vk::Extent2D { width: read.width.max(1), height: read.height.max(1) };
+        let d = self.gpu.device.clone();
+        if !self.read_targets.contains_key(&(extent.width, extent.height)) {
+            use vk::ImageUsageFlags as U;
+            let image = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, extent, 1, U::COLOR_ATTACHMENT | U::TRANSFER_SRC, vk::ImageAspectFlags::COLOR)?;
+            self.read_targets.insert((extent.width, extent.height), image);
+        }
+        let (target, target_view) = self.read_targets.get(&(extent.width, extent.height)).map(|image| (image.image, image.view)).expect("just made");
+        // What it held was copied out by an earlier frame.
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::NONE);
+        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        barrier(&d, cmd, target, vk::ImageAspectFlags::COLOR, before, Self::efb_attachment());
+        let color = [vk::RenderingAttachmentInfo::default()
+            .image_view(target_view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent };
+        let info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color);
+        let params = CopyParams::new(Rect::default(), [0.0, 0.0, extent.width as f32, extent.height as f32], 0.0, 0, 0, &CopyFilter::NONE);
+        // A copy is left ready to be sampled.
+        let image_info = [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: source, image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL }];
+        let writes = [vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info)];
+        let region = vk::BufferImageCopy::default()
+            .buffer_offset(offset as u64)
+            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+            .image_extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+        unsafe {
+            d.cmd_begin_rendering(cmd, &info);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.copy.read);
+            d.cmd_set_viewport(
+                cmd,
+                0,
+                &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }],
+            );
+            d.cmd_set_scissor(cmd, 0, &[area]);
+            self.gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.copy.layout, 0, &writes);
+            d.cmd_push_constants(cmd, self.copy.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, params.bytes());
+            d.cmd_draw(cmd, 3, 1, 0, 0);
+            d.cmd_end_rendering(cmd);
+        }
+        barrier(&d, cmd, target, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
+        unsafe { d.cmd_copy_image_to_buffer(cmd, target, to_src.0, self.copy_back.buffer, &[region]) };
+        Ok(true)
+    }
+
+    /// `area` of the render target with the framebuffer line above it and the one below, which
+    /// a copy filter reads, as far as the render target goes.
+    fn with_filter_lines(&self, area: vk::Rect2D) -> vk::Rect2D {
+        let extent = self.efb_extent();
+        let line = self.efb_scale[1].ceil() as i32 + 1;
+        let top = (area.offset.y - line).max(0);
+        let bottom = (area.offset.y + area.extent.height as i32 + line).min(extent.height as i32);
+        vk::Rect2D { offset: vk::Offset2D { x: area.offset.x, y: top }, extent: vk::Extent2D { width: area.extent.width, height: (bottom - top).max(1) as u32 } }
+    }
+
+    /// The picture a display copy of the framebuffer region `source` (`src` in the render
+    /// target) shows when it has a copy filter or a gamma: the region through both, in an image
+    /// of its own that is left ready to be copied from, at the place it has in the render
+    /// target. The render target's colour (resolved, if multisampled) is ready to be copied
+    /// from, and is left so. Without `mixed`, the filter's weights all go to the line itself
+    /// (see `mix_shown_lines`). Called outside a render pass.
+    #[allow(clippy::too_many_arguments)]
+    fn filter_picture(&mut self, cmd: vk::CommandBuffer, f: usize, source: Rect, src: vk::Rect2D, filter: &CopyFilter, mixed: bool, gamma: f32) -> Result<vk::Image> {
+        let d = self.gpu.device.clone();
+        let extent = self.efb_extent();
+        if self.filtered.as_ref().is_none_or(|image| image.extent != extent) {
+            use vk::ImageUsageFlags as U;
+            let image = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, extent, 1, U::COLOR_ATTACHMENT | U::TRANSFER_SRC, vk::ImageAspectFlags::COLOR)?;
+            if let Some(old) = self.filtered.replace(image) {
+                self.frames[f].garbage.push(old);
+            }
+        }
+        let (target, target_view) = self.filtered.as_ref().map(|image| (image.image, image.view)).expect("just made");
+        let picture = match &self.efb_resolved {
+            Some([color, _]) => color,
+            None => &self.efb_color,
+        };
+        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        let read = Self::shader_read();
+        barrier(&d, cmd, picture.image, vk::ImageAspectFlags::COLOR, to_src, read);
+        // What it held was copied from by an earlier frame.
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::NONE);
+        barrier(&d, cmd, target, vk::ImageAspectFlags::COLOR, before, Self::efb_attachment());
+
+        let color = [vk::RenderingAttachmentInfo::default()
+            .image_view(target_view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let info = vk::RenderingInfo::default().render_area(src).layer_count(1).color_attachments(&color);
+        // The image is the render target's size, so a place in one is the same place in the other.
+        let v = self.efb_scale[1] / extent.height as f32;
+        let index = if gamma == 1.0 { 0 } else if gamma < 2.0 { 1 } else { 2 };
+        let params = CopyParams::new(source, [0.0, 0.0, 1.0, 1.0], v, 0, index << 4 | u32::from(!mixed) << 6, filter);
+        let image_info = [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: picture.view, image_layout: read.0 }];
+        let sampler_info =
+            [vk::DescriptorImageInfo { sampler: self.copy.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
+        let writes = [
+            vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
+            vk::WriteDescriptorSet::default().dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+        ];
+        unsafe {
+            d.cmd_begin_rendering(cmd, &info);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.copy.show);
+            d.cmd_set_viewport(
+                cmd,
+                0,
+                &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }],
+            );
+            d.cmd_set_scissor(cmd, 0, &[src]);
+            self.gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.copy.layout, 0, &writes);
+            d.cmd_push_constants(cmd, self.copy.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, params.bytes());
+            d.cmd_draw(cmd, 3, 1, 0, 0);
+            d.cmd_end_rendering(cmd);
+        }
+        barrier(&d, cmd, target, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
+        barrier(&d, cmd, picture.image, vk::ImageAspectFlags::COLOR, read, to_src);
+        Ok(target)
     }
 
     /// If the render target is multisampled, resolves its colour or depth (`aspect`) within
@@ -2584,16 +2808,20 @@ impl Renderer {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 bound.pipeline = Some((key, pipeline));
             }
-            if bound.state != Some(*s) {
+            let triangles = draw.topology == Topology::Triangles;
+            if bound.state != Some((*s, triangles)) {
                 d.cmd_set_viewport(
                     cmd,
                     0,
                     &[vk::Viewport { x: vx * across, y: vy * down, width: vw * across, height: vh * down, min_depth: 0.0, max_depth: 1.0 }],
                 );
                 d.cmd_set_scissor(cmd, 0, &[scissor]);
+                // The hardware culls triangles only: a line or a point has no facing, and is
+                // drawn even when both faces are culled.
                 d.cmd_set_cull_mode(
                     cmd,
                     match s.cull {
+                        _ if !triangles => vk::CullModeFlags::NONE,
                         0 => vk::CullModeFlags::NONE,
                         1 => vk::CullModeFlags::BACK,
                         2 => vk::CullModeFlags::FRONT,
@@ -2604,18 +2832,14 @@ impl Renderer {
                 d.cmd_set_depth_test_enable(cmd, test);
                 d.cmd_set_depth_write_enable(cmd, test && s.depth >> 4 & 1 != 0);
                 d.cmd_set_depth_compare_op(cmd, vk::CompareOp::from_raw((s.depth >> 1 & 7) as i32));
-                let width = if self.gpu.wide_lines {
-                    (f32::from_bits(s.line_width) * down).clamp(1.0, self.gpu.limits.line_width_range[1])
-                } else {
-                    1.0
-                };
-                d.cmd_set_line_width(cmd, width);
-                bound.state = Some(*s);
+                bound.state = Some((*s, triangles));
             }
-            if bound.buffers != (vertex_buffer, index_buffer) {
-                d.cmd_bind_vertex_buffers(cmd, 0, &[vertex_buffer], &[0]);
+            let lines = draw.topology == Topology::Lines;
+            if bound.buffers != (vertex_buffer, index_buffer, lines) {
+                let buffers = [vertex_buffer, vertex_buffer];
+                d.cmd_bind_vertex_buffers(cmd, 0, &buffers[..1 + usize::from(lines)], &[0, VERTEX_SIZE as u64][..1 + usize::from(lines)]);
                 d.cmd_bind_index_buffer(cmd, index_buffer, 0, vk::IndexType::UINT32);
-                bound.buffers = (vertex_buffer, index_buffer);
+                bound.buffers = (vertex_buffer, index_buffer, lines);
             }
         }
 
@@ -2653,6 +2877,7 @@ impl Renderer {
             native_x: native_x.max(1.0).to_bits(),
             native_y: down.max(1.0).to_bits(),
             samples: self.samples.as_raw(),
+            pixel_x: (native_x / across).to_bits(),
             ..blocks
         };
         let d = &self.gpu.device;
@@ -2728,10 +2953,14 @@ impl Drop for Renderer {
                 self.gpu.destroy_image(&mut self.alloc, image);
             }
         }
-        for image in [self.screen.take(), self.menu_screen.take()].into_iter().flatten() {
+        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take()].into_iter().flatten() {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
+        self.gpu.destroy_host_buffer(&mut self.copy_back);
+        for (_, image) in self.read_targets.drain() {
+            self.gpu.destroy_image(&mut self.alloc, &image);
+        }
         if let Some(sc) = self.swapchain.take() {
             self.gpu.destroy_swapchain(&sc);
         }

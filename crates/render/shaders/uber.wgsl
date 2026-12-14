@@ -26,6 +26,9 @@ struct Blocks {
     native_y: u32,
     // Samples a pixel of the render target.
     samples: u32,
+    // A console pixel's width in framebuffer pixels across (an f32's bits): 1, or less where the
+    // picture is wider than the console's and the framebuffer is stretched over it.
+    pixel_x: u32,
 }
 
 var<immediate> pc: Blocks;
@@ -549,6 +552,8 @@ fn light_channel(ctrl: u32, material: vec4<f32>, ambient: vec4<f32>, vcolor: vec
 }
 
 // The vertex's inputs texture coordinate generation reads, and what it makes.
+var<private> v_eye: vec3<f32>;
+var<private> v_pm: u32;
 var<private> v_position: vec3<f32>;
 var<private> v_normal: vec3<f32>;
 var<private> v_binormal: vec3<f32>;
@@ -599,8 +604,18 @@ fn texgen(i: u32) {
             o = vec3<f32>(dot(prow(pmx, 0u), o4), dot(prow(pmx, 1u), o4), dot(prow(pmx, 2u), o4));
         }
     } else if (kind == 1u) {
-        // Emboss: the source coordinate (light offset not applied yet).
-        o = gen[min((info >> 12u) & 7u, 7u)];
+        // Emboss (GX_TG_BUMP0 to 7): an earlier coordinate, as it came out of its own
+        // generation, moved along the direction to a light as seen in the surface's own frame:
+        // s by the binormal's share of that direction and t by the tangent's. Drawn over the
+        // unmoved texture and subtracted, that gives the shading of a relief. The two vectors go
+        // through the normal matrix and are not made unit length (only the normal is, for
+        // lighting): their length, the matrix's scale with it, sets how far the texture moves.
+        // (As Dolphin's software renderer and vertex shaders have it, from hardware tests.)
+        let lb = pc.lights + ((info >> 15u) & 7u) * 16u;
+        let to_light = safe_normalize(vec3<f32>(float(lb + 10u), float(lb + 11u), float(lb + 12u)) - v_eye);
+        let binormal = vec3<f32>(dot(nrow(v_pm, 0u), v_binormal), dot(nrow(v_pm, 1u), v_binormal), dot(nrow(v_pm, 2u), v_binormal));
+        let tangent = vec3<f32>(dot(nrow(v_pm, 0u), v_tangent), dot(nrow(v_pm, 1u), v_tangent), dot(nrow(v_pm, 2u), v_tangent));
+        o = gen[min((info >> 12u) & 7u, 7u)] + vec3<f32>(dot(to_light, binormal), dot(to_light, tangent), 0.0);
     } else if (kind == 2u) {
         o = vec3<f32>(gen_colors[0].x, gen_colors[0].y, 1.0);
     } else {
@@ -609,13 +624,14 @@ fn texgen(i: u32) {
     gen[i] = o;
 }
 
-@vertex
-fn vs_main(v: VertexIn) -> Varyings {
-    let pm = v.mtx0.x;
-    let p4 = vec4<f32>(v.position, 1.0);
-    let pos = vec3<f32>(dot(mrow(pm, 0u), p4), dot(mrow(pm, 1u), p4), dot(mrow(pm, 2u), p4));
-    let n = safe_normalize(vec3<f32>(dot(nrow(pm, 0u), v.normal), dot(nrow(pm, 1u), v.normal), dot(nrow(pm, 2u), v.normal)));
+// A vertex's place in eye space, by position matrix row `pm`.
+fn eye_position(position: vec3<f32>, pm: u32) -> vec3<f32> {
+    let p4 = vec4<f32>(position, 1.0);
+    return vec3<f32>(dot(mrow(pm, 0u), p4), dot(mrow(pm, 1u), p4), dot(mrow(pm, 2u), p4));
+}
 
+// Where a place in eye space goes in Vulkan's clip space.
+fn clip_position(pos: vec3<f32>) -> vec4<f32> {
     // Projection: perspective or orthographic, six parameters.
     let p0 = xrf(0x20u);
     let p1 = xrf(0x21u);
@@ -633,10 +649,18 @@ fn vs_main(v: VertexIn) -> Varyings {
     let zrange = xrf(0x1Cu);
     let zfar = xrf(0x1Fu);
     let depth = (zfar * clip.w + zrange * clip.z) / 16777216.0;
+    // The game's y axis points up; Vulkan's framebuffer y points down.
+    return vec4<f32>(clip.x, -clip.y, depth, clip.w);
+}
+
+// A vertex's position and colours; its texture coordinates are left in `gen` (see `with_coordinates`).
+fn transform(v: VertexIn) -> Varyings {
+    let pm = v.mtx0.x;
+    let pos = eye_position(v.position, pm);
+    let n = safe_normalize(vec3<f32>(dot(nrow(pm, 0u), v.normal), dot(nrow(pm, 1u), v.normal), dot(nrow(pm, 2u), v.normal)));
 
     var out: Varyings;
-    // The game's y axis points up; Vulkan's framebuffer y points down.
-    out.position = vec4<f32>(clip.x, -clip.y, depth, clip.w);
+    out.position = clip_position(pos);
 
     // Lighting: two channels, colour and alpha controlled separately.
     var colors: array<vec4<f32>, 2>;
@@ -655,6 +679,8 @@ fn vs_main(v: VertexIn) -> Varyings {
     out.color1 = colors[1];
 
     // Texture coordinate generation.
+    v_eye = pos;
+    v_pm = pm;
     v_position = v.position;
     v_normal = v.normal;
     v_binormal = v.binormal;
@@ -700,6 +726,12 @@ fn vs_main(v: VertexIn) -> Varyings {
             gen[i] = vec3<f32>(0.0, 0.0, 1.0);
         }
     }
+    return out;
+}
+
+// `v` with the texture coordinates in `gen`.
+fn with_coordinates(v: Varyings) -> Varyings {
+    var out = v;
     out.tc0 = gen[0];
     out.tc1 = gen[1];
     out.tc2 = gen[2];
@@ -708,6 +740,104 @@ fn vs_main(v: VertexIn) -> Varyings {
     out.tc5 = gen[5];
     out.tc6 = gen[6];
     out.tc7 = gen[7];
+    return out;
+}
+
+@vertex
+fn vs_main(v: VertexIn) -> Varyings {
+    return with_coordinates(transform(v));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lines and points. The hardware draws a line as a rectangle and a point as a square, whose
+// width and size are set in sixths of a pixel (register 0x22), and can give the far side of the
+// rectangle, and the right and bottom of the square, texture coordinates a fixed step on from
+// the vertex's own, so that a texture lies across them. The command stream sends each as two
+// triangles whose vertices all sit on the line or the point, and says in each which corner it
+// is (sb4-gx `vertex::primitive`); here the corners are moved apart on screen.
+//
+// From Dolphin, which has it from hardware tests: a line's ends are cut square to the screen,
+// not to the line, so a line that runs more across than down is widened up and down and any
+// other left and right, half its width each way; the offset is a share of the texture (a
+// sixteenth, eighth, quarter, half or all of it) added to s on the right or lower side of a
+// line and to s and t at the right and bottom of a point, for the coordinates whose scale
+// register asks for it. (Which side of a line takes it is as Dolphin's hardware backends have it;
+// its software renderer takes the side from the line's direction, and no test settles it.)
+// ---------------------------------------------------------------------------------------------
+
+// Half of `sixths` sixths of a console pixel, as a step in clip space for w = 1: across (a
+// console pixel is narrower than a framebuffer pixel where the picture is stretched wide) and
+// down the screen.
+fn half_size(sixths: u32) -> vec2<f32> {
+    let half = f32(sixths) / 12.0;
+    let down = select(1.0, -1.0, xrf(0x1Bu) > 0.0);
+    return vec2<f32>(half * bitcast<f32>(pc.pixel_x) / xrf(0x1Au), down * half / abs(xrf(0x1Bu)));
+}
+
+// The share of a texture a line's or point's offset field (three bits of register 0x22) stands for.
+fn texture_offset(field: u32) -> f32 {
+    switch field {
+        case 0u: { return 0.0; }
+        case 1u: { return 0.0625; }
+        case 2u: { return 0.125; }
+        case 3u: { return 0.25; }
+        case 4u: { return 0.5; }
+        default: { return 1.0; }
+    }
+}
+
+// Adds `step` to the coordinates whose scale register has `bit` (18: lines, 19: points) set.
+fn offset_coordinates(bit: u32, step: vec2<f32>) {
+    let count = sp_tgcount();
+    for (var i = 0u; i < 8u; i++) {
+        if (i < count && ((bpr(0x30u + 2u * i) >> bit) & 1u) != 0u) {
+            gen[i] = vec3<f32>(gen[i].xy + step, gen[i].z);
+        }
+    }
+}
+
+// `other_position` and `other_mtx` are the vertex after this one in the buffer: the other end
+// of the segment.
+@vertex
+fn vs_line(v: VertexIn, @location(13) other_position: vec3<f32>, @location(14) other_mtx: vec4<u32>) -> Varyings {
+    var out = transform(v);
+    let size = bpr(0x22u);
+    let far_side = (v.mtx2.y & 1u) != 0u;
+    if (far_side) {
+        offset_coordinates(18u, vec2<f32>(texture_offset((size >> 16u) & 7u), 0.0));
+    }
+    out = with_coordinates(out);
+
+    // Which way the line runs on the console's screen, between where its ends are seen: an end
+    // behind the near plane is brought up to it first, as clipping does before the hardware
+    // sets the line up.
+    var a = out.position;
+    var b = clip_position(eye_position(other_position, other_mtx.x));
+    if (a.z < 0.0 && b.z > 0.0) {
+        a = mix(a, b, a.z / (a.z - b.z));
+    } else if (b.z < 0.0 && a.z > 0.0) {
+        b = mix(b, a, b.z / (b.z - a.z));
+    }
+    let run = abs(b.xy / b.w - a.xy / a.w) * vec2<f32>(xrf(0x1Au), abs(xrf(0x1Bu)));
+    let half = half_size(size & 255u);
+    var step = vec2<f32>(half.x, 0.0);
+    if (run.x > run.y) {
+        step = vec2<f32>(0.0, half.y);
+    }
+    let side = select(-1.0, 1.0, far_side);
+    out.position = vec4<f32>(out.position.xy + side * step * out.position.w, out.position.zw);
+    return out;
+}
+
+@vertex
+fn vs_point(v: VertexIn) -> Varyings {
+    var out = transform(v);
+    let size = bpr(0x22u);
+    let corner = vec2<f32>(f32(v.mtx2.y & 1u), f32((v.mtx2.y >> 1u) & 1u));
+    offset_coordinates(19u, corner * texture_offset((size >> 19u) & 7u));
+    out = with_coordinates(out);
+    let step = (corner * 2.0 - 1.0) * half_size((size >> 8u) & 255u);
+    out.position = vec4<f32>(out.position.xy + step * out.position.w, out.position.zw);
     return out;
 }
 

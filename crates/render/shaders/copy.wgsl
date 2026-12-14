@@ -12,9 +12,21 @@ struct Copy {
     format: u32,
     // Bit 0: intensity formats take luma (the Y of YUV) rather than red.
     // Bit 1: the framebuffer has no alpha channel, so alpha reads as opaque.
+    // Bits 2 and 3: the copy filter takes the first line for the line above it, and the last
+    // for the line below it, instead of what the framebuffer holds there.
+    // Bits 4 and 5: a display copy's gamma (0: 1.0, 1: 1.7, 2 and 3: 2.2).
+    // Bit 6: a display copy whose lines are not mixed: the weights of the lines above and
+    // below go to the line itself, so the picture is as bright as the filter makes it and as
+    // sharp as it was drawn.
     flags: u32,
-    _pad0: u32,
-    _pad1: u32,
+    // The copy filter: how much of the line above (bits 0-7), of the line itself (8-15) and of
+    // the line below (16-23) goes into each line, in 64ths.
+    weights: u32,
+    // One framebuffer line, in the units of `source`'s y.
+    line: f32,
+    // The first and last line the filter may read (their middles, in the same units), where
+    // it is kept to the copy.
+    rows: vec2<f32>,
 }
 
 var<immediate> copy: Copy;
@@ -97,23 +109,122 @@ fn encode(c: vec4<u32>, depth: bool) -> vec4<f32> {
     return vec4<f32>(o) / 255.0;
 }
 
+// The copy filter. Each line copied is a weighted sum of the line above it, itself and the
+// line below it, the weights in 64ths, worked out in the hardware's integers: a channel is
+// (above * a + itself * b + below * c) / 64, rounded down and held at 255. Colour and depth
+// copies are both filtered, depth as its three bytes, and alpha is left as it is. The SDK's "no
+// filter" is 0, 64, 0, which leaves a line as it is. (From Dolphin, which has the behaviour from
+// hardware tests.)
+
+fn filter_weights() -> vec3<u32> {
+    return vec3<u32>(copy.weights & 255u, (copy.weights >> 8u) & 255u, (copy.weights >> 16u) & 255u);
+}
+
+fn filtered(above: vec3<u32>, at: vec3<u32>, below: vec3<u32>) -> vec3<u32> {
+    let w = filter_weights();
+    return min((above * w.x + at * w.y + below * w.z) >> vec3<u32>(6u), vec3<u32>(255u));
+}
+
+// Where the filter reads the line `lines` away from `y` (-1 or 1): that far up or down. When
+// the copy says so, the line above its first line is the first line again and the line below
+// its last the last: a place beyond the middle of that line is read at `y` or at that middle,
+// whichever is nearer it, which at the console's resolution is that line itself, also for a
+// half-size copy, whose `y` lies between two lines. Otherwise the framebuffer beyond the copy
+// is read, and its own first and last line stand in for what lies beyond them (the hardware
+// reads garbage there).
+fn filter_row(y: f32, lines: f32) -> f32 {
+    let to = y + lines * copy.line;
+    if (lines < 0.0 && (copy.flags & 4u) != 0u && to < copy.rows.x) {
+        return min(y, copy.rows.x);
+    }
+    if (lines > 0.0 && (copy.flags & 8u) != 0u && to > copy.rows.y) {
+        return max(y, copy.rows.y);
+    }
+    return to;
+}
+
+fn sample_color(uv: vec2<f32>) -> vec4<u32> {
+    return vec4<u32>(round(clamp(textureSampleLevel(efb_color, smp, uv, 0.0), vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+}
+
+// The framebuffer's colour at `uv` (0-255 a channel) through the copy filter.
+fn filtered_color(uv: vec2<f32>) -> vec4<u32> {
+    let c = sample_color(uv);
+    if (copy.weights == 0x004000u) {
+        return c;
+    }
+    if ((copy.flags & 64u) != 0u) {
+        return vec4<u32>(filtered(c.rgb, c.rgb, c.rgb), c.a);
+    }
+    let above = sample_color(vec2<f32>(uv.x, filter_row(uv.y, -1.0)));
+    let below = sample_color(vec2<f32>(uv.x, filter_row(uv.y, 1.0)));
+    return vec4<u32>(filtered(above.rgb, c.rgb, below.rgb), c.a);
+}
+
 // Colour. Half-size copies sample between four pixels, which averages them.
 @fragment
 fn fs_copy_color(in: Varyings) -> @location(0) vec4<f32> {
-    var c = vec4<u32>(round(clamp(textureSampleLevel(efb_color, smp, in.uv, 0.0), vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    var c = filtered_color(in.uv);
     if ((copy.flags & 2u) != 0u) {
         c.a = 255u;
     }
     return encode(c, false);
 }
 
+// A copy to the display: the picture through the copy filter, then brightened by the copy's
+// gamma, each channel raised to the power 1 / gamma (1.7 or 2.2; 1.0 changes nothing).
+@fragment
+fn fs_show(in: Varyings) -> @location(0) vec4<f32> {
+    let c = vec4<f32>(filtered_color(in.uv)) / 255.0;
+    var gamma = 1.0;
+    switch (copy.flags >> 4u) & 3u {
+        case 0u: {}
+        case 1u: { gamma = 1.7; }
+        default: { gamma = 2.2; }
+    }
+    if (gamma == 1.0) {
+        return c;
+    }
+    return vec4<f32>(pow(c.rgb, vec3<f32>(1.0 / gamma)), c.a);
+}
+
 // Depth, from one pixel: for half-size copies the top-left of each 2×2 block. (The sample
 // point sits on the block's centre, so it is nudged back a quarter pixel to pick one pixel
 // every time.)
+fn depth_bytes(uv: vec2<f32>) -> vec3<u32> {
+    let size = vec2<f32>(textureDimensions(efb_depth));
+    let at = vec2<i32>(clamp(uv * size - 0.25, vec2<f32>(0.0), size - 1.0));
+    let z = u32(clamp(textureLoad(efb_depth, at, 0) * 16777216.0, 0.0, 16777215.0));
+    return vec3<u32>(z >> 16u, (z >> 8u) & 255u, z & 255u);
+}
+
 @fragment
 fn fs_copy_depth(in: Varyings) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(efb_depth));
-    let at = vec2<i32>(clamp(in.uv * size - 0.25, vec2<f32>(0.0), size - 1.0));
-    let z = u32(clamp(textureLoad(efb_depth, at, 0) * 16777216.0, 0.0, 16777215.0));
-    return encode(vec4<u32>(z >> 16u, (z >> 8u) & 255u, z & 255u, 255u), true);
+    var z = depth_bytes(in.uv);
+    if (copy.weights != 0x004000u) {
+        // The copy filter takes depth's three bytes for red, green and blue.
+        let above = depth_bytes(vec2<f32>(in.uv.x, filter_row(in.uv.y, -1.0)));
+        let below = depth_bytes(vec2<f32>(in.uv.x, filter_row(in.uv.y, 1.0)));
+        z = filtered(above, z, below);
+    }
+    return encode(vec4<u32>(z, 255u), true);
+}
+
+// A copy handed back to the game's memory, at the console's size (`source.zw`, in texels): each
+// texel is the average of the pixels the renderer keeps for it at the internal resolution, and
+// the pixel itself where that is the console's. `efb_color` is the copy here.
+@fragment
+fn fs_read(in: Varyings) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(efb_color));
+    let per = vec2<f32>(size) / copy.source.zw;
+    let texel = floor(in.position.xy);
+    let first = vec2<i32>(round(texel * per));
+    let last = max(vec2<i32>(round((texel + 1.0) * per)), first + 1);
+    var sum = vec4<f32>(0.0);
+    for (var y = first.y; y < last.y; y++) {
+        for (var x = first.x; x < last.x; x++) {
+            sum += textureLoad(efb_color, min(vec2<i32>(x, y), size - 1), 0);
+        }
+    }
+    return sum / f32((last.x - first.x) * (last.y - first.y));
 }

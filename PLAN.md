@@ -578,7 +578,7 @@ that is not on the disc, or a scenario beyond the galaxy's own, is refused befor
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
 level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
 (prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`
-(prints every draw, its textures and render state, and every framebuffer copy in those frames;
+(prints every draw, its textures and render state, and every framebuffer copy, with its filter and gamma, in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
 pace: tracing hundreds of frames slows the game so much that parts timed in real time drift
@@ -650,7 +650,28 @@ errors.
   commands and pipe bytes.
 - **Vertices** (`vertex.rs`): every attribute type, direct or indexed, fixed-point scaling,
   normal/binormal/tangent with one or three indices, matrix indices resolved per vertex; quads,
-  strips and fans become triangle lists.
+  strips and fans become triangle lists, and so do lines and points (see below).
+- **Lines and points**: the hardware draws a line as a rectangle as wide as the line width
+  register says and a point as a square of the point size, both in sixths of a pixel (register
+  0x22), so they are not lines and points to Vulkan. The command stream makes each line segment
+  (of a list or a strip) and each point two triangles whose vertices all sit on the line or the
+  point and say which corner they are (`vertex::primitive`; a spare byte of the vertex), and the
+  vertex shader moves the corners apart on screen (`vs_line`, `vs_point` in `uber.wgsl`). A
+  line's ends are cut square to the screen, not to the line: a segment that runs more across
+  than down (in console pixels) is widened up and down, any other left and right, half its
+  width each way. To tell, the shader reads the segment's other end, which follows each corner
+  in the buffer: a line's pipeline binds the vertex buffer a second time, one vertex on. The
+  texture offset (a sixteenth, eighth, quarter, half or all of a texture, for the coordinates
+  whose scale register asks for it) is added to s on a line's right or lower side and to s and
+  t at a point's right and bottom, so a texture lies across them. A console pixel's width goes
+  by the 16:9 picture, so lines are as wide on screen in an ultrawide picture as in a 16:9 one.
+  Lines and points are never culled. All of this is as Dolphin has it from hardware tests; which
+  side of a line takes the texture offset is as its hardware backends have it (its software
+  renderer goes by the line's direction), and no test settles it. In the game: Mario's spin
+  draws its ring as two line strips, 6 and 3 pixels wide, on every spin (before, the ring was
+  disjoint Vulkan line segments). The particle library can draw points and lines with a full
+  texture offset; one effect in the game's files is such a point (`SearchBeamerAttackSign00`),
+  and it has not been seen drawn.
 - **Kept geometry** (`geometry.rs`): most draws come from display lists over arrays that never
   change, so a run of consecutive draw commands in a list (nothing but no-ops between them) is
   decoded once, sent to the renderer as an upload into device-local buffers, and drawn from
@@ -694,6 +715,15 @@ errors.
   attenuation term with a factor of zero is left out rather than multiplied: the game leaves
   garbage in the directions of lights that do not use them, and infinity times zero made those
   enemies and trees go dark now and then.
+- **Emboss** (texture coordinates of kind `GX_TG_BUMP0` to `7`): an earlier coordinate, as its
+  own generation left it, moved along the direction from the vertex to a light as the surface
+  sees it: s by that direction's share along the binormal and t by its share along the tangent,
+  both through the normal matrix and not made unit length, so their length sets how far the
+  texture moves. Drawn over the unmoved texture and subtracted, that shades a relief. The light
+  is one of the eight, by the coordinate's own field, which a specialised pipeline has among its
+  words. As Dolphin has it. Nothing in the game uses it: none of the 1,520 models in its files
+  has such a coordinate, and the game's code only ever asks for plain ones; it is checked on
+  the test card (below).
 - **Cut-outs** (leaves, grass, fences: an alpha test on an opaque draw): with MSAA the alpha
   test decides how many of a pixel's samples are covered, by how far the alpha is from the
   threshold over the pixel's width, instead of all or none (`fs_cutout`). Magnified textures are
@@ -725,11 +755,70 @@ errors.
   as intensity and the middle byte as alpha, which effects such as the sky haze behind Peach's
   letter combine into a 16-bit depth (swapped, it drew a line and bands across the sky). Copies
   from a framebuffer without alpha store alpha 255. A copy replaces earlier copies it overlaps
-  in memory. The copy is not written to memory. When the game binds
-  a texture at the copy's address, in the format and size the copy is stored as, and the memory
-  there is unchanged since the copy, the draw samples the copy. Otherwise the draw falls back to
-  memory and the copy is dropped (memory under a copy is compared once per frame, at the first
-  draw that samples it). Copies unused for 600 frames are released.
+  in memory. When the game binds a texture at the copy's address, in the format and size the
+  copy is stored as, and the memory there is unchanged since the copy, the draw samples the
+  copy. Copies unused for 600 frames are released. The game makes its copies in formats 7 (alpha,
+  for bloom), 4 (RGB565), 5 (RGB5A3, shadows), 6 (RGBA8), 1 (intensity) and, from depth, 11; it
+  reads every one back as it made it.
+- **Depth copies**: a depth copy is a copy of a pixel whose red, green and blue are the depth's
+  high, middle and low byte and whose alpha is 255, in any of the thirteen formats, as Dolphin's
+  encoder of copies into memory has it (the one it checks against hardware). So format 3 (RA8)
+  is the high byte as intensity with alpha 255, and format 6 is the 24 bits with alpha 255. The
+  SDK itself never asks for format 3 from depth: its `GX_TF_Z16` is sent as format 11. Dolphin's
+  older path that keeps copies on the GPU gives format 3 the middle byte with the high byte as
+  alpha; the two disagree and no hardware test of this one is on record. Formats 13 to 15 are
+  not formats: no copy is made of them. The game only makes format 11.
+- **Copies written to memory** (`CommandStream::write_back`): the console writes every copy
+  into memory, where it can be read as another texture than it was made as (a palette format
+  over an intensity copy, a larger texture the copy is a part of), or by the game's own code.
+  Here a copy is written to memory when a texture is bound that reads the copy's memory some
+  other way than as the copy itself (another format or size, or only overlapping it), and
+  nothing else has been written there since the copy was made (its memory is hashed when it is
+  made): the renderer hands the copy back at the console's size, each texel the average of what
+  it keeps for it (`Command::ReadCopy`, `fs_read` in `copy.wgsl`), the command stream encodes it
+  in the copy's format (`texture::encode_level`) and writes it, and the texture is then read
+  from memory like any other; the copy still stands in for the texture it was made as. This
+  costs the game a wait for the renderer: the frame so far is sent off (before anything of the
+  draw that asked is in it) and drawn first, and the frames between the game's own stop for
+  that game frame. (A frame cut short is paced like a whole one, which would tell on how the
+  pictures are spaced if frames were cut all the time.) If the renderer does not answer within
+  two seconds three times running, no more copies are asked for. If memory under the copy has changed, the copy is gone, as on the console,
+  where that would have overwritten it: in Honeyhive Galaxy the game loads small textures into
+  the memory an old full-screen copy went to, the only texture seen to overlap a copy in 51
+  galaxies. `SB4_COPIES=ram` writes every copy to memory as it is made and reads all textures
+  from there, the console's own way (slower, and at the console's resolution): for finding a
+  copy the game's code reads, and it checks the way back: on the Starship at 640×456 its picture
+  is the default's but for what moves between two runs. `SB4_COPIES=gpu` never writes one. A
+  frame cut short this way does not count as a picture: dumps, scripted presses and traces go
+  by display copies (`Frame::picture`).
+- **Copy filter**: each line of a copy is a weighted sum of the line above, itself and the line
+  below (registers 0x53 and 0x54: seven weights in 64ths, of which the first two lie over the
+  line above, the next three over the line itself and the last two over the line below), in the
+  hardware's integers, on red, green and blue (for depth: its three bytes) and not on alpha;
+  with the copy's two clamp bits the line above the first is the first again and the line below
+  the last the last, otherwise the framebuffer beyond the copy is read (`CopyFilter`,
+  `filtered_color` in `copy.wgsl`). As Dolphin has it from hardware tests. Texture copies are
+  always filtered so. (At the console's resolution this is exact; drawn finer, the lines above
+  and below are read a console line away, between the render target's own rows.) The game sets a filter of its own, half the line above and half the line
+  itself, for two things. One is a few alpha copies (bloom in Shiverburn and Sweet Mystery
+  galaxies), which the filter leaves alone, alpha not being filtered. The other is every picture
+  it shows: on the console the whole picture is blended so, one console line into the next. Drawn
+  finer than the console's 456 lines that softens the picture by a console line's height, so by
+  default a display copy's lines are not mixed: the weights of the lines above and below go to
+  the line itself, which keeps how bright the filter makes the picture and nothing else (as
+  Dolphin does by default). `SB4_COPY_FILTER=console` mixes them as the console does.
+- **Gamma**: a display copy raises each colour channel to the power 1 / gamma (bits 7 and 8 of
+  the copy command: 1.0, 1.7 or 2.2); Dolphin finds the hardware does not do this for copies to
+  textures. The game never sets one. A display copy goes through one more pass (`fs_show`) when
+  it has a gamma, when its filter makes the picture brighter or darker, or when its lines are
+  to be mixed; any other, the game's own among them, is shown as it was drawn, at no cost.
+- **Test card** (`SB4_GX_CARD=1`, `crates/gx/src/card.rs`): draws, over every picture shown, what
+  the game itself seldom or never draws: fans of lines 1, 3, 6 and 10 pixels wide, a strip,
+  blended lines, lines and points with texture offsets, points of five sizes, and an embossed
+  rectangle, with a texture it copies from the framebuffer. Its pictures are the same bit for
+  bit with generic and with specialised pipelines. `SB4_GX_CENSUS=1` prints, once each, the
+  less common things a run meets: line and point draws with their sizes and offsets, emboss and
+  colour coordinates, every kind of copy with its filter and gamma, and copies written to memory.
 - **Indirect texturing**: the four indirect lookups, the three matrices with their scales, the
   S and T dynamic matrices, biases, wrapping, adding the previous stage's offset, and the
   bump-alpha raster channels, all in the hardware's fixed point. The opening story uses it on
@@ -779,19 +868,16 @@ render thread's time a frame.
 
 ### Still open in phase 5
 
-- **Framebuffer copies read another way**: a copy read back in a different format than it was
-  stored in (including palette formats), or read by the CPU, gets the stale bytes in memory.
-  None of the screens reached so far does this. Writing copies back to memory on demand would
-  cover it.
-- **Copy filter and gamma**: the copy's vertical filter and gamma settings are ignored.
-- **Emboss** light offsets for texture coordinates.
-- **Lines and points** are drawn with Vulkan lines/points; GX widths and point sizes need
-  expanding to quads.
+- **A copy read by the game's own code** is only in memory with `SB4_COPIES=ram`: nothing tells
+  when the game's code reads memory. No such read is known. Likewise what is left of a copy
+  that a later copy covers in part is not in memory without it.
+- **The console's blend of the pictures it shows** (see the copy filter) stays off by default,
+  by the user's decision. A setting in the launcher could offer it.
+- **Not seen in the game**: points, texture offsets on lines and points, emboss, a copy read
+  another way than it was made, a gamma. They are checked on the test card and by unit tests,
+  not against a picture from the game.
 - **CPU framebuffer reads** return constants, not the rendered image (used by the game to test
   whether things like the sun are hidden behind geometry).
-- **Depth copies in format 3** (RA8 from depth, once called "Z16"): the high byte with alpha
-  255, as Dolphin does it; Dolphin marks this one as unverified on hardware. Every depth copy
-  format otherwise follows Dolphin's swizzles (RG8 = 16-bit depth, high byte as intensity).
 - **HDR displays**: output is 8-bit SDR. With Windows HDR on, Windows maps it into HDR, and
   screenshots of the window come out grey (whites near 88 %, blacks lifted). An HDR10 or scRGB
   swapchain with a paper-white setting would avoid it.
