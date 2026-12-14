@@ -103,7 +103,7 @@ pub fn check_disc_image(path: Option<&Path>) -> Check {
             h.id
         )),
         Ok(h) if !h.is_wii => Check::Warn(format!(
-            "{GAME_ID} found, but the disc header is unusual ({})",
+            "{GAME_ID} found, but the disc header is unusual: {}",
             h.container
         )),
         Ok(h) => Check::Good(format!("Game found: {GAME_ID} ({} image)", h.container)),
@@ -117,7 +117,7 @@ pub fn check_common_key(path: Option<&Path>) -> Check {
     match std::fs::metadata(path) {
         Err(_) => Check::Bad("File not found".into()),
         Ok(m) if !m.is_file() => Check::Bad("That is a folder, not a key file".into()),
-        Ok(m) if m.len() == 16 => Check::Good("Key file found (16 bytes)".into()),
+        Ok(m) if m.len() == 16 => Check::Good("Key file found".into()),
         Ok(m) => Check::Bad(format!(
             "A key file is exactly 16 bytes; this one is {} bytes",
             m.len()
@@ -256,7 +256,7 @@ pub fn check_extracted_dir(path: Option<&Path>) -> Check {
     match game.game_id() {
         Some(_) => Check::Good(format!("Extracted game found: {GAME_ID}")),
         None => Check::Good(
-            "Extracted game found (sys/boot.bin is missing, so the ID is unchecked)".into(),
+            "Extracted game found. Its ID is not checked: sys/boot.bin is missing.".into(),
         ),
     }
 }
@@ -271,11 +271,18 @@ pub struct GameChecks {
 
 impl GameChecks {
     pub fn run(game: &GameSettings) -> GameChecks {
-        GameChecks {
-            disc_image: check_disc_image(game.disc_image.as_deref()),
-            common_key: check_common_key(game.common_key.as_deref()),
-            extracted_dir: check_extracted_dir(game.extracted_dir.as_deref()),
-        }
+        let disc_image = check_disc_image(game.disc_image.as_deref());
+        // WIA and RVZ images keep the game's data decrypted: no key is needed to read them.
+        let keyless = disc_image.is_usable()
+            .then(|| game.disc_image.as_deref().and_then(|path| read_disc_header(path).ok()))
+            .flatten()
+            .filter(|header| matches!(header.container, "WIA" | "RVZ"));
+        // (Whatever key file is set, missing or not: it is not read.)
+        let common_key = match keyless {
+            Some(header) => Check::Good(format!("No key needed for a {} image", header.container)),
+            None => check_common_key(game.common_key.as_deref()),
+        };
+        GameChecks { disc_image, common_key, extracted_dir: check_extracted_dir(game.extracted_dir.as_deref()) }
     }
 
     /// True when the runtime has what it needs: a complete extracted folder, or a disc image
@@ -491,6 +498,34 @@ mod tests {
             Check::Bad(_)
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wia_or_rvz_image_needs_no_key() {
+        let dir = scratch("keyless");
+        let header = disc_header(b"SB4E01", true);
+        for (magic, container) in [(b"RVZ\x01", "RVZ"), (b"WIA\x01", "WIA")] {
+            let mut start = vec![0u8; 0x58];
+            start[..4].copy_from_slice(magic);
+            let path = dir.join(format!("game.{}", container.to_lowercase()));
+            write(&path, &[&start, &header]);
+            let game = GameSettings { disc_image: Some(path.clone()), ..GameSettings::default() };
+            let checks = GameChecks::run(&game);
+            assert_eq!(checks.common_key, Check::Good(format!("No key needed for a {container} image")));
+            assert!(checks.ready(), "{container}");
+            // A key file left set from an image before, since moved, is not asked for either.
+            let gone = GameSettings { disc_image: Some(path), common_key: Some(dir.join("moved.bin")), ..GameSettings::default() };
+            assert!(GameChecks::run(&gone).ready(), "{container} with a missing key file");
+        }
+        // A WBFS image still asks for one.
+        let mut start = vec![0u8; 512];
+        start[..4].copy_from_slice(b"WBFS");
+        start[8] = 9;
+        let wbfs = dir.join("game.wbfs");
+        write(&wbfs, &[&start, &header]);
+        let checks = GameChecks::run(&GameSettings { disc_image: Some(wbfs), ..GameSettings::default() });
+        assert_eq!(checks.common_key, Check::Empty);
+        assert!(!checks.ready());
     }
 
     #[test]

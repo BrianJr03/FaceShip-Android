@@ -27,9 +27,10 @@
 //! or with the others of its group, like everything around it. When the camera cut to another
 //! view, nothing is blended.
 
-use std::collections::{HashMap, HashSet};
-
 use sb4_gx::frame::{Blocks, COPY_ID, Command, Draw, Frame, Topology};
+// Not the standard library's maps: pairing hashes every draw of both frames several times, and
+// nothing here depends on the maps' order.
+use sb4_gx::hash::{FastMap as HashMap, FastSet as HashSet};
 
 /// Words in each blended block (see `sb4_gx`'s transform memory layout).
 const MATRIX_WORDS: usize = 0x100;
@@ -49,6 +50,11 @@ const TEXGENS: usize = 0x40;
 
 /// A texture moving by more than this between frames (in its own widths) has wrapped around.
 const TEXTURE_WRAPPED: f32 = 0.5;
+
+/// A texture that moves over its surface by up to this between frames (in its own widths) flows: a
+/// river, a conveyor belt. One that moves further has started over, or shows another picture of
+/// several on one texture (eyes that blink).
+const TEXTURE_FLOWS: f32 = 1.0 / 32.0;
 
 /// Matrix memory's first rows hold up to ten position matrices, three rows each.
 const POSITION_MATRICES: usize = 10;
@@ -74,6 +80,12 @@ const NEAREST_LIMIT: usize = 4096;
 /// all for each would hold the frame up.
 const LOOK_AT: usize = 256;
 
+// The tests count the instances looked at (see `a_dense_clump_does_not_hold_the_frame_up`).
+#[cfg(test)]
+thread_local! {
+    static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// How far from its middle a thing reaches, in its own units, where two instances are told apart by
 /// their size and turn as well as their place: the half side of the square the game draws a
 /// particle on. (A glow is several particles of different sizes at one spot.)
@@ -83,6 +95,19 @@ const REACH: f32 = 50.0;
 /// this many of them agree on.
 const CAMERA_SAMPLES: usize = 512;
 const CAMERA_MIN_AGREEING: usize = 3;
+
+/// How near the camera's own place (in game units) a sky is drawn that goes wherever it goes, and
+/// how near its turn (in each number of the rotation) the camera's is taken to be.
+const SKY_REACH: f32 = 1.0;
+const SKY_TURN: f64 = 5e-5;
+
+/// A model is taken for the one drawn in its place in the order the frame before if it is at most
+/// this many times as far from it as from the nearest like it, and this much more.
+const ORDER_FARTHER: f32 = 3.0;
+const ORDER_SLACK: f32 = 1.0;
+
+/// At most so many like pieces of a menu or a counter are paired in the order they are drawn in.
+const FEW_PIECES: usize = 8;
 
 /// Other movements kept beside the camera's, those most of the scene's things share.
 const OTHER_MOTIONS: usize = 4;
@@ -235,12 +260,19 @@ struct DrawJobs {
 }
 
 /// How a later frame's draws pair with the frame before's: work out once per pair of frames,
-/// then [`Pairing::blend`] at any point between them.
+/// then [`Pairing::fill`] at any point between them.
 #[derive(Default)]
 pub struct Pairing {
     /// Per command of the later frame.
     draws: Vec<DrawJobs>,
     jobs: Vec<Job>,
+    /// The register words the blended blocks take, after the later frame's own, and each of
+    /// its commands' blocks with the blended ones in their places: the same wherever between
+    /// the two frames a picture is drawn.
+    words: usize,
+    blocks: Vec<Blocks>,
+    /// Where each job's block starts among the blended words.
+    starts: Vec<u32>,
     /// Matrix blocks of draws without a match, as they were before the camera's movement.
     undone: Vec<u32>,
     /// Draws matched; of those, how many moved too far to blend; and draws with no match.
@@ -287,8 +319,10 @@ fn key(d: &Draw, with_texture: bool) -> Key {
 /// drift they share. Two are a pair when each is the other's nearest after that movement. So a
 /// particle born this frame is not paired with one that died next to it (it is nearer its own
 /// successor). Where several are as near (one model drawn in several passes, particles born at
-/// one spot), the one in the same place in the order is taken. `in_view` says which draws of `a`
-/// the movements apply to.
+/// one spot), the one in the same place in the order is taken. Models are drawn in the same order
+/// each frame: as many as before, and none of them much further from the one in its place in the
+/// order than from the nearest, are paired in order, or of a few alike that chase each other one
+/// would take an arm from its neighbour. `in_view` says which draws of `a` the movements apply to.
 fn pair_instances(
     a: &Frame,
     b: &Frame,
@@ -350,8 +384,25 @@ fn pair_instances(
             }
         }
     }
+    // Models, and the few pieces of one kind a menu or a counter is made of. (Particles are born
+    // and die, so their order says little.)
+    let ordered = |d: &Draw| d.source != 0 || bs.len() <= FEW_PIECES && projection(b, d).is_some_and(|p| p[6] != 0);
+    let ordered = bs.len() > 1 && as_.len() == bs.len() && draw(b, bs[0]).is_some_and(ordered);
+    if ordered && (0..bs.len()).all(|n| in_order(&from, &to, n)) {
+        pairs.extend(as_.iter().copied().zip(bs.iter().copied()));
+        return motion;
+    }
     mutual(&from, &to, bs.len(), |k, n| pairs.push((as_[k], bs[n])));
     motion
+}
+
+/// Whether instance `n` of `to` may well be the `n`-th of `from`: it is not much further from that
+/// than from the nearest. Where things stand still the nearest is right there, and any other is
+/// much further.
+fn in_order(from: &Places, to: &Places, n: usize) -> bool {
+    let (Some(p), Some(same)) = (to.place(n), from.place(n)) else { return false };
+    let Some(nearest) = from.nearest(p, n).and_then(|k| from.place(k)) else { return false };
+    p.apart(&same).sqrt() <= ORDER_FARTHER * p.apart(&nearest).sqrt() + ORDER_SLACK
 }
 
 /// Calls `pair` with each two instances (of `from`, of `to`) that are each other's nearest.
@@ -435,6 +486,8 @@ impl Places {
                 if best.is_some_and(|b| (x - along) * (x - along) > b.0) {
                     break;
                 }
+                #[cfg(test)]
+                LOOKED_AT.with(|n| n.set(n.get() + 1));
                 let key = (p.apart(&to), k.abs_diff(order), k);
                 if best.is_none_or(|b| (key.0, key.1) < (b.0, b.1)) {
                     best = Some(key);
@@ -497,26 +550,44 @@ fn texture_coordinate(frame: &Frame, d: &Draw, i: usize) -> Option<(u32, u32)> {
 }
 
 /// Matrix rows of a matched draw that are not blended: its texture matrices (and the rest of the
-/// memory they share), but for those that place a texture by where the surface is or faces, or
-/// that place a copy of the picture, in both frames.
+/// memory they share), but for those that place a texture by where the surface is or faces, that
+/// place a copy of the picture, or over which a texture flows, in both frames.
 fn kept_rows(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> u64 {
     let copies = copy_coordinates(b, db);
-    // How far the row moves the texture between the frames.
-    let moved = |row: usize| {
-        let at = |f: &Frame, d: &Draw| block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row + 3)).map_or(0.0, |w| f32::from_bits(*w));
-        (at(b, db) - at(a, da)).abs()
+    let of = |f: &Frame, d: &Draw, row: usize| -> [f32; 4] {
+        let words = block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row..4 * row + 4));
+        words.map_or([0.0; 4], |w| std::array::from_fn(|c| f32::from_bits(w[c])))
+    };
+    // How far a row moves the texture between the frames, in its widths: by how much of what the
+    // row is divided by it changed. (That is the matrix's third row, for coordinates that are
+    // projected, which a sky's clouds are too; else one.) The last column counts only where there
+    // is nothing else: it is how things are at the world's origin, which may be far off, and
+    // changes by much there when the camera turns a little.
+    let moved = |row: usize, divided_by: Option<usize>| {
+        let (from, to) = (of(a, da, row), of(b, db, row));
+        let by = divided_by.map_or([0.0, 0.0, 0.0, 1.0], |row| of(b, db, row));
+        let columns = if by[..3].iter().any(|&v| v != 0.0) { 0..3 } else { 3..4 };
+        let along: f32 = columns.clone().map(|c| (to[c] - from[c]) * by[c]).sum();
+        let size: f32 = columns.map(|c| by[c] * by[c]).sum();
+        if size > 0.0 { (along / size).abs() } else { 0.0 }
+    };
+    let flows = |row: usize| {
+        let (from, to) = (of(a, da, row), of(b, db, row));
+        let size = |v: &[f32; 4], w: &[f32; 4]| (0..3).map(|c| (v[c] - w[c]).powi(2)).sum::<f32>().sqrt();
+        (to[3] - from[3]).abs() <= TEXTURE_FLOWS && size(&to, &from) <= size(&to, &[0.0; 4]) / 8.0
     };
     let (mut scrolling, mut by_surface, mut copied) = (0u64, 0u64, 0u64);
     for i in 0..8 {
         let Some((texgen, index)) = texture_coordinate(b, db, i) else { break };
         let rows = 7u64 << index;
-        // Projected ones are divided by their third row: their numbers are not texture widths.
-        let projected = texgen >> 1 & 1 != 0;
-        let wrapped = || !projected && (0..2).any(|r| moved(index as usize + r) > TEXTURE_WRAPPED);
+        let divided_by = (texgen >> 1 & 1 != 0).then_some(index as usize + 2);
+        let wrapped = || (0..2).any(|r| moved(index as usize + r, divided_by) > TEXTURE_WRAPPED);
         let same = texture_coordinate(a, da, i) == Some((texgen, index));
         if same && copies >> i & 1 != 0 {
             copied |= rows;
         } else if same && matches!(texgen >> 7 & 31, 0 | 1 | 3 | 4) && !wrapped() {
+            by_surface |= rows;
+        } else if same && divided_by.is_none() && (0..2).all(|r| flows(index as usize + r)) {
             by_surface |= rows;
         } else {
             scrolling |= rows;
@@ -558,6 +629,10 @@ struct View {
     before: [u32; 7],
     after: [u32; 7],
 }
+
+/// A draw alone of its kind in both frames: how it moved, the projection in each, and its position
+/// matrix in each, as bits.
+type Sample = (Motion, [u32; 7], [u32; 7], [[[u32; 4]; 3]; 2]);
 
 impl View {
     /// Works the movement out from draws that are alone of their kind in both frames (so there
@@ -602,10 +677,55 @@ impl View {
         }
         // (A stable sort: of as many votes, the first.)
         found.sort_by_key(|(votes, _)| std::cmp::Reverse(*votes));
-        let &((_, draws), &(motion, before, after, _)) = found.first()?;
-        let others = found[1..].iter().filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after));
+        let &((_, draws), most) = found.first()?;
+        // Where little stands still, in space above all, more things may drift side by side than
+        // stand still. The sky tells the two apart.
+        let shown = Self::shown_by_the_sky(&samples);
+        if shown.is_none() && draws < CAMERA_MIN_AGREEING {
+            return None;
+        }
+        let &(motion, before, after, _) = shown.unwrap_or(most);
+        let others = found.iter().filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after) && !s.0.agrees(&motion));
         let others = others.map(|(_, s)| s.0).take(OTHER_MOTIONS).collect();
-        (draws >= CAMERA_MIN_AGREEING).then_some(View { motion, others, before, after })
+        Some(View { motion, others, before, after })
+    }
+
+    /// The camera's movement as the sky gives it away. A sky is drawn around the camera, wherever
+    /// that goes, so all it shows is how the camera turned, but that exactly: what turned just
+    /// so, and is not around the camera itself, stands still in the world. (A sky may also turn
+    /// by itself: then nothing turns with it, and this finds nothing.)
+    fn shown_by_the_sky(samples: &[Sample]) -> Option<&Sample> {
+        let around_camera = |s: &Sample| s.3.iter().all(|m| m.iter().all(|row| f32::from_bits(row[3]).abs() < SKY_REACH));
+        let same_turn = |a: &Motion, b: &Motion| (0..3).all(|r| (0..3).all(|c| (a.0[r][c] - b.0[r][c]).abs() < SKY_TURN));
+        let mut skies: Vec<&Sample> = samples.iter().filter(|s| around_camera(s)).collect();
+        // Things held before the camera (a wipe, a glare) are around it too and never turn: they
+        // say nothing while a sky does.
+        let turning = skies.iter().any(|s| !same_turn(&s.0, &Motion::STILL));
+        if turning {
+            skies.retain(|s| !same_turn(&s.0, &Motion::STILL));
+        }
+        let still: Vec<&Sample> = samples.iter().filter(|s| !around_camera(s) && skies.iter().any(|sky| sky.2 == s.2 && same_turn(&sky.0, &s.0))).collect();
+        // What turns so may still slide along. The world is many things, of a few parts each:
+        // neither one thing of many parts (a character) nor some of one part (coins) is.
+        let mut best: Option<(usize, &Sample)> = None;
+        for (n, s) in still.iter().enumerate() {
+            // Whatever is like one already tried has as many like it.
+            if still[..n].iter().any(|t| t.2 == s.2 && t.0.agrees(&s.0)) {
+                continue;
+            }
+            let agreeing = still.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
+            let draws = agreeing.clone().count();
+            // A turn is seldom shared by chance; not turning is.
+            if !turning && draws < CAMERA_MIN_AGREEING {
+                continue;
+            }
+            let things = agreeing.map(|t| t.3).collect::<HashSet<_>>().len();
+            let votes = things + draws.min(3 * things);
+            if best.is_none_or(|(most, _)| votes > most) {
+                best = Some((votes, s));
+            }
+        }
+        best.map(|(_, s)| s)
     }
 }
 
@@ -614,7 +734,7 @@ impl Pairing {
     /// camera's movement up to `a`, if known: a movement that goes on is not taken for a cut.
     pub fn new(a: &Frame, b: &Frame, last: Option<&Motion>) -> Pairing {
         let draws_of = |f: &Frame, with_texture: bool, skip: &dyn Fn(usize) -> bool| -> HashMap<Key, Vec<usize>> {
-            let mut map: HashMap<Key, Vec<usize>> = HashMap::new();
+            let mut map: HashMap<Key, Vec<usize>> = HashMap::default();
             for (i, c) in f.commands.iter().enumerate() {
                 if let Command::Draw(d) = c
                     && !skip(i)
@@ -638,7 +758,7 @@ impl Pairing {
         // Pairs of command indices (a, b), and the movement each draw of `b` goes with where it
         // is not the camera's.
         let mut pairs = Vec::new();
-        let mut goes_with: HashMap<usize, Motion> = HashMap::new();
+        let mut goes_with: HashMap<usize, Motion> = HashMap::default();
         let mut pair_all = |in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>, pairs: &mut Vec<(usize, usize)>| {
             for (k, bs) in in_b {
                 if let Some(as_) = in_a.get(k) {
@@ -667,8 +787,8 @@ impl Pairing {
             match_of[j] = Some(i);
         }
         let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
-        let mut jobs: HashMap<Job, Option<u32>> = HashMap::new();
-        let mut alone: HashMap<(u32, u64), Option<u32>> = HashMap::new();
+        let mut jobs: HashMap<Job, Option<u32>> = HashMap::default();
+        let mut alone: HashMap<(u32, u64), Option<u32>> = HashMap::default();
         for (j, command) in b.commands.iter().enumerate() {
             let Command::Draw(db) = command else { continue };
             let mut job = |kind, at_a: u32, at_b: u32, keep_rows| {
@@ -731,7 +851,75 @@ impl Pairing {
             pairing.jobs.clear();
             pairing.draws.fill(DrawJobs::default());
         }
+        pairing.place(b);
         pairing
+    }
+
+    /// Gives each job's block its place after `skip` words that follow the later frame's own
+    /// register words, and each command's blocks with those in their places, into `out`.
+    pub fn blocks_after(&self, b: &Frame, skip: usize, out: &mut Vec<Blocks>) {
+        let base = (b.consts.len() + skip) as u32;
+        out.clear();
+        out.extend(b.commands.iter().zip(&self.draws).map(|(c, jobs)| {
+            let Command::Draw(d) = c else { return Blocks::default() };
+            let pick = |job: Option<u32>, own: u32| job.map_or(own, |n| base + self.starts[n as usize]);
+            Blocks {
+                matrices: pick(jobs.matrices, d.blocks.matrices),
+                normals: pick(jobs.normals, d.blocks.normals),
+                lights: pick(jobs.lights, d.blocks.lights),
+                xf_regs: pick(jobs.xf_regs, d.blocks.xf_regs),
+                ..d.blocks
+            }
+        }));
+    }
+
+    /// Works out once where the blended blocks go: right after the later frame's own words.
+    fn place(&mut self, b: &Frame) {
+        let mut next = 0;
+        self.starts = self
+            .jobs
+            .iter()
+            .map(|job| {
+                let at = next;
+                next += job.len() as u32;
+                at
+            })
+            .collect();
+        self.words = next as usize;
+        let mut blocks = Vec::new();
+        self.blocks_after(b, 0, &mut blocks);
+        self.blocks = blocks;
+    }
+
+    /// How many register words the blended blocks take (see [`Pairing::fill`]).
+    pub fn words(&self) -> usize {
+        self.words
+    }
+
+    /// Each command's blocks in a picture between the two frames: the blended ones where
+    /// [`Pairing::fill`] puts them, after the later frame's own register words.
+    pub fn blocks(&self) -> &[Blocks] {
+        &self.blocks
+    }
+
+    /// Word `at` of what [`Pairing::fill`] writes, worked out alone (none past the end).
+    pub fn word(&self, a: &Frame, b: &Frame, t: f32, at: usize) -> Option<u32> {
+        let at = u32::try_from(at).ok()?;
+        let j = self.starts.partition_point(|&start| start <= at).checked_sub(1)?;
+        let job = self.jobs.get(j)?;
+        job.word(a, b, &self.undone, t, (at - self.starts[j]) as usize)
+    }
+
+    /// Writes the blocks of frame `b` blended a share `t` of the way from frame `a` into `out`,
+    /// which is [`Pairing::words`] long and follows `b`'s own register words. Every word is
+    /// written once, in order, and none is read: `out` may be the GPU's memory.
+    pub fn fill(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
+        let mut rest = out;
+        for job in &self.jobs {
+            let (here, after) = rest.split_at_mut(job.len());
+            job.fill(a, b, &self.undone, t, here);
+            rest = after;
+        }
     }
 
     /// How many matched draws are, in view, too far from where they were to have moved there.
@@ -749,27 +937,75 @@ impl Pairing {
 
     /// The blocks of frame `b` blended a share `t` (0 to 1) of the way from frame `a`: the
     /// blended blocks go in `extra`, to follow `b`'s own register words, and each command's
-    /// blocks in `blocks`.
+    /// blocks in `blocks`. (The tests' way: drawing writes them where they go, [`Between`].)
+    #[cfg(test)]
     pub fn blend(&self, a: &Frame, b: &Frame, t: f32, extra: &mut Vec<u32>, blocks: &mut Vec<Blocks>) {
         extra.clear();
-        let base = b.consts.len() as u32;
-        let mut at = Vec::with_capacity(self.jobs.len());
-        for job in &self.jobs {
-            at.push(base + extra.len() as u32);
-            job.blend(a, b, &self.undone, t, extra);
+        self.blend_more(a, b, t, extra, blocks);
+    }
+
+    /// As [`Pairing::blend`], with the blended blocks put after the words `extra` has already
+    /// (which follow `b`'s own): for the motion vectors of a picture, the blocks of the picture
+    /// shown before it, beside its own. `t` may be below 0, before `a`: a picture shown between
+    /// the frame before `a` and `a` is about there, as things move on as they were moving.
+    #[cfg(test)]
+    pub fn blend_more(&self, a: &Frame, b: &Frame, t: f32, extra: &mut Vec<u32>, blocks: &mut Vec<Blocks>) {
+        // (Each block's place counts the words `extra` holds already.)
+        let skip = extra.len();
+        extra.resize(skip + self.words, 0);
+        self.fill(a, b, t, &mut extra[skip..]);
+        self.blocks_after(b, skip, blocks);
+    }
+}
+
+/// A picture of frame `current` for the renderer to draw, paired with frame `before`: drawn a
+/// share `t` of the way from `before` (`None`: as the game made it), and with motion vectors, a
+/// share `shown` of the way, where the picture shown before it was. The blended blocks are
+/// written straight into the GPU's memory: the picture's own first, then those of the picture
+/// shown before (whose blocks [`Between::shown_blocks`] gives).
+pub struct Between<'a> {
+    pub pairing: &'a Pairing,
+    pub before: &'a Frame,
+    pub current: &'a Frame,
+    pub t: Option<f32>,
+    pub shown: Option<f32>,
+}
+
+impl Between<'_> {
+    /// For motion vectors: each command's blocks in the picture shown before, into `out`.
+    pub fn shown_blocks(&self, out: &mut Vec<Blocks>) {
+        let skip = if self.t.is_some() { self.pairing.words() } else { 0 };
+        self.pairing.blocks_after(self.current, skip, out);
+    }
+}
+
+impl crate::renderer::Blend for Between<'_> {
+    fn words(&self) -> usize {
+        self.pairing.words() * (usize::from(self.t.is_some()) + usize::from(self.shown.is_some()))
+    }
+
+    fn fill(&self, out: &mut [u32]) {
+        let (now, shown) = out.split_at_mut(if self.t.is_some() { self.pairing.words() } else { 0 });
+        if let Some(t) = self.t {
+            self.pairing.fill(self.before, self.current, t, now);
         }
-        blocks.clear();
-        blocks.extend(b.commands.iter().zip(&self.draws).map(|(c, jobs)| {
-            let Command::Draw(d) = c else { return Blocks::default() };
-            let pick = |job: Option<u32>, own: u32| job.map_or(own, |n| at[n as usize]);
-            Blocks {
-                matrices: pick(jobs.matrices, d.blocks.matrices),
-                normals: pick(jobs.normals, d.blocks.normals),
-                lights: pick(jobs.lights, d.blocks.lights),
-                xf_regs: pick(jobs.xf_regs, d.blocks.xf_regs),
-                ..d.blocks
-            }
-        }));
+        if let Some(t) = self.shown {
+            self.pairing.fill(self.before, self.current, t, shown);
+        }
+    }
+
+    fn blocks(&self) -> &[Blocks] {
+        // (None: each draw's own.)
+        if self.t.is_some() { self.pairing.blocks() } else { &[] }
+    }
+
+    fn word(&self, at: usize) -> Option<u32> {
+        let now = if self.t.is_some() { self.pairing.words() } else { 0 };
+        match (self.t, self.shown) {
+            (Some(t), _) if at < now => self.pairing.word(self.before, self.current, t, at),
+            (_, Some(t)) => self.pairing.word(self.before, self.current, t, at - now),
+            _ => None,
+        }
     }
 }
 
@@ -813,25 +1049,52 @@ impl Job {
         (0..self.len()).all(|w| !self.blends(w, x, y) || x[w] == y[w])
     }
 
-    fn blend(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, out: &mut Vec<u32>) {
+    /// Word `w` of the block, blended (see [`Job::fill`], which writes the same).
+    fn word(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, w: usize) -> Option<u32> {
+        if w >= self.len() {
+            return None;
+        }
+        let Some((x, y)) = self.words(a, b, undone) else { return Some(0) };
+        let blends = match self.kind {
+            Kind::Matrices => self.keep_rows >> (w / 4) & 1 == 0,
+            Kind::Normals => true,
+            Kind::Lights | Kind::XfRegs => self.blends(w, x, y),
+        };
+        Some(if blends { mix(x[w], y[w], t) } else { y[w] })
+    }
+
+    /// Writes the block, blended, into `out`, which is as long as the block: each word once, in
+    /// order, none read (see [`Pairing::fill`]).
+    fn fill(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, out: &mut [u32]) {
         let Some((x, y)) = self.words(a, b, undone) else {
             // Checked when the job was made; keep the layout whole regardless.
-            out.extend(std::iter::repeat_n(0, self.len()));
+            out.fill(0);
             return;
         };
-        let start = out.len();
-        out.extend_from_slice(y);
-        let out = &mut out[start..];
-        let mut mix_words = |words: std::ops::Range<usize>| {
+        let mix_words = |out: &mut [u32], words: std::ops::Range<usize>| {
             for ((out, &x), &y) in out[words.clone()].iter_mut().zip(&x[words.clone()]).zip(&y[words]) {
                 *out = mix(x, y, t);
             }
         };
-        // Whole rows at a time: thousands of matrices are blended for every picture shown.
         match self.kind {
-            Kind::Matrices => (0..MATRIX_WORDS / 4).filter(|r| self.keep_rows >> r & 1 == 0).for_each(|r| mix_words(4 * r..4 * r + 4)),
-            Kind::Normals => mix_words(0..NORMAL_WORDS),
-            Kind::Lights | Kind::XfRegs => (0..self.len()).filter(|&w| self.blends(w, x, y)).for_each(|w| mix_words(w..w + 1)),
+            // Whole rows at a time: thousands of matrices are blended for every picture shown.
+            // The rows kept are the later frame's.
+            Kind::Matrices => {
+                for r in 0..MATRIX_WORDS / 4 {
+                    let words = 4 * r..4 * r + 4;
+                    if self.keep_rows >> r & 1 == 0 {
+                        mix_words(out, words);
+                    } else {
+                        out[words.clone()].copy_from_slice(&y[words]);
+                    }
+                }
+            }
+            Kind::Normals => mix_words(out, 0..NORMAL_WORDS),
+            Kind::Lights | Kind::XfRegs => {
+                for w in 0..self.len() {
+                    out[w] = if self.blends(w, x, y) { mix(x[w], y[w], t) } else { y[w] };
+                }
+            }
         }
     }
 }
@@ -858,13 +1121,13 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sb4_gx::frame::{RenderState, TextureBinding};
 
     /// A frame of draws from display-list commands `sources`, each with its own position
-    /// matrix in row 0 translated by `x`.
-    fn frame(draws: &[(u32, f32)]) -> Frame {
+    /// matrix in row 0 translated by `x`. (The window's tests use it too.)
+    pub(crate) fn frame(draws: &[(u32, f32)]) -> Frame {
         let mut f = Frame::default();
         // Normals and lights, the same for every draw.
         f.consts.resize(NORMAL_WORDS + LIGHT_WORDS, 0);
@@ -896,6 +1159,7 @@ mod tests {
                 state: RenderState::default(),
                 textures: [TextureBinding::default(); 8],
                 geometry: 0,
+                six_bits: false,
             }));
         }
         f
@@ -951,6 +1215,76 @@ mod tests {
         // The texture matrix stays the later frame's; the draw that did not move needs nothing.
         assert_eq!(blended_x(&p, &a, &b, 0.25), vec![(1.0, 4.0), (10.0, 10.0)]);
         assert_eq!(p.jobs.len(), 1);
+    }
+
+    /// The picture shown before, for motion vectors: its blocks follow this picture's own words
+    /// and read as they would alone, and a picture between the frame before `a` and `a` is
+    /// about where things were going.
+    #[test]
+    fn the_picture_before_blends_after_this_ones_words() {
+        let a = frame(&[(0x100, 0.0), (0x200, 10.0)]);
+        let b = frame(&[(0x100, 4.0), (0x200, 10.0)]);
+        let p = Pairing::new(&a, &b, None);
+        let (mut extra, mut now, mut before) = (Vec::new(), Vec::new(), Vec::new());
+        p.blend(&a, &b, 0.75, &mut extra, &mut now);
+        let own = extra.len();
+        p.blend_more(&a, &b, -0.5, &mut extra, &mut before);
+        assert_eq!(extra.len(), 2 * own);
+        let consts: Vec<u32> = b.consts.iter().chain(&extra).copied().collect();
+        let x = |blocks: &[Blocks]| blocks.iter().map(|bl| f32::from_bits(consts[bl.matrices as usize + 3])).collect::<Vec<_>>();
+        assert_eq!(x(&now), vec![3.0, 10.0]);
+        assert_eq!(x(&before), vec![-2.0, 10.0]);
+        // As it would be alone.
+        assert_eq!(blended_x(&p, &a, &b, -0.5).iter().map(|v| v.0).collect::<Vec<_>>(), x(&before));
+    }
+
+    /// The renderer works out a frame's materials once and keeps them for the pictures between
+    /// game frames (`Renderer::material`): of the transform registers, blending may change the
+    /// projection's six values and nothing else.
+    #[test]
+    fn of_the_transform_registers_only_the_projections_values_are_blended() {
+        let scene = |projection: f32, x: f32| {
+            let mut f = frame(&[(0x100, x), (0x200, 10.0)]);
+            for c in &f.commands {
+                let Command::Draw(d) = c else { unreachable!() };
+                let regs = &mut f.consts[d.blocks.xf_regs as usize..][..XF_REG_WORDS];
+                for (n, word) in regs.iter_mut().enumerate() {
+                    // Every register a number that could be blended, and other in each frame.
+                    *word = if n == PROJECTION_TYPE || n == TEXGEN_COUNT { *word } else { (projection + n as f32).to_bits() };
+                }
+            }
+            f
+        };
+        let (a, b) = (scene(1.0, 0.0), scene(3.0, 4.0));
+        let p = Pairing::new(&a, &b, None);
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        p.blend(&a, &b, 0.5, &mut extra, &mut blocks);
+        let consts: Vec<u32> = b.consts.iter().chain(&extra).copied().collect();
+        let mut moved = 0;
+        for (c, blended) in b.commands.iter().zip(&blocks) {
+            let Command::Draw(d) = c else { unreachable!() };
+            assert_eq!(blended.bp, d.blocks.bp);
+            let own = &b.consts[d.blocks.xf_regs as usize..][..XF_REG_WORDS];
+            let drawn = &consts[blended.xf_regs as usize..][..XF_REG_WORDS];
+            for n in 0..XF_REG_WORDS {
+                if PROJECTION.contains(&n) {
+                    assert_eq!(f32::from_bits(drawn[n]), 2.0 + n as f32);
+                    moved += 1;
+                } else {
+                    assert_eq!(drawn[n], own[n], "register {n:#x}");
+                }
+            }
+        }
+        assert_eq!(moved, 2 * PROJECTION.len());
+        // Written straight to the GPU's memory, the same words and blocks; and each word alone
+        // (for the renderer's camera) the same as written.
+        let mut direct = vec![0xDEAD_BEEF; p.words()];
+        p.fill(&a, &b, 0.5, &mut direct);
+        assert_eq!(direct, extra);
+        assert_eq!(p.blocks(), &blocks[..]);
+        let alone: Vec<u32> = (0..p.words()).map(|at| p.word(&a, &b, 0.5, at).unwrap()).collect();
+        assert_eq!(alone, direct);
+        assert_eq!(p.word(&a, &b, 0.5, p.words()), None);
     }
 
     #[test]
@@ -1108,6 +1442,10 @@ mod tests {
         assert!((placed(0.2, 0.4, normal) - 0.3).abs() < 1e-6);
         assert!((placed(0.2, 0.4, position) - 0.3).abs() < 1e-6);
         assert_eq!(placed(0.95, 0.05, position), 0.05);
+        // A texture that flows over its surface does so in between too; one that starts over, or
+        // goes on to another of its pictures, does not.
+        assert!((placed(0.20, 0.21, own) - 0.205).abs() < 1e-6);
+        assert_eq!(placed(0.995, 0.005, own), 0.005);
         assert_eq!(placed(0.2, 0.4, own), 0.4);
         // A projection's numbers are not texture widths.
         assert!((placed(1500.0, 1510.0, position | 2) - 1505.0).abs() < 1e-3);
@@ -1117,6 +1455,59 @@ mod tests {
         Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
         let at = blocks[1].matrices as usize + 30 * 4 + 3;
         assert_eq!(f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()])), 0.4);
+    }
+
+    /// The clouds of a sky drift over it, projected, and start over after some minutes: they do
+    /// not sweep back over the whole sky in the one step where they do.
+    #[test]
+    fn clouds_that_start_over_do_not_sweep_back() {
+        let sky = |x: f32, scale: f32, by: [f32; 4]| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, 0.0)]);
+            let Command::Draw(d) = &f.commands[1] else { unreachable!() };
+            let (matrices, regs) = (d.blocks.matrices as usize, d.blocks.xf_regs as usize);
+            // Across, the drift times what the coordinates are divided by.
+            for c in 0..4 {
+                f.consts[matrices + 30 * 4 + c] = (if c == 0 { scale } else { 0.0 } + x * by[c]).to_bits();
+                f.consts[matrices + 32 * 4 + c] = by[c].to_bits();
+            }
+            // From the position, divided by the third row.
+            f.consts[regs + TEXGENS] = 2;
+            f
+        };
+        let placed = |from: f32, to: f32, by: [f32; 4]| {
+            let (a, b) = (sky(from, 0.001, by), sky(to, 0.001, by));
+            let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+            Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
+            let at = blocks[1].matrices as usize + 30 * 4 + 3;
+            f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()])) / by[3]
+        };
+        for by in [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, -1.0, 3000.0]] {
+            assert!((placed(0.20, 0.21, by) - 0.205).abs() < 1e-4, "they drift");
+            assert!((placed(0.9998, 0.0001, by) - 0.0001).abs() < 1e-4, "and start over");
+        }
+    }
+
+    /// A shine projected from the camera onto a slide 16 000 from the world's origin, as the camera
+    /// turns by three degrees (both frames' numbers are the game's): it goes along.
+    #[test]
+    fn a_shine_far_from_the_origin_has_not_started_over() {
+        let slide = |rows: [[f32; 4]; 3]| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, 0.0)]);
+            let Command::Draw(d) = &f.commands[1] else { unreachable!() };
+            let (matrices, regs) = (d.blocks.matrices as usize, d.blocks.xf_regs as usize);
+            for (i, v) in rows.iter().flatten().enumerate() {
+                f.consts[matrices + 30 * 4 + i] = v.to_bits();
+            }
+            f.consts[regs + TEXGENS] = 6;
+            f
+        };
+        let a = slide([[0.1977, -0.22, 0.01135, 2591.0], [-3.051, -2.14, -1.586, 1020.0], [0.5983, -0.5743, 0.5587, 129.1]]);
+        let b = slide([[0.1972, -0.2196, 0.02202, 2429.0], [-2.957, -2.147, -1.745, 4212.0], [0.5689, -0.5727, 0.5902, -601.5]]);
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
+        let at = blocks[1].matrices as usize + 31 * 4 + 3;
+        let placed = f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()]));
+        assert!((placed - 2616.0).abs() < 0.1, "{placed}");
     }
 
     /// A draw that puts its own texture coordinates through the matrix it stands by still moves.
@@ -1138,9 +1529,13 @@ mod tests {
     fn a_dense_clump_does_not_hold_the_frame_up() {
         let clump = |x: f32| frame(&vec![(0x100, x); 4000]);
         let (a, b) = (clump(0.0), clump(1.0));
-        let started = std::time::Instant::now();
+        LOOKED_AT.with(|n| n.set(0));
         let pairing = Pairing::new(&a, &b, None);
-        assert!(started.elapsed().as_millis() < 400, "{:?}", started.elapsed());
+        // Counted, not timed (a busy machine made a time limit fail): each instance looks at no
+        // more than `LOOK_AT` others each way, not at all 4000 (16 million in all).
+        let looked = LOOKED_AT.with(std::cell::Cell::get);
+        assert!(looked <= 4000 * (2 * LOOK_AT + 1), "{looked}");
+        assert!(looked >= 4000, "{looked}");
         assert_eq!(pairing.matched, 4000);
     }
 
@@ -1254,6 +1649,86 @@ mod tests {
         // Half way, the camera is at 60, so the spark is 40 to the side and not 100 - 120.
         let spark = *places_at(&p, &a, &b, 0.5).last().unwrap();
         assert!(near(spark, [40.0, 0.0, -300.0]), "{spark:?}");
+    }
+
+    #[test]
+    fn alike_models_that_chase_each_other_keep_their_own_parts() {
+        // Three alike in a row, each of a body and an arm, go 70 on towards the next, which was
+        // 100 away: the next one's place is the nearest, but each is drawn where it was in the order.
+        let gang = |x: f32| -> Vec<(u32, u64, [f32; 2])> {
+            let one = |n: usize| [(0x600, 1, [x + 100.0 * n as f32, -700.0]), (0x640, 1, [x + 100.0 * n as f32 + 12.0, -700.0])];
+            scenery().into_iter().chain((0..3).flat_map(one)).collect()
+        };
+        let view = camera(0.0, 0.0, 0.0);
+        let (a, b) = (seen(&view, &gang(0.0)), seen(&view, &gang(70.0)));
+        let p = Pairing::new(&a, &b, None);
+        let starts = places_at(&p, &a, &b, 0.0);
+        for (n, start) in starts[20..].iter().enumerate() {
+            let was = 100.0 * (n / 2) as f32 + 12.0 * (n % 2) as f32;
+            assert!((start[0] - was).abs() < 0.1, "{n}: {start:?}");
+        }
+    }
+
+    #[test]
+    fn a_counter_that_slides_in_stays_whole() {
+        // Two like plates of a counter, five apart, slide 35 to the left: each from its own place.
+        let plates = |x: f32| {
+            let mut f = frame(&[(0, x), (0, x - 5.0)]);
+            for i in 0..2 {
+                let Command::Draw(d) = &f.commands[i] else { unreachable!() };
+                let regs = d.blocks.xf_regs as usize;
+                f.consts[regs + PROJECTION_TYPE] = 1;
+            }
+            f
+        };
+        let (a, b) = (plates(270.0), plates(235.0));
+        let starts: Vec<f32> = blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0).iter().map(|p| p.0).collect();
+        assert_eq!(starts, [270.0, 265.0]);
+    }
+
+    #[test]
+    fn the_sky_tells_the_camera_from_things_that_drift() {
+        // One rock of one part stands still, two ships of three parts each drift side by side:
+        // more things and more draws go the ships' way. The sky is where the camera is.
+        let scene = |camera_at: [f32; 2], turn: f32, drift: f32, rail: bool| {
+            let view = camera(camera_at[0], camera_at[1], turn);
+            let mut things = vec![(0x1000, 1, camera_at), (0x2000, 1, [500.0, -900.0])];
+            things.extend((0..3).map(|part| (0x3000 + part, 1, [drift, -2000.0])));
+            things.extend((0..3).map(|part| (0x4000 + part, 1, [drift + 700.0, -2500.0])));
+            if rail {
+                things.push((0x5000, 1, [-300.0, -1500.0]));
+            }
+            seen(&view, &things)
+        };
+        // The ships turn a little on their way.
+        let spun = |mut f: Frame, by: f32| {
+            let (s, c) = by.sin_cos();
+            for command in f.commands.iter().skip(2).take(6) {
+                let Command::Draw(d) = command else { unreachable!() };
+                let at = d.blocks.matrices as usize;
+                for r in 0..3 {
+                    let m: [f32; 3] = std::array::from_fn(|k| f32::from_bits(f.consts[at + r * 4 + k]));
+                    let turned = [m[0] * c + m[2] * s, m[1], m[2] * c - m[0] * s];
+                    for (k, v) in turned.iter().enumerate() {
+                        f.consts[at + r * 4 + k] = v.to_bits();
+                    }
+                }
+            }
+            f
+        };
+        let a = scene([0.0, 0.0], 0.0, 0.0, false);
+        let b = spun(scene([200.0, -60.0], 0.05, 900.0, true), 0.02);
+        let p = Pairing::new(&a, &b, None);
+        let expected = Motion::between(&camera(0.0, 0.0, 0.0), &camera(200.0, -60.0, 0.05)).unwrap();
+        assert!(p.camera.unwrap().agrees(&expected), "{:?}", p.camera);
+        // So the rail that comes into view starts where it would have been seen, at its place.
+        let rail = *places_at(&p, &a, &b, 0.0).last().unwrap();
+        assert!(near(rail, [-300.0, 0.0, -1500.0]), "{rail:?}");
+        // With the camera turning about its own place, the sky and the world move as one.
+        let b = spun(scene([0.0, 0.0], 0.05, 900.0, false), 0.02);
+        let p = Pairing::new(&a, &b, None);
+        let expected = Motion::between(&camera(0.0, 0.0, 0.0), &camera(0.0, 0.0, 0.05)).unwrap();
+        assert!(p.camera.unwrap().agrees(&expected), "{:?}", p.camera);
     }
 
     #[test]

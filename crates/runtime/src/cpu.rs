@@ -9,7 +9,6 @@ use crate::ps::{self, Ps};
 use crate::table::lookup_function;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
 
 /// Condition-register field bits.
 pub const CR_LT: u8 = 8;
@@ -72,15 +71,10 @@ pub struct Registers {
     reserve: Option<u32>,
 }
 
-fn boot_instant() -> Instant {
-    static START: OnceLock<Instant> = OnceLock::new();
-    *START.get_or_init(Instant::now)
-}
-
-/// Current value of the 64-bit time base.
+/// Current value of the 64-bit time base: the guest's clock (see [`crate::clock`]), which stands
+/// still while the game is held and runs faster while it is fast-forwarded.
 pub fn time_base() -> u64 {
-    let ns = boot_instant().elapsed().as_nanos();
-    (ns * TIMEBASE_HZ as u128 / 1_000_000_000) as u64
+    crate::clock::time_base()
 }
 
 #[repr(C)]
@@ -238,6 +232,23 @@ impl Cpu {
     pub fn set_ov(&mut self, overflow: bool) {
         self.ov = overflow as u8;
         self.so |= overflow as u8;
+    }
+    /// Whether `a + b` (with a carry in or not) that came to `r` overflowed as signed numbers:
+    /// the two had the same sign and the result has the other. Subtractions are additions of
+    /// the complement (`b - a` is `!a + b + 1`).
+    #[inline(always)]
+    pub fn add_overflowed(a: u32, b: u32, r: u32) -> bool {
+        (a ^ r) & (b ^ r) & 0x8000_0000 != 0
+    }
+    /// Whether `mullw a, b` overflowed: the product does not fit in 32 bits signed.
+    #[inline(always)]
+    pub fn mullw_overflowed(a: u32, b: u32) -> bool {
+        (a as i32).checked_mul(b as i32).is_none()
+    }
+    /// Whether `divw a, b` overflowed: a division by zero, or the most negative number by -1.
+    #[inline(always)]
+    pub fn divw_overflowed(a: u32, b: u32) -> bool {
+        b == 0 || (a == 0x8000_0000 && b == u32::MAX)
     }
 
     // ---- carrying arithmetic ------------------------------------------------------------
@@ -598,6 +609,27 @@ mod tests {
 
     fn cpu() -> Box<Cpu> {
         Cpu::new(Mem::new())
+    }
+
+    #[test]
+    fn signed_overflow_is_told_from_the_operands_and_the_result() {
+        let add = |a: u32, b: u32| Cpu::add_overflowed(a, b, a.wrapping_add(b));
+        assert!(add(0x7FFF_FFFF, 1) && add(0x8000_0000, 0xFFFF_FFFF));
+        assert!(!add(0xFFFF_FFFF, 1) && !add(5, 0xFFFF_FFFB) && !add(0x7FFF_FFFF, 0x8000_0000));
+        // With a carry in: MAX + 0 + 1 overflows, -1 + MIN + 1 does not.
+        assert!(Cpu::add_overflowed(0x7FFF_FFFF, 0, 0x8000_0000));
+        assert!(!Cpu::add_overflowed(0xFFFF_FFFF, 0x8000_0000, 0x8000_0000));
+        // subf: b - a as !a + b + 1. MIN - 1 overflows; 0 - MIN does too; 0 - 1 does not.
+        let subf = |a: u32, b: u32| Cpu::add_overflowed(!a, b, b.wrapping_sub(a));
+        assert!(subf(1, 0x8000_0000) && subf(0x8000_0000, 0) && !subf(1, 0));
+        assert!(Cpu::mullw_overflowed(0x1_0000, 0x1_0000) && !Cpu::mullw_overflowed(0xFFFF_FFFF, 0x8000_0001));
+        assert!(Cpu::mullw_overflowed(0x8000_0000, 0xFFFF_FFFF));
+        assert!(Cpu::divw_overflowed(1, 0) && Cpu::divw_overflowed(0x8000_0000, u32::MAX) && !Cpu::divw_overflowed(7, u32::MAX));
+        // OV follows each result; SO stays once set.
+        let mut c = cpu();
+        c.set_ov(true);
+        c.set_ov(false);
+        assert_eq!((c.ov, c.so), (0, 1));
     }
 
     #[test]

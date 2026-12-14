@@ -1,0 +1,759 @@
+//! Upscalers that work over time (AMD FSR 3.1, Intel XeSS, NVIDIA DLSS): the game is drawn smaller than the
+//! window, and each picture shown is built from it and the upscaler's own history, which it
+//! follows by the motion of what the pictures show.
+//!
+//! What the renderer gives an upscaler, for the region of the render target the display copy
+//! takes:
+//!
+//! - the picture, after the copy's own filter and gamma;
+//! - depth, 0 near to 1 far (not reversed, not infinite), as the hardware has it;
+//! - motion vectors, in render-target pixels, from where a pixel's surface is to where it was in
+//!   the picture shown before, without this picture's jitter (see `motion_out` in the uber
+//!   shader, and [`crate::interpolate::Between`] for where it was);
+//! - a mask of how little to trust the pictures before (1 over the interface);
+//! - this picture's jitter, a part of a pixel across and down ([`jitter`]), which every draw is
+//!   shifted by;
+//! - whether to forget the pictures before (a cut, a new size, a first picture).
+//!
+//! Each kit is its maker's own program, fetched when the game is built (`sb4 build`, pinned by
+//! hash, never kept in the repository) and loaded only where it is there (see [`crate::kits`]):
+//! without it the setting is not offered and the picture is drawn as ever. DLSS comes through
+//! NVIDIA Streamline ([`kits::dlss`]). Besides the kits, the development aid [`Backend::Stretch`]
+//! (`SB4_UPSCALER=stretch`) only stretches the picture, to try the rest of the way without one.
+
+use crate::gpu::{Allocator, Gpu, Image, barrier};
+use crate::kits::{self, dlss, ffx, xess};
+use ash::vk;
+use std::path::Path;
+
+/// Motion vectors' format: x and y in render-target pixels.
+pub(crate) const MOTION_FORMAT: vk::Format = vk::Format::R16G16_SFLOAT;
+/// How little to trust the pictures before, 0 to 1.
+pub(crate) const REACTIVE_FORMAT: vk::Format = vk::Format::R8_UNORM;
+
+/// Where an upscaler's work is done.
+pub(crate) enum Backend {
+    /// Development aid: the picture stretched to the window's size, nothing more.
+    Stretch,
+    /// AMD FSR 3.1, through the FidelityFX SDK's loader.
+    Fsr(ffx::Ffx),
+    /// Intel XeSS.
+    Xess(xess::Xess),
+    /// NVIDIA DLSS, through NVIDIA Streamline.
+    Dlss(dlss::Dlss),
+}
+
+impl Backend {
+    /// The backend for `upscaler` from the settings, with its kit's program loaded from `kits`,
+    /// where it is there: none otherwise, which is said. `SB4_UPSCALER=stretch` asks for the
+    /// development aid whatever the settings say.
+    pub(crate) fn find(upscaler: sb4_settings::Upscaler, kits: Option<&Path>) -> Option<Backend> {
+        if std::env::var("SB4_UPSCALER").is_ok_and(|v| v == "stretch") {
+            return Some(Backend::Stretch);
+        }
+        let (program, load): (_, fn(&Path) -> Result<Backend, String>) = match upscaler {
+            sb4_settings::Upscaler::Off => return None,
+            sb4_settings::Upscaler::Fsr => (kits.and_then(kits::fsr_program), |p| ffx::Ffx::load(p).map(Backend::Fsr)),
+            sb4_settings::Upscaler::Xess => (kits.and_then(kits::xess_program), |p| xess::Xess::load(p).map(Backend::Xess)),
+            sb4_settings::Upscaler::Dlss => (kits.and_then(kits::dlss_program), |p| dlss::Dlss::load(p).map(Backend::Dlss)),
+        };
+        let Some(program) = program else {
+            eprintln!("[render] {} is on in the settings, but its kit was not fetched (sb4 build): drawn without it", upscaler.label());
+            return None;
+        };
+        load(&program).inspect_err(|e| eprintln!("[render] {}: {e}: drawn without it", upscaler.label())).ok()
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Backend::Stretch => "stretch (development aid)",
+            Backend::Fsr(_) => "AMD FSR 3.1",
+            Backend::Xess(_) => "Intel XeSS",
+            Backend::Dlss(_) => "NVIDIA DLSS",
+        }
+    }
+
+    /// What the kit needs of the Vulkan instance and device beyond the game's own, if anything.
+    pub(crate) fn needs(&self) -> Option<&dyn crate::gpu::KitNeeds> {
+        match self {
+            Backend::Xess(xess) => Some(xess),
+            Backend::Fsr(ffx) => Some(ffx),
+            Backend::Dlss(dlss) => Some(dlss),
+            Backend::Stretch => None,
+        }
+    }
+
+    /// Shuts the kit down for good, where it has to be before the device goes (Streamline,
+    /// once the swapchain is gone).
+    pub(crate) fn shut_down(&self) {
+        if let Backend::Dlss(dlss) = self {
+            dlss.shut_down();
+        }
+    }
+
+    /// The kit is given an exposure (1): FSR says each picture it has none, and DLSS would
+    /// otherwise work one out.
+    fn takes_exposure(&self) -> bool {
+        matches!(self, Backend::Fsr(_) | Backend::Dlss(_))
+    }
+
+    /// The format the kit is given the mask in: Streamline knows no `R8_UNORM`, so DLSS has it
+    /// as 16-bit floats.
+    fn mask_format(&self) -> vk::Format {
+        if matches!(self, Backend::Dlss(_)) { vk::Format::R16_SFLOAT } else { REACTIVE_FORMAT }
+    }
+}
+
+/// A kit's upscaler, made for one pair of sizes (XeSS's is readied again for others).
+enum Engine {
+    Fsr(ffx::Context),
+    Xess(xess::Context),
+    Dlss(dlss::Context),
+}
+
+/// How the inputs, the output (written by a kit where its format is the kit's), the kit's own
+/// output and the exposure are made.
+const INPUT_USAGE: vk::ImageUsageFlags =
+    vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::TRANSFER_DST.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
+const KIT_OUTPUT_USAGE: vk::ImageUsageFlags =
+    vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::STORAGE.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
+const EXPOSURE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::SAMPLED.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw());
+
+/// The camera a kit is told of when the frame's projection gave none.
+const SOME_CAMERA: Camera = Camera { near: 10.0, far: 100_000.0, fov_y: 0.785 };
+
+/// The format a kit is given the picture in, and makes its own in: FidelityFX has no 16-bit
+/// normalised format, so a finer render target's picture goes to the kits as 16-bit floats.
+fn kit_format(color_format: vk::Format) -> vk::Format {
+    if color_format == vk::Format::R8G8B8A8_UNORM { color_format } else { vk::Format::R16G16B16A16_SFLOAT }
+}
+
+/// The `n`th number (from 1) of the Halton sequence in `base`, 0 to 1.
+fn halton(mut n: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0f32, 0.0f32);
+    while n > 0 {
+        f /= base as f32;
+        r += f * (n % base) as f32;
+        n /= base;
+    }
+    r
+}
+
+/// How many pictures the jitter takes to come round again: as many as the kits ask for at the
+/// ratio of the window's size to the render target's (FSR's own rule, which XeSS's range takes).
+pub(crate) fn phases(ratio: f32) -> u32 {
+    ((8.0 * ratio * ratio).ceil() as u32).clamp(8, 72)
+}
+
+/// Picture `index`'s jitter: a part of a render-target pixel across and down (y down), each
+/// -0.5 to 0.5, from the Halton sequences in 2 and 3.
+pub(crate) fn jitter(index: u32, phases: u32) -> [f32; 2] {
+    let n = index % phases.max(1) + 1;
+    [halton(n, 2) - 0.5, halton(n, 3) - 0.5]
+}
+
+/// The size of the picture a kit is given, of `drawn` shown at `shown`: a render target a pixel
+/// larger than the window's picture (rounding, at Native) gives only what is shown, as neither
+/// kit takes a picture larger than the one it makes.
+fn kit_input(drawn: vk::Extent2D, shown: vk::Extent2D) -> vk::Extent2D {
+    vk::Extent2D { width: drawn.width.min(shown.width), height: drawn.height.min(shown.height) }
+}
+
+/// The camera, from the frame's projection: what the kits that ask for it are given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Camera {
+    pub near: f32,
+    pub far: f32,
+    /// Vertical field of view, in radians.
+    pub fov_y: f32,
+}
+
+impl Camera {
+    /// From a perspective projection's parameters as the transform registers hold them
+    /// (0x1020-0x1025): y's scale `p2` and depth's `p4`, `p5`. The hardware's depth is
+    /// `-p4 - p5 / z` with the camera looking down -z, which is -1 at the near plane and 0 at
+    /// the far one.
+    pub(crate) fn from_projection(p2: f32, p4: f32, p5: f32) -> Option<Camera> {
+        if !(p2 > 0.0) || p4 == 0.0 || p5 == 0.0 || p4 == 1.0 {
+            return None;
+        }
+        let far = p5 / p4;
+        let near = -p4 * far / (1.0 - p4);
+        let fov_y = 2.0 * (1.0 / p2).atan();
+        (near > 0.0 && far > near && near.is_finite() && far.is_finite()).then_some(Camera { near, far, fov_y })
+    }
+}
+
+/// The render target's motion vectors and mask, drawn beside its colour while an upscaler is on.
+pub(crate) struct MotionTargets {
+    pub motion: Image,
+    pub reactive: Image,
+}
+
+impl MotionTargets {
+    pub(crate) fn new(gpu: &Gpu, alloc: &mut Allocator, extent: vk::Extent2D) -> Result<MotionTargets, String> {
+        use vk::ImageUsageFlags as U;
+        let usage = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST;
+        let motion = gpu.create_image(alloc, MOTION_FORMAT, extent, 1, usage, vk::ImageAspectFlags::COLOR)?;
+        let reactive = match gpu.create_image(alloc, REACTIVE_FORMAT, extent, 1, usage, vk::ImageAspectFlags::COLOR) {
+            Ok(image) => image,
+            Err(e) => {
+                gpu.destroy_image(alloc, &motion);
+                return Err(e);
+            }
+        };
+        Ok(MotionTargets { motion, reactive })
+    }
+
+    pub(crate) fn images(&self) -> [&Image; 2] {
+        [&self.motion, &self.reactive]
+    }
+}
+
+/// What one picture is upscaled with: the region of the render target's images, the size it
+/// becomes, and the frame's facts.
+pub(crate) struct Job {
+    /// The region of the render target the display copy takes.
+    pub src: vk::Rect2D,
+    /// The size of the window's picture.
+    pub output: vk::Extent2D,
+    pub reset: bool,
+    /// The jitter the draws had, the time since the picture before in milliseconds, and the
+    /// camera.
+    pub jitter: [f32; 2],
+    pub frame_time: f32,
+    pub camera: Option<Camera>,
+}
+
+/// An upscaler at work: its backend, the images it takes and makes, and where it is in its
+/// jitter.
+pub(crate) struct Upscale {
+    pub backend: Backend,
+    /// The window's picture's size over the render target's, across and down.
+    pub ratio: f32,
+    /// Its inputs, copied out of the render target at the region's size: colour, depth, motion
+    /// vectors and mask; and its output, the window's picture's size.
+    inputs: Option<[Image; 4]>,
+    output: Option<Image>,
+    /// What a kit writes, where it cannot write the output itself (another format).
+    kit_output: Option<Image>,
+    /// FSR's exposure: 1, as it takes it without one (but says so each picture when checking).
+    exposure: Option<Image>,
+    exposure_set: std::cell::Cell<bool>,
+    engine: Option<Engine>,
+    /// The kits check what they are given, and say (with the validation layer).
+    debug: bool,
+    /// The kit is at work: its backend is a kit's, it has not failed, and it takes these sizes.
+    active: bool,
+    /// The kit failed as it ran: stretched from then on, as the development aid does.
+    failed: bool,
+    /// The sizes (drawn, shown) the kit could not be made or readied for: stretched while they
+    /// last, and tried again at others.
+    unfit: Option<(vk::Extent2D, vk::Extent2D)>,
+    /// The size of the picture the kit is given: the region drawn, but never more than shown.
+    kit_input: vk::Extent2D,
+    /// Pictures upscaled so far, which picks the jitter.
+    pub index: u32,
+    /// Forget the pictures before at the next one (a cut, a new size, a first picture).
+    pub reset: bool,
+    pub last: Option<std::time::Instant>,
+}
+
+impl Upscale {
+    pub(crate) fn new(backend: Backend, ratio: f32, debug: bool) -> Upscale {
+        eprintln!("[render] upscaler: {}, the game drawn {ratio}x smaller than the window", backend.label());
+        let active = !matches!(backend, Backend::Stretch);
+        Upscale {
+            backend,
+            ratio: ratio.max(1.0),
+            inputs: None,
+            output: None,
+            kit_output: None,
+            exposure: None,
+            exposure_set: std::cell::Cell::new(false),
+            engine: None,
+            debug,
+            active,
+            failed: false,
+            unfit: None,
+            kit_input: vk::Extent2D::default(),
+            index: 0,
+            reset: true,
+            last: None,
+        }
+    }
+
+    /// How much finer textures are sampled for the picture shown, in mip levels (negative): as
+    /// fine as for the window's own size (XeSS's guide: -1 at twice the size), and with FSR and
+    /// DLSS a level finer still. FSR's guide gives `log2(render / display) - 1`; NVIDIA's
+    /// Streamline sample uses the same, "the formula of the DLSS programming guide".
+    /// None while no kit is at work (a size it cannot take, a kit that failed, the stretch):
+    /// the picture is only stretched then, and finer textures would shimmer in it.
+    pub(crate) fn lod_bias(&self) -> f32 {
+        if !self.uses_kit() {
+            return 0.0;
+        }
+        let more = if matches!(self.backend, Backend::Fsr(_) | Backend::Dlss(_)) { 1.0 } else { 0.0 };
+        -self.ratio.log2() - more
+    }
+
+    fn uses_kit(&self) -> bool {
+        self.active && !self.failed
+    }
+
+    /// This picture's jitter: none unless a kit is at work, as only a kit gathers it back up.
+    pub(crate) fn jitter(&self) -> [f32; 2] {
+        if self.uses_kit() { jitter(self.index, phases(self.ratio)) } else { [0.0; 2] }
+    }
+
+    /// The output image, if one has been made.
+    pub(crate) fn output(&self) -> Option<&Image> {
+        self.output.as_ref()
+    }
+
+    /// Makes the images for `job` where they are missing or of another size; the old ones go in
+    /// `garbage`, to be let go once the frames that use them are done.
+    pub(crate) fn fit(&mut self, gpu: &Gpu, alloc: &mut Allocator, color_format: vk::Format, job: &Job, garbage: &mut Vec<Image>) -> Result<(), String> {
+        use vk::ImageUsageFlags as U;
+        let size = job.src.extent;
+        self.kit_input = kit_input(size, job.output);
+        let sizes = (self.kit_input, job.output);
+        self.active = !matches!(self.backend, Backend::Stretch) && self.unfit != Some(sizes);
+        let kit = self.uses_kit();
+        let in_format = if kit { kit_format(color_format) } else { color_format };
+        let mask_format = if kit { self.backend.mask_format() } else { REACTIVE_FORMAT };
+        let mut remade = false;
+        if self.inputs.as_ref().is_none_or(|[color, _, _, mask]| color.extent != size || color.format != in_format || mask.format != mask_format) {
+            let read = INPUT_USAGE;
+            let wanted = [
+                (in_format, vk::ImageAspectFlags::COLOR),
+                (crate::renderer::DEPTH_FORMAT, vk::ImageAspectFlags::DEPTH),
+                (MOTION_FORMAT, vk::ImageAspectFlags::COLOR),
+                (mask_format, vk::ImageAspectFlags::COLOR),
+            ];
+            let mut made = Vec::with_capacity(4);
+            for (format, aspect) in wanted {
+                match gpu.create_image(alloc, format, size, 1, read, aspect) {
+                    Ok(image) => made.push(image),
+                    Err(e) => {
+                        for image in &made {
+                            gpu.destroy_image(alloc, image);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            let Ok(made) = <[Image; 4]>::try_from(made) else { unreachable!("four images were made") };
+            garbage.extend(self.inputs.replace(made).into_iter().flatten());
+            self.reset = true;
+            remade = true;
+        }
+        // A kit writes its picture from compute shaders: into the output where the format is
+        // the kit's, else into an image of its own, copied over.
+        let out_format = kit_format(color_format);
+        let direct = !kit || out_format == color_format;
+        if self.output.as_ref().is_none_or(|o| o.extent != job.output || o.format != color_format)
+            || (kit && direct != self.kit_output.is_none())
+        {
+            let storage = if kit && direct { U::STORAGE } else { U::empty() };
+            if kit && direct && !gpu.format_has(color_format, vk::FormatFeatureFlags::STORAGE_IMAGE) {
+                return Err(format!("this graphics card cannot write {color_format:?} pictures from compute shaders"));
+            }
+            let usage = U::TRANSFER_DST | U::TRANSFER_SRC | U::SAMPLED | storage;
+            let output = gpu.create_image(alloc, color_format, job.output, 1, usage, vk::ImageAspectFlags::COLOR)?;
+            // Both made before either replaces the old, so a failure leaves the old pair.
+            let kit_output = if direct {
+                None
+            } else {
+                let usage = KIT_OUTPUT_USAGE;
+                match gpu.create_image(alloc, out_format, job.output, 1, usage, vk::ImageAspectFlags::COLOR) {
+                    Ok(image) => Some(image),
+                    Err(e) => {
+                        gpu.destroy_image(alloc, &output);
+                        return Err(e);
+                    }
+                }
+            };
+            garbage.extend(self.output.replace(output));
+            garbage.extend(std::mem::replace(&mut self.kit_output, kit_output));
+            self.reset = true;
+            remade = true;
+        }
+        if kit && self.backend.takes_exposure() && self.exposure.is_none() {
+            let usage = EXPOSURE_USAGE;
+            let one = vk::Extent2D { width: 1, height: 1 };
+            self.exposure = Some(gpu.create_image(alloc, vk::Format::R32_SFLOAT, one, 1, usage, vk::ImageAspectFlags::COLOR)?);
+            self.exposure_set.set(false);
+        }
+        if kit && (remade || self.engine.is_none()) {
+            if let Err(e) = self.start_engine(gpu, self.kit_input, job.output) {
+                eprintln!("[render] {}: {e}: stretched at this size", self.backend.label());
+                self.unfit = Some(sizes);
+                self.active = false;
+                self.stop_engine(gpu);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes (or readies again) the kit's upscaler for pictures drawn at `input` and shown at
+    /// `output`.
+    fn start_engine(&mut self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D) -> Result<(), String> {
+        let physical = gpu.physical;
+        let device = gpu.device.handle();
+        // FSR's is made for its sizes: made again.
+        if matches!(self.backend, Backend::Fsr(_)) {
+            self.stop_engine(gpu);
+        }
+        match &self.backend {
+            Backend::Stretch => Ok(()),
+            Backend::Fsr(ffx) => {
+                let context = ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug)?;
+                self.engine = Some(Engine::Fsr(context));
+                Ok(())
+            }
+            Backend::Xess(xess) => {
+                if self.engine.is_none() {
+                    self.engine = Some(Engine::Xess(xess.context(gpu.instance.handle(), physical, device)?));
+                } else {
+                    // Readied again only with the GPU done with its work.
+                    unsafe { gpu.device.device_wait_idle() }.map_err(|e| format!("wait for the GPU: {e}"))?;
+                }
+                let Some(Engine::Xess(context)) = &mut self.engine else { unreachable!("an XeSS upscaler") };
+                xess.fit(context, input, output)
+            }
+            Backend::Dlss(dlss) => {
+                match &mut self.engine {
+                    None => self.engine = Some(Engine::Dlss(dlss.context())),
+                    // DLSS made for other sizes is let go of, with the GPU done with it, and made
+                    // again for these at its next picture.
+                    Some(Engine::Dlss(context)) => {
+                        unsafe { gpu.device.device_wait_idle() }.map_err(|e| format!("wait for the GPU: {e}"))?;
+                        dlss.free(context);
+                    }
+                    Some(_) => unreachable!("a DLSS upscaler"),
+                }
+                let Some(Engine::Dlss(context)) = &mut self.engine else { unreachable!("a DLSS upscaler") };
+                dlss.fit(context, input, output)
+            }
+        }
+    }
+
+    /// Lets go of the kit's upscaler, once the GPU is done with it.
+    fn stop_engine(&mut self, gpu: &Gpu) {
+        let Some(engine) = self.engine.take() else { return };
+        unsafe {
+            let _ = gpu.device.device_wait_idle();
+        }
+        match (engine, &self.backend) {
+            (Engine::Fsr(context), Backend::Fsr(ffx)) => ffx.destroy(context),
+            (Engine::Xess(context), Backend::Xess(xess)) => xess.destroy(context),
+            (Engine::Dlss(mut context), Backend::Dlss(dlss)) => dlss.free(&mut context),
+            _ => {}
+        }
+    }
+
+    /// Records the upscaling of `job`: the region of `picture` (ready to be copied from, and
+    /// left so), `depth` (a depth attachment, and left one) and `motion` (colour attachments,
+    /// and left so) copied into the inputs, and the upscaler run into the output, which is left
+    /// ready to be copied from. Called outside a render pass, after [`Upscale::fit`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record(&mut self, d: &ash::Device, cmd: vk::CommandBuffer, picture: vk::Image, picture_format: vk::Format, depth: &Image, motion: &MotionTargets, job: &Job) {
+        let (Some(inputs), Some(output)) = (&self.inputs, &self.output) else { return };
+        let color = vk::ImageAspectFlags::COLOR;
+        let depth_aspect = vk::ImageAspectFlags::DEPTH;
+        // What was in the inputs and the output is not kept, but the frame before may still be
+        // reading them (copies, the blit, the present pass): written only after that.
+        let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::NONE);
+        let shown = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let src_read = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        let dst_write = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        let attachment = (
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+        );
+        let depth_attachment = (
+            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+        );
+        let [in_color, in_depth, in_motion, in_reactive] = inputs;
+        // The render target's images, to be copied from.
+        barrier(d, cmd, depth.image, depth_aspect, depth_attachment, src_read);
+        for image in motion.images() {
+            barrier(d, cmd, image.image, color, attachment, src_read);
+        }
+        for image in [in_color, in_motion, in_reactive] {
+            barrier(d, cmd, image.image, color, none, dst_write);
+        }
+        barrier(d, cmd, in_depth.image, depth_aspect, none, dst_write);
+        let region = |aspect| {
+            let layers = vk::ImageSubresourceLayers::default().aspect_mask(aspect).layer_count(1);
+            vk::ImageCopy::default()
+                .src_subresource(layers)
+                .src_offset(vk::Offset3D { x: job.src.offset.x, y: job.src.offset.y, z: 0 })
+                .dst_subresource(layers)
+                .extent(vk::Extent3D { width: job.src.extent.width, height: job.src.extent.height, depth: 1 })
+        };
+        // A colour image copied over, or where the kit takes another format, converted into it.
+        let copy = |from: vk::Image, from_format: vk::Format, to: &Image| unsafe {
+            if to.format == from_format {
+                d.cmd_copy_image(cmd, from, src_read.0, to.image, dst_write.0, &[region(color)]);
+            } else {
+                let layers = vk::ImageSubresourceLayers::default().aspect_mask(color).layer_count(1);
+                let (x, y) = (job.src.offset.x, job.src.offset.y);
+                let (w, h) = (job.src.extent.width as i32, job.src.extent.height as i32);
+                let blit = vk::ImageBlit::default()
+                    .src_subresource(layers)
+                    .src_offsets([vk::Offset3D { x, y, z: 0 }, vk::Offset3D { x: x + w, y: y + h, z: 1 }])
+                    .dst_subresource(layers)
+                    .dst_offsets([vk::Offset3D::default(), vk::Offset3D { x: w, y: h, z: 1 }]);
+                d.cmd_blit_image(cmd, from, src_read.0, to.image, dst_write.0, &[blit], vk::Filter::NEAREST);
+            }
+        };
+        copy(picture, picture_format, in_color);
+        unsafe { d.cmd_copy_image(cmd, depth.image, src_read.0, in_depth.image, dst_write.0, &[region(depth_aspect)]) };
+        copy(motion.motion.image, MOTION_FORMAT, in_motion);
+        copy(motion.reactive.image, REACTIVE_FORMAT, in_reactive);
+        barrier(d, cmd, depth.image, depth_aspect, src_read, depth_attachment);
+        for image in motion.images() {
+            barrier(d, cmd, image.image, color, src_read, attachment);
+        }
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(color).layer_count(1);
+        let corner = |e: vk::Extent2D| vk::Offset3D { x: e.width as i32, y: e.height as i32, z: 1 };
+        let stretch = |from: &Image, from_size: vk::Extent2D, filter: vk::Filter| {
+            barrier(d, cmd, output.image, color, shown, dst_write);
+            let blit = vk::ImageBlit::default()
+                .src_subresource(layers)
+                .src_offsets([vk::Offset3D::default(), corner(from_size)])
+                .dst_subresource(layers)
+                .dst_offsets([vk::Offset3D::default(), corner(job.output)]);
+            unsafe { d.cmd_blit_image(cmd, from.image, src_read.0, output.image, dst_write.0, &[blit], filter) };
+            barrier(d, cmd, output.image, color, dst_write, src_read);
+        };
+        let ran = if self.uses_kit() { self.run_kit(d, cmd, inputs, output, job, dst_write, shown) } else { Err(String::new()) };
+        match ran {
+            Ok(()) => {
+                for image in [in_motion, in_reactive] {
+                    barrier(d, cmd, image.image, color, Self::KIT_READ, src_read);
+                }
+                if let Some(kit_output) = &self.kit_output {
+                    // Into the output's format, at its size.
+                    barrier(d, cmd, kit_output.image, color, Self::KIT_WRITE, src_read);
+                    stretch(kit_output, job.output, vk::Filter::NEAREST);
+                } else {
+                    barrier(d, cmd, output.image, color, Self::KIT_WRITE, src_read);
+                }
+            }
+            Err(e) => {
+                if !e.is_empty() {
+                    eprintln!("[render] {}: {e}: stretched instead", self.backend.label());
+                    self.failed = true;
+                }
+                // The inputs as the copies left them.
+                barrier(d, cmd, in_color.image, color, dst_write, src_read);
+                stretch(in_color, job.src.extent, vk::Filter::LINEAR);
+                for image in [in_motion, in_reactive] {
+                    barrier(d, cmd, image.image, color, dst_write, src_read);
+                }
+            }
+        }
+        self.index = self.index.wrapping_add(1);
+        self.reset = false;
+    }
+
+    /// How the kits read their inputs: sampled in compute shaders.
+    const KIT_READ: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) =
+        (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_READ);
+    /// How the kits write their picture: from compute shaders (and whatever else they record).
+    const KIT_WRITE: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) = (
+        vk::ImageLayout::GENERAL,
+        vk::PipelineStageFlags2::ALL_COMMANDS,
+        vk::AccessFlags2::from_raw(vk::AccessFlags2::SHADER_READ.as_raw() | vk::AccessFlags2::SHADER_WRITE.as_raw()),
+    );
+
+    /// Records the kit's work: the inputs (just written by copies) made ready to be read, the
+    /// kit's picture to be written, and the kit run. On an error nothing was recorded but the
+    /// barriers, the inputs left as the copies left them.
+    #[allow(clippy::too_many_arguments)]
+    fn run_kit(
+        &self,
+        d: &ash::Device,
+        cmd: vk::CommandBuffer,
+        inputs: &[Image; 4],
+        output: &Image,
+        job: &Job,
+        dst_write: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2),
+        shown: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2),
+    ) -> Result<(), String> {
+        let (Some(engine), backend) = (&self.engine, &self.backend) else { return Err("not started".into()) };
+        let color = vk::ImageAspectFlags::COLOR;
+        let [in_color, in_depth, in_motion, in_reactive] = inputs;
+        let target = self.kit_output.as_ref().unwrap_or(output);
+        for image in [in_color, in_motion, in_reactive] {
+            barrier(d, cmd, image.image, color, dst_write, Self::KIT_READ);
+        }
+        barrier(d, cmd, in_depth.image, vk::ImageAspectFlags::DEPTH, dst_write, Self::KIT_READ);
+        barrier(d, cmd, target.image, color, shown, Self::KIT_WRITE);
+        // The exposure, 1, set once.
+        if let (Some(exposure), false) = (&self.exposure, self.exposure_set.get()) {
+            let undefined = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+            let write = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::CLEAR, vk::AccessFlags2::TRANSFER_WRITE);
+            barrier(d, cmd, exposure.image, color, undefined, write);
+            let range = [vk::ImageSubresourceRange::default().aspect_mask(color).level_count(1).layer_count(1)];
+            unsafe { d.cmd_clear_color_image(cmd, exposure.image, write.0, &vk::ClearColorValue { float32: [1.0; 4] }, &range) };
+            barrier(d, cmd, exposure.image, color, write, Self::KIT_READ);
+            self.exposure_set.set(true);
+        }
+        let ran = match (backend, engine) {
+            (Backend::Fsr(ffx), Engine::Fsr(context)) => {
+                let image = |i: &Image| ffx::Image { image: i.image, format: i.format, extent: i.extent };
+                let frame = ffx::Frame {
+                    render: self.kit_input,
+                    exposure: self.exposure.as_ref().map(image),
+                    color: image(in_color),
+                    depth: image(in_depth),
+                    motion: image(in_motion),
+                    reactive: image(in_reactive),
+                    output: image(target),
+                    jitter: job.jitter,
+                    frame_time: job.frame_time,
+                    reset: job.reset,
+                    camera: job.camera.unwrap_or(SOME_CAMERA),
+                };
+                ffx.dispatch(context, cmd, &frame)
+            }
+            (Backend::Xess(xess), Engine::Xess(context)) => {
+                let image = |i: &Image| xess::Image { image: i.image, view: i.view, format: i.format, extent: i.extent };
+                let frame = xess::Frame {
+                    color: image(in_color),
+                    depth: image(in_depth),
+                    motion: image(in_motion),
+                    reactive: image(in_reactive),
+                    output: image(target),
+                    jitter: job.jitter,
+                    reset: job.reset,
+                };
+                xess.execute(context, cmd, &frame)
+            }
+            (Backend::Dlss(dlss), Engine::Dlss(context)) => {
+                let image = |i: &Image, usage| dlss::Image { image: i.image, view: i.view, format: i.format, extent: i.extent, usage };
+                let out_usage = if self.kit_output.is_some() { KIT_OUTPUT_USAGE } else { INPUT_USAGE | vk::ImageUsageFlags::STORAGE };
+                let frame = dlss::Frame {
+                    color: image(in_color, INPUT_USAGE),
+                    depth: image(in_depth, INPUT_USAGE),
+                    motion: image(in_motion, INPUT_USAGE),
+                    reactive: image(in_reactive, INPUT_USAGE),
+                    exposure: self.exposure.as_ref().map(|e| image(e, EXPOSURE_USAGE)),
+                    output: image(target, out_usage),
+                    jitter: job.jitter,
+                    reset: job.reset,
+                    camera: job.camera.unwrap_or(SOME_CAMERA),
+                };
+                dlss.evaluate(context, cmd, &frame)
+            }
+            _ => Err("its kit and upscaler differ".into()),
+        };
+        if ran.is_err() {
+            // Back as the copies left them, for the stretch.
+            for image in [in_color, in_motion, in_reactive] {
+                barrier(d, cmd, image.image, color, Self::KIT_READ, dst_write);
+            }
+        }
+        ran
+    }
+
+    /// Development aid (`SB4_DUMP_MOTION`): the last picture's motion vectors and mask as the
+    /// upscaler took them, ready to be copied from.
+    /// (Not where the kit takes the mask in a format of its own, as DLSS does.)
+    pub(crate) fn motion_inputs(&self) -> Option<[&Image; 2]> {
+        self.inputs.as_ref().filter(|[.., reactive]| reactive.format == REACTIVE_FORMAT).map(|[_, _, motion, reactive]| [motion, reactive])
+    }
+
+    /// Shuts the kit down for good: with the swapchain gone, before the device is.
+    pub(crate) fn shut_down(&self) {
+        self.backend.shut_down();
+    }
+
+    /// Lets go of the kit's upscaler and the images (with the GPU idle).
+    pub(crate) fn destroy(&mut self, gpu: &Gpu, alloc: &mut Allocator) {
+        self.stop_engine(gpu);
+        let images = self.inputs.take().into_iter().flatten().chain(self.output.take()).chain(self.kit_output.take()).chain(self.exposure.take());
+        for image in images {
+            gpu.destroy_image(alloc, &image);
+        }
+    }
+}
+
+/// Development aid (`SB4_DUMP_MOTION`): a picture of motion vectors (`width`×`height`, two
+/// 16-bit floats a pixel, in pixels) and their mask (a byte a pixel), as 8-bit RGB: red and
+/// green half-way where nothing moved, their range 8 pixels of motion either way, across and
+/// down; blue the mask.
+pub(crate) fn motion_picture(width: u32, height: u32, motion: &[u8], reactive: &[u8]) -> Vec<u8> {
+    let n = width as usize * height as usize;
+    let mut rgb = Vec::with_capacity(n * 3);
+    for i in 0..n {
+        let x = crate::hdr::half(u16::from_le_bytes([motion[4 * i], motion[4 * i + 1]]));
+        let y = crate::hdr::half(u16::from_le_bytes([motion[4 * i + 2], motion[4 * i + 3]]));
+        let channel = |v: f32| ((0.5 + v / 16.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+        rgb.extend([channel(x), channel(y), reactive[i]]);
+    }
+    rgb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stretched_picture_takes_no_finer_textures() {
+        // Nothing gathers it back up: finer textures would only shimmer.
+        assert_eq!(Upscale::new(Backend::Stretch, 1.5, false).lod_bias(), 0.0);
+    }
+
+    #[test]
+    fn a_kit_is_never_given_more_than_it_shows() {
+        let e = |width, height| vk::Extent2D { width, height };
+        // Native, a pixel over from rounding: what is shown.
+        assert_eq!(kit_input(e(1921, 1081), e(1920, 1080)), e(1920, 1080));
+        assert_eq!(kit_input(e(1920, 1081), e(1920, 1080)), e(1920, 1080));
+        // Smaller, as drawn.
+        assert_eq!(kit_input(e(1280, 720), e(1920, 1080)), e(1280, 720));
+        assert_eq!(kit_input(e(1921, 720), e(1920, 1080)), e(1920, 720));
+    }
+
+    #[test]
+    fn the_jitter_covers_the_pixel_evenly_and_comes_round_again() {
+        let n = phases(1.5);
+        assert_eq!(n, 18);
+        let all: Vec<[f32; 2]> = (0..n).map(|i| jitter(i, n)).collect();
+        assert!(all.iter().all(|j| j.iter().all(|v| (-0.5..0.5).contains(v))));
+        // Its average is near the pixel's middle, and no two are alike.
+        let mean = all.iter().fold([0.0f32; 2], |m, j| [m[0] + j[0] / n as f32, m[1] + j[1] / n as f32]);
+        assert!(mean[0].abs() < 0.05 && mean[1].abs() < 0.05, "{mean:?}");
+        for (i, a) in all.iter().enumerate() {
+            assert!(all[i + 1..].iter().all(|b| b != a));
+        }
+        assert_eq!(jitter(n, n), jitter(0, n));
+        // More pictures for a bigger stretch, within the kits' range.
+        assert!(phases(3.0) > phases(2.0) && phases(1.0) == 8 && phases(10.0) == 72);
+    }
+
+    #[test]
+    fn the_camera_comes_back_out_of_its_projection() {
+        let (near, far, fov_y) = (10.0f32, 50000.0f32, 45f32.to_radians());
+        let p2 = 1.0 / (fov_y / 2.0).tan();
+        let p4 = -near / (far - near);
+        let p5 = -(far * near) / (far - near);
+        let camera = Camera::from_projection(p2, p4, p5).unwrap();
+        assert!((camera.near - near).abs() / near < 1e-3, "{camera:?}");
+        assert!((camera.far - far).abs() / far < 1e-3, "{camera:?}");
+        assert!((camera.fov_y - fov_y).abs() < 1e-5, "{camera:?}");
+        // The hardware's depth at the planes, as the projection gives it.
+        let ndc = |z: f32| -p4 - p5 / z;
+        assert!((ndc(-near) + 1.0).abs() < 1e-4 && ndc(-far).abs() < 1e-4);
+        assert_eq!(Camera::from_projection(0.0, p4, p5), None);
+        assert_eq!(Camera::from_projection(p2, 0.0, 0.0), None, "orthographic");
+    }
+}

@@ -20,7 +20,10 @@ struct Blocks {
     x_scale: u32,
     // Texture units whose mip level is picked as at the console's resolution (a bit each: the low
     // eight for all channels, the next eight for alpha only), and render-target pixels per
-    // console pixel across and down (f32 bits).
+    // console pixel across and down (f32 bits). Bit 16: the colour is cut to six bits a channel;
+    // bits 17 and 18: it is blended by its alpha, and added or mixed (see `rounded_down`). The
+    // top byte: the upscaler's texture LOD bias, in 32nds of a level (signed), which the samplers
+    // add and the alpha-only units take back.
     native_lod: u32,
     native_x: u32,
     native_y: u32,
@@ -29,6 +32,28 @@ struct Blocks {
     // A console pixel's width in framebuffer pixels across (an f32's bits): 1, or less where the
     // picture is wider than the console's and the framebuffer is stretched over it.
     pixel_x: u32,
+    // With an HDR render target, whose colour channels hold the signal divided down to leave
+    // room above white: what the colour written is multiplied by (an f32's bits); 0 without
+    // one. Then the texture units that hold framebuffer copies of such a target (a bit each,
+    // the low eight), and what their colour is multiplied by to read the signal (an f32's bits).
+    // Bit 8 of the units' word: this is the pass that follows a flat draw which adds its colour
+    // to the picture, and holds the picture to white where that draw added (see `outputs`);
+    // bit 9: that draw added its colour times its alpha.
+    out_scale: u32,
+    hdr_units: u32,
+    copy_scale: u32,
+    // Motion vectors, for the upscalers that work over time (0: none, and the words after it
+    // mean nothing): bit 0, they are wanted; bits 1-3, what this draw writes of them (see
+    // `motion_out`). Then where the draw's matrices and transform registers as they were in the
+    // picture shown before start; this picture's shift of a part of a pixel, across and down,
+    // in render-target pixels; and half the viewport's width and height in them (f32 bits).
+    motion: u32,
+    prev_matrices: u32,
+    prev_xf: u32,
+    jitter_x: u32,
+    jitter_y: u32,
+    view_x: u32,
+    view_y: u32,
 }
 
 var<immediate> pc: Blocks;
@@ -421,6 +446,10 @@ struct Varyings {
     @location(7) tc5: vec3<f32>,
     @location(8) tc6: vec3<f32>,
     @location(9) tc7: vec3<f32>,
+    // Motion vectors: where the vertex is in clip space (x, y and w) without this picture's
+    // shift, and where it was in the picture shown before.
+    @location(10) here: vec3<f32>,
+    @location(11) before: vec3<f32>,
 }
 
 // The same, for cut-outs: taken within the triangle, not outside it where only part of a pixel is
@@ -439,6 +468,8 @@ struct InsideVaryings {
     @location(7) @interpolate(perspective, centroid) tc5: vec3<f32>,
     @location(8) @interpolate(perspective, centroid) tc6: vec3<f32>,
     @location(9) @interpolate(perspective, centroid) tc7: vec3<f32>,
+    @location(10) @interpolate(perspective, centroid) here: vec3<f32>,
+    @location(11) @interpolate(perspective, centroid) before: vec3<f32>,
 }
 
 // k.x + k.y·c + k.z·c², where a factor of zero leaves its term out whatever c is. The game leaves
@@ -653,6 +684,33 @@ fn clip_position(pos: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(clip.x, -clip.y, depth, clip.w);
 }
 
+// Where the vertex was in clip space in the picture shown before: through the matrices and
+// the projection of then (the kind of projection is this picture's).
+// With motion vectors, this picture's jitter (a part of a render-target pixel) in clip space
+// over w.
+fn jitter_shift() -> vec2<f32> {
+    let jitter = vec2<f32>(bitcast<f32>(pc.jitter_x), bitcast<f32>(pc.jitter_y));
+    let view = vec2<f32>(bitcast<f32>(pc.view_x), bitcast<f32>(pc.view_y));
+    return jitter / max(abs(view), vec2<f32>(1e-6)) * sign(view);
+}
+
+fn clip_position_before(position: vec3<f32>, pm: u32) -> vec4<f32> {
+    let p4 = vec4<f32>(position, 1.0);
+    let m = pc.prev_matrices + min(pm, 61u) * 4u;
+    let row0 = vec4<f32>(float(m), float(m + 1u), float(m + 2u), float(m + 3u));
+    let row1 = vec4<f32>(float(m + 4u), float(m + 5u), float(m + 6u), float(m + 7u));
+    let row2 = vec4<f32>(float(m + 8u), float(m + 9u), float(m + 10u), float(m + 11u));
+    let pos = vec3<f32>(dot(row0, p4), dot(row1, p4), dot(row2, p4));
+    let x = pc.prev_xf;
+    var clip: vec4<f32>;
+    if ((sp_xmisc() & 2u) == 0u) {
+        clip = vec4<f32>(float(x + 0x20u) * pos.x + float(x + 0x21u) * pos.z, float(x + 0x22u) * pos.y + float(x + 0x23u) * pos.z, 0.0, -pos.z);
+    } else {
+        clip = vec4<f32>(float(x + 0x20u) * pos.x + float(x + 0x21u), float(x + 0x22u) * pos.y + float(x + 0x23u), 0.0, 1.0);
+    }
+    return vec4<f32>(clip.x, -clip.y, 0.0, clip.w);
+}
+
 // A vertex's position and colours; its texture coordinates are left in `gen` (see `with_coordinates`).
 fn transform(v: VertexIn) -> Varyings {
     let pm = v.mtx0.x;
@@ -661,6 +719,14 @@ fn transform(v: VertexIn) -> Varyings {
 
     var out: Varyings;
     out.position = clip_position(pos);
+    out.here = out.position.xyw;
+    out.before = out.position.xyw;
+    if (pc.motion != 0u) {
+        out.before = clip_position_before(v.position, pm).xyw;
+        // This picture's shift of a part of a pixel: the upscaler gathers the pictures'
+        // different samples of each pixel over time.
+        out.position = vec4<f32>(out.position.xy + jitter_shift() * out.position.w, out.position.zw);
+    }
 
     // Lighting: two channels, colour and alpha controlled separately.
     var colors: array<vec4<f32>, 2>;
@@ -812,6 +878,10 @@ fn vs_line(v: VertexIn, @location(13) other_position: vec3<f32>, @location(14) o
     // behind the near plane is brought up to it first, as clipping does before the hardware
     // sets the line up.
     var a = out.position;
+    if (pc.motion != 0u) {
+        // Both ends without this picture's jitter.
+        a = vec4<f32>(a.xy - jitter_shift() * a.w, a.zw);
+    }
     var b = clip_position(eye_position(other_position, other_mtx.x));
     if (a.z < 0.0 && b.z > 0.0) {
         a = mix(a, b, a.z / (a.z - b.z));
@@ -848,6 +918,14 @@ fn vs_point(v: VertexIn) -> Varyings {
 var<private> regs: array<vec4<i32>, 4>;
 var<private> konst: array<vec4<i32>, 4>;
 
+// HDR: how far over white the framebuffer copy last sampled was, a channel (1 where it was
+// not), and the most of that among the copies whose colour the stages took in. The stages
+// work on colours up to white, as the hardware's do; what a copy held over white is put back
+// on the colour written, so that the picture drawn back from a copy (heat haze, a paused or
+// fading screen) keeps its highlights.
+var<private> sampled_gain: vec3<f32> = vec3<f32>(1.0);
+var<private> hdr_gain: vec3<f32> = vec3<f32>(1.0);
+
 fn project(t: vec3<f32>) -> vec2<f32> {
     let q = select(t.z, 1.0, t.z == 0.0);
     return t.xy / q;
@@ -869,14 +947,31 @@ fn sample_alpha_at(map: u32, uv: vec2<f32>, lod: f32) -> f32 {
     return a;
 }
 
+// The mip level the console picks for a pixel of its own here. It goes by the texels from a pixel to
+// the next, the most along either axis of the texture: to the next across or down, or, if the
+// texture's sampling mode says so (bit 8, as nearly all do), diagonally, over the longer of the
+// two diagonals. Its logarithm goes in a straight line from each power of two to the next, in
+// 16ths rounded down (here half a 16th is taken off instead, so no steps show). Measured on
+// Dolphin's software renderer with every level painted its own shade.
+fn console_lod(map: u32, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    let size = map_size(map);
+    let across = abs(ddx * size * bitcast<f32>(pc.native_x));
+    let down = abs(ddy * size * bitcast<f32>(pc.native_y));
+    let mode = bpr(select(0xA0u + map - 4u, 0x80u + map, map < 4u));
+    let step = select(max(across, down), across + down, ((mode >> 8u) & 1u) != 0u);
+    let texels = max(max(step.x, step.y), 1e-6);
+    let whole = floor(log2(texels));
+    return whole + texels * exp2(-whole) - 1.0 - 1.0 / 32.0;
+}
+
 fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
     // Mip levels painted to change with distance: the level a console pixel would get.
     var dx = ddx;
     var dy = ddy;
-    let native = vec2<f32>(bitcast<f32>(pc.native_x), bitcast<f32>(pc.native_y));
     if (((pc.native_lod >> map) & 1u) != 0u) {
-        dx *= native.x;
-        dy *= native.y;
+        let step = exp2(console_lod(map, ddx, ddy)) / map_size(map);
+        dx = vec2<f32>(step.x, 0.0);
+        dy = vec2<f32>(0.0, step.y);
     }
     var c: vec4<f32>;
     switch map {
@@ -890,10 +985,17 @@ fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f
         default: { c = textureSampleGrad(tex7, smp7, uv, dx, dy); }
     }
     if (((pc.native_lod >> (map + 8u)) & 1u) != 0u) {
-        // Only the fade follows the console; the colour keeps its detail.
-        let size = map_size(map);
-        let texels = max(length(ddx * size) * native.x, length(ddy * size) * native.y);
-        c.a = sample_alpha_at(map, uv, log2(max(texels, 1e-6)));
+        // Only the fade follows the console; the colour keeps its detail (and the upscaler's
+        // bias, which the level named here does without).
+        let take_back = f32(bitcast<i32>(pc.native_lod) >> 24u) / 32.0;
+        c.a = sample_alpha_at(map, uv, console_lod(map, ddx, ddy) - take_back);
+    }
+    if (((pc.hdr_units >> map) & 1u) != 0u) {
+        let signal = c.rgb * bitcast<f32>(pc.copy_scale);
+        sampled_gain = max(signal, vec3<f32>(1.0));
+        c = vec4<f32>(min(signal, vec3<f32>(1.0)), c.a);
+    } else {
+        sampled_gain = vec3<f32>(1.0);
     }
     return c;
 }
@@ -1276,6 +1378,42 @@ struct FragOutCutout {
     @builtin(sample_mask) mask: u32,
 }
 
+// What a pixel writes: the colour, and what blending takes for the source's alpha (and, with
+// an HDR render target, for the source's colour as a factor: see `Builder::build`).
+struct Written {
+    color: vec4<f32>,
+    blend: vec4<f32>,
+}
+
+fn outputs(color: vec4<f32>) -> Written {
+    var w: Written;
+    w.color = written(color);
+    // Blending goes by the console's factor for the alpha (`blend_factor`).
+    let factor = blend_factor(color.a);
+    w.blend = vec4<f32>(factor);
+    if (pc.out_scale != 0u) {
+        // The colour as written, so that the console's sums (`rounded_down`, six bits) hold in
+        // HDR too: they set how bright its glows build up.
+        let lit = w.color.rgb * hdr_gain;
+        w.color = vec4<f32>(lit * bitcast<f32>(pc.out_scale), w.color.a);
+        w.blend = vec4<f32>(min(lit, vec3<f32>(1.0)), factor);
+        if ((pc.hdr_units & 0x100u) != 0u) {
+            // What is written is a ceiling, which the blend keeps the picture under: the top
+            // of the range where the draw before added nothing, white where it added a
+            // sixteenth of white or more, so that a screen fading to white ends white, and
+            // what was brighter than white comes down to it as the fade begins.
+            var added = color.rgb;
+            if ((pc.hdr_units & 0x200u) != 0u) {
+                added *= color.a;
+            }
+            let top = bitcast<f32>(pc.copy_scale);
+            let ceiling = mix(vec3<f32>(top), vec3<f32>(1.0), clamp(added * 16.0, vec3<f32>(0.0), vec3<f32>(1.0)));
+            w.color = vec4<f32>(ceiling / top, w.color.a);
+        }
+    }
+    return w;
+}
+
 struct Shaded {
     color: vec4<f32>,
     // Final depth, 0–1: the Z texture's when one is in use.
@@ -1286,8 +1424,9 @@ struct Shaded {
 fn fs_main(in: Varyings) -> FragOut {
     let s = shade(in);
     var out: FragOut;
-    out.color = written(s.color);
-    out.blend = vec4<f32>(s.color.a);
+    let w = outputs(s.color);
+    out.color = w.color;
+    out.blend = w.blend;
     return out;
 }
 
@@ -1295,9 +1434,103 @@ fn fs_main(in: Varyings) -> FragOut {
 fn fs_ztex(in: Varyings) -> FragOutDepth {
     let s = shade(in);
     var out: FragOutDepth;
-    out.color = written(s.color);
-    out.blend = vec4<f32>(s.color.a);
+    let w = outputs(s.color);
+    out.color = w.color;
+    out.blend = w.blend;
     out.depth = s.depth;
+    return out;
+}
+
+// For the upscalers that work over time: beside its colour a pixel writes how far what it shows
+// has moved since the picture before (location 1: from where it is to where it was, in
+// render-target pixels, x right and y down) and how little to trust the pictures before there
+// (location 2: 0 to trust them, up to 1 for not at all; the interface, which moves on its own,
+// writes `INTERFACE_REACTIVE`). Each with a
+// weight in alpha, which the blend mixes them in by: 0 keeps what is there.
+struct FragOutMotion {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+    @location(2) reactive: vec4<f32>,
+}
+
+struct FragOutMotionDepth {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+    @location(2) reactive: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+struct MotionOut {
+    motion: vec4<f32>,
+    reactive: vec4<f32>,
+}
+
+// What a draw writes of motion, by bits 1-3 of `pc.motion`: 1, a solid surface in the scene: its
+// own movement; 2, a solid flat picture: none; 3, the interface, drawn over the scene with
+// alpha: none, and little trust in the pictures before, as much as it covers; else nothing
+// (what is drawn through, added on or multiplied in moves with what it is drawn over).
+// The interface's mask goes up to 0.9, not 1: FSR's guide finds values near 1 rarely look good
+// and asks for about 0.9 at most (XeSS holds its own at 0.8; DLSS takes 1 as no history).
+const INTERFACE_REACTIVE: f32 = 0.9;
+fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
+    var out: MotionOut;
+    let mode = (pc.motion >> 1u) & 7u;
+    let view = vec2<f32>(bitcast<f32>(pc.view_x), bitcast<f32>(pc.view_y));
+    let was = in.before.xy / max(abs(in.before.z), 1e-6) * sign(in.before.z);
+    let is = in.here.xy / max(abs(in.here.z), 1e-6) * sign(in.here.z);
+    let moved = (was - is) * view;
+    let a = clamp(alpha, 0.0, 1.0);
+    if (mode == 1u) {
+        out.motion = vec4<f32>(moved, 0.0, 1.0);
+        out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    } else if (mode == 2u) {
+        out.motion = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    } else if (mode == 3u) {
+        out.motion = vec4<f32>(0.0, 0.0, 0.0, a);
+        out.reactive = vec4<f32>(INTERFACE_REACTIVE, 0.0, 0.0, a);
+    } else {
+        out.motion = vec4<f32>(0.0);
+        out.reactive = vec4<f32>(0.0);
+    }
+    return out;
+}
+
+@fragment
+fn fs_main_motion(in: Varyings) -> FragOutMotion {
+    let s = shade(in);
+    var out: FragOutMotion;
+    let w = outputs(s.color);
+    out.color = w.color;
+    let m = motion_out(in, w.blend.a);
+    out.motion = m.motion;
+    out.reactive = m.reactive;
+    return out;
+}
+
+@fragment
+fn fs_ztex_motion(in: Varyings) -> FragOutMotionDepth {
+    let s = shade(in);
+    var out: FragOutMotionDepth;
+    let w = outputs(s.color);
+    out.color = w.color;
+    let m = motion_out(in, w.blend.a);
+    out.motion = m.motion;
+    out.reactive = m.reactive;
+    out.depth = s.depth;
+    return out;
+}
+
+// The interface's draws that blend with the shader's second colour (which leaves no room for
+// more outputs) are drawn a second time for their motion alone: the colour is not written.
+@fragment
+fn fs_motion_pass(in: Varyings) -> FragOutMotion {
+    let s = shade(in);
+    var out: FragOutMotion;
+    out.color = vec4<f32>(0.0);
+    let m = motion_out(in, s.color.a);
+    out.motion = m.motion;
+    out.reactive = m.reactive;
     return out;
 }
 
@@ -1307,7 +1540,7 @@ fn fs_ztex(in: Varyings) -> FragOutDepth {
 @fragment
 fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
     let i = inside;
-    let in = Varyings(i.position, i.color0, i.color1, i.tc0, i.tc1, i.tc2, i.tc3, i.tc4, i.tc5, i.tc6, i.tc7);
+    let in = Varyings(i.position, i.color0, i.color1, i.tc0, i.tc1, i.tc2, i.tc3, i.tc4, i.tc5, i.tc6, i.tc7, i.here, i.before);
     cutting_out = true;
     let s = shade_untested(in);
     let alpha = s.color.a * 255.0;
@@ -1322,8 +1555,9 @@ fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
     let turn = (at.x + 2u * at.y) % n;
     let run = (1u << count) - 1u;
     var out: FragOutCutout;
-    out.color = written(s.color);
-    out.blend = vec4<f32>(s.color.a);
+    let w = outputs(s.color);
+    out.color = w.color;
+    out.blend = w.blend;
     out.mask = ((run << turn) | (run >> (n - turn))) & ((1u << n) - 1u);
     return out;
 }
@@ -1358,11 +1592,41 @@ fn cutout_coverage(a: f32, slope: f32) -> f32 {
     return clamp(side, 0.0, 1.0);
 }
 
+// The factor the console blends by for alpha `a`: 0 to 256 in 256ths, 128 and above one more than
+// they are. (One less this is its factor for the opposite of `a`, too.)
+fn blend_factor(a: f32) -> f32 {
+    let n = u32(round(a * 255.0));
+    return f32(n + (n >> 7u)) / 256.0;
+}
+
+// The colour given to blending so that the sum comes out as the console's, which works in whole
+// numbers and drops what is left over, where a GPU rounds to the nearest. One layer differs by up
+// to 1 of 255, but a glow is dozens of them over each other.
+fn rounded_down(color: vec4<f32>) -> vec4<f32> {
+    let factor = blend_factor(color.a);
+    if ((pc.native_lod & 0x20000u) != 0u && factor > 0.0) {
+        // Added to what is there: the product alone is cut, and is known here.
+        return floor(round(color * 255.0) * factor) / (255.0 * factor);
+    }
+    if ((pc.native_lod & 0x40000u) != 0u && factor > 0.0) {
+        // Mixed with what is there, which is not known here: lower by as much as the nearest
+        // whole number is above the one below on average, less what the GPU's own precision
+        // could turn into one whole number too few.
+        return max(color - 0.375 / (255.0 * factor), vec4<f32>(0.0));
+    }
+    return color;
+}
+
 // Constant alpha replaces what is written, not what blending uses.
 fn written(color: vec4<f32>) -> vec4<f32> {
-    var c = color;
+    var c = rounded_down(color);
     if ((sp_calpha() & 256u) != 0u) {
         c.a = f32(bpr(0x42u) & 255u) / 255.0;
+    }
+    if ((pc.native_lod & 0x10000u) != 0u) {
+        // Cut to six bits, and read back as the framebuffer gives them: the top two again below.
+        let six = vec4<u32>(round(c * 255.0)) >> vec4<u32>(2u);
+        c = vec4<f32>((six << vec4<u32>(2u)) | (six >> vec4<u32>(4u))) / 255.0;
     }
     return c;
 }
@@ -1507,6 +1771,13 @@ fn tev_stage(s: u32) {
             dy *= k;
         }
         var t = sample_map(map, uv, dx, dy);
+        if (pc.hdr_units != 0u) {
+            // Whether this stage takes the texture's colour in (input 8) at all.
+            let inputs = vec4<u32>((cenv >> 12u) & 15u, (cenv >> 8u) & 15u, (cenv >> 4u) & 15u, cenv & 15u);
+            if (any(inputs == vec4<u32>(8u))) {
+                hdr_gain = max(hdr_gain, sampled_gain);
+            }
+        }
         if (cutting_out) {
             t = refine_cutout(map, uv, dx, dy, t);
         }

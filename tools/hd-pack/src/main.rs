@@ -4,6 +4,7 @@ mod audit;
 mod clean;
 mod export;
 mod fidelity;
+mod kits;
 mod models;
 mod nets;
 mod pack;
@@ -16,7 +17,7 @@ mod upscale;
 mod weights;
 
 use burn::tensor::{Device, DeviceKind, Tensor, TensorData};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -49,8 +50,15 @@ USAGE:
                          pack in the Dolphin emulator's format names its file for it, for making
                          such a pack (a folder outside the repository: the pictures are game
                          data). A texture with painted smaller levels is written with them
-                         (`_arb`, `_mip<n>`); index.tsv lists each file with where it is stored
+                         (`_arb`, `_mip<n>`); index.tsv lists each file with where it is stored.
+                         A folder that already holds an export is filled in: files there are
+                         left as they are, and index.tsv keeps their lines and gains the new
   sb4-hd-pack models     List the models the pack can be built with
+  sb4-hd-pack kits [--dir <dir>] [--all | <kit>...] [--list]
+                         Fetch the upscaler kits the game has bindings for (default folder:
+                         hd/kits), or with --all every kit, or those named; each file is checked
+                         against its pin and kept only if it matches. --list lists the kits
+                         instead
   sb4-hd-pack list <game-folder> [text]
                          List the distinct textures (those whose file or name contains <text>)
   sb4-hd-pack stock <game-folder> [pack-dir]
@@ -60,8 +68,12 @@ USAGE:
   sb4-hd-pack try <game-folder> <out-folder> [--keys <file>] [--only <text,...>] [--pack <dir>] [--rows <n>] --v <way>...
                          Make the copies of some textures several ways and lay them out side by
                          side after the original (and the copy in --pack). A way is
-                         label=model:turns:gate:floor:range:floor (see `clean`); model `auto` is the
-                         build's own choice, `smooth` the plain smooth enlargement
+                         label=model:turns:gate:floor:range:floor:dither (see `clean`); model `rule`
+                         is the build's own way (give it the build's treatment, 1:2:1:0.15:2:2.5),
+                         `rule+<model>` with one more network agreeing, `gentle` that held closer,
+                         `smooth` the plain smooth enlargement, and models joined by `+` what
+                         those networks agree on; `/<model>` after any of them names the network
+                         for transparency (one in place of the build's for `rule` and `gentle`)
   sb4-hd-pack find <game-folder> <bytes-file>...
                          Say which of the game's files (inside archives too) hold the bytes of each
                          given file: where a texture the game binds comes from
@@ -147,6 +159,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("audit") => audit_command(args),
         Some("export") => export::command(args),
         Some("build") => build(args),
+        Some("kits") => kits_command(args),
         Some("models") => {
             for m in models::MODELS {
                 let default = match m.id {
@@ -185,6 +198,50 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// `kits`: fetches upscaler kits into `--dir` (default `hd/kits`), those the game uses, every
+/// one with `--all`, or those named; `--list` lists them.
+fn kits_command(args: &[String]) -> Result<(), String> {
+    let mut dir = PathBuf::from("hd").join("kits");
+    let (mut all, mut list, mut named) = (false, false, Vec::new());
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--dir" => dir = PathBuf::from(rest.next().ok_or("--dir needs a folder")?),
+            "--all" => all = true,
+            "--list" => list = true,
+            id if !id.starts_with("--") => named.push(kits::find(id).ok_or_else(|| format!("no kit named {id}"))?),
+            other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
+        }
+    }
+    if list {
+        for kit in kits::KITS {
+            let used = if kit.used { "" } else { " (the game has no bindings for it yet)" };
+            println!("{:<6} {}{used}", kit.id, kit.about);
+        }
+        return Ok(());
+    }
+    let wanted: Vec<&kits::Kit> = if !named.is_empty() {
+        named
+    } else {
+        kits::KITS.iter().filter(|k| all || k.used).collect()
+    };
+    for kit in kits::KITS.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
+        eprintln!("[kits] {} not fetched{}", kit.id, if kit.used { "" } else { ": the game has no bindings for it yet" });
+    }
+    // Each kit is tried, whichever failed before it.
+    let mut failed = Vec::new();
+    for kit in wanted {
+        match kits::ensure(kit, &dir) {
+            Ok(at) => eprintln!("[kits] {} is in {}", kit.id, at.display()),
+            Err(e) => {
+                eprintln!("[kits] {}: {e}", kit.id);
+                failed.push(kit.id);
+            }
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("could not fetch {}", failed.join(", "))) }
 }
 
 /// Upscales the textures `samples.txt` names with each model, and writes the results side by side
@@ -428,6 +485,12 @@ fn find(game: &str, needles: &[String]) -> Result<(), String> {
     let root = scan::game_root(Path::new(game)).ok_or("no game files (sys/main.dol and files/) there")?;
     let needles: Vec<(String, Vec<u8>)> =
         needles.iter().map(|path| std::fs::read(path).map(|bytes| (path.clone(), bytes)).map_err(|e| format!("{path}: {e}"))).collect::<Result<_, _>>()?;
+    if needles.is_empty() {
+        return Err(USAGE.into());
+    }
+    if let Some((empty, _)) = needles.iter().find(|(_, bytes)| bytes.is_empty()) {
+        return Err(format!("{empty} is empty: nothing to look for"));
+    }
     fn look(name: &str, bytes: Vec<u8>, depth: usize, needles: &[(String, Vec<u8>)], found: &mut Vec<String>) {
         let Some(data) = yaz0::decode_if_needed(bytes) else { return };
         for (needle, wanted) in needles {
@@ -524,6 +587,8 @@ fn build(args: &[String]) -> Result<(), String> {
         if m.model == set.label()
             && stamp == pack::stamp(&set)
             && found.iter().all(|f| pack::done(pack_dir, f.key) || !needs_file(f))
+            // and nothing made another way than the review's list asks now
+            && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
             return Ok(());
@@ -544,10 +609,12 @@ fn build(args: &[String]) -> Result<(), String> {
     let started = Instant::now();
     let summary = pack::build(&found, &up, pack_dir, &set)?;
     eprintln!(
-        "[hd-pack] done in {:.0} s: {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
+        "[hd-pack] done in {:.0} s: {} textures made again because the review's list changed for them; \
+         {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
          {} kept from before, {} textures of one colour, \
          {} left as they are (their copy would show nothing new, or the game reads them as numbers)",
         started.elapsed().as_secs_f64(),
+        summary.changed,
         summary.written,
         summary.gentle,
         summary.smooth,

@@ -46,7 +46,8 @@ pub struct Blocks {
     pub x_scale: u32,
     /// The texture units whose mip level is picked as at the console's resolution (a bit each:
     /// the low eight for all channels, the next eight for alpha only), and render-target pixels
-    /// per console pixel across and down (`f32` bits) to do it by.
+    /// per console pixel across and down (`f32` bits) to do it by. Bit 16: the colour written is
+    /// cut to six bits a channel ([`Draw::six_bits`]).
     pub native_lod: u32,
     pub native_x: u32,
     pub native_y: u32,
@@ -56,6 +57,27 @@ pub struct Blocks {
     /// the picture is wider than the console's and the framebuffer is stretched over it. Lines
     /// and points are widened across by that much less.
     pub pixel_x: u32,
+    /// With an HDR render target, whose colour channels hold the signal divided down to make
+    /// room above white: what the colour a draw writes is multiplied by (an `f32`'s bits). 0
+    /// without one, where colour is written as it is.
+    pub out_scale: u32,
+    /// The texture units that hold framebuffer copies made of such a render target (a bit
+    /// each), and what their colour is multiplied by to read it (an `f32`'s bits).
+    pub hdr_units: u32,
+    pub copy_scale: u32,
+    /// Motion vectors, for the upscalers that work over time (0: none, and the words after it
+    /// mean nothing): bit 0, they are wanted; bits 1-3, what the draw writes of them (see
+    /// `motion_out` in the renderer's shader). Then where the draw's matrices and transform
+    /// registers as they were in the picture shown before start in [`Frame::consts`] (and the
+    /// words that follow it); this picture's shift of a part of a pixel, across and down, in
+    /// render-target pixels; and half the viewport's width and height in them (`f32` bits).
+    pub motion: u32,
+    pub prev_matrices: u32,
+    pub prev_xf_regs: u32,
+    pub jitter_x: u32,
+    pub jitter_y: u32,
+    pub view_x: u32,
+    pub view_y: u32,
 }
 
 /// Layout of the "extra" block.
@@ -71,7 +93,7 @@ pub mod extra {
 /// hashable so the renderer can look up pipelines by it and merge consecutive draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RenderState {
-    /// Blend mode register (pixel engine 0x41).
+    /// Blend mode register (pixel engine 0x41), with [`CONSTANT_ALPHA`].
     pub blend: u32,
     /// Depth mode register (0x40).
     pub depth: u32,
@@ -88,6 +110,12 @@ pub struct RenderState {
     /// edge can be smoothed by multisampling.
     pub cutout: bool,
 }
+
+/// In [`RenderState::blend`], beyond the register's bits: the alpha written is a constant (register
+/// 0x42), which goes into the framebuffer as it is, whatever the colours are blended with. The
+/// game sets alpha to 0 that way where it draws see-through things, and shadows, which it draws by
+/// the framebuffer's alpha, then leave those alone.
+pub const CONSTANT_ALPHA: u32 = 1 << 16;
 
 /// Ids of framebuffer copies have this bit set, apart from the texture cache's.
 pub const COPY_ID: u64 = 1 << 63;
@@ -165,6 +193,10 @@ pub struct Draw {
     /// this frame's own `vertices` and `indices`. For kept geometry, `first_index` counts from
     /// the start of its indices, which count from the start of its vertices.
     pub geometry: u64,
+    /// What it draws is part of a glow being worked out (see [`CopyDetail::Console`]) in a
+    /// framebuffer that keeps six bits a channel, and is cut to them as the console cuts it: a
+    /// glow adds many faint pictures up, and what each loses shows.
+    pub six_bits: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -200,6 +232,23 @@ pub struct TextureCopy {
     pub width: u32,
     pub height: u32,
     pub filter: CopyFilter,
+    pub detail: CopyDetail,
+}
+
+/// How finely a framebuffer copy is made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyDetail {
+    /// At the internal resolution, as finely as the framebuffer is drawn.
+    #[default]
+    Internal,
+    /// At the console's resolution: a step of a glow, which the game works out by drawing copies
+    /// small and copying them again. It keeps what is brighter than a limit and blurs that over
+    /// a number of texels: drawn finer, more is over the limit (a console pixel is the average
+    /// of what is in it) and the blur is narrower, so the glow would come out stronger the
+    /// higher the resolution. `averaged`: what the copy is made from was finer than the
+    /// console's, so each texel is the average of what lies in it; otherwise what lies in its
+    /// middle, which is what the console has there.
+    Console { averaged: bool },
 }
 
 /// The copy filter: what a framebuffer copy makes of each line from it and the lines above and
@@ -347,7 +396,10 @@ pub enum HdCopy {
     /// The player's own texture pack has it: the file's number in the pack (see
     /// `sb4_hd::community::Pack`). `content` is the key the built pack knows the texture by,
     /// when that was worked out: the pictures made at run time (button prompts) go by it.
-    Community { file: u32, content: Option<u64> },
+    /// `fall_back`: where the picture is refused (it cannot be read, or is too large), the built
+    /// pack's copy under `content` stands in, when it has one. Not for a texture read without
+    /// smoothing (`Copies::Players` in `texture.rs`), which keeps its own texels then.
+    Community { file: u32, content: Option<u64>, fall_back: bool },
 }
 
 /// The vertices and indices of a run of draws that never change, to keep on the GPU and draw
@@ -387,6 +439,10 @@ pub struct Frame {
     /// When the console would first show it (the start of the display's next field when the
     /// game finished it), if known.
     pub due: Option<std::time::Instant>,
+    /// The player's texture pack, when the frame is the first whose textures were decided with
+    /// another (`Some(None)`: none from this frame on). Every texture decided with the one
+    /// before is in `evictions`; the renderer reads copies from this pack from this frame on.
+    pub texture_pack: Option<Option<std::sync::Arc<sb4_hd::community::Pack>>>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -412,6 +468,7 @@ impl Drop for Frame {
                 number: 0,
                 picture: 0,
                 due: None,
+                texture_pack: None,
                 pool: None,
             });
         }

@@ -293,6 +293,38 @@ mod tests {
     }
 
     #[test]
+    fn two_remotes_sounding_at_once_are_heard_together() {
+        // The first player's remote and the second's, each with its own queue, mixed into the
+        // same output: what is heard is the two added, neither cut short or put off.
+        let (low, high) = (tone(500.0, 8000.0, 30), tone(1300.0, 6000.0, 30));
+        let mut speakers = [Speaker::default(), Speaker::default()];
+        let mut alone = [Speaker::default(), Speaker::default()];
+        let (mut together, mut apart) = (Vec::new(), [Vec::new(), Vec::new()]);
+        for k in 0..30 {
+            for (speaker, packets) in speakers.iter_mut().zip([&low, &high]) {
+                speaker.push(&packets[k], RATE, 1.0);
+            }
+            for (speaker, packets) in alone.iter_mut().zip([&low, &high]) {
+                speaker.push(&packets[k], RATE, 1.0);
+            }
+            if k % 3 == 2 {
+                let mut out = vec![[0.0f32; 2]; PERIOD / 2];
+                speakers.iter_mut().for_each(|speaker| speaker.mix_into(&mut out, DEVICE, 1.0));
+                together.extend(out.iter().map(|f| f[0]));
+                for (heard, speaker) in apart.iter_mut().zip(&mut alone) {
+                    let mut out = vec![[0.0f32; 2]; PERIOD / 2];
+                    speaker.mix_into(&mut out, DEVICE, 1.0);
+                    heard.extend(out.iter().map(|f| f[0]));
+                }
+            }
+        }
+        assert!(together.iter().any(|&s| s.abs() > 0.05), "something is heard");
+        for (i, &s) in together.iter().enumerate() {
+            assert!((s - (apart[0][i] + apart[1][i])).abs() < 1e-6, "frame {i}");
+        }
+    }
+
+    #[test]
     fn it_waits_for_a_few_packets_but_a_short_sound_is_not_held_back_for_ever() {
         let mut speaker = Speaker::default();
         speaker.push(&packet(16384), RATE, 1.0);

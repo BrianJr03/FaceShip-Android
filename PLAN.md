@@ -74,7 +74,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 
 | Crate | Job |
 |---|---|
-| `crates/disc` | WBFS and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction |
+| `crates/disc` | WBFS, CISO, WIA, RVZ and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction. WIA and RVZ (Dolphin's formats: bzip2, LZMA, LZMA2, Zstandard or none, and RVZ's junk filler made again from its seed) keep the partitions' data decrypted, so they are read with no key; checked with test images the tests write, not yet with one made by Dolphin |
 | `crates/dol` | DOL executable loader: text/data sections, BSS, entry point |
 | `crates/ppc` | Broadway (Gekko-family) decoder and disassembler: integer, branch, FPU, paired-single, load/store-quantized, system instructions |
 | `crates/recomp` | Function discovery, control-flow graphs, jump-table recovery, Rust code generation |
@@ -108,7 +108,10 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 
 Accuracy notes: single-precision rounding is applied where `frsp`/single ops require it, fused
 multiply-add uses `mul_add`, paired-single quantized loads and stores honor the GQR scale and type,
-and condition-register and carry semantics follow the ISA exactly.
+and condition-register, carry and overflow semantics follow the ISA exactly (the overflow-enabled
+forms, `addo` and the like, set XER's OV and SO from the operands as they were; the game has
+none, but they are no longer a stop). `eciwx` and `ecowx`, which need an external device the
+Wii does not have, stop the game with a message if they are ever reached; the game has neither.
 
 ## Threads and timing
 
@@ -117,6 +120,20 @@ lets only one run at a time. Thread switches happen where the guest OS would swi
 waking, yielding, message-queue and mutex waits, and alarm/interrupt delivery. Interrupts (video
 retrace, alarms, audio DMA, GPU draw-done and token) are raised by host timers and delivered at
 function entries and loop back-edges through a single cheap flag check.
+
+**The guest's clock** (`crates/runtime/src/clock.rs`). Everything the game reads as time is told
+by one clock, in nanoseconds of guest time: the time base (`mftb`), the decrementer and its
+alarms, the display's fields and beam position, the audio DMA and its block counter, the audio
+interface's sample counter and Hollywood's timer. The timer thread (`crates/hw/src/timers.rs`)
+keeps its deadlines in that time and asks the clock how long the host must wait for each. The
+clock runs with the host's, can be stopped (`sb4_hw::set_held`) and can run at another speed
+(`sb4_hw::set_speed`, in thousandths). Stopped, no deadline comes due: guest code runs on until
+it waits for one (the main loop for the next retrace, within the frame it is in) and then sits in
+the scheduler's idle loop; started again, every deadline is exactly as far away as it was, so
+there is no jump, nothing to catch up on and no frames in a burst. Only the real-time clock chip
+(the date and time of day) follows the host's wall clock. The frame's `due` time for the window's
+pacing is worked out from the guest time of the next field as the clock runs at that moment
+(none while it stands still).
 
 ## Ultrawide
 
@@ -171,8 +188,24 @@ port widens the game by changing that one number rather than every projection:
   so its picture has the shape and size the picture has on screen (times the internal
   resolution setting); framebuffer copies are scaled the same way; the picture is
   letterboxed in the window at the chosen aspect, and the pointer maps across it.
-- **Aspect.** Settings' "auto" takes the window's shape when it opens; 16:9, 21:9, 32:9 and
-  custom are fixed, with bars if the window's shape differs.
+- **Aspect.** Settings' "auto" takes the window's shape when it opens; 4:3, 16:10, 16:9, 21:9,
+  32:9 and custom are fixed, with bars if the window's shape differs.
+- **Narrower than 16:9.** The game has a second layout width of its own, 608, for a console set
+  to 4:3. A picture between 4:3 and 16:9 gets a width between the two, evenly (730 at 16:10;
+  `layout_width`), and at 608 everything is as that console has it: the location-adjust scale
+  is 1, the HUD is at the picture's edges whatever the HUD setting says (there is no 16:9 area
+  inside a narrower picture), pictures made to cover a 16:9 screen run past the sides as they
+  are, the story-book page and the wipes are framed by the game's own camera, and of the
+  port's corrections only the narrowing of lettering and of an anchor inside an anchor is left,
+  by 608 over the width, which is nothing at 4:3. Before, such a picture was the 16:9 view
+  squeezed. Seen at 4:3 and 16:10 in dumped frames: the title, the file select and the first
+  galaxy with its HUD.
+- **Never narrower than 4:3** (`sb4_settings::NARROWEST_ASPECT`). A window or screen narrower
+  than that (5:4, a screen on its side) or a custom shape such as 9:16 gets the 4:3 picture
+  with bars above and below, as the game has no narrower view; before, the 4:3 view was
+  squeezed into it. The Display page's preview shows the bars. Seen in a game (14 Dec): a
+  720x900 window with the aspect on auto draws a 720x540 picture, the first galaxy's intro
+  framed as at 4:3.
 
 ## Uncapped framerate
 
@@ -186,12 +219,18 @@ port widens the game by changing that one number rather than every projection:
   - The camera's movement between the two frames comes first: each draw that is alone of its
     kind in both frames gives the movement that would take it from one to the other if it stood
     still in the world, and the one shared by the most things (each matrix counted once,
-    however many draws use it) is the camera's.
+    however many draws use it) is the camera's. Where little stands still, more things may drift
+    side by side; a sky, which is drawn around the camera wherever it goes, shows just how the
+    camera turned, and what turned exactly so is asked first (`View::shown_by_the_sky`). Without
+    that, things that came into view started far off and swept across the picture for a frame.
   - Draws are matched by source (display list, or for immediate draws their index count), state,
     primitive type and first texture; several instances of one source pair with their mutual
     nearest neighbour by position once the camera's movement is taken out. So what stands still
     (a field of flowers, coins, shadows) is matched exactly, however fast the camera goes, and
-    particles that are born and die keep their own partners. What is left over is matched
+    particles that are born and die keep their own partners. Models alike, as many as the frame
+    before and none much further from the one in its place in the order than from the nearest,
+    are paired in order: a few enemies close together swapped arms and heads otherwise, and were
+    drawn torn between frames. What is left over is matched
     again without the texture, for animated ones.
   - Not everything moves as most of the scene does. The four movements that the next most things
     share are kept too, and a group of like draws goes with the one that leaves it nearest to
@@ -206,7 +245,11 @@ port widens the game by changing that one number rather than every projection:
     cast on the ground) and those that place a copy of the picture (the world map zooms away as
     one when a level or the Starship is entered). Left as the later frame has them, they ran a
     frame ahead and slid back with the surface sixty times a second: shines flickered, and the
-    whole map shook. Those that move a texture over its surface wrap around, and are not blended.
+    whole map shook. Those that move a texture over its surface are blended where it moves by up
+    to a 32nd of its width (rivers, lava, waterfalls, conveyor belts): further than that it has
+    started over, or shows another picture of several on one texture. A projected texture has
+    started over when its rows changed by about as much as what they are divided by, the last
+    column left out, which is how things are at the world's origin.
   - A draw without a partner (a particle just born), or one that jumps (moved far for its
     distance from the camera, or turned more than about 37°), is taken to stand still in the
     world: it moves with the camera. Unmoved, it would slide against everything round it and
@@ -226,29 +269,57 @@ port widens the game by changing that one number rather than every projection:
   (the monitor's refresh rate or a custom number; a frame missed by waking late does not lower
   the rate), or with vsync at the screen's rate: FIFO presentation, each frame waiting until the
   one before is on screen where the GPU offers present wait, and a cap 2% over the refresh
-  rate, as some drivers present faster than the screen with vsync on.
+  rate, as some drivers present faster than the screen with vsync on. Vsync at half rate (a
+  frame for every second refresh): Vulkan has no swap interval, so each frame waits for
+  itself to be on screen (present wait) and is followed by the next no sooner than one refresh
+  later, which FIFO presentation then shows at the refresh after that; the cap is 2% over half
+  the refresh rate, which alone sets the pace where the GPU has no present wait.
 - Framebuffer copies: before the next game frame is drawn, the one before is drawn as the game
   made it (unshown if it was last shown blended, or if the cap kept it from being shown), so
   the next reads the game's own copies; not when the next makes all those copies again before it
   reads them and the framebuffer was cleared (`exact.rs`), as in most frames. Drawing a game frame again reads the copies it read
   the first time: its first copy into a texture goes into a second image kept for that
   texture, and until a drawing has made that copy, its draws read the image as it was.
-- Costs on an RTX 5090: about 6 µs to blend a frame, 50 µs to pair one game frame with the
-  next, 0.1 ms to record a frame; uncapped frame rates are under *Performance*, the limit
-  being the driver's presentation.
+- Costs on an RTX 5090, from the title screen (150 draws) to the first level (760): 10 to 50 µs
+  to blend a frame (the blended blocks, 0.7 MB of them in the level, are written straight into
+  the GPU's buffer), 80 to 290 µs to pair one game frame with the next, 0.1 ms to record a
+  frame; uncapped frame rates are under *Performance*.
 
 ## Performance
 
 Measured with `--frame-log <file>`: one row per window frame (CPU, GPU-timestamp, present and
-wait times, what was drawn and uploaded), one per game frame, and GPU memory, working set and
-CPU use every 250 ms. The route is scripted: title and file select, the story intro, and a
-minute of the first level. Windowed 1920×1080, 21:9, 4× MSAA, uncapped, interpolation on, RTX
-5090. Pictures are checked by dumping every 30th frame (`--dump-frames`, exact and with
-`--dump-blend 0.5`) and comparing them pixel by pixel with the build before.
+wait times, what was drawn and uploaded; the theater room's frames too), one per game frame,
+GPU memory, working set and CPU use every 250 ms, one row per frame the game thread handed over
+(how long it worked, idled and waited for the queue), and a line for whatever took long on any
+thread (a disc read, a late timer, a wait for a pipeline, a call into the window system). The
+route is scripted: title and file select, the story intro, and a minute of the first level.
+Windowed 1920×1080, 21:9, 4× MSAA, uncapped, interpolation on, RTX 5090. Pictures are checked
+by dumping every 30th frame (`--dump-frames`, exact and with `--dump-blend 0.5`) and comparing
+them pixel by pixel with the build before.
+
+Two things to know before measuring:
+
+- **The driver keeps its compiled shaders by the program's file name.** A copy of the same
+  build under a name the driver has not seen compiles every pipeline again on its first run
+  (generic ones up to 0.35 s each, a material's up to 0.18 s; the first picture comes after 1.1
+  to 2.0 s instead of 0.35 to 0.45 s, and the background threads compile for some ten seconds).
+  The same name with other contents, or in another folder, is warm. `pipelines.bin` made no
+  difference either way with this driver: a new name with it was as slow, a known name without
+  it as fast. So builds are compared under one and the same file name.
+- **Dumped frames are not the same from run to run.** The same build gives one of three or
+  four sets of pictures (alike up to frame 60, then all a little further on or behind until
+  the story's pages bring them together again), depending on how its start-up happened to be
+  timed, and under load its later frames come out differently again. A build is compared with
+  a run of the build before that gave the same pictures up to there.
 
 - **Pipelines**: made ahead and kept between runs, see *Pipelines made for one material*.
 - **Per draw**: the pipeline, textures, dynamic state, push constants and buffers are bound only
-  when they change (`Bound`).
+  when they change (`Bound`); of the textures and samplers only those that changed are pushed,
+  and of the dynamic state only the part that changed (viewport, scissor, culling, depth). A
+  texture unit with nothing bound looks nothing up.
+- **Materials**: which pipeline a draw's material has is worked out once for a game frame and
+  kept while the frame is drawn again between game frames (45 to 60 times in the first level);
+  blending changes none of the registers a material is made of.
 - **Drawing a game frame again** (unshown, for its framebuffer copies): the display copy is
   skipped. Nothing else can go: in 85% of level frames, the next frame reads a copy made 98% of
   the way through the frame before, before remaking it.
@@ -262,6 +333,13 @@ minute of the first level. Windowed 1920×1080, 21:9, 4× MSAA, uncapped, interp
   geometry need a bigger staging buffer than its slot has finds one already made: the game's
   side asks for it, on a thread of its own, when it sends the frame (the Starship's arrival
   takes 21 MiB, and a buffer that size took the driver 5 ms to make while the frame waited).
+  The buffers for kept geometry start at 17 MiB of vertices and 2 MiB of indices, each further
+  one twice the one before up to 132 and 16 MiB (the first used to be that big, for the 4 MiB
+  the title screen keeps and the 15 MiB the first level does). A staging buffer over 4 MiB is
+  let go when no frame has needed that much for ten seconds (host buffers after the level has
+  loaded: 106 → 77 MB), besides one over 64 MiB going as soon as frames need a quarter of it.
+  The button prompts' lettering keeps only the font sheets it draws from (the game's own or the
+  HD pack's, not both for each size).
 - **Arriving at the Starship** (the file select's Start to control returned, `--frame-log`, 3440×1440,
   4× MSAA, uncapped): the ship's models and textures (105,000 vertices, 79 textures, 21 MiB with the
   vertices) show up in one game frame. They used to be decoded again in each of the next ten
@@ -313,7 +391,125 @@ Before → after, windowed 1920×1080 with the HD pack (3 and 2 runs), and 5120�
 - Launcher: a full core → 5.6% of one, drawing the monitor's 165 frames a second; minimised,
   3.1% → 0.6%.
 - Heavy GPU loads (5K, 2.67× scale) make the game itself miss about 100–200 of its 60 Hz ticks
-  on this route, before and after alike: a lead for later.
+  on this route, before and after alike: a lead for later. (Followed up below, under what was
+  left alone.)
+
+### Second pass (13 December 2026)
+
+The table above was measured before the specialised pipelines were merged, at 21:9. With them the
+same route runs several times as fast, and what limits an uncapped frame rate at 1920×1080 is the
+render thread's own time per frame, no longer presenting. So this pass went after that time, and
+after memory. Windowed 1920×1080, 16:9, 4× MSAA, uncapped, interpolation on, RTX 5090, the scripted
+route cut to 112 s (48 s of the level); every build run as `sb4-game.exe`, with a warm driver
+cache; two runs each with the HD pack, the range between them in brackets where it matters. The
+machine was shared with other work while this was measured: a run was stopped when the HD pack
+builder started, and the half seconds in which other programs took 1.5 cores more than usual are
+left out (0 to 8% of a run).
+
+Before → after, with the HD pack:
+
+| Scene | avg FPS | 1% low | 0.1% low | render thread per frame | GPU memory | working set |
+|---|---|---|---|---|---|---|
+| Title and file select | 5095 → 5562 | 1034 → 867 | 447 → 389 | 100 → 68 µs | 553 → 424 MB | 714 → 614 MB |
+| Story intro | 4592 → 4638 | 692 → 490 | 353 → 357 | 131 → 94 µs | 618 → 489 MB | 913 → 803 MB |
+| First level | 2632 (2578–2686) → 3643 (3633–3653) | 824 → 619 | 476 → 364 | 309 → 190 µs | 618 → 489 MB | 930 → 825 MB |
+
+Without the HD pack (one run each): level 2675 → 3586 FPS, render thread 301 → 190 µs, GPU
+memory 490 → 361 MB, working set 666 → 609 MB; title 5379 → 5394 FPS and intro 4746 → 4718, both
+held by the graphics card.
+
+- The game thread's time per frame is unchanged (2.1, 2.7 and 3.4 ms in the three scenes), as is
+  the graphics card's (150, 170 and 207 µs); the process uses 1.24 → 1.15 cores in the level
+  while drawing 38% more frames. Private bytes in the level: 1593 → 1370 MB.
+- **The lows are lower, and why:** before, the slowest 1% of frames were the ones in which a game
+  frame arrives (pairing, a drawing of the frame before, then the new one: 1.2 ms). After, the
+  graphics card is busy 75% of the time in the level instead of 55%, and presenting now and then
+  waits a millisecond for it (the slowest 1% present in 1.1 ms on average, 0.09 ms before). Those
+  frames are 1.6 ms long: nothing a screen shows, but the figure is lower. The title and the
+  intro are at the graphics card's limit already, so their frame rate barely moves.
+- What each change did, in the level, one run each on top of the one before: materials worked
+  out once per game frame 309 → 237 µs a frame (2632 → 3189 FPS); blending written straight into
+  the GPU's buffer, and the commands' block table made once per game frame, → 208 µs (3480);
+  only changed descriptors and dynamic state sent → 191 µs (3611); the pairing's maps hashed
+  with the fast hash → pairing 387 → 292 µs per game frame (3638, the frame rate within the
+  runs' spread); kept geometry's buffers sized to need → GPU memory −129 MB; the prompts'
+  lettering keeping only the sheets it draws from → working set −100 MB with the HD pack; a big
+  staging buffer let go when idle → host buffers 106 → 77 MB once the level has loaded.
+- The table's "after" is the build as it was before two last corrections (the rule for letting
+  a staging buffer go, and a change to the pacing that was taken out again, see below); neither
+  touches what the table measures.
+- Where a frame's 400 µs went in the level before (section timers, 769 draws): materials 66,
+  blending 57 and copying the blended blocks 22, presenting 52, binding pipelines 36 (148 a
+  frame), framebuffer copies 25 (5 a frame), pushing descriptors 22, push constants 20, dynamic
+  state 13, the draw calls 13.5, submitting 12, texture lookups 10. What is left is mostly the
+  driver's (presenting, binding, pushing, drawing) and the blending, which is memory traffic:
+  660 matrix blocks a frame.
+- Pictures (HD pack off, every 30th frame of the route): the exact dumps are the same, 129 of
+  129, as the build before's in a run that started alike, and the half-blended ones 128 of 128
+  (the build as it is now; steps on the way to it the same, three times over). The build before
+  does not give the same pictures twice either (see above; from Peach's letter on they also go
+  with how loaded the machine is), and a run that started as no run of the build before did has
+  nothing to be compared with. The theater room's pictures cannot be compared so at all: its
+  animation goes by the clock, and two runs of one build differ along the sky's moving clouds
+  (up to a fifth of the pixels, by a level or two); side by side, before and after look the same.
+- The settings menu open over the title (taken while another program used the graphics card, so
+  only against each other): 10–15 µs more of the render thread per frame and 30–40 µs more of the
+  graphics card's, before and after alike.
+- The theater room without a headset (`SB4_VR_PREVIEW`, a room frame per game frame, taken
+  beside the same other program): drawing a room frame takes the render thread 0.08–0.10 ms and
+  the graphics card 0.04–0.07 ms (97 draws in World 1's room, 125 on the Starship), but making
+  it takes 0.39 ms (World 1) to 0.80 ms (Starship), per eye: every model is posed and its
+  animations worked out again for each eye. That is the next thing to take up for the headset
+  (not measured in one). GPU memory with a room: 746 → 654 MB (Starship), 686 → 557 MB
+  (World 1).
+- Start-up to the first picture, warm: 0.35–0.46 s, before and after.
+- Launcher (the build of the same day, on a copy of the settings): window after 0.7 s, 6% of a
+  core at rest and 8% on its pages (165 frames a second), 0.3% minimised, working set 330–380 MB,
+  GPU memory 203 MB. Left alone. It draws at the screen's rate also when it is not the window in
+  front (5.5% of a core); slowing that would show in its moving sky, so it is the user's call.
+
+**The stall with the background pipeline builder.** Not reproduced: none in 11 runs of 112 s
+(20 minutes), where the earlier measurements had one in every run of 140 s. Their logs, read
+again, say where it was: at each of the 7 stalls the window thread is between two drawings for
+1.04 s (none takes long, none starts), and the game thread stops in two parts of about 0.55 and
+0.45 s, each right after it handed a frame over, with exactly one frame made in between. Handing
+over ends in posting the window a message. So both threads were held inside the window system
+(the game thread in `PostMessageW`, the window thread in one of its own calls into it), not in
+the renderer and not in the compiling threads, which only make the frame rate what it is: every
+run with a stall drew 4,000 to 4,500 frames a second in a window, the runs without (generic
+pipelines, and the build before the merge) 760 to 840. What held the window system is not
+known, nor why the same rates went without a stall this time. Ruled out by those logs and
+these: the compile threads' priority (the earlier test), the render thread waiting for a
+pipeline or building one (noted in the log now; only in the first 1.3 s of a run with a cold
+driver cache), the pipeline cache being saved (34–40 ms every 20 s on a compile thread, and no
+frame late for it), a late timer, a disc read, the queue. The frame log now also times the
+title being set, the frame message being posted, and the window's messages and ticks, so the
+next one names its call.
+
+Measured and left alone:
+
+- **The game waiting for the window under a heavy load.** Each game frame costs the window two
+  drawings (the frame before as the game made it, for its copies, then the new one part of the
+  way), and when the two take longer than a 60th of a second the queue fills and the game waits.
+  Drawing the waiting frames once each, as the game made them, until the queue is empty again
+  was tried: at the 5K-sized load (2.67× scale, 21:9, 230–430 frames a second, beside another
+  program on the graphics card) the game kept 59.0–60.0 of its 60 frames a second without it
+  and 59.7–60.0 with it, two runs each that differ more among themselves than the two builds
+  do, so it was taken out again. It changes what is shown when, so it wants a case that shows
+  the gain first.
+- **Blending** (10–50 µs a frame): memory traffic, see above.
+- **Framebuffer copies** (5 µs each on the render thread: a resolve, the copy pass, and the
+  barriers round them): a resolve could be kept for the next copy when nothing was drawn in
+  between; how often that happens was not counted, and the graphics card is not what limits
+  these scenes.
+- **The texture cache's hashing** on the game thread: every bound texture is hashed once per game
+  frame; it was not timed apart, the game thread taking 3.4 of its 16.7 ms in the level.
+- **`pipelines.bin`** (28 MB, read and checked at start, written every 20 s while new pipelines
+  come): no use with this driver, kept for those whose own cache does less.
+- **The settings menu's look** is read at start whether or not the menu is opened, and stays in
+  memory, as do the button prompts' pictures and the HD title bar's (104, 103 and 35 MB of
+  live heap before the lettering change, which took 100 MB off the working set between the
+  first two): reading them at first use instead would make the first F2 wait for the disk.
 
 ## Graphics API
 
@@ -338,6 +534,367 @@ in the settings. This applies to the game and the launcher.
   multisampled; before a framebuffer copy, the screen or a dumped frame reads it, the region
   read (and a pixel around it) is resolved into single-sample images with a dynamic-rendering
   resolve (colour averaged, depth from sample zero).
+- **Picture options** (Graphics page): *picture anti-aliasing*, FXAA or SMAA
+  (`shaders/post.wgsl`, `Renderer::post_aa`), on the picture a display copy shows, at the
+  render target's resolution, before it is scaled to the window, and beside MSAA or without
+  it. FXAA is one pass after Lottes' FXAA 3.11. SMAA is the paper's 1x mode in three passes
+  (edges by brightness with local contrast adaptation, blending weights, blending), with the
+  areas under the revectorised lines worked out in the shader as the paper's script works them
+  out for its lookup texture, and without the paper's refinements for diagonals and sharp
+  corners. *Sharpening* (0 to 100) is contrast-adaptive sharpening after AMD's CAS, in the
+  present pass, so on the picture shown only. Neither touches the framebuffer, so what the
+  game copies back from it is as it was. *Internal resolution*: the window's own size, a named
+  size (480p to 4320p: that many lines, the width by the picture's shape) or a multiple of the
+  window's. *Preset*: Performance, Balanced, Quality (what a new settings file has) and Ultra
+  set the internal resolution, both kinds of anti-aliasing, anisotropic filtering and HD
+  textures together; nothing is stored for a preset, the settings that match one show it.
+  *Graphics card*: by the name Vulkan gives it; unnamed, or named and not there, a discrete
+  card before a built-in one, as before.
+- **What the window is sent** (`gpu.rs`, `pick_format`): 8 bits a channel by default
+  (`B8G8R8A8_UNORM`), 10 where the settings ask and the surface offers it
+  (`A2B10G10R10_UNORM_PACK32`), and with HDR an HDR10 swapchain (the same format with the
+  `HDR10_ST2084` colour space: PQ in BT.2020 primaries) or, where the surface offers only
+  that, scRGB (`R16G16B16A16_SFLOAT`, `EXTENDED_SRGB_LINEAR`). The HDR colour spaces are listed
+  through `VK_EXT_swapchain_colorspace`; `VK_EXT_hdr_metadata`, where the GPU has it, tells the
+  screen the peak and paper-white settings. See *HDR*.
+- **The present pass** (`shaders/present.wgsl`): the default picture is copied to the window
+  with a blit, as before. With HDR, when the picture is sharpened, and to dither a 16-bit
+  render target into an 8-bit window, a pass of its own puts it there instead.
+- **Vsync** (`off` / `on` / `half`): `half` shows each picture for two refreshes, through
+  `VK_KHR_present_wait` and the screen's refresh rate; where either is missing it is the frame
+  cap at half the refresh rate (or 30). The wait holds the drawing thread until the picture
+  before is on screen, so the processor and the graphics card take turns: that is the point
+  of it (even pacing), not a fault.
+- **Upscalers and Reflex**: see *Upscalers, motion vectors and Reflex*. An upscaler's kit can
+  ask more of Vulkan, and only while it is chosen: XeSS its instance and device extensions and
+  features (`VK_EXT_mutable_descriptor_type` and `shaderStorageImageWriteWithoutFormat` among
+  them, as `libxess.dll` lists them), FSR the optional compute features its shaders use where
+  the card has them (16-bit and 8-bit numbers, `VK_KHR_compute_shader_derivatives`), DLSS the
+  instance and device extensions and Vulkan 1.2 and 1.3 features NVIDIA Streamline lists for it
+  (`slGetFeatureRequirements`). Each is checked against what the system and card have: one
+  that lacks any is drawn without the upscaler; nothing changes with no upscaler. With DLSS the
+  swapchain's functions are taken through Streamline's `vkGetDeviceProcAddr` (its present hook);
+  the rest of Vulkan is the game's own, through `vulkan-1.dll`.
+
+## HDR
+
+Display, HDR in the settings (`[display] hdr`), where Windows has HDR on for the window's screen
+(asked through the display configuration API, `crates/look/src/hdr.rs`; where it has not, the
+picture is SDR and the menu says why). Not in a VR headset, whose images are 8-bit.
+
+**Where brightness above paper white comes from.** The game's picture is a display signal:
+gamma-encoded colours with white as the top. Every material is held to white by the hardware
+(each TEV stage clamps), so no surface is brighter than white, and none is made so here. What
+passes white is what the console cuts off: the sums of the game's own blending. The game draws
+glows, sparkles, flames, magic and its bloom by adding light to what is already in the
+framebuffer, and on the console, as in the 8-bit picture here, the sum stops at white. With
+HDR the render target keeps the sum (`renderer.rs`, `Color::Hdr`), and the output pass shows
+it: white at the paper-white setting, as an SDR screen of that brightness shows the picture,
+and what is over white further up the same curve, eased into the screen's peak. Nothing is
+invented: a picture with nothing added over white is the SDR picture, nit for nit, and an
+inverse tone map (stretching the bright end of the finished 8-bit picture) was decided
+against, because it brightens white paper, clouds and the HUD's lettering as much as a sun.
+
+- **The render target** is `R16G16B16A16_UNORM` whose colour channels hold the signal divided
+  by 8 (`hdr::HEADROOM`; alpha is not divided, the game uses it as data). A normalised format,
+  not a float one: sums stop at its top and differences at zero as the console's do
+  (subtractive blending, which the game's shadows use, would go negative in a float target and
+  darken what is added later), destination alpha stays within 0 to 1, and GX's logic
+  operations still apply. A signal of 8 is 97 times paper white through the display's gamma,
+  more than any peak over any paper white; 13 bits are left for the range up to white.
+- **Blending** (`Builder::build`, `hdr_out_scale`, `outputs` in `uber.wgsl`): a draw writes its
+  colour divided by 8, so sums and alpha blends come out as on the console, only without the
+  cut at white. A draw whose colour is multiplied by the framebuffer's (source factor
+  "destination colour") writes it undivided, the framebuffer's being divided already; where the
+  source's colour is the destination's factor, the shader's second blend output gives it
+  undivided (`SRC1_COLOR`; that output's alpha is the blending alpha, as before). The one blend
+  that cannot be had exactly is a source factor of one minus the destination's colour, which no
+  draw seen in the game uses.
+- **What may pass white, and what may not** (`Renderer::draw`): a draw that adds its colour to
+  the picture (blend factors one and one, or source alpha and one) passes white when it is
+  drawn in perspective (light in the 3D scene) or reads a copy of the framebuffer (an effect
+  made of the picture itself: the game's bloom). Any other flat draw that adds is the HUD's or
+  a screen effect's, and stops at white as on the console: the title's fade to white is
+  additive layout panes, and unclipped it was a full-screen flash at the screen's peak
+  (measured: 1,000 nits over the whole picture; now 480, paper white). Such a draw is followed
+  by a second pass of the same shape that writes a ceiling with the `MIN` blend operation: the
+  top of the range where the draw added nothing, white where it added a sixteenth of white or
+  more.
+- **Framebuffer copies** are kept as 16-bit textures in the same encoding (`copy.wgsl`,
+  `copy_gain`): the copy is made of the colour up to white in the copy's format, as the console
+  makes it, and what the picture held over white is put back on it (a channel for the colour
+  formats, the brightness for the intensity ones; alpha and the two-channel formats, read as
+  data, not at all; depth copies are the depth's bytes as ever). A draw that reads such a copy
+  runs its TEV stages on the colour up to white and puts the rest back on what it writes
+  (`sampled_gain`, `hdr_gain` in `uber.wgsl`), so a picture drawn back from a copy (heat haze,
+  the paused screen, a wipe) keeps its highlights. A copy handed back to the game's memory is
+  the console's 8 bits.
+- **The glow setting** (`hdr_glow`, 100 to 400 %): how bright the light added in the 3D scene
+  is drawn. 100 %, the default, is as the game draws it; more is a taste, not the game's.
+- **The output pass** (`present.wgsl`, the arithmetic again in `crates/render/src/hdr.rs`):
+  signal to light with gamma 2.2 (a television's; the sRGB curve Windows decodes SDR programs
+  with is what makes their blacks grey in HDR), times paper white; the black-level setting
+  added at black and faded out by a tenth of paper white; above paper white an exponential
+  ease into the peak, on the brightest channel with the others following, so colours keep
+  their hue; then BT.2020 and PQ (HDR10), dithered to 10 bits, or divided by 80 (scRGB).
+- **The interface** (the settings menu, the FPS counter and panel) is drawn into an 8-bit layer
+  of its own, as the SDR picture it always was, and laid over the game in the signal's own
+  units before the light is worked out: it looks as it does without HDR, dims the game under
+  the menu as it does without HDR, and its white is paper white. The title bar of a framed
+  window is a window of Windows' own, shown at Windows' SDR brightness, which is what
+  "automatic" paper white is, so the two agree unless paper white is set by hand.
+- **Settings** (`[display]`): `hdr`; `hdr_paper_white` (0: automatic, as bright as Windows
+  shows its own windows on that screen; else 80 to 1000 nits); `hdr_peak` (200 to 4000 nits,
+  1000 to start with); `hdr_black_level` (-50 to 50); `hdr_glow`. HDR itself changes at the
+  next start (the render target and every pipeline are made for one format); the brightness
+  settings change at once.
+- **Calibration** (Display, Calibrate HDR; `settings::draw_calibration`): three rows, each
+  beside a test picture made of the game's star. Peak brightness: a box at the top of the HDR
+  signal (10,000 nits, brighter than any screen) with a star as bright as the setting, which
+  cannot be seen while the setting is above what the screen shows. Paper white: a box of the
+  interface's white. Black level: a box of the game's black with a star at a twentieth of the
+  signal (0.66 nits at 480). The test pictures are patches of the page whose brightness the
+  output pass replaces with the levels asked for. In the game the F2 menu opens it over the
+  picture; the launcher, whose own window is not HDR, starts the game with `--hdr-calibration`,
+  which opens the window on the calibration alone and ends when it is closed.
+- **10-bit colour without HDR** (`color_depth = "10"`): the render target is the 16-bit one
+  with nothing divided, so nothing is rounded to 8 bits between one blend and the next, shown
+  through a 10-bit swapchain where the surface offers one (dithered to 8 bits where it does
+  not). Off by default: the default picture is the console's bit for bit.
+- **Measured** (RTX 5090, a screen Windows drives in HDR at 480 nits SDR white; dumped frames
+  are the swapchain image read back, written as 16-bit PNGs marked PQ/BT.2020 with a `cICP`
+  chunk): the HDR10 swapchain is `A2B10G10R10_UNORM_PACK32`; the validation layer is silent
+  through the title, a level, the menu, the FPS panel and the calibration; with HDR off, 25
+  dumped frames from the logos to the file select are the unchanged build's pixel for pixel;
+  with HDR on, a file-select frame is the SDR frame's signal to 0.4 to 1.0 of 255 a channel on
+  average with no bias (the 10-bit signal's own steps and dither); the calibration's patches
+  read 10,000, 999 (set: 1,000), 477 (480) and 0.66 nits; the title's fade to white is 480
+  nits over the whole picture; in the first galaxy 0.2 to 3 % of a frame is over paper white
+  (the sling stars' trails, Kamek's magic, the volcano's glow), up to the peak.
+- **Not seen by eye**: everything above was read from dumped frames. How it looks on an HDR
+  screen (whether highlights are bright enough at 100 % glow, whether the ease into the peak
+  suits, the calibration's patches) is for the player to judge.
+
+## Upscalers, motion vectors and Reflex
+
+**Where it stands (2026-12-14):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
+XeSS (SDK 3.0.2, its program reporting 2.0.2) and NVIDIA DLSS super resolution and DLAA
+(through NVIDIA Streamline 2.14.16) are bound and run on Vulkan, each from its kit, which
+`sb4 build` fetches; the Graphics page offers each where its kit was fetched (DLSS where an
+NVIDIA card is there too). Frame generation (FSR 3's, DLSS's) is not (below). With no upscaler
+the default picture is drawn as before.
+
+- **What an upscaler is given** (`crates/render/src/upscale.rs`), at the display copy
+  (`Command::Present`) of a game picture shown on the window, copied out at the size of the
+  copy's region: the picture (after the copy's own filter and gamma), depth (0 near to 1 far,
+  as the hardware has it), motion vectors and a mask of where not to trust the pictures before;
+  and the picture's jitter, the camera (near, far and vertical field of view, out of the last
+  solid perspective draw's projection), the time since the picture before, and whether to
+  forget the pictures before. What it makes, the size of the window's picture, is shown as the
+  picture is otherwise (the present pass, sharpening included, or a blit).
+- **While one is on**: the render target is the window's picture divided by the quality's
+  ratio (Native 1, Quality 1.5, Balanced 1.7, Performance 2, Ultra Performance 3), with one
+  sample; MSAA, FXAA and SMAA are left off, the upscaler being the anti-aliasing. Not in a VR
+  headset. What the game copies back from the framebuffer is of the smaller picture, as with a
+  lower internal resolution.
+- **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
+  (8 to 72), added in the vertex shader as a shift in clip space, so every draw of the picture
+  has it, flat ones too.
+- **Motion vectors** (`motion_out` in `uber.wgsl`; beside the colour, a second attachment
+  `R16G16_SFLOAT`, motion in render-target pixels from here to where it was, and a third
+  `R8_UNORM`, the mask). Per draw (`Renderer::draw`):
+  - a solid draw in perspective writes its own motion: where its vertices are, against where
+    they were in the picture shown before (the same draw's matrices then); mask 0;
+  - a solid flat draw (not of the picture itself) writes none; mask 0;
+  - the interface, flat and blended over the scene with alpha (not drawn from a framebuffer
+    copy), writes none and mask 1, as much as it covers. These draws blend with the shader's
+    second output (dual-source blending), which allows no other outputs, so each is drawn again
+    for its motion alone, with depth compared for equality and not written, as the HDR ceiling
+    pass is;
+  - anything else (blended in perspective, logic operations, the picture drawn back from a
+    copy, an effect added on) leaves what is there, so it moves with what it lies on.
+  Both are cleared (no motion, full trust) as a frame begins and with each colour clear.
+  The game draws its interface into the same picture as the scene, so it is upscaled with it
+  (the mask tells the upscaler to take it as it is now), not drawn afterwards at the window's
+  size as a PC game's would be.
+- **Where things were**: `interpolate::Pairing` pairs each draw with the same draw of the game
+  frame before. With interpolation the picture shown before was some way between two game
+  frames (`Pace::shown_at`, a game frame further back each time one arrives), and
+  `Pairing::blend_more` blends the draws' registers there, after the frame's own words (before
+  the earlier frame, things go on as they were moving). Without it, the picture before is the
+  game frame before. A camera cut, the first picture, a gap of more than one and a half game
+  frames or a new size tells the upscaler to forget.
+- **The bindings** (`crates/render/src/kits/`): the kits' C interfaces declared by hand as
+  their headers lay them out (`ffx_api.h`, `ffx_api_vk.h`, `ffx_upscale.h`; `xess.h`,
+  `xess_vk.h`; Streamline's `sl.h`, `sl_struct.h`, `sl_consts.h`, `sl_core_types.h`,
+  `sl_core_api.h`, `sl_dlss.h`), nothing of theirs copied into the repository, with tests of
+  the structures' sizes and offsets. The game finds the kits in `hd/kits` of its checkout, else beside its program
+  (`game/app`, `kits_dir`), and loads a kit's program only when its upscaler is chosen, before
+  the Vulkan device is made, since XeSS and DLSS ask for more of it (see *Graphics API*); a kit that is
+  missing, fails to load or fails as it runs is said in the log, and the picture is stretched
+  instead (a failure as it runs stops the kit for the rest of the run).
+  - The inputs are the copies described above in the kit's formats: the picture as it is for an
+    8-bit render target, converted to `R16G16B16A16_SFLOAT` for a 16-bit one (FidelityFX has
+    no 16-bit UNORM), and FSR's output then a picture of that format, stretched into the
+    output; depth `D32_SFLOAT`. Inputs in `SHADER_READ_ONLY_OPTIMAL`, the output in `GENERAL`
+    with storage use, on the compute stage.
+  - The picture is perceptual (gamma), not linear light: FSR is made with
+    `NON_LINEAR_COLORSPACE` and dispatched with `NON_LINEAR_COLOR_SRGB`; XeSS is readied with
+    `LDR_INPUT_COLOR` and the reactive mask (`RESPONSIVE_PIXEL_MASK`). FSR is given an exposure
+    of 1 (a 1x1 image), as it otherwise warns each picture.
+  - Jitter and motion: the picture's content is shifted by + the jitter (x right, y down), as
+    both kits take it, so it is passed as it is; motion vectors are in render-target pixels
+    (scale 1, 1). FSR is told 1 unit is 1 cm (`viewSpaceToMetersFactor` 0.01), and takes the
+    camera's near, far and field of view.
+  - DLSS (`kits/dlss.rs`) through Streamline, as its guide calls manual hooking: the game
+    loads `sl.interposer.dll` (its Windows signature checked first, offline, with
+    `WinVerifyTrust`), starts it (`slInit`) before the Vulkan instance is made, makes the
+    instance and device with what DLSS needs, tells it of the device (`slSetVulkanInfo`), and
+    takes only the swapchain's functions through it. Streamline's own updates over the
+    internet (`eAllowOTA`, `eLoadDownloadedPlugins`) are off, so only the fetched files load;
+    its log goes to the game's (warnings and errors), no files of its own. Engine "custom" with
+    a project id of the project's own, as there is no NVIDIA application id. Each picture:
+    a frame token, the constants (jitter as it is; motion in pixels, scaled by 1 over the drawn
+    size; depth not inverted; the camera's motion in the vectors, which are not jittered;
+    near, far, field of view and a projection from them), the images tagged (picture, output,
+    depth, motion, the mask as `BiasCurrentColorHint`, exposure 1), then `slEvaluateFeature`.
+    The mode is the one whose ratio the quality has (Native: DLAA), the drawn size checked
+    against its range (`slDLSSGetOptimalSettings`); a new size lets go of what DLSS made
+    (`slFreeResources`, the GPU idle). Streamline shuts down with the swapchain gone and before
+    the device is. The game restores its own command-buffer state after DLSS (Streamline's
+    state tracking off), as after the other kits.
+  - FSR's context is made for one pair of sizes, again when they change; XeSS's once, readied
+    again (`xessVKInit`, with the GPU idle) for new sizes, its quality mode the one whose range
+    holds the ratio (Native: its anti-aliasing mode, ratio 1).
+  - Texture LOD bias while an upscaler is on: −log2(ratio) (as fine as at the window's own
+    size: XeSS's rule, its guide's −1 at twice the size), and with FSR and DLSS one level finer
+    still: FSR's guide gives `log2(render / display) − 1`, and NVIDIA's Streamline sample uses
+    the same as "the formula of the DLSS programming guide". None while no kit is at work (stretched), and
+    none on painted mip levels, which are picked as at the console's resolution: a texture
+    whose colour's are painted has no bias, and one whose alpha's are takes it back for the
+    alpha (the top byte of the shader's `native_lod`).
+  - The jitter: Halton 2 and 3 from index 1, less 0.5, over `ceil(8 × ratio²)` pictures
+    (FSR's header and guide; its code rounds down, which differs only at ratios like 1.7). It
+    moves the scene right and down by the offset the kits are told of, as the projection
+    examples of all three (FSR's guide, XeSS's guide, NVIDIA's Donut) move it. Motion vectors in
+    render-target pixels, from this picture to the one before, without the jitter.
+  - The interface's reactive mask is 0.9 at most: FSR's guide finds values near 1 rarely look
+    good and asks for about 0.9 (XeSS holds its own at 0.8; DLSS takes 1 as no history).
+  - A flat draw of a copy of the picture (a glow, a blur) is not jittered: the copy was taken
+    from the jittered picture already. The picture drawn again under the settings menu is
+    drawn with nothing moved, so a kit gathers it up instead of starting over each time.
+  - A kit is never given a drawn size larger than the shown one (a pixel over, from rounding,
+    at Native, is left out). A size a kit cannot be made or readied for is stretched while it
+    lasts; a kit that fails as it runs is stretched for the rest of the run. Jitter only while
+    a kit is at work.
+  - With HDR the picture the kits are given is the signal over the headroom, not linear light:
+    they take it as a perceptual picture within 0 to 1, as without HDR.
+- **Menus**: *Upscaler* (Off and each fetched kit's) and *Upscaler quality* (a list: Native,
+  Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra performance 3x) on the Graphics page,
+  in the launcher and the F2 menu (`crates/look/src/settings.rs`, `Kits`); while one is on,
+  Internal resolution and MSAA are greyed, as the upscaler sets both. In the game a change of
+  quality takes effect at once (the render target is made again at its new size, and the
+  upscaler starts its pictures over; `Renderer::set_upscale_quality`); a change of upscaler
+  at the next start, as each kit is part of how the graphics card was set up (its device
+  extensions, and Streamline's own swapchain functions), and the page says so. The quality
+  change has not been tried in a running game yet. The launcher offers a kit where it finds
+  `hd/kits/<kit>/kit.txt` beside itself or in its checkout, as the game does.
+- **Development aids**: `SB4_UPSCALER=stretch` turns on a stand-in that only stretches the
+  picture, to try everything above without a kit; `SB4_DUMP_MOTION` writes each dumped frame's
+  motion vectors and mask beside it (`motion-NNNNNN.png`: red and green the motion, 8 pixels
+  either way, blue the mask).
+- **Measured** (RTX 5090, 2026-12-14, the level route of `C:\dev\sb4-test-rf`): with no
+  upscaler, the level's dumped frames are the unchanged build's pixel for pixel, with MSAA 4 and
+  without, wherever the two runs' warp to the level landed on the same frame (a run that warps
+  a frame late, as one with a cold shader cache or a busy machine can, shows the level a frame
+  on throughout). The
+  stand-in at quality 1.5x (1280x720 shown at 1920x1080): the validation layer silent with frame
+  interpolation, without it, and through the present pass (sharpening). Reflex on and with
+  boost: the validation layer silent, the frame rate as without it (4,306 game frames in 75 s
+  with boost against 4,305 off), the pictures unchanged. The kits (same route, 1920x1080):
+  FSR and XeSS at Native, Quality, Performance and Ultra performance, with frame interpolation
+  and without, at 8 and 10 bits a channel: no validation errors and no fallback. XeSS is
+  silent; FSR's own shaders draw the layer's warning
+  `Undefined-Value-StorageImage-FormatMismatch` throughout (they declare 32-bit formats for
+  their own 16- and 8-bit images as for ours), which on this card does not show in the
+  picture. It is the kit's own (its internal `rw_dilated_motion_vectors` is made 16-bit and
+  read as 32-bit) and cannot be changed from here; the layer's own repeat limit (on unless
+  `VK_KHRONOS_VALIDATION_ENABLE_MESSAGE_LIMIT=false`, as the test scripts set it) says it ten
+  times. Both pictures are clean: edges smooth where the stretch steps, the title text and
+  Kamek sharp, 10-bit within 0.2 levels of 8-bit. FSR with HDR10: an HDR picture (highlights to
+  959 nits under a 1,000-nit peak), the layer as above. Native in a 1366x768 window (1365x768):
+  both clean. With the kits fetched and no upscaler, the pictures are the unchanged build's,
+  MSAA 4 and none (11 of 11 frames against five runs each). DLSS (310.9.16 through Streamline
+  2.14.16): Quality, Ultra performance, DLAA in a 1366x768 window, HDR10 and with frame
+  interpolation, each in its mode with no fallback; the validation layer silent and no
+  Streamline errors. As sharp as XeSS and FSR at Quality, cleaner than XeSS at Ultra
+  performance; HDR highlights to 918 nits (FSR 910 at the same frame). With its kit there and
+  no upscaler, the pictures are the unchanged build's (12 of 12).
+  - What Streamline does of its own: its release build starts NVIDIA's driver updater
+    (`NGX updater -api update`) at `slInit` whatever the game's flags (they stop only the
+    optional updates), and where the NVIDIA app's DLSS override is on it loads NVIDIA's own
+    signed copies of its plugins from `C:\ProgramData\NVIDIA\NGX\models` in place of the
+    kit's. Neither can be turned off by the game. Over the test runs the updater reached
+    NVIDIA's servers: it rewrote three small configuration files in
+    `C:\ProgramData\NVIDIA\NGX\models\config` (a deny list, a mapping and a server
+    configuration, 4.5 KB in all); no programs or models were downloaded (all else there dates
+    from 2026-12-01). The user, told of this, chose to keep DLSS (2026-12-14) and to say so
+    in the menu: with DLSS chosen (and able to run), the Graphics page, in the launcher and the
+    F2 menu alike, notes under the Upscaler row "While DLSS is on, NVIDIA's driver updater runs
+    at each start and contacts NVIDIA." (`Kits::upscaler_note` in `crates/look`).
+- **Kits** (`tools/hd-pack/src/kits.rs`; `sb4-hd-pack kits`; a step of `sb4 build`, skipped
+  with `--no-kits`, whose failure leaves the game built without the kit): each kit is fetched
+  into `hd/kits/<kit>/` (git ignores `hd/`, so the makers' programs are never in the
+  repository), every file checked against its pin and kept only if it matches, and `kit.txt`
+  written last. `sb4 build` fetches the kits the game has bindings for (all three); `--all`
+  every one. All three were fetched on 2026-12-14 and matched their pins (Streamline's on the
+  user's yes for its 276 MB).
+  - AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling for Vulkan; MIT): `amd_fidelityfx_loader_vk.dll`,
+    `amd_fidelityfx_upscaler_vk.dll` and `license.md`, from the repository at the tag v2.4.0
+    (the release has no downloads of its own), each by its git blob id and size. Its frame
+    generation program (`amd_fidelityfx_framegeneration_vk.dll`, 36 MB) comes back with its
+    bindings; FSR runs without it.
+  - Intel XeSS SDK 3.0.2 (Vulkan; the Intel Simplified Software License): the release's
+    `XeSS_SDK_3.0.2.zip` (77 MB) by its SHA-256, and `libxess.dll` (78 MB) and `LICENSE.txt` out
+    of it.
+  - NVIDIA Streamline SDK 2.14.16 (DLSS super resolution on Vulkan; Streamline MIT, DLSS under
+    NVIDIA's RTX SDK licence, `nvngx_dlss.license.txt`): the release's
+    `streamline-sdk-v2.14.16.zip` (276 MB, SHA-256
+    `32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b`), and out of it, by
+    their paths (the release programs, not the development ones beside them),
+    `bin/x64/sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` (59 MB) and
+    `nvngx_dlss.license.txt`, `license.txt` and `3rd-party-licenses.md`. Kept a separate,
+    optional folder, as the user chose: nothing of NVIDIA's is linked into the game. The DLSS
+    licence asks for NVIDIA's credit where DLSS is used: the launcher's Updates screen (its
+    version and commit) has a *Credits* line naming NVIDIA DLSS wherever the kit is there (the
+    user's choice of a text line, no NVIDIA logo).
+- **Left out, and why**:
+  - The DLSS SDK itself (rather than Streamline): its functions come from a static library
+    (`nvsdk_ngx_s.lib`) linked into the program, which the user's choice of a separate,
+    optional file rules out (and its licence, 4e, forbids making it subject to an open-source
+    licence). Streamline's programs are NVIDIA-signed and loaded at run time.
+  - DLSS frame generation: through Streamline too (`sl.dlss_g.dll`), with its own present path;
+    not fetched.
+  - Intel's frame generation (XeSS-FG) and XeLL: XeSS 3.0.2 has them for DirectX 12 only.
+  - FSR 3 frame generation, for now: on Vulkan its kit puts a swapchain of its own in place of
+    the game's, and every swapchain call (create, images, acquire, present, HDR metadata, destroy)
+    goes through the function table it gives back; it presents on a second graphics queue of its
+    own and paces with two threads of its own; and to keep the interface sharp it wants the
+    picture without the interface beside the finished one, or a callback that draws the
+    interface, where the game draws its interface into the same picture. That is a new present
+    path (the window, the swapchain, Reflex's markers, the half-rate hold, the present pass and
+    HDR all go through it), to be a choice beside Starship's own frame interpolation, never both
+    at once: a task of its own.
+- **Reflex** (`[graphics] reflex`: `off`, `on`, `boost`; `VK_NV_low_latency2`, no kit):
+  where the graphics card, its driver, present-wait and timeline semaphores have it, the
+  swapchain is put in low-latency mode (with boost, the card kept at full clock), the drawing
+  thread sleeps in `vkLatencySleepNV` before it takes the next frame, and the frame's markers
+  are set: simulation and render submission around recording, present around
+  `vkQueuePresentKHR` (after the half-rate hold). The F2 menu shows the row where the extension
+  is there; the launcher, which cannot ask Vulkan, where an NVIDIA card is listed.
+- **What is left**: FSR 3 frame generation (above); the kits on AMD and Intel cards (only an
+  RTX 5090 has run them); play with each, beyond frame dumps. The DLSS programming guide is a
+  PDF and was not read itself: its bias is as NVIDIA's Streamline sample quotes it.
 
 ## HD texture pack
 
@@ -404,7 +961,10 @@ and 25 because they were small; all of them have copies now.
   soft from a blurred shape that should come out crisp when both have the same texels, so the
   textures whose copy by the rule was found wrong (on review sheets, or in the game) are listed
   by key with how they are made instead: `gentle` or `smooth`, or `leave` for one the game
-  reads as numbers. Recipe 7's copies were all laid out beside their originals
+  reads as numbers or one that cannot be told from another: a copy is known by the largest level
+  alone, and three gratings have other levels below it in one model than in another (a fence of
+  Bowser Jr.'s fleet has twice the bars from its second level on, and showed every other one
+  missing). Recipe 7's copies were all laid out beside their originals
   (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by fourteen
   Sonnet viewers, each flag checked by a second: 142 flagged (4%), 126 confirmed, mostly soft
   effects drawn crisp (steam, sparkles, clouds) and patches with hard borders on a few rocks.
@@ -416,8 +976,12 @@ and 25 because they were small; all of them have copies now.
   do not agree with themselves from pass to pass (each pass flags about one copy in a hundred
   the pass before let through), so "a pass with nothing flagged" is not to be had; what is
   flagged and confirmed steps down a level, and a smooth copy cannot be wrong that way. The
-  list has 157 textures (94 gentle, 63 smooth, one of the smooth ones from the game: a
-  miniature's water effect whose softness is what the effect is made of). The pack has 3,061
+  list has 166 textures (94 gentle, 69 smooth, 3 gratings left): one of the smooth ones is from the
+  game, a miniature's water effect whose softness is what the effect is made of, and six are from
+  recorded frames of every level drawn with the pack and without (see *Checking pictures against the
+  console's*), reflection maps whose soft spots of light came out as hard dots. (Recipe 6 drew 42 such
+  maps wrong, small in a picture that is faithful otherwise: the shine on the glass of Bowser Jr.'s
+  machines. Recipe 7 draws the other 36 as soft as they are.) Before those nine were listed, the pack had 3,061
   copies by the networks, 102 gentle and 103 smooth (19 of those noise, the rest listed or of a
   listed one's group).
 - **What has no copy** (the game keeps the original): a texture of one colour; a texture whose
@@ -463,7 +1027,11 @@ and 25 because they were small; all of them have copies now.
   copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
   sampler's LOD range is moved down by the levels the copy adds (two for the pack's 4x; worked out
   from the copy's size, see *Texture packs and texture dumping*), so the game's own LOD bias and clamps keep their
-  meaning. Indirect-texture maps and textures read as depth always use the exact original. GPUs
+  meaning. Indirect-texture maps and textures read as depth always use the exact original, and so
+  does a draw that reads a texture without smoothing, texel by texel: the wall of lights behind the
+  bosses' tower has one for the colour of each light, and its copy put several colours in each (a
+  picture of the player's own pack is shown there all the same, and where that picture is refused
+  the texture keeps its own texels, never the built copy). GPUs
   without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
   try, and `SB4_TEX_LOG=<file>` lists every texture the game binds with its key and whether it
   is shown as a picture or read as numbers (with `SB4_TEX_LOG_BYTES=<folder>` beside it, the raw
@@ -475,6 +1043,20 @@ and 25 because they were small; all of them have copies now.
   it is flipped. A picture the look uses twice (its font for two faces, a sky in two layers) is
   uploaded once, matched by its pixels; with the pack the launcher settles at the same working
   set as without it (about 230 MB), and starts in about 1.2 s.
+- **A change to the list**: `made.txt` records, beside how each copy came out, what the list
+  asked for it then; a build compares that with what the list asks now (a texture's own entry or
+  the gentlest of its group's) and makes again the textures for which it differs, and no
+  others, so an entry added, changed or taken off reaches a finished pack with the next build.
+  What decides a copy and is in neither the list nor `build.txt` (the flatness and line
+  thresholds, the noise share, the most dither taken out) is tied to the recipe by a test:
+  changing one without raising the recipe fails it. A group is made alike in as many passes as
+  it takes: a copy made again gentle can come out smooth, and the rest of its group follows.
+- **Not scanned**: the parts of Mii faces (eyes, brows, mouths) are stored in the Mii library's
+  own resource file (`ObjectData/MiiFaceDatabase.arc:RFL_Res.dat`), a format the scanner does
+  not read, and the game puts faces together from them while it runs; they have no copies. Of
+  638 textures the game bound in eleven runs (title, hub, a world map, eight galaxies), 628 are
+  ones the scanner lists; the other ten are such parts, blank buffers, a 4x4 built into the
+  program and textures made while the game runs.
 - **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
   copy beside its original; `find` says which game file holds given bytes.
@@ -513,12 +1095,38 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   the original (`TextureCache::resolve`, `HdCopy::Community` before `HdCopy::Built`). The
   rules for what must stay as the game has it are the built pack's own: a draw that reads a
   texture as data (an indirect map, a depth texture) gets the exact bytes, framebuffer copies
-  are never replaced, and a texture with painted mip levels keeps its own levels whichever
-  pack has a picture for it, whether or not the file is marked `_arb`. The pictures are read
+  are never replaced, and a texture with painted mip levels keeps its own levels unless the
+  picture has one painted by its maker for each of them: a file marked `_arb` (as Dolphin
+  marks them) whose levels, in the file or in its `_mip<n>` files, reach the texture's
+  smallest (a `_mip<n>` file whose header gives another size ends them, as reading it does;
+  one damaged further in is found when it is loaded, and the picture is then turned away, said
+  in the log, for the built copy where there is one). Such a picture is sampled level for
+  level, the game's level n its level n (as the built pack's copies for those textures are,
+  `HdShown::Painted`), and like them only while the picture is drawn at 1.75 times the
+  console's size or more: below that the game's own levels are kept. One with fewer levels,
+  or not marked `_arb`, leaves the game's own. The pictures are read
   and decoded on the threads that read the built pack's copies (`crates/render/src/hd.rs`),
   PNG included, and put in place within the same budget a frame; the original shows until
-  then. A picture that cannot be read (said once in the log) gives way to the built pack's copy. A button-prompt texture is repainted on the pack's picture as it is on the built
-  pack's. The VR room's scenery takes the pack's pictures too.
+  then. A picture that cannot be read or is larger than a picture may be (said in the log), or
+  that the GPU does not take once read (no room for its image or for staging it), gives way
+  to the built pack's copy, as if the pack had no picture for that texture; where a draw reads
+  the texture without smoothing, to the game's own (see *HD texture pack*).
+- **A pack is a stranger's files**, so what one picture may cost is bounded before anything is
+  decoded (`community::Limits`): at most 16 times its texture each way, 4096 by 4096 texels
+  (the game's largest texture is 512 by 512), the GPU's largest side, and a file of 96 MiB,
+  asked of the file system before the file is read. A PNG's rows are decoded into the buffer
+  they stay in. The loading threads read far faster than a frame takes copies in, so all they
+  hold, copies being read and copies read and not yet put in place, stays within 128 MiB
+  (`hd::WAITING_BYTES`): before reading a copy a thread sets aside what it will take, worked
+  out from the file's size and its header alone (`community::bytes_to_read`), and waits while
+  that does not fit; a copy larger than all of it is read once nothing else is held. The
+  renderer says when a copy has left its hands. A frame slot that made a very large staging
+  buffer for one copy lets go of it once frames need far less. Measured with 18 pictures of
+  4096 by 4096 in Yoshi Star Galaxy: the process's private memory grows by about what the GPU
+  holds for them (85 MiB each with their levels; the NVIDIA driver counts its images there),
+  and the rest comes and goes with the staging. A button-prompt texture is repainted on the
+  pack's picture as it is on the built pack's. The VR room's scenery takes the pack's pictures
+  too.
 - **Any size.** A copy's sampler no longer assumes two extra levels: when a copy is put in
   place the renderer works out how far above the texture's own its largest level is
   (`hd::lod_shift`: the base-2 logarithm of the larger of the two enlargements, in eighths of a
@@ -529,31 +1137,65 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   the game: both show the game's own pictures or the built pack's enlargements of them and
   nothing made by anyone else (the launcher's rule), and their drawing needs copies of exactly
   four times the size with a matching half-size one.
-- **Not read**: files marked `_arb` as Dolphin means them (kept levels at the console's
-  distances for a pack's own painted levels: such textures keep the game's own here);
-  Dolphin's graphics mods and anything else that is not a `tex1_` picture (`efb1_`, `xfb1_`
+- **Not read**: Dolphin's graphics mods and anything else that is not a `tex1_` picture (`efb1_`, `xfb1_`
   dumps, materials, shaders, meshes, `gameids` text files, which need no reading: the folder is
   chosen by hand); DDS with other compressions (BC4, BC5, BC6H, ASTC, premultiplied DXT2 and
-  DXT4) or rows padded out, cube maps, volumes and arrays; pictures over 16,384 texels a side,
-  of more than 8192 by 8192 texels in all, or larger than the GPU can hold (the original stays).
-  A pack is not reloaded while the game runs. The game has no paletted textures (none in its
+  DXT4) or rows padded out, cube maps, volumes and arrays; pictures past the limits above (the
+  built pack's copy or the original stays).
+- **While the game runs.** Switching the pack on or off in the F2 menu, or its **Read Again**
+  button (for a pack being made: the folder's files changed), reads the folder on a thread of
+  its own and puts the pack in place: the texture cache takes it at the start of its next
+  frame (`TextureCache::set_community_pack`) and lets go of every texture then, so each is
+  decided afresh with the new pack as it is used; the ids decided before are let go of a frame
+  later, as a draw of that frame can hold one it was given just before the frame began (a
+  frame can end while a draw's maps are bound). That frame carries the pack to the renderer
+  (`Frame::texture_pack`, from the game's frames only); each copy asked for names the pack it
+  was decided with (`HdLoader::request`; a loader is started if the game had none), so copies
+  still on their way from the pack before are read from it and passed over when they come.
+  A pack read after a later one was asked for is not put in place. The menu shows the folder's
+  new count. The VR room keeps the pack its scenery was made with, and its copies are read from
+  that one. Tested in parts (the cache's swap, the loader's, the button), and in a game
+  (14 Dec, `lfcmp` batch9: a red-tinted pack of 163 textures switched on from the F2 menu at
+  25 s turned those textures red from then on, the rest unchanged). Read Again not yet tried
+  in a game.
+- **GPU memory.** The copies shown, the built pack's and a texture pack's together, take at most
+  half of the graphics card's largest memory heap of its own (no less than 256 MiB;
+  `SB4_HD_MEMORY=<MiB>` sets another figure). A copy that would take them past it is not put
+  in place, and its texture keeps its original until it is put in place again (when its copy
+  is asked for anew); the log says so once. The built pack takes about 130 MB in a level, so
+  only a texture pack at a large scale comes near it. Tested for the figure, and in a game with
+  the built pack and `SB4_HD_MEMORY=48` (14 Dec): said once, the game went on, the textures
+  past it kept their originals.
+  The game has no paletted textures (none in its
   files, none seen at run time), so palette names are held to Dolphin's rule by tests alone; and
   textures the console keeps loaded in its texture memory, which Dolphin names by those bytes,
   are not something this renderer reads (the game was not seen to use them).
 - **Dumping** (`crates/hd/src/dump.rs`, `graphics.dump_textures`): every texture the game
   decodes is written once as a PNG under its name, as the game decodes it, to `texture-dump`
-  beside the settings file, on two threads of its own (the game waits only when it shows new
-  textures faster than they are written). A file that is already in the folder, or in a folder
+  beside the settings file, on two threads of its own. The folder is worked out from where the
+  settings file really is and is never inside a git repository: a settings file kept in a
+  checkout sends the dump to the usual settings folder, and with none of those to the system's
+  temporary folder (`Settings::texture_dump_dir`; the `.gitignore` line is a second guard).
+  Switched on or off in the F2 menu it starts or stops at once; started, every texture in use
+  is let go of at the next frame and decoded again, so the ones on screen are written too
+  (`TextureCache::set_texture_dump`). Tried in a game (14 Dec): switched on from the F2 menu
+  at 25 s, 182 textures were written, the ones on screen among them.
+  The game's thread never waits for the disk: pictures wait in memory up to 256 MiB, past
+  which a texture is left out until the game decodes it anew (after it has gone unused a
+  while, or changed). A run writes 20,000 files at most, and the first file that cannot be written (a full disk) stops the dump for the run;
+  both are said once in the log. A file that is already in the folder, or in a folder
   inside it, is not written again, so a pack maker can sort them. A texture the player's pack
   has a picture for is left out, as in Dolphin. A texture with painted smaller levels is written with
   them, `<name>_arb.png` and `<name>_arb_mip<n>.png`; others with their largest level alone
   (Dolphin writes every level of every texture by default, and marks `_arb` by a measure of
   its own, so the two can differ in which textures carry the mark; a pack's file is found with
   or without it). A texture the game redraws every frame gets a file for each state, as in
-  Dolphin.
+  Dolphin, until the run's limit. The builder's `SB4_TEX_LOG` and `SB4_TEX_LOG_BYTES` (see *HD
+  texture pack*) are development aids of another kind: a list and raw bytes, not pictures.
 - **All of them at once**: `sb4-hd-pack export <game-folder> <out-folder>` writes every
   texture the scanner finds in the game's files the same way, with `index.tsv` saying where
-  each is stored (3,412 textures, 3,771 files, under three seconds). `_m` is the mipmap filter
+  each is stored (3,412 textures, 3,771 files, under three seconds). A folder that already
+  holds an export is filled in: files there are left alone and the index keeps their lines. `_m` is the mipmap filter
   the file that stores the texture names for it (`sb4_assets::textures::textures_and_filters_in`),
   not whether smaller levels are stored: some models store them and sample the largest alone,
   and a texture that different files sample differently is written under both names. Of 322
@@ -574,9 +1216,19 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 
 - **Game**: disc image path, common-key file path or extracted-folder path.
 - **Display**: window mode (windowed / borderless / fullscreen), resolution, monitor, aspect ratio
-  (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
-- **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
-  scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
+  (auto / 4:3 / 16:10 / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges), HDR
+  (`hdr`, `hdr_paper_white`, `hdr_peak`, `hdr_black_level`, `hdr_glow`) and the colour depth
+  without it (`color_depth`: `"8"` or `"10"`); see *HDR*.
+- **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync (`off` / `on` /
+  `half`; a file from when it was a switch says `true` or `false`, which read as on and off),
+  internal resolution (`internal_resolution`: `auto`, `480p` to `4320p`, or `scale` with the
+  `internal_scale` multiple, which is what a file without the key means), MSAA level, picture
+  anti-aliasing (`post_aa`: `off` / `fxaa` / `smaa`), sharpening (0 to 100), the graphics card
+  (`gpu`, by name; empty: automatic), Reflex (`reflex`: `off` / `on` / `boost`), an upscaler
+  (`upscaler`: `off` / `fsr` / `xess` / `dlss`, and `upscale_quality`: `native`, `quality`, `balanced`,
+  `performance`, `ultra_performance`; an unknown word reads as off and quality; offered where
+  `sb4 build` fetched the kit, `hd/kits/<kit>/kit.txt` beside the launcher or in its checkout;
+  see *Upscalers, motion vectors and Reflex*), anisotropic filtering, texture filtering, interpolation on/off, the FPS counter
   (`performance_overlay`: off / on / dev, see "Performance overlay"); HD textures on/off, a
   texture pack of the player's own (`texture_pack`, `texture_pack_folder`) and dumping textures
   (`dump_textures`), see "Texture packs and texture dumping". There is no graphics API
@@ -610,7 +1262,16 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   program holds code made from the disc and can never be a release. Releases are annotated tags
   `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
 
-The launcher starts the game executable with `--settings <path>` and stays out of the way.
+The launcher starts the game executable with `--settings <path> --from-launcher <its process
+id>` and stays out of the way; when the game ends with exit code 64 (Restart Game), it starts
+it again.
+
+- **Play** (`[play]`): `in_background` (`keep_running`, `pause`, `mute`: what the game does while
+  its window is not the one in use), `language` (`english`, `french`, `spanish`: the
+  languages the USA disc has, see *Language*), `fast_forward_speed` (2, 3, 4 or 8, see
+  *Fast-forward*; its two inputs are `[input] fast_forward_key` and `fast_forward_button`) and
+  `text_speed` (`normal`, `fast`, `faster`, `instant`, see *Text speed*). On
+  the Game page of the settings screen, in the launcher and in the game.
 
 The launcher also looks after the game's save (Game Files: Import Save, Save Options;
 `launcher/src/saves.rs`). The save is `GameData.bin` in the console's storage (12,448 bytes,
@@ -625,6 +1286,55 @@ refuses a save without `banner.bin` beside it ("the data is corrupted"), so an i
 one when there is none. The save is only ever written whole (beside, flushed, renamed), after
 a dated copy of what it replaces in `saves` beside the settings file; nothing is changed while any
 `sb4-game` runs.
+
+**How the game saves, and how that is made safe** (`crates/hw/src/ios/fs.rs`,
+`crates/hw/src/saves.rs`). Seen with file logging (`-v`) on a run that makes a save and saves
+again: each time, the game creates `/tmp/banner.bin`, writes it, closes it; opens
+`GameData.bin` where it is (creating it first if there is none) and writes all 12,448 bytes
+into it with one write; then renames `/tmp/banner.bin` over the title's `banner.bin`. So the
+picture goes through `/tmp` and a move, but the save itself is written in place. On the host:
+
+- A file opened for writing is a copy beside the real one (`<name>.<n>.writing`, one of its
+  own for each open); reads, writes and
+  seeks through that handle go to the copy, and closing it flushes the copy to the disk and
+  renames it over the real file in one step. A crash or power cut leaves the file as it was or
+  as the game wrote it, never a mixture. A handle let go without being closed (the game ended)
+  puts nothing in the file's place; a copy left by a crash is removed at a later start (once it
+  is a minute old: a younger one may be another game's on the same storage), with a line in
+  the log. The game never sees the copies (they are left out of folder lists and of
+  the space used). If the file cannot be replaced in one step (another program holds it open
+  and does not let go within a quarter of a second), the bytes are written into it as before
+  (over what is there, then cut to length: never emptied first), rather than lost; if that
+  fails too, closing the file fails, so the game knows.
+- **The game hears what it heard before there were copies.** Every failure the file service
+  reported before keeps its code: opening fails with "not found" (-106) where opening the file
+  itself did (not there, a folder, marked read-only, a mode that asks for nothing, or a copy
+  that cannot be made), and "invalid" (-101) for a path outside storage; a write that fails
+  fails with -101; closing is fine. A handle opened only for writing reads nothing. A rename
+  still replaces a target marked read-only, and a folder moved onto a file still takes its
+  place, as deleting the target first did. The only new answers: a file open for writing is not deleted or moved
+  (-111, "in use"), and a close fails if what was written cannot be put in place at all.
+- **A full disk** (or a full quota). With no room for the copy, the file opens as it did and every write to it
+  fails as it did then; with room for the copy but not for what is written, that write and
+  every one after it fail. Either way closing the file puts nothing in its place: the save
+  stays as it was, nothing is backed up, and the log says "the save could not be written: the
+  disk is full. It is kept as it was." The same line goes into a crash report if the run later
+  crashes. (Before there were copies the save was written in place, which usually needs no new
+  room; now it needs room for one more copy of the save, 12 KB.)
+- A rename replaces its target in one step (it used to delete the target first).
+- **Backups while playing.** Before the game replaces its save, the save as it was is copied to
+  `saves` beside the settings file (the launcher's folder of backups) as
+  `playing-YYYYMMDD-HHMMSS.bin`: at the first save of a run, so each is the save as it stood
+  before a play session, and again when the run's last one is over an hour old. Not when the
+  run itself created the save, nor when what is written is what was there. The newest ten (by
+  when they were written) are kept; the launcher's own (`automatic-`, `by-hand-`) are never touched. The launcher lists them
+  with its own under Save Options, Restore a Backup, as "before playing". A backup that cannot
+  be made is reported in the log and never fails a save.
+- Checked in runs: a save made through the copy is the same file as one made in place (the
+  picture byte for byte, the save but for its time and check number); with the development aid
+  `SB4_DIE_IN_SAVE=<n>` (the program ends in the middle of its nth save, written and not yet in
+  place) the save is afterwards the one from before, the next start clears the copy away and the
+  game reads the save.
 
 ## Settings menu in the game
 
@@ -641,9 +1351,35 @@ own (`assets::load_menu`: the fonts, the logo, the window pieces and one world s
 Display page's preview; the HD pack's copies when it is on), with the launcher's look
 overrides.
 
-- **Pages.** In a normal game: Display, Graphics, Audio and Controls, every option the
+- **Pages.** In a normal game: Display, Graphics, Audio, Controls and Game, every option the
   launcher's pages have. The VR page is offered only while the game is played in a headset,
-  where the menu opens on it (see *VR theater mode*); a normal game never shows it.
+  where the menu opens on it (see *VR theater mode*); a normal game never shows it. The Game
+  page (`crates/look/src/play_page.rs`, the `[play]` table) has what the game does in the
+  background, its language, the text speed, and fast-forward's speed and inputs.
+- **The game holds still while it is open** (`crates/render/src/hold.rs`, applied by the window):
+  the guest's clock stops (see *Threads and timing*), so the game's 60 Hz tick, its alarms and
+  its sound all stop, and nothing can happen to Mario while a setting is changed. The game's own
+  sound and the remote's fade out over 25 ms at the sound output (`Output::hush`: within what is
+  queued there, about 40 ms, so the fade is over before the queue runs dry, which is then no
+  "gap") and back in when the game goes on, once the queue has refilled; the menu's own sounds
+  play all the while. The rumble stops as it does under any of the port's menus and behind
+  another window (*Host input*, phase 6), and runs again afterwards if the game still wants it;
+  a headset whose session is not focused takes no vibration from the game. The picture under the
+  menu is the game's last frame, drawn again each time the menu's screen changes (the frame
+  kept for the frames between, or, where frames are drawn as they come, the last whole one:
+  `Pace::whole`). A frame the game cut in parts (seven at start-up, none seen after) is not
+  drawn again, since its parts' textures and copies were made for one drawing; until there is
+  a frame to draw again (F2 in the first moments) the game runs on, since the menu could not
+  be drawn, and is held from the next whole frame. Frame-dump runs and windows opened with `--background` never hold
+  (development aids). In a headset it is the same: the headset's frames go on showing the room
+  and the screen with the menu over the kept picture.
+- **In the background** (Game page, `play.in_background`): `keep_running` (the default: the game
+  goes on with its sound, as before), `pause` (it holds still, as under the menu) or `mute` (it
+  goes on, its sound faded out). The background is the window not being the one in use
+  (`WM_KILLFOCUS`, acted on at once, not at the message loop's next turn); in a headset the
+  window does not count, and the game is in the background while the player is in the headset's
+  own menu (the session not focused) or the headset is not showing the game. Input is dropped
+  and the rumble stops in the background whatever is chosen, as before.
 - **Working it.** Up and down choose, left and right change, A, Enter or Space selects (steps
   into a page, opens a list, asks for a binding), B, Escape or Backspace goes back: out of a
   list, then from the page to the menu of pages, then out of the menu; Resume, first in the
@@ -651,7 +1387,15 @@ overrides.
   the item the pointer was last over, and the keys go on from there; the open page follows only
   keys and clicks. Quit Game, last, in the window and in a headset, asks "Quit the game?"
   (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
-  the game as closing its window does. The mouse clicks, drags and scrolls in the window. On Controls a binding is
+  the game as closing its window does. Restart Game, above it, asks the same way and then starts
+  the game again from its beginning: the window closes and the renderer lets go of the GPU as
+  for quitting, then, started by the launcher (which passes `--from-launcher` and its process
+  id), the game ends with exit code 64 and the launcher starts it again, staying behind it as it
+  was, after taking in what the game's menu last wrote to the settings file; started on its
+  own, or with the launcher closed since, it starts itself again with the options it was given
+  (`MenuHost::restart`). A long
+  menu (the headset's, with the VR page) is set a little smaller so that it ends above the
+  button hints. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
   open the game hears nothing, nor does it hear the press that closed it.
   The hints at the foot show the buttons of what is played on (A and B, Cross and Circle, Enter
@@ -668,12 +1412,15 @@ overrides.
   sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
-  (the render target is made again), anisotropic and texture filtering (the samplers are made
+  (the render target is made again), picture anti-aliasing and sharpening (passes of their
+  own), anisotropic and texture filtering (the samplers are made
   again, `Renderer::set_quality`; forced linear filtering applies to the textures a draw shows as
   pictures, while framebuffer copies and the textures read as data, indirect offsets and depth,
   keep the game's own filtering, which its blurs, glows and warps are made with; a copy the game
   reads back from memory in another format becomes an ordinary texture and is filtered like one,
   which nothing in the game has been seen to do), HUD placement (the layout hooks read it every frame),
+  HDR's brightness settings (paper white, peak, black level, glow: the output pass and the
+  draws read them every frame),
   master volume (ramped over about 10 ms), music and effects volume (the game's own sound
   system applies them to its music and to its effects, there within about 100 ms), the sound
   output device (opened on a thread of its own while the old one plays on), every control
@@ -686,7 +1433,11 @@ overrides.
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
   count), HD textures (the pack is found and its keys handed to the texture cache at start),
   the player's own texture pack and its folder (read once at the start; the folder is chosen
-  in the launcher, whose folder dialog the game does not have) and dumping textures.
+  in the launcher, whose folder dialog the game does not have), dumping textures, and the
+  game's language (the console setting the game reads once, at its start).
+
+  HDR and the colour depth (the render target, the swapchain and every pipeline are made for
+  one colour format), the graphics card.
   The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
@@ -699,8 +1450,49 @@ overrides.
 - **Development aids**: `SB4_MENU=<page>` opens the menu at the start on that page
   (`display`, `graphics`, `audio`, `controls`); `SB4_MENU_KEYS=<seconds>:<press>,...` makes
   presses (`up down left right accept back`) once the menu has been open that long, for frame
-  dumps of it being worked in runs where the keyboard is not read; `SB4_VR_MENU=1` opens the
-  menu as a headset has it, with the VR page, without one.
+  dumps of it being worked in runs where the keyboard is not read; each press is written to
+  the log with where the keys are then (page, row, and the label of the row). Presses in the
+  menu's first seconds can be lost while its look is still being read: start them 4 s in. On
+  the Graphics page of a game with a graphics card listed, the last rows are Dump textures,
+  Graphics card and the page's reset. `SB4_WATCH_MS=<ms>` has the drawing thread's stage
+  watch report waits from that long (400 ms otherwise); `SB4_TEX_LOG` also writes, for a frame
+  of the game's that took over 50 ms to draw, how long each step took (fence, letting go,
+  textures, geometry, recording, submitting, presenting), and for uploads over 20 ms where
+  their time went. With `SB4_PIPELINES=wait` (as the test scripts run) the first frames of a
+  new scene take 200 ms or so, waiting for their pipelines; as played they do not. `SB4_VR_MENU=1` opens the
+  menu as a headset has it, with the VR page, without one; `SB4_MENU_TOGGLE=<seconds>,...`
+  opens or closes it, as F2 does, at each of those times after the window opened. The game's
+  log says when it holds still and for how long (`[hold]`).
+
+## Checking pictures against the console's
+
+A frame the game drew can be taken out and drawn by something else, so that the pictures show how
+each draws and nothing of what the game was doing. `SB4_RECORD=<folder>` with
+`SB4_RECORD_FRAMES=<n>,<n>,...` in the environment writes those shown frames as `<n>.dff`: the
+registers at the frame's start, its commands with the display lists in place of the calls to them,
+and the memory they read, where they read it (`crates/gx/src/record.rs`). They are Dolphin's FIFO logs,
+so Dolphin opens them; `sb4-game --replay <folder>` draws them here, each six times
+(`SB4_REPLAYS=<n>` for more: HD textures load meanwhile; what a picture takes from the one
+before it settles, so compare as many times on both sides), and prints which dumped pictures are
+whose. Three comparisons are worth making, each finding what the others cannot:
+
+- Dolphin's hardware renderer at the same resolution, pixel by pixel, for wrong materials, textures
+  and geometry. The two agree but for hairline edges.
+- Dolphin's software renderer at the console's resolution, by large areas, for what depends on the
+  resolution (the glows, painted mip levels): Dolphin drawn larger is off in the same way.
+- The same frame here with the HD textures, anti-aliasing and filtering on and off.
+
+The two renderers of Dolphin's disagree on one thing nobody seems to have measured on a console:
+the software renderer spreads the colours of a triangle's corners straight across the screen, the
+hardware ones in perspective, as this port does. It shows on large triangles close to the camera, as
+a soft difference of up to 20 of 255 (a rock face of GoroRockGalaxy, the grass of a close-up).
+
+Every mission but the green stars' was gone through this way on 2026-12-14 (each star and 20 to 30
+places of it), with the title, the file select, the opening story, the Starship, the eight world
+maps and the credits.
+
+A frame's draws can be left out by overwriting their commands in the file with zeros (no-ops):
+drawing ever more of a frame with both finds the first draw that differs.
 
 ## Phases
 
@@ -711,7 +1503,7 @@ overrides.
 | 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
-| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials in levels are not yet checked throughout |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | Done: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials were checked in every level against recorded frames (see *Checking pictures against the console's*) |
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard and mouse, Xbox pads, PlayStation and other pads; prompts show the buttons of what is played on); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
@@ -745,10 +1537,17 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
-where the one before ended, and what does not flickers), `--vk-validation` (Khronos validation layer;
+where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
+only those of the frames), `--replay <folder or .dff file>` (draws recorded frames instead of
+running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
+`--hdr-calibration` (opens the window on the HDR calibration alone, in HDR whatever the settings
+say, and ends when it is closed: what the launcher's Calibrate HDR starts; with HDR on, dumped
+frames are what the screen is sent, 16-bit PNGs marked as PQ in BT.2020, and `SB4_HDR_SIGNAL=scrgb`
+asks for scRGB where the surface offers both; `SB4_DUMP_SCREEN=1` dumps what is on the window,
+scaled and sharpened, in place of the game's picture as it left the render target),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
 file as it plays, whether or not it is heard: with the music and effects volumes in it, and the
@@ -828,6 +1627,49 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
   waits on, the game's own debug prints (`[game] …`), and on Windows a crash report: a host
   access violation inside guest memory prints the guest physical address and the faulting guest
   thread's registers and call stack before the process ends.
+- **Crash reports that are kept** (`crash.rs`). A failure leaves a file,
+  `crashes\crash-YYYYMMDD-HHMMSS.txt` beside the settings file (the newest ten are kept): when,
+  the program's version (the package's, and the commit it was built from, with `+` if files
+  were changed since: `game/app/build.rs`), the program and its options, what happened, the
+  guest state (the failing thread's registers and guest call stack when it was running the
+  game's code, and every guest thread), the settings the game started with, and the last 200
+  lines of the log. Things that went wrong earlier in the run without ending it (a save that
+  could not be written because the disk is full) are listed under "Noted during the run". A
+  report is meant to be passed on, so the player's home folder (`C:\Users\<name>`) is written
+  `%USERPROFILE%` everywhere in it: the program's place and options, the settings (also with
+  TOML's doubled backslashes, forward slashes or other capitals), the log, and in its short
+  8.3 form too (`C:\Users\ALSMIT~1`, which the temporary folder's path can have). Only where
+  the name ends: `C:\Users\Al` leaves `C:\Users\Alex`, `Al.Smith`, `Al-Smith` alone. Checked with a crash run from a folder
+  inside the home folder: no part of the home path was left in the report. What counts as a
+  failure: a panic (the panic hook; the game's own fatal
+  errors arrive as panics too) and any exception no handler takes (Windows' top-level filter:
+  an access violation, told as a guest access when the address is in the guest's reserved
+  space, a stack overflow, an illegal instruction and so on). The report is put together on
+  a thread that waits for it from the start, since a thread out of stack cannot do it; the
+  failing thread only hands over what happened and waits (up to five seconds; the report is
+  written without a lock held, so a stalled write cannot hold the failing thread longer, and a
+  second thread that fails meanwhile waits for the first report rather than ending the program
+  under it). The log's last
+  lines are read back from where the log goes: the file it is sent to (the launcher's
+  `game.log`, a shell's redirect) or the console's own screen buffer, so nothing stands between
+  the program and its log while it runs; a log piped to another program is not read. It is
+  written whether or not the launcher started the game. The launcher's "The game stopped"
+  message names the report the game just left (the newest in `crashes` written since it
+  started the game) above the log's path. Only the first failure of a run is reported. Errors
+  the game ends itself over with a message and exit code 1 leave a report too, from as soon as
+  the settings are read: the game's files not found, the console that cannot be set up, sound
+  or a window that cannot be had, and the renderer giving up while it runs (through
+  `sb4_render::on_failure`); the guest threads are in it once the guest's memory exists. A
+  panic is reported from then on too, before the machine's own hook (which adds the guest's
+  state) takes over. So does the C runtime's `abort()`, which code that is not ours may call
+  (a driver). Not
+  covered: Rust's own abort (a panic while panicking, memory that cannot be had), which on
+  Windows is a fast fail that no handler in the program sees, and anything before the
+  settings are read (options that make no sense, a settings file that cannot be read: both
+  say so on their own).
+  Development aid: `SB4_CRASH=<panic|fault|overflow|guest-panic|guest-fault>@<seconds>` fails
+  on purpose that long after the start; all five leave a report (checked from a log file and
+  from a console).
 
 ## Phase 5: what exists (graphics)
 
@@ -902,8 +1744,13 @@ errors.
   distance (streaks across the skies). They are known by the average colour or alpha of a level
   being more than 12 from the largest level's (`PaintedMips`; shrinking keeps the average).
   Where the colour is painted, the level is the one a console pixel would get; where only the
-  alpha is, the colour keeps its detail and the alpha alone comes from that level. The HD
-  texture pack has no copies for such textures yet (see *HD texture pack*: a copy of each
+  alpha is, the colour keeps its detail and the alpha alone comes from that level. The console
+  works a level out its own way (`console_lod` in `uber.wgsl`): by the steps across and down the
+  picture added up, along each axis of the texture, and a logarithm that goes in straight lines
+  between powers of two. A GPU's formula gave another shade of haze in the skies by the angle they
+  were seen at, up to half a level off. Measured with a recorded frame in which every level of a
+  sky was painted its own shade: Dolphin's software renderer and the port agree to 0.01 of a level.
+  The HD texture pack has no copies for such textures yet (see *HD texture pack*: a copy of each
   painted level is written and sampled behind a switch, and one sky still comes out wrong).
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
   embedded framebuffer is a colour + depth render target scaled across and down to the
@@ -953,6 +1800,26 @@ errors.
   `SB4_PIPELINES=wait` waits for each (for frame dumps). At 3440×1440 with 4× MSAA on an RX 7900 XT
   the heaviest places found went from about 75 to 360 frames a second (Haunty Halls) and from 130
   to 700 (Space Storm).
+- **Framebuffer offset** (register 0x59): taken from the viewport and the scissor, and it wraps
+  around at 2048 (`wrapped_offset`). For the soft focus of its cut scenes the game draws a small
+  copy of the picture at line 464, below what is shown, with an offset of 1926 for -122, copies it
+  from there and blends it over the next picture. Without the wrap nothing was drawn there, and the
+  pictures of those scenes were a third too dark.
+- **Whole numbers**: the console multiplies colours by blend factors in whole numbers and drops
+  what is left over, where a GPU rounds to the nearest, and its factor for an alpha is 0 to 256 in
+  256ths. One see-through layer differs by up to 1 of 255, but a glow is dozens of them over each
+  other: twenty-four around the Lumas of ChildRoomGalaxy came out 18 of 255 too bright. So the
+  shader gives blending a colour for which the sum comes out as the console's: exactly where a
+  layer is added to what is there (the product is known in the shader), on average where it is mixed with
+  it (`rounded_down` in `uber.wgsl`). This, and the glows' six bits below, holds on every render
+  target: on the 16-bit one of 10-bit colour and HDR too, since what it changes is how bright a
+  glow builds up, not only how finely. (Whole numbers of 255ths are exact in 16 bits, 65535 being
+  257 times 255.) HDR lights the colour as written.
+- **Constant alpha** (register 0x42): the alpha that goes into the framebuffer is the constant as
+  it is, also where colours are blended (`CONSTANT_ALPHA`), and blending goes by the material's own.
+  The game writes alpha 0 that way with nearly everything see-through, as it counts its shadows'
+  volumes in the framebuffer's alpha. Blended like the colours it left some of the count behind,
+  which showed as dark wedges on the floor of Haunty Halls.
 - **Depth textures** (Z textures): the last TEV stage's texel, as an 8, 16 or 24-bit value,
   replaces or offsets the fragment's depth when depth is tested after texturing. The title
   screen's first draw clears depth this way; without it nothing behind the logo was visible.
@@ -999,6 +1866,17 @@ errors.
   is the default's but for what moves between two runs. `SB4_COPIES=gpu` never writes one. A
   frame cut short this way does not count as a picture: dumps, scripted presses and traces go
   by display copies (`Frame::picture`).
+- **Glows** (`CopyDetail::Console`): for the glow of bright places the game copies its picture at
+  half size, draws that small into a corner of the framebuffer, copies it, keeps what is over a
+  limit, and blurs that by drawing it over itself six and eight times shifted, copying again in
+  between. Made at the internal resolution, as everything else is, this came out stronger the
+  higher the resolution, because fine bright detail the console averages away went over the limit:
+  in Tall Trunk Galaxy the dark forest behind the tree turned white. So a copy of a part of the
+  framebuffer in which nothing but earlier copies was drawn, flat, since the last copy is made at
+  the console's resolution, and those draws are cut to six bits a channel where the framebuffer
+  keeps six (`Draw::six_bits`), as each of them loses up to 3 of 255 on the console and they add up.
+  No other copies of the game's are made that way. Compared with Dolphin's software renderer, which
+  works the console's integers out, the mean difference of the picture went from 42 of 255 to 7.
 - **Copy filter**: each line of a copy is a weighted sum of the line above, itself and the line
   below (registers 0x53 and 0x54: seven weights in 64ths, of which the first two lie over the
   line above, the next three over the line itself and the last two over the line below), in the
@@ -1081,15 +1959,20 @@ render thread's time a frame.
   when the game's code reads memory. No such read is known. Likewise what is left of a copy
   that a later copy covers in part is not in memory without it.
 - **The console's blend of the pictures it shows** (see the copy filter) stays off by default,
-  by the user's decision. A setting in the launcher could offer it.
+  by the user's decision. The Graphics page's **Console line blending** (`console_line_blend`)
+  turns it on, in the launcher and at once in the F2 menu (`Renderer::set_line_blend`); not yet
+  looked at in a running game.
 - **Not seen in the game**: points, texture offsets on lines and points, emboss, a copy read
   another way than it was made, a gamma. They are checked on the test card and by unit tests,
   not against a picture from the game.
 - **CPU framebuffer reads** return constants, not the rendered image (used by the game to test
   whether things like the sun are hidden behind geometry).
-- **HDR displays**: output is 8-bit SDR. With Windows HDR on, Windows maps it into HDR, and
-  screenshots of the window come out grey (whites near 88 %, blacks lifted). An HDR10 or scRGB
-  swapchain with a paper-white setting would avoid it.
+- **HDR by eye**: HDR output is built and measured from dumped frames (see *HDR*), not yet
+  seen on a screen. With HDR off the output is 8-bit SDR as before, and with Windows HDR on,
+  Windows maps that into HDR itself (screenshots of the window come out grey).
+- **HDR, a logic operation on the render target** works on the divided signal, not on the
+  console's bits; no draw seen in the game uses one. **Fog** and the colour a copy clears to
+  are the console's, up to white.
 
 ## Phase 6: what exists (input)
 
@@ -1136,7 +2019,52 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   menus are worked by pointing. The stick moves the pointer at up to 1.2 picture widths a
   second, by the push to the power 1.8 (a small push is slow enough to stop on a star bit),
   as far on screen down as across, times the pointer speed setting; its click puts the
-  pointer back in the middle unless it is bound.
+  pointer back in the middle unless it is bound. The pointer setting's `right_stick` is called
+  "Gamepad" on the page: the gamepad's turning and touchpad move that pointer too (below).
+- **Motion and touchpad** (`crates/input/src/motion.rs`, `sdl.rs`; the Controls page's "Motion
+  and touchpad"): a PlayStation or Switch pad's motion sensors and touchpad do what the Wii
+  Remote's did. They are read through SDL 3, loaded at run time from `SDL3.dll` beside the
+  program and from nowhere else (not linked; 3.2 or later). `sb4 build` puts it there as its
+  last step (`tools/sb4/src/sdl.rs`; alone, `sb4 sdl`). It downloads SDL 3.4.22's official
+  Windows release once into `sdl/`, checks the zip against a pinned SHA-256, unpacks the DLL,
+  and copies it beside `game/target/release` (and `debug` when that folder exists) only where
+  the file there differs. A failed download leaves the build done, with a note. No copy is in
+  the repository. With SDL there, SDL reads every
+  gamepad XInput does not, and their motors run as XInput's do; without it, gilrs reads them as
+  before, with no motion, touchpad or vibration, and the log says so once. XInput's own pads
+  are left out of SDL's (those SDL marks in their GUID as read through XInput, and those it
+  calls Xbox pads), so none is read twice; whether every third-party XInput pad is caught so
+  is taken from SDL's source, not seen. SDL runs on a thread of its own that reads the pads
+  every 4 ms: SDL watches for pads coming and going through a window only its own thread can
+  look at, and the input host is asked for pads from both the game's thread and the window's.
+  The game is given the mean turning since its last read and the push furthest from the pad's
+  weight (so no shake between two reads is lost). Two pads of one name are told apart, the
+  second called "… (2)", so the second player's is known by name. A running motor's order
+  (a quarter second long) is given again every 0.1 s, and the motors stop when the game has not
+  read its controller for half a second; meanwhile nothing is gathered either, so a swing or a
+  shake in a menu is not the first thing read after it. A pad whose motor SDL refuses is not
+  asked again. Only the loading of the library is waited for: SDL starts its drivers on its
+  thread, and if it fails to start, gilrs takes over at the next read. At exit the program waits
+  (at most a twentieth of a second) for the motors' stop to be given. While the gamepad points:
+  - `motion_pointer`: turning the pad moves the pointer. A turn of 35 degrees crosses the
+    picture at `motion_speed` 1 (0.25 to 4); up and down by the same angle on screen. The turn
+    to the side is taken about the room's up (from the accelerometer, followed over a quarter
+    second, from pushes within 0.3 g of the pad's weight: a swing or shake is no news of up),
+    not the pad's own, so a pad held tipped up or stood on end still points across when turned
+    to the side; up and down is the pad's own pitch (a pad rolled right onto its side is not
+    followed across). Turns slower than 2 degrees a
+    second are shrunk (the slower the more), so a held hand's tremble does not shake the
+    pointer. The gyro's own error is learnt while the pad lies still (under 2.3 degrees a
+    second, feeling only its weight, for 0.6 seconds), following over two seconds. With the
+    automatic pointer, a turn faster than 40 degrees a second takes the pointer from the mouse.
+  - `touchpad_pointer`: a finger drawn across the touchpad drags the pointer, the whole pad
+    being the whole picture; a finger put down does not move it, so lifting and putting down
+    again carries on from where it was (a trackpad, not a second screen).
+  - `motion_shake`: a push more than 1.4 g beyond the pad's weight (2.4 g in all) is the
+    remote's shake, held 0.15 seconds.
+  The second player's gamepad points by its own turning and touchpad the same way, and shakes
+  by its own shake. Checked by unit tests only (the axes and signs from SDL's own description
+  of them); not tried with a pad in hand.
 - **Status records** (`crates/input/src/kpad.rs`): the game reads its controller only through
   the Wii Remote library's `KPADReadEx`, which is native (`game/app/src/remote.rs`). Each read
   returns the samples since the last read at the library's 200 Hz: buttons with press/release
@@ -1164,6 +2092,16 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   Fluzzard's lesson ticks off "level" with the stick at rest, "tilt left" with it pushed left
   and the nosedive with it pushed forward. Not checked: a whole glide to the goal, the two
   other tilt galaxies, and how it feels in the hand.
+  - **A gamepad that feels which way is up** (a PlayStation or Switch pad through SDL;
+    `motion_tilt`, "Tilt the gamepad to steer", on by default) tilts the remote too: its lean
+    (rolled right, tipped forwards: `motion::lean`) from how it was held when the ride began
+    (the first read after a second without one, so after a menu or a cutscene too) is a push
+    of the stick, 25 degrees (the Star Ball's full tilt) a full push, the first 2 degrees
+    nothing (`tilt::stick_of_lean`); added to the stick's own push, as far as a full one.
+    Which way is up follows the pad's turns at once by its gyro, and settles on its weight
+    over a quarter second (a swing or a shake is no news of it), so a quick lean is not a
+    quarter second late. Not tried with a pad in hand: the feel, and the 25 degrees, are the
+    remote's numbers, not tuned for a pad.
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
@@ -1183,8 +2121,9 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   While the port's menu is open or the window is behind another, the second remote is there and
   does nothing (the mouse's points away from the screen, the gamepad's pointer stays put). The
   second player's gamepad is known by its name from then on, so it stays that player's while
-  the first player's is pulled out and put back (two gamepads with one name cannot be told
-  apart: the later in the list is the second player's, and one left alone is the first's).
+  the first player's is pulled out and put back. Two gamepads of one make are told apart by
+  the names they are read with, through SDL and through gilrs alike: the second connected is
+  "… (2)" for as long as it stays connected.
   A gamepad that joins the one being played on is the second player's wherever it comes in
   the list (XInput's gamepads come first): the first player's is the one that was connected
   alone, or failing that the one played on last. With the mouse as the second player the
@@ -1262,6 +2201,10 @@ game's picture of the Wii control it is, and four fields: the keyboard's two and
 two, named as the connected pad names them (A or Cross). An input taken for one action leaves
 the action that had it, and a message says which and whether that action has another input
 left; under the table a line names any action nothing does. Each device has its own reset.
+"Swap A and B", under the gamepad's columns, swaps the pad's bottom and right face buttons
+wherever they are bound (`sb4_settings::swap_face_buttons`): on a Switch pad, whose A is on
+the right, the A button then jumps as the Wii Remote's A does, and the prompts say A. Pressed
+again, they go back.
 F2, F3 and F4 are not taken as bindings (the prompt says so and waits for another key).
 
 ## Phase 6: what exists (audio)
@@ -1291,7 +2234,12 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
   keep that queue level, so the console's clock and the device's never meet in a gap. The
   launcher's master volume and output device apply (the default device if the named one is
-  missing). `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+  missing). Playing on the default device, the thread asks Windows once a second which device
+  that is, and moves the sound to the new one when it is changed, and to the device the
+  settings name when that one comes (plugged in after the game started). A named device that
+  is there but will not open (in use on its own by another program, say) leaves the sound on
+  the default device, and is tried again 30 s later (`NAMED_RETRY`). None of this has been
+  tried during a game yet. `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
 - **Sounds over the game's** (`oneshot.rs`): the settings menu's interface sounds are short
   mono recordings, each played once: resampled to the device's rate (4-point cubic), added to
   both sides after the game's stream has been filled, at the sound's level times the effects
@@ -1350,6 +2298,116 @@ Checked against the game's own files: in a dumped run the title music (the strea
 resampling ratio the game sets (0x0FFC, 0.1 % slow, as on the console), and matches the file to
 25–50 dB once aligned. There are no discontinuities at frame or buffer boundaries, and a
 windowed run with sound logged no playback gaps.
+
+## Fast-forward
+
+Holding the fast-forward input runs the game several times faster: 2, 3, 4 (the default) or 8
+times (Game page: Speed, and one input on the keyboard and one on the gamepad; the key is `` ` ``
+to start with, the gamepad's is unbound). It needs to know nothing about the game: the guest's
+clock runs that many times as fast (`sb4_runtime::clock::set_speed`), so the display's fields,
+the alarms, the audio DMA and the time base all do, and the game plays cutscenes, text, star
+dances and loading screens through at that speed, taking its input as usual.
+
+- **The input** is not a Wii Remote action, so it is not in the bindings tables: `[input]
+  fast_forward_key` and `fast_forward_button`, written as bindings are. The Game page's prompt
+  for it (the Controls page's own, `Capture::fast_forward`) takes only an input no action has,
+  and an action bound to it later takes it away, so one input still does one thing (a settings
+  file in which an action already has fast-forward's input reads with fast-forward unbound:
+  `InputSettings::keep_fast_forward_apart`). In a headset it is read from the keyboard or
+  gamepad while the game's window on the desktop is the one in use; the headset's controllers
+  have no input for it. The window
+  reads it every 5 ms (`Menu::fast_forward`; the gamepads only if a button is bound); it does
+  nothing while the settings menu is open or the window is in the background.
+- **Pictures**: every game frame is still drawn (the next may read its framebuffer copies),
+  as it comes, without frames between; one is shown about sixty times a second (`Pace::fast`).
+- If the game's last frame before it stops making any (a loading screen begins, the input is
+  let go) was one of those not shown, it is shown once a frame is overdue (one 15 ms turn after
+  its own). Not at its own turn: the game's next frame is then a few milliseconds away, and
+  showing the last one again there drew every shown frame twice and left the title's frame
+  rate at 0.
+- **Sound** (`crates/audio/src/compress.rs`): the game makes several seconds of sound a
+  second. As much of it is played as the time that passes takes, at its own pitch: of every
+  stretch, the first 40 ms, each grain faded into the next over 8 ms, so nothing piles up in
+  the queue and no join clicks; going in and out of fast-forward is joined the same way. The
+  remote's speaker is silent meanwhile. `--dump-audio` still gets everything the game made.
+- **Measured** (title screen, 1280x720): 240 game frames a second at 4x, each drawn once, with
+  60 different ones shown 16.7 ms apart, no gap in the sound's playback, and 60 again
+  afterwards; the same in a level (the Star Ball, Mario running), with the sound on. At 8x through the scripted opening (making
+  a file, the story's 3D scenes) 345 to 455 a second on a machine busy with other work: where
+  the game cannot make 480, it runs as fast as it can and nothing queues up.
+- **Development aid**: `SB4_FAST=<from>-<to>,...` holds the input between those times, in
+  seconds after the window opened.
+
+## Text speed
+
+Game page, `play.text_speed`: `normal`, `fast` (twice), `faster` (four times) or `instant`; it
+changes at once, in the launcher's settings and in the F2 menu. How it was found and what it
+does (`game/app/src/text.rs`, hook `text_appear` at 80466870):
+
+- The talk balloon's per-frame update (80377950) plays the looping sound `SE_SY_LV_TALK_MESSAGE`
+  while its text has not all appeared, and then calls its text former's update (8037d830, which
+  walks the layout's text boxes: 8037d4a0). For a text box that is appearing, that calls one
+  routine on the text's state (80466870): it adds one to a frame counter (`state + 8`), up to
+  the frame the last letter has come by (`(a constant + letters x the delay per letter) / the
+  fade's speed`, past the start). Each letter's opacity is worked out from that counter as the
+  letter is drawn (804667a0), and "has all of it appeared" (80466900, which brings the A
+  button's picture and lets a press turn the page) reads the same counter. The routine has one
+  caller.
+- The hook runs the game's routine 2 or 4 times a frame, or, for instant, until the counter
+  stops moving. Nothing else is changed: the game's own code moves the counter, and whatever
+  reads it sees a text that appeared sooner.
+- Checked in runs of the opening (the Toads' balloons, the story's lines): with `-v` the log
+  says when a text begins to appear and how far its first frame took it (1 frame of it at
+  normal; all 10 of an 11-letter text's at instant); two runs frame for frame alike differ only
+  inside the balloons, where a Toad's first line, 11 characters long, shows 8 of them at
+  normal and all 11 at instant in the same frame. In a level too (Sky Station, the Luma's
+  first lines): at instant the whole two lines and the A to go on are there as the balloon
+  opens, where a run at normal shows only its first few words at the same moment. Not looked
+  at: every other kind of text box in the game (signboards, the
+  letters, the bank Toad), which either use the same routine and follow the setting, or do not appear
+  letter by letter.
+
+## Cutscene skip: looked for, not built
+
+Fast-forward is what gets through cutscenes. A true skip was looked for in the game's code and
+not found in a form that can be switched on safely:
+
+- The `DemoSkip` column of the stages' `DemoObjInfo` tables is read by 8002d090 (true when it
+  is above zero) into the demo executor (80136ad0, byte `+0x20`), and used in one place: when
+  the demo ends (80136dac), it notes the demo as seen (`<object name><demo name>` into the
+  game's flags, 800205b0). Of the 272 stage map archives' tables, 257 have the column and all
+  of their rows (seven) have -1: no table demo uses it.
+- What the game does skip is a demo the player has already seen, and only where the actor's own
+  code asks (six callers of 80020600, the bosses' entrances): if `<object><demo>` is noted as
+  seen (80020690), the director goes into a skip mode (its byte `+0x13`), the screen wipes, and
+  the actor's code puts everything where the demo would have left it. There is no press that
+  asks for it and nothing that ends a demo part-way; each skippable demo has code written for
+  being skipped. (801474a0 also skips table demos outright, but only in one stage,
+  `PeachCastleGalaxy`, under a condition of the game's own, and never three it names.)
+- So ending an arbitrary cutscene early would mean jumping the demo's time sheet to its end
+  without the game's own code for it: cameras, actors and the flags a cutscene sets on its way
+  would be left wherever they were. That would be a guess, and it is not built.
+- Where to go on from, if it is wanted later: the director (80138110 returns it), the
+  executor's start (80136de0) and end (80136d10), and the six actor callers of 80020600, whose
+  skip path could be offered for a first viewing too (making 800249e0 say "seen"); that part
+  uses only code the game runs itself, and would cover the bosses' entrances, not the story.
+
+## Language
+
+The USA disc has the game in English, French and Spanish (`LocalizeData/UsEnglish`,
+`UsFrench`, `UsSpanish`: the message files, the fonts and a few layouts), and picks by the
+console's language setting, which it asks the system configuration for once, as it starts
+(`IPL.LNG` in `shared2/sys/SYSCONF`: 1 English, 3 French, 4 Spanish). The Game page of the
+settings screen has the choice (`play.language`), in the launcher and in the F2 menu, where
+it says that it changes at the next start (Restart Game does that). The game program sets the
+one byte in the configuration file at every start (`nand::set_language`; the rest of the
+file, which may be a console's own, is left as it is, and the file is written whole or not at
+all), where it used to be English from the day the file was first made. Checked in runs: with
+`french` and `spanish` the game reads its files from `UsFrench` and `UsSpanish` and none from
+`UsEnglish`, and the title, the file select and the opening's letter are in that language; so
+are a level's galaxy and mission names and its dialogue (Sky Station, reached with `--stage
+IslandFleetGalaxy`: "Galaxie de la Station stellaire", "Galaxia Jardines Siderales"). The
+launcher's and the F2 menu's own words are English whatever the game's language.
 
 ## Button prompts
 
@@ -1425,31 +2483,45 @@ left shows that, an action with nothing bound a question mark.
   - Pictures of hands holding the remote for Fluzzard and the Star Ball (`TiltGuidance`,
     `BallGuidance`), and the camera notice's D-pad (`CameraInfo`, which shows the camera's
     state rather than a button to press).
-  - French and Spanish are painted the same way (their picture fonts are found by the same
-    keys), but only English was looked at.
+- **French and Spanish** are painted the same way: their picture fonts are found by the same
+  keys (ten prompt textures in each language, as in English). Looked at in runs of the opening
+  in each language with the Xbox pictures: the title's prompt to press A and RT, in each
+  language's own words, and the A at the end of a page of Peach's letter; in Sky Station the A that
+  ends the Luma's first line of dialogue, the same painted picture in all three languages (the
+  game's thinner Wii A with `wii`). Not looked at: the tutorials and signboards in those
+  languages.
 - **Development aid**: `sb4-launcher --dump-prompts <game folder> <out folder> [<pack folder>]`
   writes every prompt picture on one sheet, at the game's size and at the pack's.
 
 ### Still open in phase 6
 
-- **Tilt by a real motion sensor**: the stick stands in for the tilt (see *Tilt* above). A
-  gamepad's own motion sensor, or the turn of a hand in a headset, is not read. The lessons'
-  text and pictures still speak of the Wii Remote (see *Button prompts*, "Not covered").
+- **Tilt by a real motion sensor**: a PlayStation or Switch pad's lean tilts the remote (see
+  *Tilt* above), not yet tried with a pad in hand. The turn of a hand in a headset is not
+  read. The lessons' text and pictures still speak of the Wii Remote (see *Button prompts*,
+  "Not covered").
 - **Distance** from the screen is fixed; the game uses it little.
-- **PlayStation pads on real hardware**: read through gilrs as the launcher reads them, and
-  told from Xbox pads by Sony's vendor id; not tried with a pad in hand. They do not rumble
-  (XInput pads do), and their motion sensors and touchpad are not read.
-- **Switch controllers** are read through gilrs and have their own names and prompts (see
-  *Button prompts*); not tried with one in hand, so that gilrs gives their buttons by position
-  as it does the others' is taken from its table, not seen. They do not rumble, and their
-  motion sensors are not read. A left and a right Joy-Con are two gamepads here, not one.
+- **PlayStation pads on real hardware**: read through SDL when `SDL3.dll` is beside the
+  program, else through gilrs as the launcher reads them, and told from Xbox pads by Sony's
+  vendor id (or SDL's own word); not tried with a pad in hand. Without SDL they do not rumble
+  and their motion sensors and touchpad are not read (see *Motion and touchpad*).
+- **Switch controllers** are read the same way and have their own names and prompts (see
+  *Button prompts*); not tried with one in hand. Through gilrs a left and a right Joy-Con are
+  two gamepads; SDL joins them into one by its own default.
 - **Saves** (internal storage works; the save flow is untested).
 - **Audio gaps**: the back and Dolby surround buffers are mixed but not output (Dolphin does
-  the same; the game's stereo output does not use them). The reverb blocks also feed each
+  the same; the game's stereo output does not use them). **Surround** is not offered: the
+  console is set to stereo (`IPL.SND` = 1 in `nand.rs`). Set to surround, the game would mix
+  by position into the back buffers too, and the sound program would fold them into its two
+  outputs as Dolby Pro Logic II at the end of each frame; how it does that is not known (no
+  disassembly of the program here, and Dolphin's port of it leaves the same step to do), so
+  turning it on now would lose the sounds behind the player. Either way on from there needs
+  that step: the folded stereo for a receiver that decodes it, or the back buffers sent to
+  the output beside the front ones (the program writes only two buffers to memory, which the
+  game's code then handles, so they would need a way of their own) for a 5.1 device. The reverb blocks also feed each
   other through buffer ids eight samples into the reverb buffers (0x0DC8, 0x0E28, 0x0E88,
   0x0EE8); where that lands against each block's own delay-line read is not known, so those
-  feeds are dropped, as in Dolphin. The sound stays on the device it opened if the system
-  default changes while the game runs.
+  feeds are dropped, as in Dolphin. (The sound follows the system default when that changes
+  while the game runs: see *Output*.)
 
 ## VR theater mode
 
@@ -1542,7 +2614,9 @@ usual.
 - **VR options in the game**: a page of the game's settings menu (see *Settings menu in the
   game*) that only a game played in a headset has; a normal game's menu never shows it. There
   F2, or both sticks pressed and held a moment (a gamepad's, or controllers with a click on
-  both sticks: Touch, Index, Windows Mixed Reality; not Vive wands or the simple controller),
+  both sticks: Touch, Index, Windows Mixed Reality; Vive wands and the simple controller,
+  which have none, hold both menu buttons instead: a menu button there counts a tenth of a
+  second late, so that two pressed together are neither plus for the game nor back),
   opens the menu on the headset's screen and in the window, on the VR page at the place: VR
   mode (from the next start), place, screen width (with the degrees of view it fills),
   distance, curve, position (recenter), resolution per eye and Reset This Page (the defaults,

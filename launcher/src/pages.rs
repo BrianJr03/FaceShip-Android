@@ -475,17 +475,8 @@ impl State {
                     state.game_exe.display()
                 ))
             };
-            let strip = rows.strip(24.0);
-            widgets::status_line(ui, cx, strip, &check);
-            let strip = rows.strip(22.0);
-            widgets::left_text(
-                ui,
-                cx,
-                strip,
-                &format!("Settings file: {}", state.settings_path.display()),
-                SMALL * s,
-                color::FAINT,
-            );
+            rows.status(ui, cx, &check);
+            rows.note(ui, cx, &format!("Settings file: {}", state.settings_path.display()), color::FAINT);
             if !save_first {
                 rows.space(12.0);
                 state.save_data_section(ui, cx, rows);
@@ -507,9 +498,16 @@ impl State {
     ) {
         let s = cx.s;
         let top = rows.y;
+        // What was found there, on as many lines as it takes.
+        let status_lines = match target {
+            PathTarget::ExtractedDir => widgets::status_lines(cx, rows.width(), &self.checks.extracted_dir).len(),
+            PathTarget::DiscImage => widgets::status_lines(cx, rows.width(), &self.checks.disc_image).len(),
+            PathTarget::CommonKey => widgets::status_lines(cx, rows.width(), &self.checks.common_key).len(),
+            PathTarget::TexturePack => 1,
+        };
         let title = rows.strip(28.0);
         let strip = rows.strip(ROW);
-        let status = rows.strip(22.0);
+        let status = rows.strip(22.0 + widgets::NOTE_LINE * (status_lines - 1) as f32);
         rows.space(10.0);
         let block = Rect::from_min_max(
             pos2(title.left() - 12.0 * s, top - 4.0 * s),
@@ -576,17 +574,29 @@ impl State {
         };
         let choose_pack = std::cell::Cell::new(false);
         let pack_files = self.texture_pack_count();
-        let dump_folder = sb4_settings::Settings::texture_dump_dir(&self.settings_path);
+        let dump_folder = self.texture_dump.clone();
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
             audio_status: (cx.audio.is_open(), &cx.audio.status),
             hd_pack: self.hd_pack.is_some(),
-            textures: settings::Textures { pack_files, dump_folder: &dump_folder, choose_pack: Some(&choose_pack) },
+            textures: settings::Textures { pack_files, dump_folder: &dump_folder, choose_pack: Some(&choose_pack), reload_pack: None },
             world: self.sky.to,
             pad: cx.pads,
             held: cx.held,
             running: None,
+            hdr_active: false,
+            gpus: &self.gpus,
+            // Reflex is NVIDIA's: offered where one of its cards is there (the game uses it if
+            // the card it draws with has it). An upscaler where `sb4 build` fetched its kit.
+            kits: settings::Kits {
+                reflex: self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                fsr: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
+                xess: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
+                // DLSS runs on NVIDIA's RTX cards only.
+                dlss: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss"))
+                    && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+            },
         };
         let cursor = self.screen.index();
         let back = settings::settings_screen(
@@ -621,6 +631,10 @@ impl State {
         }
         if back.is_some() {
             self.go(Screen::Home, cx.time);
+        }
+        // The launcher's window is not HDR: the game shows the calibration's test pictures.
+        if settings::take_calibration_request(ui.ctx()) {
+            self.calibrate_hdr = true;
         }
     }
 

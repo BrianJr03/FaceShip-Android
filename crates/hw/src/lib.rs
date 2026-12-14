@@ -3,6 +3,7 @@
 
 pub mod boot;
 mod bus;
+pub mod crash;
 pub mod diag;
 mod dsp;
 mod exi;
@@ -12,18 +13,20 @@ mod ipc;
 mod irq;
 mod nand;
 pub mod report;
+pub mod saves;
 pub mod sched;
 mod timers;
 
 pub use bus::AudioSink;
 use bus::Bus;
 use irq::Irq;
-use sb4_runtime::cpu::{TIMEBASE_HZ, install_idle_hook, install_poll_hook, install_spr_hook};
+use sb4_runtime::clock;
+use sb4_runtime::cpu::{install_idle_hook, install_poll_hook, install_spr_hook};
 use sb4_runtime::{Cpu, Mem};
 use sched::Sched;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use timers::{Event, Timers};
 
 /// Addresses of the guest OS routines the runtime calls into.
@@ -41,6 +44,12 @@ pub struct Paths {
     pub disc: PathBuf,
     /// Host folder standing in for the console's internal storage.
     pub nand: PathBuf,
+    /// Where the game's save as it was is kept before the game replaces it (see [`saves`]):
+    /// the folder, and the save's file name in the title's data folder. `None`: no backups.
+    pub save_backups: Option<(PathBuf, String)>,
+    /// The console's language, as its number for it (1 English, 3 French, 4 Spanish), set in
+    /// the console's settings at every start. `None`: as the settings have it.
+    pub language: Option<u8>,
 }
 
 pub struct Machine {
@@ -50,40 +59,52 @@ pub struct Machine {
     sched: Sched,
     timers: Timers,
     pub(crate) bus: Bus,
-    /// Decrementer value and when it was written.
-    decrementer: Mutex<(u32, Instant)>,
+    /// Decrementer value and the guest time it was written at.
+    decrementer: Mutex<(u32, u64)>,
     on_attention: fn(),
 }
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
 
-/// When the display's next field starts, in nanoseconds after [`CLOCK_START`] (0 before the
-/// first is timed). Kept outside the locks, for the frame sink to read.
+/// When the display's next field starts, in guest time (0 before the first is timed). Kept
+/// outside the locks, for the frame sink to read.
 static NEXT_FIELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CLOCK_START: OnceLock<Instant> = OnceLock::new();
 
-fn set_next_field(at: Instant) {
-    let start = *CLOCK_START.get_or_init(Instant::now);
-    let ns = at.saturating_duration_since(start).as_nanos() as u64;
-    NEXT_FIELD.store(ns.max(1), std::sync::atomic::Ordering::Relaxed);
+fn set_next_field(at: u64) {
+    NEXT_FIELD.store(at.max(1), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// When the display starts its next field: when the console would first show a frame the
-/// game finishes now. `None` before the display runs.
+/// When the display starts its next field, by the host's clock: when the console would first
+/// show a frame the game finishes now. `None` before the display runs, and while the game is
+/// held still (no field is coming).
 pub fn next_field() -> Option<Instant> {
-    let ns = NEXT_FIELD.load(std::sync::atomic::Ordering::Relaxed);
-    if ns == 0 {
+    let at = NEXT_FIELD.load(std::sync::atomic::Ordering::Relaxed);
+    if at == 0 {
         return None;
     }
-    Some(*CLOCK_START.get()? + Duration::from_nanos(ns))
+    clock::host_time(at)
+}
+
+/// Holds the game still, or lets it go on: the guest's clock stops, and with it the display's
+/// fields, the alarms, the audio DMA and the time base. Guest code runs on until it waits for
+/// one of those, which is within the frame it is in, and goes on from there afterwards with
+/// nothing to catch up on.
+pub fn set_held(held: bool) {
+    clock::set_held(held);
+}
+
+/// Whether the game is held still.
+pub fn is_held() -> bool {
+    clock::is_held()
+}
+
+/// How fast the game runs, in thousandths of its own speed (1000: as the console runs it).
+pub fn set_speed(speed: u32) {
+    clock::set_speed(speed);
 }
 
 pub(crate) fn machine() -> &'static Machine {
     MACHINE.get().expect("machine is installed")
-}
-
-fn ticks_to_duration(ticks: u64) -> Duration {
-    Duration::from_nanos((ticks as u128 * 1_000_000_000 / TIMEBASE_HZ as u128) as u64)
 }
 
 /// Special-purpose registers with behavior: the decrementer counts down in time-base ticks and
@@ -97,16 +118,17 @@ fn spr_hook(_cpu: &mut Cpu, spr: u32, write: Option<u32>) -> Option<u32> {
     let mut dec = m.decrementer.lock().unwrap();
     match write {
         Some(value) => {
-            *dec = (value, Instant::now());
+            let now = clock::now();
+            *dec = (value, now);
             if value < 0x8000_0000 {
-                m.timers.schedule(Event::Decrementer, Instant::now() + ticks_to_duration(value as u64 + 1));
+                m.timers.schedule(Event::Decrementer, now + clock::nanos(value as u64 + 1));
             } else {
                 m.timers.cancel(Event::Decrementer);
             }
             Some(0)
         }
         None => {
-            let elapsed = (dec.1.elapsed().as_nanos() * TIMEBASE_HZ as u128 / 1_000_000_000) as u32;
+            let elapsed = clock::ticks(clock::now().saturating_sub(dec.1)) as u32;
             Some(dec.0.wrapping_sub(elapsed))
         }
     }
@@ -155,11 +177,24 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
     let id = u64::from_be_bytes(id.try_into().unwrap());
     let maker = boot.get(4..6).ok_or_else(|| invalid("boot.bin is too short"))?;
     nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/'))?;
+    if let Some(language) = paths.language {
+        match nand::set_language(&paths.nand, language) {
+            Ok(Some(before)) => eprintln!("the console's language is now {language} (it was {before})"),
+            Ok(None) => {}
+            Err(e) => eprintln!("the console's language could not be set ({e}); the game starts in the one it had"),
+        }
+    }
+    // What a crash in the middle of a write left behind: the files are as they were before it.
+    ios::fs::remove_unfinished_writes(&paths.nand);
     Ok(ios::Environment {
         nand: paths.nand.clone(),
         disc: paths.disc.clone(),
         title: std::sync::Arc::new(ios::es::Title { id, tmd, ticket }),
         group_id: u16::from_be_bytes([maker[0], maker[1]]),
+        save_backups: paths
+            .save_backups
+            .as_ref()
+            .map(|(dir, file)| std::sync::Arc::new(saves::SaveBackups::new(dir.clone(), &format!("{}/data/{file}", ios::es::Title::dir(id))))),
     })
 }
 
@@ -173,7 +208,7 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
         sched: Sched::default(),
         timers: Timers::default(),
         bus: Bus::default(),
-        decrementer: Mutex::new((0xFFFF_FFFF, Instant::now())),
+        decrementer: Mutex::new((0xFFFF_FFFF, clock::now())),
         on_attention,
     };
     if MACHINE.set(machine).is_err() {
@@ -186,19 +221,26 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
     install_idle_hook(sched::idle);
     install_spr_hook(spr_hook);
 
-    // A host panic on a guest thread would otherwise strand every other guest thread.
-    let default_hook = std::panic::take_hook();
+    // A host panic on a guest thread would otherwise strand every other guest thread. (The
+    // hook in place may be the crash reports' own, which reports at once: the message is
+    // printed as before it, and the report made below, with the guest's state in it.)
+    let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        default_hook(info);
+        if !crash::print_panic(info) {
+            earlier(info);
+        }
         sched::with_current_cpu(|cpu| {
             eprintln!("guest state at the failure:");
             diag::dump_cpu(cpu);
         });
+        // Kept as a file too (see `crash`), with the lines above in it.
+        crash::report_panic(info);
         std::process::exit(101);
     }));
 
     raise_timer_resolution();
-    let first = Instant::now() + bus::FIELD_PERIOD;
+    clock::on_change(|| self::machine().timers.clock_changed());
+    let first = clock::now() + bus::FIELD_NANOS;
     set_next_field(first);
     m.timers.schedule(Event::VideoField, first);
     std::thread::Builder::new()
@@ -208,9 +250,9 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
                 Event::Decrementer => m.irq.fire_decrementer(),
                 Event::VideoField => {
                     // Keep a steady cadence, but do not try to catch up after a long stall.
-                    let next = due + bus::FIELD_PERIOD;
-                    let now = Instant::now();
-                    let next = if next > now { next } else { now + bus::FIELD_PERIOD };
+                    let next = due + bus::FIELD_NANOS;
+                    let now = clock::now();
+                    let next = if next > now { next } else { now + bus::FIELD_NANOS };
                     set_next_field(next);
                     m.video_field();
                     m.timers.schedule(Event::VideoField, next);
@@ -266,6 +308,14 @@ pub fn set_audio_sink(sink: AudioSink) {
 /// Development aid: prints the graphics commands of `frames` (counting from 1).
 pub fn trace_frames(frames: std::ops::RangeInclusive<u64>) {
     machine().bus.graphics.lock().unwrap().stream.set_trace(frames);
+}
+
+/// Development aid: draws a frame recorded with `SB4_RECORD` (see [`gx::record`]), as if the game
+/// had just sent it.
+pub fn play_recording(recording: &gx::record::Recording) {
+    let m = machine();
+    let mem = m.mem;
+    m.bus.graphics.lock().unwrap().stream.play(recording, mem);
 }
 
 /// Runs the guest from `entry` on the calling host thread, which becomes the guest's first

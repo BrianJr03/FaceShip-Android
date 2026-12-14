@@ -69,6 +69,11 @@ pub trait Device: Send {
     fn take_finished(&mut self) -> Vec<(u32, i32)> {
         Vec::new()
     }
+    /// The descriptor is closed: finishes what was open (a file's writes are put in its place)
+    /// and returns the result of closing it.
+    fn close(&mut self) -> i32 {
+        err::OK
+    }
 }
 
 mod cmd {
@@ -91,6 +96,8 @@ pub struct Environment {
     pub title: Arc<Title>,
     /// The title's two-character maker code, used as the owner group of its files.
     pub group_id: u16,
+    /// Where the save as it was is kept before the game replaces it, if anywhere.
+    pub save_backups: Option<Arc<crate::saves::SaveBackups>>,
 }
 
 #[derive(Default)]
@@ -123,7 +130,7 @@ impl Ios {
             "/dev/net/kd/time" => Box::new(net::Idle { name: "time" }),
             "/dev/net/ncd/manage" => Box::new(net::Idle { name: "config" }),
             "/dev/usb/oh1/57e/305" => Box::new(bluetooth::Bluetooth::default()),
-            _ if !path.starts_with("/dev/") => match fs::StorageFile::open(&env.nand, path, mode) {
+            _ if !path.starts_with("/dev/") => match fs::StorageFile::open(&env.nand, path, mode, env.save_backups.as_ref()) {
                 Ok(file) => Box::new(file),
                 Err(code) => {
                     log_at!(2, "[fs] open {path} failed ({code})");
@@ -164,7 +171,10 @@ impl Ios {
             Reply::Now(fd)
         } else if command == cmd::CLOSE {
             log_at!(2, "[ios] close {fd}");
-            Reply::Now(if self.open.remove(&fd).is_some() { err::OK } else { err::EINVAL })
+            Reply::Now(match self.open.remove(&fd) {
+                Some((_, mut device)) => device.close(),
+                None => err::EINVAL,
+            })
         } else if let Some((name, device)) = self.open.get_mut(&fd) {
             match command {
                 cmd::READ => device.read(mem, Buf { addr: arg(0), len: arg(1) }),

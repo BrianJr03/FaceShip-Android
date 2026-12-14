@@ -108,6 +108,13 @@ impl DiscDrive {
 
     /// Reads `len` bytes of the decrypted partition at `offset`. Gaps between files read as zero.
     fn read(&mut self, offset: u64, len: usize) -> Vec<u8> {
+        let reading = sb4_perf::timing();
+        let out = self.read_files(offset, len);
+        sb4_perf::slow("disc read", reading);
+        out
+    }
+
+    fn read_files(&mut self, offset: u64, len: usize) -> Vec<u8> {
         let mut out = vec![0u8; len];
         let end = offset + len as u64;
         // First extent that could overlap: the last one starting at or before `offset`.

@@ -33,17 +33,17 @@ impl UpdateError {
         match self {
             Self::GitMissing => "Git is not installed on this PC, so the launcher cannot ask GitHub for updates. Install Git for Windows, then check again.".into(),
             Self::NoNetwork => "Could not reach GitHub. Check the internet connection, then check again.".into(),
-            Self::NotSignedIn => "GitHub did not let git in. Sign in to GitHub in git (Git Credential Manager asks for it the first time you use git there), then check again.".into(),
+            Self::NotSignedIn => "GitHub did not let git in. Sign in to GitHub in git, then check again.".into(),
             Self::TimedOut => "GitHub took too long to answer. Try again in a moment.".into(),
             Self::NotCheckout => "This copy of the launcher is not inside a checkout of the project, so it cannot update itself.".into(),
-            Self::NoOrigin => "This copy of the project has no GitHub address (a remote called origin), so it cannot update itself.".into(),
-            Self::CargoMissing => "Rust's build tool (cargo) was not found on this PC, so the update cannot be built. Install Rust from rustup.rs, then try again.".into(),
+            Self::NoOrigin => "This copy of the project has no GitHub address, so it cannot update itself.".into(),
+            Self::CargoMissing => "Rust was not found on this PC, so the update cannot be built. Install it from rustup.rs, then try again.".into(),
             Self::Refused(why) => why.clone(),
             Self::Build { step, last } => {
                 if last.is_empty() {
-                    format!("The update could not be built ({step} failed).")
+                    format!("The update could not be built: {step} failed.")
                 } else {
-                    format!("The update could not be built ({step} failed): {last}")
+                    format!("The update could not be built: {step} failed. {last}")
                 }
             }
             Self::Other(why) => why.clone(),

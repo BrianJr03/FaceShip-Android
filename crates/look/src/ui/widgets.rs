@@ -11,7 +11,7 @@
 //!
 //! Sizes passed in are already scaled; `cx.s` is used only for small details.
 
-use super::theme::{BoxStyle, Face, Fade, Ink, Pic};
+use super::theme::{BoxStyle, CutKind, Face, Fade, Ink, Pic};
 use super::{Cx, NavInput, Sfx, color, fade, mix};
 use crate::gamefiles::Check;
 use egui::scroll_area::ScrollAreaOutput;
@@ -47,14 +47,17 @@ fn lit(on: bool) -> f32 {
 }
 
 /// Draws `text` centred in `rect`, shrunk if it is too wide.
+#[track_caller]
 pub fn centered_text(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32) {
     centered_ink(ui, cx, rect, text, size, Ink::plain(color));
 }
 
 /// [`centered_text`] with an [`Ink`].
+#[track_caller]
 pub fn centered_ink(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, ink: Ink) {
     let width = cx.theme.measure(Face::Body, text, size);
     let room = (rect.width() - size * 0.6).max(1.0);
+    cx.theme.note_cut(CutKind::Shrunk, text, width, room);
     let size = if width > room {
         size * room / width
     } else {
@@ -72,11 +75,13 @@ pub fn centered_ink(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, ink: In
 }
 
 /// Draws `text` left-aligned and vertically centred in `rect`, cut with "..." if too wide.
+#[track_caller]
 pub fn left_text(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32) {
     left_ink(ui, cx, rect, text, size, Ink::plain(color));
 }
 
 /// [`left_text`] with an [`Ink`].
+#[track_caller]
 pub fn left_ink(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, ink: Ink) -> Rect {
     let fitted = cx.theme.fit(Face::Body, text, size, rect.width());
     cx.theme.text_ink(
@@ -110,9 +115,10 @@ pub fn panel(ui: &Ui, cx: &Cx, rect: Rect) {
 }
 
 /// A [`panel`]'s title, white in the middle of its top band.
+#[track_caller]
 pub fn panel_title(ui: &Ui, cx: &Cx, rect: Rect, title: &str) {
     let s = cx.s;
-    cx.theme.text(
+    let drawn = cx.theme.text(
         ui.painter(),
         Face::Title,
         pos2(rect.center().x, rect.top() + (BAND_TOP * 0.5 + 3.0) * s),
@@ -121,6 +127,8 @@ pub fn panel_title(ui: &Ui, cx: &Cx, rect: Rect, title: &str) {
         30.0 * s,
         Color32::WHITE,
     );
+    // Inside the window's ring.
+    cx.theme.check_room(title, drawn, rect.shrink2(vec2(24.0 * s, 0.0)));
 }
 
 /// A short note at the right of a [`panel`]'s bottom band, in the game's white page-number
@@ -147,6 +155,7 @@ pub fn panel_page(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
 }
 
 /// A line of white text in the middle of a [`panel`]'s bottom band.
+#[track_caller]
 pub fn panel_foot(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
     let s = cx.s;
     let fitted = cx.theme.fit(Face::Body, text, TEXT * s, rect.width() * 0.7);
@@ -290,6 +299,7 @@ pub fn menu_bar(ctx: &egui::Context, id: Id) -> Option<usize> {
 /// it is, and with them, as with a click, `cursor` moves too. Returns the item picked with a
 /// click, Enter or the A button.
 #[allow(clippy::too_many_arguments)]
+#[track_caller]
 pub fn menu(
     ui: &Ui,
     cx: &Cx,
@@ -420,7 +430,7 @@ pub fn menu(
         } else {
             cx.menu_ink()
         };
-        cx.theme.text_ink(
+        let drawn = cx.theme.text_ink(
             ui.painter(),
             Face::Body,
             text_rect.left_center(),
@@ -429,6 +439,15 @@ pub fn menu(
             size,
             ink,
         );
+        // Clear of the value at the right, if there is one.
+        let label_room = match &item.value {
+            Some(value) => {
+                let value_left = bar.right() - 18.0 * s - cx.theme.measure(Face::Body, value, size * 0.62);
+                Rect::from_min_max(text_rect.min, pos2(value_left - 12.0 * s, text_rect.bottom()))
+            }
+            None => text_rect,
+        };
+        cx.theme.check_room(item.label, drawn, label_room);
         if let Some(value) = &item.value {
             let value_ink = if on_bar {
                 Ink::plain(fade(color::BUTTON_TEXT, 0.85))
@@ -457,6 +476,7 @@ pub fn menu(
 }
 
 /// A button with its label in the middle. Returns true when clicked.
+#[track_caller]
 pub fn button(
     ui: &Ui,
     cx: &Cx,
@@ -516,6 +536,7 @@ pub fn button(
 /// the field edge to edge. `marks` optionally puts one of the game's pictures before each
 /// label. Returns the newly picked index.
 #[allow(clippy::too_many_arguments)]
+#[track_caller]
 fn choices(
     ui: &Ui,
     cx: &Cx,
@@ -533,15 +554,31 @@ fn choices(
     // The cells tile the plate exactly; the end ones take its rounded corners, so the chosen
     // one fills its part of the plate to the edge.
     let inner = rect;
-    let width = inner.width() / count as f32;
     let painter = ui.painter();
     let mut picked = None;
-    let cells: Vec<Rect> = (0..count)
+    // Equal cells while every label fits one; otherwise each takes the room its label needs and
+    // an equal share of what is left over, so a long label is not shrunk beside short ones.
+    let size = rect.height() * 0.42;
+    let needs: Vec<f32> = (0..count)
         .map(|i| {
-            Rect::from_min_size(
-                pos2(inner.left() + width * i as f32, inner.top()),
-                vec2(width, inner.height()),
-            )
+            let label = labels.get(i).map_or(0.0, |l| cx.theme.measure(Face::Body, l, size));
+            let mark = if marks.get(i).copied().flatten().is_some() { size * 1.05 + 6.0 * cx.s } else { 0.0 };
+            label + mark + size * 0.6
+        })
+        .collect();
+    let equal = inner.width() / count as f32;
+    let spare = inner.width() - needs.iter().sum::<f32>();
+    let widths: Vec<f32> = if needs.iter().all(|n| *n <= equal) || spare <= 0.0 {
+        vec![equal; count]
+    } else {
+        needs.iter().map(|n| n + spare / count as f32).collect()
+    };
+    let cells: Vec<Rect> = widths
+        .iter()
+        .scan(inner.left(), |x, w| {
+            let cell = Rect::from_min_size(pos2(*x, inner.top()), vec2(*w, inner.height()));
+            *x += w;
+            Some(cell)
         })
         .collect();
     for (i, label) in labels.iter().enumerate() {
@@ -630,6 +667,7 @@ fn choices(
 }
 
 /// A row of mutually exclusive choices. Returns the newly picked index.
+#[track_caller]
 pub fn segmented(
     ui: &Ui,
     cx: &Cx,
@@ -643,6 +681,7 @@ pub fn segmented(
 }
 
 /// An Off / On switch, marked with the game's cross and tick. Returns true when flipped.
+#[track_caller]
 pub fn toggle(ui: &Ui, cx: &Cx, rect: Rect, id: Id, value: &mut bool, enabled: bool) -> bool {
     let rect = Rect::from_min_size(
         rect.min,
@@ -669,6 +708,7 @@ pub fn toggle(ui: &Ui, cx: &Cx, rect: Rect, id: Id, value: &mut bool, enabled: b
 /// A horizontal slider with its value written to the right: an orange track filling from the
 /// left and the game's power star as the knob. Returns true while it changes.
 #[allow(clippy::too_many_arguments)]
+#[track_caller]
 pub fn slider(
     ui: &Ui,
     cx: &Cx,
@@ -756,7 +796,7 @@ pub fn slider(
             false,
         );
     }
-    cx.theme.text_ink(
+    let drawn = cx.theme.text_ink(
         painter,
         Face::Body,
         pos2(rect.right(), y),
@@ -765,11 +805,14 @@ pub fn slider(
         TEXT * cx.s,
         Ink::plain(fade(color::TEXT, alpha)),
     );
+    // Clear of the track's end and the knob there.
+    cx.theme.check_room(text, drawn, Rect::from_min_max(pos2(track.right() + 4.0 * cx.s, rect.top()), rect.max));
     changed
 }
 
 /// The closed face of a drop-down list, with an arrow character from the game's font.
 /// Returns true when clicked.
+#[track_caller]
 pub fn dropdown_button(
     ui: &Ui,
     cx: &Cx,
@@ -787,9 +830,16 @@ pub fn dropdown_button(
     let alpha = if enabled { 1.0 } else { 0.4 };
     field(ui, cx, rect, hovered || open, alpha);
     let pad = rect.height() * 0.42;
+    let arrow = if open {
+        cx.theme.arrow_up
+    } else {
+        cx.theme.arrow_down
+    };
+    // The text may run up to a little before the arrow.
+    let arrow_width = cx.theme.measure(Face::Body, &arrow.to_string(), TEXT * 0.8 * cx.s);
     let text_rect = Rect::from_min_max(
         pos2(rect.left() + pad, rect.top()),
-        pos2(rect.right() - pad * 2.4, rect.bottom()),
+        pos2(rect.right() - pad * 1.2 - arrow_width * 0.5 - 8.0 * cx.s, rect.bottom()),
     );
     left_text(
         ui,
@@ -799,11 +849,6 @@ pub fn dropdown_button(
         TEXT * cx.s,
         fade(color::TEXT, alpha),
     );
-    let arrow = if open {
-        cx.theme.arrow_up
-    } else {
-        cx.theme.arrow_down
-    };
     cx.theme.text(
         ui.painter(),
         Face::Body,
@@ -822,6 +867,7 @@ pub fn dropdown_button(
 
 /// One line of an open drop-down list or of the music list; `marked` is the keyboard's place
 /// in it. Returns true when clicked.
+#[track_caller]
 pub fn list_item(
     ui: &Ui,
     cx: &Cx,
@@ -882,6 +928,7 @@ pub fn list_item(
 /// A value between the game's two arrows: the left one lowers it, the right one raises it.
 /// Returns how many steps to move: holding an arrow repeats, and the mouse wheel over the value
 /// steps too.
+#[track_caller]
 pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) -> i32 {
     let side = rect.height();
     let alpha = if enabled { 1.0 } else { 0.4 };
@@ -947,6 +994,7 @@ pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) 
 }
 
 /// A read-only field showing a path, or a hint when nothing is chosen.
+#[track_caller]
 pub fn path_box(ui: &Ui, cx: &Cx, rect: Rect, path: Option<&str>, hint: &str) {
     field(ui, cx, rect, false, 1.0);
     let pad = rect.height() * 0.42;
@@ -955,7 +1003,10 @@ pub fn path_box(ui: &Ui, cx: &Cx, rect: Rect, path: Option<&str>, hint: &str) {
         pos2(rect.right() - pad, rect.bottom()),
     );
     match path {
-        Some(path) => left_text(ui, cx, inner, path, TEXT * cx.s, color::TEXT),
+        Some(path) => {
+            let fitted = cx.theme.fit_unknown(Face::Body, path, TEXT * cx.s, inner.width());
+            cx.theme.text(ui.painter(), Face::Body, inner.left_center(), Align2::LEFT_CENTER, &fitted, TEXT * cx.s, color::TEXT);
+        }
         None => left_text(ui, cx, inner, hint, TEXT * cx.s, color::FAINT),
     }
 }
@@ -982,15 +1033,31 @@ pub fn check_mark(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
     }
 }
 
-/// A [`check_mark`] and the sentence it carries.
+/// Distance between the lines of a note or status line that takes more than one, at scale 1.
+pub const NOTE_LINE: f32 = 19.0;
+
+/// Width of a status line's mark and the gap after it, at scale 1.
+const STATUS_MARK: f32 = 27.0;
+
+/// The lines a [`status_line`] `width` wide breaks its sentence into.
+pub fn status_lines(cx: &Cx, width: f32, check: &Check) -> Vec<String> {
+    cx.theme.wrap(Face::Body, check.message(), SMALL * cx.s, width - STATUS_MARK * cx.s)
+}
+
+/// A [`check_mark`] and the sentence it carries, broken into lines [`NOTE_LINE`] apart where it
+/// is too long for one (`rect` is as tall as they take: see [`Rows::status`]).
+#[track_caller]
 pub fn status_line(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
-    let side = (rect.height() * 0.8).min(18.0 * cx.s);
+    let lines = status_lines(cx, rect.width(), check);
+    let first_height = (rect.height() - NOTE_LINE * cx.s * (lines.len() - 1) as f32).max(18.0 * cx.s);
+    let first = Rect::from_min_size(rect.min, vec2(rect.width(), first_height));
+    let side = (first.height() * 0.8).min(18.0 * cx.s);
     let mark = Rect::from_center_size(
-        pos2(rect.left() + side * 0.5, rect.center().y),
+        pos2(rect.left() + side * 0.5, first.center().y),
         vec2(side, side),
     );
     check_mark(ui, cx, mark, check);
-    let text_rect = Rect::from_min_max(pos2(mark.right() + side * 0.5, rect.top()), rect.max);
+    let text_left = rect.left() + STATUS_MARK * cx.s;
     let text = match check {
         Check::Empty => color::FAINT,
         Check::Note(_) => color::DIM,
@@ -998,7 +1065,10 @@ pub fn status_line(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
         Check::Warn(_) => mix(color::WARN, color::TEXT, 0.35),
         Check::Bad(_) => mix(color::BAD, color::TEXT, 0.35),
     };
-    left_text(ui, cx, text_rect, check.message(), SMALL * cx.s, text);
+    for (i, line) in lines.iter().enumerate() {
+        let strip = first.translate(vec2(0.0, NOTE_LINE * cx.s * i as f32));
+        left_text(ui, cx, Rect::from_min_max(pos2(text_left, strip.top()), strip.max), line, SMALL * cx.s, text);
+    }
 }
 
 /// What a binding button is doing.
@@ -1013,6 +1083,7 @@ pub enum BindState {
 
 /// A field showing one binding, or `empty` when `label` is empty. Returns (clicked,
 /// right-clicked).
+#[track_caller]
 pub fn bind_button(
     ui: &Ui,
     cx: &Cx,
@@ -1058,7 +1129,10 @@ pub fn bind_button(
     } else {
         label
     };
-    centered_text(ui, cx, rect, shown, TEXT * cx.s, text);
+    // The Controls table is tight at the narrowest window: its longest names ("L Stick Right")
+    // get all but 0.2 of the text size on each side, not the usual 0.3.
+    let size = TEXT * cx.s;
+    centered_text(ui, cx, rect.expand2(vec2(size * 0.1, 0.0)), shown, size, text);
     let clicked = response.clicked();
     let cleared = response.secondary_clicked();
     if clicked {
@@ -1070,8 +1144,9 @@ pub fn bind_button(
 }
 
 /// A section heading in the game's teal with its grey dotted rule under it.
+#[track_caller]
 pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
-    cx.theme.text_ink(
+    let drawn = cx.theme.text_ink(
         ui.painter(),
         Face::Title,
         rect.left_center(),
@@ -1080,6 +1155,7 @@ pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
         rect.height() * 0.66,
         Ink::plain(color::CHOSEN),
     );
+    cx.theme.check_room(text, drawn, rect);
     let rule = Rect::from_min_max(
         pos2(rect.left(), rect.bottom() - 2.0 * cx.s),
         pos2(rect.right(), rect.bottom() + 2.0 * cx.s),
@@ -1192,6 +1268,17 @@ pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
     cx.theme.scroll_arrow(painter, down, false, shown(travel < 0.999));
 }
 
+thread_local! {
+    /// The label of the labelled row the keys were last drawn on, for logs of scripted presses.
+    static FOCUSED_LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The label of the labelled row the keyboard or gamepad was on when last drawn (empty if
+/// none has been).
+pub fn focused_label() -> String {
+    FOCUSED_LABEL.with(|l| l.borrow().clone())
+}
+
 /// Walks down a column handing out row rectangles, and keeps count of the rows the keyboard and
 /// gamepad can stop on.
 pub struct Rows {
@@ -1280,15 +1367,32 @@ impl Rows {
         self.y += height * self.s;
     }
 
+    #[track_caller]
     pub fn heading(&mut self, ui: &Ui, cx: &Cx, text: &str) {
         let rect = self.strip(34.0);
         heading(ui, cx, rect, text);
         self.space(6.0);
     }
 
+    /// Widens the label column, up to half the width, so the longest of `labels` fits in it
+    /// at the text size [`Rows::labeled`] draws them at. Never narrows it.
+    pub fn fit_labels(&mut self, cx: &Cx, labels: &[&str]) {
+        let widest = labels
+            .iter()
+            .map(|label| cx.theme.measure(Face::Body, label, TEXT * self.s))
+            .fold(0.0, f32::max);
+        // `labeled` keeps 8 before the label and 12 after it; 1 more for rounding.
+        let share = (widest + 21.0 * self.s) / self.width().max(1.0);
+        self.label_share = self.label_share.max(share.min(0.5));
+    }
+
     /// A row with `label` on the left; returns the area for its control on the right.
+    #[track_caller]
     pub fn labeled(&mut self, ui: &Ui, cx: &Cx, label: &str, enabled: bool) -> Rect {
         let rect = self.row(ui, cx, ROW);
+        if self.current {
+            FOCUSED_LABEL.with(|l| label.clone_into(&mut l.borrow_mut()));
+        }
         let split = rect.left() + rect.width() * self.label_share;
         let label_rect = Rect::from_min_max(
             pos2(rect.left() + 8.0 * self.s, rect.top()),
@@ -1303,10 +1407,27 @@ impl Rows {
         Rect::from_min_max(pos2(split, rect.top()), rect.max)
     }
 
-    /// A line of small explanatory text.
+    /// Small explanatory text, on as many lines as it takes.
+    #[track_caller]
     pub fn note(&mut self, ui: &Ui, cx: &Cx, text: &str, color: Color32) {
-        let rect = self.strip(22.0);
-        left_text(ui, cx, rect, text, SMALL * self.s, color);
+        let size = SMALL * self.s;
+        let lines = cx.theme.wrap(Face::Body, text, size, self.width());
+        let rect = self.strip(22.0 + NOTE_LINE * (lines.len() - 1) as f32);
+        for (i, line) in lines.iter().enumerate() {
+            let strip = Rect::from_min_size(
+                pos2(rect.left(), rect.top() + NOTE_LINE * self.s * i as f32),
+                vec2(rect.width(), 22.0 * self.s),
+            );
+            left_text(ui, cx, strip, line, size, color);
+        }
         self.y -= 4.0 * self.s;
+    }
+
+    /// A [`status_line`] on as many lines as its sentence takes.
+    #[track_caller]
+    pub fn status(&mut self, ui: &Ui, cx: &Cx, check: &Check) {
+        let lines = status_lines(cx, self.width(), check);
+        let rect = self.strip(24.0 + NOTE_LINE * (lines.len() - 1) as f32);
+        status_line(ui, cx, rect, check);
     }
 }

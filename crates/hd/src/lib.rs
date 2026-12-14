@@ -69,9 +69,45 @@ pub fn file_name(key: u64) -> String {
 /// The manifest file the pack builder writes last; a pack folder without it is incomplete.
 pub const MANIFEST: &str = "pack.toml";
 
+/// The file in which the pack builder notes how a pack was built (the layout, recipe, models
+/// and settings), to tell whether a pack is up to date.
+pub const BUILD_NOTE: &str = "build.txt";
+
+/// The line [`BUILD_NOTE`] has when the pack was built with copies for painted mip levels
+/// (see [`painted_key`]), which the builder makes only with [`painted_switch`] on.
+pub const PAINTED_NOTE: &str = "painted = true";
+
+/// Whether `SB4_PAINTED_HD` is set (to anything but `0`): the pack builder then makes copies
+/// for painted mip levels too, and the game shows them. Off by default: one far-cloud texture
+/// still comes out thinner with them than it should.
+pub fn painted_switch() -> bool {
+    std::env::var_os("SB4_PAINTED_HD").is_some_and(|v| v != "0")
+}
+
+/// Whether the pack in `pack` was built with copies for painted mip levels, as its
+/// [`BUILD_NOTE`] says.
+pub fn has_painted_copies(pack: &Path) -> bool {
+    std::fs::read_to_string(pack.join(BUILD_NOTE)).is_ok_and(|text| text.lines().any(|line| line.trim() == PAINTED_NOTE))
+}
+
 /// Where the pack lives for a checkout: `<checkout>/hd/pack`.
 pub fn pack_dir_in_checkout(checkout: &Path) -> PathBuf {
     checkout.join("hd").join("pack")
+}
+
+/// Where the upscaler kits `sb4 build` fetches live for a checkout: `<checkout>/hd/kits`, each
+/// in its own folder named by its id.
+pub fn kits_dir_in_checkout(checkout: &Path) -> PathBuf {
+    checkout.join("hd").join("kits")
+}
+
+/// The file the kit fetcher writes last into a kit's folder; a kit folder without it is
+/// incomplete.
+pub const KIT_STAMP: &str = "kit.txt";
+
+/// Whether the kit `id` was fetched whole into `kits`.
+pub fn kit_fetched(kits: &Path, id: &str) -> bool {
+    kits.join(id).join(KIT_STAMP).is_file()
 }
 
 /// What a finished pack says about itself.
@@ -143,6 +179,18 @@ mod tests {
         assert_ne!(painted_key(key), key);
         assert_eq!(painted_key(painted_key(key)), key);
         assert_eq!(painted_key(0), 0x7061_696E_7465_6421);
+    }
+
+    #[test]
+    fn a_pack_says_whether_it_has_copies_for_painted_levels() {
+        let pack = std::env::temp_dir().join(format!("sb4-hd-painted-note-{}", std::process::id()));
+        std::fs::create_dir_all(&pack).unwrap();
+        assert!(!has_painted_copies(&pack), "no note: none");
+        std::fs::write(pack.join(BUILD_NOTE), "version = 3\r\nrecipe = 7\r\n").unwrap();
+        assert!(!has_painted_copies(&pack));
+        std::fs::write(pack.join(BUILD_NOTE), format!("version = 3\nrecipe = 7\n{PAINTED_NOTE}\n")).unwrap();
+        assert!(has_painted_copies(&pack));
+        let _ = std::fs::remove_dir_all(&pack);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 pub(crate) mod art;
 mod layout;
 
-use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
+use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, barrier};
 use crate::painter::{MenuFrame, Page, Painter};
 use art::{ATLAS_LEVELS, ATLAS_SIZE, Art};
 use ash::vk;
@@ -328,22 +328,16 @@ impl Overlay {
         };
     }
 
-    /// Draws the overlay on swapchain image `index`, which holds the finished picture and is in
-    /// the transfer-destination layout; leaves it in the colour-attachment layout.
-    pub fn record(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, sc: &Swapchain, index: u32, facts: &Facts) -> Result<bool> {
-        let view = View { width: sc.extent.width as f32, height: sc.extent.height as f32, picture: facts.picture };
+    /// Draws the overlay on `canvas`, the window's size: the swapchain image, which holds the
+    /// finished picture, or with HDR the interface's own layer. Returns whether anything was
+    /// drawn; if so the canvas is left a colour attachment, and if not, as it was.
+    pub fn record(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, mut canvas: Canvas, facts: &Facts) -> Result<bool> {
+        let view = View { width: canvas.extent.width as f32, height: canvas.extent.height as f32, picture: facts.picture };
         let performance = self.drawing();
         let menu = self.menu_ready();
         if !performance && !menu {
             return Ok(false);
         }
-        let mut canvas = Canvas {
-            image: sc.images[index as usize],
-            view: sc.views[index as usize],
-            extent: sc.extent,
-            format: sc.format,
-            before: Some((vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE)),
-        };
         if performance {
             self.record_performance(gpu, cmd, slot, &canvas, view, facts)?;
             // The settings menu is drawn over it, in a pass of its own.
@@ -353,6 +347,19 @@ impl Overlay {
             self.menu_scales[0] = Some((painter.draw(gpu, cmd, slot, &canvas, facts.picture, page)?, Instant::now()));
         }
         Ok(true)
+    }
+
+    /// HDR calibration: the test patches of the settings menu's page, if it is open and has
+    /// any, placed on a window whose picture is at `picture` (left, top, right, bottom, in pixels).
+    pub fn patches(&self, picture: [f32; 4]) -> Vec<crate::painter::Patch> {
+        let Some(page) = self.menu.as_ref().filter(|_| self.painter.is_some()) else { return Vec::new() };
+        let (origin, scale) = crate::painter::placement(picture, page.size);
+        let place = |patch: &crate::painter::Patch| {
+            let [x0, y0, x1, y1] = patch.rect;
+            let rect = [origin[0] + x0 * scale, origin[1] + y0 * scale, origin[0] + x1 * scale, origin[1] + y1 * scale].map(f32::round);
+            crate::painter::Patch { rect, ..*patch }
+        };
+        page.patches.iter().map(place).collect()
     }
 
     /// Draws the frame-rate counter or the developer panel on `canvas`.

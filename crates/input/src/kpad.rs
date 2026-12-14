@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_remote_alone_says_so_and_carries_no_stick() {
-        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false };
+        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false, lean: None };
         let mut repeat = game_repeat();
         let alone = Synth::core().read(&remote, FRAME, 16, &mut repeat);
         let r = alone[0];

@@ -19,7 +19,7 @@
 //! Nothing here knows about egui or the renderer: [`Art::symbol`] gives pixels, which the
 //! launcher's look uploads for its hints and the game's renderer puts into the game's textures.
 
-use sb4_formats::brfnt::BitmapFont;
+use sb4_formats::brfnt::{BitmapFont, Sheet};
 use sb4_settings::{
     Action, AxisDirection, GamepadBind, Hand, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind, Prompts,
     VrInput, VrPad, Way,
@@ -489,7 +489,28 @@ struct Mask {
 impl Letters {
     fn new(font: &BitmapFont, hd: bool) -> Letters {
         let scale = if hd && font.sheets.iter().all(|s| s.hd.is_some()) { sb4_hd::SCALE } else { 1 };
-        let mut letters = Letters { font: font.clone(), scale, cap: (0, font.cell_height * scale) };
+        // Of each sheet only the pixels this scale is drawn from are kept: the font's own, or
+        // the HD pack's copy of them (sixteen times as many), not both for each scale.
+        let sheets = font
+            .sheets
+            .iter()
+            .map(|s| match scale {
+                1 => Sheet { width: s.width, height: s.height, rgba: s.rgba.clone(), hd: None },
+                _ => Sheet { width: s.width, height: s.height, rgba: Vec::new(), hd: s.hd.clone() },
+            })
+            .collect();
+        let font = BitmapFont {
+            name: font.name.clone(),
+            cell_height: font.cell_height,
+            cell_width: font.cell_width,
+            baseline: font.baseline,
+            line_feed: font.line_feed,
+            height: font.height,
+            sheets,
+            glyphs: font.glyphs.clone(),
+            fallback: font.fallback.clone(),
+        };
+        let mut letters = Letters { cap: (0, font.cell_height * scale), font, scale };
         // The rows of a capital H: every label is sized and centred by them.
         if let Some(h) = letters.line("H") {
             let rows: Vec<u32> = (0..h.height).filter(|&y| (0..h.width).any(|x| h.coverage[(y * h.width + x) as usize] >= 96)).collect();
@@ -1489,6 +1510,29 @@ mod tests {
 
     fn solid(b: &Bitmap) -> usize {
         b.rgba.chunks_exact(4).filter(|p| p[3] >= 128).count()
+    }
+
+    /// The lettering holds the font's own pixels or the HD pack's copy of them, whichever it
+    /// draws from, and draws what it would from the whole font.
+    #[test]
+    fn letters_keep_only_the_sheets_they_draw_from() {
+        let (_, text) = test_fonts(true);
+        assert!(text.sheets.iter().all(|s| s.hd.is_some() && !s.rgba.is_empty()));
+        for hd in [false, true] {
+            let letters = Letters::new(&text, hd);
+            assert_eq!(letters.scale, if hd { sb4_hd::SCALE } else { 1 });
+            assert!(letters.font.sheets.iter().all(|s| s.hd.is_some() == hd && s.rgba.is_empty() == hd));
+            let whole = Letters { font: text.clone(), ..letters.clone() };
+            for line in ["H", "Ab1", "x+y?"] {
+                let (kept, all) = (letters.line(line).unwrap(), whole.line(line).unwrap());
+                assert_eq!((kept.width, kept.height, &kept.coverage), (all.width, all.height, &all.coverage), "{line} at scale {}", letters.scale);
+            }
+        }
+        // A font without the pack's copies is drawn from its own pixels, asked for HD or not.
+        let (_, plain) = test_fonts(false);
+        let letters = Letters::new(&plain, true);
+        assert_eq!(letters.scale, 1);
+        assert!(letters.font.sheets.iter().all(|s| s.hd.is_none() && !s.rgba.is_empty()));
     }
 
     #[test]

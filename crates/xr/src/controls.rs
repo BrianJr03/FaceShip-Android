@@ -8,6 +8,8 @@
 //!
 //! The PC port's own menus read them as menus are read: either stick to move, A or X to choose,
 //! B, Y or a menu button to go back; both sticks pressed together (held) open the settings menu.
+//! Vive wands and the simple controller, with no click on both sticks, open it with both menu
+//! buttons instead (see [`MenuButtons`]).
 //!
 //! What each input does is also what the button prompts show for these controllers
 //! (`sb4_settings::VrPad::shown`, to be changed with [`Controls::read`]); a test here holds
@@ -30,6 +32,14 @@ const RECENTER_HOLD: f64 = 1.0;
 /// readings: they can be swapped for others while playing. Until it has (it only knows once
 /// a reading has been taken with the controllers on), it is asked at every reading.
 const KIND_EVERY: u32 = 120;
+/// On controllers that open the settings menu with both menu buttons ([`MenuButtons`]): how
+/// long after it is pressed a menu button counts, so that the other can join it first, and
+/// how long it counts at the least, in nanoseconds.
+const MENU_WAIT: i64 = 100_000_000;
+const MENU_LEAST: i64 = 50_000_000;
+/// A menu button seen held this long ago, and let go since, is forgotten rather than counted:
+/// the controller was not read meanwhile.
+const MENU_STALE: i64 = 500_000_000;
 
 const LEFT: usize = 0;
 const RIGHT: usize = 1;
@@ -73,6 +83,7 @@ pub(crate) struct Controls {
     kind: VrPad,
     /// Readings taken since the runtime was last asked for the kind.
     since_kind: u32,
+    menus: MenuButtons,
 }
 
 /// An action, where bindings are suggested for it.
@@ -264,6 +275,7 @@ impl Unattached {
             rumbling: false,
             kind: VrPad::default(),
             since_kind: KIND_EVERY,
+            menus: MenuButtons::default(),
         })
     }
 }
@@ -328,8 +340,13 @@ impl Controls {
         }
         let [left, right] = buttons;
         let [l_held, r_held] = self.held;
-        // Both sticks pressed together open the settings menu: not 1 and 2 for the game.
+        // Both sticks pressed together open the settings menu: not 1 and 2 for the game. Where
+        // there are no two sticks to click, both menu buttons do, and neither is plus or back.
         let options = left[3] && right[3];
+        let (menus, both_menus) = match self.kind {
+            VrPad::Wand | VrPad::Simple => self.menus.read([left[2], right[2]], time.as_nanos()),
+            _ => ([left[2], right[2]], false),
+        };
         let mut set = |on: bool, bit: u32| {
             if on {
                 remote.buttons |= bit;
@@ -339,7 +356,7 @@ impl Controls {
         set(r_held[0], button::B);
         set(right[0], button::A);
         set(right[3] && !options, button::ONE);
-        set(right[2], button::PLUS);
+        set(menus[RIGHT], button::PLUS);
         let [x, y] = sticks[RIGHT];
         set(x < -DPAD, button::LEFT);
         set(x > DPAD, button::RIGHT);
@@ -349,7 +366,7 @@ impl Controls {
         set(l_held[0], button::Z);
         set(l_held[1], button::C);
         set(left[0], button::MINUS);
-        set(left[1] || left[2], button::PLUS);
+        set(left[1] || menus[LEFT], button::PLUS);
         set(left[3] && !options, button::TWO);
         remote.stick = clamp_unit(sticks[LEFT]);
         remote.shake = right[1];
@@ -385,8 +402,8 @@ impl Controls {
         let nav = Nav::from_stick(sticks[LEFT]).or(Nav::from_stick(sticks[RIGHT])).or(Nav {
             accept: left[0] || right[0],
             // The upper buttons, or a menu button (all there is on a wand).
-            back: left[1] || right[1] || left[2] || right[2],
-            both_sticks: left[3] && right[3],
+            back: left[1] || right[1] || menus[LEFT] || menus[RIGHT],
+            both_sticks: options || both_menus,
             ..Nav::default()
         });
         Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind }
@@ -422,9 +439,127 @@ pub(crate) fn rotate(q: xr::Quaternionf, v: [f32; 3]) -> [f32; 3] {
     [v[0] + w * t[0] + ut[0], v[1] + w * t[1] + ut[1], v[2] + w * t[2] + ut[2]]
 }
 
+/// The two menu buttons of controllers with no click on both sticks (Vive wands, the simple
+/// controller), which open the settings menu with both pressed together and held instead. So
+/// that pressing the two is not also plus for the game, or back in a menu, a menu button counts
+/// [`MENU_WAIT`] after it is pressed until as long after it is let go (and [`MENU_LEAST`] at the
+/// least), and not at all when the other is pressed meanwhile: then neither counts until it is
+/// let go.
+#[derive(Default)]
+struct MenuButtons {
+    presses: [Option<MenuPress>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct MenuPress {
+    /// When it was pressed and let go (if it has been), in nanoseconds.
+    from: i64,
+    to: Option<i64>,
+    /// When it was last seen held.
+    seen: i64,
+    /// The other button was pressed while it was held.
+    both: bool,
+    /// It has counted as pressed: a press that has not counts once, however late the reading
+    /// that sees it is.
+    shown: bool,
+}
+
+impl MenuButtons {
+    /// Takes the buttons as `held` at `now` (nanoseconds); gives whether each counts as pressed,
+    /// and whether the two are held together.
+    fn read(&mut self, held: [bool; 2], now: i64) -> ([bool; 2], bool) {
+        let both = held[LEFT] && held[RIGHT];
+        for (slot, &held) in self.presses.iter_mut().zip(&held) {
+            match slot {
+                Some(press) if press.to.is_none() => {
+                    if held {
+                        press.seen = now;
+                    } else if now - press.seen > MENU_STALE {
+                        // Not read for long (the controller was another kind meanwhile): what
+                        // it was doing then is not news now.
+                        *slot = None;
+                    } else {
+                        press.to = Some(now);
+                    }
+                }
+                // Pressed (again).
+                _ if held => *slot = Some(MenuPress { from: now, to: None, seen: now, both: false, shown: false }),
+                _ => {}
+            }
+            if let Some(press) = slot.as_mut().filter(|press| both && press.to.is_none()) {
+                press.both = true;
+            }
+        }
+        let counts = self.presses.map(|press| {
+            press.is_some_and(|press| {
+                let until = press.to.map(|to| to.max(press.from + MENU_LEAST) + MENU_WAIT);
+                !press.both && now >= press.from + MENU_WAIT && (until.is_none_or(|until| now < until) || !press.shown)
+            })
+        });
+        for (slot, counted) in self.presses.iter_mut().zip(counts) {
+            if let Some(press) = slot.as_mut() {
+                press.shown |= counted;
+            }
+            if slot.is_some_and(|press| (press.shown || press.both) && press.to.is_some_and(|to| now >= to.max(press.from + MENU_LEAST) + MENU_WAIT)) {
+                *slot = None;
+            }
+        }
+        (counts, both)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_menu_buttons_together_are_neither_plus_nor_back() {
+        const MS: i64 = 1_000_000;
+        let mut menus = MenuButtons::default();
+        let mut at = |held, ms| menus.read(held, ms * MS);
+        // One alone counts a moment after it is pressed, until as long after it is let go.
+        assert_eq!(at([false, true], 0), ([false, false], false));
+        assert_eq!(at([false, true], 90), ([false, false], false));
+        assert_eq!(at([false, true], 100), ([false, true], false));
+        assert_eq!(at([false, false], 300), ([false, true], false));
+        assert_eq!(at([false, false], 399), ([false, true], false));
+        assert_eq!(at([false, false], 400), ([false, false], false));
+        // A tap as short as a frame still counts for a while.
+        assert_eq!(at([true, false], 1000), ([false, false], false));
+        assert_eq!(at([false, false], 1010), ([false, false], false));
+        assert_eq!(at([false, false], 1100), ([true, false], false));
+        assert_eq!(at([false, false], 1149), ([true, false], false));
+        assert_eq!(at([false, false], 1160), ([false, false], false));
+        // The two pressed one just after the other: neither counts, while held or after, and
+        // the two count as held together.
+        assert_eq!(at([true, false], 2000), ([false, false], false));
+        assert_eq!(at([true, true], 2040), ([false, false], true));
+        assert_eq!(at([true, true], 2900), ([false, false], true));
+        assert_eq!(at([false, true], 3000), ([false, false], false));
+        assert_eq!(at([false, false], 3010), ([false, false], false));
+        assert_eq!(at([false, false], 3200), ([false, false], false));
+        // One held a while is plus (or back) until the other joins it.
+        assert_eq!(at([true, false], 4000), ([false, false], false));
+        assert_eq!(at([true, false], 4200), ([true, false], false));
+        assert_eq!(at([true, true], 4300), ([false, false], true));
+        assert_eq!(at([false, false], 4400), ([false, false], false));
+        assert_eq!(at([false, false], 4600), ([false, false], false));
+        // And afterwards a press counts as before.
+        assert_eq!(at([false, true], 5000), ([false, false], false));
+        assert_eq!(at([false, true], 5100), ([false, true], false));
+        assert_eq!(at([false, false], 5200), ([false, true], false));
+        assert_eq!(at([false, false], 5400), ([false, false], false));
+        // A tap that the next reading comes too late to count in time counts once all the same.
+        assert_eq!(at([true, false], 6000), ([false, false], false));
+        assert_eq!(at([false, false], 6010), ([false, false], false));
+        assert_eq!(at([false, false], 6300), ([true, false], false));
+        assert_eq!(at([false, false], 6310), ([false, false], false));
+        // One seen held before the readings stopped for a while, and let go when they start
+        // again, is not counted then.
+        assert_eq!(at([false, true], 7000), ([false, false], false));
+        assert_eq!(at([false, false], 8000), ([false, false], false));
+        assert_eq!(at([false, false], 8100), ([false, false], false));
+    }
 
     #[test]
     fn turns_vectors_by_quaternions() {

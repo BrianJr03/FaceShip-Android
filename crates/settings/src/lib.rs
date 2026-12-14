@@ -11,11 +11,14 @@
 //! ```
 
 mod bindings;
+mod play;
 
 pub use bindings::{
     Action, AxisDirection, Bindings, GamepadBind, Hand, InputBind, Key, MouseButton, PadAxis, PadButton,
-    PadKind, ParseBindError, Slot, VrInput, VrPad, Way,
+    PadKind, ParseBindError, Slot, VrInput, VrPad, Way, swap_face_buttons,
 };
+
+pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -37,6 +40,10 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
 
+/// The narrowest picture: the game's own for a console set to 4:3. A screen or a window
+/// narrower than that shows it with bars above and below.
+pub const NARROWEST_ASPECT: f32 = 4.0 / 3.0;
+
 // ---------------------------------------------------------------------------------------------
 // Root
 // ---------------------------------------------------------------------------------------------
@@ -53,6 +60,8 @@ pub struct Settings {
     pub audio: AudioSettings,
     pub input: InputSettings,
     pub vr: VrSettings,
+    /// How the game is played: what it does in the background, its language.
+    pub play: PlaySettings,
     /// Launcher-only preferences. The runtime ignores this table.
     pub launcher: LauncherSettings,
     /// How the launcher keeps the game and itself up to date. The runtime ignores this table.
@@ -69,6 +78,7 @@ impl Default for Settings {
             audio: AudioSettings::default(),
             input: InputSettings::default(),
             vr: VrSettings::default(),
+            play: PlaySettings::default(),
             launcher: LauncherSettings::default(),
             updates: UpdateSettings::default(),
         }
@@ -109,6 +119,9 @@ impl From<std::io::Error> for SettingsError {
     }
 }
 
+/// The folder dumped textures go to (see [`Settings::texture_dump_dir`]).
+pub const TEXTURE_DUMP_DIR_NAME: &str = "texture-dump";
+
 impl Settings {
     /// `%APPDATA%\sb4-recomp` (or `$XDG_CONFIG_HOME/sb4-recomp`, `~/.config/sb4-recomp` elsewhere).
     pub fn default_dir() -> PathBuf {
@@ -135,10 +148,24 @@ impl Settings {
     }
 
     /// Where the game writes its textures when `graphics.dump_textures` is on: `texture-dump`
-    /// beside the settings file `settings_file`. The files are the player's game data, and stay
-    /// out of the program's own folders.
+    /// beside the settings file `settings_file`, wherever that really is (a path given from the
+    /// working folder is made whole first). The files are the player's game data and never go
+    /// into a git repository: a settings file kept inside one (a checkout the game is run
+    /// from) sends them to the usual settings folder instead, and where there is none of
+    /// those either (no `APPDATA` or `HOME`) to the system's temporary folder. Never the
+    /// working folder as such.
     pub fn texture_dump_dir(settings_file: &Path) -> PathBuf {
-        settings_file.parent().map(PathBuf::from).unwrap_or_default().join("texture-dump")
+        let beside = std::path::absolute(settings_file).ok().and_then(|file| Some(file.parent()?.to_path_buf()));
+        // Without `APPDATA` or `HOME` the usual folder is the working folder: not a place.
+        let usual = Some(Self::default_dir()).filter(|dir| dir.is_absolute());
+        Self::texture_dump_dir_among(beside, usual, std::env::temp_dir().join(APP_DIR_NAME))
+    }
+
+    /// The first of the folders given that is a whole path outside any git repository, with
+    /// `texture-dump` in it; `last` whatever it is.
+    fn texture_dump_dir_among(beside: Option<PathBuf>, usual: Option<PathBuf>, last: PathBuf) -> PathBuf {
+        let in_repository = |dir: &PathBuf| dir.ancestors().any(|above| above.join(".git").exists());
+        [beside, usual].into_iter().flatten().find(|dir| dir.is_absolute() && !in_repository(dir)).unwrap_or(last).join(TEXTURE_DUMP_DIR_NAME)
     }
 
     /// Reads the default path. A missing or unreadable file gives the defaults.
@@ -223,6 +250,7 @@ impl Settings {
         self.audio.sanitize();
         self.input.sanitize();
         self.vr.sanitize();
+        self.play.sanitize();
     }
 }
 
@@ -337,6 +365,11 @@ pub enum AspectRatio {
     #[default]
     #[serde(rename = "auto")]
     Auto,
+    /// The console's other shape: the game lays its screens out 608 units wide for it.
+    #[serde(rename = "4:3")]
+    Standard4x3,
+    #[serde(rename = "16:10")]
+    Wide16x10,
     #[serde(rename = "16:9")]
     Wide16x9,
     #[serde(rename = "21:9")]
@@ -349,8 +382,10 @@ pub enum AspectRatio {
 }
 
 impl AspectRatio {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Auto,
+        Self::Standard4x3,
+        Self::Wide16x10,
         Self::Wide16x9,
         Self::Ultrawide21x9,
         Self::SuperUltrawide32x9,
@@ -360,6 +395,8 @@ impl AspectRatio {
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
+            Self::Standard4x3 => "4:3",
+            Self::Wide16x10 => "16:10",
             Self::Wide16x9 => "16:9",
             Self::Ultrawide21x9 => "21:9",
             Self::SuperUltrawide32x9 => "32:9",
@@ -391,6 +428,60 @@ impl HudPlacement {
     }
 }
 
+/// How finely the picture's colours are kept on their way to the screen while HDR is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+pub enum ColorDepth {
+    /// 8 bits a channel, as the console's picture has: the picture is the console's bit for bit.
+    #[default]
+    #[serde(rename = "8")]
+    Eight,
+    /// The picture is drawn with 16 bits a channel and shown with 10, where the screen takes
+    /// them (8, dithered, where it does not): no steps in smooth skies and glows.
+    #[serde(rename = "10")]
+    Ten,
+}
+
+impl ColorDepth {
+    pub const ALL: [Self; 2] = [Self::Eight, Self::Ten];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Eight => "8-bit",
+            Self::Ten => "10-bit",
+        }
+    }
+}
+
+/// The file has `"8"` or `"10"`; the plain numbers are taken too, and anything else is 8.
+impl<'de> Deserialize<'de> for ColorDepth {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Either;
+        impl serde::de::Visitor<'_> for Either {
+            type Value = ColorDepth;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("8 or 10")
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, bits: i64) -> Result<ColorDepth, E> {
+                Ok(if bits == 10 { ColorDepth::Ten } else { ColorDepth::Eight })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<ColorDepth, E> {
+                Ok(if word.trim() == "10" { ColorDepth::Ten } else { ColorDepth::Eight })
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
+/// The HDR settings' ranges: paper white and peak brightness in nits, the black level and the
+/// glow strength in their own steps.
+pub const HDR_PAPER_WHITE: (u32, u32) = (80, 1000);
+pub const HDR_PEAK: (u32, u32) = (200, 4000);
+pub const HDR_BLACK_LEVEL: (i32, i32) = (-50, 50);
+pub const HDR_GLOW: (u32, u32) = (100, 400);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
@@ -411,6 +502,20 @@ pub struct DisplaySettings {
     pub custom_aspect_width: f32,
     pub custom_aspect_height: f32,
     pub hud: HudPlacement,
+    /// Show the picture in HDR, where the screen and Windows have it on.
+    pub hdr: bool,
+    /// How bright white is in HDR (the interface, a white wall in the game), in nits; 0 is as
+    /// bright as Windows shows its own windows on that screen.
+    pub hdr_paper_white: u32,
+    /// The brightest the screen can show, in nits: highlights are eased into it.
+    pub hdr_peak: u32,
+    /// Lifts (above 0) or crushes (below 0) the darkest shades in HDR, -50 to 50.
+    pub hdr_black_level: i32,
+    /// How bright the light the game adds in its 3D scenes is in HDR (glows, sparkles, flames),
+    /// in percent of what the game itself draws: 100 to 400.
+    pub hdr_glow: u32,
+    /// Without HDR: 8 or 10 bits a colour channel.
+    pub color_depth: ColorDepth,
 }
 
 impl Default for DisplaySettings {
@@ -426,15 +531,24 @@ impl Default for DisplaySettings {
             custom_aspect_width: 21.0,
             custom_aspect_height: 9.0,
             hud: HudPlacement::Centered16x9,
+            hdr: false,
+            hdr_paper_white: 0,
+            hdr_peak: 1000,
+            hdr_black_level: 0,
+            hdr_glow: 100,
+            color_depth: ColorDepth::Eight,
         }
     }
 }
 
 impl DisplaySettings {
-    /// Width divided by height of the picture, for an output surface of the given size.
+    /// Width divided by height of the picture, for an output surface of the given size: never
+    /// narrower than 4:3 ([`NARROWEST_ASPECT`]).
     pub fn aspect(&self, surface_width: u32, surface_height: u32) -> f32 {
         let value = match self.aspect_ratio {
             AspectRatio::Auto => surface_width as f32 / surface_height.max(1) as f32,
+            AspectRatio::Standard4x3 => 4.0 / 3.0,
+            AspectRatio::Wide16x10 => 16.0 / 10.0,
             AspectRatio::Wide16x9 => 16.0 / 9.0,
             // The marketing names are rounded: the panels are 64:27 and 32:9.
             AspectRatio::Ultrawide21x9 => 64.0 / 27.0,
@@ -442,7 +556,7 @@ impl DisplaySettings {
             AspectRatio::Custom => self.custom_aspect_width / self.custom_aspect_height,
         };
         if value.is_finite() && value > 0.0 {
-            value
+            value.max(NARROWEST_ASPECT)
         } else {
             NATIVE_ASPECT
         }
@@ -460,6 +574,21 @@ impl DisplaySettings {
         }
         self.custom_aspect_width = self.custom_aspect_width.min(100.0);
         self.custom_aspect_height = self.custom_aspect_height.min(100.0);
+        if self.hdr_paper_white != 0 {
+            self.hdr_paper_white = self.hdr_paper_white.clamp(HDR_PAPER_WHITE.0, HDR_PAPER_WHITE.1);
+        }
+        self.hdr_peak = self.hdr_peak.clamp(HDR_PEAK.0, HDR_PEAK.1);
+        self.hdr_black_level = self.hdr_black_level.clamp(HDR_BLACK_LEVEL.0, HDR_BLACK_LEVEL.1);
+        self.hdr_glow = self.hdr_glow.clamp(HDR_GLOW.0, HDR_GLOW.1);
+    }
+
+    /// Paper white in nits: the setting, or with 0 what Windows shows its own windows at on
+    /// the screen (`system`, where it is known), else 200.
+    pub fn paper_white(&self, system: Option<f32>) -> f32 {
+        match self.hdr_paper_white {
+            0 => system.filter(|n| n.is_finite()).map_or(200.0, |n| n.clamp(HDR_PAPER_WHITE.0 as f32, HDR_PAPER_WHITE.1 as f32)),
+            nits => nits as f32,
+        }
     }
 }
 
@@ -562,6 +691,332 @@ impl PerformanceOverlay {
     }
 }
 
+/// Whether frames wait for the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Vsync {
+    /// Frames are shown as they are drawn.
+    #[default]
+    Off,
+    /// A frame for every refresh of the screen.
+    On,
+    /// A frame for every second refresh: half the screen's rate, evenly.
+    Half,
+}
+
+impl Vsync {
+    pub const ALL: [Self; 3] = [Self::Off, Self::On, Self::Half];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::On => "On",
+            Self::Half => "Half rate",
+        }
+    }
+
+    /// Whether frames wait for the screen at all.
+    pub fn on(self) -> bool {
+        self != Self::Off
+    }
+
+    /// Refreshes of the screen a frame stays up for, when frames wait for it.
+    pub fn refreshes(self) -> Option<u32> {
+        match self {
+            Self::Off => None,
+            Self::On => Some(1),
+            Self::Half => Some(2),
+        }
+    }
+}
+
+impl From<bool> for Vsync {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
+/// Settings files from before there were three choices say `vsync = true` or `false`; a word
+/// that is none of the three reads as off.
+impl<'de> Deserialize<'de> for Vsync {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Either;
+        impl serde::de::Visitor<'_> for Either {
+            type Value = Vsync;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("\"off\", \"on\", \"half\", true or false")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, on: bool) -> Result<Vsync, E> {
+                Ok(Vsync::from(on))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Vsync, E> {
+                Ok(match word.trim().to_ascii_lowercase().as_str() {
+                    "on" | "true" => Vsync::On,
+                    "half" => Vsync::Half,
+                    _ => Vsync::Off,
+                })
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
+/// NVIDIA Reflex Low Latency: frames are started just in time for the graphics card to take
+/// them, so none wait in a queue. Used where the graphics card and its driver have it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reflex {
+    On,
+    /// On, and the graphics card kept at full clock speed while the processor is the limit.
+    Boost,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl Reflex {
+    pub const ALL: [Self; 3] = [Self::Off, Self::On, Self::Boost];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::On => "On",
+            Self::Boost => "On + Boost",
+        }
+    }
+}
+
+/// Anti-aliasing of the finished picture, beside the render target's own (MSAA).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostAa {
+    Fxaa,
+    Smaa,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl PostAa {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fxaa, Self::Smaa];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fxaa => "FXAA",
+            Self::Smaa => "SMAA",
+        }
+    }
+}
+
+/// An upscaler that works over time: the game is drawn smaller than the window, and each picture
+/// shown is made from it and the pictures before, which the upscaler follows by the motion of
+/// what they show. Each comes from its maker's kit, fetched when the game is built and used only
+/// where it is there; it is the anti-aliasing while it is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Upscaler {
+    /// AMD FidelityFX Super Resolution 3.1.
+    Fsr,
+    /// Intel Xe Super Sampling.
+    Xess,
+    /// NVIDIA Deep Learning Super Sampling, through NVIDIA Streamline (an NVIDIA RTX card).
+    Dlss,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl Upscaler {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Fsr, Self::Xess, Self::Dlss];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fsr => "AMD FSR 3.1",
+            Self::Xess => "Intel XeSS",
+            Self::Dlss => "NVIDIA DLSS",
+        }
+    }
+
+    /// The id of its kit, as `sb4 build` fetches it (`hd/kits/<id>/`).
+    pub fn kit(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Fsr => Some("fsr"),
+            Self::Xess => Some("xess"),
+            Self::Dlss => Some("dlss"),
+        }
+    }
+}
+
+/// How much smaller than the window an upscaler has the game drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpscaleQuality {
+    /// The window's own size: the upscaler only smooths edges (AMD's native AA, Intel's AA).
+    Native,
+    Balanced,
+    Performance,
+    UltraPerformance,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Quality,
+}
+
+impl UpscaleQuality {
+    pub const ALL: [Self; 5] = [Self::Native, Self::Quality, Self::Balanced, Self::Performance, Self::UltraPerformance];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native => "Native",
+            Self::Quality => "Quality (1.5x smaller)",
+            Self::Balanced => "Balanced (1.7x smaller)",
+            Self::Performance => "Performance (2x smaller)",
+            Self::UltraPerformance => "Ultra performance (3x smaller)",
+        }
+    }
+
+    /// The window's picture's size over the size the game is drawn at, across and down: the
+    /// ratios both kits name their modes by.
+    pub fn ratio(self) -> f32 {
+        match self {
+            Self::Native => 1.0,
+            Self::Quality => 1.5,
+            Self::Balanced => 1.7,
+            Self::Performance => 2.0,
+            Self::UltraPerformance => 3.0,
+        }
+    }
+}
+
+/// What the game is drawn at before it is scaled to the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InternalResolution {
+    /// The picture's own size on screen.
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "480p")]
+    P480,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "1440p")]
+    P1440,
+    #[serde(rename = "2160p")]
+    P2160,
+    #[serde(rename = "2880p")]
+    P2880,
+    #[serde(rename = "4320p")]
+    P4320,
+    /// `internal_scale` times the picture's size on screen. Last, as serde wants it so: also
+    /// what a file from before there was a choice has, and what an unknown word reads as.
+    #[default]
+    #[serde(rename = "scale", other)]
+    Scale,
+}
+
+impl InternalResolution {
+    pub const ALL: [Self; 9] =
+        [Self::Auto, Self::P480, Self::P720, Self::P1080, Self::P1440, Self::P2160, Self::P2880, Self::P4320, Self::Scale];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Same as the window",
+            Self::P480 => "480p, as on the console",
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+            Self::P1440 => "1440p",
+            Self::P2160 => "2160p",
+            Self::P2880 => "2880p",
+            Self::P4320 => "4320p",
+            Self::Scale => "A multiple of the window's",
+        }
+    }
+
+    /// The lines the picture is drawn with, for the named sizes (its width follows its shape).
+    pub fn lines(self) -> Option<u32> {
+        match self {
+            Self::Auto | Self::Scale => None,
+            // The console draws its 480 lines from 456 (`PICTURE_LINES` in the renderer).
+            Self::P480 => Some(456),
+            Self::P720 => Some(720),
+            Self::P1080 => Some(1080),
+            Self::P1440 => Some(1440),
+            Self::P2160 => Some(2160),
+            Self::P2880 => Some(2880),
+            Self::P4320 => Some(4320),
+        }
+    }
+}
+
+/// A set of graphics settings chosen together, from the fastest to the finest. Nothing is
+/// stored for it: the settings that match one show it, any other mix is "custom".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Preset {
+    Performance,
+    Balanced,
+    Quality,
+    Ultra,
+}
+
+impl Preset {
+    pub const ALL: [Self; 4] = [Self::Performance, Self::Balanced, Self::Quality, Self::Ultra];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "Performance",
+            Self::Balanced => "Balanced",
+            Self::Quality => "Quality",
+            Self::Ultra => "Ultra",
+        }
+    }
+
+    /// Internal resolution (and its multiple, for `scale`), MSAA, the picture's anti-aliasing,
+    /// anisotropic filtering and HD textures.
+    fn values(self) -> (InternalResolution, f32, u8, PostAa, u8, bool) {
+        match self {
+            Self::Performance => (InternalResolution::Auto, 1.0, 1, PostAa::Fxaa, 4, false),
+            Self::Balanced => (InternalResolution::Auto, 1.0, 2, PostAa::Off, 8, true),
+            Self::Quality => (InternalResolution::Auto, 1.0, 4, PostAa::Off, 16, true),
+            Self::Ultra => (InternalResolution::Scale, 2.0, 8, PostAa::Off, 16, true),
+        }
+    }
+
+    /// Puts this preset's values into `graphics`; everything else in it stays.
+    pub fn apply(self, graphics: &mut GraphicsSettings) {
+        let (resolution, scale, msaa, post_aa, anisotropy, hd) = self.values();
+        graphics.internal_resolution = resolution;
+        graphics.internal_scale = scale;
+        graphics.msaa = msaa;
+        graphics.post_aa = post_aa;
+        graphics.anisotropy = anisotropy;
+        graphics.hd_textures = hd;
+    }
+
+    /// The preset `graphics` is, if it is one. (The window's size once over is the window's size.)
+    pub fn of(graphics: &GraphicsSettings) -> Option<Preset> {
+        let size = |resolution: InternalResolution, scale: f32| match resolution {
+            InternalResolution::Scale if scale == 1.0 => (InternalResolution::Auto, 1.0),
+            InternalResolution::Scale => (resolution, scale),
+            other => (other, 1.0),
+        };
+        let now = (size(graphics.internal_resolution, graphics.internal_scale), graphics.msaa, graphics.post_aa, graphics.anisotropy, graphics.hd_textures);
+        Self::ALL.into_iter().find(|preset| {
+            let (resolution, scale, msaa, post_aa, anisotropy, hd) = preset.values();
+            (size(resolution, scale), msaa, post_aa, anisotropy, hd) == now
+        })
+    }
+}
+
 /// MSAA sample counts the runtime accepts.
 pub const MSAA_LEVELS: [u8; 4] = [1, 2, 4, 8];
 /// Anisotropic filtering levels the runtime accepts.
@@ -575,11 +1030,31 @@ pub struct GraphicsSettings {
     pub framerate_cap: FramerateCap,
     /// Frames per second, used when `framerate_cap` is `custom`.
     pub framerate_custom: u32,
-    pub vsync: bool,
-    /// Internal resolution as a multiple of the output resolution (0.5 to 8.0).
+    pub vsync: Vsync,
+    /// What the game is drawn at: the window's size, a named size, or `internal_scale` times
+    /// the window's.
+    pub internal_resolution: InternalResolution,
+    /// Internal resolution as a multiple of the output resolution (0.5 to 8.0), with
+    /// `internal_resolution = "scale"`.
     pub internal_scale: f32,
     /// MSAA samples: 1 (off), 2, 4 or 8.
     pub msaa: u8,
+    /// Anti-aliasing of the finished picture: off, FXAA or SMAA.
+    pub post_aa: PostAa,
+    /// Sharpening of the picture shown, 0 (none) to 100.
+    pub sharpening: u32,
+    /// Mix each line of the picture shown with the line above, as the console's own picture
+    /// is (its copy filter): softer, by a console line however fine the picture is drawn.
+    pub console_line_blend: bool,
+    /// The graphics card to draw with, by the name it gives itself; empty: the fastest there is.
+    pub gpu: String,
+    /// NVIDIA Reflex Low Latency, where the graphics card has it.
+    pub reflex: Reflex,
+    /// An upscaler that works over time, where its kit is there, and how much smaller it has
+    /// the game drawn. While one is on it decides the internal resolution and is the
+    /// anti-aliasing: MSAA, FXAA and SMAA are left off.
+    pub upscaler: Upscaler,
+    pub upscale_quality: UpscaleQuality,
     /// Anisotropic filtering: 1 (off), 2, 4, 8 or 16.
     pub anisotropy: u8,
     pub texture_filter: TextureFilter,
@@ -608,9 +1083,17 @@ impl Default for GraphicsSettings {
         Self {
             framerate_cap: FramerateCap::Uncapped,
             framerate_custom: 144,
-            vsync: false,
+            vsync: Vsync::Off,
+            internal_resolution: InternalResolution::Scale,
             internal_scale: 1.0,
             msaa: 4,
+            post_aa: PostAa::Off,
+            sharpening: 0,
+            console_line_blend: false,
+            gpu: String::new(),
+            reflex: Reflex::Off,
+            upscaler: Upscaler::Off,
+            upscale_quality: UpscaleQuality::Quality,
             anisotropy: 16,
             texture_filter: TextureFilter::Game,
             hd_textures: true,
@@ -633,6 +1116,16 @@ impl GraphicsSettings {
         }
     }
 
+    /// The internal resolution as the renderer takes it: a multiple of the picture's size on
+    /// screen, and for a named size the lines to draw the picture with in place of it.
+    pub fn internal(&self) -> (f32, Option<u32>) {
+        match self.internal_resolution {
+            InternalResolution::Scale => (self.internal_scale, None),
+            InternalResolution::Auto => (1.0, None),
+            named => (1.0, named.lines()),
+        }
+    }
+
     fn sanitize(&mut self) {
         self.framerate_custom = self.framerate_custom.clamp(20, 1000);
         if !self.internal_scale.is_finite() {
@@ -640,6 +1133,7 @@ impl GraphicsSettings {
         }
         self.internal_scale = self.internal_scale.clamp(0.5, MAX_INTERNAL_SCALE);
         self.msaa = nearest_level(self.msaa, &MSAA_LEVELS);
+        self.sharpening = self.sharpening.min(100);
         self.anisotropy = nearest_level(self.anisotropy, &ANISOTROPY_LEVELS);
     }
 }
@@ -709,8 +1203,11 @@ impl AudioSettings {
 #[serde(rename_all = "snake_case")]
 pub enum PointerSource {
     Mouse,
+    /// The gamepad: its right stick, and turning it or its touchpad if it has them (see
+    /// [`InputSettings::motion_pointer`]). Called `right_stick` in the file, as before the
+    /// gamepad could point any other way.
     RightStick,
-    /// The mouse or the gamepad's right stick, whichever moved last. Last, as serde wants it
+    /// The mouse or the gamepad, whichever moved last. Last, as serde wants it
     /// so: also what any word the file has here that is not known reads as.
     #[default]
     #[serde(other)]
@@ -724,7 +1221,7 @@ impl PointerSource {
         match self {
             Self::Auto => "Automatic",
             Self::Mouse => "Mouse",
-            Self::RightStick => "Right stick",
+            Self::RightStick => "Gamepad",
         }
     }
 }
@@ -859,6 +1356,19 @@ pub struct InputSettings {
     pub trigger_threshold: f32,
     /// The stick moves the pointer the other way up and down: pushed up, the pointer goes down.
     pub invert_pointer: bool,
+    /// Turning a gamepad that feels its turns (a PlayStation or Switch pad) moves the pointer
+    /// as turning the Wii Remote did, while the gamepad points.
+    pub motion_pointer: bool,
+    /// How far a turn moves the pointer, as a multiplier (0.25 to 4.0); at 1 a turn of 35
+    /// degrees crosses the picture.
+    pub motion_speed: f32,
+    /// A finger drawn across a gamepad's touchpad drags the pointer, while the gamepad points.
+    pub touchpad_pointer: bool,
+    /// A sharp shake of a gamepad that feels it is the Wii Remote's shake.
+    pub motion_shake: bool,
+    /// Tilting a gamepad that feels which way is up tilts the Wii Remote, for the Star Ball
+    /// and Fluzzard (the stick still does too).
+    pub motion_tilt: bool,
     /// The gamepad shakes when the game runs the Wii Remote's motor.
     pub rumble: bool,
     /// How hard it shakes, 0.1 to 1.0.
@@ -870,6 +1380,10 @@ pub struct InputSettings {
     pub keyboard: Bindings<InputBind>,
     /// Gamepad bindings for each action.
     pub gamepad: Bindings<GamepadBind>,
+    /// Held to fast-forward the game (not a Wii Remote action, so not in the tables above):
+    /// a key or mouse button, and a gamepad input.
+    pub fast_forward_key: Bound<InputBind>,
+    pub fast_forward_button: Bound<GamepadBind>,
 }
 
 impl InputSettings {
@@ -894,11 +1408,18 @@ impl Default for InputSettings {
             pointer_deadzone: Self::STICK_DEADZONE,
             trigger_threshold: Self::TRIGGER_THRESHOLD,
             invert_pointer: false,
+            motion_pointer: true,
+            motion_speed: 1.0,
+            touchpad_pointer: true,
+            motion_shake: true,
+            motion_tilt: true,
             rumble: true,
             rumble_strength: 1.0,
             co_star: CoStar::Off,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
+            fast_forward_key: Bound(Some(InputBind::Key(Key::Backquote))),
+            fast_forward_button: Bound(None),
         }
     }
 }
@@ -917,6 +1438,20 @@ impl InputSettings {
         self.pointer_deadzone = fix(self.pointer_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
         self.trigger_threshold = fix(self.trigger_threshold, 0.05, 0.95, Self::TRIGGER_THRESHOLD);
         self.rumble_strength = fix(self.rumble_strength, 0.1, 1.0, 1.0);
+        self.motion_speed = fix(self.motion_speed, 0.25, 4.0, 1.0);
+        self.keep_fast_forward_apart();
+    }
+
+    /// One input does one thing: a fast-forward input that an action has as well (a file from
+    /// before fast-forward, whose player had bound its default key; a page put back to its
+    /// defaults) is given up, and the action keeps it.
+    pub fn keep_fast_forward_apart(&mut self) {
+        if self.fast_forward_key.0.is_some_and(|key| self.keyboard.user_of(key).is_some()) {
+            self.fast_forward_key.0 = None;
+        }
+        if self.fast_forward_button.0.is_some_and(|button| self.gamepad.user_of(button).is_some()) {
+            self.fast_forward_button.0 = None;
+        }
     }
 
     /// Brings what a version 1 file held up to date. Whatever still has version 1's default
@@ -1309,6 +1844,134 @@ impl Default for UpdateSettings {
 mod tests {
     use super::*;
 
+    #[test]
+    fn vsync_reads_the_old_switch_and_the_three_choices() {
+        let vsync = |text: &str| Settings::from_toml(&format!("[graphics]\nvsync = {text}\n")).unwrap().graphics.vsync;
+        // Files from before there were three choices.
+        assert_eq!(vsync("true"), Vsync::On);
+        assert_eq!(vsync("false"), Vsync::Off);
+        assert_eq!(vsync("\"on\""), Vsync::On);
+        assert_eq!(vsync("\"half\""), Vsync::Half);
+        assert_eq!(vsync("\"off\""), Vsync::Off);
+        assert_eq!(vsync("\"sometimes\""), Vsync::Off, "an unknown word is off");
+        assert_eq!(Settings::from_toml("").unwrap().graphics.vsync, Vsync::Off);
+        // Written as a word, and read back as it was.
+        let mut s = Settings::default();
+        s.graphics.vsync = Vsync::Half;
+        let text = s.to_toml().unwrap();
+        assert!(text.contains("vsync = \"half\""), "{text}");
+        assert_eq!(Settings::from_toml(&text).unwrap().graphics.vsync, Vsync::Half);
+        assert_eq!((Vsync::Off.refreshes(), Vsync::On.refreshes(), Vsync::Half.refreshes()), (None, Some(1), Some(2)));
+    }
+
+    #[test]
+    fn the_colour_depth_is_a_word_or_a_number() {
+        let depth = |text: &str| Settings::from_toml(&format!("[display]\ncolor_depth = {text}\n")).unwrap().display.color_depth;
+        assert_eq!(depth("\"10\""), ColorDepth::Ten);
+        assert_eq!(depth("10"), ColorDepth::Ten);
+        assert_eq!(depth("\"8\""), ColorDepth::Eight);
+        assert_eq!(depth("8"), ColorDepth::Eight);
+        assert_eq!(depth("12"), ColorDepth::Eight);
+        assert_eq!(Settings::default().display.color_depth, ColorDepth::Eight);
+        let mut s = Settings::default();
+        s.display.color_depth = ColorDepth::Ten;
+        assert_eq!(Settings::from_toml(&s.to_toml().unwrap()).unwrap().display.color_depth, ColorDepth::Ten);
+    }
+
+    #[test]
+    fn hdr_settings_are_kept_in_range_and_automatic_paper_white_follows_the_system() {
+        let s = Settings::from_toml("[display]\nhdr = true\nhdr_paper_white = 20\nhdr_peak = 90000\nhdr_black_level = -400\nhdr_glow = 5\n").unwrap();
+        let d = &s.display;
+        assert!(d.hdr);
+        assert_eq!((d.hdr_paper_white, d.hdr_peak, d.hdr_black_level, d.hdr_glow), (HDR_PAPER_WHITE.0, HDR_PEAK.1, HDR_BLACK_LEVEL.0, HDR_GLOW.0));
+        // 0 is "automatic", and stays so: as bright as the system shows SDR, where it says.
+        let auto = DisplaySettings::default();
+        assert_eq!((auto.hdr, auto.hdr_paper_white), (false, 0));
+        assert_eq!(auto.paper_white(Some(480.0)), 480.0);
+        assert_eq!(auto.paper_white(None), 200.0);
+        assert_eq!(auto.paper_white(Some(f32::NAN)), 200.0);
+        assert_eq!(auto.paper_white(Some(5000.0)), HDR_PAPER_WHITE.1 as f32);
+        let set = DisplaySettings { hdr_paper_white: 250, ..DisplaySettings::default() };
+        assert_eq!(set.paper_white(Some(480.0)), 250.0);
+    }
+
+    #[test]
+    fn presets_are_the_settings_they_set() {
+        // A new settings file is the Quality preset.
+        let mut g = GraphicsSettings::default();
+        assert_eq!(Preset::of(&g), Some(Preset::Quality));
+        for preset in Preset::ALL {
+            preset.apply(&mut g);
+            assert_eq!(Preset::of(&g), Some(preset));
+        }
+        // Anything else is no preset; what a preset does not set does not matter.
+        g.msaa = 2;
+        assert_eq!(Preset::of(&g), None);
+        Preset::Performance.apply(&mut g);
+        g.vsync = Vsync::Half;
+        g.sharpening = 40;
+        assert_eq!(Preset::of(&g), Some(Preset::Performance));
+        assert_eq!((g.msaa, g.post_aa, g.hd_textures), (1, PostAa::Fxaa, false));
+        // The window's size once over is the window's size.
+        Preset::Quality.apply(&mut g);
+        g.internal_resolution = InternalResolution::Scale;
+        g.internal_scale = 1.0;
+        assert_eq!(Preset::of(&g), Some(Preset::Quality));
+        g.internal_scale = 1.5;
+        assert_eq!(Preset::of(&g), None);
+    }
+
+    #[test]
+    fn an_upscaler_and_its_quality_round_trip_and_unknown_words_read_as_off() {
+        let read = |text: &str| Settings::from_toml(&format!("[graphics]\n{text}\n")).unwrap().graphics;
+        assert_eq!(read("").upscaler, Upscaler::Off, "a file from before there were upscalers");
+        assert_eq!(read("").upscale_quality, UpscaleQuality::Quality);
+        assert_eq!(read("upscaler = \"fsr\"").upscaler, Upscaler::Fsr);
+        assert_eq!(read("upscaler = \"dlss\"").upscaler, Upscaler::Dlss);
+        assert_eq!(read("upscaler = \"metalfx\"").upscaler, Upscaler::Off, "one there is no kit for");
+        assert_eq!(read("upscale_quality = \"ultra_performance\"").upscale_quality, UpscaleQuality::UltraPerformance);
+        assert_eq!(read("upscale_quality = \"best\"").upscale_quality, UpscaleQuality::Quality);
+        for (upscaler, quality) in Upscaler::ALL.into_iter().zip(UpscaleQuality::ALL.into_iter().cycle()) {
+            let mut s = Settings::default();
+            (s.graphics.upscaler, s.graphics.upscale_quality) = (upscaler, quality);
+            let back = Settings::from_toml(&s.to_toml().unwrap()).unwrap().graphics;
+            assert_eq!((back.upscaler, back.upscale_quality), (upscaler, quality));
+        }
+        assert!(UpscaleQuality::ALL.windows(2).all(|w| w[0].ratio() < w[1].ratio()), "listed from the finest");
+    }
+
+    #[test]
+    fn the_internal_resolution_is_a_multiple_or_a_number_of_lines() {
+        let mut g = GraphicsSettings { internal_scale: 2.5, ..GraphicsSettings::default() };
+        assert_eq!(g.internal(), (2.5, None), "a file from before there was a choice");
+        g.internal_resolution = InternalResolution::Auto;
+        assert_eq!(g.internal(), (1.0, None));
+        g.internal_resolution = InternalResolution::P1440;
+        assert_eq!(g.internal(), (1.0, Some(1440)));
+        let read = |text: &str| Settings::from_toml(&format!("[graphics]\ninternal_resolution = \"{text}\"\n")).unwrap().graphics.internal_resolution;
+        assert_eq!(read("2160p"), InternalResolution::P2160);
+        assert_eq!(read("auto"), InternalResolution::Auto);
+        assert_eq!(read("scale"), InternalResolution::Scale);
+        assert_eq!(read("999p"), InternalResolution::Scale, "an unknown size is the multiple");
+        for size in InternalResolution::ALL {
+            let mut s = Settings::default();
+            s.graphics.internal_resolution = size;
+            assert_eq!(Settings::from_toml(&s.to_toml().unwrap()).unwrap().graphics.internal_resolution, size);
+        }
+    }
+
+    #[test]
+    fn the_picture_options_load_and_are_kept_in_range() {
+        let s = Settings::from_toml("[graphics]\npost_aa = \"smaa\"\nsharpening = 250\ngpu = \"Some Card\"\n[display]\naspect_ratio = \"4:3\"\n").unwrap();
+        assert_eq!((s.graphics.post_aa, s.graphics.sharpening, s.graphics.gpu.as_str()), (PostAa::Smaa, 100, "Some Card"));
+        assert!((s.display.aspect(1920, 1080) - 4.0 / 3.0).abs() < 1e-6);
+        let s = Settings::from_toml("[graphics]\npost_aa = \"txaa\"\n[display]\naspect_ratio = \"16:10\"\n").unwrap();
+        assert_eq!(s.graphics.post_aa, PostAa::Off, "an unknown kind is off");
+        assert!((s.display.aspect(1920, 1080) - 1.6).abs() < 1e-6);
+        let d = GraphicsSettings::default();
+        assert_eq!((d.post_aa, d.sharpening, d.gpu.as_str()), (PostAa::Off, 0, ""));
+    }
+
     fn temp_file(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("sb4-settings-test-{}-{}", std::process::id(), name));
@@ -1333,7 +1996,7 @@ mod tests {
         s.display.hud = HudPlacement::Edges;
         s.graphics.framerate_cap = FramerateCap::Custom;
         s.graphics.framerate_custom = 240;
-        s.graphics.vsync = true;
+        s.graphics.vsync = Vsync::On;
         s.graphics.internal_scale = 2.5;
         s.graphics.msaa = 8;
         s.graphics.anisotropy = 4;
@@ -1383,6 +2046,27 @@ mod tests {
             let s = Settings::from_toml(&format!("[input]\nrumble_strength = {text}\n")).unwrap();
             assert_eq!(s.input.rumble_strength, strength, "{text}");
         }
+    }
+
+    #[test]
+    fn a_gamepad_points_and_shakes_by_motion_unless_the_file_says_otherwise() {
+        let s = Settings::from_toml("").unwrap();
+        let i = &s.input;
+        assert_eq!((i.motion_pointer, i.motion_speed, i.touchpad_pointer, i.motion_shake, i.motion_tilt), (true, 1.0, true, true, true));
+        let s = Settings::from_toml("[input]\nmotion_pointer = false\nmotion_speed = 2.5\ntouchpad_pointer = false\nmotion_shake = false\nmotion_tilt = false\n").unwrap();
+        let i = &s.input;
+        assert_eq!((i.motion_pointer, i.motion_speed, i.touchpad_pointer, i.motion_shake, i.motion_tilt), (false, 2.5, false, false, false));
+        for (text, speed) in [("9.0", 4.0), ("0.0", 0.25), ("nan", 1.0)] {
+            let s = Settings::from_toml(&format!("[input]\nmotion_speed = {text}\n")).unwrap();
+            assert_eq!(s.input.motion_speed, speed, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_consoles_line_blending_is_off_unless_the_file_turns_it_on() {
+        assert!(!Settings::default().graphics.console_line_blend);
+        let s = Settings::from_toml("[graphics]\nconsole_line_blend = true\n").unwrap();
+        assert!(s.graphics.console_line_blend);
     }
 
     #[test]
@@ -1652,6 +2336,38 @@ mod tests {
         assert_eq!(on_disk.graphics.texture_pack_folder, None);
         // The dump folder is beside the settings file, wherever that is.
         assert_eq!(Settings::texture_dump_dir(Path::new(r"C:\Users\me\AppData\Roaming\sb4-recomp\settings.toml")), PathBuf::from(r"C:\Users\me\AppData\Roaming\sb4-recomp\texture-dump"));
+    }
+
+    #[test]
+    fn dumped_textures_never_go_into_a_repository_or_the_working_folder() {
+        // A checkout (it has `.git`) with a settings file somewhere inside it, the usual
+        // settings folder, and a last resort.
+        let root = temp_file("dump-dir");
+        let _ = std::fs::remove_dir_all(&root);
+        let (checkout, usual, last) = (root.join("checkout"), root.join("usual"), root.join("last"));
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::create_dir_all(checkout.join("game")).unwrap();
+        let among = Settings::texture_dump_dir_among;
+        // Beside the settings file, where that is not in a repository.
+        assert_eq!(among(Some(root.join("mine")), Some(usual.clone()), last.clone()), root.join("mine").join("texture-dump"));
+        // A settings file in a checkout, at its top or deeper: the usual folder instead.
+        for inside in [checkout.clone(), checkout.join("game")] {
+            assert_eq!(among(Some(inside), Some(usual.clone()), last.clone()), usual.join("texture-dump"));
+        }
+        // No usual folder (no `APPDATA`, no `HOME`), or one that is itself in a checkout: the
+        // last resort. A path that is not whole is never used: it would be the working folder.
+        assert_eq!(among(Some(checkout.clone()), None, last.clone()), last.join("texture-dump"));
+        assert_eq!(among(Some(checkout.clone()), Some(checkout.join("game")), last.clone()), last.join("texture-dump"));
+        assert_eq!(among(Some(PathBuf::from("settings")), Some(PathBuf::from(".")), last.clone()), last.join("texture-dump"));
+        assert_eq!(among(None, None, last.clone()), last.join("texture-dump"));
+        // A settings file named from the working folder is found where it really is: these
+        // tests run inside the project's own repository, so its dump goes elsewhere.
+        let named = Settings::texture_dump_dir(Path::new("test-settings.toml"));
+        assert!(named.is_absolute() && named.ends_with("texture-dump"));
+        if std::env::current_dir().is_ok_and(|here| here.ancestors().any(|above| above.join(".git").exists())) {
+            assert!(!named.starts_with(std::env::current_dir().unwrap()), "{}", named.display());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1935,6 +2651,14 @@ mod tests {
         s.display.custom_aspect_width = 4.0;
         s.display.custom_aspect_height = 3.0;
         assert!((s.display.aspect(1920, 1080) - 4.0 / 3.0).abs() < 1e-6);
+        // Nothing narrower than 4:3: a screen on its side, or a custom 9:16, gets the 4:3
+        // picture with bars above and below.
+        s.display.custom_aspect_width = 9.0;
+        s.display.custom_aspect_height = 16.0;
+        assert!((s.display.aspect(1920, 1080) - 4.0 / 3.0).abs() < 1e-6);
+        s.display.aspect_ratio = AspectRatio::Auto;
+        assert!((s.display.aspect(1080, 1920) - 4.0 / 3.0).abs() < 1e-6);
+        assert!((s.display.aspect(1280, 1024) - 4.0 / 3.0).abs() < 1e-6, "5:4");
 
         assert!((s.audio.music_gain() - 0.8).abs() < 1e-6);
     }
@@ -1950,7 +2674,7 @@ mod tests {
         after.game.common_key = None;
         // Meanwhile the launcher wrote other things to the file.
         let mut on_disk = before.clone();
-        on_disk.graphics.vsync = !before.graphics.vsync;
+        on_disk.graphics.vsync = Vsync::from(!before.graphics.vsync.on());
         on_disk.vr.screen_width = 6.5;
         on_disk.launcher.mute_music = !before.launcher.mute_music;
         on_disk.input.keyboard.set(Action::B, Some(InputBind::Key(Key::KeyQ)));

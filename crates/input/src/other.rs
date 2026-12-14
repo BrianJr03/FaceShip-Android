@@ -8,6 +8,9 @@ use sb4_settings::{PadAxis, PadButton, PadKind};
 
 pub struct Others {
     gilrs: Option<Gilrs>,
+    /// The names the pads are known by: a second pad of one make is "… (2)", as SDL's are, so
+    /// the second player's is known apart from the first player's.
+    names: crate::PadNames<gilrs::GamepadId>,
 }
 
 const BUTTONS: [(PadButton, Button); 17] = [
@@ -40,7 +43,7 @@ impl Others {
                 None
             }
         };
-        Self { gilrs }
+        Self { gilrs, names: crate::PadNames::default() }
     }
 
     /// Adds to `out` every connected gamepad that XInput does not already give. With
@@ -50,7 +53,8 @@ impl Others {
         let Some(gilrs) = self.gilrs.as_mut() else { return };
         // The pads' state is brought up to date by taking the events.
         while gilrs.next_event().is_some() {}
-        for (_, gamepad) in gilrs.gamepads() {
+        self.names.keep(|id| gilrs.connected_gamepad(id).is_some());
+        for (id, gamepad) in gilrs.gamepads() {
             let kind = PadKind::detect(gamepad.vendor_id(), gamepad.name());
             // Sony's and Nintendo's own pads are never XInput's. Another maker's pad with the
             // Switch's layout may be (in its XInput mode), whatever it calls itself.
@@ -82,7 +86,7 @@ impl Others {
                 let pulled = gamepad.button_data(button).map_or(0.0, |d| d.value());
                 pad.set_axis(to, pulled.max(gamepad.value(axis)).clamp(0.0, 1.0));
             }
-            out.push(Connected { pad, kind, name: gamepad.name().to_string() });
+            out.push(Connected { pad, kind, name: self.names.name(id, gamepad.name()), motion: None });
         }
     }
 }

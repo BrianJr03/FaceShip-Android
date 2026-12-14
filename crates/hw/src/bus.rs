@@ -10,13 +10,13 @@ use crate::ipc::Ipc;
 use crate::irq::cause;
 use crate::timers::Event;
 use crate::{Machine, log_at};
+use sb4_runtime::clock;
 use sb4_runtime::mem::Hardware;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
-/// One video field at 59.94 Hz.
-pub const FIELD_PERIOD: Duration = Duration::from_nanos(16_683_350);
+/// One video field at 59.94 Hz, in nanoseconds of the guest's clock.
+pub const FIELD_NANOS: u64 = 16_683_350;
 const LINES_PER_FIELD: u32 = 263;
 
 /// A block of big-endian registers addressed by byte.
@@ -39,7 +39,8 @@ impl<const N: usize> Regs<N> {
 pub struct Vi {
     regs: Regs<0x80>,
     odd_field: bool,
-    field_start: Instant,
+    /// The guest time the field being shown started at.
+    field_start: u64,
 }
 
 impl Vi {
@@ -48,7 +49,7 @@ impl Vi {
     const ENABLE: u32 = 1 << 28;
 
     fn new() -> Vi {
-        Vi { regs: Regs([0; 0x80]), odd_field: false, field_start: Instant::now() }
+        Vi { regs: Regs([0; 0x80]), odd_field: false, field_start: clock::now() }
     }
 
     fn interrupt_line(&self) -> bool {
@@ -59,8 +60,8 @@ impl Vi {
     }
 
     fn current_line(&self) -> u32 {
-        let elapsed = self.field_start.elapsed().as_nanos() as u64;
-        let line = elapsed * LINES_PER_FIELD as u64 / FIELD_PERIOD.as_nanos() as u64;
+        let elapsed = clock::now().saturating_sub(self.field_start);
+        let line = elapsed * LINES_PER_FIELD as u64 / FIELD_NANOS;
         1 + (line as u32).min(LINES_PER_FIELD - 1)
     }
 
@@ -83,7 +84,7 @@ impl Vi {
     /// (interlaced timing) they alternate; with one (progressive) it fires every field.
     fn begin_field(&mut self) {
         self.odd_field = !self.odd_field;
-        self.field_start = Instant::now();
+        self.field_start = clock::now();
         let enabled = |vi: &Vi, i: u32| vi.regs.read(Vi::DI0 + 4 * i, 4) & Vi::ENABLE != 0;
         let which = if enabled(self, 1) && self.odd_field { 1 } else { 0 };
         if enabled(self, which) {
@@ -113,7 +114,8 @@ impl Hollywood {
 struct Ai {
     control: u32,
     regs: Regs<0x20>,
-    counting_since: Option<Instant>,
+    /// The guest time the sample counter started from.
+    counting_since: Option<u64>,
 }
 
 impl Ai {
@@ -127,7 +129,7 @@ impl Ai {
 
     fn sample_count(&self) -> u32 {
         let rate = if self.control & Ai::RATE_48K != 0 { 48_000 } else { 32_000 };
-        self.counting_since.map_or(0, |t| (t.elapsed().as_nanos() as u64 * rate / 1_000_000_000) as u32)
+        self.counting_since.map_or(0, |t| (clock::now().saturating_sub(t) as u128 * rate / 1_000_000_000) as u32)
     }
 
     fn dsp_sample_rate(&self) -> u32 {
@@ -137,7 +139,7 @@ impl Ai {
     fn write_control(&mut self, value: u32) {
         let int = self.control & Ai::INT & !value;
         if value & Ai::COUNTER_RESET != 0 || (value & Ai::PLAYING != 0 && self.control & Ai::PLAYING == 0) {
-            self.counting_since = (value & Ai::PLAYING != 0).then(Instant::now);
+            self.counting_since = (value & Ai::PLAYING != 0).then(clock::now);
         }
         if value & Ai::PLAYING == 0 {
             self.counting_since = None;
@@ -313,7 +315,6 @@ pub struct Bus {
     /// Registers with no device behind them yet, by byte address.
     plain: Mutex<HashMap<u32, u8>>,
     logged: Mutex<HashSet<(u32, bool)>>,
-    started: Instant,
     pub audio_sink: Mutex<Option<AudioSink>>,
 }
 
@@ -333,7 +334,6 @@ impl Default for Bus {
             hollywood: Mutex::new(Hollywood { irq_flags: 0, irq_mask: 0, ipc: Ipc::default(), regs: Regs([0; 0x400]) }),
             plain: Mutex::default(),
             logged: Mutex::default(),
-            started: Instant::now(),
             audio_sink: Mutex::default(),
         }
     }
@@ -348,23 +348,24 @@ impl Machine {
     }
 
     /// Called by the timer thread when the audio DMA has played out a buffer.
-    pub(crate) fn audio_frame(&self, due: Instant) {
+    pub(crate) fn audio_frame(&self, due: u64) {
         let mut dsp = self.bus.dsp.lock().unwrap();
         if dsp.audio_dma_enabled {
             self.start_audio_buffer(&mut dsp, due);
         }
     }
 
-    /// The audio DMA starts a buffer: its samples go to the host, the game is interrupted to
-    /// queue the next one, and the buffer's end is timed at the DSP's sample rate.
-    fn start_audio_buffer(&self, dsp: &mut Dsp, at: Instant) {
+    /// The audio DMA starts a buffer at the guest time `at`: its samples go to the host, the
+    /// game is interrupted to queue the next one, and the buffer's end is timed at the DSP's
+    /// sample rate.
+    fn start_audio_buffer(&self, dsp: &mut Dsp, at: u64) {
         let rate = self.bus.ai.lock().unwrap().dsp_sample_rate();
         let (address, blocks) = dsp.start_audio_buffer(at, rate);
         self.irq.set(cause::DSP, dsp.interrupt_line());
         let frames = blocks * 8;
-        let period = Duration::from_nanos(frames.max(8) as u64 * 1_000_000_000 / rate as u64);
+        let period = frames.max(8) as u64 * 1_000_000_000 / rate as u64;
         let next = at + period;
-        let now = Instant::now();
+        let now = clock::now();
         self.timers.schedule(Event::AudioFrame, if next > now { next } else { now + period });
         if let Some(sink) = self.bus.audio_sink.lock().unwrap().as_mut() {
             // Big-endian stereo samples, right channel first.
@@ -397,7 +398,7 @@ impl Machine {
         };
         if changed {
             if dsp.audio_dma_enabled {
-                self.start_audio_buffer(&mut dsp, Instant::now());
+                self.start_audio_buffer(&mut dsp, clock::now());
             } else {
                 self.timers.cancel(Event::AudioFrame);
             }
@@ -494,7 +495,7 @@ impl Machine {
             0x04 => hw.ipc.ctrl(),
             0x08 => hw.ipc.arm_msg,
             // Free-running timer at 1/128 of the bus clock.
-            0x10 => (self.bus.started.elapsed().as_nanos() as u64 * 1_898_437 / 1_000_000_000) as u32,
+            0x10 => (clock::now() as u128 * 1_898_437 / 1_000_000_000) as u32,
             0x30 => hw.irq_flags,
             0x34 => hw.irq_mask,
             0x214 => 0x11, // chip version

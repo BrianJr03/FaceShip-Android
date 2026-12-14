@@ -125,6 +125,8 @@ pub struct State {
     pub checks: GameChecks,
     pub monitors: Vec<Monitor>,
     pub audio_devices: Vec<String>,
+    /// The graphics cards the game could draw with, by name (those Vulkan lists).
+    pub gpus: Vec<String>,
     pub popup: Option<Popup>,
     /// The item picked from a drop-down list, waiting for the control that opened it.
     pub popup_result: Option<(Id, usize)>,
@@ -144,6 +146,10 @@ pub struct State {
     pub texture_pack_files: Option<(PathBuf, usize)>,
     /// A count being made on its own thread: a large pack has thousands of files.
     texture_pack_count: Option<(PathBuf, Receiver<usize>)>,
+    /// Where the game writes dumped textures (see `Settings::texture_dump_dir`).
+    pub texture_dump: PathBuf,
+    /// The folder `sb4 build` fetched the upscaler kits into, if it has.
+    pub kits: Option<PathBuf>,
     /// The look is being read from the game files right now.
     pub look_loading: bool,
     /// When the screen last changed, for the transition.
@@ -175,6 +181,8 @@ pub struct State {
     pub game_running: bool,
     // Requests the app shell acts on after drawing.
     pub want_play: bool,
+    /// The Display page's Calibrate HDR button was pressed: the game is to show the calibration.
+    pub calibrate_hdr: bool,
     /// Bring the running game's window to the front.
     pub want_show_game: bool,
     pub want_quit: bool,
@@ -236,6 +244,17 @@ pub fn find_hd_pack(launcher_dir: &std::path::Path) -> Option<PathBuf> {
         .find(|dir| sb4_hd::is_complete(dir))
 }
 
+/// The upscaler kits' folder, as the game finds it: `hd/kits` beside the launcher (and the game),
+/// else in the development checkout it was built in.
+pub fn find_kits(launcher_dir: &std::path::Path) -> Option<PathBuf> {
+    let checkout = launcher_dir.parent().and_then(|target| target.parent());
+    [Some(launcher_dir), checkout]
+        .into_iter()
+        .flatten()
+        .map(sb4_hd::kits_dir_in_checkout)
+        .find(|dir| dir.is_dir())
+}
+
 /// In a development checkout, the folder the tools extract the disc into (`extracted/` at the
 /// checkout root), when it holds a usable game. Lets a first run start with the game's look
 /// without anyone having to browse for the folder.
@@ -262,6 +281,7 @@ impl State {
         let game_exe = find_game_exe(&exe_dir);
         let disk_modified = modified(&settings_path);
         let updates = crate::updates::Updates::new(&settings_path);
+        let texture_dump = Settings::texture_dump_dir(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
             saved: settings.clone(),
@@ -289,6 +309,7 @@ impl State {
             want_track: None,
             monitors: crate::monitors::enumerate(),
             audio_devices: Vec::new(),
+            gpus: Vec::new(),
             popup: None,
             popup_result: None,
             modal: None,
@@ -300,10 +321,13 @@ impl State {
             hd_pack: find_hd_pack(&exe_dir),
             texture_pack_files: None,
             texture_pack_count: None,
+            texture_dump,
+            kits: find_kits(&exe_dir),
             look_loading: false,
             screen_changed: 0.0,
             game_running: false,
             want_play: false,
+            calibrate_hdr: false,
             want_show_game: false,
             want_quit: false,
             want_reload_look: false,
@@ -422,6 +446,7 @@ impl State {
         follow!(audio);
         follow!(input);
         follow!(vr);
+        follow!(play);
         // Of the launcher's own table, the music switch alone is on a settings page (Audio).
         follow!(launcher.mute_music);
         took
@@ -464,6 +489,9 @@ impl State {
             self.go(Screen::Files, now);
             return None;
         }
+        // What the game's own settings menu wrote since the file was last looked at (it may
+        // have just asked to be restarted): taken in first, or the save would undo it.
+        self.take_in_disk();
         if let Err(e) = self.save() {
             self.show_modal("Couldn't save settings", vec![e.to_string()]);
             return None;
@@ -522,6 +550,7 @@ impl State {
         self.hd_pack = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().and_then(find_hd_pack));
+        self.kits = std::env::current_exe().ok().and_then(|p| p.parent().and_then(find_kits));
     }
 
     /// Draws the launcher's pictures from the HD texture pack, when there is one.
@@ -667,6 +696,7 @@ impl State {
             started: now,
             armed: false,
             fresh: true,
+            fast_forward: false,
         });
     }
 }

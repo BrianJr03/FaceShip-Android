@@ -96,6 +96,7 @@ mod tests {
             width: 8,
             height: 8,
             filter: Default::default(),
+            detail: Default::default(),
         })
     }
 
@@ -121,6 +122,7 @@ mod tests {
             state: RenderState::default(),
             textures,
             geometry: 0,
+            six_bits: false,
         })
     }
 

@@ -9,3 +9,7 @@ sb4-disc = { path = "../../crates/disc" }
 sb4-dol = { path = "../../crates/dol" }
 sb4-ppc = { path = "../../crates/ppc" }
 sb4-recomp = { path = "../../crates/recomp" }
+# SDL's release for the game's gamepads: downloaded, checked and unpacked (`src/sdl.rs`).
+miniz_oxide = "0.8"
+sha2 = "0.10"
+ureq = "3"

@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
-const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 2300.0));
+const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 3000.0));
 
 const TITLE_STREAM: &str = "AudioRes/Stream/Test_title_strm.ast";
 const WORLD_STREAM: &str = "AudioRes/Stream/Test_boss_strm.ast";
@@ -40,23 +40,31 @@ struct Harness {
 impl Harness {
     fn new(name: &str) -> Harness {
         let game = crate::assets::tests::build_test_game(&format!("click-{name}"));
+        let look = load(&GameDir::locate(&game).unwrap(), &ThemeOverrides::default());
+        Harness::with_look(game, look, true)
+    }
+
+    /// With the look read from `look` (the test folder's, or the game's own), the settings and
+    /// the game paths in the test folder `game`, which is removed afterwards.
+    fn with_look(game: PathBuf, look: crate::assets::ThemeAssets, test_tracks: bool) -> Harness {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let look = load(&GameDir::locate(&game).unwrap(), &ThemeOverrides::default());
         let mut theme = Theme::from_assets(&ctx, look).expect("the test folder has a usable look");
         // The test folder has no music tables; name its two streams as the game would.
-        theme.tracks = vec![
-            Track {
-                name: "Title Screen".into(),
-                stream: TITLE_STREAM.into(),
-                world: None,
-            },
-            Track {
-                name: "World 1".into(),
-                stream: WORLD_STREAM.into(),
-                world: Some(1),
-            },
-        ];
+        if test_tracks {
+            theme.tracks = vec![
+                Track {
+                    name: "Title Screen".into(),
+                    stream: TITLE_STREAM.into(),
+                    world: None,
+                },
+                Track {
+                    name: "World 1".into(),
+                    stream: WORLD_STREAM.into(),
+                    world: Some(1),
+                },
+            ];
+        }
         let mut harness = Harness {
             ctx,
             state: State::new(game.join("launcher").join("settings.toml")),
@@ -264,9 +272,9 @@ fn the_keys_move_through_menus_and_pages() {
     h.key(Key::ArrowDown);
     assert_eq!(h.state.row, 2);
     h.key(Key::ArrowLeft);
-    assert!(!h.state.settings.graphics.vsync);
+    assert!(!h.state.settings.graphics.vsync.on());
     h.key(Key::Enter);
-    assert!(h.state.settings.graphics.vsync);
+    assert!(h.state.settings.graphics.vsync.on());
 
     // Escape leaves the page for the menu, then the screen for Home.
     h.key(Key::Escape);
@@ -439,7 +447,7 @@ fn home_says_when_an_update_is_there() {
     assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Update v1.1.0 is available");
     assert!(h.frame(vec![]) > 0);
     assert!(crate::updates::pretend(&mut h.state.updates, "updating"));
-    assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Installing an update: step 4 of 8");
+    assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Installing an update: step 4 of 10");
     assert!(h.frame(vec![]) > 0);
     assert!(crate::updates::pretend(&mut h.state.updates, "uptodate"));
     assert!(h.state.updates.home_line(h.time).is_none(), "nothing to say when all is well");
@@ -502,7 +510,7 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.graphics.framerate_custom, before - 5);
 
     h.click(Id::new("vsync").with(1usize));
-    assert!(h.state.settings.graphics.vsync);
+    assert!(h.state.settings.graphics.vsync.on());
     h.click(Id::new("interpolation").with(0usize));
     assert!(!h.state.settings.graphics.frame_interpolation);
     h.click(Id::new("msaa").with(3usize));
@@ -580,13 +588,68 @@ fn graphics_page_controls_change_the_settings() {
 }
 
 #[test]
+fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() {
+    let mut h = Harness::new("upscaler");
+    h.state.kits = None;
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no kit, no upscaler row");
+
+    // FSR's kit fetched (whole: its stamp written last), XeSS's not.
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("fsr")).unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    std::fs::create_dir_all(kits.join("xess")).unwrap();
+    h.state.kits = Some(kits);
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
+    h.click(Id::new("upscaler").with(1usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Fsr);
+    // While it is on it is the anti-aliasing: MSAA waits.
+    let msaa = h.state.settings.graphics.msaa;
+    h.click(Id::new("msaa").with(0usize));
+    assert_eq!(h.state.settings.graphics.msaa, msaa);
+    h.click(Id::new("upscaler").with(0usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Off);
+    h.click(Id::new("msaa").with(0usize));
+    assert_eq!(h.state.settings.graphics.msaa, 1);
+}
+
+/// DLSS is offered where its kit was fetched and there is an NVIDIA card; NVIDIA is credited
+/// wherever its kit is.
+#[test]
+fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
+    let mut h = Harness::new("dlss");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("dlss")).unwrap();
+    std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    h.state.kits = Some(kits.clone());
+    h.state.gpus = vec!["AMD Radeon RX 7900 XTX".into()];
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no NVIDIA card, no DLSS");
+    h.state.gpus.push("NVIDIA GeForce RTX 4080".into());
+    h.frame(vec![]);
+    h.click(Id::new("upscaler").with(1usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Dlss);
+
+    // The credit is drawn (the launcher draws text with the game's font, as shapes of its own).
+    let mut h = updates_harness("dlss-credit", "uptodate");
+    h.state.kits = None;
+    let without = h.frame(vec![]);
+    assert_eq!(h.frame(vec![]), without);
+    h.state.kits = Some(kits);
+    assert!(h.frame(vec![]) > without, "the credit is drawn with its kit");
+}
+
+#[test]
 fn display_page_lists_and_choices_work() {
     let mut h = Harness::new("display");
     h.open_settings(Tab::Display);
 
     h.click(Id::new("window_mode").with(0usize));
     assert_eq!(h.state.settings.display.window_mode, WindowMode::Windowed);
-    h.click(Id::new("aspect").with(3usize));
+    // (The list has grown: the choice is found by what it is.)
+    let wide = AspectRatio::ALL.iter().position(|a| *a == AspectRatio::SuperUltrawide32x9).unwrap();
+    h.click(Id::new("aspect").with(wide));
     assert_eq!(
         h.state.settings.display.aspect_ratio,
         AspectRatio::SuperUltrawide32x9
@@ -597,7 +660,8 @@ fn display_page_lists_and_choices_work() {
     // The custom ratio steppers only respond when "Custom" is selected.
     h.click(Id::new("aspect_w").with(1i32));
     assert_eq!(h.state.settings.display.custom_aspect_width, 21.0);
-    h.click(Id::new("aspect").with(4usize));
+    let custom = AspectRatio::ALL.iter().position(|a| *a == AspectRatio::Custom).unwrap();
+    h.click(Id::new("aspect").with(custom));
     h.click(Id::new("aspect_w").with(1i32));
     h.click(Id::new("aspect_h").with(-1i32));
     assert_eq!(h.state.settings.display.custom_aspect_width, 22.0);
@@ -681,6 +745,14 @@ fn controls_page_binds_clears_and_resets() {
         PointerSource::RightStick
     );
 
+    // Pointing by turning the gamepad, and its shake, switch off and on.
+    assert!(h.state.settings.input.motion_pointer && h.state.settings.input.motion_shake);
+    h.click(Id::new("motion_pointer").with(0usize));
+    h.click(Id::new("motion_shake").with(0usize));
+    assert!(!h.state.settings.input.motion_pointer && !h.state.settings.input.motion_shake);
+    h.click(Id::new("motion_pointer").with(1usize));
+    assert!(h.state.settings.input.motion_pointer);
+
     // The prompt setting's list: Automatic first, then Xbox.
     assert_eq!(h.state.settings.input.prompts, sb4_settings::PromptStyle::Auto);
     h.click(Id::new("prompts"));
@@ -759,6 +831,15 @@ fn controls_page_binds_clears_and_resets() {
         h.state.settings.input.gamepad,
         Settings::default().input.gamepad
     );
+
+    // Swap A and B: the pad's bottom and right buttons change places, and back.
+    use sb4_settings::{GamepadBind, PadButton};
+    h.click(Id::new("swap_ab"));
+    assert_eq!(h.state.settings.input.gamepad.get(Action::A), Some(GamepadBind::Button(PadButton::East)));
+    assert_eq!(h.state.settings.input.gamepad.alt(Action::B), Some(GamepadBind::Button(PadButton::South)));
+    assert_eq!(h.state.settings.input.keyboard, Settings::default().input.keyboard);
+    h.click(Id::new("swap_ab"));
+    assert_eq!(h.state.settings.input.gamepad, Settings::default().input.gamepad);
 }
 
 #[test]
@@ -1354,4 +1435,533 @@ fn importing_into_a_console_that_never_played_brings_the_picture_file_along() {
     assert!(place.nand.join("title/00010000/53423445/content").is_dir());
     assert!(h.state.toast.as_ref().unwrap().0.starts_with("Your save was replaced."));
     assert!(!h.state.toast.as_ref().unwrap().0.contains("kept in the backups"), "there was nothing to keep");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Every text in full
+// ---------------------------------------------------------------------------------------------
+
+/// The game's files extracted in the checkout (git-ignored, never committed), for the tests that
+/// measure text in the game's own font: the test folder's block font is much wider than it, so
+/// text can only be measured against its room in the real one.
+fn extracted_game() -> Option<GameDir> {
+    GameDir::locate(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../extracted"))
+}
+
+/// The launcher's window sizes: its smallest, the size it opens at, and screens from 16:9 to
+/// 32:9 (the window is laid out by its narrower side, so 4:3 and 16:10 windows are laid out as
+/// the smallest one).
+const WINDOW_SIZES: [(f32, f32); 7] = [
+    (960.0, 600.0),
+    (1280.0, 800.0),
+    (1280.0, 720.0),
+    (1920.0, 1080.0),
+    (2560.0, 1080.0),
+    (3840.0, 2160.0),
+    (5120.0, 1440.0),
+];
+
+thread_local! {
+    /// Every text the watched frames drew, to make sure the sweep reached what it means to.
+    static SEEN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+
+/// A line of text that was not shown in full.
+#[derive(Clone, Debug)]
+struct Short {
+    place: String,
+    what: String,
+    text: String,
+    /// Width needed and width there was, at scale 1.
+    needed: f32,
+    room: f32,
+    site: String,
+    allowed: bool,
+}
+
+/// Runs a few frames at `size` and returns what the last one did not show in full: text cut
+/// with "...", shrunk, running past its room, or drawn over other text.
+fn watched(h: &mut Harness, size: (f32, f32), place: &str) -> Vec<Short> {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(size.0, size.1));
+    let s = interface_scale(screen);
+    // The window shell gives the theme the prompts the setting shows, as when playing on the
+    // keyboard and mouse.
+    h.theme.show_prompts(h.state.settings.input.prompts.shown(sb4_settings::Device::KeyboardMouse));
+    for _ in 0..2 {
+        h.frame_at(screen, vec![]);
+    }
+    h.theme.watch_text(true);
+    h.frame_at(screen, vec![]);
+    let (cuts, drawn) = h.theme.take_watched();
+    h.theme.watch_text(false);
+    SEEN.with(|seen| seen.borrow_mut().extend(drawn.iter().map(|d| d.text.clone())));
+    let place = format!("{place} at {}x{}", size.0, size.1);
+    let mut out: Vec<Short> = cuts
+        .into_iter()
+        .map(|c| Short {
+            place: place.clone(),
+            what: format!("{:?}", c.kind),
+            text: c.text,
+            needed: c.needed / s,
+            room: c.room / s,
+            site: c.site.to_string(),
+            allowed: c.kind == sb4_look::ui::theme::CutKind::ElidedUnknown,
+        })
+        .collect();
+    for (a, b) in sb4_look::ui::theme::overlapping(&drawn) {
+        let (a, b) = (&drawn[a], &drawn[b]);
+        out.push(Short {
+            place: place.clone(),
+            what: format!("Overlaps {:?} ({})", b.text, b.site),
+            text: a.text.clone(),
+            needed: a.rect.width() / s,
+            room: (b.rect.left().max(a.rect.left()) - a.rect.left()).max(0.0) / s,
+            site: a.site.to_string(),
+            allowed: false,
+        });
+    }
+    out
+}
+
+/// Devices with names of a usual length, whatever this machine has: a device's name can be of
+/// any length, so it may be cut (see `Theme::fit_unknown`), but usual ones are shown in full.
+fn test_devices(state: &mut State) {
+    use sb4_look::monitors::{Mode, Monitor};
+    let m = |width, height, refresh| Mode { width, height, refresh };
+    state.monitors = vec![
+        Monitor {
+            device: r"\\.\DISPLAY1".into(),
+            label: "1: Generic PnP Monitor (2560x1440, primary)".into(),
+            primary: true,
+            current: m(2560, 1440, 144),
+            modes: vec![m(1280, 720, 60), m(1920, 1080, 60), m(2560, 1440, 60), m(2560, 1440, 144)],
+        },
+        Monitor {
+            device: r"\\.\DISPLAY2".into(),
+            label: "2: DELL U2723QE (3840x2160)".into(),
+            primary: false,
+            current: m(3840, 2160, 60),
+            modes: vec![m(1920, 1080, 60), m(3840, 2160, 60)],
+        },
+    ];
+    state.audio_devices = vec!["Speakers (Realtek(R) Audio)".into(), "Headphones (Quest 3 Audio)".into()];
+    state.gpus = vec!["NVIDIA GeForce RTX 4070 Ti SUPER".into(), "AMD Radeon(TM) Graphics".into()];
+}
+
+/// Every screen and page of the launcher, with each of its lists open, at each window size.
+fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
+    let mut found = Vec::new();
+    let lists: [(Tab, &[&str]); 6] = [
+        (Tab::Display, &["monitor", "resolution", "refresh"]),
+        (Tab::Graphics, &["upscale_quality", "internal_resolution", "gpu"]),
+        (Tab::Audio, &["audio_device"]),
+        (Tab::Controls, &["prompts"]),
+        (Tab::Game, &[]),
+        (Tab::Vr, &["vr_theme", "vr_resolution"]),
+    ];
+    for size in WINDOW_SIZES {
+        for screen in [Screen::Home, Screen::Files, Screen::Music, Screen::Updates] {
+            h.state.screen = screen;
+            found.extend(watched(h, size, &format!("{screen:?}")));
+        }
+        h.state.game_running = true;
+        found.extend(watched(h, size, "Playing now"));
+        h.state.game_running = false;
+        h.state.screen = Screen::Settings;
+        for (i, (tab, names)) in lists.iter().enumerate() {
+            h.state.cursors[Screen::Settings.index()] = i;
+            h.state.popup = None;
+            found.extend(watched(h, size, &format!("Settings {tab:?}")));
+            assert_eq!(h.state.tab, *tab);
+            for name in *names {
+                h.ctx.data_mut(|d| d.insert_temp(Id::new("scripted_open_list"), name.to_string()));
+                found.extend(watched(h, size, &format!("Settings {tab:?}, list {name}")));
+                h.state.popup = None;
+            }
+        }
+        h.state.screen = Screen::Home;
+    }
+    found
+}
+
+/// Where a state is looked at: a screen, or a settings page and the lists to open on it.
+#[derive(Clone, Copy)]
+enum At {
+    Screen(Screen),
+    Page(Tab, &'static [&'static str]),
+}
+
+/// The settings pages in the order of their menu.
+const PAGES: [Tab; 6] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game, Tab::Vr];
+
+/// Looks at `at` in the state the harness is in, at each window size.
+fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
+    let mut found = Vec::new();
+    for size in WINDOW_SIZES {
+        h.state.popup = None;
+        match at {
+            At::Screen(screen) => {
+                h.state.screen = screen;
+                found.extend(watched(h, size, &format!("{state}: {screen:?}")));
+            }
+            At::Page(tab, lists) => {
+                h.state.screen = Screen::Settings;
+                h.state.cursors[Screen::Settings.index()] = PAGES.iter().position(|t| *t == tab).unwrap();
+                found.extend(watched(h, size, &format!("{state}: Settings {tab:?}")));
+                assert_eq!(h.state.tab, tab);
+                for name in lists {
+                    h.ctx.data_mut(|d| d.insert_temp(Id::new("scripted_open_list"), name.to_string()));
+                    found.extend(watched(h, size, &format!("{state}: Settings {tab:?}, list {name}")));
+                    h.state.popup = None;
+                }
+            }
+        }
+    }
+    h.state.screen = Screen::Home;
+    found
+}
+
+/// Back to the default settings, with nothing open and no update going on, and the game built
+/// (whatever this PC has beside the test program).
+fn reset(h: &mut Harness) {
+    h.state.settings = Settings::default();
+    h.state.refresh_checks();
+    h.state.modal = None;
+    h.state.toast = None;
+    h.state.capture = None;
+    h.state.popup = None;
+    h.state.game_running = false;
+    h.state.look_loading = false;
+    h.state.game_built = true;
+    h.state.hd_pack = None;
+    h.state.kits = None;
+    h.state.texture_pack_files = None;
+    h.state.updates = crate::updates::Updates::new(&h.state.settings_path);
+}
+
+/// A path of a usual length on someone's PC: paths can be of any length, and are broken onto
+/// more lines where they are too long for one.
+fn long_path(rest: &str) -> PathBuf {
+    PathBuf::from(format!(r"C:\Users\Someone\Documents\Starship Recomp\{rest}"))
+}
+
+/// The states the default settings do not show: other choices, the upscaler kits, the update
+/// screen's states, messages, questions and bindings. Each is looked at on the screens it shows on.
+fn sweep_states(h: &mut Harness) -> Vec<Short> {
+    use sb4_settings::{
+        AxisDirection, Bindings, Bound, CoStar, ColorDepth, EyeResolution, GamepadBind, InBackground,
+        InternalResolution, MouseButton, PadAxis, PadButton, PromptStyle, Reflex, ScreenCurve, Slot, Upscaler, Vsync,
+    };
+    let mut found = Vec::new();
+    let graphics = At::Page(Tab::Graphics, &["upscale_quality", "internal_resolution", "gpu"]);
+    let display = At::Page(Tab::Display, &["monitor", "resolution", "refresh"]);
+    let controls = At::Page(Tab::Controls, &["prompts"]);
+
+    // Every upscaler's kit fetched, on an NVIDIA card: the upscaler row, its notes and Reflex.
+    let kits = h.game.join("kits");
+    for kit in ["fsr", "xess", "dlss"] {
+        std::fs::create_dir_all(kits.join(kit)).unwrap();
+        std::fs::write(kits.join(kit).join(sb4_hd::KIT_STAMP), b"").unwrap();
+    }
+    for upscaler in [Upscaler::Off, Upscaler::Fsr, Upscaler::Xess, Upscaler::Dlss] {
+        reset(h);
+        h.state.kits = Some(kits.clone());
+        h.state.settings.graphics.upscaler = upscaler;
+        h.state.settings.graphics.reflex = Reflex::Boost;
+        found.extend(look_at(h, &format!("Kits, {upscaler:?}"), graphics));
+    }
+    // An upscaler chosen whose kit was not fetched.
+    reset(h);
+    h.state.settings.graphics.upscaler = Upscaler::Dlss;
+    found.extend(look_at(h, "No kit", graphics));
+
+    // The widest screens give the longest sizes in the internal resolution list.
+    for (width, height) in [(3440, 1440), (5120, 1440), (7680, 4320)] {
+        reset(h);
+        h.state.settings.display.width = width;
+        h.state.settings.display.height = height;
+        found.extend(look_at(h, &format!("Screen {width}x{height}"), graphics));
+    }
+    // The longest values: an 8x multiple of a 4K screen, a 1000 fps cap, full sharpening.
+    reset(h);
+    h.state.settings.display.width = 3840;
+    h.state.settings.display.height = 2160;
+    h.state.settings.graphics.internal_resolution = InternalResolution::Scale;
+    h.state.settings.graphics.internal_scale = 8.0;
+    h.state.settings.graphics.framerate_cap = sb4_settings::FramerateCap::Custom;
+    h.state.settings.graphics.framerate_custom = 1000;
+    h.state.settings.graphics.sharpening = 100;
+    h.state.settings.graphics.vsync = Vsync::Half;
+    found.extend(look_at(h, "Largest values", graphics));
+    // The HD pack built, on and off; a texture pack and texture dumping with their folders.
+    for on in [true, false] {
+        reset(h);
+        h.state.hd_pack = Some(h.game.join("hd"));
+        h.state.settings.graphics.hd_textures = on;
+        let pack = long_path(r"Dolphin Emulator\Load\Textures\SB4E01");
+        h.state.settings.graphics.texture_pack = true;
+        h.state.settings.graphics.texture_pack_folder = Some(pack.clone());
+        h.state.texture_pack_files = Some((pack, if on { 12345 } else { 0 }));
+        h.state.settings.graphics.dump_textures = true;
+        h.state.texture_dump = long_path(r"AppData\Roaming\sb4-recomp\Dump\Textures\SB4E01");
+        found.extend(look_at(h, &format!("HD pack, textures {on}"), graphics));
+    }
+
+    // A picture of another shape than the screen, both ways; a three-digit custom ratio; HDR
+    // with ten bits and the brightest peak; a window.
+    for (aspect, hud) in [
+        (AspectRatio::Ultrawide21x9, HudPlacement::default()),
+        (AspectRatio::Standard4x3, HudPlacement::Edges),
+        (AspectRatio::Custom, HudPlacement::Centered16x9),
+    ] {
+        reset(h);
+        h.state.settings.display.width = 3840;
+        h.state.settings.display.height = 2160;
+        h.state.settings.display.aspect_ratio = aspect;
+        h.state.settings.display.hud = hud;
+        h.state.settings.display.custom_aspect_width = 100.0;
+        h.state.settings.display.custom_aspect_height = 43.0;
+        found.extend(look_at(h, &format!("Aspect {aspect:?}"), display));
+    }
+    reset(h);
+    h.state.settings.display.hdr = true;
+    h.state.settings.display.color_depth = ColorDepth::Ten;
+    h.state.settings.display.hdr_peak = 10000;
+    h.state.settings.display.hdr_paper_white = 0;
+    h.state.settings.display.window_mode = WindowMode::Windowed;
+    found.extend(look_at(h, "HDR, windowed", display));
+
+    // Audio on another device.
+    reset(h);
+    h.state.settings.audio.output_device = "Headphones (Quest 3 Audio)".into();
+    found.extend(look_at(h, "Other output", At::Page(Tab::Audio, &["audio_device"])));
+
+    // Each button prompt style and second player, and the longest names an input has.
+    for prompts in PromptStyle::ALL {
+        reset(h);
+        h.state.settings.input.prompts = prompts;
+        found.extend(look_at(h, &format!("Prompts {prompts:?}"), controls));
+    }
+    for co_star in [CoStar::Mouse, CoStar::Gamepad] {
+        reset(h);
+        h.state.settings.input.co_star = co_star;
+        found.extend(look_at(h, &format!("Second player {co_star:?}"), controls));
+    }
+    for prompts in [PromptStyle::Xbox, PromptStyle::PlayStation, PromptStyle::Switch] {
+        reset(h);
+        h.state.settings.input.prompts = prompts;
+        let pad = &mut h.state.settings.input.gamepad;
+        let axis = |axis, way| Some(GamepadBind::Axis(axis, way));
+        pad.set_slot(Action::A, Slot::Main, Some(GamepadBind::Button(PadButton::LeftThumb)));
+        pad.set_slot(Action::A, Slot::Alt, Some(GamepadBind::Button(PadButton::RightThumb)));
+        pad.set_slot(Action::B, Slot::Main, axis(PadAxis::RightStickX, AxisDirection::Positive));
+        pad.set_slot(Action::B, Slot::Alt, axis(PadAxis::RightStickY, AxisDirection::Negative));
+        pad.set_slot(Action::Z, Slot::Main, axis(PadAxis::RightStickX, AxisDirection::Negative));
+        pad.set_slot(Action::Z, Slot::Alt, axis(PadAxis::RightStickY, AxisDirection::Positive));
+        pad.set_slot(Action::C, Slot::Main, Some(GamepadBind::Button(PadButton::Mode)));
+        pad.set_slot(Action::C, Slot::Alt, Some(GamepadBind::Button(PadButton::Select)));
+        let keys = &mut h.state.settings.input.keyboard;
+        keys.set_slot(Action::A, Slot::Main, Some(InputBind::Mouse(MouseButton::Middle)));
+        keys.set_slot(Action::A, Slot::Alt, Some(InputBind::Key(sb4_settings::Key::Backspace)));
+        keys.set_slot(Action::B, Slot::Main, Some(InputBind::Mouse(MouseButton::Right)));
+        keys.set_slot(Action::B, Slot::Alt, Some(InputBind::Key(sb4_settings::Key::PageDown)));
+        found.extend(look_at(h, &format!("Long input names, {prompts:?}"), controls));
+    }
+    // Nothing bound: the notes that say what nothing does.
+    reset(h);
+    h.state.settings.input.keyboard = Bindings::unbound();
+    h.state.settings.input.gamepad = Bindings::unbound();
+    h.state.settings.input.fast_forward_key = Bound(None);
+    h.state.settings.input.fast_forward_button = Bound(None);
+    found.extend(look_at(h, "Nothing bound", controls));
+    found.extend(look_at(h, "Nothing bound", At::Page(Tab::Game, &[])));
+    // The binding prompt for each action, from either device, and for fast-forward.
+    for action in Action::ALL {
+        for kind in [CaptureKind::Keyboard, CaptureKind::Gamepad] {
+            reset(h);
+            let time = h.time;
+            h.state.start_capture(kind, action, time);
+            found.extend(look_at(h, &format!("Binding {action:?} by {kind:?}"), At::Page(Tab::Controls, &[])));
+        }
+    }
+    reset(h);
+    let time = h.time;
+    h.state.start_capture(CaptureKind::Gamepad, Action::A, time);
+    if let Some(capture) = &mut h.state.capture {
+        capture.fast_forward = true;
+    }
+    found.extend(look_at(h, "Binding fast-forward", At::Page(Tab::Game, &[])));
+    for in_background in [InBackground::Pause, InBackground::Mute] {
+        reset(h);
+        h.state.settings.play.in_background = in_background;
+        found.extend(look_at(h, &format!("In the background {in_background:?}"), At::Page(Tab::Game, &[])));
+    }
+
+    // VR: each fixed size per eye, and the widest screen all around you.
+    for (width, height, _) in sb4_settings::EYE_RESOLUTIONS {
+        reset(h);
+        h.state.settings.vr.eye_resolution = EyeResolution::Fixed { width, height };
+        found.extend(look_at(h, &format!("Eye {width}x{height}"), At::Page(Tab::Vr, &["vr_resolution"])));
+    }
+    reset(h);
+    h.state.settings.vr.screen_width = sb4_settings::VR_SCREEN_WIDTH.1;
+    h.state.settings.vr.screen_distance = sb4_settings::VR_SCREEN_DISTANCE.0;
+    h.state.settings.vr.curve = ScreenCurve::AroundYou;
+    found.extend(look_at(h, "Widest VR screen", At::Page(Tab::Vr, &[])));
+
+    // Every state of updating, on its screen and on Home.
+    for name in [
+        "uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin",
+        "interrupted", "notcheckout",
+    ] {
+        reset(h);
+        assert!(crate::updates::pretend(&mut h.state.updates, name));
+        h.state.settings.updates.follow = sb4_settings::UpdateFollow::Nightly;
+        found.extend(look_at(h, &format!("Update {name}"), At::Screen(Screen::Updates)));
+        found.extend(look_at(h, &format!("Update {name}"), At::Screen(Screen::Home)));
+    }
+    // Each step of the build as the screen tells it, as the project's build tool heads them.
+    for heading in [
+        "==> [1/7] Recompiling the game's code (game/code)",
+        "==> [2/7] HD texture pack (hd/pack)",
+        "==> [3/7] Upscaler kits (hd/kits)",
+        "==> [4/7] Building the launcher (target/release)",
+        "==> [5/7] The programs' icons (launcher/icon.ico, game/app/icon.ico)",
+        "==> [6/7] Building the game (game/target/release)",
+        "==> [7/7] Gamepad motion, touchpad and vibration (SDL 3.2.28 beside the game)",
+    ] {
+        reset(h);
+        crate::updates::pretend(&mut h.state.updates, "updating");
+        if let crate::updates::Status::Updating { progress, .. } = &mut h.state.updates.status {
+            progress.feed(&crate::updates::logic::parse_build_line(heading));
+            progress.feed(&crate::updates::logic::parse_build_line("   Compiling sb4-launcher v0.1.0 (C:\\Users\\Someone\\Documents\\Starship\\launcher)"));
+        }
+        found.extend(look_at(h, heading, At::Screen(Screen::Updates)));
+    }
+    // The restart question after an update, and the one when closing during one.
+    reset(h);
+    crate::updates::pretend(&mut h.state.updates, "done");
+    h.state.updates.restart_at = Some(h.time + 1000.0);
+    found.extend(look_at(h, "Restarting", At::Screen(Screen::Updates)));
+    reset(h);
+    crate::updates::pretend(&mut h.state.updates, "updating");
+    h.state.updates.ask_quit = true;
+    found.extend(look_at(h, "Close during an update", At::Screen(Screen::Home)));
+
+    // Game files that are not there, the game not built, the look being read.
+    reset(h);
+    h.state.settings.game.extracted_dir = Some(long_path(r"Game\extracted\SB4E01 (USA, revision 1)"));
+    h.state.settings.game.disc_image = Some(long_path(r"Game\Disc images\SB4E01 (USA) (En,Fr,Es).wbfs"));
+    h.state.settings.game.common_key = Some(long_path(r"Game\keys\common-key.bin"));
+    h.state.refresh_checks();
+    h.state.game_built = false;
+    h.state.look_loading = true;
+    crate::updates::pretend(&mut h.state.updates, "failed");
+    found.extend(look_at(h, "Game files missing", At::Screen(Screen::Files)));
+    found.extend(look_at(h, "Game files missing", At::Screen(Screen::Home)));
+
+    // Messages over the screens, with lines as long as they come.
+    for (title, lines) in [
+        (
+            "The game stopped",
+            vec![
+                "thread 'main' panicked at game/app/src/main.rs:812:14: called `Result::unwrap()` on an `Err` value: Os { code: 5, kind: PermissionDenied, message: \"Access is denied.\" }".to_string(),
+                "Exit code 101".to_string(),
+                format!("Crash report: {}", long_path(r"AppData\Roaming\sb4-recomp\crashes\crash-20261214-213000.txt").display()),
+                format!("Full log: {}", long_path(r"AppData\Roaming\sb4-recomp\game.log").display()),
+            ],
+        ),
+        (
+            "Couldn't start the game",
+            vec![
+                "The system cannot find the file specified. (os error 2)".to_string(),
+                format!("Program: {}", long_path(r"target\release\sb4-game.exe").display()),
+            ],
+        ),
+    ] {
+        reset(h);
+        h.state.show_modal(title, lines);
+        found.extend(look_at(h, title, At::Screen(Screen::Home)));
+    }
+    // The longest toasts.
+    for toast in [
+        "That is Shoot, Tongue's input: choose another, or free it on the Controls page",
+        "That was the fast-forward button: fast-forward is now unbound on the gamepad",
+        "That folder lacks the game's font or button art; keeping the look already loaded",
+        "There is no save folder yet: the game makes it when you start a file.",
+    ] {
+        reset(h);
+        h.state.toast = Some((toast.to_string(), h.time + 1000.0));
+        found.extend(look_at(h, "Toast", At::Screen(Screen::Home)));
+    }
+    reset(h);
+    found
+}
+
+/// Lists `found` once per text and place in the code, with the sizes it happened at.
+fn report(found: &[Short]) -> String {
+    let mut seen: Vec<(String, String, String, f32, f32, Vec<String>, bool)> = Vec::new();
+    for f in found {
+        let key = (f.what.clone(), f.text.clone(), f.site.clone());
+        match seen.iter_mut().find(|e| (e.0.clone(), e.1.clone(), e.2.clone()) == key) {
+            Some(e) => {
+                if f.needed - f.room > e.3 - e.4 {
+                    e.3 = f.needed;
+                    e.4 = f.room;
+                }
+                e.5.push(f.place.clone());
+            }
+            None => seen.push((key.0, key.1, key.2, f.needed, f.room, vec![f.place.clone()], f.allowed)),
+        }
+    }
+    let mut out = String::new();
+    for (what, text, site, needed, room, places, allowed) in seen {
+        out.push_str(&format!(
+            "{}{what}: {text:?} needs {needed:.0}, has {room:.0} ({site}); {} places, first {}\n",
+            if allowed { "(allowed) " } else { "" },
+            places.len(),
+            places[0]
+        ));
+    }
+    out
+}
+
+#[test]
+fn every_text_shows_in_full_at_every_window_size() {
+    let Some(game_files) = extracted_game() else {
+        eprintln!("skipped: no extracted game in the checkout to measure the game's font with");
+        return;
+    };
+    let game = crate::assets::tests::build_test_game("fit");
+    let look = load(&game_files, &ThemeOverrides::default());
+    let mut h = Harness::with_look(game, look, false);
+    test_devices(&mut h.state);
+    reset(&mut h);
+    // The save is looked for in the test folder only, never in this PC's own storage.
+    h.state.saves.nand = Some(h.game.join("storage"));
+    h.state.saves.dolphin_roots = Some(vec![h.game.join("dolphin")]);
+    h.state.saves.own_game_only = true;
+    let mut found = sweep_launcher(&mut h);
+    found.extend(sweep_states(&mut h));
+    // The sweep reached the states it sets up: a few of their texts, one per kind of state.
+    for text in [
+        "NVIDIA DLSS",
+        "Ultra performance (3x smaller)",
+        "1440 x 1600  (Valve Index, HTC Vive Pro)",
+        "R Stick Click",
+        "Gamepad (PlayStation)",
+        "Gamepad (Nintendo Switch)",
+        "Binding: Shoot, Tongue",
+        "Binding: Fast-forward",
+        "Update installed",
+        "Close during an update?",
+        "The game stopped",
+        "That is Shoot, Tongue's input: choose another, or free it on the Controls page",
+        "Folder not found",
+    ] {
+        assert!(SEEN.with(|seen| seen.borrow().contains(text)), "the sweep never drew {text:?}");
+    }
+    let failing: Vec<Short> = found.iter().filter(|f| !f.allowed).cloned().collect();
+    println!("{}", report(&found));
+    assert!(failing.is_empty(), "text not shown in full:\n{}", report(&failing));
 }

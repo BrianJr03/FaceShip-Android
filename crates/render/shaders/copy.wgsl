@@ -18,6 +18,8 @@ struct Copy {
     // Bit 6: a display copy whose lines are not mixed: the weights of the lines above and
     // below go to the line itself, so the picture is as bright as the filter makes it and as
     // sharp as it was drawn.
+    // Bits 8-11 and 12-15: where not 0, each texel is the average of this many places across
+    // and down, spread evenly over it.
     flags: u32,
     // The copy filter: how much of the line above (bits 0-7), of the line itself (8-15) and of
     // the line below (16-23) goes into each line, in 64ths.
@@ -27,6 +29,13 @@ struct Copy {
     // The first and last line the filter may read (their middles, in the same units), where
     // it is kept to the copy.
     rows: vec2<f32>,
+    // With an HDR render target, whose colour channels hold the signal divided down to leave
+    // room above white: what the source's colour is multiplied by to read the signal (0: the
+    // source is an ordinary picture), and what the copy's colour is multiplied by to store it.
+    in_scale: f32,
+    out_scale: f32,
+    // How much of the source one texel covers, in the same units.
+    texel: vec2<f32>,
 }
 
 var<immediate> copy: Copy;
@@ -143,8 +152,44 @@ fn filter_row(y: f32, lines: f32) -> f32 {
     return to;
 }
 
+// The framebuffer's signal at `uv`: its colour, which an HDR render target holds divided down.
+fn sample_signal(uv: vec2<f32>) -> vec4<f32> {
+    var c = textureSampleLevel(efb_color, smp, uv, 0.0);
+    if (copy.in_scale != 0.0) {
+        c = vec4<f32>(c.rgb * copy.in_scale, c.a);
+    }
+    return c;
+}
+
 fn sample_color(uv: vec2<f32>) -> vec4<u32> {
-    return vec4<u32>(round(clamp(textureSampleLevel(efb_color, smp, uv, 0.0), vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    return vec4<u32>(round(clamp(sample_signal(uv), vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+}
+
+// HDR: how far over white the framebuffer is at `uv`, as the copy's format keeps it: a channel
+// for the colour formats, the brightness for the intensity ones, the one channel for those that
+// keep one, and not at all for alpha and the two-channel formats, which are read as data. The
+// copy is made of the colour up to white, as the console makes it, and this is put back on it,
+// so that a picture copied and drawn again keeps its highlights.
+fn copy_gain(uv: vec2<f32>) -> vec3<f32> {
+    let signal = sample_signal(uv).rgb;
+    let one = vec3<f32>(1.0);
+    var over = one;
+    switch copy.format {
+        case 0u, 1u, 2u, 3u: {
+            if ((copy.flags & 1u) != 0u) {
+                let luma = vec3<f32>(0.257, 0.504, 0.098);
+                over = vec3<f32>(dot(signal, luma) / max(dot(min(signal, one), luma), 1.0 / 255.0));
+            } else {
+                over = vec3<f32>(signal.r);
+            }
+        }
+        case 4u, 5u, 6u: { over = signal; }
+        case 8u: { over = vec3<f32>(signal.r); }
+        case 9u: { over = vec3<f32>(signal.g); }
+        case 10u: { over = vec3<f32>(signal.b); }
+        default: {}
+    }
+    return max(over, one);
 }
 
 // The framebuffer's colour at `uv` (0-255 a channel) through the copy filter.
@@ -161,14 +206,56 @@ fn filtered_color(uv: vec2<f32>) -> vec4<u32> {
     return vec4<u32>(filtered(above.rgb, c.rgb, below.rgb), c.a);
 }
 
+// The average of evenly spread places in the texel around `uv`.
+fn averaged_color(uv: vec2<f32>) -> vec4<u32> {
+    let across = (copy.flags >> 8u) & 15u;
+    let down = (copy.flags >> 12u) & 15u;
+    var sum = vec4<u32>(0u);
+    for (var y = 0u; y < down; y++) {
+        for (var x = 0u; x < across; x++) {
+            let at = (vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(f32(across), f32(down)) - 0.5;
+            sum += filtered_color(uv + at * copy.texel);
+        }
+    }
+    let n = across * down;
+    return (sum + n / 2u) / n;
+}
+
+// HDR: how far over white the copy's texel at `uv` is (`copy_gain`), over the same places as its
+// colour where that is an average of several.
+fn texel_gain(uv: vec2<f32>) -> vec3<f32> {
+    if ((copy.flags & 0xFF00u) == 0u) {
+        return copy_gain(uv);
+    }
+    let across = (copy.flags >> 8u) & 15u;
+    let down = (copy.flags >> 12u) & 15u;
+    var sum = vec3<f32>(0.0);
+    for (var y = 0u; y < down; y++) {
+        for (var x = 0u; x < across; x++) {
+            let at = (vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(f32(across), f32(down)) - 0.5;
+            sum += copy_gain(uv + at * copy.texel);
+        }
+    }
+    return sum / f32(across * down);
+}
+
 // Colour. Half-size copies sample between four pixels, which averages them.
 @fragment
 fn fs_copy_color(in: Varyings) -> @location(0) vec4<f32> {
-    var c = filtered_color(in.uv);
+    var c: vec4<u32>;
+    if ((copy.flags & 0xFF00u) != 0u) {
+        c = averaged_color(in.uv);
+    } else {
+        c = filtered_color(in.uv);
+    }
     if ((copy.flags & 2u) != 0u) {
         c.a = 255u;
     }
-    return encode(c, false);
+    let made = encode(c, false);
+    if (copy.in_scale == 0.0) {
+        return made;
+    }
+    return vec4<f32>(made.rgb * texel_gain(in.uv) * copy.out_scale, made.a);
 }
 
 // A copy to the display: the picture through the copy filter, then brightened by the copy's
@@ -182,10 +269,15 @@ fn fs_show(in: Varyings) -> @location(0) vec4<f32> {
         case 1u: { gamma = 1.7; }
         default: { gamma = 2.2; }
     }
-    if (gamma == 1.0) {
-        return c;
+    var shown = c;
+    if (gamma != 1.0) {
+        shown = vec4<f32>(pow(c.rgb, vec3<f32>(1.0 / gamma)), c.a);
     }
-    return vec4<f32>(pow(c.rgb, vec3<f32>(1.0 / gamma)), c.a);
+    if (copy.in_scale == 0.0) {
+        return shown;
+    }
+    // HDR: what the picture holds over white stays on it.
+    return vec4<f32>(shown.rgb * max(sample_signal(in.uv).rgb, vec3<f32>(1.0)) * copy.out_scale, shown.a);
 }
 
 // Depth, from one pixel: for half-size copies the top-left of each 2×2 block. (The sample
@@ -226,5 +318,11 @@ fn fs_read(in: Varyings) -> @location(0) vec4<f32> {
             sum += textureLoad(efb_color, min(vec2<i32>(x, y), size - 1), 0);
         }
     }
-    return sum / f32((last.x - first.x) * (last.y - first.y));
+    let mean = sum / f32((last.x - first.x) * (last.y - first.y));
+    if (copy.in_scale == 0.0) {
+        return mean;
+    }
+    // A copy of an HDR render target goes back to the game's memory as the console's would:
+    // the signal, which the 8-bit target cuts off at white.
+    return vec4<f32>(mean.rgb * copy.in_scale, mean.a);
 }

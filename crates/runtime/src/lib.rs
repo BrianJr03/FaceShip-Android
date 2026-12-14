@@ -1,6 +1,7 @@
 //! Runtime support for recompiled code: guest CPU state, guest memory, and the helpers the
 //! generated Rust calls for anything more involved than a register move.
 
+pub mod clock;
 pub mod cpu;
 pub mod mem;
 pub mod ps;

@@ -529,7 +529,7 @@ impl Pads {
             || pushed(Axis::RightStickX, Axis::RightStickY);
         let mut state = sb4_input::Pad::default();
         state.set_button(sb4_settings::PadButton::South, in_use);
-        vec![sb4_input::Connected { pad: state, kind: self.kind(), name: pad.name().to_string() }]
+        vec![sb4_input::Connected { pad: state, kind: self.kind(), name: pad.name().to_string(), motion: None }]
     }
 
     /// Position of the left (`true`) or right stick, each axis in -1.0..1.0, up positive.

@@ -1,7 +1,7 @@
 //! `sb4`: command-line front end for the recompilation tools.
 
 use sb4_disc::{
-    BootInfo, DiscHeader, Fst, PartitionInfo, PartitionKind, PartitionReader, extract_partition,
+    BootInfo, DiscHeader, Fst, PartitionInfo, PartitionKind, PartitionReader,
     load_key_file, open_image, read_partition_table,
 };
 use sb4_dol::Dol;
@@ -11,6 +11,8 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod sdl;
+
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "\
@@ -18,8 +20,9 @@ sb4 — recompilation tools
 
 USAGE:
   sb4 info <disc-image> [--common-key <file>]     Show disc header and partitions
-  sb4 extract <disc-image> --common-key <file> [--out <dir>]
-                                                  Decrypt and extract the game partition
+  sb4 extract <disc-image> [--common-key <file>] [--out <dir>]
+                                                  Decrypt and extract the game partition (the key
+                                                  is not needed for WIA and RVZ images)
   sb4 dol <main.dol | extracted-dir>              Show executable sections
   sb4 disasm <main.dol | extracted-dir> <address> [count]
                                                   Disassemble from an address (hex)
@@ -30,17 +33,24 @@ USAGE:
                                                   List instructions whose disassembly contains <text>
   sb4 recompile <main.dol | extracted-dir> [--out <dir>] [--parts <n>] [--config <file>]
                                                   Generate Rust for every function (default out: game/code)
-  sb4 build [extracted-dir] [--model <name>] [--no-hd]
+  sb4 build [extracted-dir] [--model <name>] [--no-hd] [--no-kits]
                                                   Build everything, from the checkout: recompile the
-                                                  game, make the HD texture pack, build the launcher
-                                                  and the game, each with its icon from the game's
-                                                  files (default folder: extracted)
+                                                  game, make the HD texture pack, fetch the upscaler
+                                                  kits the game uses (hd/kits, checked against their
+                                                  pins), build the launcher and the game, each with
+                                                  its icon from the game's files (default folder:
+                                                  extracted), and put SDL's SDL3.dll beside the game
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
+  sb4 sdl                                         Put SDL3.dll beside the game alone (Windows): the
+                                                  official SDL release, downloaded once into sdl/,
+                                                  for PlayStation and Switch pads' motion, touchpad
+                                                  and vibration
 
-The common key file holds the 16-byte Wii common key (raw bytes or 32 hex digits). It is not
-included with these tools. Alternatively, extract the disc with Dolphin and point the dol,
+Disc images may be ISO, WBFS, CISO, WIA or RVZ. The common key file holds the 16-byte Wii
+common key (raw bytes or 32 hex digits). It is not included with these tools; WIA and RVZ
+images keep the game's data decrypted and need none. Alternatively, extract the disc with Dolphin and point the dol,
 disasm and analyze commands at that folder.";
 
 struct Args {
@@ -49,7 +59,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["no-hd"];
+const SWITCHES: &[&str] = &["no-hd", "no-kits"];
 
 fn parse_args(raw: &[String]) -> AnyResult<Args> {
     let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
@@ -92,9 +102,9 @@ fn run(raw: &[String]) -> AnyResult<()> {
     match command.as_str() {
         "info" => info(Path::new(pos(0, "disc image")?), args.flags.get("common-key").map(Path::new)),
         "extract" => {
-            let key = args.flags.get("common-key").ok_or("extract needs --common-key <file>")?;
+            let key = args.flags.get("common-key").map(Path::new);
             let out = args.flags.get("out").map(String::as_str).unwrap_or("extracted");
-            extract(Path::new(pos(0, "disc image")?), Path::new(key), Path::new(out))
+            extract(Path::new(pos(0, "disc image")?), key, Path::new(out))
         }
         "dol" => dol_info(&load_dol(Path::new(pos(0, "main.dol path")?))?),
         "disasm" => {
@@ -125,14 +135,22 @@ fn run(raw: &[String]) -> AnyResult<()> {
         "functions" => functions(&load_dol(Path::new(pos(0, "main.dol path")?))?, args.flags.get("list").is_some_and(|v| v == "indirect")),
         "build" | "hd-pack" => {
             let no_hd = args.flags.contains_key("no-hd");
+            let no_kits = args.flags.contains_key("no-kits");
             let root = checkout_root()?;
             let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
             let model = args.flags.get("model").map(String::as_str);
             if command == "hd-pack" {
                 hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
             } else {
-                build(&root, &game, model, no_hd)
+                build(&root, &game, model, no_hd, no_kits)
             }
+        }
+        "sdl" => {
+            if !cfg!(windows) {
+                return Err("SDL3.dll is for the Windows game; elsewhere the game reads gamepads without it".into());
+            }
+            let root = checkout_root()?;
+            Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -196,9 +214,9 @@ fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -
 }
 
 /// `sb4 build`: everything, in order, from the player's extracted game files.
-fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResult<()> {
+fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bool) -> AnyResult<()> {
     let started = std::time::Instant::now();
-    let steps = if no_hd { 4 } else { 5 };
+    let steps = 4 + usize::from(!no_hd) + usize::from(!no_kits) + usize::from(cfg!(windows));
     let mut step = 0;
     let mut heading = |what: &str| {
         step += 1;
@@ -212,6 +230,18 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResul
     if !no_hd {
         heading("HD texture pack (hd/pack)");
         hd_pack(root, game, model, None)?;
+    }
+
+    // The upscaler kits are their makers' programs, fetched here and never kept in the
+    // repository; each is optional, so the game is built without one that cannot be fetched.
+    if !no_kits {
+        heading("Upscaler kits (hd/kits)");
+        let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
+        let kits = root.join("hd").join("kits");
+        let args = [os("run"), os("--release"), os("--quiet"), os("--manifest-path"), manifest.as_os_str(), os("--"), os("kits"), os("--dir"), kits.as_os_str()];
+        if let Err(e) = run_step("fetching the upscaler kits", root, "cargo", &args) {
+            println!("note: {e}; the game is built without the kits it could not fetch");
+        }
     }
 
     // The launcher comes before the game: it is the program that writes both icons, and each
@@ -250,8 +280,34 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool) -> AnyResul
     heading("Building the game (game/target/release)");
     run_step("building the game", &root.join("game"), "cargo", &[os("build"), os("--release")])?;
 
+    // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
+    // fails (no network, say) leaves the build done.
+    if cfg!(windows) {
+        heading(&format!("Gamepad motion, touchpad and vibration (SDL {} beside the game)", sdl::VERSION));
+        if let Err(e) = sdl::place(&root.join("sdl"), &sdl_dirs(root)) {
+            let release = root.join("game").join("target").join("release").join("SDL3.dll");
+            let kept = if release.is_file() {
+                "the game keeps the SDL3.dll it has"
+            } else {
+                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
+            };
+            println!("note: {e}; {kept}");
+        }
+    }
+
     println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// Where the game's program is built: `SDL3.dll` goes beside it in each (the debug folder only
+/// when there is one).
+fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
+    let target = root.join("game").join("target");
+    let mut dirs = vec![target.join("release")];
+    if target.join("debug").is_dir() {
+        dirs.push(target.join("debug"));
+    }
+    dirs
 }
 
 fn parse_hex(s: &str) -> AnyResult<u32> {
@@ -272,7 +328,13 @@ fn info(image_path: &Path, key_path: Option<&Path>) -> AnyResult<()> {
     println!("Disc / rev:  {} / {}", header.disc_number, header.revision);
     println!(
         "Encryption:  {}",
-        if header.encryption_disabled { "disabled (plain image)" } else { "encrypted (common key needed)" }
+        if header.encryption_disabled {
+            "disabled (plain image)"
+        } else if image.keeps_decrypted() {
+            "kept decrypted by the image (no key needed)"
+        } else {
+            "encrypted (common key needed)"
+        }
     );
     println!();
     println!("Partitions:");
@@ -296,7 +358,7 @@ fn info(image_path: &Path, key_path: Option<&Path>) -> AnyResult<()> {
     let Some(data) = data else {
         return Err("no game data partition found".into());
     };
-    if key_path.is_none() && !header.encryption_disabled {
+    if key_path.is_none() && !header.encryption_disabled && !image.keeps_decrypted() {
         println!("\nPass --common-key <file> to also read the file system.");
         return Ok(());
     }
@@ -317,19 +379,16 @@ fn info(image_path: &Path, key_path: Option<&Path>) -> AnyResult<()> {
     Ok(())
 }
 
-fn extract(image_path: &Path, key_path: &Path, out: &Path) -> AnyResult<()> {
+fn extract(image_path: &Path, key_path: Option<&Path>, out: &Path) -> AnyResult<()> {
     let mut image = open_image(image_path)?;
     let header = DiscHeader::read(image.as_mut())?;
-    let key = load_key_file(key_path)?;
-    let entries = read_partition_table(image.as_mut())?;
-    let entry = entries
-        .iter()
-        .find(|e| e.kind == PartitionKind::Data)
-        .ok_or("no game data partition found")?;
-    let info = PartitionInfo::read(image.as_mut(), *entry)?;
-    let mut part = PartitionReader::open(image.as_mut(), &header, &info, Some(&key))?;
+    if key_path.is_none() && !header.encryption_disabled && !image.keeps_decrypted() {
+        return Err(format!("this {} image is encrypted: extract needs --common-key <file>", image.kind()).into());
+    }
+    let key = key_path.map(load_key_file).transpose()?;
+    drop(image);
     println!("Extracting {} ({}) to {}", header.game_id, header.title, out.display());
-    let summary = extract_partition(&mut part, out, |done, total, path| {
+    let summary = sb4_disc::extract_image(image_path, key.as_ref(), out, |done, total, path| {
         if done % 200 == 0 {
             println!("  [{done}/{total}] {path}");
         }

@@ -144,7 +144,7 @@ mod tests {
         let mut pad = Pad::default();
         pad.set_button(PadButton::South, held);
         let name = if kind == PadKind::Xbox { "Xbox controller 1" } else { "Wireless Controller" };
-        Connected { pad, kind, name: name.into() }
+        Connected { pad, kind, name: name.into(), motion: None }
     }
 
     const XBOX: Device = Device::Gamepad(PadKind::Xbox);

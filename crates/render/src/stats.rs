@@ -2,13 +2,21 @@
 //! every game frame that arrives, and a sample of memory and CPU use four times a second,
 //! written as CSV files when the game ends.
 //!
-//! - `<file>.csv`: one row per frame drawn: when it started (µs since the window opened), CPU
-//!   time spent drawing it, waiting for its slot, and presenting it, GPU time (from timestamps),
+//! - `<file>.csv`: one row per frame drawn (the theater room's frames in VR too: their
+//!   `game_frame` has `room::ROOM_IDS`, 2^62, in it): when it started (µs since the window opened), CPU
+//!   time spent drawing it (less the time blending its transforms, which is given apart),
+//!   waiting for its slot, and presenting it, GPU time (from timestamps),
 //!   which game frame it was, whether it was blended or shown, and what it had to make first.
 //! - `<file>.game.csv`: one row per game frame received, with the time spent pairing it with
 //!   the frame before.
-//! - `<file>.samples.csv`: GPU memory (the driver's count for this process, and what the
-//!   renderer allocated), the process's working set and private bytes, and its CPU use.
+//! - `<file>.samples.csv`: GPU memory (the driver's count for this process, what the renderer
+//!   allocated, and of that the kept geometry's buffers and how full they are), how many
+//!   textures there are, the process's working set and private bytes, and its CPU use.
+//! - `<file>.thread.csv`: one row per frame the game thread handed over: when the hand-over
+//!   began and ended (it waits there for room in the renderer's queue), and how long since the
+//!   one before the game thread worked and how long the guest had nothing to run.
+//! - `<file>.slow.csv`: what took long, on any thread (`sb4_perf::slow`): what, when it ended,
+//!   and how long it took.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -67,6 +75,13 @@ pub struct Memory {
     pub vram_used: u64,
     /// Host-visible buffers (vertices, indices, registers, staging).
     pub host_buffers: u64,
+    /// Of the reserved device memory, what the buffers for kept geometry take, and how much of
+    /// that holds geometry.
+    pub geometry_reserved: u64,
+    pub geometry_used: u64,
+    /// Textures there are (the game's, their HD copies, framebuffer copies), and of those HD copies.
+    pub textures: u32,
+    pub hd_textures: u32,
 }
 
 struct Sample {
@@ -83,6 +98,8 @@ struct Sample {
 pub struct FrameLog {
     path: PathBuf,
     start: Instant,
+    /// `start` in `sb4_perf::now_us` time, which the game thread's rows are stamped in.
+    start_us: u64,
     rows: Vec<Row>,
     arrivals: Vec<Arrival>,
     samples: Vec<Sample>,
@@ -105,9 +122,13 @@ const SAMPLE_EVERY: Duration = Duration::from_millis(250);
 impl FrameLog {
     pub fn new(path: PathBuf) -> FrameLog {
         let start = Instant::now();
+        let start_us = sb4_perf::now_us();
+        sb4_perf::set_logging(true);
+        let _ = sb4_perf::take_log();
         FrameLog {
             path,
             start,
+            start_us,
             rows: Vec::with_capacity(1 << 20),
             arrivals: Vec::with_capacity(1 << 16),
             samples: Vec::new(),
@@ -144,7 +165,9 @@ impl FrameLog {
     #[allow(clippy::too_many_arguments)]
     pub fn drawn(&mut self, start: Instant, wait: Duration, present: Duration, game_frame: u64, blended: bool, shown: bool) -> usize {
         let end = Instant::now();
-        let cpu = end.saturating_duration_since(start).saturating_sub(wait).saturating_sub(present);
+        // Blending is part of drawing the frame, and has a column of its own.
+        let blend = Duration::from_micros(self.blend_us.into());
+        let cpu = end.saturating_duration_since(start).saturating_sub(wait).saturating_sub(present).saturating_sub(blend);
         self.rows.push(Row {
             start_us: self.at(start),
             end_us: self.at(end),
@@ -237,16 +260,47 @@ impl FrameLog {
         }
         g.flush()?;
         let mut s = open(".samples.csv")?;
-        writeln!(s, "at_us,unix_ms,vram_usage,vram_budget,vram_reserved,vram_used,host_buffers,working_set,private_bytes,cpu_cores")?;
+        writeln!(
+            s,
+            "at_us,unix_ms,vram_usage,vram_budget,vram_reserved,vram_used,host_buffers,working_set,private_bytes,cpu_cores,geometry_reserved,geometry_used,textures,hd_textures"
+        )?;
         for x in &self.samples {
             let m = &x.memory;
             writeln!(
                 s,
-                "{},{},{},{},{},{},{},{},{},{:.3}",
-                x.at_us, x.unix_ms, m.vram_usage, m.vram_budget, m.vram_reserved, m.vram_used, m.host_buffers, x.working_set, x.private_bytes, x.cpu_cores
+                "{},{},{},{},{},{},{},{},{},{:.3},{},{},{},{}",
+                x.at_us,
+                x.unix_ms,
+                m.vram_usage,
+                m.vram_budget,
+                m.vram_reserved,
+                m.vram_used,
+                m.host_buffers,
+                x.working_set,
+                x.private_bytes,
+                x.cpu_cores,
+                m.geometry_reserved,
+                m.geometry_used,
+                m.textures,
+                m.hd_textures
             )?;
         }
-        s.flush()
+        s.flush()?;
+        // What the game thread and the others noted, in this log's time.
+        let (handovers, slow) = sb4_perf::take_log();
+        let at = |us: u64| us as i64 - self.start_us as i64;
+        let mut t = open(".thread.csv")?;
+        writeln!(t, "begin_us,end_us,busy_us,idle_us,shown")?;
+        for h in &handovers {
+            writeln!(t, "{},{},{},{},{}", at(h.begin_us), at(h.end_us), h.busy_us, h.idle_us, h.shown as u8)?;
+        }
+        t.flush()?;
+        let mut w = open(".slow.csv")?;
+        writeln!(w, "end_us,took_us,what")?;
+        for x in &slow {
+            writeln!(w, "{},{},{}", at(x.end_us), x.took_us, x.what)?;
+        }
+        w.flush()
     }
 }
 

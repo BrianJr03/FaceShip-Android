@@ -347,9 +347,10 @@ pub trait Replacements: Send + Sync {
 
 struct Entry {
     hash: u64,
-    /// The renderer's ids for the texture as the game made it and for its HD copy, each made
+    /// The renderer's ids for the texture as the game made it, for its HD copy, and for the
+    /// player's picture with no built copy to fall back on (see [`Copies::pick`]), each made
     /// the first time it is asked for.
-    ids: [Option<u64>; 2],
+    ids: [Option<u64>; 3],
     /// The larger copy of these bytes, when the player's pack or the built one has one.
     hd: Option<HdCopy>,
     /// The key the HD pack and the replacements know these bytes by.
@@ -369,6 +370,32 @@ pub fn hash_bytes(data: &[u8], seed: u64) -> u64 {
     crate::hash::hash_block(data, seed)
 }
 
+/// The pictures of the packs that may stand in for a texture where a draw reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copies {
+    /// None: the draw reads the texture's texels as numbers.
+    None,
+    /// The player's own pack's, but no copy of the built HD pack. For a texture read without
+    /// smoothing, whose texels are meant one by one (a wall of lights has one for the colour of
+    /// each light): a copy four times the size has others in between.
+    Players,
+    All,
+}
+
+impl Copies {
+    /// Which of a texture's ids (see `Entry::ids`) a draw takes where these may stand in, and the
+    /// copy that id shows, for a texture whose copy is `copy`.
+    fn pick(self, copy: Option<HdCopy>) -> (usize, Option<HdCopy>) {
+        match (self, copy) {
+            (Copies::None, _) | (_, None) | (Copies::Players, Some(HdCopy::Built(_))) => (0, None),
+            (Copies::All, copy) => (1, copy),
+            // With no built copy behind the picture: where the picture is refused, the texture
+            // keeps its own texels.
+            (Copies::Players, Some(HdCopy::Community { file, content, .. })) => (2, Some(HdCopy::Community { file, content, fall_back: false })),
+        }
+    }
+}
+
 /// Textures already sent to the renderer.
 #[derive(Default)]
 pub struct TextureCache {
@@ -378,6 +405,17 @@ pub struct TextureCache {
     hd_pack: Option<Arc<HashSet<u64>>>,
     /// The player's own texture pack, when one is used: its copies come before the HD pack's.
     community: Option<Arc<Pack>>,
+    /// A pack to use from the next frame on (`Some(None)`: none), and, once it is in use, the
+    /// change for the frame to tell the renderer (see [`TextureCache::take_pack_change`]).
+    community_next: Option<Option<Arc<Pack>>>,
+    community_changed: Option<Option<Arc<Pack>>>,
+    /// Let go of every texture at the start of the next frame, to decode each anew as it is
+    /// used (dumping was started: the textures in use are written too).
+    forget_next: bool,
+    /// Ids let go of all at once (a new pack, or dumping started), with the frame they were let
+    /// go of in. The renderer is told at the next frame: a draw may still hold one in this
+    /// frame, given just before the frame began while the draw's maps were being bound.
+    retiring: Vec<(u64, Vec<u64>)>,
     /// Where every texture is written once as a picture, when textures are dumped.
     dump: Option<Arc<Dumper>>,
     /// Pictures that stand in for some textures, when there are any.
@@ -422,6 +460,17 @@ fn decode_upload(
     TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd }
 }
 
+type TextureLog = Option<std::sync::Mutex<(std::fs::File, HashSet<(u64, u32, bool)>)>>;
+
+/// The file `SB4_TEX_LOG` names, opened the first time it is asked for.
+fn texture_log() -> &'static TextureLog {
+    static LOG: std::sync::OnceLock<TextureLog> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let path = std::env::var_os("SB4_TEX_LOG").filter(|path| !path.is_empty())?;
+        Some(std::sync::Mutex::new((std::fs::File::create(path).ok()?, HashSet::new())))
+    })
+}
+
 /// With `SB4_TEX_LOG=<file>`, every texture the game binds is written there once per way it is
 /// read: the key the HD pack knows it by (or `-`), its format, size and levels, and `hd` when a
 /// draw shows it as a picture or `exact` when one reads it as data (an indirect map, a depth
@@ -433,21 +482,19 @@ fn decode_upload(
 /// which writes each texture as a picture under its Dolphin name (see [`Dumper`]).
 fn log_texture(key: &TextureKey, content: Option<u64>, hd: bool, data: &[u8]) {
     use std::io::Write;
-    type Log = Option<std::sync::Mutex<(std::fs::File, HashSet<(u64, u32, bool)>)>>;
-    static LOG: std::sync::OnceLock<Log> = std::sync::OnceLock::new();
-    let log = LOG.get_or_init(|| {
-        let path = std::env::var_os("SB4_TEX_LOG")?;
-        Some(std::sync::Mutex::new((std::fs::File::create(path).ok()?, HashSet::new())))
-    });
-    let Some(log) = log else { return };
+    let Some(log) = texture_log() else { return };
     let mut log = log.lock().unwrap();
     let named = content.unwrap_or(u64::from(key.address));
     if log.1.insert((named, key.format << 24 | key.width << 12 | key.height, hd)) {
-        let content = content.map_or("-".to_string(), |k| format!("{k:016x}"));
-        let _ = writeln!(log.0, "{content} {} {} {} {} {}", key.format, key.width, key.height, key.levels, if hd { "hd" } else { "exact" });
+        // (A paletted texture has no pack key: its dump is named by where it is in memory.)
+        let (name, file) = match content {
+            Some(k) => (format!("{k:016x}"), format!("{k:016x}.bin")),
+            None => ("-".to_string(), format!("at-{:08x}-{}x{}.bin", key.address, key.width, key.height)),
+        };
+        let _ = writeln!(log.0, "{name} {} {} {} {} {}", key.format, key.width, key.height, key.levels, if hd { "hd" } else { "exact" });
         if let Some(folder) = std::env::var_os("SB4_TEX_LOG_BYTES").filter(|folder| !folder.is_empty()) {
             let base = data.get(..level_size(key.format, key.width, key.height) as usize).unwrap_or(data);
-            let _ = std::fs::write(std::path::Path::new(&folder).join(format!("{content}.bin")), base);
+            let _ = std::fs::write(std::path::Path::new(&folder).join(file), base);
         }
     }
 }
@@ -456,7 +503,7 @@ fn log_texture(key: &TextureKey, content: Option<u64>, hd: bool, data: &[u8]) {
 /// `sb4_hd::painted_key`): only when `SB4_PAINTED_HD` is set, while that is being worked on.
 fn painted_copies() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("SB4_PAINTED_HD").is_some_and(|v| v != "0"))
+    *ON.get_or_init(sb4_hd::painted_switch)
 }
 
 /// Frames a texture may go unused before the renderer is told to drop it.
@@ -468,14 +515,26 @@ impl TextureCache {
         self.hd_pack = keys;
     }
 
-    /// Uses the player's own texture pack (in Dolphin's format), or none. A texture it has a
-    /// file for shows that in place of the HD pack's copy; the others are as without it.
+    /// Uses the player's own texture pack (in Dolphin's format), or none, from the next frame
+    /// on. A texture it has a file for shows that in place of the HD pack's copy; the others are
+    /// as without it. Given while the game runs (another pack chosen, or the same read again),
+    /// every texture is let go of at the start of the next frame and decided afresh as it is
+    /// used: the frame's textures all come from one pack.
     pub fn set_community_pack(&mut self, pack: Option<Arc<Pack>>) {
-        self.community = pack;
+        self.community_next = Some(pack);
     }
 
-    /// Writes every texture shown from now on to `dump`, once each, or stops doing so.
+    /// The pack the textures of the frame being made were decided with, if it is another than
+    /// the frame before's (`Some(None)`: none now). Taken once, for the frame to carry.
+    pub fn take_pack_change(&mut self) -> Option<Option<Arc<Pack>>> {
+        self.community_changed.take()
+    }
+
+    /// Writes every texture shown from now on to `dump`, once each, or stops doing so. Started
+    /// while the game runs, the textures in use are decoded again from the next frame on, and
+    /// so written too.
     pub fn set_texture_dump(&mut self, dump: Option<Arc<Dumper>>) {
+        self.forget_next |= dump.is_some() && self.dump.is_none() && !self.entries.is_empty();
         self.dump = dump;
     }
 
@@ -496,7 +555,8 @@ impl TextureCache {
 
     /// The key the HD pack and the replacements know a texture by, when either is in use.
     fn content_key(&self, key: &TextureKey, data: &[u8]) -> Option<u64> {
-        if self.hd_pack.is_none() && self.replacements.is_none() {
+        // (The texture log names textures by it too, pack or no pack.)
+        if self.hd_pack.is_none() && self.replacements.is_none() && texture_log().is_none() {
             return None;
         }
         // The pack keys paletted textures by the palette stored with them, which TMEM does not
@@ -509,15 +569,15 @@ impl TextureCache {
     }
 
     /// The renderer's id for this texture, decoding it into `uploads` if it is new or changed.
-    /// `data` holds every mip level; `palette` the TLUT bytes for paletted formats. With `hd`,
-    /// the id is that of the HD pack's copy, when the pack has one.
+    /// `data` holds every mip level; `palette` the TLUT bytes for paletted formats. Where a pack
+    /// has a picture for the texture that `copies` lets stand in, the id is that picture's.
     #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         &mut self,
         key: TextureKey,
         data: &[u8],
         palette: &[u8],
-        hd: bool,
+        copies: Copies,
         frame: u64,
         uploads: &mut Vec<TextureUpload>,
         evictions: &mut Vec<u64>,
@@ -528,12 +588,39 @@ impl TextureCache {
             _ => {
                 let generation = replacements.as_ref().map(|r| r.generation());
                 self.seen = Some((frame, generation));
+                self.retiring.retain(|(let_go, ids)| {
+                    let keep = *let_go == frame;
+                    if !keep {
+                        evictions.extend(ids);
+                    }
+                    keep
+                });
+                // A new pack, from this frame's first texture on: every texture is decided
+                // anew, and the ids of the ones before are let go of at the next frame.
+                let mut forget = std::mem::take(&mut self.forget_next);
+                if let Some(pack) = self.community_next.take() {
+                    let same = match (&self.community, &pack) {
+                        (Some(now), Some(next)) => Arc::ptr_eq(now, next),
+                        (now, next) => now.is_none() && next.is_none(),
+                    };
+                    if !same {
+                        self.community = pack.clone();
+                        self.community_changed = Some(pack);
+                        forget = true;
+                    }
+                }
+                if forget {
+                    let ids: Vec<u64> = self.entries.drain().flat_map(|(_, e)| e.ids.into_iter().flatten()).collect();
+                    if !ids.is_empty() {
+                        self.retiring.push((frame, ids));
+                    }
+                }
                 generation
             }
         };
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = frame;
-            log_texture(&key, e.content, hd, data);
+            log_texture(&key, e.content, copies != Copies::None, data);
             // A repainted texture is made again when what it should show has changed, and any
             // texture when the replacements have come to name it.
             let stale = e.generation != generation && {
@@ -546,7 +633,7 @@ impl TextureCache {
                     hash_bytes(data, hash_bytes(palette, 0)) != e.hash
                 };
             if !changed {
-                let variant = usize::from(hd && e.hd.is_some());
+                let (variant, hd) = copies.pick(e.hd);
                 if let Some(id) = e.ids[variant] {
                     return id;
                 }
@@ -554,7 +641,7 @@ impl TextureCache {
                 let id = self.next_id;
                 e.ids[variant] = Some(id);
                 let repaint = replacements.as_deref().zip(e.content.filter(|_| e.repainted));
-                uploads.push(decode_upload(id, &key, data, palette, e.hd.filter(|_| variant == 1), repaint));
+                uploads.push(decode_upload(id, &key, data, palette, hd, repaint));
                 return id;
             }
             evictions.extend(e.ids.iter().flatten());
@@ -566,16 +653,21 @@ impl TextureCache {
         let hash = hash_bytes(data, hash_bytes(palette, 0));
         let (mut rgba, painted_mips) = decode_levels(&key, data, palette);
         let content = self.content_key(&key, data);
-        log_texture(&key, content, hd, data);
+        log_texture(&key, content, copies != Copies::None, data);
         // Mip levels painted to change with distance are picked as the console picks them; a
-        // larger copy has plain smaller copies there, so such textures keep their own, whichever
-        // pack has a picture for them. (The built pack can hold another copy for them, with a
-        // copy of each level, which the renderer samples level for level: asked for only with
-        // `SB4_PAINTED_HD=1`, since one far-cloud texture still comes out thinner with it than
-        // it should.)
+        // larger copy has plain smaller copies there, so such textures keep their own, unless
+        // the copy has a copy of each of their levels, which the renderer samples level for
+        // level. A picture of the player's pack has one when its maker painted every level of
+        // the texture (Dolphin's `_arb`, its levels in the file or its `_mip<n>` files). The
+        // built pack can hold one too, asked for only with `SB4_PAINTED_HD=1`, since one
+        // far-cloud texture still comes out thinner with it than it should.
         let name = self.dolphin_name(&key, data, palette);
         let in_community = self.community.as_ref().zip(name.as_ref()).and_then(|(pack, name)| pack.find(name));
-        let community = in_community.filter(|_| !painted_mips.any());
+        let each_level = |file: &u32| {
+            let made = self.community.as_ref().and_then(|pack| pack.file(*file)).map_or(0, |f| if f.arbitrary_mips { f.made_levels } else { 0 });
+            made >= u32::from(key.levels).max(1)
+        };
+        let community = in_community.filter(|file| !painted_mips.any() || each_level(file));
         // A dump is of the game's textures: one the player's pack already has a picture for is
         // left out (as Dolphin leaves it out), and a repainted one is written as the game has it.
         if let (Some(dump), Some(name), None) = (&self.dump, &name, in_community) {
@@ -589,16 +681,17 @@ impl TextureCache {
         } else {
             None
         };
-        // The player's pack comes first; what it lacks keeps the built pack's copy.
-        let hd_copy = community.map(|file| HdCopy::Community { file, content }).or(built.map(HdCopy::Built));
+        // The player's pack comes first; what it lacks keeps the built pack's copy. (For a
+        // texture with painted levels, the one the built pack knows it by is its painted copy's.)
+        let known_as = if painted_mips.any() { built } else { content };
+        let hd_copy = community.map(|file| HdCopy::Community { file, content: known_as, fall_back: true }).or(built.map(HdCopy::Built));
         let repainted = content.zip(replacements.as_deref()).filter(|(k, r)| r.replaces(*k)).is_some_and(|(k, r)| {
             r.repaint(k, key.width, key.height, key.levels, &mut rgba);
             true
         });
-        let variant = usize::from(hd && hd_copy.is_some());
-        let mut ids = [None; 2];
+        let (variant, hd) = copies.pick(hd_copy);
+        let mut ids = [None; 3];
         ids[variant] = Some(id);
-        let hd = hd_copy.filter(|_| variant == 1);
         uploads.push(TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd });
         self.entries.insert(key, Entry { hash, ids, hd: hd_copy, content, repainted, generation, checked: frame, used: frame });
         id
@@ -766,11 +859,11 @@ mod tests {
         let key = TextureKey { address: 0x1000, width: 4, height: 4, format: format::I8, levels: 1, mipmapped: false, tlut: 0 };
         let (mut up, mut ev) = (Vec::new(), Vec::new());
         let data = vec![1u8; 32];
-        let a = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
-        let b = cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev);
+        let a = cache.resolve(key, &data, &[], Copies::None, 1, &mut up, &mut ev);
+        let b = cache.resolve(key, &data, &[], Copies::None, 2, &mut up, &mut ev);
         assert_eq!((a, up.len()), (b, 1));
         let changed = vec![2u8; 32];
-        let c = cache.resolve(key, &changed, &[], false, 3, &mut up, &mut ev);
+        let c = cache.resolve(key, &changed, &[], Copies::None, 3, &mut up, &mut ev);
         assert_ne!(a, c);
         assert_eq!(ev, vec![a]);
     }
@@ -811,39 +904,39 @@ mod tests {
         // Uploaded before the replacements were ready, the texture is the game's own; once they
         // are, it is made again, from the next frame: the frame that already draws with it
         // keeps it.
-        let early = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        let early = cache.resolve(key, &data, &[], Copies::None, 1, &mut up, &mut ev);
         assert!(up[0].rgba.iter().all(|&b| b == 1));
         painter.generation.store(7, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev), early);
+        assert_eq!(cache.resolve(key, &data, &[], Copies::None, 1, &mut up, &mut ev), early);
         assert_eq!((up.len(), ev.len()), (1, 0), "nothing a draw of this frame uses is let go");
-        let exact = cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev);
+        let exact = cache.resolve(key, &data, &[], Copies::None, 2, &mut up, &mut ev);
         assert_ne!(exact, early);
         assert_eq!(std::mem::take(&mut ev), vec![early]);
         up.remove(0);
-        let hd = cache.resolve(key, &data, &[], true, 2, &mut up, &mut ev);
-        let untouched = cache.resolve(other, &plain, &[], false, 2, &mut up, &mut ev);
+        let hd = cache.resolve(key, &data, &[], Copies::All, 2, &mut up, &mut ev);
+        let untouched = cache.resolve(other, &plain, &[], Copies::None, 2, &mut up, &mut ev);
         assert_eq!(up.len(), 3);
         assert!(up[0].rgba.iter().all(|&b| b == 7) && up[1].rgba.iter().all(|&b| b == 7));
         assert_eq!((up[0].hd, up[1].hd), (None, Some(HdCopy::Built(content))));
         assert!(up[2].rgba.iter().all(|&b| b == 9), "another texture is left as the game made it");
         // Nothing changed: the same ids, nothing uploaded.
-        assert_eq!(cache.resolve(key, &data, &[], false, 3, &mut up, &mut ev), exact);
-        assert_eq!(cache.resolve(key, &data, &[], true, 3, &mut up, &mut ev), hd);
+        assert_eq!(cache.resolve(key, &data, &[], Copies::None, 3, &mut up, &mut ev), exact);
+        assert_eq!(cache.resolve(key, &data, &[], Copies::All, 3, &mut up, &mut ev), hd);
         assert_eq!((up.len(), ev.len()), (3, 0));
         // The picture changes while a frame is being made: that frame keeps what it has, and the
         // next makes the texture again.
         painter.generation.store(8, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(cache.resolve(key, &data, &[], false, 3, &mut up, &mut ev), exact);
+        assert_eq!(cache.resolve(key, &data, &[], Copies::None, 3, &mut up, &mut ev), exact);
         assert_eq!((up.len(), ev.len()), (3, 0));
-        let again = cache.resolve(key, &data, &[], false, 4, &mut up, &mut ev);
+        let again = cache.resolve(key, &data, &[], Copies::None, 4, &mut up, &mut ev);
         assert_ne!(again, exact);
         assert_eq!(ev, vec![exact, hd]);
         assert!(up[3].rgba.iter().all(|&b| b == 8));
-        assert_eq!(cache.resolve(other, &plain, &[], false, 4, &mut up, &mut ev), untouched);
+        assert_eq!(cache.resolve(other, &plain, &[], Copies::None, 4, &mut up, &mut ev), untouched);
         assert_eq!(up.len(), 4);
         // Without replacements the texture is the game's own.
         let mut plain_cache = TextureCache::default();
-        plain_cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        plain_cache.resolve(key, &data, &[], Copies::None, 1, &mut up, &mut ev);
         assert!(up[4].rgba.iter().all(|&b| b == 1));
     }
 
@@ -882,35 +975,88 @@ mod tests {
         cache.set_community_pack(Some(pack.clone()));
         let (mut up, mut ev) = (Vec::new(), Vec::new());
         let file_of = |data: &[u8]| pack.find(&dolphin_name(&key(0), data, &[])).unwrap();
-        cache.resolve(key(0x1000), &both, &[], true, 1, &mut up, &mut ev);
-        cache.resolve(key(0x2000), &built, &[], true, 1, &mut up, &mut ev);
-        cache.resolve(key(0x3000), &theirs, &[], true, 1, &mut up, &mut ev);
-        cache.resolve(key(0x4000), &neither, &[], true, 1, &mut up, &mut ev);
+        cache.resolve(key(0x1000), &both, &[], Copies::All, 1, &mut up, &mut ev);
+        cache.resolve(key(0x2000), &built, &[], Copies::All, 1, &mut up, &mut ev);
+        cache.resolve(key(0x3000), &theirs, &[], Copies::All, 1, &mut up, &mut ev);
+        cache.resolve(key(0x4000), &neither, &[], Copies::All, 1, &mut up, &mut ev);
         assert_eq!(
             up.iter().map(|u| u.hd).collect::<Vec<_>>(),
             vec![
-                Some(HdCopy::Community { file: file_of(&both), content: Some(content(&both)) }),
+                Some(HdCopy::Community { file: file_of(&both), content: Some(content(&both)), fall_back: true }),
                 Some(HdCopy::Built(content(&built))),
-                Some(HdCopy::Community { file: file_of(&theirs), content: Some(content(&theirs)) }),
+                Some(HdCopy::Community { file: file_of(&theirs), content: Some(content(&theirs)), fall_back: true }),
                 None,
             ]
         );
         // Read as data (an indirect map, a depth texture), a texture is the game's own bytes,
         // whichever pack has a picture for it.
-        let exact = cache.resolve(key(0x1000), &both, &[], false, 1, &mut up, &mut ev);
+        let exact = cache.resolve(key(0x1000), &both, &[], Copies::None, 1, &mut up, &mut ev);
         assert_eq!(up.last().map(|u| (u.id, u.hd)), Some((exact, None)));
+        // Read without smoothing it is the player's picture still, but never a built copy: also
+        // not where the picture is refused, which the copy for smoothed draws falls back to.
+        let smoothed = up[0].id;
+        let unsmoothed = cache.resolve(key(0x1000), &both, &[], Copies::Players, 1, &mut up, &mut ev);
+        assert_ne!(unsmoothed, smoothed);
+        assert_eq!(up.last().map(|u| (u.id, u.hd)), Some((unsmoothed, Some(HdCopy::Community { file: file_of(&both), content: Some(content(&both)), fall_back: false }))));
+        let count = up.len();
+        assert_eq!(cache.resolve(key(0x1000), &both, &[], Copies::Players, 1, &mut up, &mut ev), unsmoothed);
+        assert_eq!(cache.resolve(key(0x1000), &both, &[], Copies::All, 1, &mut up, &mut ev), smoothed);
+        assert_eq!(up.len(), count);
+        cache.resolve(key(0x2000), &built, &[], Copies::Players, 1, &mut up, &mut ev);
+        assert_eq!(up.last().unwrap().hd, None);
         // A texture sampled with a mipmap filter has another name: the pack's picture is not
         // for it, and it keeps the built pack's copy.
         let mipmapped = TextureKey { mipmapped: true, ..key(0x5000) };
-        cache.resolve(mipmapped, &both, &[], true, 1, &mut up, &mut ev);
+        cache.resolve(mipmapped, &both, &[], Copies::All, 1, &mut up, &mut ev);
         assert_eq!(up.last().unwrap().hd, Some(HdCopy::Built(content(&both))));
         // Without the built pack the player's is used all the same, and nothing else changes.
         let mut cache = TextureCache::default();
         cache.set_community_pack(Some(pack.clone()));
         up.clear();
-        cache.resolve(key(0x1000), &both, &[], true, 1, &mut up, &mut ev);
-        cache.resolve(key(0x2000), &built, &[], true, 1, &mut up, &mut ev);
-        assert_eq!(up.iter().map(|u| u.hd).collect::<Vec<_>>(), vec![Some(HdCopy::Community { file: file_of(&both), content: None }), None]);
+        cache.resolve(key(0x1000), &both, &[], Copies::All, 1, &mut up, &mut ev);
+        cache.resolve(key(0x2000), &built, &[], Copies::All, 1, &mut up, &mut ev);
+        assert_eq!(up.iter().map(|u| u.hd).collect::<Vec<_>>(), vec![Some(HdCopy::Community { file: file_of(&both), content: None, fall_back: true }), None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pack_given_while_the_game_runs_takes_over_at_the_next_frame() {
+        let dir = temp("pack-swap");
+        let key = |address: u32| TextureKey { address, width: 8, height: 4, format: format::I8, levels: 1, mipmapped: false, tlut: 0 };
+        let data = [7u8; 32];
+        let name = dolphin_name(&key(0x1000), &data, &[]);
+        sb4_hd::community::write_png(&dir.join(format!("{}.png", name.full())), 16, 8, &[9; 16 * 8 * 4]).unwrap();
+        let pack = Arc::new(Pack::scan(&dir));
+        let mut cache = TextureCache::default();
+        let (mut up, mut ev) = (Vec::new(), Vec::new());
+        let first = cache.resolve(key(0x1000), &data, &[], Copies::All, 1, &mut up, &mut ev);
+        assert_eq!(up[0].hd, None);
+        assert!(cache.take_pack_change().is_none(), "no pack, as before");
+        // Given in the middle of frame 1: the rest of frame 1 is as before.
+        cache.set_community_pack(Some(pack.clone()));
+        assert_eq!(cache.resolve(key(0x1000), &data, &[], Copies::All, 1, &mut up, &mut ev), first);
+        assert!(ev.is_empty() && cache.take_pack_change().is_none());
+        // Frame 2 decides every texture anew with the pack, and says so once. The id decided
+        // before is let go of at frame 3, not 2: a draw of frame 2 may have been given it.
+        up.clear();
+        let second = cache.resolve(key(0x1000), &data, &[], Copies::All, 2, &mut up, &mut ev);
+        assert_ne!(second, first);
+        assert!(ev.is_empty());
+        assert!(matches!(up[0].hd, Some(HdCopy::Community { .. })));
+        assert!(cache.take_pack_change().is_some_and(|p| p.is_some_and(|p| Arc::ptr_eq(&p, &pack))));
+        assert!(cache.take_pack_change().is_none());
+        // The same pack again changes nothing; read again (another pack), it all goes again.
+        cache.set_community_pack(Some(pack.clone()));
+        assert_eq!(cache.resolve(key(0x1000), &data, &[], Copies::All, 3, &mut up, &mut ev), second);
+        assert_eq!(ev, vec![first]);
+        assert!(cache.take_pack_change().is_none());
+        cache.set_community_pack(None);
+        (up.clear(), ev.clear());
+        cache.resolve(key(0x1000), &data, &[], Copies::All, 4, &mut up, &mut ev);
+        assert_eq!((ev.clone(), up[0].hd), (vec![], None));
+        assert!(cache.take_pack_change().is_some_and(|p| p.is_none()));
+        cache.resolve(key(0x1000), &data, &[], Copies::All, 5, &mut up, &mut ev);
+        assert_eq!(ev, vec![second]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -929,13 +1075,27 @@ mod tests {
         cache.set_community_pack(Some(Arc::new(Pack::scan(&dir))));
         cache.set_hd_pack(Some(Arc::new(HashSet::from([sb4_hd::texture_key(format::I8, 8, 8, &painted[..64], None)]))));
         let (mut up, mut ev) = (Vec::new(), Vec::new());
-        cache.resolve(key, &painted, &[], true, 1, &mut up, &mut ev);
+        cache.resolve(key, &painted, &[], Copies::All, 1, &mut up, &mut ev);
         assert!(up[0].painted_mips.any());
-        assert_eq!(up[0].hd, None);
+        assert_eq!(up[0].hd, None, "the picture has one level, the texture two painted ones");
         // The same largest level with plain smaller levels takes the pack's picture. (Both have
         // the one name: a texture is named by its largest level.)
-        cache.resolve(TextureKey { address: 0x2000, ..key }, &plain, &[], true, 1, &mut up, &mut ev);
+        cache.resolve(TextureKey { address: 0x2000, ..key }, &plain, &[], Copies::All, 1, &mut up, &mut ev);
         assert!(matches!(up[1].hd, Some(HdCopy::Community { .. })));
+        // Its maker painted its smaller level too (`_mip1`): now the painted texture takes it,
+        // with nothing of the built pack's to fall back on (its copy there is not one of each
+        // level).
+        let name = dolphin_name(&key, &painted, &[]).full();
+        sb4_hd::community::write_png(&dir.join(format!("{name}_arb_mip1.png")), 8, 8, &[250; 256]).unwrap();
+        let mut cache = TextureCache::default();
+        let pack = Arc::new(Pack::scan(&dir));
+        let file = pack.find(&dolphin_name(&key, &painted, &[])).unwrap();
+        assert_eq!(pack.file(file).unwrap().made_levels, 2);
+        cache.set_community_pack(Some(pack));
+        cache.set_hd_pack(Some(Arc::new(HashSet::from([sb4_hd::texture_key(format::I8, 8, 8, &painted[..64], None)]))));
+        let mut up = Vec::new();
+        cache.resolve(key, &painted, &[], Copies::All, 1, &mut up, &mut ev);
+        assert_eq!(up[0].hd, Some(HdCopy::Community { file, content: None, fall_back: true }));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -956,10 +1116,10 @@ mod tests {
         // The built pack has no paletted textures; its keys do not matter here.
         cache.set_hd_pack(Some(Arc::new(HashSet::new())));
         let (mut up, mut ev) = (Vec::new(), Vec::new());
-        cache.resolve(key, &data, &red, true, 1, &mut up, &mut ev);
-        assert_eq!(up[0].hd, Some(HdCopy::Community { file: 0, content: None }));
+        cache.resolve(key, &data, &red, Copies::All, 1, &mut up, &mut ev);
+        assert_eq!(up[0].hd, Some(HdCopy::Community { file: 0, content: None, fall_back: true }));
         // The same texels with another palette are another texture, which the pack lacks...
-        cache.resolve(TextureKey { address: 0x2000, ..key }, &data, &blue, true, 1, &mut up, &mut ev);
+        cache.resolve(TextureKey { address: 0x2000, ..key }, &data, &blue, Copies::All, 1, &mut up, &mut ev);
         assert_eq!(up[1].hd, None);
         // ...unless the pack names a picture for any palette.
         let any = dolphin_name(&key, &data, &blue).any_tlut();
@@ -967,8 +1127,8 @@ mod tests {
         let mut cache = TextureCache::default();
         cache.set_community_pack(Some(Arc::new(Pack::scan(&dir))));
         up.clear();
-        cache.resolve(key, &data, &red, true, 1, &mut up, &mut ev);
-        cache.resolve(TextureKey { address: 0x2000, ..key }, &data, &blue, true, 1, &mut up, &mut ev);
+        cache.resolve(key, &data, &red, Copies::All, 1, &mut up, &mut ev);
+        cache.resolve(TextureKey { address: 0x2000, ..key }, &data, &blue, Copies::All, 1, &mut up, &mut ev);
         assert!(matches!(up[0].hd, Some(HdCopy::Community { .. })) && matches!(up[1].hd, Some(HdCopy::Community { .. })));
         assert_ne!(up[0].hd, up[1].hd, "the exact name comes before the one for any palette");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -986,10 +1146,10 @@ mod tests {
         cache.set_texture_dump(Some(dump.clone()));
         cache.set_community_pack(Some(Arc::new(Pack::scan(&pack_dir))));
         let (mut up, mut ev) = (Vec::new(), Vec::new());
-        cache.resolve(key(0x1000), &shown, &[], true, 1, &mut up, &mut ev);
+        cache.resolve(key(0x1000), &shown, &[], Copies::All, 1, &mut up, &mut ev);
         // The same bytes somewhere else in memory, and a texture the pack already replaces.
-        cache.resolve(key(0x2000), &shown, &[], false, 1, &mut up, &mut ev);
-        cache.resolve(key(0x3000), &replaced, &[], true, 1, &mut up, &mut ev);
+        cache.resolve(key(0x2000), &shown, &[], Copies::None, 1, &mut up, &mut ev);
+        cache.resolve(key(0x3000), &replaced, &[], Copies::All, 1, &mut up, &mut ev);
         for _ in 0..500 {
             if dump.counts().0 >= 1 {
                 break;
@@ -1006,10 +1166,45 @@ mod tests {
         let mut cache = TextureCache::default();
         cache.set_community_pack(Some(Arc::new(Pack::scan(&dir))));
         up.clear();
-        cache.resolve(key(0x1000), &shown, &[], true, 1, &mut up, &mut ev);
-        assert_eq!(up[0].hd, Some(HdCopy::Community { file: 0, content: None }));
+        cache.resolve(key(0x1000), &shown, &[], Copies::All, 1, &mut up, &mut ev);
+        assert_eq!(up[0].hd, Some(HdCopy::Community { file: 0, content: None, fall_back: true }));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&pack_dir).unwrap();
+    }
+
+    #[test]
+    fn dumping_started_while_the_game_runs_writes_the_textures_in_use_too() {
+        let dir = temp("dump-late");
+        let key = |address: u32| TextureKey { address, width: 8, height: 4, format: format::I8, levels: 1, mipmapped: false, tlut: 0 };
+        let shown = vec![5u8; 32];
+        let mut cache = TextureCache::default();
+        let (mut up, mut ev) = (Vec::new(), Vec::new());
+        let first = cache.resolve(key(0x1000), &shown, &[], Copies::All, 1, &mut up, &mut ev);
+        let dump = Dumper::start(&dir).unwrap();
+        cache.set_texture_dump(Some(dump.clone()));
+        // The rest of the frame keeps the texture; the next decodes it again, and the one after
+        // lets the old id go.
+        assert_eq!(cache.resolve(key(0x1000), &shown, &[], Copies::All, 1, &mut up, &mut ev), first);
+        assert!(ev.is_empty());
+        assert_ne!(cache.resolve(key(0x1000), &shown, &[], Copies::All, 2, &mut up, &mut ev), first);
+        assert!(ev.is_empty());
+        cache.resolve(key(0x1000), &shown, &[], Copies::All, 3, &mut up, &mut ev);
+        assert_eq!(ev, vec![first]);
+        for _ in 0..500 {
+            if dump.counts().0 >= 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(dump.counts(), (1, 0), "written once it was decoded again");
+        // Started again (already dumping), nothing more is let go.
+        cache.set_texture_dump(Some(dump));
+        ev.clear();
+        cache.resolve(key(0x1000), &shown, &[], Copies::All, 4, &mut up, &mut ev);
+        cache.resolve(key(0x1000), &shown, &[], Copies::All, 5, &mut up, &mut ev);
+        assert!(ev.is_empty());
+        drop(cache);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1021,16 +1216,16 @@ mod tests {
         cache.set_hd_pack(Some(Arc::new(HashSet::from([hd_key]))));
         let (mut up, mut ev) = (Vec::new(), Vec::new());
         // The same texture as an indirect map (exact) and as a colour map (HD) in one frame.
-        let exact = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
-        let hd = cache.resolve(key, &data, &[], true, 1, &mut up, &mut ev);
+        let exact = cache.resolve(key, &data, &[], Copies::None, 1, &mut up, &mut ev);
+        let hd = cache.resolve(key, &data, &[], Copies::All, 1, &mut up, &mut ev);
         assert_ne!(exact, hd);
         assert_eq!(up.iter().map(|u| u.hd).collect::<Vec<_>>(), vec![None, Some(HdCopy::Built(hd_key))]);
         assert_eq!(up[1].rgba, up[0].rgba, "the HD upload carries the original to show until loaded");
-        assert_eq!(cache.resolve(key, &data, &[], true, 2, &mut up, &mut ev), hd);
+        assert_eq!(cache.resolve(key, &data, &[], Copies::All, 2, &mut up, &mut ev), hd);
         // Changed bytes drop both; a texture the pack lacks gets no HD id.
-        let other = cache.resolve(key, &[2u8; 32], &[], true, 3, &mut up, &mut ev);
+        let other = cache.resolve(key, &[2u8; 32], &[], Copies::All, 3, &mut up, &mut ev);
         assert_eq!(ev, vec![exact, hd]);
         assert_eq!(up.last().map(|u| (u.id, u.hd)), Some((other, None)));
-        assert_eq!(cache.resolve(key, &[2u8; 32], &[], false, 3, &mut up, &mut ev), other);
+        assert_eq!(cache.resolve(key, &[2u8; 32], &[], Copies::None, 3, &mut up, &mut ev), other);
     }
 }

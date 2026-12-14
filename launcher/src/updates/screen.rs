@@ -13,7 +13,7 @@ use crate::ui::widgets::{self, Kind, MenuItem, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
 use eframe::egui::{Color32, Id, Rect, Ui, pos2, vec2};
 use sb4_look::page;
-use sb4_look::settings::message_box;
+use sb4_look::settings::{message_box, message_rect};
 use sb4_settings::UpdateFollow;
 use std::time::{Duration, SystemTime};
 
@@ -43,6 +43,10 @@ pub fn ago_words(seconds: u64) -> String {
 fn on_off(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
 }
+
+/// The credit for NVIDIA DLSS, in the Updates screen's panel (the launcher's version and the
+/// like) while its kit is there.
+const CREDIT_DLSS: &str = "NVIDIA DLSS: the DLSS upscaler is NVIDIA's own, used through NVIDIA Streamline.";
 
 impl State {
     /// The lines of the menu, with what each does.
@@ -171,6 +175,12 @@ impl State {
         };
         wrapped(ui, cx, rows, follow, color::DIM);
         wrapped(ui, cx, rows, "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist.", color::FAINT);
+        // NVIDIA's licence asks that DLSS be credited where it is used: only where its files are.
+        if self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Credits");
+            wrapped(ui, cx, rows, CREDIT_DLSS, color::TEXT);
+        }
     }
 
     fn status_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
@@ -239,7 +249,8 @@ impl State {
                 pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT);
                 if !progress.news.is_empty() {
                     let strip = rows.strip(22.0);
-                    let fitted = cx.theme.fit(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
+                    // The build's own output, of any length: cut in the middle where too long.
+                    let fitted = cx.theme.fit_unknown(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
                     widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT);
                 }
                 rows.space(4.0);
@@ -313,10 +324,7 @@ impl State {
             let leaving = self.updates.quit_leave;
             page::overlay(ctx, cx, "update_quit", below, 0.65, |ui| {
                 message_box(ui, cx, "Close during an update?", &lines, false);
-                let screen = ui.ctx().screen_rect();
-                let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-                let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
-                let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+                let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
                 let y = rect.bottom() - 52.0 * s;
                 let size = vec2(210.0 * s, 46.0 * s);
                 let stay = Rect::from_center_size(pos2(rect.center().x - 120.0 * s, y), size);
@@ -341,10 +349,7 @@ impl State {
             let mut stop = false;
             page::overlay(ctx, cx, "update_restart", below, 0.45, |ui| {
                 message_box(ui, cx, "Update installed", &lines, false);
-                let screen = ui.ctx().screen_rect();
-                let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-                let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
-                let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+                let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
                 let button = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 52.0 * s), vec2(210.0 * s, 46.0 * s));
                 stop = widgets::button(ui, cx, button, Id::new("update_restart_stop"), "Stay Here", Kind::Primary, true);
             });

@@ -34,6 +34,13 @@
 //!   logo's glow or a panel sliding in, is drawn whole. Layouts that code moves around the
 //!   picture (the pointer, speech balloons) are left alone.
 //!
+//! A picture narrower than 16:9, down to 4:3, gets a narrower layout width the same way, down to
+//! the 608 the game itself uses on a console set to 4:3, where everything is as that console has
+//! it: the HUD is at the picture's edges (there is no 16:9 area to keep it in), pictures made
+//! to cover a 16:9 screen are left to run past the sides, and nothing is narrowed but lettering
+//! and the pointer's arrows, by less and less. No picture is narrower than 4:3: a narrower
+//! window or custom ratio shows a 4:3 picture with bars above and below.
+//!
 //! A few 3D models are framed to cover a 16:9 picture and no more: the sky on the prologue's
 //! story-book page, the galaxy and space screen wipes (only a 16:9 hexagon of them is solid),
 //! the scenario select's sky and the heat-shimmer board. They are widened in x to cover the
@@ -227,8 +234,16 @@ pub fn hle_shimmer_board(c: &mut Cpu) {
 /// they have on a 16:9 console, rounded to an even number so its centre is a whole unit.
 pub fn layout_width(aspect: f64) -> u32 {
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { NATIVE_ASPECT };
-    // At least the 16:9 width: a narrower picture keeps the game's 16:9 view and gets bars.
-    let width = (f64::from(NATIVE_WIDTH) * aspect / NATIVE_ASPECT).max(f64::from(NATIVE_WIDTH));
+    let (wide, narrow) = (f64::from(NATIVE_WIDTH), f64::from(LAYOUT_SPACE_WIDTH));
+    let width = if aspect >= NATIVE_ASPECT {
+        wide * aspect / NATIVE_ASPECT
+    } else {
+        // From the game's own two widths, 812 at 16:9 and 608 at 4:3 (which are not quite in
+        // that proportion), evenly in between. The picture is never narrower than 4:3 (the
+        // window shows it with bars above and below); asked for one, this gives 608.
+        const STANDARD: f64 = 4.0 / 3.0;
+        narrow + (wide - narrow) * ((aspect - STANDARD) / (NATIVE_ASPECT - STANDARD)).max(0.0)
+    };
     2 * (width / 2.0).round() as u32
 }
 
@@ -313,7 +328,7 @@ pub fn hle_prologue_init(c: &mut Cpu) {
     orig_fn_80141060(c);
     let width = LAYOUT_WIDTH.load(Ordering::Relaxed);
     let sky = mem.r32(actor + PROLOGUE_SKY);
-    if width != NATIVE_WIDTH && sky != 0 {
+    if width > NATIVE_WIDTH && sky != 0 {
         let scale = mem.rf32(sky + ACTOR_SCALE_X);
         mem.wf32(sky + ACTOR_SCALE_X, scale * width as f32 / NATIVE_WIDTH as f32 * PROLOGUE_SKY_MARGIN);
     }
@@ -328,7 +343,8 @@ pub fn hle_prologue_init(c: &mut Cpu) {
 /// framebuffer, which stretches with it. Culling stays wide.
 #[unsafe(no_mangle)]
 pub fn hle_set_fovy(c: &mut Cpu) {
-    let story_page = c.lr == STORY_PAGE_FOVY_RETURN && LAYOUT_WIDTH.load(Ordering::Relaxed) != NATIVE_WIDTH;
+    // (In a narrower picture the page runs past the sides, as on a console set to 4:3.)
+    let story_page = c.lr == STORY_PAGE_FOVY_RETURN && LAYOUT_WIDTH.load(Ordering::Relaxed) > NATIVE_WIDTH;
     STORY_PAGE_CAMERA.store(story_page, Ordering::Relaxed);
     orig_fn_8001cf00(c);
     STORY_PAGE_CAMERA.store(false, Ordering::Relaxed);
@@ -505,7 +521,8 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
     let under_anchor = anchored_above(mem, pane);
     // A top-level anchor's position is in the whole picture's units: pull it in to where it sits
     // in a centred 16:9 area. Anchors further down are placed inside an anchor already.
-    let pulled_in = (anchor && !under_anchor && !HUD_AT_EDGES.load(Ordering::Relaxed)).then(|| {
+    // (A picture narrower than 16:9 has no such area: its HUD is at its edges.)
+    let pulled_in = (anchor && !under_anchor && widen > 1.0 && !HUD_AT_EDGES.load(Ordering::Relaxed)).then(|| {
         let x = mem.rf32(pane + PANE_TRANSLATE_X);
         mem.wf32(pane + PANE_TRANSLATE_X, x / widen);
         x
@@ -521,7 +538,8 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
     // An anchor inside an anchor: its outer anchor has made up for the wider picture already.
     let nested = (anchor && under_anchor).then(|| {
         let adjust = mem.rf32(info + DRAW_INFO_ADJUST_X);
-        mem.wf32(info + DRAW_INFO_ADJUST_X, LAYOUT_SPACE_WIDTH / NATIVE_WIDTH as f32);
+        // (The console's own narrowing at that width: none at 4:3.)
+        mem.wf32(info + DRAW_INFO_ADJUST_X, LAYOUT_SPACE_WIDTH / width.min(NATIVE_WIDTH) as f32);
         adjust
     });
     orig_fn_805a7390(c);
@@ -539,7 +557,8 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
     let m = pane + PANE_GLOBAL_MATRIX;
     if anchor || under_anchor {
         let drawn = mem.rf32(pane + PANE_WIDTH) * mem.rf32(m).hypot(mem.rf32(m + 16));
-        if backdrop_sized(mem, pane) && covers_16_9(drawn, widen) {
+        // (In a narrower picture a backdrop runs past the sides as it is.)
+        if widen > 1.0 && backdrop_sized(mem, pane) && covers_16_9(drawn, widen) {
             narrow(mem, m, 0.0, backdrop_stretch(drawn, widen));
         }
     } else if banner.is_some() {
@@ -551,7 +570,7 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
         if about != 0 {
             narrow(mem, m, mem.rf32(about + PANE_GLOBAL_MATRIX + 12), LAYOUT_SPACE_WIDTH / width as f32);
         }
-    } else if mem.r32(pane) != NULL_PANE_VTABLE && mem.rf32(pane + PANE_WIDTH) < COVERS_PICTURE {
+    } else if widen > 1.0 && mem.r32(pane) != NULL_PANE_VTABLE && mem.rf32(pane + PANE_WIDTH) < COVERS_PICTURE {
         if let Some(group) = free_group(mem, pane) {
             // The group's matrix is as laid out still: it is narrowed once its children are.
             let origin = mem.rf32(group + PANE_GLOBAL_MATRIX + 12);
@@ -620,7 +639,7 @@ pub fn hle_pane_draw(c: &mut Cpu) {
     let width = LAYOUT_WIDTH.load(Ordering::Relaxed);
     let (pane, info, mem) = (c.r[3], c.r[4], c.mem);
     let class = mem.r32(pane);
-    let hidden = width != NATIVE_WIDTH
+    let hidden = width > NATIVE_WIDTH
         && !HUD_AT_EDGES.load(Ordering::Relaxed)
         && class != NULL_PANE_VTABLE
         && mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST != 0
@@ -691,8 +710,11 @@ mod tests {
         assert_eq!(layout_width(16.0 / 9.0), 812);
         assert_eq!(layout_width(64.0 / 27.0), 1082);
         assert_eq!(layout_width(32.0 / 9.0), 1624);
-        // Narrower than 16:9 keeps the 16:9 view.
-        assert_eq!(layout_width(4.0 / 3.0), 812);
+        // Narrower than 16:9, down to the game's own 4:3 width; narrower still keeps that.
+        assert_eq!(layout_width(16.0 / 10.0), 730);
+        assert_eq!(layout_width(4.0 / 3.0), 608);
+        assert_eq!(layout_width(5.0 / 4.0), 608);
+        assert_eq!(layout_width(1.5), 684);
         assert_eq!(layout_width(f64::NAN), 812);
     }
 

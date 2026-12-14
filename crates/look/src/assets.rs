@@ -1457,9 +1457,10 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
                 .iter()
                 .map(|p| p.image.name.rsplit('/').next().unwrap_or(&p.image.name))
                 .collect();
+            let count = logo.pieces.len();
             assets.notes.push(format!(
-                "Logo: {} piece(s): {}",
-                logo.pieces.len(),
+                "Logo: {count} {}: {}",
+                if count == 1 { "piece" } else { "pieces" },
                 names.join(", ")
             ));
         }
@@ -1497,11 +1498,11 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
     } else {
         for layer in &assets.backdrop {
             let kind = match layer.kind {
-                LayerKind::Tile { .. } => "tiled",
-                LayerKind::Band { .. } => "band",
+                LayerKind::Tile { .. } => "Tiled",
+                LayerKind::Band { .. } => "Band",
             };
             assets.notes.push(format!(
-                "Backdrop ({kind}): {} ({}x{})",
+                "{kind} backdrop: {}, {}x{}",
                 layer.image.name, layer.image.width, layer.image.height
             ));
         }

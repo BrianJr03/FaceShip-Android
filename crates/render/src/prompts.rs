@@ -135,6 +135,20 @@ impl PromptTextures {
         self.loaded.get()?.as_ref()
     }
 
+    /// What `key`'s texture is painted with now: None while nothing is painted on it.
+    fn painting_of(&self, key: u64) -> Option<(&Loaded, &Target, Prompts, InputSettings)> {
+        let loaded = self.loaded()?;
+        let target = loaded.targets.get(&key)?;
+        let (prompts, keyboard, gamepad) = self.shown.read().unwrap_or_else(|e| e.into_inner()).clone();
+        (prompts != Prompts::Wii).then(|| (loaded, target, prompts, InputSettings { keyboard, gamepad, ..InputSettings::default() }))
+    }
+
+    /// Whether an HD copy of `key`'s texture is painted on as it is loaded, which makes it
+    /// RGBA8 (see [`repaint_hd`]).
+    pub(crate) fn paints(&self, key: u64) -> bool {
+        self.loaded().is_some_and(|l| l.targets.contains_key(&key)) && self.painting()
+    }
+
     /// False while the game's own pictures are shown: nothing is painted then.
     fn painting(&self) -> bool {
         self.shown.read().unwrap_or_else(|e| e.into_inner()).0 != Prompts::Wii
@@ -161,13 +175,7 @@ impl Replacements for PromptTextures {
     }
 
     fn repaint(&self, key: u64, width: u32, height: u32, levels: u32, rgba: &mut [u8]) {
-        let Some(loaded) = self.loaded() else { return };
-        let Some(target) = loaded.targets.get(&key) else { return };
-        let (prompts, keyboard, gamepad) = self.shown.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if prompts == Prompts::Wii {
-            return;
-        }
-        let input = InputSettings { keyboard, gamepad, ..InputSettings::default() };
+        let Some((loaded, target, prompts, input)) = self.painting_of(key) else { return };
         let mut offset = 0usize;
         for level in 0..levels.max(1) {
             let (w, h) = ((width >> level).max(1), (height >> level).max(1));
@@ -306,25 +314,30 @@ impl Loaded {
 /// A larger copy as it was read from a pack (the HD pack or the player's own), with the buttons
 /// on it painted over if it is one of the prompt textures: decoded to RGBA for that, which
 /// compressed copies are not. While the game's own pictures are shown the copy is left as it is.
+/// A level at a time, each compressed level let go of once it is painted: no more than the copy
+/// and its painted levels are held at once (what the loader sets aside for it).
 pub fn repaint_hd(replacements: &PromptTextures, key: u64, texture: sb4_hd::community::Picture) -> sb4_hd::community::Picture {
     use sb4_hd::community::{Format, Picture as Texture};
-    if !replacements.replaces(key) || !replacements.painting() {
+    let Some((loaded, target, prompts, input)) = replacements.painting_of(key) else { return texture };
+    // A level cut short leaves the copy as it is.
+    let short = |level: usize| {
+        let (w, h) = texture.level_dims(level);
+        texture.levels[level].len() < texture.format.level_size(w, h)
+    };
+    if (0..texture.levels.len()).any(short) {
         return texture;
     }
-    let Some(levels) = (0..texture.levels.len()).map(|l| texture.level_rgba(l)).collect::<Option<Vec<_>>>() else {
-        return texture;
-    };
-    let mut all = levels.concat();
-    replacements.repaint(key, texture.width, texture.height, levels.len() as u32, &mut all);
-    let mut offset = 0;
-    let levels = levels
-        .iter()
-        .map(|level| {
-            offset += level.len();
-            all[offset - level.len()..offset].to_vec()
-        })
-        .collect();
-    Texture { format: Format::Rgba8, levels, ..texture }
+    let Texture { format, width, height, levels } = texture;
+    let mut painted = Vec::with_capacity(levels.len());
+    for (level, data) in levels.into_iter().enumerate() {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        // RGBA8 as it is; a compressed level decoded (its size was looked at above).
+        let one = Texture { format, width: w, height: h, levels: vec![data] };
+        let mut rgba = one.into_rgba().and_then(|p| p.levels.into_iter().next()).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+        loaded.paint(target, prompts, &input, w, h, &mut rgba);
+        painted.push(rgba);
+    }
+    Texture { format: Format::Rgba8, width, height, levels: painted }
 }
 
 #[cfg(test)]
@@ -445,6 +458,32 @@ mod tests {
         assert_eq!(other.levels, copy.levels);
         textures.show(Prompts::Wii, &InputSettings::default());
         assert_eq!(repaint_hd(&textures, SHEET, copy.clone()).levels, copy.levels);
+    }
+
+    #[test]
+    fn a_compressed_copy_is_painted_as_its_decoded_levels_are() {
+        let (textures, sheet) = textures(true);
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), &InputSettings::default());
+        let (width, height) = (sheet.width * 4, sheet.height * 4);
+        let count = 32 - width.max(height).leading_zeros();
+        let format = sb4_hd::community::Format::Bc1;
+        // Blocks of two colours, so that the decoded levels are not all one value.
+        let levels = (0..count)
+            .map(|l| {
+                let size = format.level_size((width >> l).max(1), (height >> l).max(1));
+                (0..size / 8).flat_map(|i| [0x1f, 0x00, 0x00, 0xf8, (i % 251) as u8, 0x55, 0xaa, 0x33]).collect()
+            })
+            .collect();
+        let copy = sb4_hd::community::Picture { format, width, height, levels };
+        let decoded = copy.clone().into_rgba().unwrap();
+        let painted = repaint_hd(&textures, SHEET, copy.clone());
+        assert_eq!(painted.format, sb4_hd::community::Format::Rgba8);
+        assert_eq!(painted.levels, repaint_hd(&textures, SHEET, decoded.clone()).levels);
+        assert_ne!(painted.levels[0], decoded.levels[0], "the buttons are painted on");
+        // A level cut short: the copy stays as it was read.
+        let mut short = copy.clone();
+        short.levels[1].pop();
+        assert_eq!(repaint_hd(&textures, SHEET, short.clone()).levels, short.levels);
     }
 
     #[test]

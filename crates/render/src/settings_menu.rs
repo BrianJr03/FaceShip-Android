@@ -4,10 +4,12 @@
 //! the headset's controllers. F2 opens and closes it, as does holding both sticks pressed for
 //! a moment. While it is open the game hears nothing.
 //!
-//! In a normal game it has the launcher's Display, Graphics, Audio and Controls pages. The VR
-//! page is offered only while the game is played in a headset, where the menu opens on it.
-//! Its menu begins with Resume, which closes it, and ends in Quit Game, which asks before it
-//! ends the game.
+//! In a normal game it has the launcher's Display, Graphics, Audio, Controls and Game pages. The
+//! VR page is offered only while the game is played in a headset, where the menu opens on it.
+//! Its menu begins with Resume, which closes it, and ends in Restart Game and Quit Game, which
+//! ask before they act.
+//!
+//! While it is open the game holds still: the window sees to that (see [`crate::hold`]).
 //!
 //! This runs the screen with egui and says what changed (see [`Effect`]); the window applies
 //! and saves it, and the renderer paints the screen's triangles (see [`crate::painter`]).
@@ -53,15 +55,16 @@ const AXIS_REST: f32 = 0.25;
 /// screen shows, even where the driver presents faster (a driver setting can override vsync):
 /// `vsync_margin` times the refresh rate, a little over it, so that where vsync holds, it sets
 /// the pace. `None`: as fast as frames can be drawn.
-pub fn frame_interval(cap: FramerateCap, custom: u32, vsync: bool, refresh_rate: Option<u32>, vsync_margin: f64) -> Option<Duration> {
+pub fn frame_interval(cap: FramerateCap, custom: u32, vsync: sb4_settings::Vsync, refresh_rate: Option<u32>, vsync_margin: f64) -> Option<Duration> {
     let limit = match cap {
         FramerateCap::Uncapped => None,
         FramerateCap::Monitor => refresh_rate.map(|hz| hz as f64),
         FramerateCap::Custom => Some(f64::from(custom.max(1))),
     };
-    let limit = match (vsync, refresh_rate) {
-        (true, Some(hz)) => {
-            let screen = f64::from(hz) * vsync_margin;
+    let limit = match (vsync.refreshes(), refresh_rate) {
+        // (At half rate: half the screen's.)
+        (Some(refreshes), Some(hz)) => {
+            let screen = f64::from(hz) * vsync_margin / f64::from(refreshes);
             Some(limit.map_or(screen, |cap| cap.min(screen)))
         }
         _ => limit,
@@ -144,8 +147,13 @@ pub enum Effect {
     Changed { before: Box<Settings>, after: Box<Settings> },
     /// Put the screen in front of where the player is looking.
     Recenter,
-    /// End the game: the player chose Quit Game, and said yes.
+    /// Read the texture pack's folder again (its files changed).
+    ReloadTexturePack,
+    /// End the game: the player chose Quit Game, and said yes; or the game was started only to
+    /// show the HDR calibration, which is done.
     Quit,
+    /// Start the game again from its beginning: the player chose Restart Game, and said yes.
+    Restart,
 }
 
 /// Where the menu's look is read from: the game's `files` folder, the finished HD pack (whose
@@ -167,11 +175,17 @@ pub struct Running {
     pub in_headset: bool,
     /// The HD texture pack has been built.
     pub hd_pack: bool,
-    /// How many textures the player's own texture pack has pictures for, when the game started
-    /// with it.
+    /// How many textures the player's own texture pack folder had pictures for when the game
+    /// started with the pack on (none for an empty or missing folder).
     pub texture_pack_files: Option<usize>,
     /// The folder dumped textures are written to.
     pub texture_dump: PathBuf,
+    /// The game's picture is shown in HDR: the HDR calibration can show its test patches.
+    pub hdr_active: bool,
+    /// The graphics cards the game could draw with, by name.
+    pub gpus: Vec<String>,
+    /// What of the graphics card makers' kits the game can use as it runs.
+    pub kits: settings::Kits,
 }
 
 /// The screen's shape: the picture's width for its height, and the most pixels a point covers
@@ -247,7 +261,7 @@ enum Look {
 /// The screen's own state, as the launcher keeps it for its settings screen.
 struct ScreenState {
     tab: Tab,
-    /// The menu's cursor: 0 is Resume, then the pages, and last Quit Game.
+    /// The menu's cursor: 0 is Resume, then the pages, then Restart Game, and last Quit Game.
     cursor: usize,
     focus: Focus,
     /// The row the keys are on, how many rows there are, and whether the row just moved (to
@@ -259,8 +273,9 @@ struct ScreenState {
     picked: Option<(Id, usize)>,
     toast: Option<(String, f64)>,
     capture: Option<Capture>,
-    /// "Quit the game?" is asked, and the button the keys are on: 0 quits, 1 does not.
-    quit: Option<usize>,
+    /// "Quit the game?" or "Restart the game?" is asked, and the button the keys are on: 0
+    /// does it, 1 does not.
+    asked: Option<(Leave, usize)>,
     bind_column: usize,
     saved_at: Option<f64>,
     last_hovered: Option<Id>,
@@ -279,7 +294,7 @@ impl Default for ScreenState {
             picked: None,
             toast: None,
             capture: None,
-            quit: None,
+            asked: None,
             bind_column: 0,
             saved_at: None,
             last_hovered: None,
@@ -429,6 +444,20 @@ impl SettingsMenu {
         self.open
     }
 
+    /// Where the keys are, for the log of a scripted run (`SB4_MENU_KEYS`).
+    pub fn whereabouts(&self) -> String {
+        let s = &self.screen;
+        format!(
+            "{:?} page, cursor {}, {:?}, row {} of {} (last labelled: {:?})",
+            s.tab,
+            s.cursor,
+            s.focus,
+            s.row,
+            s.row_count,
+            sb4_look::ui::widgets::focused_label()
+        )
+    }
+
     /// Asked to open, and opening once its look is read.
     pub fn is_pending(&self) -> bool {
         self.pending_open
@@ -436,7 +465,7 @@ impl SettingsMenu {
 
     /// The pages it has: the launcher's, with the VR page only in a headset.
     pub fn tabs(&self) -> &'static [Tab] {
-        const NORMAL: [Tab; 4] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls];
+        const NORMAL: [Tab; 5] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game];
         if self.running.vr_page { &Tab::ALL } else { &NORMAL }
     }
 
@@ -466,6 +495,18 @@ impl SettingsMenu {
         self.settings = current.clone();
     }
 
+    /// What of the graphics card makers' kits the game can use, once the renderer knows.
+    pub fn set_kits(&mut self, kits: settings::Kits) {
+        self.running.kits = kits;
+    }
+
+    /// For a game started only to calibrate HDR: the calibration opens with the menu, and the
+    /// game ends when it is closed.
+    pub fn start_calibration(&mut self) {
+        self.start_on(Tab::Display);
+        sb4_look::settings::open_calibration(&self.ctx, true);
+    }
+
     /// Development aid: the page it opens on next, whatever it would open on.
     pub fn start_on(&mut self, tab: Tab) {
         if let Some(at) = settings::menu_place(self.tabs(), tab, true) {
@@ -476,10 +517,11 @@ impl SettingsMenu {
 
     fn close(&mut self) {
         self.open = false;
+        settings::close_calibration(&self.ctx);
         self.screen.popup = None;
         self.screen.picked = None;
         self.screen.capture = None;
-        self.screen.quit = None;
+        self.screen.asked = None;
     }
 
     fn open_on(&mut self, current: &Settings) {
@@ -507,7 +549,7 @@ impl SettingsMenu {
         screen.popup = None;
         screen.picked = None;
         screen.capture = None;
-        screen.quit = None;
+        screen.asked = None;
         self.repeat = None;
         self.keys = NavInput::default();
         // egui heard nothing while it was closed: no button it saw pressed is still down.
@@ -700,6 +742,7 @@ impl SettingsMenu {
         let keys = if prompted { NavInput::default() } else { keys };
 
         let recenter = Cell::new(false);
+        let reload_pack = Cell::new(false);
         let tabs = self.tabs();
         let mut left = None;
         let output = {
@@ -717,14 +760,22 @@ impl SettingsMenu {
                     audio_status: world.audio_status,
                     hd_pack: running.hd_pack,
                     textures: sb4_look::settings::Textures {
-                        pack_files: running.texture_pack_files,
+                        // The count is of the folder as the game last read it: of another one
+                        // chosen since (in the launcher), nothing is known here.
+                        pack_files: crate::texture_pack_files(settings.graphics.texture_pack_folder.as_deref()).or(
+                            running.texture_pack_files.filter(|_| settings.graphics.texture_pack_folder == running.settings.graphics.texture_pack_folder),
+                        ),
                         dump_folder: &running.texture_dump,
                         choose_pack: None,
+                        reload_pack: Some(&reload_pack),
                     },
                     world: 0,
                     pad: &pad,
                     held: world.held,
                     running: Some(&running.settings),
+                    hdr_active: running.hdr_active,
+                    gpus: &running.gpus,
+                    kits: running.kits,
                 },
                 in_headset: running.in_headset,
                 recenter: &recenter,
@@ -741,17 +792,27 @@ impl SettingsMenu {
         if recenter.get() {
             effects.push(Effect::Recenter);
         }
-        if left == Some(Leave::Quit) {
-            effects.push(Effect::Quit);
+        if reload_pack.get() {
+            effects.push(Effect::ReloadTexturePack);
         }
-        // Back on the menu of pages (or Resume) closes the menu; so does quitting.
+        match left {
+            Some(Leave::Quit) => effects.push(Effect::Quit),
+            Some(Leave::Restart) => effects.push(Effect::Restart),
+            Some(Leave::Back) | None => {}
+        }
+        // Back on the menu of pages (or Resume) closes the menu; so do quitting and restarting.
         if left.is_some() {
             self.close();
         }
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let textures = std::mem::take(&mut self.textures);
         self.showing = self.open;
-        let page = self.open.then(|| Page { primitives: Arc::new(primitives), size: world.shape.size() });
+        // The HDR calibration's test patches, for the renderer to show at their true brightness.
+        let patches = settings::take_patches(&self.ctx)
+            .into_iter()
+            .map(|p| crate::painter::Patch { rect: [p.rect.left(), p.rect.top(), p.rect.right(), p.rect.bottom()], levels: p.levels, signal: p.signal })
+            .collect();
+        let page = self.open.then(|| Page { primitives: Arc::new(primitives), size: world.shape.size(), patches });
         MenuFrame { page, textures }
     }
 }
@@ -804,7 +865,8 @@ struct Scene<'a> {
 
 /// One frame of the menu: the launcher's settings screen over the darkened game, laid out as
 /// in the launcher's window (below where its title strip is), with the button hints at the
-/// foot. Returns how the player left it, when they did: to quit only once they said yes.
+/// foot. Returns how the player left it, when they did: to quit or restart only once they
+/// said yes.
 fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, screen: &mut ScreenState) -> Option<Leave> {
     let Scene { theme, time, tabs, host, in_headset, recenter, sounds, .. } = scene;
     let rect = ctx.screen_rect();
@@ -816,8 +878,10 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
     theme.show_prompts(sb4_input::prompts());
     let cx = Cx { theme, sounds: *sounds, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
     // Asked on an earlier frame: the press that chose Quit Game does not answer it as well.
-    let asked_to_quit = screen.quit.is_some();
-    let screen_nav = if screen.popup.is_some() || asked_to_quit { NavInput::default() } else { nav };
+    let asked = screen.asked.map(|(what, _)| what);
+    // The HDR calibration has the keys while it is open (and the press that closes it).
+    let calibrating = settings::calibrating(ctx);
+    let screen_nav = if screen.popup.is_some() || asked.is_some() || calibrating { NavInput::default() } else { nav };
     let mode_note = match (settings.vr.enabled, *in_headset) {
         (true, false) => Some("VR mode comes on the next time the game starts."),
         (false, true) => Some("VR mode goes off the next time the game starts."),
@@ -869,14 +933,23 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
     });
     page::draw_popup(&mut screen.popup, &mut screen.picked, ctx, &cx, rect);
     settings::draw_capture(&mut screen.capture, ctx, &cx, rect);
-    if left == Some(Leave::Quit) {
-        screen.quit = Some(1);
+    // Closed in a game that was started to show it and nothing else: the game ends, unasked.
+    if settings::draw_calibration(ctx, &cx, rect, &mut settings.display, host.hdr_active) == Some(true) {
+        return Some(Leave::Quit);
+    }
+    if let Some(what @ (Leave::Quit | Leave::Restart)) = left {
+        // Asked from the next frame on, with the keys on "Keep Playing".
+        screen.asked = Some((what, 1));
         left = None;
-    } else if asked_to_quit && let Some(focus) = &mut screen.quit {
+    } else if let (Some(what), Some((_, focus))) = (asked, &mut screen.asked) {
         let lines = ["What you did since the game last saved is lost.".to_string()];
-        match settings::question(ctx, &cx, rect, "quit", "Quit the game?", &lines, ["Quit Game", "Keep Playing"], focus) {
-            Some(true) => left = Some(Leave::Quit),
-            Some(false) => screen.quit = None,
+        let (name, title, yes) = match what {
+            Leave::Restart => ("restart", "Restart the game?", "Restart Game"),
+            _ => ("quit", "Quit the game?", "Quit Game"),
+        };
+        match settings::question(ctx, &cx, rect, name, title, &lines, [yes, "Keep Playing"], focus) {
+            Some(true) => left = Some(what),
+            Some(false) => screen.asked = None,
             None => {}
         }
     }
@@ -915,7 +988,7 @@ mod tests {
     fn menu(headset: bool, name: &str) -> SettingsMenu {
         let root = sb4_look::assets::tests::build_test_game(&format!("render-settings-menu-{name}"));
         let look = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new() };
+        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, gpus: Vec::new(), kits: Default::default() };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
         while matches!(menu.look, Look::Loading(_)) && waited.elapsed() < Duration::from_secs(20) {
@@ -965,23 +1038,25 @@ mod tests {
     #[test]
     fn a_normal_game_has_the_launchers_pages_without_vr() {
         let mut menu = menu(false, "pages");
-        assert_eq!(menu.tabs(), [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls]);
+        assert_eq!(menu.tabs(), [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game]);
         let current = Settings::default();
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.cursor), (Tab::Display, Focus::Menu, 1));
-        // Down the menu: every page in turn, then Quit Game, and round to Resume and the first; never VR.
+        // Down the menu: every page in turn, then Restart Game and Quit Game, and round to Resume and the first; never VR.
         let mut seen = vec![menu.screen.tab];
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut menu, DOWN, &mut at, &current);
             seen.push(menu.screen.tab);
         }
-        assert_eq!(seen, [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls]);
+        assert_eq!(seen, [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game]);
         press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!((menu.screen.cursor, menu.screen.tab), (5, Tab::Controls), "on Quit Game, the last page stays up");
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (6, Tab::Game), "on Restart Game, the last page stays up");
         press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!((menu.screen.cursor, menu.screen.tab), (0, Tab::Controls), "and on Resume");
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (7, Tab::Game), "and on Quit Game");
+        press(&mut menu, DOWN, &mut at, &current);
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (0, Tab::Game), "and on Resume");
         press(&mut menu, DOWN, &mut at, &current);
         assert_eq!((menu.screen.cursor, menu.screen.tab), (1, Tab::Display));
         // The headset's menu has the VR page as well.
@@ -1004,15 +1079,19 @@ mod tests {
         assert_eq!(changed[0].0, current);
         assert_eq!(changed[0].1.graphics.framerate_cap, FramerateCap::Monitor);
         assert!(menu.screen.saved_at.is_some(), "saved, and the window says so");
-        // Two rows down: VSync, switched on with Right and off again with A.
+        // Two rows down: VSync, a choice of three: on with Right, half rate with Right again,
+        // and back to off with Left twice.
         press(&mut menu, DOWN, &mut at, &current);
         press(&mut menu, DOWN, &mut at, &current);
         assert_eq!(menu.screen.row, 2);
         let update = press(&mut menu, RIGHT, &mut at, &current);
-        assert!(changes(&update)[0].1.graphics.vsync);
-        assert!(!changes(&update)[0].0.graphics.vsync, "each change says what it was before");
-        press(&mut menu, ACCEPT, &mut at, &current);
-        assert!(!menu.settings.graphics.vsync);
+        assert_eq!(changes(&update)[0].1.graphics.vsync, sb4_settings::Vsync::On);
+        assert!(!changes(&update)[0].0.graphics.vsync.on(), "each change says what it was before");
+        press(&mut menu, RIGHT, &mut at, &current);
+        assert_eq!(menu.settings.graphics.vsync, sb4_settings::Vsync::Half);
+        press(&mut menu, LEFT, &mut at, &current);
+        press(&mut menu, LEFT, &mut at, &current);
+        assert!(!menu.settings.graphics.vsync.on());
         // Everything but graphics is as it was.
         assert_eq!(Settings { graphics: current.graphics.clone(), ..menu.settings.clone() }, current);
     }
@@ -1046,53 +1125,77 @@ mod tests {
         assert_eq!((menu.screen.tab, menu.screen.cursor, menu.screen.focus), (Tab::Audio, 3, Focus::Menu));
     }
 
-    /// Quit Game is last, in the window and in a headset. It asks first, on "Keep Playing", and
-    /// ends the game only on a yes.
+    /// Restart Game and Quit Game are last, in the window and in a headset. Each asks first,
+    /// on "Keep Playing", and acts only on a yes: the one asked, never the other.
     #[test]
-    fn quit_game_asks_and_then_ends_the_game() {
-        for headset in [false, true] {
-            let mut menu = menu(headset, if headset { "quit-vr" } else { "quit" });
+    fn restart_game_and_quit_game_ask_and_then_act() {
+        for (headset, what, effect, other) in [
+            (false, Leave::Quit, Effect::Quit, Effect::Restart),
+            (true, Leave::Quit, Effect::Quit, Effect::Restart),
+            (false, Leave::Restart, Effect::Restart, Effect::Quit),
+            (true, Leave::Restart, Effect::Restart, Effect::Quit),
+        ] {
+            let mut menu = menu(headset, &format!("ask-{what:?}-{headset}"));
             let current = Settings::default();
             let mut at = Instant::now();
             open(&mut menu, &mut at, &current);
             if headset {
                 press(&mut menu, BACK, &mut at, &current);
             }
-            let last = menu.tabs().len() + 1;
-            while menu.screen.cursor != last {
+            // After Resume and the pages, Restart Game, then Quit Game.
+            let item = 1 + menu.tabs().len() + if what == Leave::Restart { 0 } else { 1 };
+            while menu.screen.cursor != item {
                 press(&mut menu, DOWN, &mut at, &current);
             }
-            let quits = |update: &Update| update.effects.contains(&Effect::Quit);
+            let acts = |update: &Update| update.effects.contains(&effect) || update.effects.contains(&other);
             let update = press(&mut menu, ACCEPT, &mut at, &current);
-            assert!(!quits(&update) && menu.is_open());
-            assert_eq!(menu.screen.quit, Some(1), "asked, on the button that does not quit");
-            // No, both ways: the menu is still there, on Quit Game.
+            assert!(!acts(&update) && menu.is_open());
+            assert_eq!(menu.screen.asked, Some((what, 1)), "asked, on the button that does nothing");
+            // No, both ways: the menu is still there, on the item.
             for no in [ACCEPT, BACK] {
-                menu.screen.quit = Some(1);
-                assert!(!quits(&press(&mut menu, no, &mut at, &current)));
-                assert!(menu.is_open() && menu.screen.quit.is_none());
-                assert_eq!(menu.screen.cursor, last);
+                menu.screen.asked = Some((what, 1));
+                assert!(!acts(&press(&mut menu, no, &mut at, &current)));
+                assert!(menu.is_open() && menu.screen.asked.is_none());
+                assert_eq!(menu.screen.cursor, item);
             }
             // Closed while it asks (F2), it does not ask when it opens again.
             press(&mut menu, ACCEPT, &mut at, &current);
-            assert!(menu.screen.quit.is_some());
+            assert!(menu.screen.asked.is_some());
             menu.toggle(&current);
-            assert!(menu.screen.quit.is_none());
+            assert!(menu.screen.asked.is_none());
             open(&mut menu, &mut at, &current);
-            assert!(menu.screen.quit.is_none());
+            assert!(menu.screen.asked.is_none());
             if headset {
                 press(&mut menu, BACK, &mut at, &current);
             }
-            while menu.screen.cursor != last {
+            while menu.screen.cursor != item {
                 press(&mut menu, DOWN, &mut at, &current);
             }
             press(&mut menu, ACCEPT, &mut at, &current);
             press(&mut menu, LEFT, &mut at, &current);
-            assert_eq!(menu.screen.quit, Some(0));
+            assert_eq!(menu.screen.asked, Some((what, 0)));
             let update = press(&mut menu, ACCEPT, &mut at, &current);
-            assert!(quits(&update), "{:?}", update.effects);
+            assert!(update.effects.contains(&effect) && !update.effects.contains(&other), "{:?}", update.effects);
             assert!(!menu.is_open());
         }
+    }
+
+    #[test]
+    fn the_game_page_sets_what_the_game_does_in_the_background() {
+        let mut menu = menu(false, "game-page");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        menu.start_on(Tab::Game);
+        open(&mut menu, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row), (Tab::Game, Focus::Panel, 0));
+        let update = press(&mut menu, RIGHT, &mut at, &current);
+        assert_eq!(changes(&update)[0].1.play.in_background, sb4_settings::InBackground::Pause);
+        press(&mut menu, DOWN, &mut at, &current);
+        let update = press(&mut menu, RIGHT, &mut at, &current);
+        assert_eq!(changes(&update)[0].1.play.language, sb4_settings::Language::French);
+        // Everything but the game's own table is as it was.
+        assert_eq!(Settings { play: current.play.clone(), ..menu.settings.clone() }, current);
     }
 
     #[test]
@@ -1219,8 +1322,9 @@ mod tests {
 
     /// The Controls page's row of the first binding: after the prompt style, vibration and its
     /// strength, the second player, the pointer's source, and the pointer speed, two dead zones,
-    /// the inverted pointer and the trigger threshold.
-    const FIRST_BINDING: usize = 10;
+    /// the inverted pointer and the trigger threshold, and pointing by turning, its speed, the
+    /// touchpad, the shake and the tilt.
+    const FIRST_BINDING: usize = 15;
 
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {
@@ -1313,7 +1417,8 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
-        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 5));
+        // After Resume and the five other pages.
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 6));
         // The room a new settings file starts with is the list's last: left is the one before.
         assert_eq!(VrTheme::ALL.last(), Some(&current.vr.theme));
         let update = press(&mut menu, LEFT, &mut at, &current);
@@ -1389,7 +1494,7 @@ mod tests {
     fn asked_to_open_while_its_look_is_read_it_opens_once_read_without_the_presses_made_before() {
         let root = sb4_look::assets::tests::build_test_game("render-settings-menu-early");
         let files = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new() };
+        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, gpus: Vec::new(), kits: Default::default() };
         let mut menu = SettingsMenu::new(running(), None, 8192);
         let (tx, rx) = channel();
         menu.look = Look::Loading(rx);
@@ -1480,13 +1585,13 @@ mod tests {
         let content = page::panel_content(l.panel, 1.0);
         let (left, width) = (content.left() + 26.0, content.width() - 44.0);
         let on = [left + width * 0.36 + 180.0, content.top() + 4.0 + 48.0 * 3.0 + 20.0];
-        assert!(!menu.settings.graphics.vsync);
+        assert!(!menu.settings.graphics.vsync.on());
         let effects = click(&mut menu, on);
         assert!(
-            effects.iter().any(|e| matches!(e, Effect::Changed { before, after } if !before.graphics.vsync && after.graphics.vsync)),
+            effects.iter().any(|e| matches!(e, Effect::Changed { before, after } if !before.graphics.vsync.on() && after.graphics.vsync.on())),
             "a click on On switches VSync on: {effects:?}"
         );
-        assert!(menu.settings.graphics.vsync);
+        assert!(menu.settings.graphics.vsync.on());
     }
 
     /// The bar stays on the item the pointer was last over when it goes to the page or off the
@@ -1528,14 +1633,20 @@ mod tests {
     fn the_frame_rate_cap_follows_the_settings_and_vsync() {
         let hz = |interval: Option<Duration>| interval.map(|d| (1.0 / d.as_secs_f64()).round() as u32);
         let margin = 1.02;
-        assert_eq!(frame_interval(FramerateCap::Uncapped, 144, false, Some(165), margin), None);
-        assert_eq!(hz(frame_interval(FramerateCap::Monitor, 144, false, Some(165), margin)), Some(165));
-        assert_eq!(frame_interval(FramerateCap::Monitor, 144, false, None, margin), None, "no refresh rate known: no cap");
-        assert_eq!(hz(frame_interval(FramerateCap::Custom, 90, false, Some(165), margin)), Some(90));
+        assert_eq!(frame_interval(FramerateCap::Uncapped, 144, Vsync::Off, Some(165), margin), None);
+        assert_eq!(hz(frame_interval(FramerateCap::Monitor, 144, Vsync::Off, Some(165), margin)), Some(165));
+        assert_eq!(frame_interval(FramerateCap::Monitor, 144, Vsync::Off, None, margin), None, "no refresh rate known: no cap");
+        assert_eq!(hz(frame_interval(FramerateCap::Custom, 90, Vsync::Off, Some(165), margin)), Some(90));
         // With vsync: never more than a little over the screen's rate.
-        assert_eq!(hz(frame_interval(FramerateCap::Uncapped, 144, true, Some(60), margin)), Some(61));
-        assert_eq!(hz(frame_interval(FramerateCap::Custom, 30, true, Some(60), margin)), Some(30));
-        assert_eq!(hz(frame_interval(FramerateCap::Custom, 0, false, None, margin)), Some(1));
+        assert_eq!(hz(frame_interval(FramerateCap::Uncapped, 144, Vsync::On, Some(60), margin)), Some(61));
+        assert_eq!(hz(frame_interval(FramerateCap::Custom, 30, Vsync::On, Some(60), margin)), Some(30));
+        assert_eq!(hz(frame_interval(FramerateCap::Custom, 0, Vsync::Off, None, margin)), Some(1));
+        // At half rate: a little over half the screen's, unless the cap is lower still.
+        assert_eq!(hz(frame_interval(FramerateCap::Uncapped, 144, Vsync::Half, Some(120), margin)), Some(61));
+        assert_eq!(hz(frame_interval(FramerateCap::Monitor, 144, Vsync::Half, Some(120), margin)), Some(61));
+        assert_eq!(hz(frame_interval(FramerateCap::Custom, 40, Vsync::Half, Some(120), margin)), Some(40));
+        assert_eq!(frame_interval(FramerateCap::Uncapped, 144, Vsync::Half, None, margin), None, "no refresh rate known: no cap");
+        use sb4_settings::Vsync;
     }
 
     #[test]
@@ -1615,6 +1726,63 @@ mod tests {
     }
 
     #[test]
+    fn the_texture_pack_is_read_again_when_asked_and_only_while_it_is_on() {
+        let mut menu = menu(false, "reload");
+        let mut current = Settings::default();
+        current.graphics.texture_pack_folder = Some(PathBuf::from(r"C:\packs\mine"));
+        let mut at = Instant::now();
+        menu.start_on(Tab::Graphics);
+        open(&mut menu, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
+        // The page's last rows: Read Again, Dump textures, and the page's reset.
+        let read_again = |menu: &mut SettingsMenu, at: &mut Instant, current: &Settings| {
+            // Down as far as the rows go (the last moves on to nothing more).
+            let mut rows = vec![menu.screen.row];
+            for _ in 0..80 {
+                press(menu, DOWN, at, current);
+                if menu.screen.row == *rows.last().unwrap() {
+                    break;
+                }
+                rows.push(menu.screen.row);
+            }
+            press(menu, UP, at, current);
+            press(menu, UP, at, current);
+            assert_eq!(menu.screen.row, rows[rows.len() - 3]);
+            press(menu, ACCEPT, at, current)
+        };
+        let off = read_again(&mut menu, &mut at, &current);
+        assert!(!off.effects.contains(&Effect::ReloadTexturePack) && changes(&off).is_empty(), "the pack is off: {:?}", off.effects);
+        menu.settings.graphics.texture_pack = true;
+        let on = read_again(&mut menu, &mut at, &current);
+        assert!(on.effects.contains(&Effect::ReloadTexturePack), "{:?}", on.effects);
+        assert!(changes(&on).is_empty(), "reading it again changes no setting");
+    }
+
+    #[test]
+    fn dumping_is_turned_on_from_the_menu() {
+        let mut menu = menu(false, "dump");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        menu.start_on(Tab::Graphics);
+        open(&mut menu, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
+        let mut last = menu.screen.row;
+        for _ in 0..80 {
+            press(&mut menu, DOWN, &mut at, &current);
+            if menu.screen.row == last {
+                break;
+            }
+            last = menu.screen.row;
+        }
+        // Without a graphics card to choose (none listed here), Dump textures is the last row
+        // before the page's reset.
+        press(&mut menu, UP, &mut at, &current);
+        let update = press(&mut menu, ACCEPT, &mut at, &current);
+        let changes = changes(&update);
+        assert!(changes.iter().any(|(_, after)| after.graphics.dump_textures), "row {}: {:?}", menu.screen.row, update.effects.len());
+    }
+
+    #[test]
     fn reset_keeps_the_mode_and_recenter_is_asked_for() {
         let mut menu = menu(true, "reset");
         let vr = VrSettings { enabled: true, screen_width: 7.0, curve: ScreenCurve::ALL[0], ..Default::default() };
@@ -1665,5 +1833,312 @@ mod tests {
         assert!(drawn > 3, "{drawn} meshes draw the look's pictures");
         at += Duration::from_millis(1);
         assert!(menu.update(Nav::default(), at, &world(&current)).frame.is_none(), "not drawn again before it is due");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Every text in full
+    // -----------------------------------------------------------------------------------------
+
+    /// The game's files extracted in the checkout (git-ignored, never committed): text can only
+    /// be measured against its room in the game's own font, which the test game's block font is
+    /// much wider than.
+    fn extracted_files() -> Option<PathBuf> {
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted/DATA/files");
+        files.join("LocalizeData").is_dir().then_some(files)
+    }
+
+    /// The shapes the menu is drawn at: the game's picture's, from 4:3 (the narrowest a picture
+    /// is, on a 5:4 monitor or one on its side too) to 32:9.
+    const ASPECTS: [f32; 5] = [4.0 / 3.0, 16.0 / 10.0, 16.0 / 9.0, 64.0 / 27.0, 32.0 / 9.0];
+
+    const TEST_DEVICES: [&str; 2] = ["Speakers (Realtek(R) Audio)", "Headphones (Quest 3 Audio)"];
+
+    /// A menu with the game's own look, devices with names of a usual length, every upscaler
+    /// kit and a texture pack and dump folder of a usual length.
+    fn real_menu(headset: bool, files: &std::path::Path) -> SettingsMenu {
+        let look = LookFiles { files: files.to_path_buf(), hd_pack: None, overrides: ThemeOverrides::default() };
+        let running = Running {
+            settings: Settings::default(),
+            vr_page: headset,
+            in_headset: headset,
+            hd_pack: true,
+            texture_pack_files: Some(12345),
+            texture_dump: PathBuf::from(r"C:\Users\Someone\AppData\Roaming\sb4-recomp\Dump\Textures\SB4E01"),
+            hdr_active: true,
+            gpus: vec!["NVIDIA GeForce RTX 4070 Ti SUPER".into(), "AMD Radeon(TM) Graphics".into()],
+            kits: settings::Kits { reflex: true, fsr: true, xess: true, dlss: true },
+        };
+        let mut menu = SettingsMenu::new(running, Some(look), 8192);
+        let waited = Instant::now();
+        while matches!(menu.look, Look::Loading(_)) && waited.elapsed() < Duration::from_secs(120) {
+            menu.poll_look(SHAPE);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(menu.look, Look::Ready(_)), "the game's look is read");
+        let m = |width, height, refresh| Mode { width, height, refresh };
+        menu.monitors = vec![
+            Monitor {
+                device: r"\\.\DISPLAY1".into(),
+                label: "1: Generic PnP Monitor (2560x1440, primary)".into(),
+                primary: true,
+                current: m(2560, 1440, 144),
+                modes: vec![m(1280, 720, 60), m(1920, 1080, 60), m(2560, 1440, 60), m(2560, 1440, 144)],
+            },
+            Monitor {
+                device: r"\\.\DISPLAY2".into(),
+                label: "2: DELL U2723QE (3840x2160)".into(),
+                primary: false,
+                current: m(3840, 2160, 60),
+                modes: vec![m(1920, 1080, 60), m(3840, 2160, 60)],
+            },
+        ];
+        let current = Settings::default();
+        menu.toggle(&current);
+        menu.update(NONE, Instant::now(), &world(&current));
+        assert!(menu.is_open());
+        menu
+    }
+
+    fn theme(menu: &SettingsMenu) -> &Theme {
+        let Look::Ready(theme) = &menu.look else { panic!("the look is read") };
+        theme
+    }
+
+    /// Draws the menu a few times at `aspect` and returns, one line each, what the last frame
+    /// did not show in full: text cut with "...", shrunk, running past its room or over other
+    /// text. A path or a device name cut ("ElidedUnknown") is allowed and left out.
+    fn watched(menu: &mut SettingsMenu, aspect: f32, place: &str, seen: &mut std::collections::HashSet<String>) -> Vec<String> {
+        use sb4_look::ui::theme::{CutKind, overlapping};
+        let shape = Shape { aspect, pixels_per_point: 1.0 };
+        let [width, height] = shape.size();
+        let s = interface_scale(Rect::from_min_size(Pos2::ZERO, vec2(width, height)));
+        let devices: Vec<String> = TEST_DEVICES.iter().map(|d| d.to_string()).collect();
+        let current = Settings::default();
+        let status = format!("Playing on {}", TEST_DEVICES[0]);
+        let world = World { current: &current, shape, held: &[], pad: None, audio_devices: &devices, audio_status: (true, &status), sounds: &Silent };
+        let mut at = Instant::now();
+        for _ in 0..2 {
+            menu.drawn = None;
+            menu.update(NONE, at, &world);
+            at += Duration::from_millis(20);
+        }
+        theme(menu).watch_text(true);
+        menu.drawn = None;
+        menu.update(NONE, at, &world);
+        let (cuts, drawn) = theme(menu).take_watched();
+        theme(menu).watch_text(false);
+        seen.extend(drawn.iter().map(|d| d.text.clone()));
+        let place = format!("{place} at {aspect:.2}:1");
+        let mut out: Vec<String> = cuts
+            .iter()
+            .filter(|c| c.kind != CutKind::ElidedUnknown)
+            .map(|c| format!("{:?}: {:?} needs {:.0}, has {:.0} ({}); {place}", c.kind, c.text, c.needed / s, c.room / s, c.site))
+            .collect();
+        for (a, b) in overlapping(&drawn) {
+            let (a, b) = (&drawn[a], &drawn[b]);
+            out.push(format!("Overlaps: {:?} ({}) and {:?} ({}); {place}", a.text, a.site, b.text, b.site));
+        }
+        out
+    }
+
+    /// Each page the menu has, with each of its lists open, at each shape.
+    fn sweep(menu: &mut SettingsMenu, state: &str, seen: &mut std::collections::HashSet<String>) -> Vec<String> {
+        let lists = |tab| -> &'static [&'static str] {
+            match tab {
+                Tab::Display => &["monitor", "resolution", "refresh"],
+                Tab::Graphics => &["upscale_quality", "internal_resolution", "gpu"],
+                Tab::Audio => &["audio_device"],
+                Tab::Controls => &["prompts"],
+                Tab::Game => &[],
+                Tab::Vr => &["vr_theme", "vr_resolution"],
+            }
+        };
+        let mut found = Vec::new();
+        for aspect in ASPECTS {
+            for &tab in menu.tabs() {
+                menu.start_on(tab);
+                menu.screen.popup = None;
+                found.extend(watched(menu, aspect, &format!("{state}: {tab:?}"), seen));
+                for name in lists(tab) {
+                    menu.ctx.data_mut(|d| d.insert_temp(Id::new("scripted_open_list"), name.to_string()));
+                    found.extend(watched(menu, aspect, &format!("{state}: {tab:?}, list {name}"), seen));
+                    menu.screen.popup = None;
+                }
+            }
+        }
+        found
+    }
+
+    /// Back to the settings the game started with, with nothing asked or open over the pages.
+    fn reset(menu: &mut SettingsMenu) {
+        menu.settings = menu.running.settings.clone();
+        menu.screen.popup = None;
+        menu.screen.toast = None;
+        menu.screen.capture = None;
+        menu.screen.asked = None;
+        menu.running.hdr_active = true;
+        sb4_look::settings::close_calibration(&menu.ctx);
+    }
+
+    #[test]
+    fn every_text_shows_in_full_at_every_shape() {
+        use sb4_settings::{
+            AspectRatio, AxisDirection, Bindings, Bound, CoStar, ColorDepth, EyeResolution, MouseButton, PadAxis, PromptStyle, Slot, Upscaler,
+            VR_SCREEN_DISTANCE,
+        };
+        let Some(files) = extracted_files() else {
+            eprintln!("skipped: no extracted game in the checkout to measure the game's font with");
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for headset in [false, true] {
+            let mut menu = real_menu(headset, &files);
+            let name = if headset { "Headset" } else { "Game" };
+            found.extend(sweep(&mut menu, name, &mut seen));
+
+            // Every upscaler, with Reflex boosting; the widest screens; a texture pack and dumping.
+            for upscaler in [Upscaler::Fsr, Upscaler::Xess, Upscaler::Dlss] {
+                reset(&mut menu);
+                menu.settings.graphics.upscaler = upscaler;
+                menu.settings.graphics.reflex = sb4_settings::Reflex::Boost;
+                found.extend(sweep(&mut menu, &format!("{name}, {upscaler:?}"), &mut seen));
+            }
+            reset(&mut menu);
+            let pack = PathBuf::from(r"C:\Users\Someone\Documents\Dolphin Emulator\Load\Textures\SB4E01");
+            menu.running.settings.graphics.texture_pack_folder = Some(pack.clone());
+            menu.settings.graphics.texture_pack_folder = Some(pack);
+            menu.settings.graphics.texture_pack = true;
+            menu.settings.graphics.dump_textures = true;
+            menu.settings.display.width = 5120;
+            menu.settings.display.height = 1440;
+            menu.settings.display.aspect_ratio = AspectRatio::Ultrawide21x9;
+            menu.settings.display.hdr = true;
+            menu.settings.display.color_depth = ColorDepth::Ten;
+            menu.settings.display.window_mode = sb4_settings::WindowMode::Windowed;
+            menu.settings.display.monitor = 1;
+            menu.settings.display.monitor_name = r"\\.\DISPLAY2".into();
+            found.extend(sweep(&mut menu, &format!("{name}, changed for the next start"), &mut seen));
+            menu.running.settings.graphics.texture_pack_folder = None;
+
+            // The HDR calibration, with the picture in HDR and not.
+            for active in [true, false] {
+                reset(&mut menu);
+                menu.running.hdr_active = active;
+                menu.start_on(Tab::Display);
+                sb4_look::settings::open_calibration(&menu.ctx, false);
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, HDR calibration, HDR {active}"), &mut seen));
+                }
+            }
+
+            // Each prompt style and second player; the longest input names; nothing bound. (The
+            // game names a pad's inputs as the input crate's prompts say, by the device in use:
+            // the launcher's test goes through each kind of pad.)
+            for prompts in PromptStyle::ALL {
+                reset(&mut menu);
+                menu.settings.input.prompts = prompts;
+                menu.start_on(Tab::Controls);
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, prompts {prompts:?}"), &mut seen));
+                }
+            }
+            for co_star in [CoStar::Mouse, CoStar::Gamepad] {
+                reset(&mut menu);
+                menu.settings.input.co_star = co_star;
+                menu.start_on(Tab::Controls);
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, second player {co_star:?}"), &mut seen));
+                }
+            }
+            for prompts in [PromptStyle::Xbox, PromptStyle::PlayStation, PromptStyle::Switch] {
+                reset(&mut menu);
+                menu.settings.input.prompts = prompts;
+                let pad = &mut menu.settings.input.gamepad;
+                pad.set_slot(Action::A, Slot::Main, Some(GamepadBind::Button(PadButton::LeftThumb)));
+                pad.set_slot(Action::A, Slot::Alt, Some(GamepadBind::Button(PadButton::RightThumb)));
+                pad.set_slot(Action::B, Slot::Main, Some(GamepadBind::Axis(PadAxis::RightStickX, AxisDirection::Positive)));
+                pad.set_slot(Action::B, Slot::Alt, Some(GamepadBind::Axis(PadAxis::RightStickY, AxisDirection::Negative)));
+                pad.set_slot(Action::C, Slot::Main, Some(GamepadBind::Button(PadButton::Mode)));
+                let keys = &mut menu.settings.input.keyboard;
+                keys.set_slot(Action::A, Slot::Main, Some(InputBind::Mouse(MouseButton::Middle)));
+                keys.set_slot(Action::A, Slot::Alt, Some(InputBind::Key(Key::Backspace)));
+                menu.start_on(Tab::Controls);
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, long input names, {prompts:?}"), &mut seen));
+                }
+            }
+            reset(&mut menu);
+            menu.settings.input.keyboard = Bindings::unbound();
+            menu.settings.input.gamepad = Bindings::unbound();
+            menu.settings.input.fast_forward_key = Bound(None);
+            menu.settings.input.fast_forward_button = Bound(None);
+            for tab in [Tab::Controls, Tab::Game] {
+                menu.start_on(tab);
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, nothing bound"), &mut seen));
+                }
+            }
+
+            // The binding prompt for each action from either device, and for fast-forward.
+            for action in Action::ALL {
+                for (kind, fast_forward) in [(settings::CaptureKind::Keyboard, false), (settings::CaptureKind::Gamepad, false), (settings::CaptureKind::Gamepad, true)] {
+                    reset(&mut menu);
+                    menu.start_on(Tab::Controls);
+                    menu.screen.capture = Some(Capture { kind, action, slot: Slot::Main, started: menu.start.elapsed().as_secs_f64() + 1000.0, armed: false, fresh: true, fast_forward });
+                    found.extend(watched(&mut menu, ASPECTS[0], &format!("{name}, binding {action:?} by {kind:?}"), &mut seen));
+                }
+            }
+
+            // The questions, and the longest message that pops up.
+            for leave in [Leave::Restart, Leave::Quit] {
+                reset(&mut menu);
+                menu.screen.asked = Some((leave, 1));
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, asked {leave:?}"), &mut seen));
+                }
+            }
+            reset(&mut menu);
+            menu.screen.toast = Some(("That is Shoot, Tongue's input: choose another, or free it on the Controls page".into(), 1e9));
+            for aspect in ASPECTS {
+                found.extend(watched(&mut menu, aspect, &format!("{name}, toast"), &mut seen));
+            }
+
+            // VR: mode changing at the next start, each fixed size per eye, the widest screen.
+            if headset {
+                for (width, height, _) in sb4_settings::EYE_RESOLUTIONS {
+                    reset(&mut menu);
+                    menu.settings.vr.enabled = false;
+                    menu.settings.vr.eye_resolution = EyeResolution::Fixed { width, height };
+                    found.extend(sweep(&mut menu, &format!("{name}, eye {width}x{height}"), &mut seen));
+                }
+                reset(&mut menu);
+                menu.settings.vr.screen_width = VR_SCREEN_WIDTH.1;
+                menu.settings.vr.screen_distance = VR_SCREEN_DISTANCE.0;
+                menu.settings.vr.curve = ScreenCurve::AroundYou;
+                menu.start_on(Tab::Vr);
+                for aspect in ASPECTS {
+                    found.extend(watched(&mut menu, aspect, &format!("{name}, widest screen"), &mut seen));
+                }
+            }
+        }
+        // The sweep reached the states it sets up: a few of their texts.
+        for text in [
+            "NVIDIA DLSS",
+            "Ultra performance (3x smaller)",
+            "HDR Calibration",
+            "Always these, whatever you play on.",
+            "R Stick Click",
+            "Binding: Shoot, Tongue",
+            "Binding: Fast-forward",
+            "Restart the game?",
+            "1440 x 1600  (Valve Index, HTC Vive Pro)",
+            "VR mode goes off the next time the game starts.",
+        ] {
+            assert!(seen.contains(text), "the sweep never drew {text:?}");
+        }
+        found.sort();
+        found.dedup();
+        assert!(found.is_empty(), "text not shown in full:\n{}", found.join("\n"));
     }
 }

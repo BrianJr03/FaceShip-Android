@@ -90,7 +90,8 @@ pub struct Exported {
 }
 
 /// Writes the textures of `found` whose file or name contains one of `only` (all of them when
-/// it is empty) to `out`, and `index.tsv` listing each file with where the texture is stored.
+/// it is empty) to `out`, and `index.tsv` listing each file with where the texture is stored
+/// (kept in order of file name; lines of earlier exports into the same folder stay).
 /// `sampled` says how the game's files sample each texture (see [`sampled`]): one sampled both
 /// with a mipmap filter and without is written under both names. A file that is there already
 /// is left alone.
@@ -172,10 +173,24 @@ pub fn export(found: &[Found], sampled: &HashMap<u64, Sampled>, out: &Path, only
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
-    let mut index = String::from("file\tformat\tlevels\tstored in\tplaces\n");
-    index.push_str(&lines.join("\n"));
+    // The index lists every file the folder has been given, by this export and those before
+    // it: an export of some textures only adds its lines to the ones already there.
+    const HEADING: &str = "file\tformat\tlevels\tstored in\tplaces";
+    let index_path = out.join("index.tsv");
+    let mut by_file: std::collections::BTreeMap<String, String> = std::fs::read_to_string(&index_path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| *line != HEADING && !line.is_empty())
+        .filter_map(|line| Some((line.split_once('\t')?.0.to_string(), line.to_string())))
+        .collect();
+    by_file.extend(lines.into_iter().filter_map(|line| Some((line.split_once('\t')?.0.to_string(), line))));
+    let mut index = String::from(HEADING);
     index.push('\n');
-    std::fs::write(out.join("index.tsv"), index).map_err(|e| e.to_string())?;
+    for line in by_file.values() {
+        index.push_str(line);
+        index.push('\n');
+    }
+    std::fs::write(&index_path, index).map_err(|e| e.to_string())?;
     Ok(Exported {
         textures: wanted.len(),
         written: written.load(Ordering::Relaxed),
@@ -268,6 +283,17 @@ mod tests {
         // A second export writes nothing again; one for some textures only looks at those.
         assert_eq!(export(&all, &how, &out, &[]).unwrap(), Exported { textures: 4, written: 0, there_already: 6, failed: 0 });
         assert_eq!(export(&all, &how, &out, &["painted".into()]).unwrap().textures, 1);
+        // That export of one texture left the index whole: a line for each of the five
+        // largest-level files, under the heading, in order of file name.
+        let index = std::fs::read_to_string(out.join("index.tsv")).unwrap();
+        let lines: Vec<&str> = index.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (6, "file\tformat\tlevels\tstored in\tplaces"));
+        assert!(lines[1..].windows(2).all(|pair| pair[0] < pair[1]), "{index}");
+        assert!([&plain_file, &mipped_file, &painted_file, &painted_plain, &unfiltered_file].iter().all(|file| lines.iter().any(|line| line.starts_with(file.as_str()))));
+        // And an export of some textures into an empty folder lists only those.
+        let part = out.join("part");
+        assert_eq!(export(&all, &how, &part, &["mipped".into()]).unwrap().written, 1);
+        assert_eq!(std::fs::read_to_string(part.join("index.tsv")).unwrap().lines().count(), 2);
         std::fs::remove_dir_all(&out).unwrap();
     }
 

@@ -85,6 +85,11 @@ fn monitors() -> Vec<Monitor> {
     list
 }
 
+/// A monitor's device name (`\\\\.\\DISPLAY1`).
+pub fn device_name(monitor: &Monitor) -> String {
+    name(&monitor.device)
+}
+
 /// The monitor the settings name (by device name, else by number), else the primary one.
 pub fn chosen_monitor(display: &DisplaySettings) -> Option<Monitor> {
     let names = device_names();

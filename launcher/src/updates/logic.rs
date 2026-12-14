@@ -159,9 +159,12 @@ pub struct Progress {
 /// Steps the update has of its own before the project's build command starts: checking this
 /// copy, getting the new version, and building the build command itself.
 pub const OWN_STEPS: u32 = 3;
-/// Steps of the project's own build command, with and without the HD texture pack.
-pub const BUILD_STEPS_WITH_HD: u32 = 5;
-pub const BUILD_STEPS_WITHOUT_HD: u32 = 4;
+/// Steps of the project's own build command, with and without the HD texture pack. Both count
+/// the upscaler kits' step (an update does not leave the kits out) and, on Windows, one more at
+/// the end: `SDL3.dll` beside the game.
+pub const BUILD_STEPS_WITH_HD: u32 = 6 + SDL_STEP;
+pub const BUILD_STEPS_WITHOUT_HD: u32 = 5 + SDL_STEP;
+const SDL_STEP: u32 = cfg!(windows) as u32;
 
 impl Progress {
     pub fn new(no_hd: bool) -> Progress {
@@ -182,7 +185,13 @@ impl Progress {
             BuildLine::Step { number, of, what } => {
                 self.step = OWN_STEPS + number;
                 self.steps = OWN_STEPS + of;
-                self.what = what.clone();
+                // What a heading ends with in brackets (its folders, the SDL version) is for
+                // the terminal: the screen says what the step does.
+                let what = match what.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
+                    Some((said, _)) => said,
+                    None => what,
+                };
+                self.what = what.to_string();
                 self.news.clear();
             }
             BuildLine::News(text) => self.news = text.clone(),
@@ -434,19 +443,25 @@ bbbb\trefs/heads/other
         // Something that only looks like a heading is news.
         assert!(matches!(parse_build_line("==> [x/5] nope"), BuildLine::News(_)));
 
+        // Without the HD pack, the build has 5 steps (the kits among them), and 6 on Windows
+        // (SDL3.dll last).
+        let without_hd = if cfg!(windows) { 9 } else { 8 };
         let mut progress = Progress::new(true);
-        assert_eq!((progress.step, progress.steps), (0, 7));
+        assert_eq!((progress.step, progress.steps), (0, without_hd));
         progress.at(3, "Building the tools");
         progress.feed(&parse_build_line("   Compiling a v1"));
         assert_eq!(progress.news, "Compiling a v1");
         progress.feed(&parse_build_line("==> [1/4] Recompiling the game's code"));
-        assert_eq!((progress.step, progress.steps, progress.what.as_str()), (4, 7, "Recompiling the game's code"));
+        assert_eq!((progress.step, progress.steps, progress.what.as_str()), (4, 7, "Recompiling the game's code"), "the heading's own count wins");
         assert!(progress.news.is_empty(), "a new step starts without news");
+        // The folders in brackets at a heading's end are left out.
+        progress.feed(&parse_build_line("==> [4/5] The programs' icons (launcher/icon.ico, game/app/icon.ico)"));
+        assert_eq!(progress.what, "The programs' icons");
         // The build's own count wins, with the HD pack.
         progress.feed(&parse_build_line("==> [5/5] Building the game"));
         assert_eq!((progress.step, progress.steps), (8, 8));
         assert!((progress.fraction() - 7.0 / 8.0).abs() < 1e-6);
-        assert_eq!(Progress::new(false).steps, 8);
+        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 10 } else { 9 });
         assert_eq!(Progress::default().fraction(), 0.0);
     }
 

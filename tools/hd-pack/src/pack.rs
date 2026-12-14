@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Records the models, layout and recipe a pack folder is being built with.
-const STAMP: &str = "build.txt";
+const STAMP: &str = sb4_hd::BUILD_NOTE;
 
 /// Lists how each copy in a pack folder came to be made (see [`Made`]).
 pub const MADE: &str = "made.txt";
@@ -167,17 +167,112 @@ pub fn group_of(t: &GameTexture) -> (String, String, u32, u32, u32) {
     (t.source.clone(), format!("{name}{kind}"), t.format, t.width, t.height)
 }
 
-/// How the copies in a pack folder came to be made, as its `made.txt` says (the last word on
-/// a texture counts).
-pub fn read_made(pack: &Path) -> std::collections::HashMap<u64, Made> {
+/// How the list (`reviewed.txt`) has a texture's copy made: its own word or, for one of a
+/// group, the gentlest word on any of the group (see [`group_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The list names neither it nor its group: by the networks.
+    Network,
+    Gentle,
+    Smooth,
+    /// No copy: the game reads it as numbers.
+    Leave,
+}
+
+impl Asked {
+    fn parse(word: &str) -> Option<Asked> {
+        [Asked::Network, Asked::Gentle, Asked::Smooth, Asked::Leave].into_iter().find(|a| format!("{a:?}") == word)
+    }
+
+    /// The way to start making the copy; none for a texture left as it is.
+    fn how(self) -> Option<upscale::Make> {
+        match self {
+            Asked::Network => Some(upscale::Make::Network),
+            Asked::Gentle => Some(upscale::Make::Gentle),
+            Asked::Smooth => Some(upscale::Make::Smooth),
+            Asked::Leave => None,
+        }
+    }
+}
+
+/// What the list asks for each of `found`, by key. `listed` is the list's word on a key
+/// ([`crate::reviewed::action`]).
+pub fn asked(found: &[Found], listed: &dyn Fn(u64) -> Option<crate::reviewed::Action>) -> std::collections::HashMap<u64, Asked> {
+    use crate::reviewed::Action;
+    // The gentlest word on any texture of each group.
+    let mut groups: std::collections::HashMap<_, Asked> = std::collections::HashMap::new();
+    for f in found {
+        let word = match listed(f.key) {
+            Some(Action::Smooth) => Asked::Smooth,
+            Some(Action::Gentle) => Asked::Gentle,
+            _ => continue,
+        };
+        let entry = groups.entry(group_of(&f.texture)).or_insert(word);
+        if word == Asked::Smooth {
+            *entry = word;
+        }
+    }
+    found
+        .iter()
+        .map(|f| {
+            let word = match listed(f.key) {
+                Some(Action::Leave) => Asked::Leave,
+                _ => groups.get(&group_of(&f.texture)).copied().unwrap_or(Asked::Network),
+            };
+            (f.key, word)
+        })
+        .collect()
+}
+
+/// What a pack folder's `made.txt` says of each texture it has dealt with: how its copy came
+/// out and what the list asked for it then (not in lines written before that was recorded).
+/// The last word on a texture counts.
+pub fn read_made(pack: &Path) -> std::collections::HashMap<u64, (Made, Option<Asked>)> {
     std::fs::read_to_string(pack.join(MADE))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| {
-            let (key, made) = line.split_once(' ')?;
-            Some((u64::from_str_radix(key, 16).ok()?, Made::parse(made.trim())?))
+            let mut words = line.split_whitespace();
+            let key = u64::from_str_radix(words.next()?, 16).ok()?;
+            Some((key, (Made::parse(words.next()?)?, words.next().and_then(Asked::parse))))
         })
         .collect()
+}
+
+/// The textures of `found` that the pack has dealt with another way than the list asks now
+/// (`asked`, see [`asked`]): their entry in `reviewed.txt` was added, changed or removed since.
+/// A copy from before the list's word was recorded counts when it cannot have come from that
+/// word: asked smooth and not smooth, asked gentle and drawn by the networks unheld, or asked
+/// to be left and there. (A gentle or smooth one the list does not name may have come out so
+/// by itself, and stays.)
+pub fn changed(found: &[Found], pack: &Path, asked: &std::collections::HashMap<u64, Asked>) -> Vec<u64> {
+    let made = read_made(pack);
+    found
+        .iter()
+        .filter(|f| {
+            let (Some(&(made, recorded)), Some(&now)) = (made.get(&f.key), asked.get(&f.key)) else { return false };
+            let copy = file_for(pack, f.key).is_file();
+            match recorded {
+                Some(then) => then != now && (copy || left_out_marker(pack, f.key).is_file()),
+                None => copy && matches!((now, made), (Asked::Smooth, Made::Network | Made::Gentle) | (Asked::Gentle, Made::Network) | (Asked::Leave, _)),
+            }
+        })
+        .map(|f| f.key)
+        .collect()
+}
+
+/// Takes out of the pack what it holds for the textures [`changed`] names, so the build makes
+/// them again the way the list asks now. How many there were.
+fn forget_changed(found: &[Found], pack: &Path, asked: &std::collections::HashMap<u64, Asked>) -> Result<usize, String> {
+    let keys = changed(found, pack, asked);
+    for key in &keys {
+        for path in [file_for(pack, *key), file_for(pack, sb4_hd::painted_key(*key)), left_out_marker(pack, *key)] {
+            if path.is_file() {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+    }
+    Ok(keys.len())
 }
 
 /// Whether `copy` shows nothing that `original` drawn larger does not (see [`SAME_PICTURE`]).
@@ -248,7 +343,7 @@ pub fn hd_levels(t: &GameTexture, uses: &[String], level0: &Rgba, up: &Upscaler,
     // made the way the largest came out (see `sb4_hd::painted_key`).
     // (Made only with `SB4_PAINTED_HD` set, as the game asks for them only then: one of these
     // copies still draws wrong.)
-    let painted = (std::env::var_os("SB4_PAINTED_HD").is_some_and(|v| v != "0") && painted_levels(t)).then(|| {
+    let painted = (painted_copies() && painted_levels(t)).then(|| {
         let mut levels = vec![top.clone()];
         for j in 1..t.levels {
             levels.push(top_level(&upscale::decode_level(t, j), kind, wrap, up, made.how()).0);
@@ -360,6 +455,10 @@ fn prepare(pack: &Path, stamp: &str) -> Result<(), String> {
 struct Job {
     key: u64,
     levels: Vec<Rgba>,
+    /// The copy for painted mip levels, when one is made: written first, under its own key
+    /// (see `sb4_hd::painted_key`), so the usual copy, which marks the texture done, is never
+    /// there without it.
+    painted: Option<Vec<Rgba>>,
 }
 
 #[derive(Default)]
@@ -370,6 +469,9 @@ pub struct Summary {
     pub smooth: usize,
     /// Copies made again, gentler, to be like the others of their group (see [`group_of`]).
     pub alike: usize,
+    /// Textures made again because the list asks for them another way than when the pack
+    /// made them (counted in the others too).
+    pub changed: usize,
     /// Copies kept from an earlier run of this build.
     pub kept: usize,
     /// Textures of one colour: nothing to copy.
@@ -390,7 +492,19 @@ pub fn stamp(models: &Set) -> String {
     for (role, m) in [("model", models.surface), ("drawn_model", models.drawn), ("alpha_model", models.alpha), ("agreeing_model", models.agreeing)] {
         text += &format!("{role} = \"{}\"\n{role}_sha256 = \"{}\"\n", m.id, m.sha256);
     }
-    text + &format!("treatment = \"{:?}, gentle {}, same {SAME_PICTURE}\"\nfidelity = \"{}\"\n", upscale::TREATMENT, upscale::GENTLE, fidelity::settings())
+    text += &format!("treatment = \"{:?}, gentle {}, same {SAME_PICTURE}\"\nfidelity = \"{}\"\n", upscale::TREATMENT, upscale::GENTLE, fidelity::settings());
+    // A pack with copies for painted mip levels is another pack: built with the switch on, it
+    // starts over, and so does going back.
+    if painted_copies() {
+        text += &format!("{}\n", sb4_hd::PAINTED_NOTE);
+    }
+    text
+}
+
+/// Whether copies for painted mip levels are made too (see [`hd_levels`]): only with
+/// `SB4_PAINTED_HD` set, as the game asks for them only then.
+pub fn painted_copies() -> bool {
+    sb4_hd::painted_switch()
 }
 
 /// The layout version in a pack folder's `build.txt`, if any.
@@ -410,10 +524,12 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
     for f in found {
         *groups.entry(group_of(&f.texture)).or_default() += 1;
     }
+    // What the list asks for each; what the pack made another way is made again.
+    let asked = asked(found, &crate::reviewed::action);
+    let mut summary = Summary { changed: forget_changed(found, pack, &asked)?, ..Summary::default() };
 
     // What is left to do.
     let mut todo = Vec::new();
-    let mut summary = Summary::default();
     for f in found {
         if file_for(pack, f.key).is_file() {
             summary.kept += 1;
@@ -447,10 +563,13 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
                         Ok(job) => job,
                         Err(_) => return,
                     };
-                    let bytes = dds::write(&encode(&job.levels));
-                    let path = file_for(&pack, job.key);
-                    if let Err(e) = write_atomically(&path, &bytes) {
-                        failure.lock().unwrap().get_or_insert(format!("{}: {e}", path.display()));
+                    let copies = job.painted.iter().map(|levels| (sb4_hd::painted_key(job.key), levels)).chain([(job.key, &job.levels)]);
+                    for (key, levels) in copies {
+                        let path = file_for(&pack, key);
+                        if let Err(e) = write_atomically(&path, &dds::write(&encode(levels))) {
+                            failure.lock().unwrap().get_or_insert(format!("{}: {e}", path.display()));
+                            break;
+                        }
                     }
                 }
             })
@@ -471,38 +590,28 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
         }
         let t = &f.texture;
         let level0 = upscale::decode_level(t, 0);
-        // The list's word on any texture of a group goes for all of it (the gentlest of them).
-        let listed = found.iter().filter(|other| groups[&group_of(&other.texture)] > 1 && group_of(&other.texture) == group_of(t)).chain([*f]);
-        let listed = listed.filter_map(|other| crate::reviewed::action(other.key)).filter(|a| *a != crate::reviewed::Action::Leave).max_by_key(|a| *a == crate::reviewed::Action::Smooth);
+        let word = asked[&f.key];
+        let mut record = |made: Made| {
+            use std::io::Write;
+            writeln!(made_log, "{:016x} {made:?} {word:?}", f.key).map_err(|e| format!("{}: {e}", made_path.display()))
+        };
         if !worth_upscaling(t, &level0) {
             summary.skipped += 1;
         } else {
-            let how = match (crate::reviewed::action(f.key), listed) {
-                // The game reads its texels as numbers: it keeps the original.
-                (Some(crate::reviewed::Action::Leave), _) => None,
-                (_, Some(crate::reviewed::Action::Smooth)) => Some(upscale::Make::Smooth),
-                (_, Some(_)) => Some(upscale::Make::Gentle),
-                (_, None) => Some(upscale::Make::Network),
-            };
-            match how.map(|how| hd_levels(t, &f.uses, &level0, up, how)) {
+            // (None: the game reads its texels as numbers, and it keeps the original.)
+            match word.how().map(|how| hd_levels(t, &f.uses, &level0, up, how)) {
                 Some((Some(chains), made)) => {
-                    // (The painted copy first: the usual one marks the texture done.)
-                    if let Some(levels) = chains.painted {
-                        sender.send(Job { key: sb4_hd::painted_key(f.key), levels }).map_err(|_| "the compression threads stopped")?;
-                    }
-                    sender.send(Job { key: f.key, levels: chains.usual }).map_err(|_| "the compression threads stopped")?;
+                    sender.send(Job { key: f.key, levels: chains.usual, painted: chains.painted }).map_err(|_| "the compression threads stopped")?;
                     summary.written += 1;
                     summary.gentle += usize::from(made == Made::Gentle);
                     summary.smooth += usize::from(made == Made::Smooth);
-                    {
-                        use std::io::Write;
-                        writeln!(made_log, "{:016x} {made:?}", f.key).map_err(|e| format!("{}: {e}", made_path.display()))?;
-                    }
+                    record(made)?;
                 }
                 _ => {
                     let marker = left_out_marker(pack, f.key);
                     std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
                     summary.left += 1;
+                    record(Made::Same)?;
                 }
             }
         }
@@ -527,7 +636,15 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
         h.join().map_err(|_| "a compression thread panicked")?;
     }
     drop(made_log);
-    summary.alike = make_groups_alike(found, &groups, up, pack)?;
+    // Until every group agrees: a copy made again gentle can come out smooth (the check
+    // turned the gentle one down too), and the rest of its group then follows it.
+    for _ in 0..4 {
+        let again = make_groups_alike(found, &groups, &asked, up, pack)?;
+        summary.alike += again;
+        if again == 0 {
+            break;
+        }
+    }
     if let Some(e) = failure.lock().unwrap().clone() {
         return Err(e);
     }
@@ -543,9 +660,16 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
 
 /// Makes again, the group's gentlest way, the copies of a group (see [`group_of`]) that came out
 /// another way than others of it: the check turned one frame's copy down and not the next's.
-/// How many were made again.
-fn make_groups_alike(found: &[Found], groups: &std::collections::HashMap<(String, String, u32, u32, u32), usize>, up: &Upscaler, pack: &Path) -> Result<usize, String> {
-    let made = read_made(pack);
+/// How many were made again: one pass, and a copy made again can itself come out gentler than
+/// asked, so the build repeats it until none is.
+fn make_groups_alike(
+    found: &[Found],
+    groups: &std::collections::HashMap<(String, String, u32, u32, u32), usize>,
+    asked: &std::collections::HashMap<u64, Asked>,
+    up: &Upscaler,
+    pack: &Path,
+) -> Result<usize, String> {
+    let made: std::collections::HashMap<u64, Made> = read_made(pack).into_iter().map(|(key, (made, _))| (key, made)).collect();
     let mut gentlest: std::collections::HashMap<_, Made> = std::collections::HashMap::new();
     for f in found {
         if let (Some(&m), true) = (made.get(&f.key).filter(|m| **m != Made::Same), file_for(pack, f.key).is_file()) {
@@ -579,7 +703,7 @@ fn make_groups_alike(found: &[Found], groups: &std::collections::HashMap<(String
                 std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
             }
         }
-        log += &format!("{:016x} {now:?}\n", f.key);
+        log += &format!("{:016x} {now:?} {:?}\n", f.key, asked.get(&f.key).copied().unwrap_or(Asked::Network));
         again += 1;
     }
     if !log.is_empty() {
@@ -623,15 +747,106 @@ mod tests {
         assert_ne!(a, group_of(&texture("ObjectData/Sea.arc:Sea.bdl", "Foam00", 32)));
     }
 
+    fn found(key: u64, name: &str) -> Found {
+        let texture = GameTexture {
+            source: "ParticleData/Effect.arc:Particles.jpc".into(),
+            name: name.into(),
+            format: 1,
+            width: 32,
+            height: 32,
+            levels: 1,
+            wrap_s: sb4_assets::textures::Wrap::Clamp,
+            wrap_t: sb4_assets::textures::Wrap::Clamp,
+            data: Vec::new(),
+            palette: None,
+        };
+        Found { key, texture, uses: Vec::new() }
+    }
+
+    #[test]
+    fn a_changed_list_entry_has_its_texture_made_again_and_no_other() {
+        use crate::reviewed::Action;
+        let pack = std::env::temp_dir().join(format!("sb4-hd-pack-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pack);
+        std::fs::create_dir_all(&pack).unwrap();
+        // Two frames of one animation, a texture by itself and one left as it is.
+        let textures = [found(1, "mr_steam00_ia"), found(2, "mr_steam01_ia"), found(3, "mr_glow_i"), found(4, "mr_ind_wave_i")];
+        for key in [1, 2, 3] {
+            std::fs::write(file_for(&pack, key), b"copy").unwrap();
+        }
+        std::fs::write(file_for(&pack, sb4_hd::painted_key(3)), b"copy").unwrap();
+        std::fs::write(left_out_marker(&pack, 4), b"").unwrap();
+        std::fs::write(
+            pack.join(MADE),
+            "0000000000000001 Network Network\n0000000000000002 Network Network\n0000000000000003 Gentle Gentle\n0000000000000004 Same Leave\n",
+        )
+        .unwrap();
+        let then = |key: u64| match key {
+            3 => Some(Action::Gentle),
+            4 => Some(Action::Leave),
+            _ => None,
+        };
+        // The list as the pack was made with: nothing to do.
+        assert!(changed(&textures, &pack, &asked(&textures, &then)).is_empty());
+        // One frame listed smooth: both frames of the animation, and nothing else.
+        let now = |key: u64| if key == 2 { Some(Action::Smooth) } else { then(key) };
+        let words = asked(&textures, &now);
+        assert_eq!((words[&1], words[&2], words[&3], words[&4]), (Asked::Smooth, Asked::Smooth, Asked::Gentle, Asked::Leave));
+        assert_eq!(changed(&textures, &pack, &words), [1, 2]);
+        // An entry taken off the list, and a texture no longer left: those two.
+        let fewer = |_: u64| None;
+        let words = asked(&textures, &fewer);
+        assert_eq!(changed(&textures, &pack, &words), [3, 4]);
+        // They are taken out of the pack, their painted copy and marker with them.
+        assert_eq!(forget_changed(&textures, &pack, &words), Ok(2));
+        assert!(!file_for(&pack, 3).exists() && !file_for(&pack, sb4_hd::painted_key(3)).exists() && !left_out_marker(&pack, 4).exists());
+        assert!(file_for(&pack, 1).exists() && file_for(&pack, 2).exists());
+        assert!(changed(&textures, &pack, &words).is_empty(), "nothing left of them to make again twice");
+
+        // A pack from before the list's word was recorded: only what cannot have come from it.
+        for key in [1, 2, 3] {
+            std::fs::write(file_for(&pack, key), b"copy").unwrap();
+        }
+        std::fs::write(pack.join(MADE), "0000000000000001 Network\n0000000000000002 Smooth\n0000000000000003 Gentle\n").unwrap();
+        // Nothing listed: a gentle or smooth copy may have come out so by itself.
+        assert!(changed(&textures, &pack, &asked(&textures, &fewer)).is_empty());
+        // The animation listed gentle: its frame the networks drew unheld; the smooth one will do.
+        let gentle = |key: u64| (key == 1).then_some(Action::Gentle);
+        assert_eq!(changed(&textures, &pack, &asked(&textures, &gentle)), [1]);
+        // The lone one listed smooth, and then to be left.
+        let smooth = |key: u64| (key == 3).then_some(Action::Smooth);
+        assert_eq!(changed(&textures, &pack, &asked(&textures, &smooth)), [3]);
+        let leave = |key: u64| (key == 3).then_some(Action::Leave);
+        assert_eq!(changed(&textures, &pack, &asked(&textures, &leave)), [3]);
+        let _ = std::fs::remove_dir_all(&pack);
+    }
+
+    /// What decides how a copy comes out and is not written into a pack's `build.txt`: a
+    /// change to any of it reaches a finished pack only with a new recipe.
+    #[test]
+    fn what_the_stamp_does_not_name_changes_only_with_the_recipe() {
+        let now = (
+            RECIPE,
+            fidelity::flat_settings(),
+            crate::clean::EDGE,
+            crate::clean::LINE,
+            crate::clean::NOISE,
+            upscale::MOST_DITHER,
+            ARBITRARY_MIP,
+        );
+        let recipe_7 = (7, ((4.0, 16.0), 0.03), (12.0 / 255.0, 32.0 / 255.0), (0.45, 0.8), 0.09, 24.0 / 255.0, 6.0);
+        assert_eq!(now, recipe_7, "raise pack::RECIPE with these, and this test's values with it");
+    }
+
     #[test]
     fn how_copies_were_made_is_read_back_last_word_first() {
         let pack = std::env::temp_dir().join(format!("sb4-hd-pack-made-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&pack);
         std::fs::create_dir_all(&pack).unwrap();
-        std::fs::write(pack.join(MADE), "0000000000000001 Network\n00000000000000ff Gentle\n0000000000000001 Smooth\nnot a line\n0000000000000002 Unknown\n").unwrap();
+        std::fs::write(pack.join(MADE), "0000000000000001 Network\n00000000000000ff Gentle Gentle\n0000000000000001 Smooth Network\nnot a line\n0000000000000002 Unknown\n").unwrap();
         let made = read_made(&pack);
         assert_eq!(made.len(), 2);
-        assert_eq!((made[&1], made[&0xff]), (Made::Smooth, Made::Gentle));
+        assert_eq!((made[&1], made[&0xff]), ((Made::Smooth, Some(Asked::Network)), (Made::Gentle, Some(Asked::Gentle))));
         assert!(Made::Network < Made::Gentle && Made::Gentle < Made::Smooth);
         let _ = std::fs::remove_dir_all(&pack);
     }

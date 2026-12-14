@@ -404,7 +404,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
             let mut progress = Progress::new(false);
             progress.at(4, "Making the HD texture pack");
             progress.feed(&logic::BuildLine::News("[hd-pack] 1207/4380 textures".into()));
-            progress.steps = 8;
+            progress.steps = 10;
             Status::Updating { progress, started: Instant::now() - Duration::from_secs(437) }
         }
         "done" => Status::Done(Done { from: "1a2b3c4".into(), to: "f".repeat(40), label: "v1.1.0".into(), seconds: 742 }),

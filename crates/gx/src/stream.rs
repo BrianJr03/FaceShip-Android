@@ -10,12 +10,13 @@
 //! those are reported whether or not anything is rendered.
 
 use crate::frame::{
-    Blocks, COPY_ID, Clear, Command, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
+    Blocks, CONSTANT_ALPHA, COPY_ID, Clear, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
     copy_gamma, extra, sampler,
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
 use crate::hash::FastMap;
-use crate::texture::{self, TextureCache, TextureKey};
+use crate::record::{Read, Recorder, Recording};
+use crate::texture::{self, Copies, TextureCache, TextureKey};
 use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive, primitive_topology, coordinates_within_one};
 use sb4_runtime::Mem;
 use std::sync::Arc;
@@ -54,6 +55,7 @@ pub mod bp {
     pub const TEV_ORDER: usize = 0x28;
     pub const DEPTH_MODE: usize = 0x40;
     pub const BLEND_MODE: usize = 0x41;
+    pub const CONSTANT_ALPHA: usize = 0x42;
     pub const PE_CONTROL: usize = 0x43;
     pub const DONE: usize = 0x45;
     pub const TOKEN: usize = 0x47;
@@ -85,6 +87,24 @@ const ALL_BLOCKS: u8 = 0x7F;
 /// Frames are cut here even without a display copy, so a game that never shows anything
 /// does not grow one frame without bound.
 const MAX_COMMANDS: usize = 100_000;
+
+/// The framebuffer offset `offset` (what is taken from screen coordinates to find the place in the
+/// framebuffer) as it applies to a scissor from `first` to `last`. Coordinates wrap around at 2048:
+/// an offset that would put everything far above or left of the framebuffer puts it inside that
+/// way. The game draws a small copy of its picture below the picture so, at line 464, for the
+/// soft focus of its cut scenes.
+fn wrapped_offset(offset: i32, first: i32, last: i32) -> i32 {
+    const AROUND: i32 = 2048;
+    const FRAMEBUFFER: i32 = 640;
+    let inside = |offset: &i32| last - offset >= 0 && first - offset < FRAMEBUFFER;
+    [offset, offset - AROUND, offset + AROUND].into_iter().find(inside).unwrap_or(offset)
+}
+
+/// The framebuffer as the game draws its picture in it.
+const PICTURE_SIZE: [i32; 2] = [640, 456];
+
+/// The transform register that tells a flat (orthographic) projection, 1, from a perspective, 0.
+const PROJECTION_TYPE: usize = 0x26;
 
 /// Bytes of the pipe's traffic kept to print when the stream is lost.
 const TAIL: usize = 512;
@@ -219,6 +239,8 @@ pub struct CommandStream {
     /// Development aid (`SB4_GX_CENSUS=1`): the less common things seen so far, each printed
     /// the first time (see [`CommandStream::census`]).
     census: Option<crate::hash::FastSet<(u8, u64, u64)>>,
+    /// Development aid: frames written to files (see [`crate::record`]).
+    recorder: Option<Box<Recorder>>,
 }
 
 /// A run of draw commands in a display list: draws, and no-ops between them, of one topology.
@@ -341,7 +363,61 @@ impl CommandStream {
             decoded: Default::default(),
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| std::time::Duration::ZERO),
             census: std::env::var_os("SB4_GX_CENSUS").is_some_and(|v| v != "0").then(Default::default),
+            recorder: Recorder::from_environment(),
         }
+    }
+
+    /// The frame being written to a file, if one is.
+    fn recording(&mut self) -> Option<&mut Recording> {
+        self.recorder.as_mut()?.now.as_mut().map(|(_, recording)| recording)
+    }
+
+    /// Notes memory the command about to run reads, if the frame is written to a file.
+    fn note(&mut self, kind: Read, address: u32, data: &[u8]) {
+        if let Some(recording) = self.recording() {
+            recording.note(kind, address, data);
+        }
+    }
+
+    /// A picture was shown: the frame that was written to a file is whole, and the next may be
+    /// one to write, from the registers as they are.
+    fn turn_recording(&mut self) {
+        let Some(mut recorder) = self.recorder.take() else { return };
+        recorder.finish();
+        if recorder.wants(self.shown + 1) {
+            let mut recording = Recording::new(&self.bp, &self.cp, &self.xf, &self.tmem);
+            // The colour registers share their addresses with the constants, and are read in two
+            // halves: they are set again at the start.
+            for (bank, konst) in [(&self.tev_colors, 0), (&self.tev_konst, 1u32 << 23)] {
+                for (n, c) in bank.iter().enumerate() {
+                    let half = |low: i32, high: i32| konst | (low as u32 & 0x7FF) | (high as u32 & 0x7FF) << 12;
+                    for (register, value) in [(0xE0 + 2 * n, half(c[0], c[3])), (0xE1 + 2 * n, half(c[2], c[1]))] {
+                        let word = (register as u32) << 24 | value;
+                        recording.command(&[op::LOAD_BP, (word >> 24) as u8, (word >> 16) as u8, (word >> 8) as u8, word as u8]);
+                    }
+                }
+            }
+            recorder.now = Some((self.shown + 1, recording));
+        }
+        self.recorder = Some(recorder);
+    }
+
+    /// Plays a recorded frame, as if the game had just sent it.
+    pub fn play(&mut self, recording: &Recording, mem: Mem) {
+        (self.cp, self.bp) = (std::array::from_fn(|i| recording.cp[i]), std::array::from_fn(|i| recording.bp[i]));
+        self.xf[..0x1058].copy_from_slice(&recording.xf);
+        self.tmem.copy_from_slice(&recording.tmem);
+        (self.dirty, self.loaders, self.bound, self.bp_mask) = (ALL_BLOCKS, Default::default(), None, 0xFF_FFFF);
+        let mut done = 0;
+        let mut markers = Vec::new();
+        for update in &recording.updates {
+            self.write(&recording.commands[done..update.at as usize], mem, &mut markers);
+            done = update.at as usize;
+            if Mem::is_ram(update.address, update.data.len() as u32) {
+                mem.write_bytes(update.address, &update.data);
+            }
+        }
+        self.write(&recording.commands[done..], mem, &mut markers);
     }
 
     /// Development aid (`SB4_GX_CENSUS=1`): prints `what` the first time `key` is seen, so that
@@ -668,7 +744,8 @@ impl CommandStream {
                 at += len;
                 continue;
             }
-            if !top_level && matches!(rest[0], op::DRAW_FIRST..=op::DRAW_LAST) && self.sink.is_some() && self.geometry_on && !self.tracing() {
+            let whole = self.tracing() || self.recorder.as_ref().is_some_and(|r| r.now.is_some());
+            if !top_level && matches!(rest[0], op::DRAW_FIRST..=op::DRAW_LAST) && self.sink.is_some() && self.geometry_on && !whole {
                 at += self.draw_run(rest, at, mem);
                 continue;
             }
@@ -689,6 +766,20 @@ impl CommandStream {
     }
 
     fn execute(&mut self, cmd: &[u8], mem: Mem, markers: &mut Vec<Marker>, top_level: bool) {
+        let shown = self.shown;
+        self.execute_now(cmd, mem, markers, top_level);
+        // What a called list holds was recorded as it ran.
+        if self.recorder.is_some() && cmd[0] != op::CALL_LIST {
+            if let Some(recording) = self.recording() {
+                recording.command(cmd);
+            }
+            if self.shown != shown {
+                self.turn_recording();
+            }
+        }
+    }
+
+    fn execute_now(&mut self, cmd: &[u8], mem: Mem, markers: &mut Vec<Marker>, top_level: bool) {
         match cmd[0] {
             op::LOAD_CP => {
                 let (register, value) = (cmd[1] as usize, be32(&cmd[2..]));
@@ -711,6 +802,7 @@ impl CommandStream {
                 let (index, count, base) = (word >> 16, ((word >> 12) & 0xF) as usize + 1, (word & 0xFFF) as usize);
                 let src = (self.cp[0xA0 + array] & 0x3FFF_FFFF).wrapping_add(index * (self.cp[0xB0 + array] & 0xFF));
                 if let Some(bytes) = mem.bytes(src, 4 * count as u32) {
+                    self.note(Read::Matrix, src, bytes);
                     self.write_xf(base, count, |i| be32(&bytes[4 * i..]));
                 }
             }
@@ -793,6 +885,7 @@ impl CommandStream {
                 let dst = ((value & 0x3FF) << 9) as usize;
                 let len = ((value >> 10) & 0x7FF) * 32;
                 if let Some(bytes) = mem.bytes(src, len) {
+                    self.note(Read::Palette, src, bytes);
                     let end = (dst + bytes.len()).min(self.tmem.len());
                     if dst < end {
                         self.tmem[dst..end].copy_from_slice(&bytes[..end - dst]);
@@ -862,22 +955,17 @@ impl CommandStream {
 
     fn render_state(&self) -> RenderState {
         let f = |reg: usize| f32::from_bits(self.xf[reg]);
-        let offset = self.bp[bp::SCISSOR_OFFSET];
-        let (off_x, off_y) = ((offset & 0x3FF) as f32 * 2.0, ((offset >> 10) & 0x3FF) as f32 * 2.0);
-        let (wd, ht, xo, yo) = (f(0x101A), f(0x101B), f(0x101D), f(0x101E));
-        let viewport = [xo - wd - off_x, yo + ht - off_y, 2.0 * wd, -2.0 * ht];
-
         let (tl, br) = (self.bp[bp::SCISSOR_TL], self.bp[bp::SCISSOR_BR]);
         let (top, left) = ((tl & 0x7FF) as i32, (tl >> 12 & 0x7FF) as i32);
         let (bottom, right) = ((br & 0x7FF) as i32, (br >> 12 & 0x7FF) as i32);
-        let scissor = Rect {
-            x: left - off_x as i32,
-            y: top - off_y as i32,
-            width: (right - left + 1).max(0),
-            height: (bottom - top + 1).max(0),
-        };
+        let offset = self.bp[bp::SCISSOR_OFFSET];
+        let off_x = wrapped_offset((offset & 0x3FF) as i32 * 2, left, right);
+        let off_y = wrapped_offset((offset >> 10 & 0x3FF) as i32 * 2, top, bottom);
+        let scissor = Rect { x: left - off_x, y: top - off_y, width: (right - left + 1).max(0), height: (bottom - top + 1).max(0) };
+        let (wd, ht, xo, yo) = (f(0x101A), f(0x101B), f(0x101D), f(0x101E));
+        let viewport = [xo - wd - off_x as f32, yo + ht - off_y as f32, 2.0 * wd, -2.0 * ht];
         RenderState {
-            blend: self.bp[bp::BLEND_MODE] & 0xFFFF,
+            blend: self.bp[bp::BLEND_MODE] & 0xFFFF | if self.bp[bp::CONSTANT_ALPHA] >> 8 & 1 != 0 { CONSTANT_ALPHA } else { 0 },
             depth: self.bp[bp::DEPTH_MODE] & 0x1F,
             cull: (self.bp[bp::GEN_MODE] >> 14 & 3) as u8,
             has_alpha: self.bp[bp::PE_CONTROL] & 7 == 1,
@@ -908,14 +996,20 @@ impl CommandStream {
         (0..indirect.min(4)).fold(0, |used, i| used | 1 << ((self.bp[bp::IND_ORDER] >> (6 * i)) & 7))
     }
 
-    /// The texture in unit `map`; with `hd`, the HD pack's copy where it has one.
-    fn bind_texture(&mut self, map: usize, mem: Mem, hd: bool) -> TextureBinding {
+    /// The texture in unit `map`; as a `picture`, what a texture pack has for it.
+    fn bind_texture(&mut self, map: usize, mem: Mem, picture: bool) -> TextureBinding {
         let (bank, unit) = if map < 4 { (0x80, map) } else { (0xA0, map - 4) };
         let mode0 = self.bp[bank + unit];
         let mode1 = self.bp[bank + 4 + unit];
         let image0 = self.bp[bank + 8 + unit];
         let image3 = self.bp[bank + 0x14 + unit];
         let tlut = self.bp[bank + 0x18 + unit];
+        let smoothed = mode0 >> 4 & 1 != 0;
+        let copies = match (picture, smoothed) {
+            (false, _) => Copies::None,
+            (true, false) => Copies::Players,
+            (true, true) => Copies::All,
+        };
 
         let width = (image0 & 0x3FF) + 1;
         let height = (image0 >> 10 & 0x3FF) + 1;
@@ -936,6 +1030,7 @@ impl CommandStream {
         if self.copies_to_ram != CopiesToRam::Never {
             self.settle_copies(address, size, (fmt, width, height, levels), mem);
         }
+        self.note(Read::Texture, address, data);
 
         let (palette, tlut_key) = if texture::is_paletted(fmt) {
             let offset = ((tlut & 0x3FF) << 9) as usize;
@@ -950,7 +1045,7 @@ impl CommandStream {
             (&[][..], 0)
         };
         let key = TextureKey { address, width, height, format: fmt, levels, mipmapped: (mode0 >> 5) & 3 != 0, tlut: tlut_key };
-        let id = self.textures.resolve(key, data, palette, hd, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
+        let id = self.textures.resolve(key, data, palette, copies, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
         binding(id)
     }
 
@@ -1065,7 +1160,15 @@ impl CommandStream {
         self.loader(vat);
         let base = (self.frame.vertices.len() / VERTEX_SIZE) as u32;
         let loader = self.loaders[vat].as_ref().unwrap();
-        loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices, &mut Footprint::default());
+        let mut footprint = Footprint::default();
+        loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices, &mut footprint);
+        if self.recorder.is_some() {
+            for (_, from, to) in footprint.used() {
+                if let Some(bytes) = mem.bytes(from, to.wrapping_sub(from)) {
+                    self.note(Read::Vertices, from, bytes);
+                }
+            }
+        }
         let first_index = self.frame.indices.len() as u32;
         let topology = primitive((opcode >> 3) & 7, base, count as u32, &mut self.frame.vertices, &mut self.frame.indices);
         let index_count = self.frame.indices.len() as u32 - first_index;
@@ -1192,6 +1295,7 @@ impl CommandStream {
             state,
             textures,
             geometry,
+            six_bits: false,
         }));
         if self.frame.commands.len() >= MAX_COMMANDS {
             self.finish_frame(false);
@@ -1529,21 +1633,68 @@ impl CommandStream {
             address,
             CopiedTexture { id, format: texture_format, width, height, size, hash, in_ram: false, used: frame, checked: (frame, true) },
         );
+        let depth = self.bp[bp::PE_CONTROL] & 7 == 3;
+        let detail = if depth { CopyDetail::Internal } else { self.copy_detail(source) };
         self.frame.commands.push(Command::CopyToTexture(TextureCopy {
             id,
             source,
             format,
             half,
             intensity: execute >> 15 & 1 != 0,
-            depth: self.bp[bp::PE_CONTROL] & 7 == 3,
+            depth,
             alpha: self.bp[bp::PE_CONTROL] & 7 == 1,
             width,
             height,
             filter,
+            detail,
         }));
         if self.copies_to_ram == CopiesToRam::Always {
             self.write_back(address, mem);
         }
+    }
+
+    /// How finely to make a colour copy of `source` (see [`CopyDetail`]): at the console's
+    /// resolution if it is a step of a glow. That is a copy of a part of the framebuffer where
+    /// nothing but earlier copies was drawn, flat, since the copy before it (or the same part
+    /// copied once more). Those draws are marked to keep six bits a channel where the
+    /// framebuffer does.
+    fn copy_detail(&mut self, source: Rect) -> CopyDetail {
+        if source.width >= PICTURE_SIZE[0] || source.height >= PICTURE_SIZE[1] {
+            return CopyDetail::Internal;
+        }
+        let commands = &self.frame.commands;
+        let first = commands.iter().rposition(|c| !matches!(c, Command::Draw(_))).map_or(0, |at| at + 1);
+        if first == commands.len() {
+            return match commands.last() {
+                Some(Command::CopyToTexture(last)) if last.source == source => last.detail,
+                _ => CopyDetail::Internal,
+            };
+        }
+        let flat = |d: &Draw| self.frame.consts.get(d.blocks.xf_regs as usize + PROJECTION_TYPE).is_some_and(|&kind| kind != 0);
+        let read = |d: &Draw| d.textures.iter().map(|t| t.id).filter(|&id| id != 0).collect::<Vec<_>>();
+        let mut averaged = false;
+        for command in &commands[first..] {
+            let Command::Draw(d) = command else { continue };
+            let textures = read(d);
+            if !flat(d) || textures.is_empty() || textures.iter().any(|id| id & COPY_ID == 0) {
+                return CopyDetail::Internal;
+            }
+            // Copies of frames before this one are not looked for: they count as fine ones.
+            let small = |id: &u64| {
+                let made = commands[..first].iter().rev().find_map(|c| match c {
+                    Command::CopyToTexture(copy) if copy.id == *id => Some(copy.detail),
+                    _ => None,
+                });
+                matches!(made, Some(CopyDetail::Console { .. }))
+            };
+            averaged |= !textures.iter().all(small);
+        }
+        for command in &mut self.frame.commands[first..] {
+            if let Command::Draw(d) = command {
+                d.six_bits = d.state.has_alpha;
+            }
+        }
+        CopyDetail::Console { averaged }
     }
 
     /// Sends the frame off to the renderer: `shown`, with the display copy that ends it, or
@@ -1574,6 +1725,7 @@ impl CommandStream {
         };
         let mut frame = std::mem::replace(&mut self.frame, self.pool.take());
         frame.number = self.frame_number;
+        frame.texture_pack = self.textures.take_pack_change();
         frame.picture = self.shown + u64::from(!shown);
         sink(frame);
         // Draws in the frame just sent may still use these.
@@ -2054,6 +2206,83 @@ mod tests {
         assert_eq!(bound[1], second.id);
         assert_ne!(bound[2], second.id);
         assert_eq!(gx.frame.evictions, vec![first.id, second.id]);
+    }
+
+    #[test]
+    fn a_texture_read_without_smoothing_keeps_its_own_texels() {
+        let mem = Mem::new();
+        let key = sb4_hd::texture_key(texture::format::I8, 8, 4, &[0; 32], None);
+        let copies = |mode: u32| {
+            let mut gx = CommandStream::new();
+            gx.set_hd_pack(Some(Arc::new(std::collections::HashSet::from([key]))));
+            let frames = collect(&mut gx);
+            let mut s = load_bp(0x80, mode);
+            s.extend(textured_triangle(0x0010_0000, texture::format::I8, 8, 4));
+            s.extend(show());
+            gx.write(&s, mem, &mut Vec::new());
+            let frames = frames.lock().unwrap();
+            frames[0].uploads.iter().map(|u| u.hd).collect::<Vec<_>>()
+        };
+        assert_eq!(copies(1 << 4 | 4 << 5), [Some(crate::frame::HdCopy::Built(key))]);
+        assert_eq!(copies(0), [None]);
+    }
+
+    #[test]
+    fn framebuffer_offsets_wrap_around() {
+        // As the SDK sends them, with 342 added to everything: no offset, and a small one.
+        assert_eq!(wrapped_offset(342, 342, 981), 342);
+        assert_eq!(wrapped_offset(342 - 64, 342, 501), 278);
+        // Line 464, as the game asks for it: 1926 is 342 - 464, around 2048.
+        let offset = wrapped_offset(1926, 342, 797);
+        assert_eq!(342 - offset, 464);
+        // Nothing is in the framebuffer either way.
+        assert_eq!(wrapped_offset(1100, 0, 100), 1100);
+    }
+
+    #[test]
+    fn the_steps_of_a_glow_are_made_at_the_consoles_resolution() {
+        const RGB565: u32 = 4 << 4;
+        const HALF: u32 = 1 << 9;
+        let flat = |on: u32| [&[0x10, 0, 0, 0x10, 0x26][..], &on.to_be_bytes()].concat();
+        let (scene, small, again, blurred) = (0x0010_0000, 0x0020_0000, 0x0028_0000, 0x0030_0000);
+        let run = |pixel_format: u32, projection: u32, first: &[u8]| {
+            let mem = Mem::new();
+            let mut gx = CommandStream::new();
+            gx.copies_to_ram = CopiesToRam::Never;
+            let frames = collect(&mut gx);
+            let mut s = load_bp(0x43, pixel_format);
+            // The scene, and half a copy of it.
+            s.extend(flat(0));
+            s.extend(triangle());
+            s.extend(copy(scene, 640, 456, RGB565 | HALF));
+            // Drawn small, and copied twice; that drawn again, and copied.
+            s.extend(flat(projection));
+            s.extend(first);
+            s.extend(textured_triangle(scene, texture::format::RGB565, 320, 228));
+            s.extend(copy(small, 160, 114, RGB565));
+            s.extend(copy(again, 160, 114, RGB565 | HALF));
+            s.extend(textured_triangle(small, texture::format::RGB565, 160, 114));
+            s.extend(copy(blurred, 160, 114, RGB565));
+            // Over the whole picture: that is the picture again, not a step of a glow.
+            s.extend(textured_triangle(blurred, texture::format::RGB565, 160, 114));
+            s.extend(copy(scene, 640, 456, RGB565));
+            s.extend(show());
+            gx.write(&s, mem, &mut Vec::new());
+            let frames = frames.lock().unwrap();
+            let details: Vec<_> = frames[0].commands.iter().filter_map(|c| if let Command::CopyToTexture(c) = c { Some(c.detail) } else { None }).collect();
+            (details, the_draws(&frames[0]).iter().map(|d| d.six_bits).collect::<Vec<_>>())
+        };
+        use CopyDetail::{Console, Internal};
+        let (averaged, middle) = (Console { averaged: true }, Console { averaged: false });
+        assert_eq!(run(1, 1, &[]), (vec![Internal, averaged, averaged, middle, Internal], vec![false, true, true, false]));
+        // A framebuffer of eight bits a channel keeps them.
+        assert_eq!(run(0, 1, &[]), (vec![Internal, averaged, averaged, middle, Internal], vec![false; 4]));
+        // Things in space with a copy on them are no step of a glow.
+        assert_eq!(run(1, 0, &[]), (vec![Internal; 5], vec![false; 4]));
+        // Nor is a region something else was drawn in as well.
+        let mut plain = load_bp(0x28, 0);
+        plain.extend(triangle());
+        assert_eq!(run(1, 1, &plain), (vec![Internal, Internal, Internal, averaged, Internal], vec![false, false, false, true, false]));
     }
 
     const LIST: u32 = 0x8000_4000;

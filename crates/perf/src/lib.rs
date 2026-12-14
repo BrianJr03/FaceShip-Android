@@ -4,13 +4,17 @@
 //! atomic flag. The renderer reads the numbers on the window thread; they are written by the
 //! guest thread (how long the game takes to make each frame), by a sampler thread twice a
 //! second (processor, memory, graphics card) and by the renderer itself (frame times).
+//!
+//! The frame log (`--frame-log`) turns the guest thread's measuring on as well
+//! ([`set_logging`]) and keeps every hand-over of a frame, and whatever was noted as taking
+//! long ([`slow`], [`note`]): a disc read, a late timer, a wait for a pipeline.
 
 pub mod stats;
 pub mod system;
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// How much of the overlay is shown: nothing, the frame-rate counter, or the full panel.
 pub const OFF: u8 = 0;
@@ -33,6 +37,91 @@ pub fn enabled() -> bool {
     mode() != OFF
 }
 
+/// `--frame-log` keeps what the game thread measures too, whatever the overlay shows.
+static LOGGING: AtomicBool = AtomicBool::new(false);
+
+/// Turns the keeping of the game thread's hand-overs and of long waits on or off (the frame
+/// log's; see [`take_log`]).
+pub fn set_logging(on: bool) {
+    LOGGING.store(on, Ordering::Relaxed);
+}
+
+pub fn logging() -> bool {
+    LOGGING.load(Ordering::Relaxed)
+}
+
+/// Whether what the game thread measures is used by anything: the overlay or the frame log.
+pub fn measuring() -> bool {
+    enabled() || logging()
+}
+
+/// One hand-over of a frame by the game thread, for the frame log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandoverRow {
+    /// When the hand-over began and ended (it waits for room in the renderer's queue), in
+    /// [`now_us`] time.
+    pub begin_us: u64,
+    pub end_us: u64,
+    /// Time since the hand-over before that the game thread was at work, and that the guest
+    /// had nothing to run.
+    pub busy_us: u64,
+    pub idle_us: u64,
+    /// The frame shows a picture.
+    pub shown: bool,
+}
+
+/// Something that took long, for the frame log: what, when it ended and how long it took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slow {
+    pub what: &'static str,
+    pub end_us: u64,
+    pub took_us: u64,
+}
+
+#[derive(Default)]
+struct Log {
+    handovers: Vec<HandoverRow>,
+    slow: Vec<Slow>,
+}
+
+static LOG: Mutex<Log> = Mutex::new(Log { handovers: Vec::new(), slow: Vec::new() });
+
+/// Waits shorter than this are not worth a line.
+pub const SLOW: Duration = Duration::from_millis(8);
+
+/// Call before something that may take long, with the frame log on; hand the result to [`slow`].
+pub fn timing() -> Option<Instant> {
+    logging().then(Instant::now)
+}
+
+/// Notes in the frame log that `what`, begun at `began`, took long, if it took [`SLOW`] or more.
+pub fn slow(what: &'static str, began: Option<Instant>) {
+    slow_over(what, began, SLOW);
+}
+
+/// As [`slow`], for what is long from `least` on.
+pub fn slow_over(what: &'static str, began: Option<Instant>, least: Duration) {
+    let Some(began) = began else { return };
+    let took = began.elapsed();
+    if took >= least {
+        note(what, took);
+    }
+}
+
+/// Notes in the frame log that `what` took (or was late by) `took`, ending now.
+pub fn note(what: &'static str, took: Duration) {
+    if logging() {
+        let row = Slow { what, end_us: now_us(), took_us: took.as_micros() as u64 };
+        LOG.lock().unwrap_or_else(|e| e.into_inner()).slow.push(row);
+    }
+}
+
+/// The hand-overs and long waits kept since the last call.
+pub fn take_log() -> (Vec<HandoverRow>, Vec<Slow>) {
+    let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    (std::mem::take(&mut log.handovers), std::mem::take(&mut log.slow))
+}
+
 /// Microseconds since the first call: the time base the frame records are stamped with.
 pub fn now_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -46,7 +135,7 @@ static BLOCKED_NS: AtomicU64 = AtomicU64::new(0);
 
 /// Call when the guest has nothing to run; returns what to hand to [`idle_end`].
 pub fn idle_begin() -> Option<Instant> {
-    enabled().then(Instant::now)
+    measuring().then(Instant::now)
 }
 
 /// Call when the guest wakes again.
@@ -126,7 +215,7 @@ impl Default for Handover {
 impl Handover {
     /// Call as a frame is handed to the renderer, before it may have to wait for room.
     pub fn begin(&mut self) {
-        self.began = enabled().then(Instant::now);
+        self.began = measuring().then(Instant::now);
     }
 
     /// Call once the renderer has the frame. `shown`: the frame shows a picture (some game
@@ -137,8 +226,13 @@ impl Handover {
         if let Some(begin) = self.began.take() {
             let made = begin.saturating_duration_since(self.last_end).as_micros() as u64;
             let idle_us = idle.saturating_sub(self.idle_at_last_end) / 1000;
-            let busy = made.saturating_sub(idle_us) + std::mem::take(&mut self.carried_us);
             let blocked = end.saturating_duration_since(begin).as_micros() as u64;
+            if logging() {
+                let end_us = now_us();
+                let row = HandoverRow { begin_us: end_us.saturating_sub(blocked), end_us, busy_us: made.saturating_sub(idle_us), idle_us, shown };
+                LOG.lock().unwrap_or_else(|e| e.into_inner()).handovers.push(row);
+            }
+            let busy = made.saturating_sub(idle_us) + std::mem::take(&mut self.carried_us);
             BLOCKED_NS.fetch_add(blocked * 1000, Ordering::Relaxed);
             if shown {
                 let n = GAME.head.load(Ordering::Relaxed);
@@ -185,6 +279,46 @@ mod tests {
         let last = frames.last().unwrap();
         assert!(last.at_us > 0);
         set_mode(OFF);
+    }
+
+    #[test]
+    fn the_frame_log_keeps_hand_overs_and_long_waits_with_the_overlay_off() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        set_mode(OFF);
+        // Off: nothing is timed or kept.
+        let _ = take_log();
+        let mut h = Handover::default();
+        h.begin();
+        h.end(true);
+        assert!(timing().is_none());
+        note("never", Duration::from_secs(1));
+        assert_eq!(take_log(), (Vec::new(), Vec::new()));
+        // Off again when the test ends, however it ends: the other tests count on it.
+        struct Logging;
+        impl Drop for Logging {
+            fn drop(&mut self) {
+                set_logging(false);
+            }
+        }
+        let _logging = Logging;
+        set_logging(true);
+        assert!(measuring() && !enabled());
+        for shown in [false, true] {
+            h.begin();
+            std::thread::sleep(Duration::from_millis(2));
+            h.end(shown);
+        }
+        slow("short", timing());
+        slow_over("long", timing(), Duration::ZERO);
+        note("late", Duration::from_millis(30));
+        set_logging(false);
+        let (handovers, slow) = take_log();
+        assert_eq!(handovers.iter().map(|r| r.shown).collect::<Vec<_>>(), [false, true]);
+        assert!(handovers.iter().all(|r| r.end_us - r.begin_us >= 2000 && r.end_us >= r.begin_us));
+        assert!(handovers[1].begin_us >= handovers[0].end_us);
+        assert_eq!(slow.iter().map(|s| s.what).collect::<Vec<_>>(), ["long", "late"]);
+        assert_eq!(slow[1].took_us, 30_000);
+        assert_eq!(take_log(), (Vec::new(), Vec::new()));
     }
 
     #[test]

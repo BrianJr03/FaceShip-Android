@@ -895,6 +895,27 @@ pub fn default_gamepad() -> Bindings<GamepadBind> {
     )
 }
 
+/// Swaps the bottom and right face buttons wherever they are bound: A and B on an Xbox pad,
+/// Cross and Circle on a PlayStation pad, and B and A on a Switch pad, whose A is on the right
+/// (so that a Switch pad's A jumps, as the Wii Remote's A does). The prompts follow, since
+/// they show what is bound.
+pub fn swap_face_buttons(bindings: &mut Bindings<GamepadBind>) {
+    let swapped: Vec<_> = bindings
+        .iter_all()
+        .filter_map(|(action, slot, bind)| {
+            let other = match bind? {
+                GamepadBind::Button(PadButton::South) => PadButton::East,
+                GamepadBind::Button(PadButton::East) => PadButton::South,
+                _ => return None,
+            };
+            Some((action, slot, GamepadBind::Button(other)))
+        })
+        .collect();
+    for (action, slot, bind) in swapped {
+        bindings.set_slot(action, slot, Some(bind));
+    }
+}
+
 /// The keyboard layout of settings files up to version 1, which had no alternates.
 pub fn keyboard_v1() -> Bindings<InputBind> {
     use Action as Act;
@@ -1018,6 +1039,20 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swapping_the_face_buttons_twice_puts_them_back() {
+        use super::*;
+        let mut pad = default_gamepad();
+        swap_face_buttons(&mut pad);
+        assert_eq!(pad.both(Action::A), [Some(GamepadBind::Button(PadButton::East)), Some(GamepadBind::Button(PadButton::RightTrigger))]);
+        assert_eq!(pad.both(Action::B), [Some(GamepadBind::Button(PadButton::RightTrigger2)), Some(GamepadBind::Button(PadButton::South))]);
+        // Nothing else moves.
+        assert_eq!(pad.both(Action::Shake), default_gamepad().both(Action::Shake));
+        swap_face_buttons(&mut pad);
+        assert!(pad.same_mains(&default_gamepad()));
+        assert_eq!(pad.alt(Action::B), Some(GamepadBind::Button(PadButton::East)));
+    }
+
     use super::*;
 
     #[test]

@@ -8,7 +8,7 @@ use crate::log_at;
 use sb4_audio::dac::{self, Dac, Mail, Next};
 use sb4_runtime::Mem;
 use std::collections::VecDeque;
-use std::time::Instant;
+use sb4_runtime::clock;
 
 const CSR_RESET: u16 = 1 << 0;
 const CSR_HALT: u16 = 1 << 2;
@@ -54,7 +54,8 @@ struct Upload {
 /// The buffer the audio DMA is playing.
 #[derive(Clone, Copy)]
 struct AudioBuffer {
-    started: Instant,
+    /// The guest time it started at.
+    started: u64,
     /// Length in 32-byte blocks (8 stereo samples each).
     blocks: u32,
     rate: u32,
@@ -182,10 +183,10 @@ impl Dsp {
         }
     }
 
-    /// The audio DMA moves on to the buffer in its start-address and length registers (at
-    /// `started`, playing at `rate` samples a second) and raises its interrupt so the game can
-    /// queue the next one. Returns the buffer's address and length in 32-byte blocks.
-    pub fn start_audio_buffer(&mut self, started: Instant, rate: u32) -> (u32, u32) {
+    /// The audio DMA moves on to the buffer in its start-address and length registers (at the
+    /// guest time `started`, playing at `rate` samples a second) and raises its interrupt so
+    /// the game can queue the next one. Returns the buffer's address and length in 32-byte blocks.
+    pub fn start_audio_buffer(&mut self, started: u64, rate: u32) -> (u32, u32) {
         let address = ((self.regs[0x30 / 2] as u32) << 16 | self.regs[0x32 / 2] as u32) & !0x1F;
         let blocks = self.regs[0x36 / 2] as u32 & 0x7FFF;
         if (blocks, rate) != self.logged_dma {
@@ -200,7 +201,7 @@ impl Dsp {
     /// Blocks left in the playing buffer, counting from zero as the hardware does.
     fn audio_blocks_left(&self) -> u16 {
         let Some(buffer) = self.audio_buffer.filter(|_| self.audio_dma_enabled) else { return 0 };
-        let played = buffer.started.elapsed().as_nanos() as u64 * buffer.rate as u64 / 1_000_000_000 / 8;
+        let played = (clock::now().saturating_sub(buffer.started) as u128 * buffer.rate as u128 / 1_000_000_000 / 8) as u64;
         (buffer.blocks as u64).saturating_sub(1).saturating_sub(played) as u16
     }
 
@@ -396,13 +397,15 @@ mod tests {
         dsp.write16(0x32, 0x4FE0, mem);
         assert!(dsp.write16(0x36, 0x8000 | 70, mem), "enabling is reported");
         assert!(!dsp.write16(0x36, 0x8000 | 70, mem), "staying enabled is not");
-        let now = Instant::now();
+        let now = clock::now();
         assert_eq!(dsp.start_audio_buffer(now, 32_000), (0x008B_4FE0, 70));
         assert!(dsp.read16(0x0A) & CSR_AID_INT != 0, "the game is told it can queue the next buffer");
         let left = dsp.read16(0x3A);
         assert!(left == 69 || left == 68, "{left}");
         // Once the buffer has played out the count stays at zero until the next one starts.
-        dsp.audio_buffer = Some(AudioBuffer { started: now - std::time::Duration::from_millis(30), blocks: 70, rate: 32_000 });
+        // (Guest time starts at zero: the buffer is put 30 ms back by waiting for them.)
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        dsp.audio_buffer = Some(AudioBuffer { started: now, blocks: 70, rate: 32_000 });
         assert_eq!(dsp.read16(0x3A), 0);
         assert!(dsp.write16(0x36, 70, mem), "disabling is reported");
         assert_eq!(dsp.read16(0x3A), 0);

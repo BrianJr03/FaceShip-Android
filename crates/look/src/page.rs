@@ -300,10 +300,14 @@ pub fn draw_popup(
     } else {
         open.anchor.top() - 4.0 * s - height
     };
-    let list = Rect::from_min_size(
-        pos2(open.anchor.left(), top.max(screen.top() + 6.0 * s)),
-        vec2(open.anchor.width(), height),
-    );
+    // As wide as the field, or wider where a line needs it (see `widgets::list_item` for its
+    // room), as far as the screen goes: it then reaches left from the field's right.
+    let more = open.items.len() > visible as usize;
+    let widest = open.items.iter().map(|item| cx.theme.measure(Face::Body, item, TEXT * s)).fold(0.0, f32::max);
+    let needed = widest + row * 0.4 * 3.2 + inset.x * 2.0 + if more { 30.0 * s } else { 0.0 } + 4.0 * s;
+    let width = open.anchor.width().max(needed).min(below.width() - 12.0 * s);
+    let left = open.anchor.left().min(below.right() - 6.0 * s - width).max(below.left() + 6.0 * s);
+    let list = Rect::from_min_size(pos2(left, top.max(screen.top() + 6.0 * s)), vec2(width, height));
     let id = open.id;
     let selected = open.selected;
     let cursor = open.cursor;
@@ -329,7 +333,6 @@ pub fn draw_popup(
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     let top_left = ui.cursor().min;
-                    let more = items.len() > visible as usize;
                     let width = ui.available_width() - if more { 30.0 * s } else { 0.0 };
                     for (i, item) in items.iter().enumerate() {
                         let rect = Rect::from_min_size(
@@ -384,25 +387,22 @@ pub fn draw_toast(ctx: &egui::Context, cx: &Cx, toast: &mut Option<(String, f64)
     let alpha = remaining.min(0.4) / 0.4;
     let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("toast")));
     let screen = ctx.screen_rect();
-    let width = cx.theme.measure(Face::Body, text, TEXT * s) + 72.0 * s;
+    // One line in a balloon as wide as it, or more lines in one as wide as the screen allows.
+    let most = screen.width() - 40.0 * s;
+    let lines = cx.theme.wrap(Face::Body, text, TEXT * s, most - 72.0 * s);
+    let widest = lines.iter().map(|l| cx.theme.measure(Face::Body, l, TEXT * s)).fold(0.0, f32::max);
+    let line = 26.0 * s;
     let rect = Rect::from_center_size(
-        pos2(screen.center().x, screen.bottom() - 100.0 * s),
-        vec2(width.min(screen.width() - 40.0 * s), 54.0 * s),
+        pos2(screen.center().x, screen.bottom() - 100.0 * s - line * (lines.len() - 1) as f32 * 0.5),
+        vec2((widest + 72.0 * s).min(most), 54.0 * s + line * (lines.len() - 1) as f32),
     );
     let style = widgets::faded(cx.balloon_style(), alpha);
     cx.theme.game_box(&painter, rect, style);
-    let fitted = cx
-        .theme
-        .fit(Face::Body, text, TEXT * s, rect.width() - 48.0 * s);
-    cx.theme.text(
-        &painter,
-        Face::Body,
-        rect.center(),
-        Align2::CENTER_CENTER,
-        &fitted,
-        TEXT * s,
-        fade(color::INK, alpha),
-    );
+    for (i, text) in lines.iter().enumerate() {
+        let at = pos2(rect.center().x, rect.center().y + line * (i as f32 - (lines.len() - 1) as f32 * 0.5));
+        let drawn = cx.theme.text(&painter, Face::Body, at, Align2::CENTER_CENTER, text, TEXT * s, fade(color::INK, alpha));
+        cx.theme.check_room(text, drawn, rect.shrink2(vec2(24.0 * s, 0.0)));
+    }
 }
 
 /// The buttons that work a screen with what they do, right-aligned along `f`: '0' chooses and
@@ -647,7 +647,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     rows.space(8.0);
     rows.heading(ui, cx, "Headset");
     let name = |r: EyeResolution| match r {
-        EyeResolution::Auto => "Auto (the runtime's own size)".to_string(),
+        EyeResolution::Auto => "Auto".to_string(),
         EyeResolution::Fixed { width, height } => match EYE_RESOLUTIONS.iter().find(|e| (e.0, e.1) == (width, height)) {
             Some((_, _, headsets)) => format!("{width} x {height}  ({headsets})"),
             None => format!("{width} x {height}"),

@@ -144,6 +144,9 @@ impl FnGen<'_> {
             format!("c.r[{a}].wrapping_add({psq_disp:#x})")
         };
 
+        // Where this instruction's code starts: an overflow-enabled form keeps its operands
+        // from before (the result may overwrite them) in a block around it.
+        let start = out.len();
         match ins.op {
             Illegal => {
                 w!(out, "c.illegal({addr:#x}, {:#x}); return;", ins.code);
@@ -471,12 +474,31 @@ impl FnGen<'_> {
         match ins.op {
             Add | Addc | Adde | Addme | Addze | Subf | Subfc | Subfe | Subfme | Subfze | Neg | Mullw
             | Divw | Divwu => {
+                // XER[OV] (and SO) from the operands as they were and the result; before CR0,
+                // which takes SO with it.
                 if ins.oe() {
-                    out.push(' ');
-                    self.unimplemented(out, ins, "overflow-enabled arithmetic");
+                    let one = matches!(ins.op, Addme | Addze | Subfme | Subfze | Neg);
+                    let operands = if one { format!("{{ let ova = c.r[{a}]; ") } else { format!("{{ let (ova, ovb) = (c.r[{a}], c.r[{b}]); ") };
+                    out.insert_str(start, &operands);
+                    let overflowed = match ins.op {
+                        Add | Addc | Adde => format!("Cpu::add_overflowed(ova, ovb, c.r[{d}])"),
+                        Addme => format!("Cpu::add_overflowed(ova, 0xffffffff, c.r[{d}])"),
+                        Addze => format!("Cpu::add_overflowed(ova, 0, c.r[{d}])"),
+                        Subf | Subfc | Subfe => format!("Cpu::add_overflowed(!ova, ovb, c.r[{d}])"),
+                        Subfme => format!("Cpu::add_overflowed(!ova, 0xffffffff, c.r[{d}])"),
+                        Subfze => format!("Cpu::add_overflowed(!ova, 0, c.r[{d}])"),
+                        Neg => "ova == 0x8000_0000".to_string(),
+                        Mullw => "Cpu::mullw_overflowed(ova, ovb)".to_string(),
+                        Divw => "Cpu::divw_overflowed(ova, ovb)".to_string(),
+                        _ => "ovb == 0".to_string(), // divwu
+                    };
+                    w!(out, " c.set_ov({overflowed});");
                 }
                 if ins.rc() {
                     w!(out, " c.cr0(c.r[{d}]);");
+                }
+                if ins.oe() {
+                    out.push_str(" }");
                 }
             }
             Mulhw | Mulhwu if ins.rc() => w!(out, " c.cr0(c.r[{d}]);"),
@@ -734,4 +756,63 @@ pub fn generate(analysis: &Analysis, entry_point: u32, out_dir: &Path, options: 
     write_if_changed(&dir.join("src").join("lib.rs"), &table, &mut stats)?;
 
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `addo.`, `subfo`, `nego` and `divwuo` and their plain forms.
+    fn xo(d: u32, a: u32, b: u32, xo: u32, oe: bool, rc: bool) -> u32 {
+        31 << 26 | d << 21 | a << 16 | b << 11 | (oe as u32) << 10 | xo << 1 | rc as u32
+    }
+
+    fn emitted(code: u32) -> (String, GenStats) {
+        // A program of one function: the instruction, then blr.
+        let base = 0x8000_4000u32;
+        let mut d = vec![0u8; 0x100];
+        let put = |d: &mut Vec<u8>, off: usize, v: u32| d[off..off + 4].copy_from_slice(&v.to_be_bytes());
+        put(&mut d, 0x00, 0x100);
+        put(&mut d, 0x48, base);
+        put(&mut d, 0x90, 8);
+        put(&mut d, 0xE0, base);
+        d.extend(code.to_be_bytes());
+        d.extend(0x4E80_0020u32.to_be_bytes());
+        let analysis = Analysis::run(&sb4_dol::Dol::parse(d).unwrap());
+        let config = Config::default();
+        let (mut hooks, mut callees, mut stats) = (BTreeSet::new(), BTreeSet::new(), GenStats::default());
+        let mut out = String::new();
+        {
+            let mut generator = FnGen {
+                analysis: &analysis,
+                config: &config,
+                hooks_used: &mut hooks,
+                index: HashMap::new(),
+                callees: &mut callees,
+                stats: &mut stats,
+                uses_blocks: false,
+            };
+            generator.emit(&Ins::new(code, base), &mut out);
+        }
+        (out, stats)
+    }
+
+    #[test]
+    fn overflow_enabled_arithmetic_keeps_its_operands_and_sets_ov_before_cr0() {
+        // addo. r3, r3, r4: the operands are read before r3 is overwritten.
+        let (code, stats) = emitted(xo(3, 3, 4, 266, true, true));
+        assert_eq!(
+            code,
+            "{ let (ova, ovb) = (c.r[3], c.r[4]); c.r[3] = c.r[3].wrapping_add(c.r[4]); c.set_ov(Cpu::add_overflowed(ova, ovb, c.r[3])); c.cr0(c.r[3]); }"
+        );
+        assert!(stats.unimplemented.is_empty());
+        // subfo r5, r6, r7: r7 - r6, the complement of r6 added.
+        assert!(emitted(xo(5, 6, 7, 40, true, false)).0.ends_with("c.set_ov(Cpu::add_overflowed(!ova, ovb, c.r[5])); }"));
+        // nego r3, r3: one operand.
+        assert!(emitted(xo(3, 3, 0, 104, true, false)).0.starts_with("{ let ova = c.r[3]; "));
+        // divwuo r3, r4, r5.
+        assert!(emitted(xo(3, 4, 5, 459, true, false)).0.contains("c.set_ov(ovb == 0)"));
+        // Without OE, nothing is added.
+        assert_eq!(emitted(xo(3, 3, 4, 266, false, true)).0, "c.r[3] = c.r[3].wrapping_add(c.r[4]); c.cr0(c.r[3]);");
+    }
 }

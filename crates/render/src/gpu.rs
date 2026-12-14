@@ -1,7 +1,7 @@
 //! Vulkan setup: instance, device, swapchain, memory, images and buffers.
 
 use ash::vk;
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char, c_void};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -168,6 +168,7 @@ pub struct Image {
     pub view: vk::ImageView,
     pub memory: Allocation,
     pub extent: vk::Extent2D,
+    pub format: vk::Format,
 }
 
 /// A host-visible, persistently mapped buffer.
@@ -232,7 +233,7 @@ fn destroy_host_buffer(device: &ash::Device, b: &mut HostBuffer) {
 pub struct StagingAhead {
     maker: HostBufferMaker,
     /// Room to leave beside what the game's side asks for, in bytes: HD copies go in with it.
-    extra: u64,
+    extra: std::sync::atomic::AtomicU64,
     /// What the smallest staging buffer in use holds, in bytes.
     capacity: std::sync::atomic::AtomicU64,
     made: std::sync::Mutex<Made>,
@@ -247,7 +248,12 @@ struct Made {
 
 impl StagingAhead {
     pub fn new(maker: HostBufferMaker, extra: u64) -> StagingAhead {
-        StagingAhead { maker, extra, capacity: Default::default(), made: Default::default() }
+        StagingAhead { maker, extra: extra.into(), capacity: Default::default(), made: Default::default() }
+    }
+
+    /// Leaves `bytes` beside what the game's side asks for from now on (HD copies are read now).
+    pub fn set_extra(&self, bytes: u64) {
+        self.extra.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The smallest staging buffer in use holds `bytes`.
@@ -268,7 +274,7 @@ impl StagingAhead {
         // One being made that is too small gives way to this one, which does for both frames.
         let smaller = made.making.take();
         let maker = self.maker.clone();
-        let size = (bytes + self.extra).next_power_of_two();
+        let size = (bytes + self.extra.load(std::sync::atomic::Ordering::Relaxed)).next_power_of_two();
         let make = move || {
             if let Some((_, handle)) = smaller
                 && let Ok(Ok(mut buffer)) = handle.join()
@@ -357,6 +363,19 @@ impl HostBuffer {
     pub fn read(&self, len: usize) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.ptr, len.min(self.size as usize)) }
     }
+
+    /// `words` 32-bit words of the buffer from byte `offset` (a multiple of four) on, to be
+    /// written: the buffer must be large enough. This is the GPU's memory, which may be slow to
+    /// read back and to write out of order: write each word once, in order, and read none.
+    pub fn words_mut(&mut self, offset: usize, words: usize) -> &mut [u32] {
+        assert!(offset % 4 == 0 && offset + 4 * words <= self.size as usize);
+        if words == 0 {
+            return &mut [];
+        }
+        // SAFETY: inside the mapping (checked above), which is aligned for far more than a
+        // word and lives as long as the buffer; the borrow of `self` keeps other access out.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.add(offset).cast::<u32>(), words) }
+    }
 }
 
 /// A device-local buffer of `units` equal-sized elements that pieces of geometry are placed in.
@@ -365,11 +384,19 @@ pub struct Arena {
     memory: vk::DeviceMemory,
     /// The device memory it takes, in bytes.
     pub bytes: u64,
+    /// How many elements it holds.
+    units: u64,
     /// Free ranges as (first unit, units), sorted.
     free: Vec<(u64, u64)>,
 }
 
 impl Arena {
+    /// The bytes of it that hold geometry.
+    pub fn used_bytes(&self) -> u64 {
+        let free: u64 = self.free.iter().map(|&(_, n)| n).sum();
+        self.bytes / self.units.max(1) * (self.units - free.min(self.units))
+    }
+
     /// The first unit of `units` free ones, if there are that many together.
     pub fn alloc(&mut self, units: u64) -> Option<u64> {
         let i = self.free.iter().position(|&(_, n)| n >= units)?;
@@ -396,12 +423,55 @@ impl Arena {
     }
 }
 
+/// What the settings ask the window's picture to be sent as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// 8 bits a channel, as always.
+    Sdr8,
+    /// 10 bits a channel where the screen takes them.
+    Sdr10,
+    /// HDR: HDR10 or scRGB, whichever the screen offers; 10 bits, then 8, where it offers neither.
+    Hdr,
+}
+
+/// What a swapchain's images hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    /// The game's own signal: gamma-encoded, white at 1.
+    Sdr,
+    /// HDR10: PQ (SMPTE ST 2084) in BT.2020 primaries, 10 bits a channel.
+    Hdr10,
+    /// scRGB: linear light in BT.709 primaries, 1 for each 80 nits, half floats.
+    ScRgb,
+}
+
+/// The surface format to use for `wanted` among those the surface `offered`, and what it holds.
+/// `scrgb_first` prefers scRGB to HDR10 where both are offered (development aid).
+pub fn pick_format(offered: &[vk::SurfaceFormatKHR], wanted: Wanted, scrgb_first: bool) -> Option<(vk::SurfaceFormatKHR, Signal)> {
+    use vk::ColorSpaceKHR as C;
+    use vk::Format as F;
+    let find = |formats: &[F], space: C| offered.iter().find(|f| formats.contains(&f.format) && f.color_space == space).copied();
+    let ten = [F::A2B10G10R10_UNORM_PACK32, F::A2R10G10B10_UNORM_PACK32];
+    let hdr10 = || find(&ten, C::HDR10_ST2084_EXT).map(|f| (f, Signal::Hdr10));
+    let scrgb = || find(&[F::R16G16B16A16_SFLOAT], C::EXTENDED_SRGB_LINEAR_EXT).map(|f| (f, Signal::ScRgb));
+    let sdr10 = || find(&ten, C::SRGB_NONLINEAR).map(|f| (f, Signal::Sdr));
+    let sdr8 = || find(&[F::B8G8R8A8_UNORM, F::R8G8B8A8_UNORM], C::SRGB_NONLINEAR).or(offered.first().copied()).map(|f| (f, Signal::Sdr));
+    match wanted {
+        Wanted::Hdr if scrgb_first => scrgb().or_else(hdr10).or_else(sdr10).or_else(sdr8),
+        Wanted::Hdr => hdr10().or_else(scrgb).or_else(sdr10).or_else(sdr8),
+        Wanted::Sdr10 => sdr10().or_else(sdr8),
+        Wanted::Sdr8 => sdr8(),
+    }
+}
+
 pub struct Swapchain {
     pub handle: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
     /// A view of each image, for drawing on it (the performance overlay).
     pub views: Vec<vk::ImageView>,
     pub format: vk::Format,
+    /// What the images hold: the game's signal, or one of the HDR encodings.
+    pub signal: Signal,
     /// The images can be read back (for dumping what is on screen).
     pub readable: bool,
     pub extent: vk::Extent2D,
@@ -410,6 +480,8 @@ pub struct Swapchain {
     pub rendered: Vec<vk::Semaphore>,
     /// How many images have been presented, each given its number as its present id.
     pub presented: u64,
+    /// Made with Reflex Low Latency on.
+    pub low_latency: bool,
 }
 
 pub struct Gpu {
@@ -436,9 +508,31 @@ pub struct Gpu {
     /// Swapchains can say whether the driver may take the screen for itself
     /// (`VK_EXT_full_screen_exclusive`).
     pub exclusive_control: bool,
+    /// Tells the screen what an HDR picture was made for (`VK_EXT_hdr_metadata`), if the GPU has it.
+    pub hdr_metadata: Option<ash::ext::hdr_metadata::Device>,
+    /// NVIDIA Reflex Low Latency (`VK_NV_low_latency2`), if the GPU and its driver have it.
+    pub low_latency: Option<ash::nv::low_latency2::Device>,
+    /// Attachments may be blended each their own way (`independentBlend`), which an
+    /// upscaler's motion vectors need.
+    pub independent_blend: bool,
+    /// The instance and device have what the kit given to [`Gpu::new`] needs.
+    pub kit_ready: bool,
     pub device_name: String,
+    /// The graphics cards that could draw to the window, by name, the one in use among them.
+    pub device_names: Vec<String>,
     /// What a pipeline cache saved by this device starts with: its vendor, device and cache identifiers.
     pub cache_id: [u8; 24],
+}
+
+/// How much a graphics card of `kind` named `name` is preferred: the one the settings name
+/// (`wanted`) before any other, then a discrete card, then one built into the processor.
+fn pick_score(kind: vk::PhysicalDeviceType, name: &str, wanted: &str) -> i32 {
+    let by_kind = match kind {
+        vk::PhysicalDeviceType::DISCRETE_GPU => 3,
+        vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
+        _ => 1,
+    };
+    if !wanted.trim().is_empty() && name.trim().eq_ignore_ascii_case(wanted.trim()) { by_kind + 10 } else { by_kind }
 }
 
 /// What makes the Vulkan instance and device in VR: the headset's runtime, which adds the
@@ -463,10 +557,107 @@ impl VulkanHost for sb4_xr::Xr {
     }
 }
 
+/// What an upscaler kit needs of the Vulkan instance and device beyond the game's own (XeSS's,
+/// DLSS's), asked of it as they are made.
+pub trait KitNeeds {
+    /// Instance extensions, and the least Vulkan version.
+    fn instance(&self) -> Result<(Vec<*const c_char>, u32)>;
+    /// Device extensions; and `features`, a chain of feature structures from a
+    /// `VkPhysicalDeviceFeatures2` holding the game's (Vulkan 1.2's and 1.3's among them), has
+    /// what the kit needs set, and becomes the chain the device is made with.
+    fn device(&self, instance: &ash::Instance, physical: vk::PhysicalDevice, features: &mut *mut c_void) -> Result<Vec<*const c_char>>;
+    /// The kit's shaders use the card's optional compute features where it has them (16-bit
+    /// numbers, derivatives in compute shaders), whatever the device enables: those it has are
+    /// enabled.
+    fn optional_compute(&self) -> bool {
+        false
+    }
+    /// Told of the device once it is made with what the kit needs (its one queue of `family`);
+    /// an error and the kit is not used.
+    fn device_made(&self, _instance: vk::Instance, _physical: vk::PhysicalDevice, _device: vk::Device, _family: u32) -> Result<()> {
+        Ok(())
+    }
+    /// A `vkGetDeviceProcAddr` the swapchain's functions are to be taken through (Streamline's,
+    /// which sees each picture presented).
+    fn device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
+        None
+    }
+}
+
+impl KitNeeds for crate::kits::xess::Xess {
+    fn instance(&self) -> Result<(Vec<*const c_char>, u32)> {
+        self.instance_needs()
+    }
+
+    fn device(&self, instance: &ash::Instance, physical: vk::PhysicalDevice, features: &mut *mut c_void) -> Result<Vec<*const c_char>> {
+        self.device_needs(instance.handle(), physical, features)
+    }
+}
+
+impl KitNeeds for crate::kits::ffx::Ffx {
+    fn instance(&self) -> Result<(Vec<*const c_char>, u32)> {
+        Ok((Vec::new(), vk::API_VERSION_1_3))
+    }
+
+    fn device(&self, _: &ash::Instance, _: vk::PhysicalDevice, _: &mut *mut c_void) -> Result<Vec<*const c_char>> {
+        Ok(Vec::new())
+    }
+
+    fn optional_compute(&self) -> bool {
+        true
+    }
+}
+
+impl KitNeeds for crate::kits::dlss::Dlss {
+    fn instance(&self) -> Result<(Vec<*const c_char>, u32)> {
+        self.instance_needs()
+    }
+
+    fn device(&self, instance: &ash::Instance, physical: vk::PhysicalDevice, features: &mut *mut c_void) -> Result<Vec<*const c_char>> {
+        self.device_needs(instance, physical, features)
+    }
+
+    fn device_made(&self, instance: vk::Instance, physical: vk::PhysicalDevice, device: vk::Device, family: u32) -> Result<()> {
+        self.device_made(instance, physical, device, family)
+    }
+
+    fn device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
+        Some(self.device_proc_addr())
+    }
+}
+
+/// Those of `names` that `available` lacks, by name.
+fn lacking(names: &[*const c_char], available: &[vk::ExtensionProperties]) -> Vec<String> {
+    names
+        .iter()
+        .map(|&n| unsafe { CStr::from_ptr(n) })
+        .filter(|n| !available.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == *n))
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// `VK_KHR_compute_shader_derivatives` (newer than this `ash`). Its features structure is the NV
+/// extension's it was promoted from, structure type number (1000201000) and all: newer `ash`
+/// names that number `PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR`.
+const COMPUTE_DERIVATIVES: &CStr = c"VK_KHR_compute_shader_derivatives";
+
+/// `names` with those of `more` it lacks.
+fn add_names(names: &mut Vec<*const c_char>, more: &[*const c_char]) {
+    for &name in more {
+        let new = unsafe { CStr::from_ptr(name) };
+        if !names.iter().any(|&n| unsafe { CStr::from_ptr(n) } == new) {
+            names.push(name);
+        }
+    }
+}
+
 impl Gpu {
     /// Creates a Vulkan 1.3 device able to draw to `window`, through `host` in VR. Vulkan is the
     /// only API: if it is missing or too old this fails with a message saying so.
-    pub fn new(hwnd: isize, hinstance: isize, validation: bool, host: Option<&dyn VulkanHost>) -> Result<Gpu> {
+    /// `wanted` names the graphics card to use, as it names itself; with none of that name (or
+    /// an empty one) the fastest kind there is is taken. `kit` is an upscaler kit that needs
+    /// more of the instance and device ([`Gpu::kit_ready`] says whether it got it).
+    pub fn new(hwnd: isize, hinstance: isize, validation: bool, host: Option<&dyn VulkanHost>, wanted: &str, kit: Option<&dyn KitNeeds>) -> Result<Gpu> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))?;
         let version = unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0);
         if version < vk::API_VERSION_1_3 {
@@ -490,6 +681,31 @@ impl Gpu {
         if caps2 {
             extensions.push(ash::khr::get_surface_capabilities2::NAME.as_ptr());
         }
+        // With it the surface lists its HDR formats too (HDR10, scRGB).
+        if instance_exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::ext::swapchain_colorspace::NAME) {
+            extensions.push(ash::ext::swapchain_colorspace::NAME.as_ptr());
+        }
+        // What the kit needs of the instance; without it, the kit is not used.
+        let mut kit = kit.filter(|_| host.is_none());
+        if let Some(needs) = kit {
+            match needs.instance() {
+                Ok((names, api)) if api <= vk::API_VERSION_1_3 => match lacking(&names, &instance_exts)[..] {
+                    [] => add_names(&mut extensions, &names),
+                    ref lacks => {
+                        eprintln!("[render] the upscaler needs Vulkan's {}, which this system lacks: drawn without it", lacks.join(", "));
+                        kit = None;
+                    }
+                },
+                Ok((_, api)) => {
+                    eprintln!("[render] the upscaler needs Vulkan {}.{}: drawn without it", vk::api_version_major(api), vk::api_version_minor(api));
+                    kit = None;
+                }
+                Err(e) => {
+                    eprintln!("[render] {e}: drawn without it");
+                    kit = None;
+                }
+            }
+        }
         let validation_layer = c"VK_LAYER_KHRONOS_validation";
         let layers: Vec<*const i8> = if validation { vec![validation_layer.as_ptr()] } else { vec![] };
         let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&extensions).enabled_layer_names(&layers);
@@ -510,22 +726,23 @@ impl Gpu {
             None => unsafe { instance.enumerate_physical_devices() }.map_err(vk_err("list GPUs"))?,
         };
         let mut best: Option<(vk::PhysicalDevice, u32, i32)> = None;
+        let mut device_names = Vec::new();
         for &pd in &devices {
             let props = unsafe { instance.get_physical_device_properties(pd) };
             if props.api_version < vk::API_VERSION_1_3 {
                 continue;
             }
+            let name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }.to_string_lossy().into_owned();
             let families = unsafe { instance.get_physical_device_queue_family_properties(pd) };
             for (i, f) in families.iter().enumerate() {
                 let present = unsafe { surface_fn.get_physical_device_surface_support(pd, i as u32, surface) }.unwrap_or(false);
                 if f.queue_flags.contains(vk::QueueFlags::GRAPHICS) && present {
-                    let score = match props.device_type {
-                        vk::PhysicalDeviceType::DISCRETE_GPU => 3,
-                        vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
-                        _ => 1,
-                    };
+                    let score = pick_score(props.device_type, &name, wanted);
                     if best.is_none_or(|b| score > b.2) {
                         best = Some((pd, i as u32, score));
+                    }
+                    if !device_names.contains(&name) {
+                        device_names.push(name.clone());
                     }
                     break;
                 }
@@ -578,10 +795,18 @@ impl Gpu {
         let present_wait = id_features.present_id == vk::TRUE && wait_features.present_wait == vk::TRUE;
         let memory_budget = has(ash::ext::memory_budget::NAME);
         let exclusive_control = caps2 && has(ash::ext::full_screen_exclusive::NAME);
+        let hdr_metadata = has(ash::ext::hdr_metadata::NAME);
+        // Reflex signals the frame's start through a timeline semaphore (core in Vulkan 1.2).
+        let mut timeline = vk::PhysicalDeviceVulkan12Features::default();
+        unsafe { instance.get_physical_device_features2(physical, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline)) };
+        let low_latency = has(ash::nv::low_latency2::NAME) && present_wait && timeline.timeline_semaphore == vk::TRUE;
 
         let bc7 = supported.texture_compression_bc == vk::TRUE;
+        // Attachments blended each their own way: an upscaler's motion vectors beside the colour.
+        let independent_blend = supported.independent_blend == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
+            .independent_blend(independent_blend)
             .logic_op(true)
             .dual_src_blend(true)
             .sampler_anisotropy(true);
@@ -605,15 +830,116 @@ impl Gpu {
         if exclusive_control {
             device_exts.push(ash::ext::full_screen_exclusive::NAME.as_ptr());
         }
-        let info = info.enabled_extension_names(&device_exts);
+        if hdr_metadata {
+            device_exts.push(ash::ext::hdr_metadata::NAME.as_ptr());
+        }
+        let mut features12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+        if low_latency {
+            device_exts.push(ash::nv::low_latency2::NAME.as_ptr());
+            info = info.push_next(&mut features12);
+        }
+        let mut info = info.enabled_extension_names(&device_exts);
+        // With a kit that needs more of the device, the same features as a chain it can add to
+        // (`pEnabledFeatures` cannot be added to), and its extensions besides.
+        let mut kit_exts = device_exts.clone();
+        let mut kit_features = vk::PhysicalDeviceFeatures2::default().features(features);
+        let mut kit_features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
+        let mut kit_features12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency);
+        let mut kit_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+        let mut kit_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+        let mut kit_features11 = vk::PhysicalDeviceVulkan11Features::default();
+        let mut kit_derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+        let mut kit_ready = false;
+        if let Some(needs) = kit {
+            // Linked from the end, each before a pointer to it is taken.
+            if present_wait {
+                kit_id.p_next = &mut kit_wait as *mut _ as *mut c_void;
+                kit_features12.p_next = &mut kit_id as *mut _ as *mut c_void;
+            }
+            if needs.optional_compute() {
+                // What the card has of what such shaders use.
+                let derivatives = has(COMPUTE_DERIVATIVES);
+                let mut has11 = vk::PhysicalDeviceVulkan11Features::default();
+                let mut has12 = vk::PhysicalDeviceVulkan12Features::default();
+                let mut has13 = vk::PhysicalDeviceVulkan13Features::default();
+                let mut has_derivatives = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+                let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut has11).push_next(&mut has12).push_next(&mut has13);
+                if derivatives {
+                    query = query.push_next(&mut has_derivatives);
+                }
+                unsafe { instance.get_physical_device_features2(physical, &mut query) };
+                kit_features.features.shader_int16 = supported.shader_int16;
+                kit_features11.storage_buffer16_bit_access = has11.storage_buffer16_bit_access;
+                kit_features11.uniform_and_storage_buffer16_bit_access = has11.uniform_and_storage_buffer16_bit_access;
+                kit_features12.shader_float16 = has12.shader_float16;
+                kit_features12.shader_int8 = has12.shader_int8;
+                kit_features12.storage_buffer8_bit_access = has12.storage_buffer8_bit_access;
+                // Shaders made for a subgroup size of their own (wave64 on AMD's cards).
+                kit_features13.subgroup_size_control = has13.subgroup_size_control;
+                kit_features13.compute_full_subgroups = has13.compute_full_subgroups;
+                if derivatives {
+                    kit_derivatives.compute_derivative_group_linear = has_derivatives.compute_derivative_group_linear;
+                    kit_derivatives.compute_derivative_group_quads = has_derivatives.compute_derivative_group_quads;
+                    kit_derivatives.p_next = kit_features12.p_next;
+                    kit_features11.p_next = &mut kit_derivatives as *mut _ as *mut c_void;
+                    kit_exts.push(COMPUTE_DERIVATIVES.as_ptr());
+                } else {
+                    kit_features11.p_next = kit_features12.p_next;
+                }
+                kit_features12.p_next = &mut kit_features11 as *mut _ as *mut c_void;
+            }
+            kit_features13.p_next = &mut kit_features12 as *mut _ as *mut c_void;
+            kit_features.p_next = &mut kit_features13 as *mut _ as *mut c_void;
+            let mut chain = &mut kit_features as *mut _ as *mut c_void;
+            match needs.device(&instance, physical, &mut chain) {
+                Ok(names) if !lacking(&names, &exts).is_empty() => {
+                    eprintln!("[render] the upscaler needs {}'s {}: drawn without it", device_name, lacking(&names, &exts).join(", "));
+                }
+                Ok(names) => {
+                    add_names(&mut kit_exts, &names);
+                    info = vk::DeviceCreateInfo { p_next: chain, p_enabled_features: std::ptr::null(), ..info }
+                        .enabled_extension_names(&kit_exts);
+                    kit_ready = true;
+                }
+                Err(e) => eprintln!("[render] {e}: drawn without it"),
+            }
+        }
         let device = match host {
             Some(host) => host.create_device(&entry, &instance, physical, &info)?,
             None => unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?,
         };
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
-        let swapchain_fn = ash::khr::swapchain::Device::new(&instance, &device);
+        let mut swapchain_through = None;
+        if let Some(needs) = kit.filter(|_| kit_ready) {
+            match needs.device_made(instance.handle(), physical, device.handle(), queue_family) {
+                Ok(()) => swapchain_through = needs.device_proc_addr(),
+                Err(e) => {
+                    eprintln!("[render] {e}: drawn without it");
+                    kit_ready = false;
+                }
+            }
+        }
+        // The swapchain's functions, through the kit's `vkGetDeviceProcAddr` where it has one.
+        let swapchain_fn = match swapchain_through {
+            Some(gdpa) => {
+                let gipa = entry.static_fn().get_instance_proc_addr;
+                let through = unsafe {
+                    ash::Instance::load_with(
+                        |name| match name == c"vkGetDeviceProcAddr" {
+                            true => gdpa as *const c_void,
+                            false => gipa(instance.handle(), name.as_ptr()).map_or(std::ptr::null(), |f| f as *const c_void),
+                        },
+                        instance.handle(),
+                    )
+                };
+                ash::khr::swapchain::Device::new(&through, &device)
+            }
+            None => ash::khr::swapchain::Device::new(&instance, &device),
+        };
         let push_fn = ash::khr::push_descriptor::Device::new(&instance, &device);
         let present_wait = present_wait.then(|| ash::khr::present_wait::Device::new(&instance, &device));
+        let hdr_metadata = hdr_metadata.then(|| ash::ext::hdr_metadata::Device::new(&instance, &device));
+        let low_latency = low_latency.then(|| ash::nv::low_latency2::Device::new(&instance, &device));
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
 
         Ok(Gpu {
@@ -634,7 +960,12 @@ impl Gpu {
             memory_budget,
             bc7,
             exclusive_control,
+            hdr_metadata,
+            low_latency,
+            independent_blend,
+            kit_ready,
             device_name,
+            device_names,
             cache_id,
         })
     }
@@ -664,20 +995,55 @@ impl Gpu {
         HostBufferMaker { device: self.device.clone(), memory: self.memory }
     }
 
+    /// Whether images of `format` can be all of `features` (drawn on, blended, sampled...).
+    pub fn format_has(&self, format: vk::Format, features: vk::FormatFeatureFlags) -> bool {
+        let props = unsafe { self.instance.get_physical_device_format_properties(self.physical, format) };
+        props.optimal_tiling_features.contains(features)
+    }
+
+    /// Tells the screen what the HDR picture on `swapchain` is made for: BT.2020 primaries and
+    /// brightness up to `peak` nits, `paper` on average. Screens that map tones themselves go
+    /// by it; where the GPU cannot say, nothing is done.
+    pub fn set_hdr_metadata(&self, swapchain: &Swapchain, peak: f32, paper: f32) {
+        let Some(metadata) = &self.hdr_metadata else { return };
+        if swapchain.signal == Signal::Sdr {
+            return;
+        }
+        let xy = |x: f32, y: f32| vk::XYColorEXT { x, y };
+        let data = vk::HdrMetadataEXT::default()
+            .display_primary_red(xy(0.708, 0.292))
+            .display_primary_green(xy(0.170, 0.797))
+            .display_primary_blue(xy(0.131, 0.046))
+            .white_point(xy(0.3127, 0.3290))
+            .max_luminance(peak)
+            .min_luminance(0.0)
+            .max_content_light_level(peak)
+            .max_frame_average_light_level(paper.min(peak));
+        unsafe { metadata.set_hdr_metadata(&[swapchain.handle], &[data]) };
+    }
+
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
-    /// for itself.
-    pub fn create_swapchain(&self, width: u32, height: u32, vsync: bool, covers_monitor: bool, old: vk::SwapchainKHR) -> Result<Swapchain> {
+    /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it.
+    /// `reflex`: with Reflex Low Latency, and if so whether with its boost (where the GPU has it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_swapchain(
+        &self,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        covers_monitor: bool,
+        wanted: Wanted,
+        reflex: Option<bool>,
+        old: vk::SwapchainKHR,
+    ) -> Result<Swapchain> {
         let caps = unsafe { self.surface_fn.get_physical_device_surface_capabilities(self.physical, self.surface) }
             .map_err(vk_err("read surface capabilities"))?;
         let formats = unsafe { self.surface_fn.get_physical_device_surface_formats(self.physical, self.surface) }
             .map_err(vk_err("read surface formats"))?;
         let modes = unsafe { self.surface_fn.get_physical_device_surface_present_modes(self.physical, self.surface) }
             .map_err(vk_err("read present modes"))?;
-        let format = formats
-            .iter()
-            .find(|f| matches!(f.format, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM))
-            .copied()
-            .unwrap_or(formats[0]);
+        let scrgb_first = std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
+        let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
         let mode = if vsync {
             vk::PresentModeKHR::FIFO
         } else if modes.contains(&vk::PresentModeKHR::MAILBOX) {
@@ -723,7 +1089,26 @@ impl Gpu {
         if covers_monitor && self.exclusive_control {
             info = info.push_next(&mut composed);
         }
+        let reflex = reflex.filter(|_| self.low_latency.is_some());
+        let mut latency = vk::SwapchainLatencyCreateInfoNV::default().latency_mode_enable(true);
+        if reflex.is_some() {
+            info = info.push_next(&mut latency);
+        }
         let handle = unsafe { self.swapchain_fn.create_swapchain(&info, None) }.map_err(vk_err("create swapchain"))?;
+        let mut reflex_on = false;
+        if let (Some(boost), Some(low_latency)) = (reflex, &self.low_latency) {
+            // No least interval: the window's own frame-rate cap paces the frames.
+            let mode = vk::LatencySleepModeInfoNV::default().low_latency_mode(true).low_latency_boost(boost).minimum_interval_us(0);
+            match unsafe { low_latency.set_latency_sleep_mode(handle, Some(&mode)) } {
+                Ok(()) => {
+                    reflex_on = true;
+                    if old == vk::SwapchainKHR::null() {
+                        eprintln!("[render] Reflex Low Latency on{}", if boost { ", with boost" } else { "" });
+                    }
+                }
+                Err(e) => eprintln!("[render] Reflex could not be turned on: {e}"),
+            }
+        }
         let images = unsafe { self.swapchain_fn.get_swapchain_images(handle) }.map_err(vk_err("get swapchain images"))?;
         let rendered = images
             .iter()
@@ -742,7 +1127,7 @@ impl Gpu {
             })
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(vk_err("create swapchain image view"))?;
-        Ok(Swapchain { handle, images, views, format: format.format, readable, extent, mode, rendered, presented: 0 })
+        Ok(Swapchain { handle, images, views, format: format.format, signal, readable, extent, mode, rendered, presented: 0, low_latency: reflex_on })
     }
 
     pub fn destroy_swapchain(&self, s: &Swapchain) {
@@ -823,7 +1208,7 @@ impl Gpu {
                 return Err(vk_err("create image view")(e).into());
             }
         };
-        Ok(Image { image, view, memory, extent })
+        Ok(Image { image, view, memory, extent, format })
     }
 
     pub fn destroy_image(&self, alloc: &mut Allocator, image: &Image) {
@@ -850,7 +1235,7 @@ impl Gpu {
         let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
         let memory = unsafe { self.device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate geometry memory"))?;
         unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind geometry memory"))?;
-        Ok(Arena { buffer, memory, bytes: req.size, free: vec![(0, units)] })
+        Ok(Arena { buffer, memory, bytes: req.size, units, free: vec![(0, units)] })
     }
 
     pub fn destroy_arena(&self, a: &Arena) {
@@ -919,7 +1304,7 @@ mod tests {
     use super::*;
 
     fn arena(units: u64) -> Arena {
-        Arena { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), bytes: 0, free: vec![(0, units)] }
+        Arena { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), bytes: 0, units, free: vec![(0, units)] }
     }
 
     #[test]
@@ -954,6 +1339,45 @@ mod tests {
                 assert!(size <= total.div_ceil(threads), "{threads} threads: a share of {size}");
             }
         }
+    }
+
+    #[test]
+    fn the_surface_format_follows_what_is_wanted_as_far_as_it_is_offered() {
+        use vk::ColorSpaceKHR as C;
+        use vk::Format as F;
+        let f = |format, color_space| vk::SurfaceFormatKHR { format, color_space };
+        let sdr = [f(F::B8G8R8A8_SRGB, C::SRGB_NONLINEAR), f(F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR)];
+        let ten = f(F::A2B10G10R10_UNORM_PACK32, C::SRGB_NONLINEAR);
+        let hdr10 = f(F::A2B10G10R10_UNORM_PACK32, C::HDR10_ST2084_EXT);
+        let scrgb = f(F::R16G16B16A16_SFLOAT, C::EXTENDED_SRGB_LINEAR_EXT);
+        let all = [sdr[0], sdr[1], ten, hdr10, scrgb];
+        let pick = |offered: &[vk::SurfaceFormatKHR], wanted, scrgb_first| pick_format(offered, wanted, scrgb_first).map(|(f, s)| (f.format, f.color_space, s));
+        // Plain: the 8-bit format that is not sRGB-encoded, whatever else there is.
+        assert_eq!(pick(&all, Wanted::Sdr8, false), Some((F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR, Signal::Sdr)));
+        assert_eq!(pick(&all, Wanted::Sdr10, false), Some((F::A2B10G10R10_UNORM_PACK32, C::SRGB_NONLINEAR, Signal::Sdr)));
+        assert_eq!(pick(&all, Wanted::Hdr, false), Some((F::A2B10G10R10_UNORM_PACK32, C::HDR10_ST2084_EXT, Signal::Hdr10)));
+        assert_eq!(pick(&all, Wanted::Hdr, true), Some((F::R16G16B16A16_SFLOAT, C::EXTENDED_SRGB_LINEAR_EXT, Signal::ScRgb)));
+        // A 10-bit format in the SDR colour space is not HDR, and the other way round.
+        assert_eq!(pick(&[sdr[1], ten], Wanted::Hdr, false).map(|p| p.2), Some(Signal::Sdr));
+        assert_eq!(pick(&[sdr[1], ten], Wanted::Hdr, false).map(|p| p.0), Some(F::A2B10G10R10_UNORM_PACK32));
+        assert_eq!(pick(&[sdr[1], hdr10], Wanted::Sdr10, false), Some((F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR, Signal::Sdr)));
+        assert_eq!(pick(&[sdr[1], scrgb], Wanted::Hdr, false).map(|p| p.2), Some(Signal::ScRgb));
+        // Nothing asked for is there: 8 bits; nothing known: the first; nothing at all: none.
+        assert_eq!(pick(&sdr, Wanted::Hdr, false), Some((F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR, Signal::Sdr)));
+        assert_eq!(pick(&sdr[..1], Wanted::Sdr8, false).map(|p| p.0), Some(F::B8G8R8A8_SRGB));
+        assert_eq!(pick(&[], Wanted::Sdr8, false), None);
+    }
+
+    #[test]
+    fn the_card_the_settings_name_is_taken_before_a_faster_kind() {
+        use vk::PhysicalDeviceType as T;
+        let (fast, slow) = ("NVIDIA GeForce RTX 5090", "Intel(R) UHD Graphics 770");
+        // Nothing named, or a name no card has: the discrete one.
+        for wanted in ["", "  ", "Some Other Card"] {
+            assert!(pick_score(T::DISCRETE_GPU, fast, wanted) > pick_score(T::INTEGRATED_GPU, slow, wanted));
+        }
+        assert!(pick_score(T::INTEGRATED_GPU, slow, " intel(r) uhd graphics 770 ") > pick_score(T::DISCRETE_GPU, fast, slow));
+        assert!(pick_score(T::DISCRETE_GPU, fast, fast) > pick_score(T::INTEGRATED_GPU, slow, fast));
     }
 
     #[test]

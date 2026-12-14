@@ -6,6 +6,8 @@
 mod exact;
 mod gpu;
 mod hd;
+mod hold;
+pub mod hdr;
 mod interpolate;
 mod overlay;
 mod painter;
@@ -19,6 +21,8 @@ mod specialize;
 mod stats;
 #[cfg(windows)]
 mod titlebar;
+pub mod kits;
+pub mod upscale;
 #[cfg(windows)]
 mod vr;
 mod watch;
@@ -54,8 +58,16 @@ pub struct Options {
     /// The HD texture pack has been built, whether or not this run shows it (the settings menu
     /// says so beside its switch).
     pub hd_pack_built: bool,
+    /// How many textures the player's own texture pack folder has pictures for, when the game
+    /// started with the pack switched on and a folder chosen: none at all for an empty or
+    /// missing folder, which the settings menu says as the launcher does.
+    pub texture_pack_files: Option<usize>,
     /// What the settings menu asks of the program around the window.
     pub menu_host: Option<MenuHostRef>,
+    /// The window is opened only to calibrate HDR: the picture is HDR if the screen has it on,
+    /// whatever the settings say, the settings menu opens on the calibration, and the program
+    /// ends when that is closed.
+    pub hdr_calibration: bool,
 }
 
 /// What the game's settings menu (F2) asks of the program the window is part of: the window
@@ -74,6 +86,37 @@ pub trait MenuHost: Send + Sync {
     fn audio_devices(&self) -> Vec<String>;
     /// The sound output: whether it is open, and what to say about it.
     fn audio_status(&self) -> (bool, String);
+    /// Fades the game's own sound out, or back in: it is held still, or muted in the
+    /// background. The menu's sounds ([`MenuHost::play_sound`]) are heard all the while.
+    fn hush(&self, _hushed: bool) {}
+    /// The game is fast-forwarded to `speed` times its own speed, or (1) runs at its own
+    /// again: its sound is then thinned to what the time that passes takes.
+    fn fast_forward(&self, _speed: u32) {}
+    /// The player asked for the texture pack to be read again (its files changed): reads the
+    /// folder `settings` name, if the pack is on, and puts it in place. (A change of the pack in
+    /// the settings comes through [`MenuHost::apply`].)
+    fn reload_texture_pack(&self, _settings: &sb4_settings::Settings) {}
+    /// The player chose Restart Game, and said yes; the window and the renderer are gone.
+    /// Starts the game again, or has whoever started it do so, and returns the exit code this
+    /// process then ends with.
+    fn restart(&self) -> i32 {
+        0
+    }
+}
+
+/// The last count of a texture pack folder's pictures, for the settings menu to show.
+static PACK_COUNTED: std::sync::Mutex<Option<(std::path::PathBuf, usize)>> = std::sync::Mutex::new(None);
+
+/// The texture pack in `folder` was read, and has pictures for `files` textures: the settings
+/// menu says so under the pack's switch.
+pub fn texture_pack_counted(folder: &std::path::Path, files: usize) {
+    *PACK_COUNTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((folder.to_path_buf(), files));
+}
+
+/// How many textures the pack in `folder` had pictures for when it was last read, if it was.
+pub(crate) fn texture_pack_files(folder: Option<&std::path::Path>) -> Option<usize> {
+    let counted = PACK_COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+    counted.as_ref().filter(|(at, _)| Some(at.as_path()) == folder).map(|(_, files)| *files)
 }
 
 /// A [`MenuHost`] to hand over with the [`Options`].
@@ -83,6 +126,30 @@ pub struct MenuHostRef(pub std::sync::Arc<dyn MenuHost>);
 impl std::fmt::Debug for MenuHostRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("MenuHost")
+    }
+}
+
+/// Sends `sink` a black picture sixty times a second, from a thread of its own: for a window
+/// opened to show the settings menu and nothing else (the HDR calibration), which is drawn over
+/// the pictures shown.
+pub fn show_black(mut sink: FrameSink) {
+    use sb4_gx::frame::{Clear, Command, CopyFilter, Frame, Rect};
+    let frames = move || {
+        for number in 1.. {
+            let whole = Rect { x: 0, y: 0, width: 640, height: 528 };
+            let picture = Rect { x: 0, y: 0, width: 640, height: 456 };
+            let commands = vec![
+                Command::Clear(Clear { rect: whole, color: [0, 0, 0, 255], clear_color: true, clear_alpha: true, depth: Some(1.0) }),
+                Command::Present { source: picture, filter: CopyFilter::NONE, gamma: 1.0 },
+            ];
+            let mut frame = Frame::default();
+            (frame.commands, frame.number, frame.picture) = (commands, number, number);
+            sink(frame);
+            std::thread::sleep(std::time::Duration::from_micros(16_667));
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("black-frames".into()).spawn(frames) {
+        eprintln!("[render] could not start showing pictures: {e}");
     }
 }
 
@@ -117,6 +184,23 @@ impl Display {
 
     pub fn refresh_rate(&self) -> Option<u32> {
         unreachable!()
+    }
+}
+
+/// What the program does with the message when the renderer ends it over an error, before it
+/// ends: the game keeps a crash report of it.
+static ON_FAILURE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Sets what is done with the message when the renderer ends the program over an error.
+pub fn on_failure(hook: fn(&str)) {
+    let _ = ON_FAILURE.set(hook);
+}
+
+/// The renderer is ending the program over `message`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn failing(message: &str) {
+    if let Some(hook) = ON_FAILURE.get() {
+        hook(message);
     }
 }
 

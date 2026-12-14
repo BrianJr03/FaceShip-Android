@@ -8,9 +8,11 @@ pub use sb4_formats as formats;
 
 pub mod assets;
 pub mod gamefiles;
+pub mod hdr;
 pub mod jukebox;
 pub mod monitors;
 pub mod page;
+mod play_page;
 pub mod prompts;
 pub mod settings;
 pub mod ui;

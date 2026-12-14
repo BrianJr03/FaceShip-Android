@@ -3,6 +3,8 @@
 //! The stream is 32-bit float stereo at the device's own mix rate, so the Windows mixer only
 //! has to place two channels; it is event driven, with a 20 ms buffer. If the device goes away
 //! (unplugged, disabled, its format changed) the thread opens it, or the default device, again.
+//! Playing on the default device, it follows Windows' default when that is changed to another,
+//! and a device named in the settings that was not there is moved to when it comes.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -13,7 +15,13 @@ use std::ptr::null_mut;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Playing on the default device: how often the thread asks Windows which device that is now.
+const DEFAULT_CHECK: Duration = Duration::from_secs(1);
+/// How long the default device plays after the device the settings name was there but would
+/// not open, before that one is tried again.
+const NAMED_RETRY: Duration = Duration::from_secs(30);
 
 type Hresult = i32;
 type Handle = *mut c_void;
@@ -151,6 +159,7 @@ mod slot {
     pub const COLLECTION_ITEM: usize = 4;
     pub const DEVICE_ACTIVATE: usize = 3;
     pub const DEVICE_OPEN_PROPERTY_STORE: usize = 4;
+    pub const DEVICE_GET_ID: usize = 5;
     pub const STORE_GET_VALUE: usize = 5;
     pub const CLIENT_INITIALIZE: usize = 3;
     pub const CLIENT_GET_BUFFER_SIZE: usize = 4;
@@ -250,6 +259,13 @@ struct Stream {
     rate: u32,
     buffer_frames: u32,
     name: String,
+    /// Playing on the default device (none was named, or the one named is not there): the
+    /// enumerator to ask which that is now, the id of the one it was when opened, and the name
+    /// of the device the settings name (empty if none) to look out for.
+    default: Option<(Com, Option<Vec<u16>>, String)>,
+    /// When the named device counts as back if it is there (later than opening when it was
+    /// there but would not open).
+    back_from: Instant,
 }
 
 impl Drop for Stream {
@@ -265,16 +281,50 @@ impl Drop for Stream {
 enum Ended {
     Stopped,
     Lost(String),
+    /// Windows' default device is another now.
+    Moved,
+    /// The device named in the settings, missing when the stream was opened, is there now.
+    Back,
+}
+
+/// The id Windows knows `device` by.
+unsafe fn device_id(device: &Com) -> Option<Vec<u16>> {
+    let get_id: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> Hresult = device.slot(slot::DEVICE_GET_ID);
+    let mut id: *mut u16 = null_mut();
+    if get_id(device.0, &mut id) < 0 || id.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    while *id.add(len) != 0 {
+        len += 1;
+    }
+    let owned = std::slice::from_raw_parts(id, len).to_vec();
+    CoTaskMemFree(id as *mut c_void);
+    Some(owned)
+}
+
+/// The id of Windows' default output device now; `None` when there is none.
+unsafe fn default_id(enumerator: &Com) -> Option<Vec<u16>> {
+    let default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> Hresult = enumerator.slot(slot::GET_DEFAULT_AUDIO_ENDPOINT);
+    let mut device = Com(null_mut());
+    if default(enumerator.0, E_RENDER, E_CONSOLE, &mut device.0) < 0 {
+        return None;
+    }
+    device_id(&device)
 }
 
 impl Stream {
-    unsafe fn open(wanted: &str) -> Result<Stream, String> {
+    /// Opens the device named `wanted`, or the default one if none is named, it is not there, or
+    /// `named` is false (it would not open just now).
+    unsafe fn open(wanted: &str, named: bool) -> Result<Stream, String> {
         let mut enumerator = Com(null_mut());
         check(
             CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator.0),
             "creating the device enumerator",
         )?;
-        let named = if wanted.is_empty() { None } else { find_device(&enumerator, wanted) };
+        let back_from = Instant::now() + if named { Duration::ZERO } else { NAMED_RETRY };
+        let named = if wanted.is_empty() || !named { None } else { find_device(&enumerator, wanted) };
+        let follows = named.is_none();
         let device = match named {
             Some(device) => device,
             None => {
@@ -286,6 +336,10 @@ impl Stream {
             }
         };
         let name = friendly_name(&device).unwrap_or_else(|| "unnamed device".into());
+        let default = follows.then(|| {
+            let id = device_id(&device);
+            (enumerator, id, wanted.to_string())
+        });
 
         let activate: unsafe extern "system" fn(*mut c_void, *const Guid, u32, *mut c_void, *mut *mut c_void) -> Hresult =
             device.slot(slot::DEVICE_ACTIVATE);
@@ -338,7 +392,7 @@ impl Stream {
             CloseHandle(event);
             return Err(e);
         }
-        let stream = Stream { client, render, event, rate, buffer_frames, name };
+        let stream = Stream { client, render, event, rate, buffer_frames, name, default, back_from };
         // Start from a buffer of silence.
         let mut data = null_mut();
         let get_buffer: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> Hresult =
@@ -358,9 +412,22 @@ impl Stream {
         let release_buffer: unsafe extern "system" fn(*mut c_void, u32, u32) -> Hresult = self.render.slot(slot::RENDER_RELEASE_BUFFER);
         let mut feeder = Feeder::new(self.rate, shared.volume());
         let mut frames: Vec<Frame> = vec![[0.0; 2]; self.buffer_frames as usize];
+        let mut checked = Instant::now();
         loop {
             if shared.stop.load(Ordering::Relaxed) {
                 return Ended::Stopped;
+            }
+            if let Some((enumerator, id, wanted)) = &self.default
+                && checked.elapsed() >= DEFAULT_CHECK
+            {
+                checked = Instant::now();
+                if !wanted.is_empty() && Instant::now() >= self.back_from && find_device(enumerator, wanted).is_some() {
+                    return Ended::Back;
+                }
+                let now = default_id(enumerator);
+                if now.is_some() && now != *id {
+                    return Ended::Moved;
+                }
             }
             WaitForSingleObject(self.event, 100);
             let mut padding = 0;
@@ -374,7 +441,11 @@ impl Stream {
             let gaps = feeder.gaps;
             shared.brief(&mut feeder);
             feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]);
-            shared.speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.effects() * shared.volume());
+            // Hushed with the game's sound: the remote's fades with its own short ramp.
+            let heard = if shared.hushed.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { 1.0 };
+            for speaker in &shared.speakers {
+                speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.effects() * shared.volume() * heard);
+            }
             if feeder.gaps != gaps {
                 eprintln!("[audio] the game's sound arrived late; gap {} in playback", feeder.gaps);
             }
@@ -399,9 +470,13 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
         let task_name = wide("Pro Audio");
         let mmcss = AvSetMmThreadCharacteristicsW(task_name.as_ptr(), &mut task);
         let mut ready = Some(ready);
+        // False after the named device would not open: the default plays a while instead.
+        let mut named = true;
+        let mut said = false;
         while !shared.stop.load(Ordering::Relaxed) {
-            match Stream::open(&settings.device) {
+            match Stream::open(&settings.device, named) {
                 Ok(stream) => {
+                    (named, said) = (true, false);
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Ok(stream.name.clone()));
                     }
@@ -413,9 +488,27 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                             shared.drop_waiting();
                             std::thread::sleep(Duration::from_millis(300));
                         }
+                        Ended::Moved => {
+                            eprintln!("[audio] Windows' default output device is no longer {}: moving to it", stream.name);
+                            drop(stream);
+                            shared.drop_waiting();
+                        }
+                        Ended::Back => {
+                            eprintln!("[audio] the output device the settings name is back: moving to it from {}", stream.name);
+                            drop(stream);
+                            shared.drop_waiting();
+                        }
                     }
                 }
+                Err(e) if named && !settings.device.is_empty() => {
+                    if !said {
+                        eprintln!("[audio] {e} with {}: trying Windows' default output device instead for now", settings.device);
+                        said = true;
+                    }
+                    named = false;
+                }
                 Err(e) => {
+                    named = true;
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(e));
                         break;
