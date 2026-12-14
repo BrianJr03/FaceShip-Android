@@ -1,10 +1,10 @@
-//! The launcher's screens: Home, Game Files, Settings and Music. Each is laid out the same way:
+//! The launcher's screens: Home, Game Files, Settings, Music and Updates. Each is laid out the same way:
 //! the game's logo at the top left with the launcher's name under it, a big menu down the left,
 //! a framed panel on the right, and the version and button hints along the bottom.
 //!
 //! The arrow keys (or the gamepad) move the menu cursor, Enter (A) chooses, Escape (B) goes
-//! back. On the Settings and Music screens, Right (or choosing a page) moves into the panel,
-//! where Up and Down move between rows and Left and Right change the row's value.
+//! back. On the Settings screen choosing a page moves into the panel, and on the Music screen Right
+//! does; there Up and Down move between rows, and Left and Right change a setting's value.
 
 use crate::gamefiles::Check;
 use crate::state::{Focus, PathTarget, Screen, State, Tab};
@@ -38,6 +38,8 @@ impl State {
             || self.modal.is_some()
             || self.capture.is_some()
             || self.dialog.is_some()
+            || self.update_question_up()
+            || self.saves.busy()
         {
             NavInput::default()
         } else {
@@ -59,14 +61,15 @@ impl State {
                 Screen::Files => self.draw_files(ui, cx, &l, nav),
                 Screen::Settings => self.draw_settings(ui, cx, &l, nav),
                 Screen::Music => self.draw_music(ui, cx, &l, nav),
+                Screen::Updates => self.draw_updates(ui, cx, &l, nav),
             }
         }
         self.draw_footer(ui, cx, &l);
     }
 
-    /// While the game runs: that it is running, whether the music waits for it, and a button
-    /// that brings its window to the front. The launcher stays open behind the game and comes
-    /// back to its screens when the game is closed.
+    /// While the game runs: that it is running, and a button that brings its window to the
+    /// front. The launcher stays open behind the game and comes back to its screens when the
+    /// game is closed.
     fn draw_running(&mut self, ui: &mut Ui, cx: &Cx, nav: NavInput) {
         let s = cx.s;
         let area = ui.max_rect();
@@ -109,26 +112,7 @@ impl State {
             cx.white_ink(),
         );
 
-        let note = if self.settings.launcher.mute_music {
-            "Close the game to come back here."
-        } else {
-            "The music stops while you play and comes back when you close the game."
-        };
-        let body = TEXT * 1.15 * s;
-        let fitted = cx.theme.fit(Face::Body, note, body, width);
-        cx.theme.text_ink(
-            painter,
-            Face::Body,
-            pos2(mid, top + 140.0 * s),
-            Align2::CENTER_CENTER,
-            &fitted,
-            body,
-            Ink::plain(color::SKY_DIM)
-                .outlined(color::INK, 1.2 * s)
-                .shadowed(Color32::from_black_alpha(110)),
-        );
-
-        let button = Rect::from_center_size(pos2(mid, top + 240.0 * s), vec2(380.0 * s, 64.0 * s));
+        let button = Rect::from_center_size(pos2(mid, top + 188.0 * s), vec2(380.0 * s, 64.0 * s));
         let clicked = widgets::button(
             ui,
             cx,
@@ -178,7 +162,7 @@ impl State {
     }
 
     /// The big menu of the screen that is up, at the layout's menu column.
-    fn screen_menu(
+    pub(crate) fn screen_menu(
         &mut self,
         ui: &Ui,
         cx: &Cx,
@@ -227,7 +211,7 @@ impl State {
     }
 
     /// A scrolling area inside `rect` whose rows the keys can move through.
-    fn scrolled_rows(
+    pub(crate) fn scrolled_rows(
         &mut self,
         ui: &mut Ui,
         cx: &Cx,
@@ -251,12 +235,13 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_home(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const QUIT: usize = 4;
+        const QUIT: usize = 5;
         let items = [
             MenuItem::new("Play").silent(),
             MenuItem::new("Game Files"),
             MenuItem::new("Settings"),
             MenuItem::new("Music"),
+            MenuItem::new("Check for Updates"),
             MenuItem::new("Quit").back(),
         ];
         // Back moves to Quit; Back on Quit quits.
@@ -273,6 +258,7 @@ impl State {
             Some(1) => self.go(Screen::Files, cx.time),
             Some(2) => self.go(Screen::Settings, cx.time),
             Some(3) => self.go(Screen::Music, cx.time),
+            Some(4) => self.go(Screen::Updates, cx.time),
             Some(QUIT) => self.want_quit = true,
             _ => {}
         }
@@ -322,6 +308,9 @@ impl State {
         if self.look_loading {
             lines.push((color::PLATE_TEXT, "Reading your game files...".to_string()));
         }
+        if let Some((problem, text)) = self.updates.home_line(cx.time) {
+            lines.push((if problem { color::ORANGE_DEEP } else { color::PLATE_TEXT }, text));
+        }
         if !self.settings.launcher.mute_music
             && let Some(track) = self.now_playing(cx)
         {
@@ -366,13 +355,21 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_files(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const BACK: usize = 4;
+        const IMPORT: usize = 4;
+        const OPTIONS: usize = 5;
+        const BACK: usize = 6;
+        // The save's lists open over the window at the right.
+        let anchor_width = (l.panel.width() - 80.0 * cx.s).max(200.0 * cx.s);
+        self.saves.anchor = Some(Rect::from_min_size(l.panel.min + vec2(40.0 * cx.s, 96.0 * cx.s), vec2(anchor_width, 40.0 * cx.s)));
+        self.poll_saves(cx.time);
         let can_reload = self.checks.extracted_dir.is_usable() && !self.look_loading;
         let items = [
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
             MenuItem::new("Reload Look").enabled(can_reload),
+            MenuItem::new("Import Save"),
+            MenuItem::new("Save Options"),
             MenuItem::new("Back").back(),
         ];
         if nav.back {
@@ -388,10 +385,14 @@ impl State {
         match self.screen_menu(ui, cx, l, "files_menu", &items, nav) {
             Some(i) if i < 3 => self.browse(targets[i]),
             Some(3) => self.want_reload_look = true,
+            Some(IMPORT) => self.open_import_list(cx.time),
+            Some(OPTIONS) => self.open_options_list(cx.time),
             Some(BACK) => self.go(Screen::Home, cx.time),
             _ => {}
         }
         let lit = targets.get(*self.cursor()).copied();
+        // On the save's own menu items the save comes first in the window.
+        let save_first = matches!(*self.cursor(), IMPORT | OPTIONS);
 
         let s = cx.s;
         widgets::panel(ui, cx, l.panel);
@@ -402,6 +403,10 @@ impl State {
             l.panel.max - vec2(24.0 * s, (widgets::BAND_BOTTOM + 8.0) * s),
         );
         self.scrolled_rows(ui, cx, inner, "files_panel", NavInput::default(), |state, ui, rows| {
+            if save_first {
+                state.save_data_section(ui, cx, rows);
+                rows.space(12.0);
+            }
             rows.heading(ui, cx, "Your game");
             rows.note(
                 ui,
@@ -472,6 +477,10 @@ impl State {
                 SMALL * s,
                 color::FAINT,
             );
+            if !save_first {
+                rows.space(12.0);
+                state.save_data_section(ui, cx, rows);
+            }
         });
     }
 
@@ -572,6 +581,7 @@ impl State {
             nav,
             settings::Screen {
                 tabs: &Tab::ALL,
+                quit: false,
                 tab: &mut self.tab,
                 cursor: &mut self.cursors[cursor],
                 focus: &mut self.focus,
@@ -591,7 +601,7 @@ impl State {
             &host,
             settings::VrHost { recenter: &mut recenter, mode_note: None },
         );
-        if back {
+        if back.is_some() {
             self.go(Screen::Home, cx.time);
         }
     }

@@ -11,8 +11,10 @@ pub mod capture;
 mod click_tests;
 pub use sb4_formats as formats;
 pub mod pages;
+pub mod saves;
 pub mod state;
 pub mod ui;
+pub mod updates;
 pub mod vr;
 // The game's files and the look drawn from them live in `sb4-look`, which the game's own
 // settings menu draws with too; so do the monitors its Display page lists.

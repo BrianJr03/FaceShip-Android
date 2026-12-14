@@ -6,6 +6,7 @@
 //!
 //! In a normal game it has the launcher's Display, Graphics, Audio and Controls pages. The VR
 //! page is offered only while the game is played in a headset, where the menu opens on it.
+//! Last, under Back, is Quit Game, which asks before it ends the game.
 //!
 //! This runs the screen with egui and says what changed (see [`Effect`]); the window applies
 //! and saves it, and the renderer paints the screen's triangles (see [`crate::painter`]).
@@ -17,9 +18,9 @@ use sb4_look::assets::{ThemeOverrides, load_menu};
 use sb4_look::gamefiles::GameDir;
 use sb4_look::monitors::Monitor;
 use sb4_look::page::{self, Popup};
-use sb4_look::settings::{self, Capture, Focus, Host, Pages, Tab, VrHost};
+use sb4_look::settings::{self, Capture, Focus, Host, Leave, Pages, Tab, VrHost};
 use sb4_look::ui::theme::Theme;
-use sb4_look::ui::{Cx, NavInput, Sounds, fade, interface_scale};
+use sb4_look::ui::{Cx, NavInput, Sfx, Sounds, fade, interface_scale, play_sfx};
 use sb4_settings::{FramerateCap, GamepadBind, InputBind, Settings};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -142,6 +143,8 @@ pub enum Effect {
     Changed { before: Box<Settings>, after: Box<Settings> },
     /// Put the screen in front of where the player is looking.
     Recenter,
+    /// End the game: the player chose Quit Game, and said yes.
+    Quit,
 }
 
 /// Where the menu's look is read from: the game's `files` folder, the finished HD pack (whose
@@ -238,7 +241,7 @@ enum Look {
 /// The screen's own state, as the launcher keeps it for its settings screen.
 struct ScreenState {
     tab: Tab,
-    /// The menu's cursor: a page, or one past the last for Back.
+    /// The menu's cursor: a page, one past the last for Back, or after that Quit Game.
     cursor: usize,
     focus: Focus,
     /// The row the keys are on, how many rows there are, and whether the row just moved (to
@@ -250,6 +253,8 @@ struct ScreenState {
     picked: Option<(Id, usize)>,
     toast: Option<(String, f64)>,
     capture: Option<Capture>,
+    /// "Quit the game?" is asked, and the button the keys are on: 0 quits, 1 does not.
+    quit: Option<usize>,
     bind_column: usize,
     saved_at: Option<f64>,
     last_hovered: Option<Id>,
@@ -268,6 +273,7 @@ impl Default for ScreenState {
             picked: None,
             toast: None,
             capture: None,
+            quit: None,
             bind_column: 0,
             saved_at: None,
             last_hovered: None,
@@ -331,6 +337,9 @@ impl settings::PadPresses for Presses {
 
 pub struct SettingsMenu {
     open: bool,
+    /// It was open when last looked at: its popping up has been heard (see
+    /// [`SettingsMenu::update`]).
+    heard_open: bool,
     /// Asked to open before its look was read: opens as soon as it is.
     pending_open: bool,
     /// Where the mouse is over the screen, kept while it is closed too.
@@ -368,6 +377,7 @@ impl SettingsMenu {
         let ctx = egui::Context::default();
         let mut menu = SettingsMenu {
             open: false,
+            heard_open: false,
             pending_open: false,
             pointer_at: None,
             settings: running.settings.clone(),
@@ -463,6 +473,7 @@ impl SettingsMenu {
         self.screen.popup = None;
         self.screen.picked = None;
         self.screen.capture = None;
+        self.screen.quit = None;
     }
 
     fn open_on(&mut self, current: &Settings) {
@@ -489,6 +500,7 @@ impl SettingsMenu {
         screen.popup = None;
         screen.picked = None;
         screen.capture = None;
+        screen.quit = None;
         self.repeat = None;
         self.keys = NavInput::default();
         // egui heard nothing while it was closed: no button it saw pressed is still down.
@@ -567,6 +579,15 @@ impl SettingsMenu {
         } else {
             self.chord = None;
         }
+        // Popped up since the last look, however it was opened (the F2 key, both sticks held
+        // on a gamepad or a headset's controllers, or asked for while its look was still
+        // being read): the game's own sound for its pause menu appearing.
+        if self.open && !self.heard_open {
+            if let Look::Ready(theme) = &self.look {
+                play_sfx(theme, world.sounds, Sfx::Open, self.start.elapsed().as_secs_f64());
+            }
+        }
+        self.heard_open = self.open;
         let last = std::mem::replace(&mut self.last, nav);
         // While a prompt waits for a key or button, what is pressed is for it, not the screen;
         // nor does a direction held for it start moving the rows afterwards.
@@ -673,7 +694,7 @@ impl SettingsMenu {
 
         let recenter = Cell::new(false);
         let tabs = self.tabs();
-        let mut back = false;
+        let mut left = None;
         let output = {
             let SettingsMenu { ctx, events, textures, look, settings, screen, monitors, running, max_texture_side, .. } = self;
             let Look::Ready(theme) = &*look else { unreachable!("drawn only with the look read") };
@@ -698,7 +719,7 @@ impl SettingsMenu {
                 sounds: world.sounds,
             };
             let events = std::mem::take(events);
-            run_egui(ctx, events, textures, time, *max_texture_side, world.shape, |ctx| back = draw_screen(ctx, &scene, settings, screen))
+            run_egui(ctx, events, textures, time, *max_texture_side, world.shape, |ctx| left = draw_screen(ctx, &scene, settings, screen))
         };
         self.drawn = Some(now);
         if self.settings != before {
@@ -708,8 +729,11 @@ impl SettingsMenu {
         if recenter.get() {
             effects.push(Effect::Recenter);
         }
-        // Back on the menu of pages (or its Back item) closes the menu.
-        if back {
+        if left == Some(Leave::Quit) {
+            effects.push(Effect::Quit);
+        }
+        // Back on the menu of pages (or its Back item) closes the menu; so does quitting.
+        if left.is_some() {
             self.close();
         }
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -768,8 +792,8 @@ struct Scene<'a> {
 
 /// One frame of the menu: the launcher's settings screen over the darkened game, laid out as
 /// in the launcher's window (below where its title strip is), with the button hints at the
-/// foot. Returns true when the player went back out of it.
-fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, screen: &mut ScreenState) -> bool {
+/// foot. Returns how the player left it, when they did: to quit only once they said yes.
+fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, screen: &mut ScreenState) -> Option<Leave> {
     let Scene { theme, time, tabs, host, in_headset, recenter, sounds, .. } = scene;
     let rect = ctx.screen_rect();
     let s = interface_scale(rect);
@@ -779,13 +803,15 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
     // The hints show the buttons of what is played on, as the game's own prompts do.
     theme.show_prompts(sb4_input::prompts());
     let cx = Cx { theme, sounds: *sounds, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
-    let screen_nav = if screen.popup.is_some() { NavInput::default() } else { nav };
+    // Asked on an earlier frame: the press that chose Quit Game does not answer it as well.
+    let asked_to_quit = screen.quit.is_some();
+    let screen_nav = if screen.popup.is_some() || asked_to_quit { NavInput::default() } else { nav };
     let mode_note = match (settings.vr.enabled, *in_headset) {
         (true, false) => Some("VR mode comes on the next time the game starts."),
         (false, true) => Some("VR mode goes off the next time the game starts."),
         _ => None,
     };
-    let mut back = false;
+    let mut left = None;
     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
         theme.fill(ui.painter(), rect, fade(Color32::from_rgb(2, 4, 18), DIM));
         settings::column_shade(ui.painter(), &cx, rect);
@@ -800,13 +826,14 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
                 "Recentering works while the game is running in VR."
             }
         };
-        back = settings::settings_screen(
+        left = settings::settings_screen(
             ui,
             &cx,
             &l,
             screen_nav,
             settings::Screen {
                 tabs,
+                quit: true,
                 tab: &mut screen.tab,
                 cursor: &mut screen.cursor,
                 focus: &mut screen.focus,
@@ -830,9 +857,20 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
     });
     page::draw_popup(&mut screen.popup, &mut screen.picked, ctx, &cx, rect);
     settings::draw_capture(&mut screen.capture, ctx, &cx, rect);
+    if left == Some(Leave::Quit) {
+        screen.quit = Some(1);
+        left = None;
+    } else if asked_to_quit && let Some(focus) = &mut screen.quit {
+        let lines = ["What you did since the game last saved is lost.".to_string()];
+        match settings::question(ctx, &cx, rect, "quit", "Quit the game?", &lines, ["Quit Game", "Keep Playing"], focus) {
+            Some(true) => left = Some(Leave::Quit),
+            Some(false) => screen.quit = None,
+            None => {}
+        }
+    }
     page::draw_toast(ctx, &cx, &mut screen.toast);
     screen.last_hovered = cx.hovered.get();
-    back
+    left
 }
 
 #[cfg(test)]
@@ -921,7 +959,7 @@ mod tests {
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.cursor), (Tab::Display, Focus::Menu, 0));
-        // Down the menu: every page in turn, then Back, and round to the first; never VR.
+        // Down the menu: every page in turn, then Back and Quit Game, and round to the first; never VR.
         let mut seen = vec![menu.screen.tab];
         for _ in 0..3 {
             press(&mut menu, DOWN, &mut at, &current);
@@ -930,6 +968,8 @@ mod tests {
         assert_eq!(seen, [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls]);
         press(&mut menu, DOWN, &mut at, &current);
         assert_eq!((menu.screen.cursor, menu.screen.tab), (4, Tab::Controls), "on Back, the last page stays up");
+        press(&mut menu, DOWN, &mut at, &current);
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (5, Tab::Controls), "then Quit Game");
         press(&mut menu, DOWN, &mut at, &current);
         assert_eq!((menu.screen.cursor, menu.screen.tab), (0, Tab::Display));
         // The headset's menu has the VR page as well.
@@ -972,7 +1012,9 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(menu.screen.focus, Focus::Panel, "Right moves into the page");
+        assert_eq!(menu.screen.focus, Focus::Menu, "Right stays on the menu");
+        press(&mut menu, ACCEPT, &mut at, &current);
+        assert_eq!(menu.screen.focus, Focus::Panel, "Select moves into the page");
         press(&mut menu, BACK, &mut at, &current);
         assert!(menu.is_open());
         assert_eq!(menu.screen.focus, Focus::Menu, "B goes back to the menu of pages");
@@ -984,12 +1026,62 @@ mod tests {
         press(&mut menu, DOWN, &mut at, &current);
         press(&mut menu, UP, &mut at, &current);
         press(&mut menu, UP, &mut at, &current);
-        assert_eq!(menu.screen.cursor, 4, "Up from the first page wraps to Back");
-        press(&mut menu, ACCEPT, &mut at, &current);
-        assert!(!menu.is_open());
+        press(&mut menu, UP, &mut at, &current);
+        assert_eq!(menu.screen.cursor, 4, "Up from the first page wraps to Quit Game, with Back above it");
+        let update = press(&mut menu, ACCEPT, &mut at, &current);
+        assert!(!menu.is_open() && !update.effects.contains(&Effect::Quit));
         menu.screen.tab = Tab::Audio;
         open(&mut menu, &mut at, &current);
         assert_eq!((menu.screen.tab, menu.screen.cursor, menu.screen.focus), (Tab::Audio, 2, Focus::Menu));
+    }
+
+    /// Quit Game is last, in the window and in a headset. It asks first, on "Keep Playing", and
+    /// ends the game only on a yes.
+    #[test]
+    fn quit_game_asks_and_then_ends_the_game() {
+        for headset in [false, true] {
+            let mut menu = menu(headset, if headset { "quit-vr" } else { "quit" });
+            let current = Settings::default();
+            let mut at = Instant::now();
+            open(&mut menu, &mut at, &current);
+            if headset {
+                press(&mut menu, BACK, &mut at, &current);
+            }
+            let last = menu.tabs().len() + 1;
+            while menu.screen.cursor != last {
+                press(&mut menu, DOWN, &mut at, &current);
+            }
+            let quits = |update: &Update| update.effects.contains(&Effect::Quit);
+            let update = press(&mut menu, ACCEPT, &mut at, &current);
+            assert!(!quits(&update) && menu.is_open());
+            assert_eq!(menu.screen.quit, Some(1), "asked, on the button that does not quit");
+            // No, both ways: the menu is still there, on Quit Game.
+            for no in [ACCEPT, BACK] {
+                menu.screen.quit = Some(1);
+                assert!(!quits(&press(&mut menu, no, &mut at, &current)));
+                assert!(menu.is_open() && menu.screen.quit.is_none());
+                assert_eq!(menu.screen.cursor, last);
+            }
+            // Closed while it asks (F2), it does not ask when it opens again.
+            press(&mut menu, ACCEPT, &mut at, &current);
+            assert!(menu.screen.quit.is_some());
+            menu.toggle(&current);
+            assert!(menu.screen.quit.is_none());
+            open(&mut menu, &mut at, &current);
+            assert!(menu.screen.quit.is_none());
+            if headset {
+                press(&mut menu, BACK, &mut at, &current);
+            }
+            while menu.screen.cursor != last {
+                press(&mut menu, DOWN, &mut at, &current);
+            }
+            press(&mut menu, ACCEPT, &mut at, &current);
+            press(&mut menu, LEFT, &mut at, &current);
+            assert_eq!(menu.screen.quit, Some(0));
+            let update = press(&mut menu, ACCEPT, &mut at, &current);
+            assert!(quits(&update), "{:?}", update.effects);
+            assert!(!menu.is_open());
+        }
     }
 
     #[test]
@@ -999,7 +1091,7 @@ mod tests {
         let mut at = Instant::now();
         menu.start_on(Tab::Audio);
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row), (Tab::Audio, Focus::Panel, 0));
         let update = press(&mut menu, LEFT, &mut at, &current);
         assert!((changes(&update)[0].1.audio.master_volume - 0.95).abs() < 1e-4);
@@ -1050,13 +1142,57 @@ mod tests {
     }
 
     #[test]
+    fn popping_up_makes_the_games_pause_sound_however_it_is_opened() {
+        let mut menu = menu(false, "open-sound");
+        let current = Settings::default();
+        let heard = Heard::default();
+        // The test game has no sound bank, so no pause sound of its own: one stands in.
+        let Look::Ready(theme) = &mut menu.look else { unreachable!() };
+        let mut pop = theme.sounds.play.clone().expect("the test game has the four sounds");
+        pop.source = "pop".into();
+        theme.sounds.open = Some(pop);
+        let mut at = Instant::now();
+        let mut look = |menu: &mut SettingsMenu, nav: Nav, after: u64| {
+            at += Duration::from_millis(after);
+            menu.update(nav, at, &World { sounds: &heard, ..world(&current) });
+        };
+        let pops = || heard.0.borrow().iter().filter(|(source, level)| source == "pop" && *level == 0.42).count();
+        // Toggled from outside (the F2 key): heard at the next look, once, and closing is silent.
+        look(&mut menu, NONE, 20);
+        assert!(heard.0.borrow().is_empty());
+        menu.toggle(&current);
+        look(&mut menu, NONE, 20);
+        look(&mut menu, NONE, 20);
+        assert_eq!((pops(), heard.0.borrow().len()), (1, 1));
+        // Still open once the sound's own gap is over: it does not play again.
+        std::thread::sleep(Duration::from_millis(450));
+        look(&mut menu, NONE, 20);
+        assert_eq!((pops(), heard.0.borrow().len()), (1, 1));
+        menu.toggle(&current);
+        look(&mut menu, NONE, 20);
+        assert_eq!((menu.is_open(), heard.0.borrow().len()), (false, 1));
+        // Both sticks held (a gamepad, or a headset's controllers): heard when it opens. The
+        // same sound does not play twice within its gap, which runs on the real clock.
+        std::thread::sleep(Duration::from_millis(450));
+        let both = Nav { both_sticks: true, ..NONE };
+        look(&mut menu, both, 20);
+        assert_eq!(pops(), 1);
+        look(&mut menu, both, CHORD_HOLD.as_millis() as u64 + 20);
+        assert!(menu.is_open());
+        assert_eq!(pops(), 2);
+        std::thread::sleep(Duration::from_millis(450));
+        look(&mut menu, NONE, 20);
+        assert_eq!(pops(), 2);
+    }
+
+    #[test]
     fn the_audio_page_has_no_sound_test_in_the_game() {
         let mut menu = menu(false, "audio-rows");
         let current = Settings::default();
         let mut at = Instant::now();
         menu.start_on(Tab::Audio);
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         // Master, music and effects volume, the output device, the launcher's music and the
         // page's reset: the launcher's fourth row, "Test effects" with its "Play a Sound"
         // button, is the launcher's alone.
@@ -1077,7 +1213,7 @@ mod tests {
         let mut at = Instant::now();
         menu.start_on(Tab::Controls);
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         // Past the prompt, pointer and stick rows to the first binding: its keyboard column.
         for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
@@ -1128,7 +1264,7 @@ mod tests {
         let current = Settings::default();
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         // Window mode, then the monitor's list.
         press(&mut menu, DOWN, &mut at, &current);
         assert_eq!(menu.screen.row, 1);
@@ -1161,11 +1297,13 @@ mod tests {
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 4));
-        let update = press(&mut menu, RIGHT, &mut at, &current);
+        // The room a new settings file starts with is the list's last: left is the one before.
+        assert_eq!(VrTheme::ALL.last(), Some(&current.vr.theme));
+        let update = press(&mut menu, LEFT, &mut at, &current);
         let changed = changes(&update);
         assert_eq!(changed.len(), 1, "{:?}", update.effects);
         let themes = VrTheme::ALL;
-        assert_eq!(changed[0].1.vr.theme, themes[(themes.iter().position(|t| *t == current.vr.theme).unwrap() + 1) % themes.len()]);
+        assert_eq!(changed[0].1.vr.theme, themes[themes.len() - 2]);
         assert!(menu.screen.saved_at.is_some(), "saved, and the window says so");
     }
 
@@ -1383,17 +1521,26 @@ mod tests {
         // The first binding's keyboard button is below the page's option rows, out of sight at
         // 1280 x 720: the keys go down to its row, which scrolls it into view, and it is
         // clicked where the page then draws it.
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
         }
-        for _ in 0..30 {
-            press(&mut menu, Nav::default(), &mut at, &current);
-        }
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
         let content = page::panel_content(l.panel, 1.0);
-        let button = menu.ctx.read_response(egui::Id::new(("bind", action, 0usize))).expect("the first binding is drawn").rect;
-        // (The page is still easing the row into place: its middle is in view, which is enough.)
+        let place = |menu: &SettingsMenu| menu.ctx.read_response(egui::Id::new(("bind", action, 0usize))).expect("the first binding is drawn").rect;
+        // The page eases the row into place by the clock, so this waits for it, up to three
+        // seconds: until it is in view and has come to rest.
+        let (mut button, waiting) = (place(&menu), Instant::now());
+        loop {
+            press(&mut menu, Nav::default(), &mut at, &current);
+            std::thread::sleep(Duration::from_millis(5));
+            let now = place(&menu);
+            let rests = now == button;
+            button = now;
+            if (rests && content.contains(button.center())) || waiting.elapsed() > Duration::from_secs(3) {
+                break;
+            }
+        }
         assert!(content.contains(button.center()), "{button:?} in {content:?}");
         let p = [button.center().x, button.center().y];
         let mut effects = Vec::new();

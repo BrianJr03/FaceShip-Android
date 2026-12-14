@@ -11,8 +11,8 @@ The window has no Windows title bar: the game's picture of the player's ship, th
 name and minimize / maximize / close buttons (the game's own marks) sit straight over the sky
 at the top, with no band or line dividing them
 from the rest. Drag along the top to move the window; double-click there to maximize; drag any
-edge or corner to resize. On Windows 11 the window has rounded corners and a thin orange edge,
-the orange of the logo's "2".
+edge or corner to resize. On Windows 11 the window has rounded corners and a thin edge in
+the blue of the sky.
 
 Below it, the game's logo sits top left. A large menu in white lettering runs down the left:
 the game's white select button, with its cyan glow round it, sits under the item the pointer
@@ -30,15 +30,17 @@ movements never pile sounds up.
 
 | Screen | Menu | Panel |
 |---|---|---|
-| Home | Play, Game Files, Settings, Music, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
-| Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
+| Home | Play, Game Files, Settings, Music, Check for Updates, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
+| Game Files | Game Folder, Disc Image, Common Key, Reload Look, Import Save, Save Options, Back | The three paths with Browse and Clear, what was read from the game, and "Save data": where the save is, when it was last written, its three files and its backups (on the two save items it comes first) |
 | Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
+| Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, Back | The version installed, the state of updating, and the three settings |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
 the buttons of the device touched last (A and B, Cross and Circle, or Enter and Esc), or the
-ones the Controls page's "Show buttons of" names; "Wii" shows the game's own A and B. On Settings, Right or Select steps into the page;
+ones the Controls page's "Show buttons of" names; "Wii" shows the game's own A and B. On
+Settings, Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
 
@@ -54,7 +56,8 @@ F2 in the game (or both sticks held a moment) opens this same Settings screen ov
 the menu of pages, the open page in its window and the key hints are drawn by the same code
 (`crates/look/src/settings.rs`), from the same game files, so it looks and works as it does
 here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
-the game is played in a headset.
+the game is played in a headset. Under Back it also has Quit Game, which asks first and then
+ends the game, back to the launcher.
 
 It sounds the same too: the tick, select and back sounds are these same sounds of the game,
 at the same levels, played over the game's own sound at the effects volume. Only the Audio
@@ -70,7 +73,7 @@ textures apply the next time the game starts, and say so under the option in the
 
 In the game the music volume acts on what the game itself plays as music (its sequenced and
 streamed tracks and its jingles, and the title screen's tune) and the effects volume on every
-other sound, voices and ambience included; each is multiplied by the master volume, as here.
+other sound, voices, ambience and the Wii Remote's own sounds included; each is multiplied by the master volume, as here.
 
 The game writes each change to the settings file at once, only the values changed. The
 launcher looks at the file once a second and takes in every page the game changed (unless
@@ -87,7 +90,7 @@ launcher starts, decoded in memory, and never copied or cached.
 |---|---|
 | All text | The game's message font (`LocalizeData/<language>/LayoutData/Font.arc`), mostly in one colour; the key hints along the bottom in a white gradient and the open Settings page's name in a gold one, each with an outline |
 | Arrows and music notes | The message font's own characters |
-| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive). For an Xbox pad, a PlayStation pad or the keyboard they are built in code on that font's own buttons, lettered with the message font (`crates/look/src/prompts.rs`): the one thing drawn rather than read, by decision, and still not stored anywhere |
+| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive). For an Xbox pad, a PlayStation pad, the keyboard or VR hand controllers they are built in code on that font's own buttons, lettered with the message font (`crates/look/src/prompts.rs`): the one thing drawn rather than read, by decision, and still not stored anywhere |
 | Title logo | The title layout (`LayoutData/TitleLogo.arc`): each picture placed where the layout file puts it |
 | Ship beside "Starship Launcher", window and taskbar icon | The game's picture of the player's ship from its credits (`ObjectData/StaffRollDecorateFaceShip.arc`); without it the icon is the squarest solid picture of the title logo, and the title strip shows the name alone |
 | Main backdrop | The world map skies of Worlds 1 to 6 and World S (`LayoutData/ResultMapBG.arc`), enlarged smoothly with a slow pan of its own (it does not follow the pointer); every 10 s another one, picked at random, fades in |
@@ -128,6 +131,112 @@ it plays from notes, such as jingles and some bosses) are left out, so the list 
 without gaps. The chosen track is remembered (`launcher.music_track`); Shuffle
 (`music_shuffle`) picks another when one ends.
 
+## Updates
+
+The Updates screen keeps the launcher and the game up to date from the project's GitHub page.
+The page is private, so GitHub's web interface answers "not found" to anyone who is not signed
+in, and the launcher never talks to GitHub itself: it asks the **git program**, which on the
+player's PC is signed in through its own credential manager (Git Credential Manager), and what
+git can reach the launcher can reach. The launcher holds no password or token and never opens a
+sign-in of its own; git is told never to ask (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`),
+so a PC where git is not signed in gets a plain message instead of a prompt. Nothing about the
+player is sent: only "which versions exist".
+
+An update cannot be a download, because the game's program holds code translated from the
+player's own disc. So an update gets the new **source** into the checkout the launcher runs from
+and **builds it on this PC** with the project's own command, from the player's own game files.
+A launcher that is not inside a checkout of the project (no `game/`, `tools/sb4` and `.git`
+above its program) says so and does not offer updating.
+
+Releases are annotated git tags `vMAJOR.MINOR.PATCH` on `main`, the tag's message being the
+release's notes (shown in the window as rows). The newest is the highest number, not the last
+tag (`v1.10.0` is above `v1.9.0`). With no tag at all the screen says that no release has been
+published yet; that is not an error.
+
+| Setting (`[updates]`) | Default | Meaning |
+|---|---|---|
+| `check_at_start` | on | Look for a new version when the launcher starts |
+| `install_by_itself` | on | Install what is found without being asked, and start the launcher again afterwards when nothing is going on |
+| `follow` | `releases` | `releases`, or `every_change` for the newest commit of `main` |
+
+**Checking** (on a thread; `git ls-remote`, then a fetch of the new release's history and notes
+that changes no file) never blocks the window. Failures are told in plain words: no network,
+git not signed in to GitHub, git not installed, GitHub too slow (45 s), this copy not in a
+checkout.
+
+**Installing** goes step by step on a thread, stopping safely at the first failure:
+
+1. It **refuses**, changing nothing, when tracked files were changed by hand, when HEAD is on a
+   branch other than `main` (a detached HEAD is accepted only exactly at a release), or when
+   there are commits that GitHub does not have. Nothing is
+   discarded, forced, reset hard or cleaned.
+2. It moves forward only (`merge --ff-only`) to the release, or to `origin/main`.
+3. It builds: `cargo build --release --locked -p sb4`, then `sb4 build <the extracted game
+   folder of the settings>` (with `--no-hd` when no HD pack is built), at a lower priority so
+   that the PC stays usable, every line of output going to `update.log` beside the settings
+   file. The window shows the step (`==> [n/N]` headings of `sb4 build`), the latest line
+   (`[hd-pack]` progress, Cargo's `Compiling`), a bar and the time taken. Cargo is found on the
+   `PATH` or in `%USERPROFILE%\.cargo\bin`.
+4. A running program's file can be renamed but not written over on Windows, so before cargo
+   links, the running launcher's program (and the copy Cargo keeps in `deps`), the game's and
+   `sb4`'s, when they run, are renamed aside (`.old`), each leaving a copy of itself in its place
+   (so a build that is broken off never leaves the launcher without a program), and put back if
+   the build fails; leftovers are deleted at the next start. The game that runs keeps running, and Play keeps starting the
+   old game program until the new one replaces it.
+5. If the build fails, `git reset --keep` returns to the commit from before (it refuses rather
+   than lose a change), the old programs come back, and the window says that the old version is
+   still there and works, with where the log is.
+6. When done, "Restart the Launcher" starts the new program with the same arguments and ends
+   the old one. With "Install by Itself" on, that happens by itself after "Restarting in 5 s"
+   (with a way to stop it), only if the game is not running and nothing is open (a list, a
+   prompt, a message, a file dialog, a held mouse button). Without the extracted game folder in
+   the settings nothing is installed by itself: the window says to choose it first.
+
+Only one update runs at a time, also across two launchers: `update.lock` beside the settings is
+made with "create new" and kept fresh by a thread of the running update (a lock not refreshed for 45 s is a
+dead launcher's and is taken over). Closing the launcher during an update asks first (Keep
+Updating by default; left and right choose Close Anyway on keys and gamepad), and closing for
+real removes the lock; the build
+is ended with it (Windows job object), and `update-state.toml` records what it was going from
+and to, so that the next start shows "Continue Update" and "Go Back" (`git reset --keep` and the
+old programs back).
+
+On Home the glass plate shows one line while an update is there, being installed or ready.
+
+`sb4-launcher --check-updates` and `sb4-launcher --install-update` do the same without a window,
+printing each step (`--settings <file>` names the settings). `--page updates --updates-state
+<name>` shows the screen in a state that is hard to reach, for screenshots.
+
+## Saves
+
+The game keeps its save in the console's internal storage as the port has it: `game/nand` in a
+checkout, else `nand` beside the game program, file
+`title/00010000/53423445/data/GameData.bin` (12,448 bytes, as on a Wii or in Dolphin) with
+`banner.bin` beside it, which the game will not take a save without. The Game Files screen shows
+that save in its "Save data" part: where it is, when it was last written, and for each of the
+three files "empty" or the stars and the date of its last save, as the game's own file select
+shows them. All of it is in `src/saves.rs`, which says how the file is laid out and checked.
+
+- **Import Save** lists Dolphin's save (found in `%APPDATA%\Dolphin Emulator` or
+  `Documents\Dolphin Emulator`, with its date and stars) and offers a file or a folder to
+  choose. A file is checked before anything is replaced: size, header, check number and the layout
+  of its blocks, and from the folder it was found in, which region's game it is from. A Wii's own
+  `data.bin` is locked with the console's keys: it is recognised, and the message says to import
+  it into Dolphin first and choose the `GameData.bin` Dolphin keeps. A save that passes is shown
+  beside the one now in place and "Replace your save?" is asked, starting on "Keep mine"; a
+  European or Japanese save says it may not work. The save that was there is always copied to a
+  dated backup first. If there was no save, the folders the game expects are made, with the
+  `banner.bin` found beside the imported save, or made from the game's own files (its title lines
+  from the system messages, the banner picture and the icon of the save).
+- **Save Options** has Back Up Save (a copy by hand in `saves` beside the settings file),
+  Restore a Backup (newest first, with date, kind and stars; the present save is backed up
+  first), Export Save (a copy where you choose), Open Save Folder and Delete Save (asks, says
+  what is lost, and keeps a backup all the same). The launcher keeps its own backups, made
+  before it changes the save, to the last 10; backups made by hand are never removed.
+- Nothing is changed while the game runs, whether the launcher started it or not: it says why
+  and to close the game first. A file is written whole or not at all (beside the old one, flushed,
+  read back, renamed over it), so a failure leaves the old save.
+
 ## Building and running
 
 ```
@@ -165,10 +274,21 @@ program is looked for beside the launcher, then in a development checkout at
 --write-icon <folder> <out.ico>
                                write the game's picture of the player's ship as an icon file
 --screenshot <file.png>        save a picture of the window, then quit
---page <name>                  open on home, files, music, settings, or a settings page:
+--page <name>                  open on home, files, music, updates, settings, or a settings page:
                                display, graphics, audio, controls
+--updates-state <name>         show the Updates screen in one state (uptodate, norelease,
+                               available, changes, checking, updating, done, failed, offline,
+                               signin, interrupted, notcheckout)
+--check-updates  --install-update
+                               look for a new version, or look and install it, without a window
 --play  --open-list <name>  --size <w>x<h>  --pointer <x>,<y>  --pointer-held
                                set up the window for a scripted screenshot
+--nand <folder>  --dolphin <folder>  --save-list import|options|restore
+--import-save <file>  --own-game-only
+                               show the save screens in a screenshot: keep the save in another
+                               storage folder, look for Dolphin's save only in this user folder,
+                               open a list, import as if picked, and skip the look for game
+                               programs started elsewhere
 ```
 
 A scripted run (`--screenshot`) never opens dialogs: without a usable game folder it prints
@@ -201,6 +321,7 @@ hover = "SE_SY_CURSOR_1"       # a sound effect, by the game's own name for it
 select = "SE_SY_DECIDE_1"
 back = "SE_SY_CANCEL_1"
 play = "SE_SY_TITLE_BUTTON_A"
+open = "SE_SY_PAUSE_ON"        # the settings menu popping up over the game (the game only)
 ```
 
 ## Code map
@@ -215,10 +336,12 @@ play = "SE_SY_TITLE_BUTTON_A"
 | `src/ui/widgets.rs` | The menu and the controls, assembled from those |
 | `src/ui/mod.rs` | Colours, sounds and keyboard / gamepad navigation shared by every screen |
 | `crates/look/src/settings.rs` (shared with the game) | The Settings screen: its menu of pages, the Display, Graphics, Audio and Controls pages, the binding prompt, the screens' layout |
-| `crates/look/src/prompts.rs` (shared with the game) | The button prompts of Xbox pads, PlayStation pads and the keyboard and mouse, built from the game's button art and font |
+| `crates/look/src/prompts.rs` (shared with the game) | The button prompts of Xbox pads, PlayStation pads, the keyboard and mouse and VR hand controllers, built from the game's button art and font |
 | `crates/look/src/page.rs` (shared with the game) | Settings rows, drop-down lists, short messages, key hints, the VR page |
 | `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
 | `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |
+| `src/updates/` | Updating from GitHub: `logic.rs` (versions, what is new, the build's progress, programs moved aside), `git.rs` (asking GitHub through git, the refusals), `update.rs` (installing, the way back, the lock, the saved state), `screen.rs` (the Updates screen and its questions), `mod.rs` (the state and its threads) |
+| `src/saves.rs` | The game's save: its layout and checks, finding, importing, backing up, restoring, exporting and deleting it, and the lists and questions of the Game Files screen |
 | `src/state.rs` | What the screens edit: settings, focus, sky rotation, auto-save |
 | `src/app.rs` | Start-up, the borderless window and its title strip, music jobs, overlays |
 | `src/audio.rs` | Output mixing: crossfaded looping music and one-shot sound effects |

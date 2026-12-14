@@ -377,6 +377,12 @@ impl Menu {
                         vr.session.recenter();
                     }
                 }
+                // As closing the window does, once this is done: the window is in use here.
+                Effect::Quit => {
+                    if let Some((window, _)) = WINDOW.get() {
+                        unsafe { PostMessageW(window.0, WM_CLOSE, 0, 0) };
+                    }
+                }
             }
         }
         if self.unsaved.is_some() && ((was_open && !self.menu.is_open()) || now >= self.next_save) {
@@ -787,6 +793,22 @@ impl App {
             fail(format!("rendering: {e}"));
         }
         self.count_shown();
+        // Development aid: the same frame dumped again at other shares of the way to it.
+        if self.pace.fixed.is_some()
+            && let Ok(steps) = std::env::var("SB4_DUMP_STEPS")
+        {
+            for step in steps.split(',').filter_map(|s| s.trim().parse::<f32>().ok()) {
+                let pace = &mut self.pace;
+                let (Some(current), Some(before), Some(pairing)) = (pace.current.as_ref(), &pace.before, &pace.pairing) else { return };
+                self.renderer.dump_as = Some(format!("-{step:.2}"));
+                let t = if pairing.cut { 1.0 } else { step.clamp(0.0, 1.0) };
+                pairing.blend(before, current, t, &mut pace.extra, &mut pace.blocks);
+                if let Err(e) = self.renderer.render_blended(current, Some((&pace.extra, &pace.blocks)), true) {
+                    fail(format!("rendering: {e}"));
+                }
+                self.renderer.dump_as = None;
+            }
+        }
     }
 
     /// Draws a game frame as it is, and shows it if `show`.
@@ -880,7 +902,7 @@ impl App {
         }
         let views = vr.session.views(&frame)?;
         let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
-        sb4_input::vr(reading.remote);
+        sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         if reading.recenter {
             vr.session.recenter();
         }
@@ -1389,6 +1411,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
         let menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate);
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
+        let ahead = renderer.staging_ahead();
         APP.with(|app| {
             *app.borrow_mut() = Some(App {
                 renderer,
@@ -1411,6 +1434,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let mut handover = sb4_perf::Handover::default();
         let sink: FrameSink = Box::new(move |frame| {
             let target = &target;
+            ahead.want(crate::renderer::staging_bytes(&frame));
             let shown = sb4_perf::enabled() && shows(&frame);
             handover.begin();
             if tx.send(frame).is_ok() {
@@ -1495,12 +1519,13 @@ impl Display {
     }
 }
 
-/// The launcher's look: rounded corners and a one-pixel edge in its orange (the launcher's
-/// `ui::color::ORANGE`, 255 140 26). Windows before 11 ignores both and keeps its own frame.
+/// The launcher's look: rounded corners and a one-pixel edge in the blue of the title bar's sky.
+/// Windows before 11 ignores both and keeps its own frame.
 fn accent(hwnd: HWND) {
     let corner = DWMWCP_ROUND;
     // COLORREF: 0x00BBGGRR.
-    let border: u32 = 255 | 140 << 8 | 26 << 16;
+    let [r, g, b, _] = sb4_look::ui::color::WINDOW_EDGE.to_array();
+    let border = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
     // SAFETY: `hwnd` is this window's live handle; each attribute is passed with its own size.
     unsafe {
         DwmSetWindowAttribute(

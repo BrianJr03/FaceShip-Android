@@ -45,6 +45,9 @@ pub struct Options {
     pub press_play: bool,
     /// Show the screen the game's run has, with no game started (for screenshots).
     pub pretend_running: bool,
+    /// Show the Updates screen as it is in this state: uptodate, norelease, available, changes,
+    /// checking, updating, done, failed, offline, signin, interrupted, notcheckout (for screenshots).
+    pub pretend_update: Option<String>,
     /// Open the drop-down list with this name once the window is up.
     pub open_list: Option<String>,
     /// Window size in points.
@@ -53,6 +56,16 @@ pub struct Options {
     pub pointer_at: Option<(f32, f32)>,
     /// Draw it closed, as while the mouse button is held.
     pub pointer_held: bool,
+    /// Keep the game's save in this storage folder instead of where the game program keeps it.
+    pub nand: Option<PathBuf>,
+    /// Look for Dolphin's save in this user folder only.
+    pub dolphin: Option<PathBuf>,
+    /// Open this save list once the Game Files window is up: import, options or restore.
+    pub save_list: Option<String>,
+    /// Import this save as if it had been picked in the file window.
+    pub import_save: Option<PathBuf>,
+    /// Do not look for game programs started elsewhere before changing the save.
+    pub own_game_only: bool,
 }
 
 pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
@@ -160,6 +173,12 @@ pub fn run(options: Options) -> Result<(), String> {
         .unwrap_or_else(Settings::default_path);
     let first_run = !settings_path.exists();
     let mut state = State::new(settings_path);
+    if options.screenshot.is_none()
+        && let Ok(checkout) = &state.updates.checkout
+    {
+        // Programs an update left aside are put right before anything else.
+        crate::updates::update::settle_at_start(checkout, &state.updates.files);
+    }
     if first_run {
         // Start from the primary monitor's own resolution rather than a guess.
         state.use_desktop_resolution();
@@ -248,6 +267,14 @@ impl LauncherApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         round_window(cc);
         state.game_running = options.pretend_running;
+        if let Some(name) = &options.pretend_update {
+            crate::updates::pretend(&mut state.updates, name);
+        }
+        state.saves.nand = options.nand.clone();
+        state.saves.dolphin_roots = options.dolphin.clone().map(|d| vec![d]);
+        state.saves.open_list = options.save_list.clone();
+        state.saves.import_path = options.import_save.clone();
+        state.saves.own_game_only = options.own_game_only;
         if let Some((screen, tab)) = options.page {
             state.screen = screen;
             if let Some(tab) = tab {
@@ -413,6 +440,8 @@ impl LauncherApp {
             }
         }
         self.state.poll_dialog();
+        let busy = ctx.input(|i| i.pointer.any_down());
+        self.state.tick_updates(now, self.options.screenshot.is_some() || self.options.pretend_update.is_some(), busy);
 
         // Files can appear or vanish while the launcher is open; look again now and then.
         if now >= self.next_check {
@@ -484,6 +513,33 @@ impl LauncherApp {
             }
             Err(e) => self.state.show_modal(
                 "Couldn't start the game",
+                vec![e.to_string(), format!("Program: {}", exe.display())],
+            ),
+        }
+    }
+
+    /// Starts the launcher again, with the arguments it was started with, and ends this one: the
+    /// program on disk is the new one after an update.
+    fn restart(&mut self, now: f64) {
+        if self.child.is_some() {
+            self.state.show_toast("Close the game first, then restart the launcher.", now);
+            return;
+        }
+        // What is being changed is kept for the next one.
+        let _ = self.state.save();
+        let exe = self.state.updates.exe.clone();
+        let mut command = Command::new(&exe);
+        command.args(std::env::args_os().skip(1));
+        if let Some(dir) = exe.parent() {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(_) => {
+                self.state.updates.quit_confirmed = true;
+                self.state.want_quit = true;
+            }
+            Err(e) => self.state.show_modal(
+                "Couldn't restart the launcher",
                 vec![e.to_string(), format!("Program: {}", exe.display())],
             ),
         }
@@ -624,7 +680,7 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     let painter = ui.painter();
 
     // The game's picture of the player's ship beside the launcher's name.
-    let side = strip.height() * 0.86;
+    let side = strip.height() * sb4_look::settings::SHIP_SHARE;
     let ship = Rect::from_center_size(
         pos2(strip.left() + 12.0 * s + side * 0.5, strip.center().y + 1.0 * s),
         vec2(side, side),
@@ -778,7 +834,7 @@ fn wait_for_refresh() {
 #[cfg(not(windows))]
 fn wait_for_refresh() {}
 
-/// Asks Windows to round the window's corners, to draw its one-pixel edge in the logo's orange,
+/// Asks Windows to round the window's corners, to draw its one-pixel edge in the sky's blue,
 /// and to keep the window's shadow (which needs its frame reaching one pixel into the window).
 /// Elsewhere, and on Windows before 11, nothing happens and the corners stay square.
 #[cfg(windows)]
@@ -799,7 +855,7 @@ fn round_window(cc: &eframe::CreationContext<'_>) {
     };
     let hwnd = win32.hwnd.get() as HWND;
     let corner = DWMWCP_ROUND;
-    let [r, g, b, _] = color::ORANGE.to_array();
+    let [r, g, b, _] = color::WINDOW_EDGE.to_array();
     // COLORREF: 0x00BBGGRR.
     let border: u32 = r as u32 | (g as u32) << 8 | (b as u32) << 16;
     let margins = MARGINS {
@@ -866,15 +922,15 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus) -> Vec<Strin
     shown
 }
 
-/// The orange line around the window, while it is not maximised. On Windows 11 the corners are
-/// rounded by Windows, which carries the same orange round them.
+/// The blue line around the window, while it is not maximised. On Windows 11 the corners are
+/// rounded by Windows, which carries the same blue round them.
 fn window_border(ui: &egui::Ui, cx: &Cx) {
     if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
     }
     let screen = ui.ctx().screen_rect();
     let width = (2.0 * cx.s).max(1.5);
-    cx.theme.outline(ui.painter(), screen, width, color::ORANGE);
+    cx.theme.outline(ui.painter(), screen, width, color::WINDOW_EDGE);
 }
 
 /// The window's edges and corners, which resize it (while it is not maximised).
@@ -912,7 +968,7 @@ pub use sb4_look::ui::interface_scale;
 
 /// The window below the title strip: what an overlay covers, so the window can still be moved
 /// and closed while one is up.
-fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
+pub(crate) fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
     let screen = ctx.screen_rect();
     Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE_STRIP * cx.s), screen.max)
 }
@@ -920,7 +976,7 @@ fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
 /// Runs `draw` on a layer above the screens, with a catcher under it covering the window below
 /// the title strip, so clicks never reach the controls below. Returns true when the catcher
 /// itself was clicked.
-fn overlay(
+pub(crate) fn overlay(
     ctx: &egui::Context,
     cx: &Cx,
     name: &str,
@@ -937,6 +993,7 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
 
 fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     draw_popup(state, ctx, cx);
+    state.draw_update_overlays(ctx, cx);
 
     // "Press a key or button" prompt.
     sb4_look::settings::draw_capture(&mut state.capture, ctx, cx, below_title(ctx, cx));
@@ -953,6 +1010,8 @@ fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
             );
         });
     }
+
+    crate::saves::draw_overlays(state, ctx, cx);
 
     if let Some(modal) = &state.modal {
         let mut close = cx.nav.select || cx.nav.back;
@@ -1066,8 +1125,25 @@ impl eframe::App for LauncherApp {
         if std::mem::take(&mut self.state.want_show_game) {
             self.show_game(now);
         }
+        if std::mem::take(&mut self.state.updates.want_restart) {
+            self.restart(now);
+        }
+        // Closing while an update runs asks first, however it was asked for.
+        let scripted = self.options.screenshot.is_some();
+        if !scripted && ctx.input(|i| i.viewport().close_requested()) && !self.state.may_quit() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         if self.state.want_quit {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if scripted || self.state.may_quit() {
+                // An update closed on purpose leaves no lock behind, so that the next start
+                // offers to go on or go back at once.
+                if self.state.updates.updating() {
+                    let _ = std::fs::remove_file(&self.state.updates.files.lock);
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                self.state.want_quit = false;
+            }
         }
         self.handle_screenshot(ctx);
     }

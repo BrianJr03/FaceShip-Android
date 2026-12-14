@@ -91,6 +91,18 @@ fn palette_color(tlut_format: u32, v: u16) -> [u8; 4] {
     }
 }
 
+/// Writes a 4×4 block of 16-bit texels, converted with `convert`, into `dst` (RGBA8, `w` texels
+/// wide) at (`x0`, `y0`). The block must lie inside it.
+#[inline(always)]
+fn block16(dst: &mut [u8], w: usize, x0: usize, y0: usize, blk: &[u8], convert: impl Fn(u16) -> [u8; 4]) {
+    for (row, texels) in blk.chunks_exact(8).enumerate() {
+        let at = ((y0 + row) * w + x0) * 4;
+        for (out, pair) in dst[at..at + 16].chunks_exact_mut(4).zip(texels.chunks_exact(2)) {
+            out.copy_from_slice(&convert(u16::from_be_bytes([pair[0], pair[1]])));
+        }
+    }
+}
+
 /// Decodes one mip level into `out` (RGBA8, row-major). `palette` holds big-endian entries.
 pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8], tlut_format: u32, out: &mut Vec<u8>) {
     let (w, h) = (width as usize, height as usize);
@@ -108,16 +120,24 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
             [0, 0, 0, 0]
         }
     };
-    let mut put = |x: usize, y: usize, c: [u8; 4]| {
-        if x < w && y < h {
-            let i = (y * w + x) * 4;
-            dst[i..i + 4].copy_from_slice(&c);
-        }
-    };
+    macro_rules! put {
+        ($x:expr, $y:expr, $c:expr) => {{
+            let (x, y) = ($x, $y);
+            if x < w && y < h {
+                let i = (y * w + x) * 4;
+                dst[i..i + 4].copy_from_slice(&$c);
+            }
+        }};
+    }
 
     for (n, blk) in src.chunks_exact(bytes).take(blocks_x * h.div_ceil(bh)).enumerate() {
         let (x0, y0) = ((n % blocks_x) * bw, (n / blocks_x) * bh);
+        // Blocks wholly inside the picture, the usual case, are written a row at a time.
+        let whole = x0 + bw <= w && y0 + bh <= h;
         match fmt {
+            format::RGB565 if whole => block16(dst, w, x0, y0, blk, rgb565),
+            format::RGB5A3 if whole => block16(dst, w, x0, y0, blk, rgb5a3),
+            format::IA8 if whole => block16(dst, w, x0, y0, blk, ia8),
             format::I4 | format::C4 => {
                 for (i, &byte) in blk.iter().enumerate() {
                     let (x, y) = (x0 + (i % 4) * 2, y0 + i / 4);
@@ -128,27 +148,27 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
                         } else {
                             pal(nib as usize)
                         };
-                        put(x + k, y, c);
+                        put!(x + k, y, c);
                     }
                 }
             }
             format::I8 | format::C8 => {
                 for (i, &v) in blk.iter().enumerate() {
                     let c = if fmt == format::I8 { [v, v, v, v] } else { pal(v as usize) };
-                    put(x0 + i % 8, y0 + i / 8, c);
+                    put!(x0 + i % 8, y0 + i / 8, c);
                 }
             }
             format::IA4 => {
                 for (i, &v) in blk.iter().enumerate() {
                     let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
-                    put(x0 + i % 8, y0 + i / 8, [l, l, l, a]);
+                    put!(x0 + i % 8, y0 + i / 8, [l, l, l, a]);
                 }
             }
             format::RGBA8 => {
                 for i in 0..16 {
                     let (a, r) = (blk[2 * i], blk[2 * i + 1]);
                     let (g, b) = (blk[32 + 2 * i], blk[32 + 2 * i + 1]);
-                    put(x0 + i % 4, y0 + i / 4, [r, g, b, a]);
+                    put!(x0 + i % 4, y0 + i / 4, [r, g, b, a]);
                 }
             }
             format::CMPR => {
@@ -171,7 +191,7 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
                         let bits = sub[4 + row];
                         for col in 0..4 {
                             let index = (bits >> (6 - 2 * col)) & 3;
-                            put(sx + col, sy + row, colors[index as usize]);
+                            put!(sx + col, sy + row, colors[index as usize]);
                         }
                     }
                 }
@@ -187,7 +207,7 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
                         format::C14X2 => pal((v & 0x3FFF) as usize),
                         _ => [255, 0, 255, 255],
                     };
-                    put(x0 + i % 4, y0 + i / 4, c);
+                    put!(x0 + i % 4, y0 + i / 4, c);
                 }
             }
         }
@@ -362,7 +382,8 @@ pub struct TextureCache {
 
 /// Decodes every level of a texture, back to back, and finds which channels are painted.
 fn decode_levels(key: &TextureKey, data: &[u8], palette: &[u8]) -> (Vec<u8>, PaintedMips) {
-    let mut rgba = Vec::new();
+    let texels: usize = (0..key.levels).map(|l| (key.width >> l).max(1) as usize * (key.height >> l).max(1) as usize).sum();
+    let mut rgba = Vec::with_capacity(4 * texels);
     let mut offset = 0usize;
     for level in 0..key.levels {
         let (w, h) = ((key.width >> level).max(1), (key.height >> level).max(1));
@@ -559,6 +580,26 @@ mod tests {
         assert_eq!(rgb5a3(0xFFFF), [255, 255, 255, 255]);
         assert_eq!(rgb5a3(0x7F00), [255, 0, 0, 255]);
         assert_eq!(rgb5a3(0x0000), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn sixteen_bit_blocks_are_decoded_whole_or_texel_by_texel_alike() {
+        // 8×8 is two blocks across and down, all whole; 6×5 has partial blocks at its edges.
+        for (fmt, convert) in [(format::RGB565, rgb565 as fn(u16) -> [u8; 4]), (format::RGB5A3, rgb5a3), (format::IA8, ia8)] {
+            for (w, h) in [(8usize, 8usize), (6, 5)] {
+                let blocks = w.div_ceil(4) * h.div_ceil(4);
+                let src: Vec<u8> = (0..blocks * 32).map(|i| (i as u32).wrapping_mul(2654435761).to_le_bytes()[2]).collect();
+                let mut out = Vec::new();
+                decode_level(fmt, w as u32, h as u32, &src, &[], 0, &mut out);
+                for y in 0..h {
+                    for x in 0..w {
+                        let at = ((y / 4) * w.div_ceil(4) + x / 4) * 32 + ((y % 4) * 4 + x % 4) * 2;
+                        let expected = convert(u16::from_be_bytes([src[at], src[at + 1]]));
+                        assert_eq!(out[(y * w + x) * 4..(y * w + x) * 4 + 4], expected, "format {fmt} {w}x{h} at {x},{y}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

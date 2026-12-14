@@ -243,24 +243,24 @@ impl Geometry {
     }
 }
 
-/// The frame-rate counter: gold numerals and "FPS" in the game's lettering, at the top centre.
+/// The frame-rate counter: gold numerals and "FPS" in the game's lettering, in the top left
+/// corner: above the place the game's star counter has there, so it is small.
 pub fn fps_counter(art: &Art, view: &View, fps: f32) -> Vec<Instance> {
     let mut q = Quads::new(art);
-    let [px0, py0, px1, py1] = view.picture;
+    let [px0, py0, _, py1] = view.picture;
     let k = (py1 - py0) / 720.0;
     let digits = &art.numbers;
     let label = &art.title;
-    let ns = 0.95 * k;
+    let ns = 0.62 * k;
     // The label is smaller than the numerals and shares their baseline.
     let ls = ns * 0.58;
     let shown = format!("{}", fps.round().clamp(0.0, 99_999.0) as u32);
-    let field = 3.0 * digits.digit_advance * ns;
+    // Room for three digits, so that the label stays put between one and 999; more push it along.
+    let field = shown.len().max(3) as f32 * digits.digit_advance * ns;
     let gap = 0.32 * digits.digit_advance * ns;
-    let label_width = text_width(label, "FPS", ls, false);
-    let total = field + gap + label_width;
-    let x = ((px0 + px1) / 2.0 - total / 2.0).round();
-    let y = py0 + 0.03 * (py1 - py0);
-    let shadow = 2.6 * k;
+    let x = (px0 + 0.012 * (py1 - py0)).round();
+    let y = (py0 + 0.008 * (py1 - py0)).round();
+    let shadow = 1.8 * k;
     for (dx, dy, white, black) in [(shadow, shadow, [0, 0, 0, 120], [0, 0, 0, 120]), (0.0, 0.0, [255; 4], BLACK)] {
         let digits_width = text_width(digits, &shown, ns, true);
         q.text(digits, &shown, x + field - digits_width + dx, y + dy, ns, Align::Left, white, black, true);
@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fps_counter_sits_at_the_top_centre_and_keeps_its_place() {
+    fn the_fps_counter_sits_in_the_top_left_corner_and_keeps_its_place() {
         let art = fake_art();
         for (w, h) in [(1280.0, 720.0), (3440.0, 1440.0)] {
             let v = view(w, h);
@@ -567,10 +567,11 @@ mod tests {
                 let x1 = q.iter().map(|i| i.rect[2]).fold(0.0f32, f32::max);
                 let label_right = q.iter().filter(|i| i.white == [255; 4] || i.white[3] == 255).map(|i| i.rect[2]).fold(0.0f32, f32::max);
                 spans.push((x1, label_right));
-                assert!(q.iter().all(|i| i.rect[1] >= 0.0 && i.rect[3] < h * 0.15), "{w}x{h}: {fps}");
-                assert!(q.iter().all(|i| i.rect[0] > w * 0.3 && i.rect[2] < w * 0.7));
+                assert!(q.iter().all(|i| i.rect[1] >= 0.0 && i.rect[3] < h * 0.1), "{w}x{h}: {fps}");
+                assert!(q.iter().all(|i| i.rect[0] >= 0.0 && i.rect[2] < w * 0.2), "{w}x{h}: {fps}");
             }
-            assert!(spans.windows(2).all(|p| p[0] == p[1]), "the label moves with the number: {spans:?}");
+            assert!(spans[..3].windows(2).all(|p| p[0] == p[1]), "the label moves with the number: {spans:?}");
+            assert!(spans[3] > spans[2], "a fourth digit has room of its own: {spans:?}");
         }
     }
 

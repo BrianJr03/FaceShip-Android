@@ -7,6 +7,7 @@ description = "VR through OpenXR: finds the headset's runtime, and makes the ses
 
 [dependencies]
 sb4-input = { path = "../input" }
+sb4-settings = { path = "../settings" }
 # The runtime is loaded by this crate itself (see `loader`), so not by the openxr crate.
 openxr = { version = "0.23", default-features = false }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }

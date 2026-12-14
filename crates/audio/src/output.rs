@@ -13,6 +13,7 @@
 
 use crate::oneshot::{MAX_VOICES, OneShot, OneShots};
 use crate::resample::{Frame, Resampler};
+use crate::speaker::Speaker;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -183,6 +184,8 @@ impl Feeder {
 
 pub(crate) struct Shared {
     pub queue: Mutex<Queue>,
+    /// What the game sends to the Wii Remote's speaker (see [`Output::push_speaker`]).
+    pub speaker: Mutex<Speaker>,
     pub stop: AtomicBool,
     /// The gain wanted now, as an `f32`'s bits (see [`Output::set_volume`]).
     pub volume: AtomicU32,
@@ -193,6 +196,13 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Drops everything waiting to be played: the game's sound, the remote's and the sounds over them.
+    pub fn drop_waiting(&self) {
+        self.queue.lock().unwrap().frames.clear();
+        self.sounds.lock().unwrap().clear();
+        self.speaker.lock().unwrap().clear();
+    }
+
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
@@ -228,6 +238,7 @@ impl Output {
     pub fn open(settings: &Settings) -> Result<Output, String> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
+            speaker: Mutex::new(Speaker::default()),
             stop: AtomicBool::new(false),
             volume: AtomicU32::new(gain(settings.volume).to_bits()),
             effects: AtomicU32::new(gain(settings.effects).to_bits()),
@@ -277,6 +288,24 @@ impl Output {
     /// Queues stereo samples (left, right) at `rate` frames per second.
     pub fn push(&self, samples: &[[i16; 2]], rate: u32) {
         self.shared.queue.lock().unwrap().push(samples, rate);
+    }
+
+    /// Queues what the game sends to the Wii Remote's speaker: mono samples at `rate` a
+    /// second, each times `gain` (the remote's own volume). They are played centred, along
+    /// with the game's sound, at the effects volume times the volume.
+    pub fn push_speaker(&self, samples: &[i16], rate: u32, gain: f32) {
+        self.shared.speaker.lock().unwrap().push(samples, rate, gain);
+    }
+
+    /// How many of the remote's samples are queued, not yet played.
+    pub fn speaker_backlog(&self) -> usize {
+        self.shared.speaker.lock().unwrap().backlog()
+    }
+
+    /// Stops the remote's sound (its speaker was switched off or muted); what had already been
+    /// taken in plays out, a few milliseconds of it.
+    pub fn clear_speaker(&self) {
+        self.shared.speaker.lock().unwrap().clear();
     }
 }
 

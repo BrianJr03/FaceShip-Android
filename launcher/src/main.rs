@@ -29,16 +29,32 @@ sb4-launcher [options]: the Starship launcher
                                  as a Windows icon; saved as game/app/icon.ico it becomes the
                                  game program's icon the next time the game is built
 
+  --check-updates                ask GitHub (through git) for a new version and say what was found
+  --install-update               the same, and then install it as the Updates screen does: get the
+                                 new source into this checkout and build it with `sb4 build`,
+                                 printing each step (needs the extracted game folder in the settings)
+
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
-  --page <name>                  open on a screen: home, files, music, settings, or a settings
-                                 page: display, graphics, audio, controls, vr; or playing, the
-                                 screen shown while the game runs (without starting it)
+  --page <name>                  open on a screen: home, files, music, updates, settings, or a
+                                 settings page: display, graphics, audio, controls, vr; or
+                                 playing, the screen shown while the game runs (without
+                                 starting it)
+  --updates-state <name>         show the Updates screen in a state that is hard to reach:
+                                 uptodate, norelease, available, changes, checking, updating,
+                                 done, failed, offline, signin, interrupted, notcheckout
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
   --pointer <x>,<y>              draw the pointer at this position
   --pointer-held                 draw it closed, as while the mouse button is held
+  --nand <folder>                keep the game's save in this storage folder
+  --dolphin <folder>             look for Dolphin's save in this user folder only
+  --save-list <name>             open a save list on the Game Files screen: import, options,
+                                 restore
+  --import-save <file>           import this save as if it had been picked
+  --own-game-only                before changing the save, do not look for game programs that
+                                 were started elsewhere
 ";
 
 /// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
@@ -65,6 +81,7 @@ fn game_dir(folder: &str) -> Result<GameDir, String> {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut options = Options::default();
+    let mut update_run = None;
     let mut i = 0;
     let value = |i: &mut usize, name: &str| -> Result<String, String> {
         *i += 1;
@@ -96,9 +113,16 @@ fn run() -> Result<(), String> {
                     );
                 }
             }
+            "--updates-state" => options.pretend_update = Some(value(&mut i, "--updates-state")?),
+            flag @ ("--check-updates" | "--install-update") => update_run = Some(flag == "--install-update"),
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,
             "--open-list" => options.open_list = Some(value(&mut i, "--open-list")?),
+            "--nand" => options.nand = Some(PathBuf::from(value(&mut i, "--nand")?)),
+            "--dolphin" => options.dolphin = Some(PathBuf::from(value(&mut i, "--dolphin")?)),
+            "--own-game-only" => options.own_game_only = true,
+            "--save-list" => options.save_list = Some(value(&mut i, "--save-list")?),
+            "--import-save" => options.import_save = Some(PathBuf::from(value(&mut i, "--import-save")?)),
             "--size" => {
                 let text = value(&mut i, "--size")?;
                 let parsed = text
@@ -171,6 +195,11 @@ fn run() -> Result<(), String> {
             other => return Err(format!("unknown option `{other}`\n\n{USAGE}")),
         }
         i += 1;
+    }
+    if let Some(install) = update_run {
+        attach_console();
+        let settings = options.settings_path.clone().unwrap_or_else(sb4_settings::Settings::default_path);
+        std::process::exit(sb4_launcher::updates::run_from_command_line(&settings, install));
     }
     if options.screenshot.is_some() {
         attach_console();

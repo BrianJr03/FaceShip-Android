@@ -21,6 +21,7 @@ mod stats;
 mod titlebar;
 #[cfg(windows)]
 mod vr;
+mod watch;
 #[cfg(windows)]
 mod window;
 

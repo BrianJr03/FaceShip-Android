@@ -89,6 +89,9 @@ pub struct RenderState {
     pub cutout: bool,
 }
 
+/// Ids of framebuffer copies have this bit set, apart from the texture cache's.
+pub const COPY_ID: u64 = 1 << 63;
+
 /// A texture bound to one of the eight texture units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextureBinding {

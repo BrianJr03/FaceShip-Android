@@ -1,5 +1,5 @@
-//! Which device the player is using: the keyboard and mouse, or a gamepad of some kind. The
-//! game's button prompts follow it.
+//! Which device the player is using: the keyboard and mouse, a gamepad of some kind, or a VR
+//! headset's hand controllers. The game's button prompts follow it.
 //!
 //! The device in use is the one touched last. A touch is something done on purpose: a key or
 //! mouse button, a gamepad button or trigger, a stick pushed half way. Moving the mouse is not
@@ -8,7 +8,7 @@
 //! takes over only once the one in use has been left alone for a moment.
 
 use crate::Connected;
-use sb4_settings::{Device, PadKind};
+use sb4_settings::{Device, PadKind, VrPad};
 
 /// How long the device in use must have been left alone before another takes over, in
 /// seconds. Putting one down and picking up another takes longer.
@@ -24,11 +24,14 @@ pub struct Tracker {
     guessed: bool,
     /// The gamepad touched last: its kind and name.
     pad: Option<(PadKind, String)>,
+    /// A headset's hand controllers, while they are there: their kind, and whether one is
+    /// being touched (see [`Tracker::hands`]).
+    hands: Option<(VrPad, bool)>,
 }
 
 impl Default for Tracker {
     fn default() -> Self {
-        Self { device: Device::KeyboardMouse, touched: f64::NEG_INFINITY, guessed: true, pad: None }
+        Self { device: Device::KeyboardMouse, touched: f64::NEG_INFINITY, guessed: true, pad: None, hands: None }
     }
 }
 
@@ -68,9 +71,13 @@ impl Tracker {
         } else if !self.pad.as_ref().is_some_and(|(_, name)| pads.iter().any(|c| &c.name == name)) {
             self.pad = pads.first().map(|c| (c.kind, c.name.clone()));
         }
-        // Before anything is touched, a connected gamepad is taken to be what will be played on.
+        // Before anything is touched, a headset's hand controllers are taken to be what will be
+        // played on, and without a headset a connected gamepad.
         if self.guessed {
-            self.device = pads.first().map_or(Device::KeyboardMouse, |c| Device::Gamepad(c.kind));
+            self.device = match self.hands {
+                Some((kind, _)) => Device::Vr(kind),
+                None => pads.first().map_or(Device::KeyboardMouse, |c| Device::Gamepad(c.kind)),
+            };
         }
         // A gamepad that is gone cannot be the one in use.
         if matches!(self.device, Device::Gamepad(_)) && pads.is_empty() {
@@ -84,6 +91,7 @@ impl Tracker {
         let touching = |device: Device| match device {
             Device::KeyboardMouse => keyboard,
             Device::Gamepad(kind) => pads.iter().any(|c| c.kind == kind && c.pad.in_use()),
+            Device::Vr(_) => self.hands.is_some_and(|(_, touched)| touched),
         };
         if touching(self.device) {
             self.touched = now;
@@ -98,6 +106,27 @@ impl Tracker {
                 self.device = other;
                 self.touched = now;
                 self.guessed = false;
+            }
+        }
+        self.device != before
+    }
+
+    /// Takes in a headset's hand controllers at `now`: their kind and whether one is being
+    /// touched (a button, a trigger, a stick pushed half way, a swing), or `None` while there
+    /// are none (no headset, or the controllers are asleep). They take over as any device
+    /// does, once the one in use has been left alone for a moment, and stay the device in use
+    /// while asleep until another is touched. Returns true when the device in use changed.
+    pub fn hands(&mut self, now: f64, hands: Option<(VrPad, bool)>) -> bool {
+        let before = self.device;
+        self.hands = hands;
+        if let Some((kind, touched)) = hands {
+            let in_use = matches!(self.device, Device::Vr(_));
+            if in_use || self.guessed || (touched && now - self.touched >= HANDOVER) {
+                self.device = Device::Vr(kind);
+                if touched {
+                    self.touched = now;
+                    self.guessed = false;
+                }
             }
         }
         self.device != before
@@ -119,6 +148,45 @@ mod tests {
 
     const XBOX: Device = Device::Gamepad(PadKind::Xbox);
     const PLAYSTATION: Device = Device::Gamepad(PadKind::PlayStation);
+
+    #[test]
+    fn a_headsets_controllers_are_the_first_guess_and_hand_over_like_any_device() {
+        let mut t = Tracker::default();
+        let touch = Some((VrPad::Touch, false));
+        // In a headset, its controllers are what will be played on, whatever else is connected.
+        assert!(t.hands(0.0, touch));
+        t.update(0.0, false, &[pad(PadKind::Xbox, false)]);
+        assert_eq!(t.device(), Device::Vr(VrPad::Touch));
+        // The runtime names another kind: the prompts follow at once.
+        t.hands(0.1, Some((VrPad::Index, false)));
+        assert_eq!(t.device(), Device::Vr(VrPad::Index));
+        // A gamepad picked up before a controller was touched takes over.
+        t.update(0.2, false, &[pad(PadKind::Xbox, true)]);
+        assert_eq!(t.device(), XBOX);
+        // A controller touched while the gamepad is still in use waits its moment.
+        t.hands(0.3, Some((VrPad::Index, true)));
+        assert_eq!(t.device(), XBOX);
+        t.update(0.3, false, &[pad(PadKind::Xbox, false)]);
+        t.hands(0.2 + HANDOVER, Some((VrPad::Index, true)));
+        assert_eq!(t.device(), Device::Vr(VrPad::Index));
+        // Held, it keeps the keyboard out; left alone, the keyboard takes over.
+        t.hands(5.0, Some((VrPad::Index, true)));
+        t.update(5.0, true, &[]);
+        assert_eq!(t.device(), Device::Vr(VrPad::Index));
+        t.hands(5.1, Some((VrPad::Index, false)));
+        t.update(5.0 + HANDOVER, true, &[]);
+        assert_eq!(t.device(), Device::KeyboardMouse);
+        // Controllers that fall asleep stay the device in use until another is touched.
+        t.hands(8.0, Some((VrPad::Index, true)));
+        assert_eq!(t.device(), Device::Vr(VrPad::Index));
+        t.hands(8.1, None);
+        t.update(9.5, false, &[]);
+        assert_eq!(t.device(), Device::Vr(VrPad::Index));
+        t.update(9.6, true, &[]);
+        assert_eq!(t.device(), Device::KeyboardMouse);
+        // Without a headset nothing changes.
+        assert!(!t.hands(10.0, None));
+    }
 
     #[test]
     fn the_first_guess_is_a_connected_gamepad() {

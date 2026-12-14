@@ -19,6 +19,7 @@
 //! select = "SE_SY_DECIDE_1"
 //! back = "SE_SY_CANCEL_1"
 //! play = "B64kawa_20.aw#18"     # or one raw wave: file name and index
+//! open = "SE_SY_PAUSE_ON"       # a menu popping up over the game
 //! ```
 
 use crate::formats::archive::Archive;
@@ -54,6 +55,7 @@ pub struct SoundOverrides {
     pub select: Option<String>,
     pub back: Option<String>,
     pub play: Option<String>,
+    pub open: Option<String>,
 }
 
 impl ThemeOverrides {
@@ -99,11 +101,13 @@ pub struct SoundSet {
     pub select: Option<Sound>,
     pub back: Option<Sound>,
     pub play: Option<Sound>,
+    /// A menu popping up over the game: the game's own sound for its pause menu appearing.
+    pub open: Option<Sound>,
 }
 
 impl SoundSet {
     pub fn count(&self) -> usize {
-        [&self.hover, &self.select, &self.back, &self.play]
+        [&self.hover, &self.select, &self.back, &self.play, &self.open]
             .iter()
             .filter(|s| s.is_some())
             .count()
@@ -1159,6 +1163,11 @@ const PLAY_EFFECTS: [&str; 4] = [
     "SE_SY_DECIDE_1",
 ];
 
+/// A menu popping up over the game: the sound of the game's own pause menu appearing. Nothing
+/// else stands in for it: a menu that opens silently is better than one that opens with the
+/// sound of something being chosen.
+const OPEN_EFFECTS: [&str; 1] = ["SE_SY_PAUSE_ON"];
+
 /// Where an `.aw` file is on disk.
 fn aw_path(game: &GameDir, aw_name: &str) -> Option<String> {
     ["AudioRes/Waves", "AudioRes/Banks", "AudioRes"]
@@ -1257,6 +1266,7 @@ fn pick_sounds(game: &GameDir, groups: &[WaveGroup]) -> SoundSet {
         select: decode_sound(game, group, at(0.35)),
         back: decode_sound(game, group, at(0.6)),
         play: decode_sound(game, group, at(1.0)),
+        open: None,
     }
 }
 
@@ -1391,6 +1401,7 @@ fn load_sounds(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAss
         select: effect(&SELECT_EFFECTS),
         back: effect(&BACK_EFFECTS),
         play: effect(&PLAY_EFFECTS),
+        open: effect(&OPEN_EFFECTS),
     };
     if sounds.count() == 0 {
         sounds = pick_sounds(game, &groups);
@@ -1406,6 +1417,7 @@ fn load_sounds(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAss
         select: chosen(&overrides.sounds.select, sounds.select),
         back: chosen(&overrides.sounds.back, sounds.back),
         play: chosen(&overrides.sounds.play, sounds.play),
+        open: chosen(&overrides.sounds.open, sounds.open),
     };
     if sounds.count() == 0 {
         assets.notes.push(format!(
@@ -1418,6 +1430,7 @@ fn load_sounds(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAss
             ("select", &sounds.select),
             ("back", &sounds.back),
             ("play", &sounds.play),
+            ("open", &sounds.open),
         ] {
             if let Some(sound) = sound {
                 assets

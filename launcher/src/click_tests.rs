@@ -206,7 +206,7 @@ fn home_menu_opens_the_right_screens() {
     let home = |i: usize| Id::new("home_menu").with(i);
     h.click(home(1));
     assert_eq!(h.state.screen, Screen::Files);
-    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("files_menu").with(6usize));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(2));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
@@ -217,10 +217,15 @@ fn home_menu_opens_the_right_screens() {
     assert_eq!(h.state.screen, Screen::Music);
     h.click(Id::new("music_menu").with(2usize));
     assert_eq!(h.state.screen, Screen::Home);
+    h.click(home(4));
+    assert_eq!(h.state.screen, Screen::Updates);
+    // Back is the last line of the Updates menu: Check, Update Now, the three settings, Back.
+    h.click(Id::new("updates_menu").with(5usize));
+    assert_eq!(h.state.screen, Screen::Home);
     assert!(!h.state.want_play);
     h.click(home(0));
     assert!(h.state.want_play);
-    h.click(home(4));
+    h.click(home(5));
     assert!(h.state.want_quit);
 }
 
@@ -263,10 +268,174 @@ fn the_keys_move_through_menus_and_pages() {
     assert_eq!(h.state.screen, Screen::Home);
     // On Home, Escape goes to Quit, and Escape on Quit quits.
     h.key(Key::Escape);
-    assert_eq!(h.state.cursors[0], 4);
+    assert_eq!(h.state.cursors[0], 5);
     assert!(!h.state.want_quit);
     h.key(Key::Escape);
     assert!(h.state.want_quit);
+}
+
+/// A harness on the Updates screen, in a made-up state that never talks to GitHub.
+fn updates_harness(name: &str, state: &str) -> Harness {
+    let mut h = Harness::new(name);
+    assert!(crate::updates::pretend(&mut h.state.updates, state));
+    h.click(Id::new("home_menu").with(4usize));
+    assert_eq!(h.state.screen, Screen::Updates);
+    h
+}
+
+#[test]
+fn the_updates_menu_asks_for_a_check_and_for_the_install_only_when_there_is_one() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-ask", "uptodate");
+    // Nothing new: Update Now cannot be pressed, and a check can.
+    h.click(line(1));
+    assert!(!h.state.updates.want_install);
+    h.click(line(0));
+    assert!(h.state.updates.want_check);
+    h.state.updates.want_check = false;
+
+    // A new release: Update Now asks for the install.
+    assert!(crate::updates::pretend(&mut h.state.updates, "available"));
+    h.frame(vec![]);
+    h.click(line(1));
+    assert!(h.state.updates.want_install);
+    h.state.updates.want_install = false;
+    assert!(h.state.updates.available());
+
+    // While it checks or installs, neither can be asked for again.
+    assert!(crate::updates::pretend(&mut h.state.updates, "updating"));
+    h.frame(vec![]);
+    h.click(line(0));
+    h.click(line(1));
+    assert!(!h.state.updates.want_check && !h.state.updates.want_install);
+
+    // Once installed, the line is the restart.
+    assert!(crate::updates::pretend(&mut h.state.updates, "done"));
+    h.frame(vec![]);
+    h.click(line(1));
+    assert!(h.state.updates.want_restart);
+}
+
+#[test]
+fn the_updates_settings_are_changed_from_the_menu_and_saved_with_the_rest() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-settings", "available");
+    assert!(h.state.settings.updates.check_at_start && h.state.settings.updates.install_by_itself);
+    h.click(line(2));
+    assert!(!h.state.settings.updates.check_at_start);
+    h.click(line(3));
+    assert!(!h.state.settings.updates.install_by_itself);
+    assert!(h.state.dirty(), "saved by itself like every other setting");
+    // Follow goes round the two choices, and what was found for the other kind is forgotten.
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Releases);
+    h.click(line(4));
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::EveryChange);
+    assert!(matches!(h.state.updates.status, crate::updates::Status::Idle));
+    h.click(line(4));
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Releases);
+    h.state.save().unwrap();
+    let on_disk = Settings::load_from(&h.state.settings_path).unwrap();
+    assert!(!on_disk.updates.check_at_start && !on_disk.updates.install_by_itself);
+}
+
+#[test]
+fn the_updates_keys_move_through_the_menu_and_back_goes_home() {
+    let mut h = updates_harness("updates-keys", "available");
+    h.pointer_away();
+    h.key(Key::ArrowDown);
+    assert_eq!(h.state.cursors[Screen::Updates.index()], 1);
+    h.key(Key::Enter);
+    assert!(h.state.updates.want_install);
+    h.state.updates.want_install = false;
+    h.key(Key::Escape);
+    assert_eq!(h.state.screen, Screen::Home);
+}
+
+#[test]
+fn a_launcher_that_cannot_update_itself_only_says_so() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-nocheckout", "notcheckout");
+    h.click(line(0));
+    h.click(line(1));
+    assert!(!h.state.updates.want_check && !h.state.updates.want_install, "no update is offered");
+    // Every state of the window draws.
+    for name in ["uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin", "interrupted", "notcheckout"] {
+        assert!(crate::updates::pretend(&mut h.state.updates, name));
+        assert!(h.frame(vec![]) > 0, "{name}");
+    }
+}
+
+#[test]
+fn a_broken_off_update_offers_to_go_on_or_go_back() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-interrupted", "interrupted");
+    h.click(line(2));
+    assert!(h.state.updates.want_undo, "Go Back is the third line while an update is broken off");
+    h.state.updates.want_undo = false;
+    h.click(line(1));
+    assert!(h.state.updates.want_install, "Continue Update");
+}
+
+#[test]
+fn closing_during_an_update_asks_first_and_the_restart_can_be_stopped() {
+    let mut h = updates_harness("updates-ask-quit", "updating");
+    assert!(!h.state.may_quit());
+    assert!(h.state.updates.ask_quit);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    // The menu does not hear presses behind the question.
+    h.click(Id::new("updates_menu").with(5usize));
+    assert_eq!(h.state.screen, Screen::Updates);
+    h.click(Id::new("update_quit_keep"));
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit);
+    // Asked again, and meant.
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new("update_quit_leave"));
+    assert!(h.state.want_quit && h.state.updates.quit_confirmed && !h.state.updates.ask_quit);
+    h.state.want_quit = false;
+
+    // The restart that is about to happen has a way to stop it.
+    assert!(crate::updates::pretend(&mut h.state.updates, "done"));
+    h.state.updates.restart_at = Some(h.time + 5.0);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new("update_restart_stop"));
+    assert!(h.state.updates.restart_stopped && h.state.updates.restart_at.is_none());
+}
+
+#[test]
+fn the_question_about_closing_can_be_answered_with_the_keys_alone() {
+    let mut h = updates_harness("updates-quit-keys", "updating");
+    h.pointer_away();
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    // Enter keeps updating, the arrow to the right chooses Close Anyway.
+    h.key(Key::Enter);
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit);
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    h.key(Key::ArrowRight);
+    assert!(h.state.updates.quit_leave);
+    h.key(Key::ArrowLeft);
+    assert!(!h.state.updates.quit_leave);
+    h.key(Key::ArrowRight);
+    h.key(Key::Enter);
+    assert!(h.state.want_quit && h.state.updates.quit_confirmed && !h.state.updates.ask_quit);
+}
+
+#[test]
+fn home_says_when_an_update_is_there() {
+    let mut h = Harness::new("updates-home");
+    assert!(crate::updates::pretend(&mut h.state.updates, "available"));
+    assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Update v1.1.0 is available");
+    assert!(h.frame(vec![]) > 0);
+    assert!(crate::updates::pretend(&mut h.state.updates, "updating"));
+    assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Installing an update: step 4 of 8");
+    assert!(h.frame(vec![]) > 0);
+    assert!(crate::updates::pretend(&mut h.state.updates, "uptodate"));
+    assert!(h.state.updates.home_line(h.time).is_none(), "nothing to say when all is well");
 }
 
 #[test]
@@ -824,11 +993,280 @@ fn going_into_a_page_with_the_keys_changes_no_setting() {
         assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on Select");
         h.key(Key::Escape);
         assert_eq!(h.state.focus, Focus::Menu);
-        // So does Right.
-        h.key(Key::ArrowRight);
-        assert_eq!((h.state.focus, h.state.row), (Focus::Panel, 0));
-        assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on Right");
-        h.key(Key::Escape);
+        // Right and Left do nothing on the menu: neither steps in, where the other would then
+        // change the first row (the master volume, on the Audio page) instead of stepping out.
+        for key in [Key::ArrowRight, Key::ArrowLeft, Key::ArrowLeft] {
+            h.key(key);
+            assert_eq!(h.state.focus, Focus::Menu);
+            assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on {key:?}");
+        }
         h.key(Key::ArrowDown);
     }
+}
+
+/// The Game Files screen with a console storage and a Dolphin folder of its own.
+fn saves_harness(name: &str) -> (Harness, crate::saves::Place, PathBuf) {
+    use crate::saves::{Place, backups_beside};
+    let mut h = Harness::new(name);
+    let nand = h.game.join("storage");
+    let dolphin = h.game.join("dolphin");
+    h.state.saves.nand = Some(nand.clone());
+    h.state.saves.dolphin_roots = Some(vec![dolphin.clone()]);
+    h.state.saves.own_game_only = true;
+    let place = Place { nand, backups: backups_beside(&h.state.settings_path) };
+    // A console that has been played has the picture file the game keeps beside its save.
+    put(&place.data_dir().join("banner.bin"), &crate::saves::made::picture());
+    h.click(Id::new("home_menu").with(1usize));
+    assert_eq!(h.state.screen, Screen::Files);
+    (h, place, dolphin)
+}
+
+fn made_save(stars: u32, seconds: u64) -> Vec<u8> {
+    use crate::saves::made::{Made, make_save};
+    make_save([Some(Made { stars, seconds }), None, None])
+}
+
+fn put(path: &std::path::Path, bytes: &[u8]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn dolphin_file(dolphin: &std::path::Path) -> PathBuf {
+    dolphin.join("Wii/title/00010000/53423445/data/GameData.bin")
+}
+
+#[test]
+fn the_game_files_menu_has_the_save_items_and_the_window_shows_the_save() {
+    let (mut h, place, _) = saves_harness("save-menu");
+    put(&place.save_file(), &made_save(3, 1767));
+    h.frame(vec![]);
+    // The menu: the four path items, the two save items, then Back.
+    for index in 0..7usize {
+        h.rect(Id::new("files_menu").with(index));
+    }
+    // The save is read for the window: where it is, and its files.
+    h.click(Id::new("files_menu").with(4usize));
+    assert!(h.state.popup.is_some(), "Import Save opens its list");
+    h.key(Key::Escape);
+    assert!(h.state.popup.is_none());
+    assert_eq!(h.state.screen, Screen::Files);
+}
+
+#[test]
+fn importing_asks_first_and_keeps_the_old_save() {
+    use crate::saves::{BackupKind, Present, list_backups, parse, read_present};
+    let (mut h, place, dolphin) = saves_harness("save-import");
+    put(&place.save_file(), &made_save(3, 1767));
+    put(&dolphin_file(&dolphin), &made_save(40, 86_400));
+    let list_item = |i: usize| Id::new("save_import_list").with(("item", i));
+
+    // Import Save lists Dolphin's save first, by date and stars.
+    h.click(Id::new("files_menu").with(4usize));
+    let items = h.state.popup.as_ref().unwrap().items.clone();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], "From Dolphin: 2000-01-02 00:00, 40 stars");
+    assert!(items[1].contains("file") && items[2].contains("folder"));
+
+    // Picking it asks "Replace your save?" and changes nothing yet.
+    h.click(list_item(0));
+    assert!(h.state.saves.busy());
+    h.frame(vec![]);
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(3, 1767));
+    // Enter alone does not replace: the question starts on "Keep mine".
+    h.pointer_away();
+    h.key(Key::Enter);
+    assert!(!h.state.saves.busy());
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(3, 1767));
+    assert!(list_backups(&place).is_empty());
+
+    // Again, and this time say yes with the keys: Left to "Replace", Enter.
+    h.click(Id::new("files_menu").with(4usize));
+    h.click(list_item(0));
+    assert!(h.state.saves.busy());
+    h.key(Key::ArrowLeft);
+    h.key(Key::Enter);
+    assert!(!h.state.saves.busy());
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(40, 86_400));
+    assert!(matches!(read_present(&place), Present::Valid(s) if s.stars() == 40));
+    let backups = list_backups(&place);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0].kind, BackupKind::Automatic);
+    assert_eq!(parse(&std::fs::read(&backups[0].path).unwrap()).unwrap().stars(), 3);
+    assert!(h.state.toast.as_ref().unwrap().0.contains("kept in the backups"));
+
+    // Importing what is already there says so instead of asking.
+    h.click(Id::new("files_menu").with(4usize));
+    h.click(list_item(0));
+    assert_eq!(h.state.modal.as_ref().unwrap().title, "Nothing to import");
+}
+
+#[test]
+fn clicking_the_buttons_of_the_question_answers_it() {
+    use crate::saves::list_backups;
+    let (mut h, place, dolphin) = saves_harness("save-buttons");
+    put(&place.save_file(), &made_save(1, 60));
+    put(&dolphin_file(&dolphin), &made_save(2, 120));
+    let open = |h: &mut Harness| {
+        h.click(Id::new("files_menu").with(4usize));
+        h.click(Id::new("save_import_list").with(("item", 0usize)));
+    };
+    open(&mut h);
+    h.click(Id::new(("save_confirm_button", 1)));
+    assert!(!h.state.saves.busy());
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(1, 60));
+    open(&mut h);
+    h.click(Id::new(("save_confirm_button", 0)));
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(2, 120));
+    assert_eq!(list_backups(&place).len(), 1);
+}
+
+#[test]
+fn a_save_that_cannot_be_used_is_explained_and_nothing_is_replaced() {
+    let (mut h, place, dolphin) = saves_harness("save-bad");
+    put(&place.save_file(), &made_save(3, 1767));
+    // A Wii's locked data.bin.
+    let mut locked = vec![0, 0, 0xF0, 0xC0, b'B', b'k', 0, 1];
+    locked.extend(vec![7u8; 5000]);
+    let file = h.game.join("data.bin");
+    put(&file, &locked);
+    h.state.import_from(&file);
+    let modal = h.state.modal.take().unwrap();
+    assert_eq!(modal.title, "This can't be imported");
+    assert!(modal.lines.join(" ").contains("Dolphin"), "{:?}", modal.lines);
+    // A save with a wrong check number.
+    let mut bad = made_save(9, 5);
+    bad[0x900] ^= 1;
+    put(&dolphin_file(&dolphin), &bad);
+    h.state.import_from(&dolphin_file(&dolphin));
+    assert!(h.state.modal.take().unwrap().lines.join(" ").contains("damaged"));
+    assert!(!h.state.saves.busy());
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(3, 1767));
+}
+
+#[test]
+fn a_save_from_another_region_is_imported_only_after_a_warning() {
+    let (mut h, place, _) = saves_harness("save-region");
+    put(&place.save_file(), &made_save(3, 1767));
+    let europe = h.game.join("eu/title/00010000/53423450/data/GameData.bin");
+    put(&europe, &made_save(8, 600));
+    h.state.import_from(&europe);
+    let lines = h.state.saves_question_lines().unwrap();
+    assert!(lines.iter().any(|l| l.contains("European")), "{lines:?}");
+    // Somewhere that says nothing about the game's region.
+    let plain = h.game.join("elsewhere/GameData.bin");
+    put(&plain, &made_save(8, 601));
+    h.state.saves.dismiss_question();
+    h.state.import_from(&plain);
+    let lines = h.state.saves_question_lines().unwrap();
+    assert!(lines.iter().any(|l| l.contains("not known")), "{lines:?}");
+}
+
+#[test]
+fn the_save_is_not_touched_while_the_game_runs() {
+    use crate::saves::list_backups;
+    let (mut h, place, dolphin) = saves_harness("save-running");
+    put(&place.save_file(), &made_save(3, 1767));
+    put(&dolphin_file(&dolphin), &made_save(4, 90));
+    h.state.game_running = true;
+    h.state.import_from(&dolphin_file(&dolphin));
+    let modal = h.state.modal.take().unwrap();
+    assert_eq!(modal.title, "The game is running");
+    assert!(modal.lines.join(" ").contains("Close the game"));
+    assert!(!h.state.saves.busy());
+    // The question that was already up when the game started is not carried out either.
+    h.state.game_running = false;
+    h.state.import_from(&dolphin_file(&dolphin));
+    assert!(h.state.saves.busy());
+    h.state.game_running = true;
+    h.state.saves_answer(true, h.time);
+    assert_eq!(h.state.modal.take().unwrap().title, "The game is running");
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), made_save(3, 1767));
+    assert!(list_backups(&place).is_empty());
+}
+
+#[test]
+fn save_options_back_up_restore_and_delete() {
+    use crate::saves::{BackupKind, Present, list_backups, read_present};
+    let (mut h, place, _) = saves_harness("save-options");
+    let option = |i: usize| Id::new("save_options_list").with(("item", i));
+    let original = made_save(6, 3000);
+    put(&place.save_file(), &original);
+
+    // Back Up Save: a copy made by hand, with the date in its name.
+    h.click(Id::new("files_menu").with(5usize));
+    assert_eq!(h.state.popup.as_ref().unwrap().items.len(), 5);
+    h.click(option(0));
+    let backups = list_backups(&place);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0].kind, BackupKind::ByHand);
+    assert_eq!(std::fs::read(&backups[0].path).unwrap(), original);
+    assert!(h.state.toast.as_ref().unwrap().0.starts_with("Backed up your save"));
+
+    // Delete Save asks, says what is lost, and then keeps a backup all the same.
+    h.click(Id::new("files_menu").with(5usize));
+    h.click(option(4));
+    assert!(h.state.saves.busy());
+    let lines = h.state.saves_question_lines().unwrap();
+    assert!(lines.iter().any(|l| l.contains("1: 6 stars")) && lines.iter().any(|l| l.contains("backup is kept")), "{lines:?}");
+    h.click(Id::new(("save_confirm_button", 1)));
+    assert!(place.save_file().is_file(), "Cancel keeps the save");
+    h.click(Id::new("files_menu").with(5usize));
+    h.click(option(4));
+    h.click(Id::new(("save_confirm_button", 0)));
+    assert_eq!(read_present(&place), Present::Missing);
+    let backups = list_backups(&place);
+    assert_eq!(backups.len(), 2);
+    assert!(backups.iter().any(|b| b.kind == BackupKind::Automatic));
+
+    // Restore a Backup lists them newest first, by date and stars; restoring asks first. The
+    // picture file that went with the save is made again from the game's files.
+    crate::saves::made::add_banner_sources(&h.game);
+    h.state.settings.game.extracted_dir = Some(h.game.clone());
+    h.click(Id::new("files_menu").with(5usize));
+    h.click(option(1));
+    let items = h.state.popup.as_ref().unwrap().items.clone();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.contains("6 stars")), "{items:?}");
+    h.click(Id::new("save_restore_list").with(("item", 0usize)));
+    assert!(h.state.saves.busy());
+    h.click(Id::new(("save_confirm_button", 0)));
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), original);
+    assert_eq!(std::fs::read(place.data_dir().join("banner.bin")).unwrap().len(), 0x72A0);
+}
+
+#[test]
+fn there_is_nothing_to_restore_or_back_up_without_a_save() {
+    let (mut h, place, _) = saves_harness("save-none");
+    let option = |i: usize| Id::new("save_options_list").with(("item", i));
+    h.click(Id::new("files_menu").with(5usize));
+    h.click(option(1));
+    assert!(h.state.popup.is_none());
+    assert!(h.state.toast.as_ref().unwrap().0.contains("no backups"));
+    h.click(Id::new("files_menu").with(5usize));
+    h.click(option(0));
+    assert_eq!(h.state.modal.take().unwrap().title, "Couldn't back up your save");
+    h.click(Id::new("files_menu").with(5usize));
+    h.click(option(4));
+    assert_eq!(h.state.modal.take().unwrap().title, "Nothing to delete");
+    assert!(!place.save_file().exists());
+}
+
+#[test]
+fn importing_into_a_console_that_never_played_brings_the_picture_file_along() {
+    use crate::saves::{Present, read_present};
+    let (mut h, place, dolphin) = saves_harness("save-fresh");
+    std::fs::remove_dir_all(&place.nand).unwrap();
+    assert_eq!(read_present(&place), Present::Missing);
+    // Dolphin's folder has the picture file beside the save.
+    put(&dolphin_file(&dolphin), &made_save(5, 600));
+    put(&dolphin_file(&dolphin).with_file_name("banner.bin"), &crate::saves::made::picture());
+    h.click(Id::new("files_menu").with(4usize));
+    h.click(Id::new("save_import_list").with(("item", 0usize)));
+    assert!(h.state.saves.busy());
+    h.click(Id::new(("save_confirm_button", 0)));
+    assert!(matches!(read_present(&place), Present::Valid(s) if s.stars() == 5));
+    assert_eq!(std::fs::read(place.data_dir().join("banner.bin")).unwrap(), crate::saves::made::picture());
+    assert!(place.nand.join("title/00010000/53423445/content").is_dir());
+    assert!(h.state.toast.as_ref().unwrap().0.starts_with("Your save was replaced."));
+    assert!(!h.state.toast.as_ref().unwrap().0.contains("kept in the backups"), "there was nothing to keep");
 }

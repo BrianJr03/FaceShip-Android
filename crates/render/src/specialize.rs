@@ -18,7 +18,10 @@
 //! A specialised pipeline takes the driver a while to compile, so a draw uses the generic
 //! pipeline (the shader as it is, which needs no constants) until its own is ready; a few
 //! background threads compile them, those wanted most first, and the pipeline cache is kept on
-//! disk between runs. The generic ones take longest of all, and a draw cannot do without its
+//! disk between runs. While the game runs those threads share nothing with the one that draws
+//! but the device: each compiles into a pipeline cache of its own, and the caches are put
+//! together and written out only as the game ends, because a driver may hold a cache for as long
+//! as a compilation or a copy of its data takes, and whoever else needs it then stands still. The generic ones take longest of all, and a draw cannot do without its
 //! own, so those for the kinds of draw the game makes are made ahead of time
 //! (`renderer::KINDS`).
 
@@ -27,7 +30,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
 
 /// How many specialisation words there are.
 pub const WORDS: usize = 84;
@@ -120,11 +122,14 @@ pub struct Done {
 
 struct Queue {
     jobs: Vec<Job>,
+    /// How many specialised pipelines are being made.
+    specialising: usize,
     stop: bool,
-    /// Pipelines were made since the cache was last saved.
-    dirty: bool,
-    saved: Instant,
 }
+
+/// The most specialised pipelines made at once: they come in the middle of play, where the game
+/// needs the processors. Generic ones come as the game starts, and take every thread there is.
+const SPECIALISING: usize = 3;
 
 struct Shared {
     queue: Mutex<Queue>,
@@ -138,25 +143,23 @@ pub struct Pool {
     pub done: Receiver<Done>,
 }
 
-/// How often the pipeline cache is written out at most.
-const SAVE_EVERY: Duration = Duration::from_secs(20);
-
 impl Pool {
-    /// Starts `threads` threads, each making pipelines with `build` and saving the cache with
-    /// `save` now and then, while idle.
-    pub fn new(
-        threads: usize,
-        build: impl Fn(&Job) -> Result<vk::Pipeline, String> + Send + Sync + 'static,
-        save: impl Fn() + Send + Sync + 'static,
-    ) -> Pool {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), stop: false, dirty: false, saved: Instant::now() }), wake: Condvar::new() });
+    /// How many threads to have: half the processors, within reason.
+    pub fn threads() -> usize {
+        std::thread::available_parallelism().map_or(SPECIALISING, |n| (n.get() / 2).clamp(SPECIALISING, 8))
+    }
+
+    /// Starts a thread for each of `caches`, making pipelines with `build` into it.
+    pub fn new(caches: &[vk::PipelineCache], build: impl Fn(&Job, vk::PipelineCache) -> Result<vk::Pipeline, String> + Send + Sync + 'static) -> Pool {
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), specialising: 0, stop: false }), wake: Condvar::new() });
         let (send, done) = std::sync::mpsc::channel();
         let build = Arc::new(build);
-        let save = Arc::new(save);
-        let threads = (0..threads)
-            .filter_map(|n| {
-                let (shared, send, build, save) = (shared.clone(), send.clone(), build.clone(), save.clone());
-                std::thread::Builder::new().name(format!("pipelines {n}")).spawn(move || work(&shared, &send, &*build, &*save)).ok()
+        let threads = caches
+            .iter()
+            .enumerate()
+            .filter_map(|(n, &cache)| {
+                let (shared, send, build) = (shared.clone(), send.clone(), build.clone());
+                std::thread::Builder::new().name(format!("pipelines {n}")).spawn(move || work(&shared, &send, &|job| build(job, cache))).ok()
             })
             .collect();
         Pool { shared, threads, done }
@@ -167,9 +170,12 @@ impl Pool {
         self.shared.wake.notify_one();
     }
 
-    /// Says the pipeline cache has something new to save.
-    pub fn touch(&self) {
-        self.shared.queue.lock().unwrap().dirty = true;
+    /// Takes back the job for `key` if no thread has begun it. Returns whether it did.
+    pub fn take_back(&self, key: crate::renderer::PipelineKey) -> bool {
+        let mut queue = self.shared.queue.lock().unwrap();
+        let before = queue.jobs.len();
+        queue.jobs.retain(|job| job.key != key);
+        queue.jobs.len() < before
     }
 
     /// Drops the jobs not yet started and waits for those under way.
@@ -186,7 +192,7 @@ impl Pool {
     }
 }
 
-fn work(shared: &Shared, send: &Sender<Done>, build: &(dyn Fn(&Job) -> Result<vk::Pipeline, String> + Send + Sync), save: &(dyn Fn() + Send + Sync)) {
+fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk::Pipeline, String>) {
     lower_priority();
     let mut queue = shared.queue.lock().unwrap();
     loop {
@@ -194,38 +200,37 @@ fn work(shared: &Shared, send: &Sender<Done>, build: &(dyn Fn(&Job) -> Result<vk
             return;
         }
         // The job wanted most, the oldest of those.
-        let best = queue.jobs.iter().enumerate().max_by_key(|(i, j)| (j.need.load(Ordering::Relaxed), std::cmp::Reverse(*i))).map(|(i, _)| i);
+        let full = queue.specialising >= SPECIALISING;
+        let best = queue.jobs.iter().enumerate().filter(|(_, j)| j.words.is_none() || !full).max_by_key(|(i, j)| (j.need.load(Ordering::Relaxed), std::cmp::Reverse(*i))).map(|(i, _)| i);
         if let Some(i) = best {
             let job = queue.jobs.remove(i);
+            let special = usize::from(job.words.is_some());
+            queue.specialising += special;
             drop(queue);
-            let pipeline = build(&job);
-            let ok = pipeline.is_ok();
-            if send.send(Done { key: job.key, pipeline }).is_err() {
+            let sent = send.send(Done { key: job.key, pipeline: build(&job) });
+            queue = shared.queue.lock().unwrap();
+            queue.specialising -= special;
+            if sent.is_err() {
                 return;
             }
-            queue = shared.queue.lock().unwrap();
-            queue.dirty |= ok;
+            if special > 0 && !queue.jobs.is_empty() {
+                // A thread may be waiting for there to be room for another.
+                shared.wake.notify_one();
+            }
             continue;
         }
-        if queue.dirty && queue.saved.elapsed() >= SAVE_EVERY {
-            queue.dirty = false;
-            queue.saved = Instant::now();
-            drop(queue);
-            save();
-            queue = shared.queue.lock().unwrap();
-            continue;
-        }
-        let wait = if queue.dirty { SAVE_EVERY.saturating_sub(queue.saved.elapsed()).max(Duration::from_millis(100)) } else { Duration::from_secs(3600) };
-        queue = shared.wake.wait_timeout(queue, wait).unwrap().0;
+        queue = shared.wake.wait(queue).unwrap();
     }
 }
 
-/// The compiling threads must not take the game's own work from it.
+/// The compiling threads must not take the game's own work from it. One step down is enough for
+/// that: the lowest priority of all could leave one that holds a lock of the driver or of the
+/// memory allocator waiting for a processor for as long as the others are busy, with whoever needs that lock.
 fn lower_priority() {
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 

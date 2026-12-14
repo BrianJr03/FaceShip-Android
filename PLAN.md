@@ -50,8 +50,8 @@ handled in `game/app/src/removed.rs`:
 - **The launcher uses only the game's own assets.** Nothing in its look or sound is created,
   generated or a stand-in: it reads the game's pictures, fonts, music and sounds from the user's
   extracted folder at run time, so none of it is stored in the repository. The one exception
-  is the button prompts of Xbox pads, PlayStation pads and the keyboard and mouse (see *Button
-  prompts*): they are built in code on the game's own button art and lettered with its font,
+  is the button prompts of Xbox pads, PlayStation pads, the keyboard and mouse and VR hand
+  controllers (see *Button prompts*): they are built in code on the game's own button art and lettered with its font,
   with a few plain drawn marks. No picture file of them exists anywhere.
 
 ## Architecture
@@ -193,8 +193,20 @@ port widens the game by changing that one number rather than every projection:
     (a field of flowers, coins, shadows) is matched exactly, however fast the camera goes, and
     particles that are born and die keep their own partners. What is left over is matched
     again without the texture, for animated ones.
-  - Blended: position and normal matrices (not texture matrices), the positions and directions
-    of lights that kept their colour, and the projection when its type is unchanged.
+  - Not everything moves as most of the scene does. The four movements that the next most things
+    share are kept too, and a group of like draws goes with the one that leaves it nearest to
+    where it was, then with the drift its own members share. On the title screen the camera's
+    movement is the planets' and clouds', while the sparkles Mario leaves hang still in the
+    picture: moved with the planets, each was paired with another sparkle, and they flickered.
+  - Nearest counts size and turn as well as place: the glow round a rock to break is several
+    particles of different sizes at one spot, which took each other's size as one was born or died.
+  - Blended: position and normal matrices, the positions and directions of lights that kept their
+    colour, and the projection when its type is unchanged. Of the texture matrices, those that
+    place a texture by where a surface is or faces (the shine on a Star Bit, light and shadow
+    cast on the ground) and those that place a copy of the picture (the world map zooms away as
+    one when a level or the Starship is entered). Left as the later frame has them, they ran a
+    frame ahead and slid back with the surface sixty times a second: shines flickered, and the
+    whole map shook. Those that move a texture over its surface wrap around, and are not blended.
   - A draw without a partner (a particle just born), or one that jumps (moved far for its
     distance from the camera, or turned more than about 37°), is taken to stand still in the
     world: it moves with the camera. Unmoved, it would slide against everything round it and
@@ -246,7 +258,20 @@ minute of the first level. Windowed 1920×1080, 21:9, 4× MSAA, uncapped, interp
 - **Memory**: device memory comes in 64 MiB blocks, and an emptied block goes back to the
   driver (one spare is kept). An image over 32 MiB (render targets at high resolutions) gets a
   block of its own size, so it leaves no holes too small for the next. When a frame uploads more than 16 MiB (HD textures), texture data
-  goes into the staging buffer on up to four threads.
+  goes into the staging buffer on up to four threads. A frame whose new textures and kept
+  geometry need a bigger staging buffer than its slot has finds one already made: the game's
+  side asks for it, on a thread of its own, when it sends the frame (the Starship's arrival
+  takes 21 MiB, and a buffer that size took the driver 5 ms to make while the frame waited).
+- **Arriving at the Starship** (the file select's Start to control returned, `--frame-log`, 3440×1440,
+  4× MSAA, uncapped): the ship's models and textures (105,000 vertices, 79 textures, 21 MiB with the
+  vertices) show up in one game frame. They used to be decoded again in each of the next ten
+  frames, until their memory had gone ten frames unchanged (see *Kept geometry*): the game
+  missed eight to fourteen frames of its 60 (up to 47 ms apart) and the picture stood still for
+  up to 39 ms. Now one game frame is late (about 30 ms) and the picture stands still for 12 to
+  17 ms, once: that frame decodes the vertices (10 ms, not 20: attributes read a format at a
+  time, not a component) and textures (16-bit formats a block row at a time), and the staging
+  buffer for them is made before it is drawn. What is left is a game frame that takes two of
+  the console's fields. Steady state is unchanged (a 3 ms stream a frame, mostly hashing).
 - **Alt-tab**: when the window covers its monitor (borderless or fullscreen), the swapchain is
   made with full-screen exclusive mode disallowed (`VK_EXT_full_screen_exclusive`, where the
   driver has it). The desktop then always composes the game: switching away no longer blacks out
@@ -432,8 +457,10 @@ and 25 because they were small; all of them have copies now.
   recipe 6's). A texture left without a copy leaves an empty `<key>.original` file, so a
   repeated build does not make it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
-  Copies are read and decoded on four background threads and swapped in, at most 96 MB a frame,
-  so loading never stalls a frame and a texture shows its original until its copy is ready. The
+  Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
+  copies) a game frame, less in one that has textures and models of its own to put in place, so
+  loading never stalls a frame and a texture shows its original until its copy is ready (the
+  copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
   sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
   meaning. Indirect-texture maps and textures read as depth always use the exact original. GPUs
   without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
@@ -467,7 +494,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `wii`).
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
   (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
   (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
@@ -477,7 +504,29 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   reads as `auto`. Nothing fails on an older file, and the file is only rewritten when
   something is changed.
 
+- **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
+  `follow` (`releases`, or `every_change` for the newest commit of `main`). The launcher asks
+  GitHub through the git program (the repository is private and git is signed in on the player's
+  PC; the launcher holds no token), and an update is the new source fast-forwarded into the
+  checkout and built there with `sb4 build` from the player's own game files, since the game's
+  program holds code made from the disc and can never be a release. Releases are annotated tags
+  `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
+
 The launcher starts the game executable with `--settings <path>` and stays out of the way.
+
+The launcher also looks after the game's save (Game Files: Import Save, Save Options;
+`launcher/src/saves.rs`). The save is `GameData.bin` in the console's storage (12,448 bytes,
+big-endian): a check number (the sum of the 16-bit words after it in its upper half, the sum
+of their complements in its lower half), version 3, seven blocks named `user1`, `config1`, `user2`,
+`config2`, `user3`, `config3`, `sysconf`, each of chunks (tag, a word, total length, contents). What the
+game's file select shows of a file is in `configN` (`CONF`'s byte: begun; `MISC`: the time of the
+last save as 64-bit timer ticks at 60.75 MHz since 2000-01-01) and in `userN`'s `GALA` chunk (a
+record per galaxy; a mission's Power Star is the lowest bit of its record's last 6-byte entry).
+These were found by changing bytes of a copy and looking at the file select. The game also
+refuses a save without `banner.bin` beside it ("the data is corrupted"), so an import makes
+one when there is none. The save is only ever written whole (beside, flushed, renamed), after
+a dated copy of what it replaces in `saves` beside the settings file; nothing is changed while any
+`sb4-game` runs.
 
 ## Settings menu in the game
 
@@ -500,16 +549,21 @@ overrides.
 - **Working it.** Up and down choose, left and right change, A, Enter or Space selects (steps
   into a page, opens a list, asks for a binding), B, Escape or Backspace goes back: out of a
   list, then from the page to the menu of pages, then out of the menu; the Back item and F2
-  close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
+  close it too. Quit Game, under Back, in the window and in a headset, asks "Quit the game?"
+  (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
+  the game as closing its window does. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
   open the game hears nothing, nor does it hear the press that closed it.
   The hints at the foot show the buttons of what is played on (A and B, Cross and Circle, Enter
-  and Esc, or the game's own A and B), as the game's prompts do.
+  and Esc, a headset's controllers' A and B or, where they have no B, their menu button, or the game's own A and B), as the game's prompts do.
 - **Its sounds** are the launcher's, at the launcher's levels: the same four of the game's menu
-  sound effects, read with the look (`assets::load_menu`), asked for by the same page code
+  sound effects (and a fifth for popping up, below), read with the look (`assets::load_menu`), asked for by the same page code
   (`Cx::sfx`), handed to the program through `MenuHost::play_sound` and added to the game's
   sound at its output, at the effects volume times the master volume (`crates/audio`,
-  `oneshot.rs`). A run that plays no sound plays none of these either. The Audio page's "Test
+  `oneshot.rs`). Popping up, however it was opened (F2, both sticks held, in a headset or
+  not), it makes the game's own sound for its pause menu appearing (`SE_SY_PAUSE_ON`; the look
+  has it as `open`, and the override file's `[sounds] open` can name another). The launcher
+  has no such moment and never plays it. A run that plays no sound plays none of these either. The Audio page's "Test
   effects" row with its "Play a Sound" button is the launcher's alone: in the game its own
   sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
@@ -587,14 +641,17 @@ settings file's window mode), `--trace-panes <frame>[-<last>]` (prints every 2D 
 out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>]`
 (PNG of every n-th shown frame, starting at a frame and optionally ending at one; frames are the game's own, unless
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
-frames between game frames are), `--vk-validation` (Khronos validation layer;
+frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
+dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
+where the one before ended, and what does not flickers), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
 file as it plays, whether or not it is heard: with the music and effects volumes in it, and the
-settings menu's sounds, but before the master volume),
+settings menu's sounds, but before the master volume; and what it sends to the
+Wii Remote's speaker to `<file name>.speaker.wav`),
 `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote button once
 at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
 C`, and `SPIN`, a shake of the remote; give several to press buttons together),
@@ -716,10 +773,13 @@ errors.
   registers it reads (descriptors, formats, matrix indices, base and stride of the arrays it
   indexes); it stays valid while its own bytes and the parts of the arrays it read are
   unchanged. Memory is watched in 256-byte chunks, hashed when first needed after each display
-  list call (the game's code runs between calls and may write). Memory that changed within the
-  last 10 frames (skinned vertices, lists built every frame) is never kept: those runs are
-  decoded into the frame each time. Kept runs unused for 600 frames are dropped, and a few
-  megabytes a frame are added at most. `SB4_CHECK_GEOMETRY=1` decodes every kept run again on
+  list call (the game's code runs between calls and may write). A run is kept the first time it
+  is seen, as the memory a level has just loaded is written once and then stays as it is
+  (decoding the Starship's models again in each of ten frames, as waiting for them to settle
+  did, made the game miss ten frames as it appeared). Memory that changes again soon after it
+  changed (skinned vertices, lists built every frame) is not kept again until it has gone 10
+  frames unchanged: those runs are decoded into the frame each time. Kept runs unused for 600
+  frames are dropped, and 24 MiB a frame are added at most. `SB4_CHECK_GEOMETRY=1` decodes every kept run again on
   each use and reports differences, `SB4_NO_GEOMETRY_CACHE=1` turns the cache off, and
   `SB4_GX_TIMING=1` prints the time the command stream and the renderer's recording take, and
   each second the frames shown, their 1% low and the slowest.
@@ -774,10 +834,14 @@ errors.
   the shape of the work (stages, their inputs and operations, lights, coordinate generators, the
   alpha test's comparisons, fog's kind) are also Vulkan specialisation constants; what is only a
   value is not, so one pipeline serves every draw of a material. A draw asks for its material's
-  pipeline and uses the generic one until it is ready; three threads of the lowest priority make
-  them, those most wanted first. The generic ones for the kinds of draw the game makes
-  (`renderer.rs`, `KINDS`) are made first of all, as a draw has to wait for its own. All are kept in
-  `pipelines.bin` beside the settings file, for this device, driver and shader only. WGSL has no
+  pipeline and uses the generic one until it is ready; threads of a lower priority (half the
+  processors, 3 to 8) make them, three at once and those most wanted first, each thread into a pipeline
+  cache of its own so that the drawing thread never waits for theirs. The generic ones for the kinds of
+  draw the game makes (`renderer.rs`, `KINDS`) are made first of all and on every thread, as a draw has to
+  wait for its own; one that no thread has begun yet is made by the drawing thread itself. All are kept in
+  `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
+  game ends. Should the drawing thread still stand still for longer than 0.4 s, `watch.rs` writes down
+  in the log what it was doing, and whether the whole program stood still with it. WGSL has no
   such constants in naga's SPIR-V writer, so `tools/shaders` makes them out of marked private
   variables, and marks the arithmetic `NoContraction`, so that folding cannot change rounding:
   pictures are the same bit for bit either way. `SB4_PIPELINES=generic` leaves them out, and
@@ -885,7 +949,8 @@ log says which, and nothing is measured then either. An unknown word in the sett
 `--frame-log` is writing a log, which reads the same GPU timestamps); on, it costs about 35 µs of the
 render thread's time a frame.
 
-- `fps`: the frame rate (frames shown a second over the last second), in the top centre, refreshed
+- `fps`: the frame rate (frames shown a second over the last second), in the top left
+  corner, refreshed
   four times a second.
 - `dev`: a panel at the left with the frame rate now and on average, the 1% and 0.1% lows (the
   average frame rate of the slowest 1% and 0.1% of the frames of the last 8 seconds, at least one
@@ -966,9 +1031,15 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   it), the accelerometers at rest or in a
   shake burst, the pointer gliding to the target, and the Nunchuk stick and its shake.
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
-  as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery) and
-  `WPADControlMotor` answer for channel 0; channels 1–3 have no remote. The Bluetooth stack
-  underneath never sees a remote.
+  as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
+  speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
+  part) answer for channel 0; channels 1–3 have no remote. The Bluetooth stack underneath never
+  sees a remote.
+- **The remote counts as used at every read.** The console dims the picture five minutes after a
+  remote was last used (`VIGetDimmingCount`, 805c5ad0, reaches 0), and the game then turns its
+  sound down, the music to a third and effects and voices to a quarter (800799f0). On the
+  console the Wii Remote library resets that clock (`VIResetRFIdle`, 805c5c80); here it sees no
+  remote, so the sound went down five minutes into play and stayed down.
 
 ### The default layouts, and why
 
@@ -1085,6 +1156,23 @@ menu moves the gain by at most 4 % from one 2.5 ms DSP frame to the next, and ba
 sound is the full run's again, sample for sample. The menu's sounds arrive in the dump as the
 launcher's samples times the launcher's level times the effects volume, exact to a unit of the
 last place.
+- **The Wii Remote's speaker** (`game/app/src/remote.rs`, `crates/audio/src/speaker.rs`): the
+  game mixes the sounds it sends only to the remote (menu clicks, star bits shot and caught,
+  the pointer notice, spin hits; 41 waves of 16-bit PCM at 6000 Hz in
+  `AudioRes/SpkRes/SpkRes.arc`) itself. An alarm every 6.7 ms mixes 40 samples for each remote
+  with a sound running, encodes them with WENC to 20 bytes of 4-bit ADPCM and sends them with
+  `WPADSendStreamData` once `WPADCanSendStreamData` allows it. The virtual remote on channel 0
+  takes the game's `WPADControlSpeaker` commands (off, on, mute, unmute, play), answers each
+  through its callback at the game's next controller read after 30 ms (100 ms for "on"), as
+  the Bluetooth link would, and reports the speaker in the info reply. The 16-bit samples are
+  taken in `WENCGetEncodeData`, just before they are encoded (the ADPCM is not decoded), and
+  played at the speaker volume the console's settings hold (`BT.SPKV`, 88 of 127 by default).
+  The host plays them (`speaker.rs`, a second input of the same stream) centred, at half the
+  level the game sends, through a 64-point windowed sinc to the device's rate (the star bit
+  shot and the coin are tones at 2.7 to 2.9 kHz of 3 kHz, which cubic interpolation turns to
+  60 % of their level and noise); they start once 27 ms are queued (in a run the packets were up to 14 ms apart) and
+  the queue never holds more than 80 ms. The effects and the master volume apply; `--dump-audio` also keeps
+  what the game sends, at 6000 Hz with silence for the pauses, in the `.speaker.wav` file.
 
 Checked against the game's own files: in a dumped run the title music (the stream
 `AudioRes/Stream/SMG2_title_strm.ast`, PCM at 32 kHz) plays in order without skips, at the
@@ -1096,10 +1184,28 @@ windowed run with sound logged no playback gaps.
 
 The game shows its controls as pictures of the Wii Remote and Nunchuk. With the prompt setting
 (Controls page; `[input] prompts`) they become those of what is played on: `auto` (the
-default) follows the device in use and its kind, `xbox`, `playstation` and `keyboard` fix
-them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
+default) follows the device in use and its kind, `xbox`, `playstation`, `keyboard` and `vr`
+fix them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
 player's bindings: a rebound jump shows the new button, an action with only its alternate
 left shows that, an action with nothing bound a question mark.
+
+- **VR hand controllers** are a device like the others: played in a headset, the prompts and
+  the settings menu's hints show their inputs (before anything is touched too, whatever else
+  is connected), and a gamepad or the keyboard picked up takes over as between any two
+  devices. Their inputs are not bindings, each does one thing (`crates/xr/src/controls.rs`),
+  so what a prompt shows is fixed by the kind of controller (`sb4_settings::VrPad::shown`; a
+  test in `crates/xr` holds the two tables together): Touch (X and Y, A and B), Index (A and B
+  on both hands: the left ones are shown as LA and LB), Vive wands (trackpads, no lettered
+  buttons), Windows Mixed Reality, and the simple controller. The kind is the OpenXR
+  interaction profile the runtime says is current, asked for every 120 readings; until it
+  says, and for a runtime that names one this does not know, Touch. Shown: the right hand's A
+  for A and its trigger for B, the left trigger for Z and grip for C, the left stick, the
+  right stick with an arrow on the side it is pushed to for the D-pad, the sticks' presses for
+  1 and 2 (LS, RS), X for minus and Y for plus, B for the spin where there is one, else the
+  controller itself (a swing of the hand), which is also "on the Nunchuk" for the left hand.
+  An input a kind does not have shows the question mark (a wand has nothing for 1 or minus).
+  With the `vr` setting and no headset the pictures are Touch's. The launcher has no headset
+  input, so its own hints show VR pictures only with that setting.
 
 - **The pictures** (`crates/look/src/prompts.rs`) are built in code from the game's own art:
   the round button is the game's `-` button with its sign taken off (the dark texels well
@@ -1107,8 +1213,9 @@ left shows that, an action with nothing bound a question mark.
   trigger its B button, the stick and the D-pad its own (the D-pad's left and right arms are
   the game's lit up arm, turned). Letters come from the message font. Drawn as plain outlines:
   the four PlayStation shapes, the three lines, two windows and three rays of the menu
-  buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, and a
-  gamepad and a keyboard for "on the Nunchuk". Face buttons carry their pads' colours, toned
+  buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, a
+  trackpad's ring (lit inside when pressed), the arrow beside a stick pushed one way, and a
+  gamepad, a keyboard and a hand controller for "on the Nunchuk". Face buttons carry their pads' colours, toned
   down. With the HD texture pack everything is made the same way from the pack's copies of
   the two fonts, four times the size, so the prompts are as sharp as the glyphs beside them.
 - **In the game** (`crates/render/src/prompts.rs`): the texture cache hands every texture it
@@ -1184,8 +1291,29 @@ usual.
 - **The room** (`crates/render/src/room.rs`): one of the seven world maps or Starship Mario, read
   from the player's copy of the game, lit with the stage's own lights, animated as the game animates
   them, and drawn as GX commands into a command stream of its own (so the HD texture pack applies).
-  On a world map the seat is down among the map, above its routes and below the miniature galaxies,
-  every galaxy shown open; on Starship Mario it is on the deck at the helm, in front of the wheel.
+  Every galaxy of a world map is shown open. Starship Mario is the room a new settings file starts
+  with (`[vr] theme = "starship"`; a word the file has that is not a room reads as it too).
+- **The seat** is where the player's head is when the view is put straight, and the screen stands
+  straight ahead of it at eye height, hiding what is behind it. Each room has its own
+  (`WORLD_SEATS`, `SHIP_SEAT`). A world map is a strip of galaxies about 400 m long and 60 m deep
+  at the room's size: seen from its near side looking in, as the room first had it, the galaxies
+  in view stood behind the screen, the rest were specks to the sides and nothing was behind the
+  seat. Now each world's seat is among the galaxies and about level with them, where the most of
+  them stand large to both sides of the screen, none behind it and none within three metres, and
+  it faces a calm part of the sky (World 2's sun, World 3's nebula, World 4's swirl and World
+  6's black hole are found by looking round). The seats were found by scoring every place and
+  direction on a 4 m grid for that and picking from pictures of the best three of each world; a
+  test (`every_seat_has_the_galaxies_round_the_screen_and_none_behind_it`) holds them to it. On
+  Starship Mario the seat is on the ship itself, as the player asked: standing on the main deck
+  (level at 2120 from the bow garden to the helm, by the ship's collision file; the eyes 1.6 m
+  over it), on the path by the middle garden, facing across the ship to port. The screen stands
+  against the open sky over the rail, Lubba is to its left seven metres off with the wheel beyond
+  him, a Luma and the chimney to its right with the bow garden, the star list board and the tree
+  behind. It was found as the worlds' seats were, over every level spot of the deck. At the helm
+  facing the bow, where the seat first was, the screen hid the deck with its chimney and tree,
+  Lubba stood over the seat and the wheel was at the player's back; a seat above the stern,
+  looking over the whole deck as the game's camera does, the player turned down in the headset
+  (they liked the worlds' seats). The Starship's new seat was judged on the headset-free preview.
   The room's stream starts from zeroed XF memory, so `sb4_j3d::feed::Picture::begin` loads the
   identity texture and post-transform matrices (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's
   `GXInit` would. On a world map the scenery all round is `WorldMapNNSky`: the world's suns, planets
@@ -1241,11 +1369,14 @@ usual.
   opens the menu on the headset's screen and in the window, on the VR page at the place: VR
   mode (from the next start), place, screen width (with the degrees of view it fills),
   distance, curve, position (recenter), resolution per eye and Reset This Page (the defaults,
-  VR mode kept). The headset's controllers work it as the keys do (A or X selects, B or Y
-  goes back: from the page to the menu of pages, where the other pages are, then out).
+  VR mode kept). The headset's controllers work it as the keys do (A or X selects, B, Y or a
+  menu button goes back: from the page to the menu of pages, where the other pages are, then
+  out; the menu button is what a Vive wand or a simple controller goes back with).
   Changes take effect at once and are written to the settings file as the menu's other
   changes are.
-- **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
+- **Development aids**: `cargo test -p sb4-render lists_every_rooms_pieces -- --ignored
+  --nocapture` lists every room's seat and where each thing in it is, for working out a seat;
+  `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
   headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
   `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>[,<half view
   degrees>]]]]` sets the turn between pictures, the time between them, the first turn, how far the

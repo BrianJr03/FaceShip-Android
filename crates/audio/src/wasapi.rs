@@ -374,6 +374,7 @@ impl Stream {
             let gaps = feeder.gaps;
             shared.brief(&mut feeder);
             feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]);
+            shared.speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.effects() * shared.volume());
             if feeder.gaps != gaps {
                 eprintln!("[audio] the game's sound arrived late; gap {} in playback", feeder.gaps);
             }
@@ -409,8 +410,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                         Ended::Lost(e) => {
                             eprintln!("[audio] lost {}: {e}; opening it again", stream.name);
                             // Start the new stream from current sound, not what piled up.
-                            shared.queue.lock().unwrap().frames.clear();
-                            shared.sounds.lock().unwrap().clear();
+                            shared.drop_waiting();
                             std::thread::sleep(Duration::from_millis(300));
                         }
                     }
@@ -421,8 +421,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                         break;
                     }
                     // Keep trying, quietly, until a device comes back.
-                    shared.queue.lock().unwrap().frames.clear();
-                    shared.sounds.lock().unwrap().clear();
+                    shared.drop_waiting();
                     std::thread::sleep(Duration::from_millis(500));
                 }
             }

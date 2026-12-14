@@ -1,0 +1,873 @@
+//! Installing an update: fast-forward the checkout to the new version, then build it on this PC
+//! with the project's own command (the game's program contains code made from the player's own
+//! disc, so it can never be downloaded: it is made here). Each step stops safely at the first
+//! failure and goes back to what was there before.
+
+use super::git::{self, Found, Git, UpdateError, find_program};
+use super::logic::{self, Aside, BuildLine, Follow, Progress};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant, SystemTime};
+
+/// The files an update keeps beside the settings file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Files {
+    /// Everything the build said.
+    pub log: PathBuf,
+    /// Held while an update runs, here or in another launcher.
+    pub lock: PathBuf,
+    /// What an update that is not finished was going from and to.
+    pub state: PathBuf,
+}
+
+impl Files {
+    pub fn beside(settings: &Path) -> Files {
+        let dir = settings.parent().map(Path::to_path_buf).unwrap_or_default();
+        Files { log: dir.join("update.log"), lock: dir.join("update.lock"), state: dir.join("update-state.toml") }
+    }
+}
+
+/// How long a lock goes without a sign of life before the update holding it counts as gone.
+const LOCK_STALE: Duration = Duration::from_secs(45);
+/// How often a running update shows it is alive, however long one of its steps takes.
+const BEAT: Duration = Duration::from_secs(5);
+
+/// The lock that lets only one update run at a time, also across two launchers: a file made
+/// with "create new", kept fresh while the update runs and removed at its end. One left by a
+/// launcher that died goes stale and is taken over.
+#[derive(Debug)]
+pub struct Lock {
+    path: PathBuf,
+    /// Tells the thread that keeps the lock fresh to stop.
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Lock {
+    pub fn acquire(path: &Path, stale: Duration) -> Result<Lock, UpdateError> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "{}", std::process::id());
+                    drop(file);
+                    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    let (flag, held) = (alive.clone(), path.to_path_buf());
+                    // A step of the update (a slow fetch, say) can take longer than the lock stays
+                    // fresh by itself, and another update must not take over meanwhile.
+                    std::thread::spawn(move || {
+                        let mut waited = Duration::ZERO;
+                        while flag.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(250));
+                            waited += Duration::from_millis(250);
+                            if waited >= BEAT {
+                                waited = Duration::ZERO;
+                                Lock::touch(&held);
+                            }
+                        }
+                    });
+                    return Ok(Lock { path: path.to_path_buf(), alive });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !Lock::fresh(path, stale) {
+                        let _ = std::fs::remove_file(path);
+                    } else {
+                        return Err(UpdateError::Refused("Another update is already running, in this launcher or another. Wait for it to finish.".into()));
+                    }
+                }
+                Err(e) => return Err(UpdateError::Other(format!("Could not start an update: {e}"))),
+            }
+        }
+        Err(UpdateError::Refused("Another update is already running, in this launcher or another. Wait for it to finish.".into()))
+    }
+
+    /// Whether an update holds the lock `path` right now.
+    pub fn fresh(path: &Path, stale: Duration) -> bool {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < stale))
+    }
+
+    /// Shows the update is still alive.
+    fn touch(path: &Path) {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        self.alive.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// What an update that has begun was going from and to, kept on disk so that a launcher that was
+/// closed (or crashed) in the middle can go on or go back at its next start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    pub from: String,
+    pub to: String,
+    /// The release being installed, empty for a change of the main branch.
+    #[serde(default)]
+    pub tag: String,
+}
+
+impl Saved {
+    pub fn read(path: &Path) -> Option<Saved> {
+        toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    fn write(&self, path: &Path) {
+        if let Ok(text) = toml::to_string_pretty(self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    /// What it installs, for the screen.
+    pub fn label(&self) -> String {
+        if self.tag.is_empty() { self.to.chars().take(7).collect() } else { self.tag.clone() }
+    }
+}
+
+/// The update that was broken off, if one was: a state is saved and nothing holds the lock.
+pub fn interrupted(files: &Files) -> Option<Saved> {
+    if Lock::fresh(&files.lock, LOCK_STALE) {
+        return None;
+    }
+    Saved::read(&files.state)
+}
+
+/// A text file the build's output is written to, a line at a time.
+struct Log(Option<std::fs::File>);
+
+impl Log {
+    fn open(path: &Path) -> Log {
+        Log(std::fs::File::create(path).ok())
+    }
+
+    fn line(&mut self, text: &str) {
+        if let Some(file) = &mut self.0 {
+            let _ = writeln!(file, "{text}");
+        }
+    }
+}
+
+/// Ends every program it has been given when it is closed, which is also when the launcher ends
+/// in any way: an update broken off leaves no build running behind it.
+#[cfg(windows)]
+pub struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    pub fn new() -> Option<Job> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        // SAFETY: plain Windows calls; the structure passed is the one the call names, fully zeroed
+        // but for the one flag, and the handle is closed in `drop`.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if set == 0 {
+                windows_sys::Win32::Foundation::CloseHandle(job);
+                return None;
+            }
+            Some(Job(job))
+        }
+    }
+
+    pub fn add(&self, child: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: both handles are live: the job is ours and the child has just been started.
+        unsafe {
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child.as_raw_handle() as _);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle was made by `new` and is closed once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub struct Job;
+
+#[cfg(not(windows))]
+impl Job {
+    pub fn new() -> Option<Job> {
+        None
+    }
+
+    pub fn add(&self, _child: &std::process::Child) {}
+}
+
+/// One program the build runs.
+#[derive(Clone, Debug)]
+pub struct BuildCommand {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub dir: PathBuf,
+    pub env: Vec<(String, String)>,
+    /// The update's own step this is, with its words, when the program prints no headings.
+    pub step: Option<(u32, String)>,
+}
+
+/// A path that is too long for the linker, as the project's own build command works around.
+fn long_checkout(dir: &Path) -> bool {
+    cfg!(windows) && dir.as_os_str().len() > 110
+}
+
+/// Everything an update needs to know.
+#[derive(Clone)]
+pub struct Plan {
+    pub checkout: PathBuf,
+    pub follow: Follow,
+    pub files: Files,
+    /// Without the HD texture pack, which the player has not built.
+    pub no_hd: bool,
+    pub commands: Vec<BuildCommand>,
+    /// Program files a build writes, which are moved aside when they cannot be written over.
+    pub programs: Vec<PathBuf>,
+    pub in_use: fn(&Path) -> bool,
+    /// Carry on an update that was broken off instead of starting one.
+    pub resume: Option<Saved>,
+}
+
+impl Plan {
+    /// The plan for a checkout: cargo builds the project's build command, which then builds the
+    /// launcher and the game from the player's own game files in `extracted`.
+    pub fn for_checkout(checkout: &Path, follow: Follow, settings: &Path, extracted: &Path, no_hd: bool) -> Result<Plan, UpdateError> {
+        let cargo = find_program("cargo", &git::cargo_places()).ok_or(UpdateError::CargoMissing)?;
+        let release = checkout.join("target").join("release");
+        let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
+        if long_checkout(checkout) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+            env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
+        }
+        let tool = BuildCommand {
+            program: cargo,
+            args: ["build", "--release", "--locked", "-p", "sb4"].map(OsString::from).to_vec(),
+            dir: checkout.to_path_buf(),
+            env: env.clone(),
+            step: Some((3, "Building the build tool".into())),
+        };
+        let mut args = vec![OsString::from("build"), extracted.as_os_str().to_os_string()];
+        if no_hd {
+            args.push("--no-hd".into());
+        }
+        let build = BuildCommand {
+            program: release.join(format!("sb4{}", std::env::consts::EXE_SUFFIX)),
+            args,
+            dir: checkout.to_path_buf(),
+            env,
+            step: None,
+        };
+        let mut programs = logic::program_files(&release, "sb4-launcher");
+        programs.extend(logic::program_files(&release, "sb4"));
+        programs.extend(logic::program_files(&checkout.join("game").join("target").join("release"), "sb4-game"));
+        Ok(Plan {
+            checkout: checkout.to_path_buf(),
+            follow,
+            files: Files::beside(settings),
+            no_hd,
+            commands: vec![tool, build],
+            programs,
+            in_use: logic::is_running,
+            resume: None,
+        })
+    }
+
+    /// The folders programs are built into, where leftovers of an update are looked for.
+    pub fn program_dirs(checkout: &Path) -> Vec<PathBuf> {
+        vec![checkout.join("target").join("release"), checkout.join("game").join("target").join("release")]
+    }
+}
+
+/// An update that went through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    pub from: String,
+    pub to: String,
+    /// The release, or the short commit.
+    pub label: String,
+    pub seconds: u64,
+}
+
+/// Whether what was there before is back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Back {
+    /// Nothing had been changed.
+    NotNeeded,
+    /// The old version is back, and works.
+    Done,
+    /// It could not be put back by itself, for this reason.
+    Failed(String),
+}
+
+/// An update that did not go through, and what became of this copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub error: UpdateError,
+    pub back: Back,
+}
+
+fn plain_failure(error: UpdateError) -> Failure {
+    Failure { error, back: Back::NotNeeded }
+}
+
+/// Runs one program of the build, feeding what it prints to the progress. Returns its exit code
+/// and the last line that looked like an error.
+fn run_command(
+    command: &BuildCommand,
+    job: Option<&Job>,
+    log: &mut Log,
+    progress: &mut Progress,
+    report: &mut dyn FnMut(&Progress),
+) -> Result<(i32, String), UpdateError> {
+    let mut process = Command::new(&command.program);
+    process.args(&command.args).current_dir(&command.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (name, value) in &command.env {
+        process.env(name, value);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Below normal, so that the PC stays pleasant to use while it builds; what it starts
+        // takes the same priority.
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        process.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let mut child = process.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => UpdateError::Other(format!("The program {} was not found.", command.program.display())),
+        _ => UpdateError::Other(format!("Could not start {}: {e}", command.program.display())),
+    })?;
+    if let Some(job) = job {
+        job.add(&child);
+    }
+    let (tx, rx) = channel::<String>();
+    let mut readers = Vec::new();
+    for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
+        let tx = tx.clone();
+        readers.push(std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(pipe);
+            let mut bytes = Vec::new();
+            loop {
+                bytes.clear();
+                match reader.read_until(b'\n', &mut bytes) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(String::from_utf8_lossy(&bytes).into_owned()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }));
+    }
+    drop(tx);
+    let mut last_error = String::new();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(line) => {
+                log.line(line.trim_end());
+                let parsed = logic::parse_build_line(&line);
+                if let BuildLine::News(text) = &parsed
+                    && text.starts_with("error")
+                {
+                    last_error = text.clone();
+                }
+                progress.feed(&parsed);
+                if parsed != BuildLine::Blank {
+                    report(progress);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+    if last_error.is_empty() && code != 0 {
+        last_error = progress.news.clone();
+    }
+    Ok((code, last_error))
+}
+
+/// Cuts a line of the build's complaint to something that fits a screen.
+fn short_line(text: &str) -> String {
+    let text = text.trim();
+    let text = text.strip_prefix("error: ").unwrap_or(text);
+    if text.chars().count() > 150 {
+        format!("{}...", text.chars().take(147).collect::<String>())
+    } else {
+        text.to_string()
+    }
+}
+
+/// Everything after the checks: the programs in use moved aside, the new version taken in, the
+/// build run. Any error leaves it to the caller to go back.
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    plan: &Plan,
+    git: &Git,
+    target: &str,
+    asides: &mut Vec<Aside>,
+    log: &mut Log,
+    progress: &mut Progress,
+    report: &mut dyn FnMut(&Progress),
+) -> Result<(), UpdateError> {
+    // The running program (and a running game) holds its file: Windows lets it be renamed but not
+    // written over, so a new one is linked into the place it leaves.
+    *asides = logic::put_aside(&plan.programs, plan.in_use).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}. Nothing was changed.")))?;
+    for aside in asides.iter() {
+        log.line(&format!("moved aside: {} -> {}", aside.original.display(), aside.aside.display()));
+    }
+    progress.at(2, "Getting the new version");
+    report(progress);
+    if git.run(&["cat-file", "-e", &format!("{target}^{{commit}}")])?.code != 0 {
+        git.ok_network(&["fetch", "--quiet", "origin"])?;
+    }
+    git::move_to(git, target)?;
+    log.line(&format!("now at {target}"));
+
+    let job = Job::new();
+    for command in &plan.commands {
+        if let Some((number, what)) = &command.step {
+            progress.at(*number, what);
+            report(progress);
+        }
+        log.line(&format!("$ {} {}", command.program.display(), command.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")));
+        let (code, last) = run_command(command, job.as_ref(), log, progress, report)?;
+        log.line(&format!("exit code {code}"));
+        if code != 0 {
+            return Err(UpdateError::Build { step: progress.what.clone(), last: short_line(&last) });
+        }
+    }
+    Ok(())
+}
+
+/// Installs the new version, step by step, stopping at the first failure and going back to the
+/// commit from before. `report` hears of every change in progress.
+pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done, Failure> {
+    let started = Instant::now();
+    let mut progress = Progress::new(plan.no_hd);
+    let _lock = Lock::acquire(&plan.files.lock, LOCK_STALE).map_err(plain_failure)?;
+    let mut log = Log::open(&plan.files.log);
+    let git = Git::new(&plan.checkout);
+    progress.at(1, "Checking this copy");
+    report(&progress);
+
+    let (from, target, tag) = match &plan.resume {
+        Some(saved) => (saved.from.clone(), saved.to.clone(), saved.tag.clone()),
+        None => {
+            let checked = git::check(&git, plan.follow).map_err(plain_failure)?;
+            match checked.found {
+                Found::Release { release, .. } => (checked.installed.commit, release.commit, release.tag),
+                Found::Change { commit, .. } => (checked.installed.commit, commit, String::new()),
+                Found::UpToDate | Found::NoRelease => return Err(plain_failure(UpdateError::Refused("There is nothing new to install.".into()))),
+            }
+        }
+    };
+    let head = git.ok(&["rev-parse", "HEAD"]).map_err(plain_failure)?.trim().to_string();
+    if plan.resume.is_some() && head != from && head != target {
+        let _ = std::fs::remove_file(&plan.files.state);
+        return Err(plain_failure(UpdateError::Refused("This copy has moved on since the update was broken off, so it is left as it is.".into())));
+    }
+    git::refuse_unsafe(&git, plan.resume.is_some()).map_err(plain_failure)?;
+    let saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone() };
+    saved.write(&plan.files.state);
+    log.line(&format!("update from {from} to {target} {tag}"));
+
+    let mut asides = Vec::new();
+    match apply(plan, &git, &target, &mut asides, &mut log, &mut progress, report) {
+        Ok(()) => {
+            logic::discard(&asides);
+            let _ = std::fs::remove_file(&plan.files.state);
+            let label = if tag.is_empty() { target.chars().take(7).collect() } else { tag };
+            Ok(Done { from: from.chars().take(7).collect(), to: target, label, seconds: started.elapsed().as_secs() })
+        }
+        Err(error) => {
+            log.line(&format!("failed: {}", error.plain()));
+            logic::put_back(&asides);
+            let moved = git.ok(&["rev-parse", "HEAD"]).map(|h| h.trim() != from).unwrap_or(true);
+            let back = if !moved {
+                let _ = std::fs::remove_file(&plan.files.state);
+                Back::NotNeeded
+            } else {
+                match git::go_back_to(&git, &from) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&plan.files.state);
+                        log.line("went back to the version from before");
+                        Back::Done
+                    }
+                    Err(e) => {
+                        log.line(&format!("could not go back: {}", e.plain()));
+                        Back::Failed(e.plain())
+                    }
+                }
+            };
+            Err(Failure { error, back })
+        }
+    }
+}
+
+/// Goes back to where an update that was broken off began, and puts the old programs back.
+pub fn go_back_interrupted(plan: &Plan, saved: &Saved) -> Result<(), UpdateError> {
+    go_back_in(plan, saved, &Plan::program_dirs(&plan.checkout))
+}
+
+/// [`go_back_interrupted`], looking for the old programs in `dirs`.
+fn go_back_in(plan: &Plan, saved: &Saved, dirs: &[PathBuf]) -> Result<(), UpdateError> {
+    let _lock = Lock::acquire(&plan.files.lock, LOCK_STALE)?;
+    let git = Git::new(&plan.checkout);
+    git::go_back_to(&git, &saved.from)?;
+    logic::put_back(&logic::find_aside(dirs));
+    let _ = std::fs::remove_file(&plan.files.state);
+    Ok(())
+}
+
+/// At the launcher's start: leftovers of an earlier update are settled, so that a program that
+/// was moved aside is deleted once its replacement is there, or comes back when it is not.
+pub fn settle_at_start(checkout: &Path, files: &Files) {
+    let broken = interrupted(files).is_some();
+    if !Lock::fresh(&files.lock, LOCK_STALE) {
+        logic::settle_leftovers(&Plan::program_dirs(checkout), broken);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::git::testing::*;
+    use super::*;
+
+    /// A fake build command: prints headings and progress as the project's own does, writes a
+    /// file to show it ran, and ends with the code given.
+    fn fake_build(dir: &Path, name: &str, code: i32, writes: Option<&Path>) -> BuildCommand {
+        let script = dir.join(format!("{name}{}", if cfg!(windows) { ".cmd" } else { ".sh" }));
+        let write = writes.map(|p| p.display().to_string());
+        let body = if cfg!(windows) {
+            let mut text = String::from("@echo off\r\necho ==^> [1/2] Making the first thing\r\necho [hd-pack] 3/9\r\n");
+            if let Some(path) = &write {
+                text += &format!("echo new> \"{path}\"\r\n");
+            }
+            text += &format!("echo ==^> [2/2] Making the second thing\r\nif {code} NEQ 0 echo error: the second thing broke 1>&2\r\nexit /b {code}\r\n");
+            text
+        } else {
+            let mut text = String::from("echo '==> [1/2] Making the first thing'\necho '[hd-pack] 3/9'\n");
+            if let Some(path) = &write {
+                text += &format!("echo new > '{path}'\n");
+            }
+            text += &format!("echo '==> [2/2] Making the second thing'\n[ {code} -ne 0 ] && echo 'error: the second thing broke' >&2\nexit {code}\n");
+            text
+        };
+        std::fs::write(&script, body).unwrap();
+        let (program, args): (&str, Vec<OsString>) = if cfg!(windows) { ("cmd", vec!["/C".into(), script.into_os_string()]) } else { ("sh", vec![script.into_os_string()]) };
+        BuildCommand { program: program.into(), args, dir: dir.to_path_buf(), env: vec![], step: Some((3, "Building the build tool".into())) }
+    }
+
+    fn plan(f: &Fixture, build: BuildCommand, programs: Vec<PathBuf>) -> Plan {
+        Plan {
+            checkout: f.clone.clone(),
+            follow: Follow::Releases,
+            files: Files::beside(&f.root.join("settings").join("settings.toml")),
+            no_hd: true,
+            commands: vec![build],
+            programs,
+            in_use: |_| true,
+            resume: None,
+        }
+    }
+
+    /// An origin with a first release that the clone has and a second one that it has not.
+    fn two_releases(name: &str) -> (Fixture, String, String) {
+        let f = Fixture::new(name);
+        let first = git_in(&f.clone, &["rev-parse", "HEAD"]);
+        f.tag("v1.0.0", "First");
+        f.push();
+        git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
+        let second = f.commit("second", "two\n");
+        f.tag("v1.1.0", "Second release\n\n- new things");
+        f.push();
+        (f, first, second)
+    }
+
+    fn head(f: &Fixture) -> String {
+        git_in(&f.clone, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn an_update_gets_the_release_builds_it_and_replaces_the_running_program() {
+        let (f, first, second) = two_releases("run");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let program = f.root.join("sb4-launcher.exe");
+        std::fs::write(&program, "old program").unwrap();
+        let build = fake_build(&f.root, "ok", 0, Some(&program));
+        let plan = plan(&f, build, vec![program.clone()]);
+        let mut seen: Vec<Progress> = Vec::new();
+        let done = run_update(&plan, &mut |p| seen.push(p.clone())).unwrap();
+        assert_eq!(head(&f), second, "the copy is on the release");
+        assert_eq!(git_in(&f.clone, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert_eq!((done.label.as_str(), done.from.as_str()), ("v1.1.0", &first[..7]));
+        // The program that was running was moved aside while the new one was made, and is gone after.
+        assert_eq!(std::fs::read_to_string(&program).unwrap().trim(), "new");
+        assert!(logic::find_aside(&[f.root.clone()]).is_empty());
+        // Its progress went from checking this copy through the build's own headings.
+        assert_eq!(seen.first().map(|p| (p.step, p.steps)), Some((1, 7)));
+        assert!(seen.iter().any(|p| p.what == "Getting the new version" && p.step == 2));
+        assert!(seen.iter().any(|p| p.step == 4 && p.what == "Making the first thing"), "{seen:?}");
+        assert!(seen.iter().any(|p| p.news == "[hd-pack] 3/9"));
+        assert_eq!(seen.last().map(|p| p.what.as_str()), Some("Making the second thing"));
+        // Nothing is left to go on or back from, and nothing holds the lock.
+        assert!(!plan.files.state.exists() && !plan.files.lock.exists());
+        assert!(interrupted(&plan.files).is_none());
+        let log = std::fs::read_to_string(&plan.files.log).unwrap();
+        assert!(log.contains("==> [1/2] Making the first thing") && log.contains("exit code 0"), "{log}");
+    }
+
+    #[test]
+    fn a_failed_build_goes_back_to_the_old_version_and_the_old_program() {
+        let (f, first, _second) = two_releases("fail");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let program = f.root.join("sb4-launcher.exe");
+        std::fs::write(&program, "old program").unwrap();
+        // The build writes a half-made program and then fails.
+        let build = fake_build(&f.root, "bad", 3, Some(&program));
+        let plan = plan(&f, build, vec![program.clone()]);
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert_eq!(failure.back, Back::Done);
+        match &failure.error {
+            UpdateError::Build { step, last } => {
+                assert_eq!(step, "Making the second thing");
+                assert!(last.contains("the second thing broke"), "{last}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(failure.error.plain().contains("could not be built"));
+        assert_eq!(head(&f), first, "back on the version from before");
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program", "the old program is back");
+        assert!(logic::find_aside(&[f.root.clone()]).is_empty());
+        assert!(!plan.files.state.exists() && !plan.files.lock.exists());
+        assert!(std::fs::read_to_string(&plan.files.log).unwrap().contains("went back to the version from before"));
+        // And it can be tried again.
+        let again = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert_eq!(again.back, Back::Done);
+    }
+
+    #[test]
+    fn a_build_that_cannot_start_goes_back_too() {
+        let (f, first, _) = two_releases("nostart");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let mut build = fake_build(&f.root, "never", 0, None);
+        build.program = f.root.join("no-such-program.exe");
+        let plan = plan(&f, build, vec![]);
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert!(failure.error.plain().contains("no-such-program"), "{:?}", failure.error);
+        assert_eq!(failure.back, Back::Done);
+        assert_eq!(head(&f), first);
+    }
+
+    #[test]
+    fn nothing_is_touched_when_the_copy_has_work_of_its_own() {
+        let (f, first, _) = two_releases("refused");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let program = f.root.join("sb4-launcher.exe");
+        std::fs::write(&program, "old program").unwrap();
+        let build = fake_build(&f.root, "ok", 0, Some(&program));
+        let plan = plan(&f, build, vec![program.clone()]);
+        // A tracked file changed by hand.
+        std::fs::write(f.clone.join("file.txt"), "mine\n").unwrap();
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert!(matches!(failure.error, UpdateError::Refused(_)), "{:?}", failure.error);
+        assert_eq!(failure.back, Back::NotNeeded);
+        assert_eq!(head(&f), first);
+        assert_eq!(std::fs::read_to_string(f.clone.join("file.txt")).unwrap().replace("\r\n", "\n"), "mine\n", "the change is still there");
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+        assert!(!plan.files.state.exists() && !plan.files.lock.exists(), "a refusal leaves nothing behind");
+        git_in(&f.clone, &["checkout", "--quiet", "--", "file.txt"]);
+        // Local commits that origin does not have.
+        std::fs::write(f.clone.join("mine.txt"), "mine\n").unwrap();
+        git_in(&f.clone, &["add", "mine.txt"]);
+        git_in(&f.clone, &["commit", "--quiet", "-m", "mine"]);
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert!(failure.error.plain().contains("of its own"), "{}", failure.error.plain());
+        assert!(f.clone.join("mine.txt").is_file());
+    }
+
+    #[test]
+    fn a_new_release_that_does_not_continue_from_this_copy_is_refused() {
+        let f = Fixture::new("diverged");
+        let first = head(&f);
+        // The release is made from a different history than the clone's main.
+        git_in(&f.work, &["checkout", "--quiet", "--orphan", "other"]);
+        std::fs::write(f.work.join("file.txt"), "unrelated\n").unwrap();
+        git_in(&f.work, &["add", "."]);
+        git_in(&f.work, &["commit", "--quiet", "-m", "unrelated"]);
+        f.tag("v2.0.0", "Unrelated");
+        git_in(&f.work, &["push", "--quiet", "origin", "other", "--tags"]);
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let build = fake_build(&f.root, "ok", 0, None);
+        let plan = plan(&f, build, vec![]);
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert!(failure.error.plain().contains("does not continue"), "{}", failure.error.plain());
+        assert_eq!(failure.back, Back::NotNeeded);
+        assert_eq!(head(&f), first);
+        assert!(!plan.files.state.exists());
+    }
+
+    #[test]
+    fn nothing_new_is_not_an_update() {
+        let f = Fixture::new("nothing");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let plan = plan(&f, fake_build(&f.root, "ok", 0, None), vec![]);
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert_eq!(failure.error, UpdateError::Refused("There is nothing new to install.".into()));
+    }
+
+    #[test]
+    fn following_every_change_installs_the_newest_commit_of_main() {
+        let f = Fixture::new("every");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let newest = f.commit("a change", "changed\n");
+        f.push();
+        let mut plan = plan(&f, fake_build(&f.root, "ok", 0, None), vec![]);
+        plan.follow = Follow::EveryChange;
+        let done = run_update(&plan, &mut |_| {}).unwrap();
+        assert_eq!(head(&f), newest);
+        assert_eq!(done.label, newest[..7]);
+    }
+
+    #[test]
+    fn only_one_update_runs_at_a_time() {
+        let (f, first, _) = two_releases("lock");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let plan = plan(&f, fake_build(&f.root, "ok", 0, None), vec![]);
+        // Another launcher holds the lock.
+        let other = Lock::acquire(&plan.files.lock, LOCK_STALE).unwrap();
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert!(failure.error.plain().contains("Another update is already running"), "{}", failure.error.plain());
+        assert_eq!(head(&f), first);
+        assert!(plan.files.lock.exists(), "the other update still has its lock");
+        // A lock from a launcher that died goes stale and is taken over.
+        let stale = Duration::from_millis(0);
+        std::thread::sleep(Duration::from_millis(20));
+        let taken = Lock::acquire(&plan.files.lock, stale).unwrap();
+        std::mem::forget(other);
+        drop(taken);
+        assert!(!plan.files.lock.exists());
+        assert!(run_update(&plan, &mut |_| {}).is_ok());
+    }
+
+    #[test]
+    fn a_broken_off_update_can_go_on_or_go_back() {
+        let (f, first, second) = two_releases("interrupted");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let program = f.root.join("sb4-launcher.exe");
+        std::fs::write(&program, "old program").unwrap();
+        let build = fake_build(&f.root, "ok", 0, Some(&program));
+        let mut plan = plan(&f, build, vec![program.clone()]);
+        plan.checkout = f.clone.clone();
+        // What a launcher closed in the middle leaves: the new version taken in, the old program
+        // aside and a new half-made one, the state saved, no lock held.
+        git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
+        git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
+        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into() };
+        saved.write(&plan.files.state);
+        std::fs::rename(&program, f.root.join("sb4-launcher.exe.old")).unwrap();
+        std::fs::write(&program, "half made").unwrap();
+        assert_eq!(interrupted(&plan.files), Some(saved.clone()));
+        assert_eq!(saved.label(), "v1.1.0");
+        // Going on builds again from where it is.
+        let mut going = plan.clone();
+        going.resume = Some(saved.clone());
+        let done = run_update(&going, &mut |_| {}).unwrap();
+        assert_eq!(done.label, "v1.1.0");
+        assert_eq!(head(&f), second);
+        assert_eq!(std::fs::read_to_string(&program).unwrap().trim(), "new");
+        assert!(interrupted(&plan.files).is_none());
+
+        // Going back, from the same state.
+        git_in(&f.clone, &["reset", "--quiet", "--keep", &first]);
+        git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
+        saved.write(&plan.files.state);
+        std::fs::write(f.root.join("sb4-launcher.exe.old"), "old program").unwrap();
+        std::fs::write(&program, "half made").unwrap();
+        go_back_in(&plan, &saved, &[f.root.clone()]).unwrap();
+        assert_eq!(head(&f), first);
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+        assert!(!plan.files.state.exists());
+    }
+
+    #[test]
+    fn leftovers_are_settled_at_start_unless_an_update_is_running() {
+        let root = std::env::temp_dir().join(format!("sb4-updates-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let release = root.join("target").join("release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(root.join("settings")).unwrap();
+        let files = Files::beside(&root.join("settings").join("settings.toml"));
+        std::fs::write(release.join("a.exe"), "new").unwrap();
+        std::fs::write(release.join("a.exe.old"), "old").unwrap();
+        // An update is running (its lock is fresh): leave everything alone.
+        let lock = Lock::acquire(&files.lock, LOCK_STALE).unwrap();
+        settle_at_start(&root, &files);
+        assert!(release.join("a.exe.old").exists());
+        drop(lock);
+        // Broken off: the old one is kept as a way back.
+        Saved { from: "a".into(), to: "b".into(), tag: String::new() }.write(&files.state);
+        settle_at_start(&root, &files);
+        assert!(release.join("a.exe.old").exists());
+        // Finished (no state): it goes.
+        let _ = std::fs::remove_file(&files.state);
+        settle_at_start(&root, &files);
+        assert!(!release.join("a.exe.old").exists());
+        assert_eq!(std::fs::read_to_string(release.join("a.exe")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_real_plan_runs_cargo_and_then_the_project_build_command() {
+        let plan = Plan::for_checkout(Path::new("C:/some/checkout"), Follow::Releases, Path::new("C:/data/settings.toml"), Path::new("C:/games/extracted"), true);
+        // Cargo is on the PATH of every machine that builds this project, which includes this one.
+        let plan = plan.unwrap();
+        let cargo: Vec<String> = plan.commands[0].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(cargo, ["build", "--release", "--locked", "-p", "sb4"]);
+        assert_eq!(plan.commands[0].step.as_ref().map(|s| s.0), Some(3));
+        let build: Vec<String> = plan.commands[1].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(build, ["build", "C:/games/extracted", "--no-hd"]);
+        assert!(plan.commands[1].program.ends_with(format!("target/release/sb4{}", std::env::consts::EXE_SUFFIX)));
+        assert_eq!(plan.files.log, Path::new("C:/data/update.log"));
+        assert!(plan.programs.iter().any(|p| p.ends_with(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX))));
+        assert!(plan.programs.iter().any(|p| p.ends_with(format!("sb4-game{}", std::env::consts::EXE_SUFFIX))));
+        // With the HD texture pack the build command is asked for it (no switch).
+        let with_hd = Plan::for_checkout(Path::new("C:/some/checkout"), Follow::Releases, Path::new("C:/data/settings.toml"), Path::new("C:/games/extracted"), false).unwrap();
+        assert_eq!(with_hd.commands[1].args.len(), 2);
+        assert_eq!(short_line("error: could not compile `sb4-look` (lib) due to 1 previous error"), "could not compile `sb4-look` (lib) due to 1 previous error");
+        assert!(short_line(&"x".repeat(400)).chars().count() <= 150);
+    }
+}
