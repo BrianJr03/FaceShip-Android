@@ -472,7 +472,20 @@ and 25 because they were small; all of them have copies now.
   the four models and their SHA-256, the treatment and the fidelity thresholds, and a pack
   built with different ones starts over in the same folder (every copy of recipe 7 differs from
   recipe 6's). A texture left without a copy leaves an empty `<key>.original` file, so a
-  repeated build does not make it again.
+  repeated build does not make it again. A change to the hand list below reaches a pack built at
+  the same recipe: the next build makes again the copies `made.txt` says were made less gently
+  than the list now says, and drops the copy of one the list now leaves (a copy that came out
+  gentler than listed stays), working in the folder and keeping its manifest meanwhile. A pack
+  that has to start over (another recipe, layout or models) is built beside a finished one, in
+  `hd/pack.next`, so the old one stays in use for the hour or more it takes and after a build that
+  breaks off; a build cut off there is picked up when its stamp fits, else cleared. When it is
+  finished `hd/pack` is renamed to `hd/pack.old`, `pack.next` to `pack`, and the old one deleted.
+  A rename refused (a running game has a file open) leaves the finished `pack.next`, and the next
+  build puts it in place first thing, making nothing again; a build killed between the renames is
+  put right the same way. One build at a time works on a pack (`hd/pack.lock`, beside the folder so
+  that renaming it is not blocked; held by the running program, so a build that is killed leaves
+  none). The launcher's updater builds the pack when `sb4_hd::is_wanted` (one finished, or begun
+  in `hd/pack` or `hd/pack.next`), so a pack broken off is finished by the next update.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
   copies) a game frame, less in one that has textures and models of its own to put in place, so
@@ -594,7 +607,10 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 
 - **Game**: disc image path, common-key file path or extracted-folder path.
 - **Display**: window mode (windowed / borderless / fullscreen), resolution, monitor, aspect ratio
-  (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
+  (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges). The
+  monitor is known by its own device path (`monitor_id`), not by `\\.\DISPLAY1`: Windows gives
+  those names out anew as monitors come and go, and a game set to the wide monitor opened on the
+  upright one beside it (`DisplaySettings::choose_monitor`).
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
   (`performance_overlay`: off / on / dev, see "Performance overlay"); HD textures on/off, a
@@ -619,7 +635,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   inputs it left free. A binding the file states always keeps its input from a default the file
   does not mention, so no input ends up doing two things. A word a setting does not know
   reads as `auto`. Nothing fails on an older file, and the file is only rewritten when
-  something is changed.
+  something is changed. A value that cannot be used at all (a word of a newer version, a number
+  written as text) reads as its default and costs none of the others; a file that is no TOML any
+  more is kept as `settings.unreadable.toml` before a new one takes its place.
 
 - **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
   `follow` (`releases`, or `nightly` for the newest commit of `main`). The launcher asks
@@ -868,7 +886,8 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
   full command framing (vertex sizes from the descriptors), pixel-engine finish/token interrupts.
 - **System software** (`ipc.rs`, `ios/`): the IPC request/acknowledge/reply handshake, with
   services for internal storage (host folder `game/nand`, default system configuration generated
-  on first run), title services, the disc drive (reads served from `extracted/`), the state
+  on first run; one game at a time, which holds `.in-use` in it open; quitting waits until a save
+  being written is whole, `finish_saving`), title services, the disc drive (reads served from `extracted/`), the state
   manager, idle network services, and a Bluetooth adapter that answers setup and reports no
   remotes (the controller is injected above it, see phase 6).
 - **Boot state** (`boot.rs`): the low-memory globals IOS 56 leaves for the game, including its
@@ -1188,8 +1207,8 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   open or the window is behind another, and starts again after if the game still runs the
   motor. A headset's controller follows the switch and the menu too, whatever window is in
   front, at its own fixed strength. The second player's gamepad is left
-  still: the motor is the first player's remote's. `invert_pointer` ("Invert stick pointer up
-  and down") turns the stick's pointing over for both players. Checked by unit tests of when it
+  still: the motor is the first player's remote's. `invert_pointer` ("Invert stick
+  pointer") turns the stick's pointing over for both players. Checked by unit tests of when it
   shakes; the motors' speeds are not tested, and it was not felt on a gamepad.
 - **Gamepads**: Xbox pads and whatever presents itself as one through XInput (`xinput.rs`), up
   to four, combined. DualShock, DualSense and other controllers Windows knows as game
@@ -1375,7 +1394,10 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
   keep that queue level, so the console's clock and the device's never meet in a gap. The
   launcher's master volume and output device apply (the default device if the named one is
-  missing). `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+  missing or does not take the sound). Every two seconds it looks whether the sound belongs on
+  another device, because another was made the system's default or the named one is back, and
+  moves there; with no device at all when the game starts, one is looked for until there is one.
+  `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
 - **Sounds over the game's** (`oneshot.rs`): the settings menu's interface sounds are short
   mono recordings, each played once: resampled to the device's rate (4-point cubic), added to
   both sides after the game's stream has been filled, at the sound's level times the effects
@@ -1526,8 +1548,7 @@ left shows that, an action with nothing bound a question mark.
   the same; the game's stereo output does not use them). The reverb blocks also feed each
   other through buffer ids eight samples into the reverb buffers (0x0DC8, 0x0E28, 0x0E88,
   0x0EE8); where that lands against each block's own delay-line read is not known, so those
-  feeds are dropped, as in Dolphin. The sound stays on the device it opened if the system
-  default changes while the game runs.
+  feeds are dropped, as in Dolphin.
 
 ## VR theater mode
 

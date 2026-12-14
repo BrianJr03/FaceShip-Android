@@ -1308,6 +1308,11 @@ impl Renderer {
         self.overlay.mode()
     }
 
+    /// The window is on a monitor with this refresh rate now (for the performance overlay).
+    pub fn set_refresh_rate(&mut self, hz: Option<u32>) {
+        self.overlay.set_refresh_rate(hz);
+    }
+
     /// Shows or hides the performance overlay.
     pub fn set_overlay(&mut self, mode: sb4_settings::PerformanceOverlay) {
         self.overlay.set_mode(mode);

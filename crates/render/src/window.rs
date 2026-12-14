@@ -23,7 +23,7 @@ use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
 use sb4_input::Nav;
 use sb4_look::settings::Tab;
-use sb4_settings::{Settings, WindowMode};
+use sb4_settings::{DisplaySettings, Settings, SettingsError, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
@@ -66,6 +67,9 @@ struct App {
     preview: Option<Preview>,
     /// The settings menu inside the game.
     menu: Menu,
+    /// The window covers a monitor without a frame or a display mode of its own (borderless):
+    /// the settings that chose the monitor, to cover it again when the desktop changes.
+    covers: Option<DisplaySettings>,
 }
 
 impl Drop for App {
@@ -248,7 +252,7 @@ impl Menu {
             vr_page: in_vr || as_headset,
             in_headset: in_vr,
             hd_pack: options.hd_pack_built,
-            texture_pack_files: options.settings.texture_pack.as_ref().map(|pack| pack.len()),
+            texture_pack_files: options.texture_pack_files,
             texture_dump: file.as_deref().map(Settings::texture_dump_dir).unwrap_or_default(),
         };
         let menu = SettingsMenu::new(running, Some(look), max_texture_side);
@@ -459,6 +463,11 @@ impl Menu {
         let written = match Settings::load_from(file) {
             Ok(settings) => Ok(settings),
             Err(_) if !file.exists() => Ok(Settings::default()),
+            // Damaged: reading it again will not mend it. What it held is kept beside it.
+            Err(SettingsError::Parse(_)) => {
+                Settings::keep_unreadable(file);
+                Ok(before.clone())
+            }
             Err(e) => Err(format!("the settings file could not be read: {e}")),
         }
         .and_then(|mut settings| {
@@ -480,6 +489,7 @@ impl Menu {
             Err(e) => {
                 if !std::mem::replace(&mut self.save_failed, true) {
                     eprintln!("[menu] the settings were not saved (trying again): {e}");
+                    self.menu.not_saved();
                 }
                 self.unsaved = Some((before, after));
                 self.next_save = Instant::now() + MENU_SAVE_AGAIN;
@@ -630,7 +640,13 @@ fn shutdown(code: i32) -> ! {
     sb4_input::rumble(false);
     placement::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));
+    let host = app.as_ref().and_then(|app| app.menu.host.clone());
+    // With it goes the end the game sends its frames to, so the game does not wait for a frame
+    // to be taken while it finishes what must not be cut off.
     drop(app);
+    if let Some(host) = host {
+        host.before_exit();
+    }
     std::process::exit(code);
 }
 
@@ -976,6 +992,24 @@ impl App {
             unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) };
             self.shown = 0;
             self.since = Instant::now();
+            self.follow_monitor();
+        }
+    }
+
+    /// Takes up the refresh rate of the monitor the window is on now: it may have been moved to
+    /// another, or the monitor's own mode changed.
+    fn follow_monitor(&mut self) {
+        let refresh_rate = placement::monitor_of(self.hwnd).as_ref().and_then(placement::refresh_rate);
+        if refresh_rate.is_none() || refresh_rate == self.menu.refresh_rate {
+            return;
+        }
+        let was = std::mem::replace(&mut self.menu.refresh_rate, refresh_rate);
+        self.renderer.set_refresh_rate(refresh_rate);
+        let graphics = &self.menu.settings.graphics;
+        let interval = |rate| frame_interval(graphics.framerate_cap, graphics.framerate_custom, graphics.vsync, rate, VSYNC_MARGIN);
+        // Only a pace that came from the monitor's rate changes with it.
+        if interval(was) != interval(refresh_rate) && self.pace.min_interval == interval(was) {
+            self.pace.min_interval = interval(refresh_rate);
         }
     }
 }
@@ -1038,6 +1072,29 @@ fn inside(p: [f32; 2]) -> bool {
     p.iter().all(|v| (-1.0..=1.0).contains(v))
 }
 
+/// Whether the message being handled, for the left Ctrl key, is one Windows makes up: on a
+/// keyboard with an AltGr key, it sends that for each press and release of AltGr, right before
+/// AltGr's own (the right Alt) and at the same time. Nobody has touched Ctrl.
+fn alt_gr_follows(hwnd: HWND) -> bool {
+    let mut next: MSG = unsafe { std::mem::zeroed() };
+    // SAFETY: only looks at the next key message, which stays in the queue.
+    unsafe {
+        PeekMessageW(&mut next, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) != 0
+            && matches!(next.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
+            && (next.lParam >> 16) & 0xFF == 0x38
+            && (next.lParam >> 24) & 1 != 0
+            && next.time == GetMessageTime() as u32
+    }
+}
+
+/// Keeps the screen on and the PC awake while the game is played (its window has the focus):
+/// Windows counts the keyboard and the mouse as someone being there, but not a gamepad.
+fn keep_awake(playing: bool) {
+    let needs = if playing { ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { 0 };
+    // SAFETY: no preconditions; it holds for this thread, the window's, until the next call.
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | needs) };
+}
+
 /// Keyboard, mouse and focus messages: passed to the input layer. `None` for other messages.
 fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     use sb4_settings::MouseButton;
@@ -1063,6 +1120,9 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             let code = ((lparam >> 16) & 0xFF) as u8;
             let extended = (lparam >> 24) & 1 != 0;
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if code == 0x1D && !extended && alt_gr_follows(hwnd) {
+                return Some(0);
+            }
             let key = sb4_input::scancode::key(code, extended);
             if let Some(key) = key {
                 sb4_input::key(key, down);
@@ -1152,10 +1212,12 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         }
         WM_SETFOCUS => {
             sb4_input::focus(true);
+            keep_awake(true);
             Some(0)
         }
         WM_KILLFOCUS => {
             sb4_input::focus(false);
+            keep_awake(false);
             MOUSE_HELD.with(|m| m.set(0));
             menu_pointer(Pointer::Lost);
             Some(0)
@@ -1208,6 +1270,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     ShowWindow(hwnd, SW_MINIMIZE);
                     placement::fullscreen_active(false);
                 }
+            }
+            0
+        }
+        // The desktop has another shape, or a monitor came or went: a window that covers one
+        // covers it as it is now (or the primary one, if it has gone).
+        WM_DISPLAYCHANGE => {
+            let covers = with_app(|app| app.covers.clone()).flatten();
+            if let Some(monitor) = covers.as_ref().and_then(placement::chosen_monitor) {
+                let r = monitor.area;
+                unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
             }
             0
         }
@@ -1348,6 +1420,11 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         } else {
             ShowWindow(hwnd, SW_SHOW);
         }
+        // Windows tells a window when it gets the focus and loses it, not that it opened without:
+        // the player may be working in another program by now.
+        let focused = GetForegroundWindow() == hwnd;
+        sb4_input::focus(focused);
+        keep_awake(focused);
         let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
 
         let size = client_size(surface);
@@ -1415,6 +1492,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             renderer.set_shape(aspect, false);
         }
         let _ = PICTURE_ASPECT.set(aspect);
+        sb4_input::picture_shape(aspect as f32);
         let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
         let menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate);
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
@@ -1433,6 +1511,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 in_vr,
                 preview,
                 menu,
+                covers: (mode == WindowMode::Borderless).then(|| options.display.clone()),
             })
         });
 

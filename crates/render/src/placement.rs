@@ -1,22 +1,24 @@
 //! Where the game's window goes: the monitor the settings name, and the window mode.
 //!
 //! Monitors are numbered the way the launcher lists them (display adapters in the system's
-//! order, the primary first), and found by device name (`\\.\DISPLAY2`) when the settings
-//! have one, since numbers can change when monitors are plugged in.
+//! order, the primary first), and found by what the system knows the monitor itself by, since
+//! both the numbers and the device names (`\\.\DISPLAY2`) can change when one is plugged in.
 
 use sb4_settings::DisplaySettings;
 use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     CDS_FULLSCREEN, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
     DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR,
-    MONITORINFO, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
 };
 use windows_sys::core::BOOL;
 
 const ATTACHED_TO_DESKTOP: u32 = 0x1;
 const PRIMARY_DEVICE: u32 = 0x4;
 const MIRRORING_DRIVER: u32 = 0x8;
+/// Asks for the monitor's device path as its id, as the launcher does.
+const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
 
 /// A monitor's device name (NUL-terminated), its whole area and its work area (without the
 /// taskbar), in desktop pixels.
@@ -40,8 +42,8 @@ struct DevMode {
 }
 
 /// Attached monitors' device names in the launcher's order: adapters as the system lists them,
-/// the primary first.
-fn device_names() -> Vec<([u16; 32], bool)> {
+/// the primary first; with each, whether it is the primary one, and its own id.
+fn device_names() -> Vec<([u16; 32], bool, String)> {
     let mut out = Vec::new();
     for adapter in 0..64u32 {
         // SAFETY: DISPLAY_DEVICEW is plain data; `cb` tells the system its size.
@@ -52,14 +54,18 @@ fn device_names() -> Vec<([u16; 32], bool)> {
             break;
         }
         if dd.StateFlags & ATTACHED_TO_DESKTOP != 0 && dd.StateFlags & MIRRORING_DRIVER == 0 {
-            out.push((dd.DeviceName, dd.StateFlags & PRIMARY_DEVICE != 0));
+            // SAFETY: as above; the adapter's name asks for its first monitor.
+            let mut md: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+            md.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            let known = unsafe { EnumDisplayDevicesW(dd.DeviceName.as_ptr(), 0, &mut md, EDD_GET_DEVICE_INTERFACE_NAME) } != 0;
+            out.push((dd.DeviceName, dd.StateFlags & PRIMARY_DEVICE != 0, if known { name(&md.DeviceID) } else { String::new() }));
         }
     }
-    out.sort_by_key(|&(_, primary)| !primary);
+    out.sort_by_key(|&(_, primary, _)| !primary);
     out
 }
 
-fn name(device: &[u16; 32]) -> String {
+fn name(device: &[u16]) -> String {
     let end = device.iter().position(|&c| c == 0).unwrap_or(device.len());
     String::from_utf16_lossy(&device[..end])
 }
@@ -85,20 +91,25 @@ fn monitors() -> Vec<Monitor> {
     list
 }
 
-/// The monitor the settings name (by device name, else by number), else the primary one.
+/// The monitor the settings mean (see [`DisplaySettings::choose_monitor`]), else the primary one.
 pub fn chosen_monitor(display: &DisplaySettings) -> Option<Monitor> {
-    let names = device_names();
-    let device = names
-        .iter()
-        .find(|(device, _)| !display.monitor_name.is_empty() && name(device) == display.monitor_name)
-        .or_else(|| names.get(display.monitor as usize))
-        .or_else(|| names.first())
-        .map(|&(device, _)| device);
+    let names: Vec<([u16; 32], String, String)> = device_names().into_iter().map(|(device, _, id)| (device, name(&device), id)).collect();
+    let known: Vec<(&str, &str)> = names.iter().map(|(_, name, id)| (id.as_str(), name.as_str())).collect();
+    let device = names.get(display.choose_monitor(&known)).map(|(device, ..)| *device);
     let all = monitors();
     device
         .and_then(|device| all.iter().find(|m| name(&m.device) == name(&device)).cloned())
         .or_else(|| all.iter().find(|m| m.area.left == 0 && m.area.top == 0).cloned())
         .or_else(|| all.first().cloned())
+}
+
+/// The monitor the window `hwnd` is on, or on most of.
+pub fn monitor_of(hwnd: HWND) -> Option<Monitor> {
+    let mut list: Vec<Monitor> = Vec::new();
+    // SAFETY: `collect` only reads the monitor it is given, which is the system's own, and
+    // touches `list`, which outlives the call.
+    unsafe { collect(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), std::ptr::null_mut(), std::ptr::null_mut(), &mut list as *mut Vec<Monitor> as LPARAM) };
+    list.pop()
 }
 
 /// The monitor's refresh rate in Hz, as it is set now; `None` if the system does not say.

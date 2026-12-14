@@ -689,6 +689,16 @@ impl SettingsMenu {
         run_egui(&self.ctx, events, &mut self.textures, self.start.elapsed().as_secs_f64(), self.max_texture_side, shape, ui)
     }
 
+    /// What was changed could not be written to the settings file (it is tried again): says so,
+    /// in place of "Saved".
+    pub fn not_saved(&mut self) {
+        self.screen.saved_at = None;
+        let time = self.start.elapsed().as_secs_f64();
+        sb4_look::page::show_toast(&mut self.screen.toast, "Couldn't save your settings. Trying again...", time);
+        // Drawn at the next step, whatever is or is not pressed.
+        self.drawn = None;
+    }
+
     /// Draws the screen with the presses noted since it was last drawn.
     fn draw(&mut self, now: Instant, world: &World, effects: &mut Vec<Effect>) -> MenuFrame {
         let keys = std::mem::take(&mut self.keys);
@@ -903,6 +913,7 @@ mod tests {
         let m = |width, height, refresh| Mode { width, height, refresh };
         Monitor {
             device: r"\\.\DISPLAY1".into(),
+            id: "test".into(),
             label: "1: Test (2560x1440, primary)".into(),
             primary: true,
             current: m(2560, 1440, 144),

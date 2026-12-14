@@ -3,6 +3,9 @@
 //! The guest thread hands finished frames to a [`FrameSink`]; the window's message loop, on the
 //! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 mod exact;
 mod gpu;
 mod hd;
@@ -54,6 +57,9 @@ pub struct Options {
     /// The HD texture pack has been built, whether or not this run shows it (the settings menu
     /// says so beside its switch).
     pub hd_pack_built: bool,
+    /// How many pictures the player's own texture pack has, when the settings want one and name
+    /// its folder.
+    pub texture_pack_files: Option<usize>,
     /// What the settings menu asks of the program around the window.
     pub menu_host: Option<MenuHostRef>,
 }
@@ -74,6 +80,8 @@ pub trait MenuHost: Send + Sync {
     fn audio_devices(&self) -> Vec<String>;
     /// The sound output: whether it is open, and what to say about it.
     fn audio_status(&self) -> (bool, String);
+    /// The game is about to be ended: waits for what must not be cut off (a save being written).
+    fn before_exit(&self);
 }
 
 /// A [`MenuHost`] to hand over with the [`Options`].
