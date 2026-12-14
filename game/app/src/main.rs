@@ -62,6 +62,12 @@ struct Options {
     points: Vec<(u64, [f32; 2])>,
     /// Development aid: where the Nunchuk stick is held from a frame on.
     sticks: Vec<(u64, [f32; 2])>,
+    /// Development aid: a second player, whose remote points here from a frame on, and the
+    /// buttons it holds.
+    points2: Vec<(u64, [f32; 2])>,
+    holds2: Vec<Hold>,
+    /// Development aid: the frame at which the second player leaves again.
+    leave2: Option<u64>,
     /// Development aid: print the graphics commands of these frames.
     trace_gx: Option<std::ops::RangeInclusive<u64>>,
     /// `--aspect`: the picture's aspect ratio, over the settings file's.
@@ -83,6 +89,18 @@ struct Hold {
     bits: u32,
     at: u64,
     frames: u64,
+}
+
+impl Options {
+    /// A second player is scripted (`--point2`, `--hold2`).
+    fn second_player(&self) -> bool {
+        !self.points2.is_empty() || !self.holds2.is_empty()
+    }
+
+    /// The run is scripted: only what its options say is pressed, pointed at and held counts.
+    fn scripted(&self) -> bool {
+        !self.presses.is_empty() || !self.points.is_empty() || !self.sticks.is_empty() || !self.holds.is_empty() || self.second_player()
+    }
 }
 
 /// When a scripted press happens.
@@ -132,6 +150,9 @@ fn parse_options() -> Result<Options, String> {
         trace_mario: None,
         points: Vec::new(),
         sticks: Vec::new(),
+        points2: Vec::new(),
+        holds2: Vec::new(),
+        leave2: None,
         trace_gx: None,
         aspect: None,
         window: None,
@@ -154,6 +175,13 @@ fn parse_options() -> Result<Options, String> {
             "--stage" => options.stage = Some(parse_stage(&value()?)?),
             "--point" => options.points.push(parse_point(&value()?)?),
             "--stick" => options.sticks.push(parse_stick(&value()?)?),
+            "--point2" => options.points2.push(parse_point(&value()?)?),
+            "--hold2" => options.holds2.push(parse_hold(&value()?)?),
+            "--leave2" => {
+                let text = value()?;
+                let frame = text.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok());
+                options.leave2 = Some(frame.ok_or_else(|| format!("--leave2 takes f<frame>, not {text}"))?);
+            }
             "--headless" => options.headless = true,
             "--mute" => options.mute = true,
             "--sound" => options.sound = true,
@@ -215,8 +243,8 @@ fn parse_options() -> Result<Options, String> {
         if options.presses.iter().any(|(when, _)| matches!(when, When::Frame(_))) {
             return Err("presses at a frame (<button>@f<frame>) need the window: leave out --headless".into());
         }
-        if !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty() {
-            return Err("--point, --stick and --hold need the window: leave out --headless".into());
+        if !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty() || options.second_player() {
+            return Err("--point, --stick, --hold, --point2 and --hold2 need the window: leave out --headless".into());
         }
     }
     Ok(options)
@@ -361,7 +389,10 @@ fn tap(bits: u32) {
 }
 
 /// Holds the scripted buttons from their frame for their number of frames.
-fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>) {
+fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>, what: &'static str, apply: fn(u32)) {
+    if holds.is_empty() {
+        return;
+    }
     // Each change is (frame, bits, held from then on): a hold's start, and its end.
     let mut changes: Vec<(u64, u32, bool)> = holds.iter().flat_map(|h| [(h.at, h.bits, true), (h.at.saturating_add(h.frames), h.bits, false)]).collect();
     changes.sort_by_key(|&(frame, _, on)| (frame, on));
@@ -376,8 +407,8 @@ fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>) {
                 *count = if on { *count + 1 } else { count.saturating_sub(1) };
             }
             let held = counts.iter().enumerate().fold(0u32, |held, (bit, &count)| if count > 0 { held | 1 << bit } else { held });
-            sb4_input::hold(held);
-            eprintln!("[input] scripted hold of {held:#x} from frame {frame}");
+            apply(held);
+            eprintln!("[input] scripted {what} of {held:#x} from frame {frame}");
         }
     });
 }
@@ -712,8 +743,7 @@ impl sb4_render::MenuHost for MenuHost {
 /// and the file has them too. The settings menu's sounds are played over it, at the effects
 /// volume; the file gets them as well, like the game's sound without the master volume.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<Arc<Sound>, String> {
-    let scripted = (!options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty())
-        && !options.sound;
+    let scripted = options.scripted() && !options.sound;
     let silent = options.mute || options.headless || scripted;
     hooks::VOLUMES.start(audio.music_volume, audio.effects_volume);
     let wanted = sb4_audio::output::Settings { volume: audio.master_volume, effects: audio.effects_volume, device: audio.output_device.clone() };
@@ -782,7 +812,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -802,9 +832,22 @@ fn main() -> ExitCode {
     };
     sb4_input::configure(settings.input.clone());
     let shown = Arc::new(AtomicU64::new(0));
-    if !options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty() {
+    if options.scripted() {
         sb4_input::scripted_only();
-        script_holds(&options.holds, shown.clone());
+        script_holds(&options.holds, shown.clone(), "hold", sb4_input::hold);
+        script_holds(&options.holds2, shown.clone(), "hold by the second player", sb4_input::hold_second);
+        script_positions(&options.points2, shown.clone(), "second pointer", |at| sb4_input::point_second(Some(at)));
+        if let Some(frame) = options.leave2 {
+            // After the last thing the second player is told to do, or it would come back.
+            let shown = shown.clone();
+            std::thread::spawn(move || {
+                while shown.load(Ordering::Relaxed) < frame {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                sb4_input::leave_second();
+                eprintln!("[input] scripted second player leaves at frame {frame}");
+            });
+        }
         script_presses(&options.presses, shown.clone());
         script_positions(&options.points, shown.clone(), "pointer", |at| sb4_input::point(Some(at)));
         script_positions(&options.sticks, shown.clone(), "stick", sb4_input::stick);

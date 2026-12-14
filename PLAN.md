@@ -459,7 +459,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`).
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`),
+  and what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
   (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
   (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
@@ -628,6 +629,9 @@ the remote points at x, y, each from -1 to 1 across the picture, x right and y d
 then it points away from the screen), `--stick <x>,<y>@f<frame>` (from that frame on, the
 Nunchuk stick is at x, y, each from -1 to 1, y up; any `--press`, `--point` or `--stick` makes
 the run scripted only, so the keyboard, mouse and gamepad are ignored; so does `--hold`),
+`--point2 <x>,<y>@f<frame>` and `--hold2 <button>:<frames>@f<frame>` (a second player, there
+from the first of them on, whose remote points and holds buttons as `--point` and `--hold` make
+the first player's; `--leave2 f<frame>` takes that player away again),
 `--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on the Starship for a few seconds,
 and not before that main loop frame (counted in the game's own main loop frames, unlike the shown frames of
 the other options; the hub script's request goes out at 1313), goes to that galaxy and scenario, 1 when not given, as the world
@@ -953,7 +957,8 @@ render thread's time a frame.
 
 ## Phase 6: what exists (input)
 
-One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad.
+One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad,
+and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
 
 - **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
   focus; gamepads are read when the game reads its controller. Each action counts by whichever
@@ -1019,8 +1024,41 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
-  part) answer for channel 0; channels 1–3 have no remote. The Bluetooth stack underneath never
-  sees a remote.
+  part) answer for channel 0, and for channel 1 while there is a second player; channels 2 and 3
+  have no remote. The Bluetooth stack underneath never sees a remote.
+- **Co-Star Mode** (`[input] co_star`, the Controls page's "Co-Star Luma"; `Host::sample_second`
+  in `crates/input`, channel 1 in `game/app/src/remote.rs`): the game's own second player, who
+  points at the screen and whose Co-Star Luma holds enemies still and brings Mario coins (A),
+  shoots Star Bits (B) and spins (a shake). All of that is the game's; the port only gives it a
+  second Wii Remote, one with no Nunchuk. `mouse`: the cursor is that remote's pointer, the left
+  button A, the right button B, the middle button the shake; the first player keeps the keyboard
+  and every gamepad, bindings to mouse buttons do nothing meanwhile, and the first pointer is
+  the right stick's. `gamepad`: the second gamepad connected is the second player's and no
+  longer the first's: either stick moves the pointer (a stick's click puts it back in the
+  middle), A (Cross), the right bumper or the right trigger is A, B (Circle), the left bumper or
+  the left trigger is B, X or Y (Square or Triangle) the shake. These are fixed, not bindings.
+  While the port's menu is open or the window is behind another, the second remote is there and
+  does nothing (the mouse's points away from the screen, the gamepad's pointer stays put). The
+  second player's gamepad is known by its name from then on, so it stays that player's while
+  the first player's is pulled out and put back (two gamepads with one name cannot be told
+  apart: the later in the list is the second player's, and one left alone is the first's). The remote is announced to the game on channel 1 as the first is on channel 0 (the
+  connect callback in KPAD's block for the channel, `0x80750a00 + 1672 * channel`, then the
+  extension callback of WPAD's block, found through the table at `0x80791c10`, saying "nothing
+  plugged in"), its records say "remote alone" (`Synth::core`), and when the player goes (the
+  setting is switched off, or the gamepad is pulled out) the same connect callback is called
+  with "no controller". Each channel has its own auto-repeat state, record builder and speaker
+  link; only the first remote's speaker is heard (the PC has one queue for it, and two remotes'
+  packets end to end in it would stretch and cut each other), the second's takes its commands
+  and packets silently. Checked in the game with a
+  scripted second player (`--point2`, `--hold2`, `--leave2`): on connecting, the game shows its
+  own "Things you can do in Co-Star Mode" card, then the P1 and P2 pointers and the orange Luma;
+  pointed at a coin with A held, the Luma fetched it and Mario's coin count went up; on leaving,
+  the second pointer goes. Not checked: the mouse and a second gamepad in the hand (their
+  mapping is covered by unit tests only), freezing an enemy, shooting Star Bits and the spin.
+  Not done: the game's pictures of buttons show the first player's bindings in the Co-Star card
+  too, the second gamepad shares the first's rumble, the second remote's speaker sounds are not
+  played, and a headset's controllers are always the first player's. With the mouse as the
+  second player, a first player on the keyboard alone has no way to move the first pointer.
 - **The remote counts as used at every read.** The console dims the picture five minutes after a
   remote was last used (`VIGetDimmingCount`, 805c5ad0, reaches 0), and the game then turns its
   sound down, the music to a third and effects and voices to a quarter (800799f0). On the

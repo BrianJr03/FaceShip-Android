@@ -17,7 +17,7 @@ use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use crate::prompts::Wii;
 use sb4_settings::{
-    ANISOTROPY_LEVELS, Action, AspectRatio, DisplaySettings, FramerateCap, GamepadBind, HudPlacement, InputBind,
+    ANISOTROPY_LEVELS, Action, AspectRatio, CoStar, DisplaySettings, FramerateCap, GamepadBind, HudPlacement, InputBind,
     InputSettings, MSAA_LEVELS, NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, PromptStyle, Settings, Slot,
     TextureFilter, WindowMode,
 };
@@ -1242,6 +1242,21 @@ impl Pages<'_> {
             _ => "Always these, whatever you play on.".to_string(),
         };
         rows.note(ui, cx, &note, color::DIM);
+        rows.space(8.0);
+
+        rows.heading(ui, cx, "Second player");
+        let players = CoStar::ALL;
+        let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
+        let current = players.iter().position(|p| *p == self.settings.input.co_star);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current, true) {
+            self.settings.input.co_star = players[i];
+        }
+        let note = match self.settings.input.co_star {
+            CoStar::Off => "A second player points at the screen and helps Mario: holds enemies still, grabs coins, shoots Star Bits.",
+            CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick.",
+            CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
+        };
+        rows.note(ui, cx, note, color::DIM);
         rows.space(8.0);
 
         rows.heading(ui, cx, "Pointer and sticks");

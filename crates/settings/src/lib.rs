@@ -709,6 +709,38 @@ impl PointerSource {
     }
 }
 
+/// What plays the second player, whose Co-Star Luma helps Mario: it points, holds things and
+/// enemies still with A, shoots Star Bits with B and spins with a shake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoStar {
+    /// The mouse: its cursor is the second pointer, the left button A, the right button B and
+    /// the middle button the shake. Player 1 keeps the keyboard and the gamepads, and points
+    /// with the right stick.
+    Mouse,
+    /// The second gamepad connected: either stick moves the pointer, A (Cross) or the right
+    /// trigger is A, B (Circle) or the left trigger is B, X or Y (Square or Triangle) the shake.
+    /// Player 1 keeps the keyboard, the mouse and every other gamepad.
+    Gamepad,
+    /// No second player. Last, as serde wants it so: also what any word the file has here that
+    /// is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl CoStar {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Mouse, Self::Gamepad];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Mouse => "Mouse",
+            Self::Gamepad => "Second gamepad",
+        }
+    }
+}
+
 /// What the player plays on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
@@ -801,6 +833,9 @@ pub struct InputSettings {
     pub pointer_deadzone: f32,
     /// How far an analog trigger or stick must travel to count as a button press, 0.05 to 0.95.
     pub trigger_threshold: f32,
+    /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
+    /// the file a plain value comes before the tables.)
+    pub co_star: CoStar,
     /// Keyboard and mouse bindings for each action.
     pub keyboard: Bindings<InputBind>,
     /// Gamepad bindings for each action.
@@ -828,6 +863,7 @@ impl Default for InputSettings {
             stick_deadzone: Self::STICK_DEADZONE,
             pointer_deadzone: Self::STICK_DEADZONE,
             trigger_threshold: Self::TRIGGER_THRESHOLD,
+            co_star: CoStar::Off,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
         }
@@ -1297,6 +1333,22 @@ mod tests {
         s.launcher.music_track = "AudioRes/Stream/SMG2_galaxy07_strm.ast".into();
         s.launcher.music_shuffle = true;
         s
+    }
+
+    #[test]
+    fn the_second_player_is_off_unless_the_file_says_who_plays_it() {
+        assert_eq!(Settings::default().input.co_star, CoStar::Off);
+        assert_eq!(Settings::from_toml("").unwrap().input.co_star, CoStar::Off);
+        for (word, who) in [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("off", CoStar::Off), ("wii_remote", CoStar::Off)] {
+            let s = Settings::from_toml(&format!("[input]\nco_star = \"{word}\"\n")).unwrap();
+            assert_eq!(s.input.co_star, who, "{word}");
+        }
+        // It is written before the binding tables, and read back as it was.
+        let mut s = Settings::default();
+        s.input.co_star = CoStar::Mouse;
+        let text = s.to_toml().unwrap();
+        assert!(text.contains("co_star = \"mouse\""), "{text}");
+        assert_eq!(Settings::from_toml(&text).unwrap().input.co_star, CoStar::Mouse);
     }
 
     #[test]
