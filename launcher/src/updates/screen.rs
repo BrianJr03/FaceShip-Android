@@ -13,7 +13,7 @@ use crate::ui::widgets::{self, Kind, MenuItem, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
 use eframe::egui::{Color32, Id, Rect, Ui, pos2, vec2};
 use sb4_look::page;
-use sb4_look::settings::message_box;
+use sb4_look::settings::{message_box, message_rect};
 use sb4_settings::UpdateFollow;
 use std::time::{Duration, SystemTime};
 
@@ -43,6 +43,10 @@ pub fn ago_words(seconds: u64) -> String {
 fn on_off(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
 }
+
+/// The credit for NVIDIA DLSS, in the Updates screen's panel (the launcher's version and the
+/// like) while its kit is there.
+const CREDIT_DLSS: &str = "NVIDIA DLSS: the DLSS upscaler is NVIDIA's own, used through NVIDIA Streamline.";
 
 impl State {
     /// The lines of the menu, with what each does.
@@ -173,6 +177,12 @@ impl State {
         };
         wrapped(ui, cx, rows, follow, color::DIM);
         wrapped(ui, cx, rows, "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist.", color::FAINT);
+        // NVIDIA's licence asks that DLSS be credited where it is used: only where its files are.
+        if self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Credits");
+            wrapped(ui, cx, rows, CREDIT_DLSS, color::TEXT);
+        }
     }
 
     fn status_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
@@ -247,7 +257,8 @@ impl State {
                 pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT);
                 if !progress.news.is_empty() {
                     let strip = rows.strip(22.0);
-                    let fitted = cx.theme.fit(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
+                    // The build's own output, of any length: cut in the middle where too long.
+                    let fitted = cx.theme.fit_unknown(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
                     widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT);
                 }
                 rows.space(4.0);
@@ -307,14 +318,38 @@ impl State {
             Rect::from_min_max(pos2(screen.left(), screen.top() + sb4_look::settings::TITLE_STRIP * cx.s), screen.max)
         };
         let s = cx.s;
+        // What it asked about has ended while it was up: nothing to ask about now, and the
+        // launcher stays open, as it was when the question was not answered.
+        if self.updates.ask_quit && !self.updates.updating() && self.extraction.is_none() {
+            self.updates.ask_quit = false;
+            self.updates.quit_leave = false;
+            self.want_quit = false;
+        }
         if self.updates.ask_quit {
-            let lines = [
-                "An update is being installed.".to_string(),
-                "If you close the launcher now it stops, and the next time".to_string(),
-                "you open it you can go on with the update or go back.".to_string(),
-                String::new(),
-                String::new(),
-            ];
+            // The same question for an extraction, when no update is running.
+            let updating = self.updates.updating();
+            let (title, staying) = if updating {
+                ("Close during an update?", "Keep Updating")
+            } else {
+                ("Close during an extraction?", "Keep Extracting")
+            };
+            let lines = if updating {
+                [
+                    "An update is being installed.".to_string(),
+                    "If you close the launcher now it stops, and the next time".to_string(),
+                    "you open it you can go on with the update or go back.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            } else {
+                [
+                    "The game is being extracted from your disc image.".to_string(),
+                    "If you close the launcher now it stops, and what it".to_string(),
+                    "extracted so far is cleared away.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            };
             let (mut keep, mut leave) = (false, false);
             // The keys choose between the two buttons; Keep Updating is the one that is there first.
             if cx.nav.left || cx.nav.right {
@@ -323,16 +358,13 @@ impl State {
             }
             let leaving = self.updates.quit_leave;
             page::overlay(ctx, cx, "update_quit", below, 0.65, |ui| {
-                message_box(ui, cx, "Close during an update?", &lines, false);
-                let screen = ui.ctx().screen_rect();
-                let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-                let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
-                let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+                message_box(ui, cx, title, &lines, false);
+                let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
                 let y = rect.bottom() - 52.0 * s;
                 let size = vec2(210.0 * s, 46.0 * s);
                 let stay = Rect::from_center_size(pos2(rect.center().x - 120.0 * s, y), size);
                 let go = Rect::from_center_size(pos2(rect.center().x + 120.0 * s, y), size);
-                keep = widgets::button(ui, cx, stay, Id::new("update_quit_keep"), "Keep Updating", if leaving { Kind::Normal } else { Kind::Primary }, true);
+                keep = widgets::button(ui, cx, stay, Id::new("update_quit_keep"), staying, if leaving { Kind::Normal } else { Kind::Primary }, true);
                 leave = widgets::button(ui, cx, go, Id::new("update_quit_leave"), "Close Anyway", if leaving { Kind::Primary } else { Kind::Normal }, true);
             });
             if keep || cx.nav.back || (cx.nav.select && !leaving) {
@@ -344,6 +376,10 @@ impl State {
                 self.updates.quit_leave = false;
                 self.updates.quit_confirmed = true;
                 self.want_quit = true;
+                // An extraction stops, and clears away what it wrote before the launcher closes.
+                if let Some(job) = self.extraction.take() {
+                    let _ = job.stop_and_wait(std::time::Duration::from_secs(10));
+                }
             }
         }
         if let (Some(at), Status::Done(done)) = (self.updates.restart_at, &self.updates.status) {
@@ -352,10 +388,7 @@ impl State {
             let mut stop = false;
             page::overlay(ctx, cx, "update_restart", below, 0.45, |ui| {
                 message_box(ui, cx, "Update installed", &lines, false);
-                let screen = ui.ctx().screen_rect();
-                let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-                let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
-                let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+                let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
                 let button = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 52.0 * s), vec2(210.0 * s, 46.0 * s));
                 stop = widgets::button(ui, cx, button, Id::new("update_restart_stop"), "Stay Here", Kind::Primary, true);
             });

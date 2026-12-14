@@ -57,6 +57,27 @@ pub struct Blocks {
     /// the picture is wider than the console's and the framebuffer is stretched over it. Lines
     /// and points are widened across by that much less.
     pub pixel_x: u32,
+    /// With an HDR render target, whose colour channels hold the signal divided down to make
+    /// room above white: what the colour a draw writes is multiplied by (an `f32`'s bits). 0
+    /// without one, where colour is written as it is.
+    pub out_scale: u32,
+    /// The texture units that hold framebuffer copies made of such a render target (a bit
+    /// each), and what their colour is multiplied by to read it (an `f32`'s bits).
+    pub hdr_units: u32,
+    pub copy_scale: u32,
+    /// Motion vectors, for the upscalers that work over time (0: none, and the words after it
+    /// mean nothing): bit 0, they are wanted; bits 1-3, what the draw writes of them (see
+    /// `motion_out` in the renderer's shader). Then where the draw's matrices and transform
+    /// registers as they were in the picture shown before start in [`Frame::consts`] (and the
+    /// words that follow it); this picture's shift of a part of a pixel, across and down, in
+    /// render-target pixels; and half the viewport's width and height in them (`f32` bits).
+    pub motion: u32,
+    pub prev_matrices: u32,
+    pub prev_xf_regs: u32,
+    pub jitter_x: u32,
+    pub jitter_y: u32,
+    pub view_x: u32,
+    pub view_y: u32,
 }
 
 /// Layout of the "extra" block.
@@ -375,7 +396,10 @@ pub enum HdCopy {
     /// The player's own texture pack has it: the file's number in the pack (see
     /// `sb4_hd::community::Pack`). `content` is the key the built pack knows the texture by,
     /// when that was worked out: the pictures made at run time (button prompts) go by it.
-    Community { file: u32, content: Option<u64> },
+    /// `fall_back`: where the picture is refused (it cannot be read, or is too large), the built
+    /// pack's copy under `content` stands in, when it has one. Not for a texture read without
+    /// smoothing (`Copies::Players` in `texture.rs`), which keeps its own texels then.
+    Community { file: u32, content: Option<u64>, fall_back: bool },
 }
 
 /// The vertices and indices of a run of draws that never change, to keep on the GPU and draw
@@ -415,6 +439,10 @@ pub struct Frame {
     /// When the console would first show it (the start of the display's next field when the
     /// game finished it), if known.
     pub due: Option<std::time::Instant>,
+    /// The player's texture pack, when the frame is the first whose textures were decided with
+    /// another (`Some(None)`: none from this frame on). Every texture decided with the one
+    /// before is in `evictions`; the renderer reads copies from this pack from this frame on.
+    pub texture_pack: Option<Option<std::sync::Arc<sb4_hd::community::Pack>>>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -440,6 +468,7 @@ impl Drop for Frame {
                 number: 0,
                 picture: 0,
                 due: None,
+                texture_pack: None,
                 pool: None,
             });
         }

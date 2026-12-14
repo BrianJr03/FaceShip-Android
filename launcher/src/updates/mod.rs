@@ -207,15 +207,15 @@ impl Updates {
     /// that holds `files` and `sys`, whichever of the folders around it was chosen.
     fn extracted(settings: &sb4_settings::Settings) -> Result<PathBuf, UpdateError> {
         let refuse = |why: String| Err(UpdateError::Refused(why));
-        let Some(game) = settings.game.extracted_dir.as_deref().and_then(crate::gamefiles::GameDir::locate) else {
+        let chosen = settings.game.extracted_dir.as_deref();
+        let Some(game) = chosen.and_then(crate::gamefiles::GameDir::locate) else {
             return refuse("The update is built from your own game files, so choose your extracted game folder on the Game Files screen first.".into());
         };
-        match (game.missing(), game.sys.as_deref().and_then(Path::parent)) {
-            (None, Some(dir)) => Ok(dir.to_path_buf()),
-            (missing, _) => refuse(format!(
-                "The update is built from your own game files, and your extracted game folder is not complete ({} is missing). Extract the whole disc again, then update.",
-                missing.unwrap_or_else(|| "sys".into())
-            )),
+        use crate::gamefiles::{Check, check_extracted_dir};
+        match (check_extracted_dir(chosen), game.root()) {
+            (Check::Bad(why) | Check::Warn(why), _) => refuse(format!("The update is built from your own game files. {why}")),
+            (_, Some(dir)) => Ok(dir.to_path_buf()),
+            (_, None) => refuse("The update is built from your own game files, and the chosen folder has no 'sys' folder. Extract the game again.".into()),
         }
     }
 
@@ -399,6 +399,7 @@ impl State {
             || self.capture.is_some()
             || self.dialog.is_some()
             || self.saves.busy()
+            || self.extraction.is_some()
             || self.updates.ask_quit;
         let u = &mut self.updates;
         if ready && settings.updates.install_by_itself && !u.restart_stopped && !scripted {
@@ -416,9 +417,10 @@ impl State {
         }
     }
 
-    /// Closing was asked for: while an update runs, ask first. Returns whether to close now.
+    /// Closing was asked for: while an update or an extraction runs, ask first. Returns whether
+    /// to close now.
     pub fn may_quit(&mut self) -> bool {
-        if self.updates.updating() && !self.updates.quit_confirmed {
+        if (self.updates.updating() || self.extraction.is_some()) && !self.updates.quit_confirmed {
             self.updates.ask_quit = true;
             return false;
         }
@@ -453,7 +455,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
             let mut progress = Progress::new(false);
             progress.at(4, "Making the HD texture pack");
             progress.feed(&logic::BuildLine::News("[hd-pack] 1207/4380 textures".into()));
-            progress.steps = 8;
+            progress.steps = 10;
             Status::Updating { progress, started: Instant::now() - Duration::from_secs(437) }
         }
         "done" => Status::Done(Done { from: "1a2b3c4".into(), to: "f".repeat(40), label: "v1.1.0".into(), seconds: 742, note: None }),
@@ -614,6 +616,9 @@ mod tests {
         for name in ["main.dol", "bi2.bin", "fst.bin"] {
             std::fs::write(root.join("sys").join(name), b"x").unwrap();
         }
+        for name in ["tmd.bin", "ticket.bin"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
         root
     }
 
@@ -628,7 +633,7 @@ mod tests {
             assert_eq!(Updates::extracted(&settings).unwrap(), game);
         }
         std::fs::remove_file(game.join("sys/fst.bin")).unwrap();
-        assert!(Updates::extracted(&settings).unwrap_err().plain().contains("sys/fst.bin is missing"));
+        assert!(Updates::extracted(&settings).unwrap_err().plain().contains("sys/fst.bin missing"));
     }
 
     #[test]

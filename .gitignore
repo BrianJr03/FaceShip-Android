@@ -17,5 +17,6 @@ common-key.bin
 /launcher/icon.ico
 /game/app/icon.ico
 /hd
+/sdl
 /tools/hd-pack/target
 texture-dump/

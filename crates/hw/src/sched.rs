@@ -199,9 +199,26 @@ fn spawn_guest_thread(id: u64, context: u32, mem: Mem) {
         .expect("spawn guest thread");
 }
 
+/// Development aid (`SB4_CRASH`): the thread running the game's code fails at its next poll
+/// point: with a panic (1), or with a read outside the console's memory (2).
+static FAIL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn fail_at_next_poll(fault: bool) {
+    FAIL.store(if fault { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    machine().irq.request_attention();
+}
+
 /// Poll point with something pending: deliver interrupts if the guest has them enabled.
 pub fn poll(cpu: &mut Cpu) {
     let m = machine();
+    match FAIL.swap(0, std::sync::atomic::Ordering::Relaxed) {
+        1 => panic!("SB4_CRASH asked for a panic in the game's thread"),
+        2 => {
+            m.irq.take_attention();
+            std::hint::black_box(cpu.mem.r32(0x0400_0000));
+        }
+        _ => {}
+    }
     if m.irq.take_attention() {
         eprintln!("[diag] guest state on request:");
         diag::dump_cpu(cpu);

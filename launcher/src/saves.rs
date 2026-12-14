@@ -27,7 +27,7 @@
 
 use crate::gamefiles::{Check, GameDir};
 use crate::state::State;
-use crate::ui::widgets::{self, Rows, SMALL, TEXT};
+use crate::ui::widgets::{self, Rows, TEXT};
 use crate::ui::{Cx, color};
 use eframe::egui::{self, Id, Rect, Ui, pos2, vec2};
 use sb4_look::page::Popup;
@@ -282,10 +282,10 @@ impl Problem {
             Problem::Empty => "The save file is empty".into(),
             Problem::Encrypted => "This is a console's locked data.bin".into(),
             Problem::Banner => "This is the picture file, not the save".into(),
-            Problem::TooShort(n) => format!("The save file is cut short ({n} bytes)"),
-            Problem::TooLong(n) => format!("The save file is the wrong size ({n} bytes)"),
+            Problem::TooShort(_) => "The save file is cut short".to_string(),
+            Problem::TooLong(_) => "The save file is the wrong size".to_string(),
             Problem::NotASave => "This is not a save of this game".into(),
-            Problem::BadChecksum => "The save is damaged (its check number is wrong)".into(),
+            Problem::BadChecksum => "The save is damaged: its check number is wrong".into(),
             Problem::Damaged(what) => format!("The save is damaged: {what}"),
         }
     }
@@ -531,13 +531,20 @@ pub enum BackupKind {
     ByHand,
     /// Made by the launcher before it changed the save.
     Automatic,
+    /// Made by the game before it saved for the first time in a play session (and hourly in
+    /// a long one): the save as it was before. The game keeps the newest few itself
+    /// (`crates/hw/src/saves.rs`).
+    Playing,
 }
 
 impl BackupKind {
+    const ALL: [BackupKind; 3] = [BackupKind::ByHand, BackupKind::Automatic, BackupKind::Playing];
+
     fn prefix(self) -> &'static str {
         match self {
             BackupKind::ByHand => "by-hand-",
             BackupKind::Automatic => "automatic-",
+            BackupKind::Playing => "playing-",
         }
     }
 
@@ -545,6 +552,7 @@ impl BackupKind {
         match self {
             BackupKind::ByHand => "by hand",
             BackupKind::Automatic => "automatic",
+            BackupKind::Playing => "before playing",
         }
     }
 }
@@ -571,7 +579,7 @@ impl Backup {
 
 fn parse_backup_name(name: &str) -> Option<(BackupKind, Stamp)> {
     let stem = name.strip_suffix(".bin")?;
-    [BackupKind::ByHand, BackupKind::Automatic].into_iter().find_map(|kind| {
+    BackupKind::ALL.into_iter().find_map(|kind| {
         let rest = stem.strip_prefix(kind.prefix())?;
         // A second backup in the same second has "-2" and so on after the time.
         let rest = rest.get(..15)?;
@@ -622,6 +630,19 @@ fn make_backup(place: &Place, kind: BackupKind, now: Stamp, bytes: &[u8]) -> io:
     }
     write_whole(&path, bytes)?;
     Ok(path)
+}
+
+/// The line under the save's files saying how many backups there are. The game keeps its own
+/// last ten "before playing" backups (`sb4_hw::saves`) as the launcher keeps its automatic ones.
+fn backup_summary(all: usize, by_hand: usize) -> String {
+    let kept = format!("The launcher and the game each keep their own last {AUTOMATIC_BACKUPS_KEPT}.");
+    match (all, by_hand) {
+        (0, _) => "No backups yet.".to_string(),
+        (1, 1) => "1 backup, made by hand.".to_string(),
+        (1, _) => format!("1 backup. {kept}"),
+        (n, 0) => format!("{n} backups. {kept}"),
+        (n, by_hand) => format!("{n} backups, {by_hand} made by hand. {kept}"),
+    }
 }
 
 /// Deletes the oldest automatic backups beyond the number kept; the player's own stay.
@@ -1175,7 +1196,7 @@ impl State {
         if let Some(path) = dolphin_save_in(&roots) {
             let shown = match fs::read(&path).map(|b| parse(&b)) {
                 Ok(Ok(s)) => format!("From Dolphin: {}", dolphin_line(&s)),
-                _ => "From Dolphin (it cannot be used as it is)".to_string(),
+                _ => "From Dolphin: not usable as it is".to_string(),
             };
             items.push(shown);
             choices.push(ImportChoice::Dolphin(path));
@@ -1452,16 +1473,14 @@ impl State {
             rows.note(ui, cx, "Looking for your save...", color::DIM);
             return;
         };
-        let strip = rows.strip(22.0);
-        widgets::left_text(ui, cx, strip, &format!("Kept in: {}", view.place.data_dir().display()), SMALL * s, color::FAINT);
+        rows.note(ui, cx, &format!("Kept in: {}", view.place.data_dir().display()), color::FAINT);
         let check = match &view.present {
             Present::Missing => Check::Note("No save yet. The game makes one when you start a file.".into()),
             Present::Valid(_) => Check::Good(format!("Found: {SAVE_FILE}")),
             Present::Damaged(problem) => Check::Bad(problem.short()),
             Present::Unreadable(why) => Check::Bad(format!("The save could not be read: {why}")),
         };
-        let strip = rows.strip(24.0);
-        widgets::status_line(ui, cx, strip, &check);
+        rows.status(ui, cx, &check);
         if let Some(when) = view.modified {
             rows.note(ui, cx, &format!("Last written: {}", when.short()), color::DIM);
         }
@@ -1478,11 +1497,7 @@ impl State {
         }
         rows.space(4.0);
         let (all, by_hand) = view.backups;
-        let backups = match all {
-            0 => "No backups yet.".to_string(),
-            1 if by_hand == 1 => "1 backup, made by hand.".to_string(),
-            n => format!("{n} backups, {by_hand} made by hand. The launcher keeps its own last {AUTOMATIC_BACKUPS_KEPT}."),
-        };
+        let backups = backup_summary(all, by_hand);
         rows.note(ui, cx, &backups, color::DIM);
         rows.note(ui, cx, &format!("Backups are kept in: {}", view.place.backups.display()), color::FAINT);
     }
@@ -1784,8 +1799,21 @@ mod tests {
         assert_eq!(name, "by-hand-20261213-213007.bin");
         assert_eq!(parse_backup_name(&name), Some((BackupKind::ByHand, at(7))));
         assert_eq!(parse_backup_name("automatic-20261213-213007-2.bin"), Some((BackupKind::Automatic, at(7))));
+        // The game's own, made before it saves, are listed with the launcher's.
+        assert_eq!(parse_backup_name("playing-20261213-213007.bin"), Some((BackupKind::Playing, at(7))));
         assert_eq!(parse_backup_name("notes.txt"), None);
         assert_eq!(parse_backup_name("by-hand-2026121-213007.bin"), None);
+    }
+
+    #[test]
+    fn the_backup_line_counts_in_words_that_fit() {
+        assert_eq!(backup_summary(0, 0), "No backups yet.");
+        assert_eq!(backup_summary(1, 1), "1 backup, made by hand.");
+        // One of the game's, before it saved: one, and nothing about the hand.
+        assert!(backup_summary(1, 0).starts_with("1 backup. "), "{}", backup_summary(1, 0));
+        assert!(backup_summary(4, 0).starts_with("4 backups. "));
+        assert!(backup_summary(4, 2).starts_with("4 backups, 2 made by hand. "));
+        assert!(backup_summary(4, 2).ends_with("each keep their own last 10."));
     }
 
     #[test]

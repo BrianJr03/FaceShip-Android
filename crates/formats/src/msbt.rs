@@ -6,6 +6,20 @@ use super::be;
 
 /// The messages of one file, as (label, text) in the file's order.
 pub fn decode(d: &[u8]) -> Option<Vec<(String, String)>> {
+    parse(d, read_text)
+}
+
+/// The messages of one file with their text as it is stored: UTF-16 units, control codes and
+/// all, up to the terminator (not with it). A text whose codes cannot be held as whole units (a
+/// code with an odd number of bytes of parameters) is left out.
+pub fn decode_units(d: &[u8]) -> Option<Vec<(String, Vec<u16>)>> {
+    let all = parse(d, |start, stop, u16_at| Some(read_units(start, stop, u16_at)))?;
+    Some(all.into_iter().filter_map(|(label, units)| Some((label, units?))).collect())
+}
+
+/// The labels and texts of a message file, each text read by `text` from its first byte to the
+/// next text's.
+fn parse<T: Clone>(d: &[u8], text: impl Fn(usize, usize, &dyn Fn(usize) -> Option<u16>) -> Option<T>) -> Option<Vec<(String, T)>> {
     if d.get(..8)? != b"MsgStdBn" {
         return None;
     }
@@ -32,7 +46,7 @@ pub fn decode(d: &[u8]) -> Option<Vec<(String, String)>> {
     };
     let sections = u16_at(0x0E)?;
     let mut labels: Vec<(u32, String)> = Vec::new();
-    let mut texts: Vec<String> = Vec::new();
+    let mut texts: Vec<T> = Vec::new();
     let mut at = 0x20usize;
     for _ in 0..sections.min(64) {
         let magic = d.get(at..at + 4)?;
@@ -64,14 +78,14 @@ pub fn decode(d: &[u8]) -> Option<Vec<(String, String)>> {
                     .collect::<Option<_>>()?;
                 for (i, &start) in offsets.iter().enumerate() {
                     let stop = offsets.get(i + 1).copied().unwrap_or(end).min(end);
-                    texts.push(read_text(start, stop, &u16_at)?);
+                    texts.push(text(start, stop, &u16_at)?);
                 }
             }
             _ => {}
         }
         at = (end + 15) & !15;
     }
-    let mut out: Vec<(String, String)> = labels
+    let mut out: Vec<(String, T)> = labels
         .into_iter()
         .filter_map(|(index, label)| Some((index, label, texts.get(index as usize)?.clone())))
         .map(|(index, label, text)| (index, (label, text)))
@@ -108,6 +122,33 @@ fn read_text(start: usize, stop: usize, u16_at: &dyn Fn(usize) -> Option<u16>) -
     Some(String::from_utf16_lossy(&units))
 }
 
+/// UTF-16 units up to the terminator, control codes kept whole; None for a code whose
+/// parameters are an odd number of bytes.
+fn read_units(start: usize, stop: usize, u16_at: &dyn Fn(usize) -> Option<u16>) -> Option<Vec<u16>> {
+    let mut units = Vec::new();
+    let mut o = start;
+    while o + 1 < stop {
+        let unit = u16_at(o)?;
+        let count = match unit {
+            0 => break,
+            0x0E => {
+                let len = u16_at(o + 6)? as usize;
+                if len % 2 != 0 {
+                    return None;
+                }
+                4 + len / 2
+            }
+            0x0F => 3,
+            _ => 1,
+        };
+        for i in 0..count {
+            units.push(u16_at(o + i * 2)?);
+        }
+        o += count * 2;
+    }
+    Some(units)
+}
+
 /// The text under `label`.
 pub fn find<'a>(messages: &'a [(String, String)], label: &str) -> Option<&'a str> {
     messages
@@ -123,6 +164,26 @@ pub mod tests {
 
     /// A big-endian UTF-16 message file. A `\u{E}` in a text stands for one colour code.
     pub fn build(messages: &[(&str, &str)]) -> Vec<u8> {
+        let units: Vec<(&str, Vec<u16>)> = messages
+            .iter()
+            .map(|&(label, text)| {
+                let mut units = Vec::new();
+                for unit in text.encode_utf16() {
+                    if unit == 0x0E {
+                        // Colour code: group 0, type 3, two bytes of parameters.
+                        units.extend_from_slice(&[0x0E, 0, 3, 2, 0x0001]);
+                    } else {
+                        units.push(unit);
+                    }
+                }
+                (label, units)
+            })
+            .collect();
+        build_units(&units)
+    }
+
+    /// A big-endian UTF-16 message file of texts given as units, control codes and all.
+    pub fn build_units(messages: &[(&str, Vec<u16>)]) -> Vec<u8> {
         let section = |magic: &[u8; 4], body: Vec<u8>| -> Vec<u8> {
             let mut out = magic.to_vec();
             out.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -143,17 +204,10 @@ pub mod tests {
             lbl.extend_from_slice(&(i as u32).to_be_bytes());
         }
         let mut strings: Vec<Vec<u8>> = Vec::new();
-        for (_, text) in messages {
+        for (_, units) in messages {
             let mut s = Vec::new();
-            for unit in text.encode_utf16() {
-                if unit == 0x0E {
-                    // Colour code: group 0, type 3, two bytes of parameters.
-                    for w in [0x0E, 0, 3, 2, 0x0001] {
-                        s.extend_from_slice(&(w as u16).to_be_bytes());
-                    }
-                } else {
-                    s.extend_from_slice(&unit.to_be_bytes());
-                }
+            for unit in units {
+                s.extend_from_slice(&unit.to_be_bytes());
             }
             s.extend_from_slice(&[0, 0]);
             strings.push(s);
@@ -195,6 +249,25 @@ pub mod tests {
         assert_eq!(find(&messages, "GalaxyName_WorldMap02Galaxy"), Some("World 2"));
         assert_eq!(find(&messages, "Coloured"), Some("To Starship Mario"));
         assert_eq!(find(&messages, "Missing"), None);
+    }
+
+    #[test]
+    fn texts_read_as_units_keep_their_codes_whole() {
+        // A picture code whose parameter is 0, a colour code, and the end of a region.
+        let picture = [0x0E, 3, 0, 2, 0];
+        let mut text: Vec<u16> = "Go ".encode_utf16().collect();
+        text.extend_from_slice(&picture);
+        text.extend_from_slice(&[0x0E, 0, 3, 2, 0xFFFF, 0x0F, 0, 3]);
+        text.extend("now!".encode_utf16());
+        let bytes = build_units(&[("First", text.clone()), ("Second", "Plain".encode_utf16().collect())]);
+        let units = decode_units(&bytes).unwrap();
+        assert_eq!(units, vec![("First".to_string(), text), ("Second".to_string(), "Plain".encode_utf16().collect())]);
+        // The plain text of the same file has no codes.
+        assert_eq!(find(&decode(&bytes).unwrap(), "First"), Some("Go now!"));
+        // A code with an odd number of bytes of parameters cannot be held as units: that text
+        // alone is left out.
+        let odd = build_units(&[("Odd", vec![0x41, 0x0E, 0, 3, 1, 0x4200]), ("Even", vec![0x41])]);
+        assert_eq!(decode_units(&odd).unwrap(), vec![("Even".to_string(), vec![0x41])]);
     }
 
     #[test]

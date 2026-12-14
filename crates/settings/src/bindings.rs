@@ -154,31 +154,49 @@ pub enum PadKind {
     Xbox,
     /// DualShock and DualSense.
     PlayStation,
+    /// Nintendo Switch pads: the Pro Controller and Joy-Con. Their letters sit the other way
+    /// round: A is on the right and B at the bottom, X at the top and Y on the left.
+    Switch,
 }
 
 impl PadKind {
     /// Sony's USB vendor id.
     const SONY: u16 = 0x054C;
+    /// Nintendo's.
+    const NINTENDO: u16 = 0x057E;
 
     /// The kind of a gamepad, from its USB vendor id (when the system gives one) and its name.
     pub fn detect(vendor: Option<u16>, name: &str) -> PadKind {
-        if vendor == Some(Self::SONY) {
-            return PadKind::PlayStation;
+        match vendor {
+            Some(Self::SONY) => return PadKind::PlayStation,
+            Some(Self::NINTENDO) => return PadKind::Switch,
+            _ => {}
         }
         let name = name.to_ascii_lowercase();
         // Sony's pads call themselves "Wireless Controller" and nothing more.
         let sony = ["dualsense", "dualshock", "playstation", "ps3", "ps4", "ps5", "sony"];
+        // Nintendo's Pro Controller calls itself "Pro Controller" and nothing more; other
+        // makers' pads with those words in a longer name are not taken for one.
+        let nintendo = ["nintendo", "switch", "joy-con", "joycon"];
         if sony.iter().any(|word| name.contains(word)) || name.trim() == "wireless controller" {
             PadKind::PlayStation
+        } else if nintendo.iter().any(|word| name.contains(word)) || name.trim() == "pro controller" {
+            PadKind::Switch
         } else {
             PadKind::Xbox
         }
+    }
+
+    /// Whether `vendor` is Nintendo's USB vendor id: a gamepad Nintendo made itself.
+    pub fn nintendos_own(vendor: Option<u16>) -> bool {
+        vendor == Some(Self::NINTENDO)
     }
 
     pub fn label(self) -> &'static str {
         match self {
             PadKind::Xbox => "Xbox",
             PadKind::PlayStation => "PlayStation",
+            PadKind::Switch => "Nintendo Switch",
         }
     }
 }
@@ -347,6 +365,20 @@ impl PadButton {
             (PadKind::PlayStation, B::Mode) => "PS",
             (PadKind::PlayStation, B::LeftThumb) => "L3",
             (PadKind::PlayStation, B::RightThumb) => "R3",
+            // By where they sit: the bottom button, South, is the Switch's B.
+            (PadKind::Switch, B::South) => "B",
+            (PadKind::Switch, B::East) => "A",
+            (PadKind::Switch, B::North) => "X",
+            (PadKind::Switch, B::West) => "Y",
+            (PadKind::Switch, B::LeftTrigger) => "L",
+            (PadKind::Switch, B::LeftTrigger2) => "ZL",
+            (PadKind::Switch, B::RightTrigger) => "R",
+            (PadKind::Switch, B::RightTrigger2) => "ZR",
+            (PadKind::Switch, B::Select) => "Minus",
+            (PadKind::Switch, B::Start) => "Plus",
+            (PadKind::Switch, B::Mode) => "Home",
+            (PadKind::Switch, B::LeftThumb) => "L Stick Click",
+            (PadKind::Switch, B::RightThumb) => "R Stick Click",
             (_, B::DPadUp | B::DPadDown | B::DPadLeft | B::DPadRight) => self.label(),
         }
     }
@@ -863,6 +895,27 @@ pub fn default_gamepad() -> Bindings<GamepadBind> {
     )
 }
 
+/// Swaps the bottom and right face buttons wherever they are bound: A and B on an Xbox pad,
+/// Cross and Circle on a PlayStation pad, and B and A on a Switch pad, whose A is on the right
+/// (so that a Switch pad's A jumps, as the Wii Remote's A does). The prompts follow, since
+/// they show what is bound.
+pub fn swap_face_buttons(bindings: &mut Bindings<GamepadBind>) {
+    let swapped: Vec<_> = bindings
+        .iter_all()
+        .filter_map(|(action, slot, bind)| {
+            let other = match bind? {
+                GamepadBind::Button(PadButton::South) => PadButton::East,
+                GamepadBind::Button(PadButton::East) => PadButton::South,
+                _ => return None,
+            };
+            Some((action, slot, GamepadBind::Button(other)))
+        })
+        .collect();
+    for (action, slot, bind) in swapped {
+        bindings.set_slot(action, slot, Some(bind));
+    }
+}
+
 /// The keyboard layout of settings files up to version 1, which had no alternates.
 pub fn keyboard_v1() -> Bindings<InputBind> {
     use Action as Act;
@@ -986,6 +1039,20 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swapping_the_face_buttons_twice_puts_them_back() {
+        use super::*;
+        let mut pad = default_gamepad();
+        swap_face_buttons(&mut pad);
+        assert_eq!(pad.both(Action::A), [Some(GamepadBind::Button(PadButton::East)), Some(GamepadBind::Button(PadButton::RightTrigger))]);
+        assert_eq!(pad.both(Action::B), [Some(GamepadBind::Button(PadButton::RightTrigger2)), Some(GamepadBind::Button(PadButton::South))]);
+        // Nothing else moves.
+        assert_eq!(pad.both(Action::Shake), default_gamepad().both(Action::Shake));
+        swap_face_buttons(&mut pad);
+        assert!(pad.same_mains(&default_gamepad()));
+        assert_eq!(pad.alt(Action::B), Some(GamepadBind::Button(PadButton::East)));
+    }
+
     use super::*;
 
     #[test]
@@ -1164,6 +1231,19 @@ mod tests {
         assert_eq!(PadKind::detect(None, "Wireless Controller"), PadKind::PlayStation);
         assert_eq!(PadKind::detect(Some(0x045E), "Xbox Wireless Controller"), PadKind::Xbox);
         assert_eq!(PadKind::detect(None, "Logitech Gamepad F310"), PadKind::Xbox);
+        assert_eq!(PadKind::detect(Some(0x057E), "Wireless Gamepad"), PadKind::Switch);
+        assert_eq!(PadKind::detect(None, "Nintendo Switch Pro Controller"), PadKind::Switch);
+        assert_eq!(PadKind::detect(None, "Joy-Con (L)"), PadKind::Switch);
+        assert_eq!(PadKind::detect(None, "Pro Controller"), PadKind::Switch);
+        // Other makers' "Pro Controller"s keep what they were.
+        assert_eq!(PadKind::detect(None, "Wireless PS4 Pro Controller"), PadKind::PlayStation);
+        assert_eq!(PadKind::detect(None, "Acme Pro Controller for PC"), PadKind::Xbox);
+        assert_eq!(PadKind::detect(Some(0x054C), "Pad for Nintendo Switch"), PadKind::PlayStation);
+        assert!(PadKind::nintendos_own(Some(0x057E)) && !PadKind::nintendos_own(Some(0x045E)) && !PadKind::nintendos_own(None));
+        // The Switch's letters go by where the buttons sit: the bottom one is its B.
+        let on_switch = |b: PadButton| b.label_for(PadKind::Switch);
+        assert_eq!([PadButton::South, PadButton::East, PadButton::North, PadButton::West].map(on_switch), ["B", "A", "X", "Y"]);
+        assert_eq!([PadButton::LeftTrigger2, PadButton::RightTrigger, PadButton::Start].map(on_switch), ["ZL", "R", "Plus"]);
         let south = GamepadBind::Button(PadButton::South);
         assert_eq!(south.label_for(PadKind::Xbox), "A");
         assert_eq!(south.label_for(PadKind::PlayStation), "Cross");

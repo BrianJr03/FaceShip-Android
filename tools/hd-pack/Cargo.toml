@@ -19,6 +19,9 @@ half = "2"
 intel_tex_2 = "0.5"
 png = "0.17"
 sha2 = "0.10"
+# The upscaler kits: git blob ids, and the one that comes as a zip archive.
+sha1 = "0.10"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 ureq = "3"
 sb4-assets = { path = "../../crates/assets" }
 sb4-gx = { path = "../../crates/gx" }

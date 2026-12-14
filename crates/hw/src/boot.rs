@@ -24,6 +24,10 @@ const MEM2_ARENA_END: u32 = 0x935E_0000;
 const IPC_BUFFER: (u32, u32) = (MEM2_ARENA_END, MEM2_END);
 /// Memory above MEM2_END that IOS keeps for itself.
 const IOS_RESERVED: (u32, u32) = (0x9360_0000, 0x9362_0000);
+/// Guest memory the PC port keeps for data of its own that the game reads (the message text
+/// for the controller in use): the top of MEM2, IOS's own memory on a console, which the game is
+/// never told of and never touches, and which nothing uses here, where IOS is the host's.
+pub const PORT_MEMORY: (u32, u32) = (0x93FC_0000, 0x9400_0000);
 
 /// Reads the system-software (IOS) number the title requires from its TMD.
 pub fn ios_version_from_tmd(tmd: &[u8]) -> Option<u32> {

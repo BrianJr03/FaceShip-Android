@@ -1457,9 +1457,10 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
                 .iter()
                 .map(|p| p.image.name.rsplit('/').next().unwrap_or(&p.image.name))
                 .collect();
+            let count = logo.pieces.len();
             assets.notes.push(format!(
-                "Logo: {} piece(s): {}",
-                logo.pieces.len(),
+                "Logo: {count} {}: {}",
+                if count == 1 { "piece" } else { "pieces" },
                 names.join(", ")
             ));
         }
@@ -1497,11 +1498,11 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
     } else {
         for layer in &assets.backdrop {
             let kind = match layer.kind {
-                LayerKind::Tile { .. } => "tiled",
-                LayerKind::Band { .. } => "band",
+                LayerKind::Tile { .. } => "Tiled",
+                LayerKind::Band { .. } => "Band",
             };
             assets.notes.push(format!(
-                "Backdrop ({kind}): {} ({}x{})",
+                "{kind} backdrop: {}, {}x{}",
                 layer.image.name, layer.image.width, layer.image.height
             ));
         }
@@ -2260,10 +2261,13 @@ pub mod tests {
         let mut boot = vec![0u8; 0x60];
         boot[..6].copy_from_slice(sb4_settings::GAME_ID.as_bytes());
         put("sys/boot.bin", boot);
-        for name in ["main.dol", "bi2.bin", "fst.bin"] {
-            put(&format!("sys/{name}"), b"x".to_vec());
-        }
-        std::fs::create_dir_all(root.join("files").join("StageData")).unwrap();
+        put("sys/main.dol", b"x".to_vec());
+        put("sys/bi2.bin", b"x".to_vec());
+        // What else the game reads as it starts: a file list of the root alone (these test
+        // files are not on it), the title metadata and the ticket.
+        put("sys/fst.bin", [&[1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1][..], &[0]].concat());
+        put("tmd.bin", vec![0; 0x208]);
+        put("ticket.bin", vec![0; 0x2A4]);
         root
     }
 

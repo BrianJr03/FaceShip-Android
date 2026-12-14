@@ -1,0 +1,350 @@
+//! The upscaler kits the game can load (see `crates/render/src/upscale.rs`): their makers' own
+//! programs, fetched when the game is built, checked against the exact files this tool was
+//! written for, and kept in `<checkout>/hd/kits/<kit>/`, never in the repository. A file that
+//! does not match is never used. Each kit is optional: without it the game offers no such
+//! upscaler and draws as ever.
+//!
+//! `sb4 build` fetches only the kits the game has bindings for ([`Kit::used`]); `sb4-hd-pack
+//! kits --all` fetches every one, to write bindings against.
+//!
+//! NVIDIA DLSS comes through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
+//! in it; only its super resolution is used. The kit is fetched on the user's yes, and kept apart
+//! from the game: a separate, optional folder, never in the repository or linked into the game.
+//!
+//! Not here, and why (see PLAN.md, "Upscalers"): AMD's frame generation (its program,
+//! `amd_fidelityfx_framegeneration_vk.dll`, git blob `ed7b4c7552821bed77b2839129a8c19514781835`,
+//! comes back with its bindings: it replaces the game's swapchain); DLSS frame generation and
+//! Reflex through Streamline (Reflex is used through Vulkan's `VK_NV_low_latency2` instead, with
+//! no kit); Intel's frame generation and XeLL, which have no Vulkan path.
+
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// How a fetched file is checked.
+#[derive(Clone, Copy, Debug)]
+pub enum Check {
+    /// Its git blob id (SHA-1 of `blob <size>\0` and its bytes) in the maker's repository at
+    /// the kit's tag: GitHub serves the file, and its tree names it so.
+    GitBlob(&'static str),
+    /// The SHA-256 of the whole file, as its maker's release page gives it.
+    Sha256(&'static str),
+}
+
+/// A file fetched on its own, at `url`, kept as `name`.
+pub struct File {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub size: u64,
+    pub check: Check,
+}
+
+/// Where a kit comes from.
+pub enum Source {
+    /// Files fetched one by one.
+    Files(&'static [File]),
+    /// A release archive, checked whole, and the files kept from it: each by its name, wherever
+    /// in the archive it is (the names must be there once each).
+    Archive { archive: File, take: &'static [&'static str] },
+}
+
+pub struct Kit {
+    /// The name the settings and the game's kits folder use for it.
+    pub id: &'static str,
+    pub about: &'static str,
+    pub source: Source,
+    /// The game has bindings for it: `sb4 build` fetches it.
+    pub used: bool,
+}
+
+/// A file of AMD's FidelityFX SDK at its tag v2.4.0, as GitHub serves it.
+macro_rules! ffx {
+    ($path:literal) => {
+        concat!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX", $path)
+    };
+}
+
+pub const KITS: &[Kit] = &[
+    Kit {
+        id: "fsr",
+        about: "AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling, Vulkan), AMD's signed programs under its MIT licence",
+        source: Source::Files(&[
+            File {
+                name: "amd_fidelityfx_loader_vk.dll",
+                url: ffx!("/signedbin/amd_fidelityfx_loader_vk.dll"),
+                size: 39184,
+                check: Check::GitBlob("fb9877780927cd41ee0a25d5cd9314da118ddd27"),
+            },
+            File {
+                name: "amd_fidelityfx_upscaler_vk.dll",
+                url: ffx!("/signedbin/amd_fidelityfx_upscaler_vk.dll"),
+                size: 36135696,
+                check: Check::GitBlob("9e2fade37c51fc2fd6323218bf3d736969e9dd2a"),
+            },
+            File {
+                name: "license.md",
+                url: ffx!("/docs/license.md"),
+                size: 65770,
+                check: Check::GitBlob("aef7adddbcf121c1f7f1248fe97de0f7f7a3d719"),
+            },
+        ]),
+        used: true,
+    },
+    Kit {
+        id: "xess",
+        about: "Intel XeSS SDK 3.0.2 (XeSS upscaling, Vulkan), Intel's program under the Intel Simplified Software License",
+        source: Source::Archive {
+            archive: File {
+                name: "XeSS_SDK_3.0.2.zip",
+                url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+                size: 76839749,
+                check: Check::Sha256("88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"),
+            },
+            // The upscaler (its Vulkan entry points are in the same program) and its licence.
+            take: &["libxess.dll", "LICENSE.txt"],
+        },
+        used: true,
+    },
+    Kit {
+        id: "dlss",
+        about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, Vulkan), NVIDIA's signed programs under their licences",
+        source: Source::Archive {
+            archive: File {
+                name: "streamline-sdk-v2.14.16.zip",
+                url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+                size: 276016170,
+                check: Check::Sha256("32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
+            },
+            // Streamline (its interposer and common plugin), its DLSS plugin, DLSS itself, and
+            // their licences: the release programs, not the development ones beside them.
+            take: &[
+                "bin/x64/sl.interposer.dll",
+                "bin/x64/sl.common.dll",
+                "bin/x64/sl.dlss.dll",
+                "bin/x64/nvngx_dlss.dll",
+                "bin/x64/nvngx_dlss.license.txt",
+                "license.txt",
+                "3rd-party-licenses.md",
+            ],
+        },
+        used: true,
+    },
+];
+
+pub fn find(id: &str) -> Option<&'static Kit> {
+    KITS.iter().find(|k| k.id == id)
+}
+
+/// Largest file accepted from the network.
+const MAX_DOWNLOAD: u64 = 1 << 30;
+
+/// The written record of a fetched kit, in its folder, which the game reads: what it is and
+/// where it came from. A kit folder without it is incomplete.
+pub const STAMP: &str = sb4_hd::KIT_STAMP;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether the file at `path` is the one `check` names, `size` bytes long.
+fn matches(path: &Path, size: u64, check: Check) -> std::io::Result<bool> {
+    if std::fs::metadata(path)?.len() != size {
+        return Ok(false);
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut sha1 = Sha1::new();
+    let mut sha256 = Sha256::new();
+    if let Check::GitBlob(_) = check {
+        sha1.update(format!("blob {size}\0").as_bytes());
+    }
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        match check {
+            Check::GitBlob(_) => sha1.update(&buf[..n]),
+            Check::Sha256(_) => sha256.update(&buf[..n]),
+        }
+    }
+    Ok(match check {
+        Check::GitBlob(id) => hex(&sha1.finalize()) == id,
+        Check::Sha256(sum) => hex(&sha256.finalize()) == sum,
+    })
+}
+
+/// `file` in `dir`, downloading it first when it is missing or does not match.
+fn ensure_file(file: &File, dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join(file.name);
+    if path.is_file() {
+        if matches(&path, file.size, file.check).map_err(|e| format!("{}: {e}", path.display()))? {
+            return Ok(path);
+        }
+        eprintln!("[kits] {} does not match its pin; downloading it again", path.display());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    eprintln!("[kits] downloading {} ({:.0} MB) from {}", file.name, file.size as f64 / 1e6, file.url);
+    let part = dir.join(format!("{}.part", file.name));
+    let result = download(file.url, &part).and_then(|()| match matches(&part, file.size, file.check) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("the downloaded {} is not the file it was pinned to ({:?}, {} bytes); it was not used", file.name, file.check, file.size)),
+        Err(e) => Err(e.to_string()),
+    });
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Fetches `kit` into `<kits>/<id>/` unless it is there and whole. Downloads (an archive's
+/// too) are kept in `<kits>/downloads/`, so a kit can be put together again without them.
+pub fn ensure(kit: &Kit, kits: &Path) -> Result<PathBuf, String> {
+    let dir = kits.join(kit.id);
+    let stamp = dir.join(STAMP);
+    let stamped = std::fs::read_to_string(&stamp).ok();
+    let text = format!("# {}, fetched by sb4-hd-pack kits.\nid = \"{}\"\nabout = \"{}\"\n", kit.id, kit.id, kit.about);
+    match &kit.source {
+        Source::Files(files) => {
+            for file in *files {
+                ensure_file(file, &dir)?;
+            }
+        }
+        Source::Archive { archive, take } => {
+            // Whole only as this kit (its stamp says so): files of another version are replaced.
+            let whole = stamped.as_deref() == Some(text.as_str()) && take.iter().all(|name| dir.join(saved_as(name)).is_file());
+            if !whole {
+                let zip = ensure_file(archive, &kits.join("downloads"))?;
+                unpack(&zip, take, &dir)?;
+            }
+        }
+    }
+    if stamped.as_deref() != Some(text.as_str()) {
+        std::fs::write(&stamp, text).map_err(|e| format!("{}: {e}", stamp.display()))?;
+    }
+    Ok(dir)
+}
+
+/// The name a file taken from an archive is kept under: its own, without the archive's folders.
+fn saved_as(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+/// Which of the archive's `entries` are the one `name` takes (letter case aside): the entry at
+/// that path; for a name without folders where none is at the top, every entry of that name
+/// wherever it is.
+fn entries_for<'a>(entries: impl Iterator<Item = (usize, &'a str)> + Clone, name: &str) -> Vec<usize> {
+    let path = |entry: &str| entry.trim_start_matches(['/', '\\']).replace('\\', "/");
+    let at: Vec<usize> = entries.clone().filter(|(_, e)| path(e).eq_ignore_ascii_case(name)).map(|(i, _)| i).collect();
+    if !at.is_empty() || name.contains('/') {
+        return at;
+    }
+    entries.filter(|(_, e)| saved_as(&path(e)).eq_ignore_ascii_case(name)).map(|(i, _)| i).collect()
+}
+
+/// Takes the files `take` names out of the zip archive at `zip` into `dir`, each kept by its own
+/// name: a name with folders is the file at that path in the archive, one without is the one
+/// file of that name wherever in the archive it is.
+fn unpack(zip: &Path, take: &[&str], dir: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", zip.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let names: Vec<(usize, String)> =
+        (0..archive.len()).filter_map(|i| archive.name_for_index(i).and_then(Result::ok).map(|n| (i, n.to_string()))).collect();
+    for name in take {
+        let found = entries_for(names.iter().map(|(i, n)| (*i, n.as_str())), name);
+        let [index] = found[..] else {
+            return Err(format!("{} has {} files at {name}, not one: the pins need looking at", zip.display(), found.len()));
+        };
+        let mut entry = archive.by_index(index).map_err(|e| format!("{}: {e}", zip.display()))?;
+        let name = saved_as(name);
+        let to = dir.join(name);
+        let part = dir.join(format!("{name}.part"));
+        let mut out = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        std::io::copy(&mut (&mut entry).take(MAX_DOWNLOAD), &mut out).map_err(|e| format!("{}: {e}", part.display()))?;
+        out.sync_all().map_err(|e| e.to_string())?;
+        drop(out);
+        std::fs::rename(&part, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(())
+}
+
+fn download(url: &str, to: &Path) -> Result<(), String> {
+    let response = ureq::get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut reader = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
+    let mut file = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("{url}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    file.sync_all().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file's git blob id, as git computes it, is what the check takes.
+    #[test]
+    fn a_git_blob_id_is_checked_as_git_makes_it() {
+        let dir = std::env::temp_dir().join(format!("sb4-kits-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hello.txt");
+        std::fs::write(&path, b"hello\n").unwrap();
+        // `git hash-object` of "hello\n".
+        assert!(matches(&path, 6, Check::GitBlob("ce013625030ba8dba906f756967f9e9ca394464a")).unwrap());
+        assert!(!matches(&path, 6, Check::GitBlob("0000000000000000000000000000000000000000")).unwrap());
+        assert!(!matches(&path, 7, Check::GitBlob("ce013625030ba8dba906f756967f9e9ca394464a")).unwrap());
+        // SHA-256 of "hello\n".
+        assert!(matches(&path, 6, Check::Sha256("5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A name with folders takes the file at that path only; one without, that name anywhere.
+    #[test]
+    fn an_archive_file_is_taken_by_its_path_or_its_name() {
+        let entries = [
+            "bin/x64/sl.dlss.dll",
+            "bin/x64/development/sl.dlss.dll",
+            "license.txt",
+            "external/ngx-sdk/license.txt",
+            "Bin/x64/NVNGX_DLSS.dll",
+            "sdk/libxess.dll",
+        ];
+        let find = |name| entries_for(entries.iter().copied().enumerate(), name);
+        assert_eq!(find("bin/x64/sl.dlss.dll"), [0]);
+        assert_eq!(find("license.txt"), [2], "the one at the top, not the one in a folder");
+        assert_eq!(find("development/sl.dlss.dll"), Vec::<usize>::new());
+        assert_eq!(find("bin/x64/nvngx_dlss.dll"), [4]);
+        assert_eq!(find("sl.dlss.dll"), [0, 1], "a name in two folders: refused by unpack");
+        assert_eq!(find("libxess.dll"), [5]);
+        assert_eq!(find("bin/x64/libxess.dll"), Vec::<usize>::new());
+        assert_eq!(saved_as("bin/x64/sl.dlss.dll"), "sl.dlss.dll");
+        assert_eq!(saved_as("license.txt"), "license.txt");
+    }
+
+    #[test]
+    fn every_kit_is_pinned_and_fetched_over_https() {
+        for kit in KITS {
+            let files: Vec<&File> = match &kit.source {
+                Source::Files(files) => files.iter().collect(),
+                Source::Archive { archive, .. } => vec![archive],
+            };
+            for file in files {
+                assert!(file.url.starts_with("https://"), "{}", file.url);
+                assert!(file.url.ends_with(file.name), "{}", file.url);
+                match file.check {
+                    Check::GitBlob(id) => assert_eq!(id.len(), 40),
+                    Check::Sha256(sum) => assert_eq!(sum.len(), 64),
+                }
+            }
+        }
+    }
+}

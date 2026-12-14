@@ -29,6 +29,18 @@ const DRAWS_PER_SLOT: usize = 2;
 pub struct Page {
     pub primitives: Arc<Vec<ClippedPrimitive>>,
     pub size: [f32; 2],
+    /// HDR calibration: test patches on the page, their rectangles in the layout's points.
+    pub patches: Vec<Patch>,
+}
+
+/// A test patch of the HDR calibration: inside `rect` (left, top, right, bottom) the page's
+/// own brightness there, from black to white, picks a level between the two `levels`, which
+/// are nits, or with `signal` values of the game's signal (1 = white) shown as the picture is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Patch {
+    pub rect: [f32; 4],
+    pub levels: [f32; 2],
+    pub signal: bool,
 }
 
 /// What the renderer is given after each egui frame: the page to show (`None` to show none),

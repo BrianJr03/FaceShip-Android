@@ -7,13 +7,22 @@
 //! when the queue drifts, so the two clocks never meet in a gap or a pile-up. If the queue runs
 //! dry (the game stalled) the sound fades out and resumes once the queue has refilled.
 //!
+//! The game's own sound (and the remote's) can be hushed ([`Output::hush`]): it fades to
+//! nothing within what is queued, and back in when the hush ends. That is how the game goes
+//! quiet when it is held still for the settings menu, whose sounds play on, and how it is
+//! muted while its window is in the background.
+//!
 //! The settings menu's interface sounds are added after that, on the same thread
 //! ([`Output::play`], [`crate::oneshot`]): they play whatever the game's stream is doing, and
 //! take no part in its pacing.
 
+use crate::compress::Compress;
 use crate::oneshot::{MAX_VOICES, OneShot, OneShots};
 use crate::resample::{Frame, Resampler};
 use crate::speaker::Speaker;
+
+/// The Wii Remotes whose speakers are played: the first player's and the second player's.
+pub const REMOTES: usize = 2;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,6 +45,8 @@ pub(crate) struct Queue {
     pub rate: u32,
     /// Size of the last block pushed, in frames.
     pub block: usize,
+    /// While the game is fast-forwarded: what of its sound is played (see [`crate::compress`]).
+    compress: Compress,
 }
 
 impl Queue {
@@ -47,12 +58,22 @@ impl Queue {
     pub fn push(&mut self, samples: &[[i16; 2]], rate: u32) {
         if rate != self.rate {
             self.frames.clear();
+            self.compress.reset();
             self.rate = rate;
         }
-        self.block = samples.len();
-        self.frames.extend(samples.iter().map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]));
+        // Fast-forwarded, what is played comes a grain at a time: that is the block to keep
+        // half of in hand, so that the queue never runs down to nothing between two grains.
+        self.block = if self.compress.speed() > 1 { Compress::burst(rate) } else { samples.len() };
+        let frames = samples.iter().map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]);
+        self.compress.process(frames, rate, &mut self.frames);
         let excess = self.frames.len().saturating_sub(self.limit());
         self.frames.drain(..excess);
+    }
+
+    /// The game runs at `speed` times its own from here on (1: its own): its sound comes that
+    /// many times as fast, and that share of it is played.
+    pub fn set_speed(&mut self, speed: u32) {
+        self.compress.set_speed(speed);
     }
 
     /// How much to keep queued, in frames: half a block (blocks arrive whole) and 30 ms.
@@ -81,6 +102,10 @@ pub(crate) struct Feeder {
     /// The sounds playing over the game's, and their gain before the volume.
     one_shots: OneShots,
     effects: f32,
+    /// How much of the game's sound is let through now, 0 to 1, and what that is on its way
+    /// to (see [`Feeder::set_hushed`]).
+    heard: f32,
+    hushed: bool,
 }
 
 /// Frames over which the sound fades out when the input runs dry.
@@ -90,6 +115,10 @@ const MAX_LEAN: f64 = 0.005;
 /// Most the gain moves in one frame towards a new volume: the whole way in about 10 ms, so a
 /// volume slider being moved makes no clicks.
 const VOLUME_STEP: f32 = 1.0 / 512.0;
+/// How long the game's sound takes to fade out when it is hushed, and back in, in seconds:
+/// less than is queued when the game is held still (see [`Queue::target`]), so the fade is
+/// over before the queue runs dry.
+const HUSH_SECONDS: f32 = 0.025;
 
 impl Feeder {
     pub fn new(device_rate: u32, volume: f32) -> Feeder {
@@ -105,7 +134,14 @@ impl Feeder {
             gaps: 0,
             one_shots: OneShots::default(),
             effects: 1.0,
+            heard: 1.0,
+            hushed: false,
         }
+    }
+
+    /// Fades the game's sound out (the sounds played over it go on), or back in.
+    pub fn set_hushed(&mut self, hushed: bool) {
+        self.hushed = hushed;
     }
 
     /// Changes the gain (0 to 1), smoothly, from the next frame filled.
@@ -153,15 +189,28 @@ impl Feeder {
         let lean = ((self.average - target) / target).clamp(-1.0, 1.0) * MAX_LEAN;
         let step = queue.rate as f64 / self.device_rate as f64 * (1.0 + lean);
         let written = self.resampler.process(step, &mut || queue.frames.pop_front(), out);
+        let hush_step = 1.0 / (self.device_rate as f32 * HUSH_SECONDS).max(1.0);
+        let heard_wanted = if self.hushed { 0.0 } else { 1.0 };
         for frame in &mut out[..written] {
             if self.volume != self.wanted_volume {
                 self.volume += (self.wanted_volume - self.volume).clamp(-VOLUME_STEP, VOLUME_STEP);
             }
-            *frame = [frame[0] * self.volume, frame[1] * self.volume];
+            if self.heard != heard_wanted {
+                self.heard += (heard_wanted - self.heard).clamp(-hush_step, hush_step);
+            }
+            let gain = self.volume * self.heard;
+            *frame = [frame[0] * gain, frame[1] * gain];
         }
         if written < out.len() {
             self.playing = false;
-            self.gaps += 1;
+            // Hushed, the game may well be held still: its sound stopping is no fault then.
+            if !self.hushed {
+                self.gaps += 1;
+            }
+            // What comes after a hush starts from nothing, however far the fade had come.
+            if self.hushed {
+                self.heard = 0.0;
+            }
             self.fade = (FADE, if written > 0 { out[written - 1] } else { self.last });
             self.fade_out(&mut out[written..]);
         }
@@ -184,8 +233,9 @@ impl Feeder {
 
 pub(crate) struct Shared {
     pub queue: Mutex<Queue>,
-    /// What the game sends to the Wii Remote's speaker (see [`Output::push_speaker`]).
-    pub speaker: Mutex<Speaker>,
+    /// What the game sends to each Wii Remote's speaker, the first player's and the second's
+    /// (see [`Output::push_speaker`]).
+    pub speakers: [Mutex<Speaker>; REMOTES],
     pub stop: AtomicBool,
     /// The gain wanted now, as an `f32`'s bits (see [`Output::set_volume`]).
     pub volume: AtomicU32,
@@ -195,6 +245,10 @@ pub(crate) struct Shared {
     pub sounds: Mutex<Vec<OneShot>>,
     /// The name of the device playing now.
     pub device: Mutex<String>,
+    /// The game's sound is hushed (see [`Output::hush`]).
+    pub hushed: AtomicBool,
+    /// The game is fast-forwarded (see [`Output::set_speed`]).
+    pub fast: AtomicBool,
 }
 
 impl Shared {
@@ -202,7 +256,7 @@ impl Shared {
     pub fn drop_waiting(&self) {
         self.queue.lock().unwrap().frames.clear();
         self.sounds.lock().unwrap().clear();
-        self.speaker.lock().unwrap().clear();
+        self.speakers.iter().for_each(|speaker| speaker.lock().unwrap().clear());
     }
 
     pub fn volume(&self) -> f32 {
@@ -217,6 +271,7 @@ impl Shared {
     pub fn brief(&self, feeder: &mut Feeder) {
         feeder.set_volume(self.volume());
         feeder.set_effects_volume(self.effects());
+        feeder.set_hushed(self.hushed.load(Ordering::Relaxed));
         for sound in self.sounds.lock().unwrap().drain(..) {
             feeder.play(sound);
         }
@@ -239,12 +294,14 @@ impl Output {
     pub fn open(settings: &Settings) -> Result<Output, String> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
-            speaker: Mutex::new(Speaker::default()),
+            speakers: std::array::from_fn(|_| Mutex::new(Speaker::default())),
             stop: AtomicBool::new(false),
             volume: AtomicU32::new(gain(settings.volume).to_bits()),
             effects: AtomicU32::new(gain(settings.effects).to_bits()),
             sounds: Mutex::new(Vec::new()),
             device: Mutex::new(String::new()),
+            hushed: AtomicBool::new(false),
+            fast: AtomicBool::new(false),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread_shared = shared.clone();
@@ -279,6 +336,23 @@ impl Output {
         self.shared.effects.store(gain(effects).to_bits(), Ordering::Relaxed);
     }
 
+    /// Fades the game's own sound and the remote's out within a few hundredths of a second,
+    /// or back in; the sounds played over them ([`Output::play`]) are heard all the while.
+    pub fn hush(&self, hushed: bool) {
+        self.shared.hushed.store(hushed, Ordering::Relaxed);
+    }
+
+    /// The game is fast-forwarded to `speed` times its own speed (1: not): of the sound it
+    /// then makes, as much is played as the time that passes takes, at its own pitch. The
+    /// remote's speaker is silent meanwhile.
+    pub fn set_speed(&self, speed: u32) {
+        self.shared.queue.lock().unwrap().set_speed(speed);
+        self.shared.fast.store(speed > 1, Ordering::Relaxed);
+        if speed > 1 {
+            self.shared.speakers.iter().for_each(|speaker| speaker.lock().unwrap().clear());
+        }
+    }
+
     /// Plays a sound once over the game's, at its level times the effects volume and the
     /// volume. Too many at once are dropped.
     pub fn play(&self, sound: OneShot) {
@@ -293,22 +367,29 @@ impl Output {
         self.shared.queue.lock().unwrap().push(samples, rate);
     }
 
-    /// Queues what the game sends to the Wii Remote's speaker: mono samples at `rate` a
-    /// second, each times `gain` (the remote's own volume). They are played centred, along
-    /// with the game's sound, at the effects volume times the volume.
-    pub fn push_speaker(&self, samples: &[i16], rate: u32, gain: f32) {
-        self.shared.speaker.lock().unwrap().push(samples, rate, gain);
+    /// Queues what the game sends to the speaker of Wii Remote `remote` (0 the first player's,
+    /// 1 the second's): mono samples at `rate` a second, each times `gain` (the remote's own
+    /// volume). They are played centred, along with the game's sound and the other remote's,
+    /// at the effects volume times the volume. Each remote has a queue of its own, so that two
+    /// remotes' sounds at once are heard together, not one after the other.
+    pub fn push_speaker(&self, remote: usize, samples: &[i16], rate: u32, gain: f32) {
+        // Fast-forwarded, its little sounds would come in a rush: left out.
+        if let Some(speaker) = self.shared.speakers.get(remote).filter(|_| !self.shared.fast.load(Ordering::Relaxed)) {
+            speaker.lock().unwrap().push(samples, rate, gain);
+        }
     }
 
-    /// How many of the remote's samples are queued, not yet played.
-    pub fn speaker_backlog(&self) -> usize {
-        self.shared.speaker.lock().unwrap().backlog()
+    /// How many of remote `remote`'s samples are queued, not yet played.
+    pub fn speaker_backlog(&self, remote: usize) -> usize {
+        self.shared.speakers.get(remote).map_or(0, |speaker| speaker.lock().unwrap().backlog())
     }
 
-    /// Stops the remote's sound (its speaker was switched off or muted); what had already been
-    /// taken in plays out, a few milliseconds of it.
-    pub fn clear_speaker(&self) {
-        self.shared.speaker.lock().unwrap().clear();
+    /// Stops remote `remote`'s sound (its speaker was switched off or muted); what had already
+    /// been taken in plays out, a few milliseconds of it.
+    pub fn clear_speaker(&self, remote: usize) {
+        if let Some(speaker) = self.shared.speakers.get(remote) {
+            speaker.lock().unwrap().clear();
+        }
     }
 }
 
@@ -538,6 +619,129 @@ mod tests {
         assert!(out[0][0] > 0.49 && out[0][0] < 0.5, "{:?}", out[0]);
         assert!(out.windows(2).all(|w| w[1][0] <= w[0][0] && w[0][0] - w[1][0] < 0.002));
         assert_eq!(out[600][0], 0.0);
+    }
+
+    #[test]
+    fn hushed_the_games_sound_fades_out_and_back_in_while_other_sounds_play_on() {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(DEVICE, 1.0);
+        let mut out = vec![[0.0f32; 2]; PERIOD];
+        for _ in 0..40 {
+            queue.push(&block(16384), RATE);
+        }
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[PERIOD - 1][0] - 0.5).abs() < 1e-6);
+        // Hushed: down to nothing in 25 ms (1200 frames), a little each frame.
+        feeder.set_hushed(true);
+        let mut faded = vec![[0.0f32; 2]; 3 * PERIOD];
+        feeder.fill(&mut queue, &mut faded);
+        assert!(faded[0][0] < 0.5 && faded[0][0] > 0.49, "{:?}", faded[0]);
+        assert!(faded.windows(2).all(|w| w[1][0] <= w[0][0] && w[0][0] - w[1][0] < 0.001), "no step on the way down");
+        assert!(faded[1100][0] > 0.0 && faded[1210][0] == 0.0, "{:?} {:?}", faded[1100], faded[1210]);
+        // A menu sound is heard over the hush, at its own level.
+        feeder.play(tick(1.0));
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[10][0] - 0.5).abs() < 1e-6 && out[200][0] == 0.0, "{:?} {:?}", out[10], out[200]);
+        // The game is held still: its sound stops coming, which is no gap in playback.
+        queue.frames.clear();
+        feeder.fill(&mut queue, &mut out);
+        assert!(!feeder.playing);
+        assert_eq!(feeder.gaps, 0);
+        assert!(out.iter().all(|f| *f == [0.0, 0.0]));
+        // Let go and unhushed: silence until the queue has refilled, then up from nothing.
+        feeder.set_hushed(false);
+        for _ in 0..40 {
+            queue.push(&block(16384), RATE);
+        }
+        let mut back = vec![[0.0f32; 2]; 3 * PERIOD];
+        feeder.fill(&mut queue, &mut back);
+        assert!(back[0][0].abs() < 0.001, "starts from nothing: {:?}", back[0]);
+        assert!(back.windows(2).all(|w| (w[1][0] - w[0][0]).abs() < 0.01), "no step on the way up");
+        assert!((back[3 * PERIOD - 1][0] - 0.5).abs() < 1e-6);
+    }
+
+    /// Runs the console, at `speed` times its own, and the device side by side for `seconds`;
+    /// returns the queue lengths seen as the device wakes up, and the gaps.
+    fn simulate_fast(speed: u32, seconds: f64) -> (Vec<usize>, usize) {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(DEVICE, 1.0);
+        let mut out = vec![[0.0f32; 2]; PERIOD];
+        // A second at the game's own speed first, then fast-forward.
+        let period_time = PERIOD as f64 / DEVICE as f64;
+        let (mut next_block, mut next_period) = (0.0, 0.0);
+        let mut lengths = Vec::new();
+        while next_period < 1.0 + seconds {
+            let fast = next_block >= 1.0;
+            if next_block <= next_period {
+                queue.set_speed(if fast { speed } else { 1 });
+                queue.push(&block(1000), RATE);
+                next_block += BLOCK as f64 / RATE as f64 / if fast { speed as f64 } else { 1.0 };
+            } else {
+                if next_period >= 1.5 {
+                    lengths.push(queue.frames.len());
+                }
+                feeder.fill(&mut queue, &mut out);
+                next_period += period_time;
+            }
+        }
+        (lengths, feeder.gaps)
+    }
+
+    #[test]
+    fn fast_forwarded_the_sound_neither_piles_up_nor_runs_dry() {
+        for speed in [2, 3, 4, 8] {
+            let (lengths, gaps) = simulate_fast(speed, 30.0);
+            assert_eq!(gaps, 0, "speed {speed}");
+            let (least, most) = (lengths.iter().min().unwrap(), lengths.iter().max().unwrap());
+            // Never empty, and never more than a tenth of a second waiting.
+            assert!(*least > 0 && *most < 3200, "speed {speed}: the queue went from {least} to {most}");
+        }
+    }
+
+    #[test]
+    fn started_while_fast_forwarded_the_sound_keeps_some_in_hand() {
+        // Fast from the first block (the input held as the game starts, or sound coming back
+        // after a hold): playback waits for more than one grain, so the queue does not swing
+        // down to nothing before each next one.
+        for speed in [2u32, 4, 8] {
+            let mut queue = Queue::default();
+            let mut feeder = Feeder::new(DEVICE, 1.0);
+            let mut out = vec![[0.0f32; 2]; PERIOD];
+            queue.set_speed(speed);
+            let period_time = PERIOD as f64 / DEVICE as f64;
+            let block_time = BLOCK as f64 / RATE as f64 / speed as f64;
+            let (mut next_block, mut next_period) = (0.0, 0.0);
+            let mut least = usize::MAX;
+            while next_period < 20.0 {
+                if next_block <= next_period {
+                    queue.push(&block(1000), RATE);
+                    next_block += block_time;
+                } else {
+                    if feeder.playing && next_period > 1.0 {
+                        least = least.min(queue.frames.len());
+                    }
+                    feeder.fill(&mut queue, &mut out);
+                    next_period += period_time;
+                }
+            }
+            assert_eq!(feeder.gaps, 0, "speed {speed}");
+            // A hundredth of a second and more is always waiting.
+            assert!(least >= 320, "speed {speed}: the queue went down to {least} frames");
+        }
+    }
+
+    #[test]
+    fn running_dry_while_unhushed_is_still_a_gap() {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(DEVICE, 1.0);
+        let mut out = vec![[0.0f32; 2]; PERIOD];
+        for _ in 0..3 {
+            queue.push(&block(16384), RATE);
+        }
+        for _ in 0..10 {
+            feeder.fill(&mut queue, &mut out);
+        }
+        assert_eq!(feeder.gaps, 1);
     }
 
     fn tick(level: f32) -> OneShot {

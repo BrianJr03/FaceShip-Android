@@ -72,15 +72,6 @@ fn be32(b: &[u8], off: usize) -> u32 {
     b.get(off..off + 4).map_or(0, |s| u32::from_be_bytes(s.try_into().unwrap()))
 }
 
-/// The files the disc's table lists that are not in the extracted folder `disc`: after an
-/// extraction broken off, say. Read as they are, they would be all zeros to the game.
-pub fn missing_files(disc: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let bytes = crate::boot::read_file(&disc.join("sys").join("fst.bin"), 0)?;
-    let fst = Fst::parse(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("sys/fst.bin: {e}")))?;
-    let files = disc.join("files");
-    Ok(fst.files.iter().filter(|file| file.size > 0).map(|file| files.join(&file.path)).filter(|path| !path.is_file()).collect())
-}
-
 impl DiscDrive {
     pub fn new(disc: &Path, title: Arc<Title>) -> std::io::Result<DiscDrive> {
         let sys = disc.join("sys");
@@ -103,6 +94,28 @@ impl DiscDrive {
         for file in &fst.files {
             extents.push(Extent { start: file.offset, len: file.size as u64, path: disc.join("files").join(&file.path) });
         }
+        // A file the disc lists that is not in the folder reads as zeros, and the game is likely
+        // to stop where it needs it: said in the log at the start, not only when it is read.
+        let listed: Vec<(String, PathBuf, u64)> =
+            fst.files.iter().map(|file| (file.path.clone(), disc.join("files").join(&file.path), file.size as u64)).collect();
+        let folder = disc.to_path_buf();
+        let _ = std::thread::Builder::new().name("disc-files".into()).spawn(move || {
+            let wrong: Vec<&str> = listed
+                .iter()
+                .filter(|(_, path, len)| std::fs::metadata(path).map(|m| m.len()).ok().is_none_or(|found| found < *len))
+                .map(|(name, _, _)| name.as_str())
+                .collect();
+            if let Some(first) = wrong.first() {
+                eprintln!(
+                    "[disc] {} of the disc's {} files {} missing or cut short in {}, such as {first}: the game reads zeros in {} place and may stop there. Extract the game again.",
+                    wrong.len(),
+                    listed.len(),
+                    if wrong.len() == 1 { "is" } else { "are" },
+                    folder.display(),
+                    if wrong.len() == 1 { "its" } else { "their" }
+                );
+            }
+        });
         extents.sort_by_key(|e| e.start);
 
         Ok(DiscDrive {
@@ -117,6 +130,13 @@ impl DiscDrive {
 
     /// Reads `len` bytes of the decrypted partition at `offset`. Gaps between files read as zero.
     fn read(&mut self, offset: u64, len: usize) -> Vec<u8> {
+        let reading = sb4_perf::timing();
+        let out = self.read_files(offset, len);
+        sb4_perf::slow("disc read", reading);
+        out
+    }
+
+    fn read_files(&mut self, offset: u64, len: usize) -> Vec<u8> {
         let mut out = vec![0u8; len];
         let end = offset + len as u64;
         // First extent that could overlap: the last one starting at or before `offset`.

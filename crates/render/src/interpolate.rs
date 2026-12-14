@@ -27,9 +27,10 @@
 //! or with the others of its group, like everything around it. When the camera cut to another
 //! view, nothing is blended.
 
-use std::collections::{HashMap, HashSet};
-
 use sb4_gx::frame::{Blocks, COPY_ID, Command, Draw, Frame, Topology};
+// Not the standard library's maps: pairing hashes every draw of both frames several times, and
+// nothing here depends on the maps' order.
+use sb4_gx::hash::{FastMap as HashMap, FastSet as HashSet};
 
 /// Words in each blended block (see `sb4_gx`'s transform memory layout).
 const MATRIX_WORDS: usize = 0x100;
@@ -78,6 +79,12 @@ const NEAREST_LIMIT: usize = 4096;
 /// instances are spread along: in a dense clump every one is about as near, and looking at them
 /// all for each would hold the frame up.
 const LOOK_AT: usize = 256;
+
+// The tests count the instances looked at (see `a_dense_clump_does_not_hold_the_frame_up`).
+#[cfg(test)]
+thread_local! {
+    static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// How far from its middle a thing reaches, in its own units, where two instances are told apart by
 /// their size and turn as well as their place: the half side of the square the game draws a
@@ -253,12 +260,19 @@ struct DrawJobs {
 }
 
 /// How a later frame's draws pair with the frame before's: work out once per pair of frames,
-/// then [`Pairing::blend`] at any point between them.
+/// then [`Pairing::fill`] at any point between them.
 #[derive(Default)]
 pub struct Pairing {
     /// Per command of the later frame.
     draws: Vec<DrawJobs>,
     jobs: Vec<Job>,
+    /// The register words the blended blocks take, after the later frame's own, and each of
+    /// its commands' blocks with the blended ones in their places: the same wherever between
+    /// the two frames a picture is drawn.
+    words: usize,
+    blocks: Vec<Blocks>,
+    /// Where each job's block starts among the blended words.
+    starts: Vec<u32>,
     /// Matrix blocks of draws without a match, as they were before the camera's movement.
     undone: Vec<u32>,
     /// Draws matched; of those, how many moved too far to blend; and draws with no match.
@@ -472,6 +486,8 @@ impl Places {
                 if best.is_some_and(|b| (x - along) * (x - along) > b.0) {
                     break;
                 }
+                #[cfg(test)]
+                LOOKED_AT.with(|n| n.set(n.get() + 1));
                 let key = (p.apart(&to), k.abs_diff(order), k);
                 if best.is_none_or(|b| (key.0, key.1) < (b.0, b.1)) {
                     best = Some(key);
@@ -718,7 +734,7 @@ impl Pairing {
     /// camera's movement up to `a`, if known: a movement that goes on is not taken for a cut.
     pub fn new(a: &Frame, b: &Frame, last: Option<&Motion>) -> Pairing {
         let draws_of = |f: &Frame, with_texture: bool, skip: &dyn Fn(usize) -> bool| -> HashMap<Key, Vec<usize>> {
-            let mut map: HashMap<Key, Vec<usize>> = HashMap::new();
+            let mut map: HashMap<Key, Vec<usize>> = HashMap::default();
             for (i, c) in f.commands.iter().enumerate() {
                 if let Command::Draw(d) = c
                     && !skip(i)
@@ -742,7 +758,7 @@ impl Pairing {
         // Pairs of command indices (a, b), and the movement each draw of `b` goes with where it
         // is not the camera's.
         let mut pairs = Vec::new();
-        let mut goes_with: HashMap<usize, Motion> = HashMap::new();
+        let mut goes_with: HashMap<usize, Motion> = HashMap::default();
         let mut pair_all = |in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>, pairs: &mut Vec<(usize, usize)>| {
             for (k, bs) in in_b {
                 if let Some(as_) = in_a.get(k) {
@@ -771,8 +787,8 @@ impl Pairing {
             match_of[j] = Some(i);
         }
         let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
-        let mut jobs: HashMap<Job, Option<u32>> = HashMap::new();
-        let mut alone: HashMap<(u32, u64), Option<u32>> = HashMap::new();
+        let mut jobs: HashMap<Job, Option<u32>> = HashMap::default();
+        let mut alone: HashMap<(u32, u64), Option<u32>> = HashMap::default();
         for (j, command) in b.commands.iter().enumerate() {
             let Command::Draw(db) = command else { continue };
             let mut job = |kind, at_a: u32, at_b: u32, keep_rows| {
@@ -835,7 +851,75 @@ impl Pairing {
             pairing.jobs.clear();
             pairing.draws.fill(DrawJobs::default());
         }
+        pairing.place(b);
         pairing
+    }
+
+    /// Gives each job's block its place after `skip` words that follow the later frame's own
+    /// register words, and each command's blocks with those in their places, into `out`.
+    pub fn blocks_after(&self, b: &Frame, skip: usize, out: &mut Vec<Blocks>) {
+        let base = (b.consts.len() + skip) as u32;
+        out.clear();
+        out.extend(b.commands.iter().zip(&self.draws).map(|(c, jobs)| {
+            let Command::Draw(d) = c else { return Blocks::default() };
+            let pick = |job: Option<u32>, own: u32| job.map_or(own, |n| base + self.starts[n as usize]);
+            Blocks {
+                matrices: pick(jobs.matrices, d.blocks.matrices),
+                normals: pick(jobs.normals, d.blocks.normals),
+                lights: pick(jobs.lights, d.blocks.lights),
+                xf_regs: pick(jobs.xf_regs, d.blocks.xf_regs),
+                ..d.blocks
+            }
+        }));
+    }
+
+    /// Works out once where the blended blocks go: right after the later frame's own words.
+    fn place(&mut self, b: &Frame) {
+        let mut next = 0;
+        self.starts = self
+            .jobs
+            .iter()
+            .map(|job| {
+                let at = next;
+                next += job.len() as u32;
+                at
+            })
+            .collect();
+        self.words = next as usize;
+        let mut blocks = Vec::new();
+        self.blocks_after(b, 0, &mut blocks);
+        self.blocks = blocks;
+    }
+
+    /// How many register words the blended blocks take (see [`Pairing::fill`]).
+    pub fn words(&self) -> usize {
+        self.words
+    }
+
+    /// Each command's blocks in a picture between the two frames: the blended ones where
+    /// [`Pairing::fill`] puts them, after the later frame's own register words.
+    pub fn blocks(&self) -> &[Blocks] {
+        &self.blocks
+    }
+
+    /// Word `at` of what [`Pairing::fill`] writes, worked out alone (none past the end).
+    pub fn word(&self, a: &Frame, b: &Frame, t: f32, at: usize) -> Option<u32> {
+        let at = u32::try_from(at).ok()?;
+        let j = self.starts.partition_point(|&start| start <= at).checked_sub(1)?;
+        let job = self.jobs.get(j)?;
+        job.word(a, b, &self.undone, t, (at - self.starts[j]) as usize)
+    }
+
+    /// Writes the blocks of frame `b` blended a share `t` of the way from frame `a` into `out`,
+    /// which is [`Pairing::words`] long and follows `b`'s own register words. Every word is
+    /// written once, in order, and none is read: `out` may be the GPU's memory.
+    pub fn fill(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
+        let mut rest = out;
+        for job in &self.jobs {
+            let (here, after) = rest.split_at_mut(job.len());
+            job.fill(a, b, &self.undone, t, here);
+            rest = after;
+        }
     }
 
     /// How many matched draws are, in view, too far from where they were to have moved there.
@@ -853,27 +937,75 @@ impl Pairing {
 
     /// The blocks of frame `b` blended a share `t` (0 to 1) of the way from frame `a`: the
     /// blended blocks go in `extra`, to follow `b`'s own register words, and each command's
-    /// blocks in `blocks`.
+    /// blocks in `blocks`. (The tests' way: drawing writes them where they go, [`Between`].)
+    #[cfg(test)]
     pub fn blend(&self, a: &Frame, b: &Frame, t: f32, extra: &mut Vec<u32>, blocks: &mut Vec<Blocks>) {
         extra.clear();
-        let base = b.consts.len() as u32;
-        let mut at = Vec::with_capacity(self.jobs.len());
-        for job in &self.jobs {
-            at.push(base + extra.len() as u32);
-            job.blend(a, b, &self.undone, t, extra);
+        self.blend_more(a, b, t, extra, blocks);
+    }
+
+    /// As [`Pairing::blend`], with the blended blocks put after the words `extra` has already
+    /// (which follow `b`'s own): for the motion vectors of a picture, the blocks of the picture
+    /// shown before it, beside its own. `t` may be below 0, before `a`: a picture shown between
+    /// the frame before `a` and `a` is about there, as things move on as they were moving.
+    #[cfg(test)]
+    pub fn blend_more(&self, a: &Frame, b: &Frame, t: f32, extra: &mut Vec<u32>, blocks: &mut Vec<Blocks>) {
+        // (Each block's place counts the words `extra` holds already.)
+        let skip = extra.len();
+        extra.resize(skip + self.words, 0);
+        self.fill(a, b, t, &mut extra[skip..]);
+        self.blocks_after(b, skip, blocks);
+    }
+}
+
+/// A picture of frame `current` for the renderer to draw, paired with frame `before`: drawn a
+/// share `t` of the way from `before` (`None`: as the game made it), and with motion vectors, a
+/// share `shown` of the way, where the picture shown before it was. The blended blocks are
+/// written straight into the GPU's memory: the picture's own first, then those of the picture
+/// shown before (whose blocks [`Between::shown_blocks`] gives).
+pub struct Between<'a> {
+    pub pairing: &'a Pairing,
+    pub before: &'a Frame,
+    pub current: &'a Frame,
+    pub t: Option<f32>,
+    pub shown: Option<f32>,
+}
+
+impl Between<'_> {
+    /// For motion vectors: each command's blocks in the picture shown before, into `out`.
+    pub fn shown_blocks(&self, out: &mut Vec<Blocks>) {
+        let skip = if self.t.is_some() { self.pairing.words() } else { 0 };
+        self.pairing.blocks_after(self.current, skip, out);
+    }
+}
+
+impl crate::renderer::Blend for Between<'_> {
+    fn words(&self) -> usize {
+        self.pairing.words() * (usize::from(self.t.is_some()) + usize::from(self.shown.is_some()))
+    }
+
+    fn fill(&self, out: &mut [u32]) {
+        let (now, shown) = out.split_at_mut(if self.t.is_some() { self.pairing.words() } else { 0 });
+        if let Some(t) = self.t {
+            self.pairing.fill(self.before, self.current, t, now);
         }
-        blocks.clear();
-        blocks.extend(b.commands.iter().zip(&self.draws).map(|(c, jobs)| {
-            let Command::Draw(d) = c else { return Blocks::default() };
-            let pick = |job: Option<u32>, own: u32| job.map_or(own, |n| at[n as usize]);
-            Blocks {
-                matrices: pick(jobs.matrices, d.blocks.matrices),
-                normals: pick(jobs.normals, d.blocks.normals),
-                lights: pick(jobs.lights, d.blocks.lights),
-                xf_regs: pick(jobs.xf_regs, d.blocks.xf_regs),
-                ..d.blocks
-            }
-        }));
+        if let Some(t) = self.shown {
+            self.pairing.fill(self.before, self.current, t, shown);
+        }
+    }
+
+    fn blocks(&self) -> &[Blocks] {
+        // (None: each draw's own.)
+        if self.t.is_some() { self.pairing.blocks() } else { &[] }
+    }
+
+    fn word(&self, at: usize) -> Option<u32> {
+        let now = if self.t.is_some() { self.pairing.words() } else { 0 };
+        match (self.t, self.shown) {
+            (Some(t), _) if at < now => self.pairing.word(self.before, self.current, t, at),
+            (_, Some(t)) => self.pairing.word(self.before, self.current, t, at - now),
+            _ => None,
+        }
     }
 }
 
@@ -917,25 +1049,52 @@ impl Job {
         (0..self.len()).all(|w| !self.blends(w, x, y) || x[w] == y[w])
     }
 
-    fn blend(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, out: &mut Vec<u32>) {
+    /// Word `w` of the block, blended (see [`Job::fill`], which writes the same).
+    fn word(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, w: usize) -> Option<u32> {
+        if w >= self.len() {
+            return None;
+        }
+        let Some((x, y)) = self.words(a, b, undone) else { return Some(0) };
+        let blends = match self.kind {
+            Kind::Matrices => self.keep_rows >> (w / 4) & 1 == 0,
+            Kind::Normals => true,
+            Kind::Lights | Kind::XfRegs => self.blends(w, x, y),
+        };
+        Some(if blends { mix(x[w], y[w], t) } else { y[w] })
+    }
+
+    /// Writes the block, blended, into `out`, which is as long as the block: each word once, in
+    /// order, none read (see [`Pairing::fill`]).
+    fn fill(&self, a: &Frame, b: &Frame, undone: &[u32], t: f32, out: &mut [u32]) {
         let Some((x, y)) = self.words(a, b, undone) else {
             // Checked when the job was made; keep the layout whole regardless.
-            out.extend(std::iter::repeat_n(0, self.len()));
+            out.fill(0);
             return;
         };
-        let start = out.len();
-        out.extend_from_slice(y);
-        let out = &mut out[start..];
-        let mut mix_words = |words: std::ops::Range<usize>| {
+        let mix_words = |out: &mut [u32], words: std::ops::Range<usize>| {
             for ((out, &x), &y) in out[words.clone()].iter_mut().zip(&x[words.clone()]).zip(&y[words]) {
                 *out = mix(x, y, t);
             }
         };
-        // Whole rows at a time: thousands of matrices are blended for every picture shown.
         match self.kind {
-            Kind::Matrices => (0..MATRIX_WORDS / 4).filter(|r| self.keep_rows >> r & 1 == 0).for_each(|r| mix_words(4 * r..4 * r + 4)),
-            Kind::Normals => mix_words(0..NORMAL_WORDS),
-            Kind::Lights | Kind::XfRegs => (0..self.len()).filter(|&w| self.blends(w, x, y)).for_each(|w| mix_words(w..w + 1)),
+            // Whole rows at a time: thousands of matrices are blended for every picture shown.
+            // The rows kept are the later frame's.
+            Kind::Matrices => {
+                for r in 0..MATRIX_WORDS / 4 {
+                    let words = 4 * r..4 * r + 4;
+                    if self.keep_rows >> r & 1 == 0 {
+                        mix_words(out, words);
+                    } else {
+                        out[words.clone()].copy_from_slice(&y[words]);
+                    }
+                }
+            }
+            Kind::Normals => mix_words(out, 0..NORMAL_WORDS),
+            Kind::Lights | Kind::XfRegs => {
+                for w in 0..self.len() {
+                    out[w] = if self.blends(w, x, y) { mix(x[w], y[w], t) } else { y[w] };
+                }
+            }
         }
     }
 }
@@ -962,13 +1121,13 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sb4_gx::frame::{RenderState, TextureBinding};
 
     /// A frame of draws from display-list commands `sources`, each with its own position
-    /// matrix in row 0 translated by `x`.
-    fn frame(draws: &[(u32, f32)]) -> Frame {
+    /// matrix in row 0 translated by `x`. (The window's tests use it too.)
+    pub(crate) fn frame(draws: &[(u32, f32)]) -> Frame {
         let mut f = Frame::default();
         // Normals and lights, the same for every draw.
         f.consts.resize(NORMAL_WORDS + LIGHT_WORDS, 0);
@@ -1056,6 +1215,76 @@ mod tests {
         // The texture matrix stays the later frame's; the draw that did not move needs nothing.
         assert_eq!(blended_x(&p, &a, &b, 0.25), vec![(1.0, 4.0), (10.0, 10.0)]);
         assert_eq!(p.jobs.len(), 1);
+    }
+
+    /// The picture shown before, for motion vectors: its blocks follow this picture's own words
+    /// and read as they would alone, and a picture between the frame before `a` and `a` is
+    /// about where things were going.
+    #[test]
+    fn the_picture_before_blends_after_this_ones_words() {
+        let a = frame(&[(0x100, 0.0), (0x200, 10.0)]);
+        let b = frame(&[(0x100, 4.0), (0x200, 10.0)]);
+        let p = Pairing::new(&a, &b, None);
+        let (mut extra, mut now, mut before) = (Vec::new(), Vec::new(), Vec::new());
+        p.blend(&a, &b, 0.75, &mut extra, &mut now);
+        let own = extra.len();
+        p.blend_more(&a, &b, -0.5, &mut extra, &mut before);
+        assert_eq!(extra.len(), 2 * own);
+        let consts: Vec<u32> = b.consts.iter().chain(&extra).copied().collect();
+        let x = |blocks: &[Blocks]| blocks.iter().map(|bl| f32::from_bits(consts[bl.matrices as usize + 3])).collect::<Vec<_>>();
+        assert_eq!(x(&now), vec![3.0, 10.0]);
+        assert_eq!(x(&before), vec![-2.0, 10.0]);
+        // As it would be alone.
+        assert_eq!(blended_x(&p, &a, &b, -0.5).iter().map(|v| v.0).collect::<Vec<_>>(), x(&before));
+    }
+
+    /// The renderer works out a frame's materials once and keeps them for the pictures between
+    /// game frames (`Renderer::material`): of the transform registers, blending may change the
+    /// projection's six values and nothing else.
+    #[test]
+    fn of_the_transform_registers_only_the_projections_values_are_blended() {
+        let scene = |projection: f32, x: f32| {
+            let mut f = frame(&[(0x100, x), (0x200, 10.0)]);
+            for c in &f.commands {
+                let Command::Draw(d) = c else { unreachable!() };
+                let regs = &mut f.consts[d.blocks.xf_regs as usize..][..XF_REG_WORDS];
+                for (n, word) in regs.iter_mut().enumerate() {
+                    // Every register a number that could be blended, and other in each frame.
+                    *word = if n == PROJECTION_TYPE || n == TEXGEN_COUNT { *word } else { (projection + n as f32).to_bits() };
+                }
+            }
+            f
+        };
+        let (a, b) = (scene(1.0, 0.0), scene(3.0, 4.0));
+        let p = Pairing::new(&a, &b, None);
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        p.blend(&a, &b, 0.5, &mut extra, &mut blocks);
+        let consts: Vec<u32> = b.consts.iter().chain(&extra).copied().collect();
+        let mut moved = 0;
+        for (c, blended) in b.commands.iter().zip(&blocks) {
+            let Command::Draw(d) = c else { unreachable!() };
+            assert_eq!(blended.bp, d.blocks.bp);
+            let own = &b.consts[d.blocks.xf_regs as usize..][..XF_REG_WORDS];
+            let drawn = &consts[blended.xf_regs as usize..][..XF_REG_WORDS];
+            for n in 0..XF_REG_WORDS {
+                if PROJECTION.contains(&n) {
+                    assert_eq!(f32::from_bits(drawn[n]), 2.0 + n as f32);
+                    moved += 1;
+                } else {
+                    assert_eq!(drawn[n], own[n], "register {n:#x}");
+                }
+            }
+        }
+        assert_eq!(moved, 2 * PROJECTION.len());
+        // Written straight to the GPU's memory, the same words and blocks; and each word alone
+        // (for the renderer's camera) the same as written.
+        let mut direct = vec![0xDEAD_BEEF; p.words()];
+        p.fill(&a, &b, 0.5, &mut direct);
+        assert_eq!(direct, extra);
+        assert_eq!(p.blocks(), &blocks[..]);
+        let alone: Vec<u32> = (0..p.words()).map(|at| p.word(&a, &b, 0.5, at).unwrap()).collect();
+        assert_eq!(alone, direct);
+        assert_eq!(p.word(&a, &b, 0.5, p.words()), None);
     }
 
     #[test]
@@ -1300,9 +1529,13 @@ mod tests {
     fn a_dense_clump_does_not_hold_the_frame_up() {
         let clump = |x: f32| frame(&vec![(0x100, x); 4000]);
         let (a, b) = (clump(0.0), clump(1.0));
-        let started = std::time::Instant::now();
+        LOOKED_AT.with(|n| n.set(0));
         let pairing = Pairing::new(&a, &b, None);
-        assert!(started.elapsed().as_millis() < 400, "{:?}", started.elapsed());
+        // Counted, not timed (a busy machine made a time limit fail): each instance looks at no
+        // more than `LOOK_AT` others each way, not at all 4000 (16 million in all).
+        let looked = LOOKED_AT.with(std::cell::Cell::get);
+        assert!(looked <= 4000 * (2 * LOOK_AT + 1), "{looked}");
+        assert!(looked >= 4000, "{looked}");
         assert_eq!(pairing.matched, 4000);
     }
 

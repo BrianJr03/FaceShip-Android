@@ -361,9 +361,11 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_files(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const IMPORT: usize = 4;
-        const OPTIONS: usize = 5;
-        const BACK: usize = 6;
+        const EXTRACT: usize = 3;
+        const RELOAD: usize = 4;
+        const IMPORT: usize = 5;
+        const OPTIONS: usize = 6;
+        const BACK: usize = 7;
         // The save's lists open over the window at the right.
         let anchor_width = (l.panel.width() - 80.0 * cx.s).max(200.0 * cx.s);
         self.saves.anchor = Some(Rect::from_min_size(l.panel.min + vec2(40.0 * cx.s, 96.0 * cx.s), vec2(anchor_width, 40.0 * cx.s)));
@@ -373,6 +375,7 @@ impl State {
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
+            MenuItem::new("Extract Disc").enabled(self.checks.can_extract() && !self.checks.ready() && self.extraction.is_none()),
             MenuItem::new("Reload Look").enabled(can_reload),
             MenuItem::new("Import Save"),
             MenuItem::new("Save Options"),
@@ -390,7 +393,8 @@ impl State {
         ];
         match self.screen_menu(ui, cx, l, "files_menu", &items, nav) {
             Some(i) if i < 3 => self.browse(targets[i]),
-            Some(3) => self.want_reload_look = true,
+            Some(EXTRACT) => self.start_extraction(cx.time),
+            Some(RELOAD) => self.want_reload_look = true,
             Some(IMPORT) => self.open_import_list(cx.time),
             Some(OPTIONS) => self.open_options_list(cx.time),
             Some(BACK) => self.go(Screen::Home, cx.time),
@@ -420,7 +424,7 @@ impl State {
             rows.note(
                 ui,
                 cx,
-                "The game plays from your extracted game folder. It cannot play a disc image by itself yet.",
+                "An extracted game folder, or a disc image to extract one from (with its key file, for a .wbfs or .iso).",
                 color::DIM,
             );
             rows.space(8.0);
@@ -433,15 +437,33 @@ impl State {
                 (
                     PathTarget::DiscImage,
                     "Disc image",
-                    "A .wbfs or .iso of your disc",
+                    "A .wbfs, .iso, .rvz or .wia of your disc",
                 ),
                 (
                     PathTarget::CommonKey,
                     "Common key file",
-                    "The 16-byte key for the disc image",
+                    "The 16-byte key, for a .wbfs or .iso",
                 ),
             ] {
                 state.path_block(ui, cx, rows, label, hint, target, lit == Some(target));
+            }
+            // The game reads a folder: a disc image is extracted into one beside the launcher.
+            if let Some(job) = &state.extraction {
+                let (done, total) = job.progress();
+                let text = if total == 0 {
+                    "Extracting the game from your disc image...".to_string()
+                } else {
+                    format!("Extracting the game from your disc image: {done} of {total} files")
+                };
+                rows.note(ui, cx, &text, color::ACCENT);
+                rows.note(ui, cx, &format!("Into {}", job.dest.display()), color::FAINT);
+            } else if state.checks.can_extract() && !state.checks.ready() {
+                rows.note(
+                    ui,
+                    cx,
+                    "The game plays from a folder: choose Extract Disc to copy it out of the disc image into one beside the launcher (about 1.3 GB).",
+                    color::ACCENT,
+                );
             }
 
             rows.space(4.0);
@@ -475,17 +497,8 @@ impl State {
                     state.game_exe.display()
                 ))
             };
-            let strip = rows.strip(24.0);
-            widgets::status_line(ui, cx, strip, &check);
-            let strip = rows.strip(22.0);
-            widgets::left_text(
-                ui,
-                cx,
-                strip,
-                &format!("Settings file: {}", state.settings_path.display()),
-                SMALL * s,
-                color::FAINT,
-            );
+            rows.status(ui, cx, &check);
+            rows.note(ui, cx, &format!("Settings file: {}", state.settings_path.display()), color::FAINT);
             if !save_first {
                 rows.space(12.0);
                 state.save_data_section(ui, cx, rows);
@@ -507,9 +520,16 @@ impl State {
     ) {
         let s = cx.s;
         let top = rows.y;
+        // What was found there, on as many lines as it takes.
+        let status_lines = match target {
+            PathTarget::ExtractedDir => widgets::status_lines(cx, rows.width(), &self.checks.extracted_dir).len(),
+            PathTarget::DiscImage => widgets::status_lines(cx, rows.width(), &self.checks.disc_image).len(),
+            PathTarget::CommonKey => widgets::status_lines(cx, rows.width(), &self.checks.common_key).len(),
+            PathTarget::TexturePack => 1,
+        };
         let title = rows.strip(28.0);
         let strip = rows.strip(ROW);
-        let status = rows.strip(22.0);
+        let status = rows.strip(22.0 + widgets::NOTE_LINE * (status_lines - 1) as f32);
         rows.space(10.0);
         let block = Rect::from_min_max(
             pos2(title.left() - 12.0 * s, top - 4.0 * s),
@@ -576,17 +596,29 @@ impl State {
         };
         let choose_pack = std::cell::Cell::new(false);
         let pack_files = self.texture_pack_count();
-        let dump_folder = sb4_settings::Settings::texture_dump_dir(&self.settings_path);
+        let dump_folder = self.texture_dump.clone();
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
             audio_status: (cx.audio.is_open(), &cx.audio.status),
             hd_pack: self.hd_pack.is_some(),
-            textures: settings::Textures { pack_files, dump_folder: &dump_folder, choose_pack: Some(&choose_pack) },
+            textures: settings::Textures { pack_files, dump_folder: &dump_folder, choose_pack: Some(&choose_pack), reload_pack: None },
             world: self.sky.to,
             pad: cx.pads,
             held: cx.held,
             running: None,
+            hdr_active: false,
+            gpus: &self.gpus,
+            // Reflex is NVIDIA's: offered where one of its cards is there (the game uses it if
+            // the card it draws with has it). An upscaler where `sb4 build` fetched its kit.
+            kits: settings::Kits {
+                reflex: self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                fsr: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
+                xess: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
+                // DLSS runs on NVIDIA's RTX cards only.
+                dlss: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss"))
+                    && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+            },
         };
         let cursor = self.screen.index();
         let back = settings::settings_screen(
@@ -621,6 +653,10 @@ impl State {
         }
         if back.is_some() {
             self.go(Screen::Home, cx.time);
+        }
+        // The launcher's window is not HDR: the game shows the calibration's test pictures.
+        if settings::take_calibration_request(ui.ctx()) {
+            self.calibrate_hdr = true;
         }
     }
 

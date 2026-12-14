@@ -358,6 +358,69 @@ pub struct Theme {
     pub game_title: Option<String>,
     /// What the loader found, for the game-files page.
     pub notes: Vec<String>,
+    /// While on, text that did not get its room and every line drawn are noted (see
+    /// [`Theme::watch_text`]).
+    watching: Cell<bool>,
+    cuts: RefCell<Vec<Cut>>,
+    drawn: RefCell<Vec<Drawn>>,
+}
+
+/// How a piece of text failed to get the room it needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutKind {
+    /// Shortened with "..." in the middle.
+    Elided,
+    /// Shortened with "..." where its length cannot be known ahead (a path, a device's name).
+    /// Allowed: the tests list these but do not fail on them.
+    ElidedUnknown,
+    /// Drawn smaller than its size so that it fits.
+    Shrunk,
+    /// Runs past the room it was given.
+    Overflows,
+}
+
+/// A piece of text that did not get the room it needed, noted while [`Theme::watch_text`] is on.
+#[derive(Clone, Debug)]
+pub struct Cut {
+    pub kind: CutKind,
+    pub text: String,
+    /// The width it needed and the width it had, in points.
+    pub needed: f32,
+    pub room: f32,
+    /// The line of code that drew it.
+    pub site: &'static std::panic::Location<'static>,
+}
+
+/// A line of text drawn while [`Theme::watch_text`] is on: its area, and the layer and clip it
+/// was drawn with.
+#[derive(Clone, Debug)]
+pub struct Drawn {
+    pub text: String,
+    pub rect: Rect,
+    pub layer: LayerId,
+    pub clip: Rect,
+    pub site: &'static std::panic::Location<'static>,
+}
+
+/// Lines in `drawn` that cover each other on the same layer, as pairs of indices: one is drawn
+/// over the other, so neither shows in full.
+pub fn overlapping(drawn: &[Drawn]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    for (i, a) in drawn.iter().enumerate() {
+        for (j, b) in drawn.iter().enumerate().skip(i + 1) {
+            if a.layer != b.layer || a.text.trim().is_empty() || b.text.trim().is_empty() {
+                continue;
+            }
+            // Only what is seen: a line scrolled out of its area covers nothing.
+            let (a_seen, b_seen) = (a.rect.intersect(a.clip), b.rect.intersect(b.clip));
+            let both = a_seen.intersect(b_seen);
+            let lower = a.rect.height().min(b.rect.height());
+            if both.width() > 1.0 && both.height() > lower * 0.25 {
+                pairs.push((i, j));
+            }
+        }
+    }
+    pairs
 }
 
 /// How strongly the logo's glows are drawn. At rest the layout holds them at full strength,
@@ -758,6 +821,9 @@ impl Theme {
             tracks: assets.tracks,
             game_title: assets.game_title,
             notes: assets.notes,
+            watching: Cell::new(false),
+            cuts: RefCell::new(Vec::new()),
+            drawn: RefCell::new(Vec::new()),
         })
     }
 
@@ -856,9 +922,45 @@ impl Theme {
         }
     }
 
+    /// Starts (or stops) noting text that does not get the room it needs and every line drawn,
+    /// for the tests that check every page shows its text in full. Clears what was noted.
+    pub fn watch_text(&self, on: bool) {
+        self.watching.set(on);
+        self.cuts.borrow_mut().clear();
+        self.drawn.borrow_mut().clear();
+    }
+
+    /// What was noted since the last call (see [`Theme::watch_text`]).
+    pub fn take_watched(&self) -> (Vec<Cut>, Vec<Drawn>) {
+        (std::mem::take(&mut *self.cuts.borrow_mut()), std::mem::take(&mut *self.drawn.borrow_mut()))
+    }
+
+    /// Notes `text`, which needed `needed` points across and had `room`, while watching.
+    #[track_caller]
+    pub fn note_cut(&self, kind: CutKind, text: &str, needed: f32, room: f32) {
+        if self.watching.get() && needed > room + 0.5 {
+            self.cuts.borrow_mut().push(Cut {
+                kind,
+                text: text.to_string(),
+                needed,
+                room,
+                site: std::panic::Location::caller(),
+            });
+        }
+    }
+
+    /// Notes `text`, drawn over `drawn`, if it runs past the sides of `room`, while watching.
+    #[track_caller]
+    pub fn check_room(&self, text: &str, drawn: Rect, room: Rect) {
+        // How wide the room would have to be to hold it.
+        let past = (room.left() - drawn.left()).max(0.0) + (drawn.right() - room.right()).max(0.0);
+        self.note_cut(CutKind::Overflows, text, room.width() + past, room.width());
+    }
+
     /// Draws one line of text in the game's font, anchored at `pos`, and returns the area it
     /// covers.
     #[allow(clippy::too_many_arguments)]
+    #[track_caller]
     pub fn text(
         &self,
         painter: &Painter,
@@ -874,6 +976,7 @@ impl Theme {
 
     /// Draws one line of text with a gradient, an edge and a shadow, and returns its area.
     #[allow(clippy::too_many_arguments)]
+    #[track_caller]
     pub fn text_ink(
         &self,
         painter: &Painter,
@@ -888,6 +991,16 @@ impl Theme {
         let scale = size / font.font.cell_height.max(1) as f32;
         let width = font.font.measure(text) as f32 * scale;
         let rect = align.anchor_size(pos, vec2(width, size));
+        if self.watching.get() {
+            let clip = painter.clip_rect();
+            let site = std::panic::Location::caller();
+            // Cut off at the sides by what it is drawn inside (a scrolled area cuts off at its
+            // top and bottom by design).
+            if rect.left() < clip.left() - 0.5 || rect.right() > clip.right() + 0.5 {
+                self.cuts.borrow_mut().push(Cut { kind: CutKind::Overflows, text: text.to_string(), needed: width, room: clip.width(), site });
+            }
+            self.drawn.borrow_mut().push(Drawn { text: text.to_string(), rect, layer: painter.layer_id(), clip, site });
+        }
         let pixels = scale * painter.ctx().pixels_per_point();
         let new_meshes = || -> Vec<Mesh> {
             font.textures
@@ -939,13 +1052,79 @@ impl Theme {
         rect
     }
 
-    /// `text` cut to fit `max_width`, with "..." in the middle when it had to be shortened.
+    /// `text` broken into lines no wider than `width`: at spaces, and inside a word only where
+    /// the word alone is wider (a path, after one of its slashes where one fits). Each line
+    /// break in `text` starts a new line, and its leading spaces indent every line it makes.
+    pub fn wrap(&self, face: Face, text: &str, size: f32, width: f32) -> Vec<String> {
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n') {
+            let indent: String = paragraph.chars().take_while(|c| *c == ' ').collect();
+            let room = (width - self.measure(face, &indent, size)).max(size);
+            let fits = |t: &str| self.measure(face, t, size) <= room;
+            let mut words: Vec<String> = Vec::new();
+            for word in paragraph.split_whitespace() {
+                let mut rest: Vec<char> = word.chars().collect();
+                while rest.len() > 1 && !fits(&rest.iter().collect::<String>()) {
+                    // The longest start of it that fits, at least one character...
+                    let (mut low, mut high) = (1usize, rest.len() - 1);
+                    while low < high {
+                        let mid = (low + high).div_ceil(2);
+                        if fits(&rest[..mid].iter().collect::<String>()) {
+                            low = mid;
+                        } else {
+                            high = mid - 1;
+                        }
+                    }
+                    // ...ending after a slash, where it has one past its first few characters.
+                    let cut = rest[..low]
+                        .iter()
+                        .rposition(|c| matches!(c, '\\' | '/'))
+                        .map(|at| at + 1)
+                        .filter(|at| *at * 2 > low)
+                        .unwrap_or(low);
+                    words.push(rest.drain(..cut).collect());
+                }
+                words.push(rest.into_iter().collect());
+            }
+            let mut line = String::new();
+            for word in words {
+                let longer = if line.is_empty() { word.clone() } else { format!("{line} {word}") };
+                if !line.is_empty() && !fits(&longer) {
+                    lines.push(format!("{indent}{line}"));
+                    line = word;
+                } else {
+                    line = longer;
+                }
+            }
+            lines.push(format!("{indent}{line}"));
+        }
+        lines
+    }
+
+    /// `text` cut to fit `max_width`, with "..." in the middle when it had to be shortened. Only
+    /// for text whose length cannot be known ahead, such as a path or a device's name: every
+    /// other text is given the room it needs (a test checks), and is noted if it was cut.
+    #[track_caller]
     pub fn fit(&self, face: Face, text: &str, size: f32, max_width: f32) -> String {
+        self.fit_noting(CutKind::Elided, face, text, size, max_width)
+    }
+
+    /// [`Theme::fit`] for text that may be cut: a path, a device's name, or a line with one in
+    /// it. Noted as allowed.
+    #[track_caller]
+    pub fn fit_unknown(&self, face: Face, text: &str, size: f32, max_width: f32) -> String {
+        self.fit_noting(CutKind::ElidedUnknown, face, text, size, max_width)
+    }
+
+    #[track_caller]
+    fn fit_noting(&self, kind: CutKind, face: Face, text: &str, size: f32, max_width: f32) -> String {
+        let width = self.measure(face, text, size);
         // A room made to measure for this very text may come out a rounding error short of it.
         let max_width = max_width + 0.05;
-        if self.measure(face, text, size) <= max_width {
+        if width <= max_width {
             return text.to_string();
         }
+        self.note_cut(kind, text, width, max_width);
         let total = text.chars().count();
         let (mut low, mut high) = (5usize, total);
         // Largest length whose elided form still fits.
@@ -958,11 +1137,6 @@ impl Theme {
             }
         }
         crate::util::elide_middle(text, low)
-    }
-
-    /// `text` broken into lines no wider than `width`.
-    pub fn wrap(&self, face: Face, text: &str, size: f32, width: f32) -> Vec<String> {
-        crate::util::wrap(text, |line| self.measure(face, line, size) <= width)
     }
 
     /// Draws a picture from the game's picture font (its button and item icons) centred in

@@ -18,9 +18,10 @@ pub struct Gamepads {
     get_state: GetState,
     /// When each empty slot was last checked.
     empty_since: [Option<Instant>; 4],
-    /// How hard the motors run, 0 (off) to 1, and the slot that is left out of it.
+    /// How hard the motors run, 0 (off) to 1, and the slot that runs at a level of its own
+    /// (the second player's).
     level: f32,
-    still: Option<usize>,
+    second: Option<(usize, f32)>,
 }
 
 /// The Wii Remote has one small motor: a firm buzz, mostly on the high-frequency side.
@@ -39,22 +40,29 @@ const NAME: &str = "Xbox controller ";
 
 impl Gamepads {
     pub fn new() -> Self {
-        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], level: 0.0, still: None }
+        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], level: 0.0, second: None }
     }
 
     /// Runs the motors of every gamepad at `level` (0 is off, 1 the full buzz), but for the
-    /// one in the slot `still` (the second player's, which the first player's remote does not
-    /// shake).
-    pub fn rumble(&mut self, level: f32, still: Option<usize>) {
-        if level == self.level && still == self.still {
+    /// one in the slot `second` names, which runs at the level given with it (the second
+    /// player's, shaken by the second player's remote, not the first player's).
+    pub fn rumble(&mut self, level: f32, second: Option<(usize, f32)>) {
+        if level == self.level && second == self.second {
             return;
         }
-        (self.level, self.still) = (level, still);
+        (self.level, self.second) = (level, second);
         for slot in 0..4 {
             if self.empty_since[slot].is_none() {
-                let v = vibration(if still == Some(slot) { 0.0 } else { level });
-                unsafe { XInputSetState(slot as u32, &v) };
+                unsafe { XInputSetState(slot as u32, &vibration(self.level_of(slot))) };
             }
+        }
+    }
+
+    /// How hard the motor of the gamepad in `slot` runs.
+    fn level_of(&self, slot: usize) -> f32 {
+        match self.second {
+            Some((second, level)) if second == slot => level,
+            _ => self.level,
         }
     }
 
@@ -73,11 +81,11 @@ impl Gamepads {
                 continue;
             }
             // A pad that has just appeared starts with the motor as the game wants it.
-            if self.level > 0.0 && self.still != Some(slot) && self.empty_since[slot].is_some() {
-                unsafe { XInputSetState(slot as u32, &vibration(self.level)) };
+            if self.level_of(slot) > 0.0 && self.empty_since[slot].is_some() {
+                unsafe { XInputSetState(slot as u32, &vibration(self.level_of(slot))) };
             }
             self.empty_since[slot] = None;
-            out.push(Connected { pad: convert(&state.Gamepad), kind: PadKind::Xbox, name: format!("{NAME}{}", slot + 1) });
+            out.push(Connected { pad: convert(&state.Gamepad), kind: PadKind::Xbox, name: format!("{NAME}{}", slot + 1), motion: None });
         }
     }
 }

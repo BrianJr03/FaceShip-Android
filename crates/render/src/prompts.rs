@@ -16,7 +16,7 @@ use sb4_gx::texture::Replacements;
 use sb4_look::assets::open_archive;
 use sb4_look::gamefiles::GameDir;
 use sb4_look::prompts::{self, Art, Bitmap, Bounds, Wii};
-use sb4_settings::{Bindings, GamepadBind, InputBind, InputSettings, Prompts};
+use sb4_settings::{Action, Bindings, GamepadBind, InputBind, InputSettings, Prompts};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +32,16 @@ enum Target {
     /// brightness and alpha, and coloured by its layout; `shade` darkens it (a pressed button).
     Button { wii: Wii, width: u32, covered: Bounds, gray: bool, shade: f32 },
     /// A card that shows what to do with the remote, on plain `paper`.
-    Card { wii: Wii, width: u32, paper: [u8; 3], shade: f32 },
+    Card { face: Face, width: u32, paper: [u8; 3], shade: f32 },
+}
+
+/// What a card shows of the controller in use, in place of a hand holding the remote.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Face {
+    /// What stands for one of the Wii's inputs (the remote itself for its spin).
+    Wii(Wii),
+    /// The stick pushed one way (which the stick's action names).
+    Push(Action),
 }
 
 /// The layout pictures of single buttons: archive, picture, button, and how dark.
@@ -44,12 +53,32 @@ const BUTTONS: [(&str, &str, Wii, f32); 5] = [
     ("LayoutData/YoshiTargetMark.arc", "MyPointerBButton.tpl", Wii::B, 1.0),
 ];
 
-/// The three pictures of a hand shaking the Wii Remote that the game shows where it teaches
-/// the spin, the middle one mid-shake.
-const SPIN_CARDS: [(&str, &str, f32); 3] = [
-    ("LayoutData/SpinGuidance.arc", "ImSpinGuidance7New.tpl", 1.0),
-    ("LayoutData/SpinGuidance.arc", "ImSpinGuidance8New.tpl", 0.84),
-    ("LayoutData/SpinGuidance.arc", "ImSpinGuidance9New.tpl", 1.0),
+/// The pictures of a hand holding the Wii Remote that the game shows where it teaches what to do
+/// with it: archive, picture, what is shown instead, and how dark.
+const CARDS: [(&str, &str, Face, f32); 16] = [
+    // The spin: shaking the remote, the middle one mid-shake.
+    ("LayoutData/SpinGuidance.arc", "ImSpinGuidance7New.tpl", Face::Wii(Wii::Remote), 1.0),
+    ("LayoutData/SpinGuidance.arc", "ImSpinGuidance8New.tpl", Face::Wii(Wii::Remote), 0.84),
+    ("LayoutData/SpinGuidance.arc", "ImSpinGuidance9New.tpl", Face::Wii(Wii::Remote), 1.0),
+    // Fluzzard, which the stick steers as the remote's tilt did: held upright, then level (let
+    // go of the stick), turned left and right, the nose tipped down to dive (the stick pushed
+    // forward), as the guide's animations go from one to the next.
+    ("LayoutData/TiltGuidance.arc", "MyTiltGuidance1New.tpl", Face::Wii(Wii::Stick), 1.0),
+    ("LayoutData/TiltGuidance.arc", "MyTiltGuidance2New.tpl", Face::Wii(Wii::Stick), 1.0),
+    ("LayoutData/TiltGuidance.arc", "MyTiltGuidance3New.tpl", Face::Push(Action::StickLeft), 1.0),
+    ("LayoutData/TiltGuidance.arc", "MyTiltGuidance4New.tpl", Face::Push(Action::StickRight), 1.0),
+    ("LayoutData/TiltGuidance.arc", "MyTiltGuidance5New.tpl", Face::Push(Action::StickUp), 1.0),
+    // The Star Ball, which the stick rolls as the remote's tilt did: tipped left, right and
+    // forward from upright; upright with the thumb on A and off it (the guide to jumping
+    // blinks between them); lying flat and raised upright (let go of the stick).
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance1New.tpl", Face::Push(Action::StickLeft), 1.0),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance2New.tpl", Face::Push(Action::StickRight), 1.0),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance3New.tpl", Face::Push(Action::StickUp), 1.0),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance4New.tpl", Face::Wii(Wii::A), 0.84),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance5New.tpl", Face::Wii(Wii::Stick), 1.0),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance6New.tpl", Face::Wii(Wii::A), 1.0),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance7New.tpl", Face::Wii(Wii::Stick), 1.0),
+    ("LayoutData/BallGuidance.arc", "ImBallGuidance8New.tpl", Face::Wii(Wii::Stick), 1.0),
 ];
 
 /// What was read from the game's files.
@@ -135,6 +164,20 @@ impl PromptTextures {
         self.loaded.get()?.as_ref()
     }
 
+    /// What `key`'s texture is painted with now: None while nothing is painted on it.
+    fn painting_of(&self, key: u64) -> Option<(&Loaded, &Target, Prompts, InputSettings)> {
+        let loaded = self.loaded()?;
+        let target = loaded.targets.get(&key)?;
+        let (prompts, keyboard, gamepad) = self.shown.read().unwrap_or_else(|e| e.into_inner()).clone();
+        (prompts != Prompts::Wii).then(|| (loaded, target, prompts, InputSettings { keyboard, gamepad, ..InputSettings::default() }))
+    }
+
+    /// Whether an HD copy of `key`'s texture is painted on as it is loaded, which makes it
+    /// RGBA8 (see [`repaint_hd`]).
+    pub(crate) fn paints(&self, key: u64) -> bool {
+        self.loaded().is_some_and(|l| l.targets.contains_key(&key)) && self.painting()
+    }
+
     /// False while the game's own pictures are shown: nothing is painted then.
     fn painting(&self) -> bool {
         self.shown.read().unwrap_or_else(|e| e.into_inner()).0 != Prompts::Wii
@@ -161,13 +204,7 @@ impl Replacements for PromptTextures {
     }
 
     fn repaint(&self, key: u64, width: u32, height: u32, levels: u32, rgba: &mut [u8]) {
-        let Some(loaded) = self.loaded() else { return };
-        let Some(target) = loaded.targets.get(&key) else { return };
-        let (prompts, keyboard, gamepad) = self.shown.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if prompts == Prompts::Wii {
-            return;
-        }
-        let input = InputSettings { keyboard, gamepad, ..InputSettings::default() };
+        let Some((loaded, target, prompts, input)) = self.painting_of(key) else { return };
         let mut offset = 0usize;
         for level in 0..levels.max(1) {
             let (w, h) = ((width >> level).max(1), (height >> level).max(1));
@@ -228,10 +265,10 @@ impl Loaded {
             let gray = matches!(image.format, gxtex::I4 | gxtex::I8 | gxtex::IA4 | gxtex::IA8);
             targets.insert(key, Target::Button { wii, width: image.width, covered, gray, shade });
         }
-        for (archive, name, shade) in SPIN_CARDS {
+        for (archive, name, face, shade) in CARDS {
             let Some((key, image)) = picture(archive, name) else { continue };
             let Some(corner) = image.rgba.get(..3) else { continue };
-            targets.insert(key, Target::Card { wii: Wii::Remote, width: image.width, paper: [corner[0], corner[1], corner[2]], shade });
+            targets.insert(key, Target::Card { face, width: image.width, paper: [corner[0], corner[1], corner[2]], shade });
         }
         Some(Loaded { targets, small, big })
     }
@@ -286,13 +323,20 @@ impl Loaded {
                 }
                 put(pixels, &picture, 0, 0);
             }
-            Target::Card { wii, paper, shade, .. } => {
-                let Some(symbol) = prompts::symbol(*wii, shown, input) else { return };
+            Target::Card { face, paper, shade, .. } => {
+                let symbol = match *face {
+                    Face::Wii(wii) => prompts::symbol(wii, shown, input),
+                    Face::Push(action) => prompts::action_symbol(action, shown, input),
+                };
+                let Some(symbol) = symbol else { return };
                 let mut card = Bitmap { width: w, height: h, rgba: [paper[0], paper[1], paper[2], 255].repeat((w * h) as usize) };
                 let art = self.big.as_ref().unwrap_or(&self.small);
                 // The button in the middle, half the card across.
                 let middle = Bounds { x0: w / 4, y0: h / 4, x1: (w - w / 4).max(w / 4 + 1), y1: (h - h / 4).max(h / 4 + 1) };
-                let mut picture = art.picture_with(symbol, w, h, middle);
+                let mut picture = match face {
+                    Face::Push(_) => art.picture_pushed_with(symbol, w, h, middle),
+                    Face::Wii(_) => art.picture_with(symbol, w, h, middle),
+                };
                 if *shade != 1.0 {
                     picture = picture.shaded(*shade);
                 }
@@ -306,38 +350,46 @@ impl Loaded {
 /// A larger copy as it was read from a pack (the HD pack or the player's own), with the buttons
 /// on it painted over if it is one of the prompt textures: decoded to RGBA for that, which
 /// compressed copies are not. While the game's own pictures are shown the copy is left as it is.
+/// A level at a time, each compressed level let go of once it is painted: no more than the copy
+/// and its painted levels are held at once (what the loader sets aside for it).
 pub fn repaint_hd(replacements: &PromptTextures, key: u64, texture: sb4_hd::community::Picture) -> sb4_hd::community::Picture {
     use sb4_hd::community::{Format, Picture as Texture};
-    if !replacements.replaces(key) || !replacements.painting() {
+    let Some((loaded, target, prompts, input)) = replacements.painting_of(key) else { return texture };
+    // A level cut short leaves the copy as it is.
+    let short = |level: usize| {
+        let (w, h) = texture.level_dims(level);
+        texture.levels[level].len() < texture.format.level_size(w, h)
+    };
+    if (0..texture.levels.len()).any(short) {
         return texture;
     }
-    let Some(levels) = (0..texture.levels.len()).map(|l| texture.level_rgba(l)).collect::<Option<Vec<_>>>() else {
-        return texture;
-    };
-    let mut all = levels.concat();
-    replacements.repaint(key, texture.width, texture.height, levels.len() as u32, &mut all);
-    let mut offset = 0;
-    let levels = levels
-        .iter()
-        .map(|level| {
-            offset += level.len();
-            all[offset - level.len()..offset].to_vec()
-        })
-        .collect();
-    Texture { format: Format::Rgba8, levels, ..texture }
+    let Texture { format, width, height, levels } = texture;
+    let mut painted = Vec::with_capacity(levels.len());
+    for (level, data) in levels.into_iter().enumerate() {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        // RGBA8 as it is; a compressed level decoded (its size was looked at above).
+        let one = Texture { format, width: w, height: h, levels: vec![data] };
+        let mut rgba = one.into_rgba().and_then(|p| p.levels.into_iter().next()).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+        loaded.paint(target, prompts, &input, w, h, &mut rgba);
+        painted.push(rgba);
+    }
+    Texture { format: Format::Rgba8, width, height, levels: painted }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use sb4_look::prompts::testing::test_fonts;
-    use sb4_settings::{Action, PadButton, PadKind};
+    use sb4_settings::{PadButton, PadKind};
 
     /// The test picture font's one sheet as the game would upload it, and prompt textures that
     /// know it under `SHEET`, a button picture under `BUTTON` and a card under `CARD`.
     const SHEET: u64 = 1;
     const BUTTON: u64 = 2;
     const CARD: u64 = 3;
+    const PUSH_CARD: u64 = 4;
+    const PUSH_RIGHT_CARD: u64 = 5;
+    const STICK_CARD: u64 = 6;
 
     fn textures(hd: bool) -> (PromptTextures, Bitmap) {
         let (pictures, text) = test_fonts(hd);
@@ -347,7 +399,11 @@ mod tests {
         targets.insert(SHEET, Target::Sheet { width: sheet.width, cells });
         let covered = Bounds { x0: 2, y0: 2, x1: 46, y1: 46 };
         targets.insert(BUTTON, Target::Button { wii: Wii::A, width: 48, covered, gray: true, shade: 1.0 });
-        targets.insert(CARD, Target::Card { wii: Wii::Remote, width: 64, paper: [120, 200, 240], shade: 1.0 });
+        targets.insert(CARD, Target::Card { face: Face::Wii(Wii::Remote), width: 64, paper: [120, 200, 240], shade: 1.0 });
+        let paper = [120, 200, 240];
+        targets.insert(PUSH_CARD, Target::Card { face: Face::Push(Action::StickLeft), width: 64, paper, shade: 1.0 });
+        targets.insert(PUSH_RIGHT_CARD, Target::Card { face: Face::Push(Action::StickRight), width: 64, paper, shade: 1.0 });
+        targets.insert(STICK_CARD, Target::Card { face: Face::Wii(Wii::Stick), width: 64, paper, shade: 1.0 });
         let small = Art::new(&pictures, &text, false).unwrap();
         let big = hd.then(|| Art::new(&pictures, &text, true).unwrap());
         let picture = Bitmap { width: sheet.width, height: sheet.height, rgba: sheet.rgba.clone() };
@@ -448,6 +504,32 @@ mod tests {
     }
 
     #[test]
+    fn a_compressed_copy_is_painted_as_its_decoded_levels_are() {
+        let (textures, sheet) = textures(true);
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), &InputSettings::default());
+        let (width, height) = (sheet.width * 4, sheet.height * 4);
+        let count = 32 - width.max(height).leading_zeros();
+        let format = sb4_hd::community::Format::Bc1;
+        // Blocks of two colours, so that the decoded levels are not all one value.
+        let levels = (0..count)
+            .map(|l| {
+                let size = format.level_size((width >> l).max(1), (height >> l).max(1));
+                (0..size / 8).flat_map(|i| [0x1f, 0x00, 0x00, 0xf8, (i % 251) as u8, 0x55, 0xaa, 0x33]).collect()
+            })
+            .collect();
+        let copy = sb4_hd::community::Picture { format, width, height, levels };
+        let decoded = copy.clone().into_rgba().unwrap();
+        let painted = repaint_hd(&textures, SHEET, copy.clone());
+        assert_eq!(painted.format, sb4_hd::community::Format::Rgba8);
+        assert_eq!(painted.levels, repaint_hd(&textures, SHEET, decoded.clone()).levels);
+        assert_ne!(painted.levels[0], decoded.levels[0], "the buttons are painted on");
+        // A level cut short: the copy stays as it was read.
+        let mut short = copy.clone();
+        short.levels[1].pop();
+        assert_eq!(repaint_hd(&textures, SHEET, short.clone()).levels, short.levels);
+    }
+
+    #[test]
     fn a_copy_with_levels_down_to_one_texel_is_painted_at_all_of_them() {
         // The pack's copies have every mip level, down to one texel.
         let (textures, sheet) = textures(true);
@@ -492,5 +574,36 @@ mod tests {
         assert!(card.chunks_exact(4).all(|p| p[3] == 255), "the card is solid");
         assert_eq!(&card[..4], &[120, 200, 240, 255]);
         assert!(card.chunks_exact(4).any(|p| p[..3] != [120, 200, 240]), "the spin's button is on it");
+    }
+
+    #[test]
+    fn a_hand_card_shows_the_stick_pushed_the_way_the_hand_tilts() {
+        let (textures, _) = textures(false);
+        let paint = |prompts, card: u64| {
+            textures.show(prompts, &InputSettings::default());
+            let mut pixels = vec![0u8; 64 * 64 * 4];
+            textures.repaint(card, 64, 64, 1, &mut pixels);
+            Bitmap { width: 64, height: 64, rgba: pixels }
+        };
+        // What on a card is not paper.
+        let ink = |card: &Bitmap| {
+            let rgba = card.rgba.chunks_exact(4).flat_map(|p| if p[..3] == [120, 200, 240] { [0; 4] } else { [255; 4] }).collect();
+            Bitmap { width: 64, height: 64, rgba }.bounds().unwrap()
+        };
+        // On a pad: the left stick whole, and with an arrow beside it that makes it wider than
+        // it is tall, one way and the other.
+        let xbox = Prompts::Gamepad(PadKind::Xbox);
+        let (left, right, whole) = (paint(xbox, PUSH_CARD), paint(xbox, PUSH_RIGHT_CARD), paint(xbox, STICK_CARD));
+        assert!(left.rgba.chunks_exact(4).all(|p| p[3] == 255), "the card is solid");
+        let (l, w) = (ink(&left), ink(&whole));
+        assert!(l.width() > l.height() && w.width() <= w.height() + 1, "pushed {l:?}, whole {w:?}");
+        assert_ne!(left, right);
+        assert_ne!(left, whole);
+        // With keys: the key bound to the stick's left, another picture again.
+        let keys = paint(Prompts::KeyboardMouse, PUSH_CARD);
+        assert!(keys.rgba.chunks_exact(4).any(|p| p[..3] != [120, 200, 240]));
+        assert_ne!(keys, left);
+        // The game's own picture is left as it is.
+        assert!(paint(Prompts::Wii, PUSH_CARD).rgba.iter().all(|&b| b == 0));
     }
 }

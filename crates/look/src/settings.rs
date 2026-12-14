@@ -11,15 +11,16 @@
 use crate::gamefiles::Check;
 use crate::monitors::Monitor;
 use crate::page::{self, Popup, VrPage, key_step};
-use crate::ui::theme::{Face, Pic};
+use crate::ui::theme::{CutKind, Face, Pic};
 use crate::ui::widgets::{self, BindState, Kind, MENU_TEXT, MenuItem, ROW, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use crate::prompts::Wii;
 use sb4_settings::{
-    ANISOTROPY_LEVELS, Action, AspectRatio, CoStar, DisplaySettings, FramerateCap, GamepadBind, HudPlacement, InputBind,
-    InputSettings, MSAA_LEVELS, NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, PromptStyle, Settings, Slot,
-    TextureFilter, WindowMode,
+    Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL,
+    HDR_GLOW, HDR_PAPER_WHITE, HDR_PEAK, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
+    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, PostAa, Preset, PromptStyle, Reflex, Settings, Slot,
+    TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode,
 };
 
 /// Height of the launcher window's title strip at scale 1. The game's settings menu leaves
@@ -35,11 +36,13 @@ pub enum Tab {
     Graphics,
     Audio,
     Controls,
+    /// How the game is played on a PC: see `play_page`.
+    Game,
     Vr,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Vr];
+    pub const ALL: [Tab; 6] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game, Tab::Vr];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -47,6 +50,7 @@ impl Tab {
             Tab::Graphics => "Graphics",
             Tab::Audio => "Audio",
             Tab::Controls => "Controls",
+            Tab::Game => "Game",
             Tab::Vr => "VR",
         }
     }
@@ -58,6 +62,8 @@ impl Tab {
             "graphics" => Tab::Graphics,
             "audio" => Tab::Audio,
             "controls" | "input" => Tab::Controls,
+            // ("game" is the launcher's Game Files screen on its command line.)
+            "play" | "game" => Tab::Game,
             "vr" => Tab::Vr,
             _ => return None,
         })
@@ -223,6 +229,50 @@ pub struct Host<'a> {
     /// start says so under itself while it differs from them. `None` in the launcher, where
     /// every option is for the next start anyway.
     pub running: Option<&'a Settings>,
+    /// In the game: its picture is being shown in HDR, so the HDR calibration's test patches
+    /// can be. Never in the launcher, whose own window is not HDR: it has the game show them.
+    pub hdr_active: bool,
+    /// The graphics cards the game can draw with, by name.
+    pub gpus: &'a [String],
+    /// What of the graphics card makers' kits can be offered.
+    pub kits: Kits,
+}
+
+/// What of the graphics card makers' kits the game can use: in the game, what its graphics
+/// card and driver have and what was fetched when the game was built; in the launcher, what
+/// may be there once the game runs. An option whose kit is not there is not shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kits {
+    /// NVIDIA Reflex Low Latency.
+    pub reflex: bool,
+    /// AMD FSR 3.1's kit was fetched.
+    pub fsr: bool,
+    /// Intel XeSS's kit was fetched.
+    pub xess: bool,
+    /// NVIDIA DLSS's kit (NVIDIA Streamline) was fetched, and there is an NVIDIA card to run it.
+    pub dlss: bool,
+}
+
+/// Under the Upscaler row while DLSS is chosen and can run: what NVIDIA Streamline does that
+/// the game cannot turn off (see PLAN.md, "Upscalers").
+pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater runs at each start and contacts NVIDIA.";
+
+impl Kits {
+    /// The note to show under the Upscaler row for `upscaler`'s own sake, if any: DLSS's
+    /// updater, while DLSS is chosen and its kit is there to run.
+    pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
+        (upscaler == Upscaler::Dlss && self.offers(upscaler)).then_some(DLSS_UPDATER_NOTE)
+    }
+
+    /// Whether `upscaler` can be offered (Off always can).
+    pub fn offers(&self, upscaler: Upscaler) -> bool {
+        match upscaler {
+            Upscaler::Off => true,
+            Upscaler::Fsr => self.fsr,
+            Upscaler::Xess => self.xess,
+            Upscaler::Dlss => self.dlss,
+        }
+    }
 }
 
 /// What the Graphics page says about the player's own texture pack and the texture dump.
@@ -237,19 +287,22 @@ pub struct Textures<'a> {
     /// Set by the page when the player asks to choose the pack's folder: the launcher then
     /// opens the system's folder dialog. `None` in the game, which has none to open.
     pub choose_pack: Option<&'a std::cell::Cell<bool>>,
+    /// Set by the page when the player asks for the pack to be read again: the game, which
+    /// shows the pack, then reads its folder anew. `None` in the launcher.
+    pub reload_pack: Option<&'a std::cell::Cell<bool>>,
 }
 
 impl Textures<'_> {
     /// No pack and nothing to ask: for pages drawn without a program around them.
     pub fn none() -> Textures<'static> {
-        Textures { pack_files: None, dump_folder: std::path::Path::new(""), choose_pack: None }
+        Textures { pack_files: None, dump_folder: std::path::Path::new(""), choose_pack: None, reload_pack: None }
     }
 }
 
 impl Host<'_> {
     /// Under an option the running game cannot change: `note`, while the option differs from
     /// what the game started with.
-    fn next_start(&self, ui: &Ui, cx: &Cx, rows: &mut Rows, differs: impl FnOnce(&Settings) -> bool, note: &str) {
+    pub(crate) fn next_start(&self, ui: &Ui, cx: &Cx, rows: &mut Rows, differs: impl FnOnce(&Settings) -> bool, note: &str) {
         if self.running.is_some_and(differs) {
             rows.note(ui, cx, note, color::WARN);
         }
@@ -278,6 +331,8 @@ pub struct Capture {
     pub armed: bool,
     /// The prompt has just opened and stale gamepad presses must still be thrown away.
     pub fresh: bool,
+    /// The prompt is for the fast-forward input (the Game page), not for `action`.
+    pub fast_forward: bool,
 }
 
 /// Keys the port keeps for itself, which a binding prompt does not take: F2 opens the settings
@@ -314,6 +369,9 @@ pub fn update_capture(
         *capture = None;
         return;
     }
+    if prompt.fast_forward {
+        return capture_fast_forward(capture, input, toast, now, held, pads);
+    }
     let (action, slot) = (prompt.action, prompt.slot);
     // An input does one thing: taken for this action, it leaves the action that had it.
     let (stolen, left) = match prompt.kind {
@@ -329,6 +387,10 @@ pub fn update_capture(
                 return;
             };
             let stolen = input.keyboard.assign_slot(action, slot, bind);
+            if input.fast_forward_key.0 == Some(bind) {
+                input.fast_forward_key.0 = None;
+                page::show_toast(toast, "That was the fast-forward key: fast-forward is now unbound on the keyboard", now);
+            }
             let left = |other: Action| input.keyboard.shown(other).is_some();
             (stolen.first().copied(), stolen.first().is_some_and(|o| left(*o)))
         }
@@ -337,6 +399,10 @@ pub fn update_capture(
                 return;
             };
             let stolen = input.gamepad.assign_slot(action, slot, bind);
+            if input.fast_forward_button.0 == Some(bind) {
+                input.fast_forward_button.0 = None;
+                page::show_toast(toast, "That was the fast-forward button: fast-forward is now unbound on the gamepad", now);
+            }
             let left = |other: Action| input.gamepad.shown(other).is_some();
             (stolen.first().copied(), stolen.first().is_some_and(|o| left(*o)))
         }
@@ -352,19 +418,110 @@ pub fn update_capture(
     }
 }
 
-/// A centred box in the game's window frame, with a heading, some lines of text, and
-/// optionally an OK button. Returns true when OK was pressed.
+/// The prompt for the fast-forward input: it takes an input no action has (one that does
+/// something in the game would do both at once), and says so of one that is taken.
+fn capture_fast_forward(
+    capture: &mut Option<Capture>,
+    input: &mut InputSettings,
+    toast: &mut Option<(String, f64)>,
+    now: f64,
+    held: &[InputBind],
+    pads: &mut dyn PadPresses,
+) {
+    let Some(prompt) = capture else { return };
+    let taken = |toast: &mut Option<(String, f64)>, action: Action| {
+        page::show_toast(toast, format!("That is {}'s input: choose another, or free it on the Controls page", action.does()), now);
+    };
+    match prompt.kind {
+        CaptureKind::Keyboard => {
+            if !prompt.armed {
+                prompt.armed = held.is_empty();
+                return;
+            }
+            let Some(&bind) = held.iter().find(|b| !reserved(b)) else {
+                if !held.is_empty() {
+                    page::show_toast(toast, "F2, F3 and F4 are the game's own keys: choose another", now);
+                }
+                return;
+            };
+            if let Some((action, _)) = input.keyboard.user_of(bind) {
+                // Asked again once the key is let go.
+                prompt.armed = false;
+                return taken(toast, action);
+            }
+            input.fast_forward_key.0 = Some(bind);
+        }
+        CaptureKind::Gamepad => {
+            let Some(bind) = pads.take_pressed() else { return };
+            if let Some((action, _)) = input.gamepad.user_of(bind) {
+                return taken(toast, action);
+            }
+            input.fast_forward_button.0 = Some(bind);
+        }
+    }
+    *capture = None;
+}
+
+/// How wide a [`message_box`] is on `screen`.
+fn message_width(cx: &Cx, screen: Rect) -> f32 {
+    (screen.width() * 0.62).clamp(420.0 * cx.s, 820.0 * cx.s)
+}
+
+/// `lines` as a [`message_box`] on `screen` shows them: each broken into as many as it takes, or,
+/// where the box would then be taller than the screen (an error with a long path in it), into
+/// four at most, of which the last shows how the rest goes on and how it ends.
+pub fn message_lines(cx: &Cx, screen: Rect, lines: &[String]) -> Vec<String> {
+    let s = cx.s;
+    // The room `widgets::centered_text` gives a line.
+    let room = message_width(cx, screen) - 60.0 * s - TEXT * s * 0.6;
+    let broken: Vec<Vec<String>> = lines
+        .iter()
+        .map(|line| if line.is_empty() { vec![String::new()] } else { cx.theme.wrap(Face::Body, line, TEXT * s, room) })
+        .collect();
+    // (What [`message_rect`] puts round the lines, its button included, and a little air.)
+    let most = ((screen.height() - 190.0 * s) / (26.0 * s)) as usize;
+    if broken.iter().map(Vec::len).sum::<usize>() <= most {
+        return broken.concat();
+    }
+    let shorten = |(line, mut parts): (&String, Vec<String>)| {
+        if parts.len() > 4 {
+            parts.truncate(3);
+            // (Taken from the text itself: a long word was broken where there is no space.)
+            let mut shown = parts.iter().flat_map(|part| part.chars()).filter(|c| !c.is_whitespace()).count();
+            let rest = line.trim_start_matches(|c: char| {
+                let before = c.is_whitespace() || shown > 0;
+                shown -= usize::from(shown > 0 && !c.is_whitespace());
+                before
+            });
+            parts.push(cx.theme.fit_unknown(Face::Body, rest, TEXT * s, room));
+        }
+        parts
+    };
+    lines.iter().zip(broken).flat_map(shorten).collect()
+}
+
+/// Where a [`message_box`] of `lines` on `screen` is drawn, for the buttons put on it.
+pub fn message_rect(cx: &Cx, screen: Rect, lines: &[String], ok: bool) -> Rect {
+    let s = cx.s;
+    let count = message_lines(cx, screen, lines).len();
+    let height = 84.0 * s + 26.0 * s * count as f32 + if ok { 84.0 * s } else { 30.0 * s };
+    Rect::from_center_size(screen.center(), vec2(message_width(cx, screen), height))
+}
+
+/// A centred box in the game's window frame, with a heading, some lines of text (each broken
+/// where it is too long for one), and optionally an OK button. Returns true when OK was pressed.
+#[track_caller]
 pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bool) -> bool {
     let s = cx.s;
     let screen = ui.ctx().screen_rect();
-    let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
+    let rect = message_rect(cx, screen, lines, ok);
     let lines = message_lines(cx, screen, lines);
+    // Taller than the screen, it would lose its title or its button off the edges.
+    cx.theme.note_cut(CutKind::Overflows, title, rect.height(), screen.height());
     let line = 26.0 * s;
-    let height = 84.0 * s + line * lines.len() as f32 + if ok { 84.0 * s } else { 30.0 * s };
-    let rect = Rect::from_center_size(screen.center(), vec2(width, height));
     // The game's own system window: all teal inside its white ring, lettered white.
     cx.theme.game_box(ui.painter(), rect, cx.panel_style());
-    cx.theme.text(
+    let drawn = cx.theme.text(
         ui.painter(),
         Face::Title,
         pos2(rect.center().x, rect.top() + 44.0 * s),
@@ -373,6 +530,7 @@ pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bo
         32.0 * s,
         Color32::WHITE,
     );
+    cx.theme.check_room(title, drawn, rect.shrink2(vec2(30.0 * s, 0.0)));
     for (i, text) in lines.iter().enumerate() {
         let strip = Rect::from_min_size(
             pos2(
@@ -399,35 +557,6 @@ pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bo
         Kind::Primary,
         true,
     )
-}
-
-/// The lines of a [`message_box`], those too long for it (an error with a path in it) broken
-/// into several; at most four each, so that the box stays in the window.
-fn message_lines(cx: &Cx, screen: Rect, lines: &[String]) -> Vec<String> {
-    let (s, size) = (cx.s, TEXT * cx.s);
-    let room = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s) - 60.0 * s - size * 0.6;
-    let mut broken = Vec::new();
-    for line in lines {
-        let mut parts = cx.theme.wrap(Face::Body, line, size, room);
-        if parts.len() < 2 {
-            broken.push(line.clone());
-            continue;
-        }
-        if parts.len() > 4 {
-            // The last line shows how it goes on and how it ends. (Taken from the text itself: a
-            // long word was broken where there is no space.)
-            parts.truncate(3);
-            let mut shown = parts.iter().flat_map(|part| part.chars()).filter(|c| !c.is_whitespace()).count();
-            let rest = line.trim_start_matches(|c: char| {
-                let before = c.is_whitespace() || shown > 0;
-                shown -= usize::from(shown > 0 && !c.is_whitespace());
-                before
-            });
-            parts.push(cx.theme.fit(Face::Body, rest, size, room));
-        }
-        broken.extend(parts);
-    }
-    broken
 }
 
 /// A question in the same box, over everything inside `below`, with a button to do it and one
@@ -462,10 +591,7 @@ pub fn question(
     lines.extend([String::new(), String::new()]);
     page::overlay(ctx, cx, name, below, 0.65, |ui| {
         message_box(ui, cx, title, &lines, false);
-        let screen = ui.ctx().screen_rect();
-        let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-        let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
-        let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+        let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
         for (i, label) in buttons.into_iter().enumerate() {
             let side = if i == 0 { -1.0 } else { 1.0 };
             let button = Rect::from_center_size(pos2(rect.center().x + side * 110.0 * s, rect.bottom() - 52.0 * s), vec2(190.0 * s, 48.0 * s));
@@ -492,10 +618,14 @@ pub fn draw_capture(capture: &mut Option<Capture>, ctx: &egui::Context, cx: &Cx,
         ),
         CaptureKind::Gamepad => (
             "Press a button, or push a stick or trigger",
-            format!("Click anywhere to cancel ({left} s)"),
+            format!("Cancels by itself in {left} s, or click anywhere"),
         ),
     };
-    let title = format!("Binding: {} ({})", prompt.action.does(), prompt.action.label());
+    let title = if prompt.fast_forward {
+        "Binding: Fast-forward".to_string()
+    } else {
+        format!("Binding: {}", prompt.action.does())
+    };
     let lines = [what.to_string(), cancel];
     let kind = prompt.kind;
     let missed = page::overlay(ctx, cx, "capture", below, 0.6, |ui| {
@@ -586,7 +716,16 @@ impl Pages<'_> {
             started: now,
             armed: false,
             fresh: true,
+            fast_forward: false,
         });
+    }
+
+    /// Opens the prompt that takes a key or button for fast-forward.
+    pub fn start_fast_forward_capture(&mut self, kind: CaptureKind, now: f64) {
+        self.start_capture(kind, Action::A, Slot::Main, now);
+        if let Some(capture) = self.capture.as_mut() {
+            capture.fast_forward = true;
+        }
     }
 
     /// Puts `tab`'s settings back to their defaults.
@@ -604,7 +743,22 @@ impl Pages<'_> {
                 self.settings.graphics = sb4_settings::GraphicsSettings { texture_pack_folder, ..defaults.graphics };
             }
             Tab::Audio => self.settings.audio = defaults.audio,
-            Tab::Controls => self.settings.input = defaults.input,
+            Tab::Controls => {
+                // The fast-forward inputs are the Game page's: they stay, unless a default
+                // binding now has the same input.
+                let (key, button) = (self.settings.input.fast_forward_key, self.settings.input.fast_forward_button);
+                self.settings.input = defaults.input;
+                self.settings.input.fast_forward_key = key;
+                self.settings.input.fast_forward_button = button;
+                self.settings.input.keep_fast_forward_apart();
+            }
+            Tab::Game => {
+                self.settings.play = defaults.play;
+                // The page's two inputs, unless an action has taken the default since.
+                self.settings.input.fast_forward_key = defaults.input.fast_forward_key;
+                self.settings.input.fast_forward_button = defaults.input.fast_forward_button;
+                self.settings.input.keep_fast_forward_apart();
+            }
             // Everything but whether VR is on.
             Tab::Vr => self.settings.vr = self.settings.vr.reset(),
         }
@@ -729,6 +883,17 @@ impl Pages<'_> {
                 |r| (r.display.width, r.display.height) != (now.width, now.height),
                 "The resolution changes the next time the game starts.",
             );
+
+            // A window can be any size: the list above has the screen's own modes.
+            let windowed = self.settings.display.window_mode == WindowMode::Windowed;
+            let display = &mut self.settings.display;
+            let (mut w, mut h) = (display.width as f32, display.height as f32);
+            let most = (monitor.current.width.max(640) as f32, monitor.current.height.max(480) as f32);
+            page::slider_row(ui, cx, rows, "Window width", "window_width", &mut w, (320.0, most.0, 2.0, 16.0), |v| format!("{v:.0}"), windowed);
+            page::slider_row(ui, cx, rows, "Window height", "window_height", &mut h, (240.0, most.1, 2.0, 16.0), |v| format!("{v:.0}"), windowed);
+            if windowed && (w, h) != (display.width as f32, display.height as f32) {
+                (display.width, display.height) = (w.round() as u32, h.round() as u32);
+            }
 
             let rates =
                 monitor.refresh_rates(self.settings.display.width, self.settings.display.height);
@@ -862,6 +1027,7 @@ impl Pages<'_> {
         {
             self.settings.display.hud = places[i];
         }
+        self.hdr_rows(ui, cx, rows, host);
 
         if wide {
             let preview = Rect::from_min_size(
@@ -880,6 +1046,73 @@ impl Pages<'_> {
             );
             self.aspect_preview(ui, cx, preview, host);
         }
+    }
+
+    /// The Display page's HDR part: the switch, the brightness settings, the way to the
+    /// calibration, and what the picture is without HDR.
+    fn hdr_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
+        let s = cx.s;
+        rows.space(4.0);
+        rows.heading(ui, cx, "HDR");
+        let screen = crate::hdr::cached(&self.settings.display.monitor_name);
+        let display = &mut self.settings.display;
+        page::switch_row(ui, cx, rows, "HDR", "hdr", &mut display.hdr);
+        let on = display.hdr;
+        match (on, crate::hdr::why_not(screen)) {
+            (true, Some(why)) => rows.note(ui, cx, why, color::WARN),
+            (true, None) => rows.note(ui, cx, "Light the game adds to light is shown brighter than white.", color::FAINT),
+            (false, _) => rows.note(ui, cx, "The picture is shown as an ordinary screen shows it.", color::FAINT),
+        }
+        host.next_start(ui, cx, rows, |r| r.display.hdr != on, "HDR changes the next time the game starts.");
+        hdr_sliders(ui, cx, rows, display, screen.and_then(|s| s.sdr_white), on, [true; 3]);
+        let mut glow = display.hdr_glow as f32;
+        page::slider_row(
+            ui,
+            cx,
+            rows,
+            "Glow strength",
+            "hdr_glow",
+            &mut glow,
+            (HDR_GLOW.0 as f32, HDR_GLOW.1 as f32, 10.0, 10.0),
+            |v| format!("{v:.0}%"),
+            on,
+        );
+        if glow != display.hdr_glow as f32 {
+            display.hdr_glow = glow.round() as u32;
+        }
+        rows.note(ui, cx, "Glows, sparkles and flames in the 3D scenes: 100% is as the game draws them.", color::FAINT);
+
+        // The test patches are shown by the game, in its own HDR picture: the running game
+        // opens them here, and the launcher has the game show them on the screen chosen above.
+        let can = on && if host.running.is_some() { host.hdr_active } else { crate::hdr::why_not(screen).is_none() };
+        let control = rows.labeled(ui, cx, "Calibration", can);
+        let pressed = rows.keys().is_some_and(|k| k.select);
+        let button = Rect::from_min_size(control.min, vec2(230.0 * s, control.height()));
+        if widgets::button(ui, cx, button, Id::new("hdr_calibrate"), "Calibrate HDR", Kind::Normal, can) || (pressed && can) {
+            cx.sfx(Sfx::Select);
+            if host.running.is_some() {
+                open_calibration(ui.ctx(), false);
+            } else {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new(CALIBRATION_REQUEST), true));
+            }
+        }
+        if on && host.running.is_some() && !host.hdr_active {
+            rows.note(ui, cx, "The test pictures can be shown once the game has started with HDR on.", color::FAINT);
+        }
+
+        let depths = ColorDepth::ALL;
+        let labels: Vec<&str> = depths.iter().map(|d| d.label()).collect();
+        let current = depths.iter().position(|d| *d == display.color_depth);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Colour without HDR", "color_depth", &labels, current, !on) {
+            display.color_depth = depths[i];
+        }
+        let depth = display.color_depth;
+        let depth_note = match depth {
+            ColorDepth::Eight => "8-bit: the console's picture, as it always was.",
+            ColorDepth::Ten => "10-bit: drawn finer, so skies and glows shade without steps.",
+        };
+        rows.note(ui, cx, depth_note, color::FAINT);
+        host.next_start(ui, cx, rows, |r| r.display.color_depth != depth, "The colour depth changes the next time the game starts.");
     }
 
     /// A small picture of the screen: where the game's picture lands on it and where the HUD
@@ -966,15 +1199,16 @@ impl Pages<'_> {
         }
 
         let shape = if (picture_aspect - screen_aspect).abs() < 0.01 {
-            "fills the screen".to_string()
+            "fills the screen"
         } else if picture_aspect > screen_aspect {
-            "with bars above and below".to_string()
+            ", bars above and below"
         } else {
-            "with bars at the sides".to_string()
+            ", bars at the sides"
         };
+        let space = if shape.starts_with(',') { "" } else { " " };
         let lines = [
             format!(
-                "{} x {} screen, {:.2}:1 picture {shape}",
+                "{} x {} screen, {:.2}:1 picture{space}{shape}",
                 display.width, display.height, picture_aspect
             ),
             match display.hud {
@@ -1028,7 +1262,15 @@ impl Pages<'_> {
         graphics.framerate_custom =
             (graphics.framerate_custom as i32 + step * 5).clamp(20, 1000) as u32;
 
-        page::switch_row(ui, cx, rows, "VSync", "vsync", &mut graphics.vsync);
+        let modes = Vsync::ALL;
+        let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
+        let current = modes.iter().position(|m| *m == graphics.vsync);
+        if let Some(i) = page::choice_row(ui, cx, rows, "VSync", "vsync", &labels, current, true) {
+            graphics.vsync = modes[i];
+        }
+        if graphics.vsync == Vsync::Half {
+            rows.note(ui, cx, "A frame for every second refresh of the screen: half its rate, evenly.", color::FAINT);
+        }
         page::switch_row(
             ui,
             cx,
@@ -1043,6 +1285,16 @@ impl Pages<'_> {
             "The game ticks 60 times a second; interpolation draws the frames in between.",
             color::FAINT,
         );
+
+        if host.kits.reflex {
+            let modes = Reflex::ALL;
+            let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
+            let current = modes.iter().position(|m| *m == graphics.reflex);
+            if let Some(i) = page::choice_row(ui, cx, rows, "Low latency (Reflex)", "reflex", &labels, current, true) {
+                graphics.reflex = modes[i];
+            }
+            rows.note(ui, cx, "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.", color::FAINT);
+        }
 
         let overlays = PerformanceOverlay::ALL;
         let labels: Vec<&str> = overlays.iter().map(|o| o.label()).collect();
@@ -1068,11 +1320,76 @@ impl Pages<'_> {
 
         rows.space(8.0);
         rows.heading(ui, cx, "Quality");
+        // A preset is the settings it sets: any other mix of them is "custom".
+        let presets = Preset::ALL;
+        let mut labels: Vec<&str> = presets.iter().map(|p| p.label()).collect();
+        labels.push("Custom");
+        let current = Preset::of(graphics).and_then(|p| presets.iter().position(|q| *q == p)).unwrap_or(presets.len());
+        if let Some(i) = page::choice_row(ui, cx, rows, "Preset", "preset", &labels, Some(current), true)
+            && let Some(preset) = presets.get(i)
+        {
+            preset.apply(graphics);
+        }
+        rows.note(ui, cx, "Sets the resolution, anti-aliasing, filtering and HD textures below together.", color::FAINT);
+
+        // An upscaler, where its kit was fetched (and the one chosen, so that it can be put
+        // back to Off). While it is on it sets the resolution and is the anti-aliasing.
+        let upscalers: Vec<Upscaler> = Upscaler::ALL.into_iter().filter(|u| host.kits.offers(*u) || *u == graphics.upscaler).collect();
+        let upscaling = graphics.upscaler != Upscaler::Off;
+        if upscalers.len() > 1 {
+            let labels: Vec<&str> = upscalers.iter().map(|u| u.label()).collect();
+            let current = upscalers.iter().position(|u| *u == graphics.upscaler);
+            if let Some(i) = page::choice_row(ui, cx, rows, "Upscaler", "upscaler", &labels, current, true) {
+                graphics.upscaler = upscalers[i];
+            }
+            let qualities = UpscaleQuality::ALL;
+            let control = rows.labeled(ui, cx, "Upscaler quality", upscaling);
+            let keys = rows.keys();
+            let items: Vec<String> = qualities.iter().map(|q| q.label().to_string()).collect();
+            let selected = qualities.iter().position(|q| *q == graphics.upscale_quality);
+            let label = graphics.upscale_quality.label();
+            if let Some(i) = self.dropdown(ui, cx, control, Id::new("upscale_quality"), label, items, selected, keys) {
+                self.settings.graphics.upscale_quality = qualities[i];
+            }
+            let graphics = &self.settings.graphics;
+            let note = if !host.kits.offers(graphics.upscaler) {
+                "Its kit was not fetched (`sb4 build` fetches it): drawn without it."
+            } else if upscaling {
+                "The upscaler sets the resolution and is the anti-aliasing while it is on."
+            } else {
+                "Draws the game smaller and builds the picture from it and the ones before."
+            };
+            rows.note(ui, cx, note, color::FAINT);
+            if let Some(note) = host.kits.upscaler_note(graphics.upscaler) {
+                rows.note(ui, cx, note, color::FAINT);
+            }
+            // Its quality changes at once in the game; the upscaler itself, at the next start.
+            let upscaler = graphics.upscaler;
+            host.next_start(ui, cx, rows, |r| r.graphics.upscaler != upscaler, "The upscaler changes the next time the game starts.");
+        }
+        let graphics = &self.settings.graphics;
+        let upscaling = upscaling && host.kits.offers(graphics.upscaler);
+
+        let sizes = InternalResolution::ALL;
+        let aspect = width as f32 / height.max(1) as f32;
+        let size_name = |r: InternalResolution| match r.lines() {
+            Some(lines) => format!("{}  ({} x {lines})", r.label(), (lines as f32 * aspect).round() as u32),
+            None => r.label().to_string(),
+        };
+        let control = rows.labeled(ui, cx, "Internal resolution", !upscaling);
+        let keys = rows.keys();
+        let items: Vec<String> = sizes.iter().map(|r| size_name(*r)).collect();
+        let selected = sizes.iter().position(|r| *r == self.settings.graphics.internal_resolution);
+        let label = size_name(self.settings.graphics.internal_resolution);
+        if let Some(i) = self.dropdown(ui, cx, control, Id::new("internal_resolution"), &label, items, selected, keys) {
+            self.settings.graphics.internal_resolution = sizes[i];
+        }
+        let graphics = &mut self.settings.graphics;
         page::slider_row(
             ui,
             cx,
             rows,
-            "Internal resolution",
+            "Resolution multiple",
             "internal_scale",
             &mut graphics.internal_scale,
             (0.5, sb4_settings::MAX_INTERNAL_SCALE, 0.25, 0.25),
@@ -1083,7 +1400,7 @@ impl Pages<'_> {
                     (height as f32 * v).min(LARGEST_PICTURE).round() as u32
                 )
             },
-            true,
+            graphics.internal_resolution == InternalResolution::Scale && !upscaling,
         );
 
         let level_names = |levels: &[u8]| -> Vec<String> {
@@ -1102,7 +1419,7 @@ impl Pages<'_> {
         let labels: Vec<&str> = names.iter().map(String::as_str).collect();
         let current = MSAA_LEVELS.iter().position(|l| *l == graphics.msaa);
         if let Some(i) =
-            page::choice_row(ui, cx, rows, "Anti-aliasing (MSAA)", "msaa", &labels, current, true)
+            page::choice_row(ui, cx, rows, "Anti-aliasing (MSAA)", "msaa", &labels, current, !upscaling)
         {
             graphics.msaa = MSAA_LEVELS[i];
         }
@@ -1114,6 +1431,21 @@ impl Pages<'_> {
             |r| r.graphics.msaa != msaa,
             "Anti-aliasing changes the next time the game starts.",
         );
+
+        let kinds = PostAa::ALL;
+        let labels: Vec<&str> = kinds.iter().map(|k| k.label()).collect();
+        let current = kinds.iter().position(|k| *k == graphics.post_aa);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Picture anti-aliasing", "post_aa", &labels, current, true) {
+            graphics.post_aa = kinds[i];
+        }
+        rows.note(ui, cx, "Smooths the finished picture's edges: cheaper than MSAA, and can be used with it.", color::FAINT);
+        let mut sharpening = graphics.sharpening as f32;
+        page::slider_row(ui, cx, rows, "Sharpening", "sharpening", &mut sharpening, (0.0, 100.0, 5.0, 5.0), |v| format!("{v:.0}%"), true);
+        if sharpening != graphics.sharpening as f32 {
+            graphics.sharpening = sharpening.round() as u32;
+        }
+        page::switch_row(ui, cx, rows, "Console line blending", "console_line_blend", &mut graphics.console_line_blend);
+        rows.note(ui, cx, "Blends each line with the one above, as the console's own picture is: softer.", color::FAINT);
 
         let names = level_names(&ANISOTROPY_LEVELS);
         let labels: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1164,6 +1496,21 @@ impl Pages<'_> {
             "HD textures change the next time the game starts.",
         );
         self.texture_pack_rows(ui, cx, rows, host);
+        // The graphics card: the fastest kind by itself, or one chosen by name.
+        if !host.gpus.is_empty() {
+            let control = rows.labeled(ui, cx, "Graphics card", true);
+            let keys = rows.keys();
+            let chosen = self.settings.graphics.gpu.clone();
+            let mut items = vec!["Automatic".to_string()];
+            items.extend(host.gpus.iter().cloned());
+            let selected = if chosen.is_empty() { Some(0) } else { host.gpus.iter().position(|g| *g == chosen).map(|i| i + 1) };
+            let label = if chosen.is_empty() { items[0].clone() } else { chosen };
+            if let Some(i) = self.dropdown(ui, cx, control, Id::new("gpu"), &label, items, selected, keys) {
+                self.settings.graphics.gpu = if i == 0 { String::new() } else { host.gpus[i - 1].clone() };
+            }
+            let gpu = self.settings.graphics.gpu.clone();
+            host.next_start(ui, cx, rows, |r| r.graphics.gpu != gpu, "The graphics card changes the next time the game starts.");
+        }
         rows.note(
             ui,
             cx,
@@ -1199,14 +1546,17 @@ impl Pages<'_> {
                 graphics.texture_pack_folder = None;
             }
         }
-        let (pack, folder) = (graphics.texture_pack, graphics.texture_pack_folder.clone());
-        host.next_start(
-            ui,
-            cx,
-            rows,
-            |r| r.graphics.texture_pack != pack || (pack && r.graphics.texture_pack_folder != folder),
-            "The texture pack changes the next time the game starts.",
-        );
+        // The game's alone: it reads the pack's folder again, for a pack being made. (The pack
+        // switched on or off the game puts in place at once too.)
+        if let Some(reload) = host.textures.reload_pack {
+            let can = graphics.texture_pack && folder.is_some();
+            let control = rows.labeled(ui, cx, "Pack folder", can);
+            let pressed = can && rows.keys().is_some_and(|k| k.select);
+            let button = Rect::from_min_size(control.min, vec2(190.0 * s, control.height()));
+            if widgets::button(ui, cx, button, Id::new("texture_pack_reload"), "Read Again", Kind::Normal, can) || pressed {
+                reload.set(true);
+            }
+        }
         page::switch_row(ui, cx, rows, "Dump textures", "dump_textures", &mut graphics.dump_textures);
         let dump_note = if graphics.dump_textures {
             format!("Each texture the game shows is written once, as a PNG, to {}", host.textures.dump_folder.display())
@@ -1214,14 +1564,6 @@ impl Pages<'_> {
             "Writes the game's textures to files, for making a texture pack.".to_string()
         };
         rows.note(ui, cx, &dump_note, color::FAINT);
-        let dump = graphics.dump_textures;
-        host.next_start(
-            ui,
-            cx,
-            rows,
-            |r| r.graphics.dump_textures != dump,
-            "Dumping textures starts or stops the next time the game starts.",
-        );
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1325,13 +1667,14 @@ impl Pages<'_> {
                 host.audio_devices[i - 1].clone()
             };
         }
-        let strip = rows.strip(22.0);
         let (open, words) = host.audio_status;
         let status = if open {
             Check::Good(words.to_string())
         } else {
             Check::Warn(words.to_string())
         };
+        let lines = widgets::status_lines(cx, rows.right - control.left(), &status).len();
+        let strip = rows.strip(22.0 + widgets::NOTE_LINE * (lines - 1) as f32);
         widgets::status_line(
             ui,
             cx,
@@ -1365,6 +1708,16 @@ impl Pages<'_> {
             rows.right = full_right - test_width - 26.0 * s;
         }
         let top = rows.y;
+        // Some of this page's labels are long: its label column is as wide as they need.
+        rows.fit_labels(
+            cx,
+            &[
+                "Invert stick pointer up and down",
+                "Point by turning the gamepad",
+                "Shake the gamepad to spin",
+                "Point with the touchpad",
+            ],
+        );
 
         rows.heading(ui, cx, "Button prompts");
         let styles = PromptStyle::ALL;
@@ -1410,7 +1763,7 @@ impl Pages<'_> {
         }
         let note = match self.settings.input.co_star {
             CoStar::Off => "A second player points at the screen and helps Mario: holds enemies still, grabs coins, shoots Star Bits.",
-            CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick.",
+            CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick, or with I, J, K and L.",
             CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
         };
         rows.note(ui, cx, note, color::DIM);
@@ -1463,7 +1816,7 @@ impl Pages<'_> {
             percent,
             right_stick,
         );
-        page::switch_row(ui, cx, rows, "Invert stick pointer", "invert_pointer", &mut input.invert_pointer);
+        page::switch_row(ui, cx, rows, "Invert stick pointer up and down", "invert_pointer", &mut input.invert_pointer);
         page::slider_row(
             ui,
             cx,
@@ -1487,6 +1840,31 @@ impl Pages<'_> {
         }
 
         rows.space(8.0);
+        rows.heading(ui, cx, "Motion and touchpad");
+        let input = &mut self.settings.input;
+        page::switch_row(ui, cx, rows, "Point by turning the gamepad", "motion_pointer", &mut input.motion_pointer);
+        page::slider_row(
+            ui,
+            cx,
+            rows,
+            "Turning speed",
+            "motion_speed",
+            &mut input.motion_speed,
+            (0.25, 4.0, 0.05, 0.25),
+            |v| format!("{v:.2}x"),
+            input.motion_pointer,
+        );
+        page::switch_row(ui, cx, rows, "Point with the touchpad", "touchpad_pointer", &mut input.touchpad_pointer);
+        page::switch_row(ui, cx, rows, "Shake the gamepad to spin", "motion_shake", &mut input.motion_shake);
+        page::switch_row(ui, cx, rows, "Tilt the gamepad to steer", "motion_tilt", &mut input.motion_tilt);
+        rows.note(
+            ui,
+            cx,
+            "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts.",
+            color::DIM,
+        );
+
+        rows.space(8.0);
         rows.heading(ui, cx, "Bindings");
         rows.note(ui, cx, "Each action takes two inputs on each device: either one does it.", color::DIM);
         rows.note(ui, cx, "Choose one, then press the key or button to use. Right-click one to clear it.", color::DIM);
@@ -1494,8 +1872,15 @@ impl Pages<'_> {
 
         // Column headings: the keyboard's two columns, then the gamepad's two.
         let strip = rows.strip(24.0);
-        let gap = 8.0 * s;
-        let label_width = strip.width() * 0.25;
+        let gap = 5.0 * s;
+        // The action column is as wide as its longest name and the Wii control after it (the
+        // rows are 40 tall, the icon 0.62 of that), so the four binding columns get the rest:
+        // "L Stick Right" and "R Stick Click" are their longest, and need the room.
+        let widest_action = Action::ALL
+            .iter()
+            .map(|a| cx.theme.measure(Face::Body, a.does(), TEXT * s))
+            .fold(0.0, f32::max);
+        let label_width = (widest_action + 40.0 * s * 0.62 + 7.0 * s).min(strip.width() * 0.25);
         let column = (strip.width() - label_width - gap * 5.0) * 0.25;
         let column_x = |i: usize| strip.left() + label_width + gap + i as f32 * (column + gap) + if i >= 2 { gap } else { 0.0 };
         // The gamepad's inputs are named as the prompts name them: by the kind the prompt
@@ -1547,7 +1932,7 @@ impl Pages<'_> {
                 color::TEXT,
             );
             let listening = match &*self.capture {
-                Some(c) if c.action == action => Some((c.kind, c.slot)),
+                Some(c) if c.action == action && !c.fast_forward => Some((c.kind, c.slot)),
                 _ => None,
             };
             let pressed = keys.is_some_and(|k| k.select);
@@ -1627,6 +2012,12 @@ impl Pages<'_> {
         }
 
         rows.space(8.0);
+        // The gamepad's bottom and right buttons swapped, under the gamepad's columns.
+        let swap_strip = rows.row(ui, cx, ROW);
+        let swap = Rect::from_min_size(pos2(column_x(2), swap_strip.top()), vec2(column * 2.0 + gap, swap_strip.height()));
+        if widgets::button(ui, cx, swap, Id::new("swap_ab"), "Swap A and B", Kind::Quiet, true) || rows.keys().is_some_and(|k| k.select) {
+            sb4_settings::swap_face_buttons(&mut self.settings.input.gamepad);
+        }
         let strip = rows.row(ui, cx, ROW);
         let keys = rows.keys();
         if let Some(k) = keys {
@@ -1678,14 +2069,16 @@ impl Pages<'_> {
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0 * s));
         widgets::heading(ui, cx, title, "Gamepad");
         let name = host.pad.name();
+        let check = match &name {
+            Some(name) => Check::Good(name.clone()),
+            None => Check::Note("No gamepad connected".into()),
+        };
+        let lines = widgets::status_lines(cx, rect.width(), &check).len();
         let line = Rect::from_min_size(
             pos2(rect.left(), title.bottom() + 8.0 * s),
-            vec2(rect.width(), 22.0 * s),
+            vec2(rect.width(), (22.0 + widgets::NOTE_LINE * (lines - 1) as f32) * s),
         );
-        match &name {
-            Some(name) => widgets::status_line(ui, cx, line, &Check::Good(name.clone())),
-            None => widgets::status_line(ui, cx, line, &Check::Note("No gamepad connected".into())),
-        }
+        widgets::status_line(ui, cx, line, &check);
 
         let input = &self.settings.input;
         let area = Rect::from_min_max(pos2(rect.left(), line.bottom() + 12.0 * s), rect.max);
@@ -1748,6 +2141,209 @@ impl Pages<'_> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// HDR: the brightness settings, and the calibration screen
+// ---------------------------------------------------------------------------------------------
+
+/// The three brightness settings of HDR as slider rows (peak brightness, paper white, black
+/// level), those of `which` that are wanted; `sdr_white` is how bright Windows shows SDR white
+/// on the screen, which automatic paper white is.
+fn hdr_sliders(ui: &Ui, cx: &Cx, rows: &mut Rows, display: &mut DisplaySettings, sdr_white: Option<f32>, enabled: bool, which: [bool; 3]) {
+    if which[0] {
+        // (A setting is written only when its slider was moved: a number put in the file by
+        // hand stays as it is until then.)
+        let was = display.hdr_peak as f32;
+        let mut peak = was;
+        let range = (HDR_PEAK.0 as f32, HDR_PEAK.1 as f32, 10.0, 20.0);
+        page::slider_row(ui, cx, rows, "Peak brightness", "hdr_peak", &mut peak, range, |v| format!("{v:.0} nits"), enabled);
+        if peak != was {
+            display.hdr_peak = (peak / 10.0).round() as u32 * 10;
+        }
+    }
+    if which[1] {
+        // One step under the lowest brightness is "automatic".
+        let lowest = HDR_PAPER_WHITE.0 as f32;
+        let was = if display.hdr_paper_white == 0 { lowest - 10.0 } else { display.hdr_paper_white as f32 };
+        let mut paper = was;
+        let automatic = display.paper_white(sdr_white);
+        let range = (lowest - 10.0, HDR_PAPER_WHITE.1 as f32, 10.0, 10.0);
+        let text = |v: f32| if v < lowest { format!("Automatic ({automatic:.0} nits)") } else { format!("{v:.0} nits") };
+        page::slider_row(ui, cx, rows, "Paper white", "hdr_paper", &mut paper, range, text, enabled);
+        if paper != was {
+            display.hdr_paper_white = if paper < lowest - 5.0 { 0 } else { ((paper / 10.0).round() as u32 * 10).max(HDR_PAPER_WHITE.0) };
+        }
+    }
+    if which[2] {
+        let was = display.hdr_black_level as f32;
+        let mut black = was;
+        let range = (HDR_BLACK_LEVEL.0 as f32, HDR_BLACK_LEVEL.1 as f32, 1.0, 1.0);
+        page::slider_row(ui, cx, rows, "Black level", "hdr_black", &mut black, range, |v| format!("{v:+.0}"), enabled);
+        if black != was {
+            display.hdr_black_level = black.round() as i32;
+        }
+    }
+}
+
+const CALIBRATION: &str = "hdr_calibration";
+const CALIBRATION_REQUEST: &str = "hdr_calibration_request";
+const CALIBRATION_PATCHES: &str = "hdr_calibration_patches";
+
+/// What the HDR calibration keeps between frames (in egui's memory, so the programs showing
+/// the settings keep nothing for it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Calibration {
+    open: bool,
+    /// The row the keys are on: the three settings, then Done.
+    row: usize,
+    /// The game was started to show it and nothing else.
+    alone: bool,
+}
+
+fn calibration(ctx: &egui::Context) -> Calibration {
+    ctx.data(|d| d.get_temp(Id::new(CALIBRATION))).unwrap_or_default()
+}
+
+/// Whether the HDR calibration is open: it has the keys then.
+pub fn calibrating(ctx: &egui::Context) -> bool {
+    calibration(ctx).open
+}
+
+/// Opens the HDR calibration over the settings screen; `alone` when the game was started to
+/// show it and nothing else.
+pub fn open_calibration(ctx: &egui::Context, alone: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(CALIBRATION), Calibration { open: true, row: 0, alone }));
+}
+
+/// Closes the HDR calibration, if it is open: for when the screen it is on is closed.
+pub fn close_calibration(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<Calibration>(Id::new(CALIBRATION));
+        d.remove_temp::<Vec<HdrPatch>>(Id::new(CALIBRATION_PATCHES));
+    });
+}
+
+/// In the launcher: whether the Display page's Calibrate HDR button was pressed since this was
+/// last asked. The launcher's own window is not HDR, so it has the game show the calibration.
+pub fn take_calibration_request(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(Id::new(CALIBRATION_REQUEST))).unwrap_or(false)
+}
+
+/// A test patch of the HDR calibration, for the program that shows the page in HDR: inside
+/// `rect` (in the page's points) the page's own brightness, from black to white, stands for a
+/// level between the two `levels`: nits, or with `signal` values of the game's own signal
+/// (1 = white) shown as the game's picture is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrPatch {
+    pub rect: Rect,
+    pub levels: [f32; 2],
+    pub signal: bool,
+}
+
+/// The test patches the calibration drew this frame (none while it is closed).
+pub fn take_patches(ctx: &egui::Context) -> Vec<HdrPatch> {
+    ctx.data_mut(|d| d.remove_temp::<Vec<HdrPatch>>(Id::new(CALIBRATION_PATCHES))).unwrap_or_default()
+}
+
+/// The darkest shade of the black-level test's star, as a signal value (1 = white): about a
+/// seven-hundredth of paper white's brightness.
+const DARK_STAR: f32 = 0.05;
+
+/// The HDR calibration, when open, over everything inside `below`: the three brightness
+/// settings, each beside a test picture made of the game's star. The keys are its own while
+/// it is open (`cx.nav`). Returns, when it is closed, whether the game was started for it alone.
+///
+/// - Peak brightness: a box as bright as an HDR signal can say (brighter than any screen
+///   goes) with a star as bright as the setting. While the setting is above what the screen
+///   can show, box and star are the same brightest white and the star cannot be seen.
+/// - Paper white: a box of the interface's white.
+/// - Black level: a box of the game's black with a star of a very dark grey.
+///
+/// `active` says the picture is being shown in HDR; where it is not, the test pictures mean
+/// nothing, and the screen says why instead of what to do with them.
+pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut DisplaySettings, active: bool) -> Option<bool> {
+    let mut state = calibration(ctx);
+    if !state.open {
+        return None;
+    }
+    const DONE: usize = 3;
+    let nav = cx.nav;
+    if nav.up && state.row > 0 {
+        state.row -= 1;
+        cx.sfx(Sfx::Hover);
+    }
+    if nav.down && state.row < DONE {
+        state.row += 1;
+        cx.sfx(Sfx::Hover);
+    }
+    let mut close = nav.back || (nav.select && state.row == DONE);
+    let screen = crate::hdr::cached(&display.monitor_name);
+    let sdr_white = screen.and_then(|s| s.sdr_white);
+    let not_shown = crate::hdr::why_not(screen).unwrap_or("The picture is not being shown in HDR: the test pictures are not at their true brightness.");
+    let s = cx.s;
+    let mut patches: Vec<HdrPatch> = Vec::new();
+    page::overlay(ctx, cx, CALIBRATION, below, 0.96, |ui| {
+        let size = vec2((below.width() * 0.86).min(1080.0 * s), (below.height() * 0.9).min(620.0 * s));
+        let rect = Rect::from_center_size(below.center(), size);
+        // The settings pages' own window, so the rows in it look as they do there.
+        widgets::panel(ui, cx, rect);
+        widgets::panel_title(ui, cx, rect, "HDR Calibration");
+        let inner = rect.shrink2(vec2(40.0 * s, 0.0));
+        let top = rect.top() + 78.0 * s;
+        let block = ((rect.height() - 78.0 * s - 122.0 * s) / 3.0).max(110.0 * s);
+        let patch_width = (inner.width() * 0.3).min(block * 2.2);
+        let notes = [
+            "Raise it until the star in the bright box cannot be seen, then lower it until it just can.",
+            "How bright white is: this box. Automatic is as bright as Windows shows its own windows.",
+            "Set it so that the star in the dark box can only just be seen.",
+        ];
+        for (i, note) in notes.iter().enumerate() {
+            let y = top + block * i as f32;
+            let area = Rect::from_min_max(pos2(inner.left(), y + 10.0 * s), pos2(inner.right() - patch_width - 28.0 * s, y + block));
+            let patch = Rect::from_min_max(pos2(inner.right() - patch_width, y + 6.0 * s), pos2(inner.right(), y + block - 10.0 * s));
+            let mut rows = Rows::new(area, s).with_focus((state.row == i).then_some(0), nav);
+            rows.label_share = 0.34;
+            hdr_sliders(ui, cx, &mut rows, display, sdr_white, true, [i == 0, i == 1, i == 2]);
+            rows.note(ui, cx, if active { note } else { not_shown }, if active { color::DIM } else { color::WARN });
+            // The box, and the star in it: black on white, the game's own colours on white,
+            // and its own colours on black.
+            let painter = ui.painter();
+            cx.theme.outline(painter, patch.expand(2.0 * s), (2.0 * s).max(1.0), color::CHOSEN);
+            let (field, tint) = match i {
+                0 => (Color32::WHITE, Color32::BLACK),
+                1 => (Color32::WHITE, Color32::WHITE),
+                _ => (Color32::BLACK, Color32::WHITE),
+            };
+            cx.theme.fill(painter, patch, field);
+            let star = Rect::from_center_size(patch.center(), vec2(patch.height() * 0.72, patch.height() * 0.72));
+            if cx.theme.pic(painter, Pic::PowerStar, star, tint, false).is_none() {
+                cx.theme.pic(painter, Pic::Sparkle, star, tint, false);
+            }
+            match i {
+                // The box at the top of the signal, the star (black on the page) at the setting.
+                0 => patches.push(HdrPatch { rect: patch, levels: [display.hdr_peak as f32, 10_000.0], signal: false }),
+                2 => patches.push(HdrPatch { rect: patch, levels: [0.0, DARK_STAR], signal: true }),
+                _ => {}
+            }
+        }
+        let done = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 84.0 * s), vec2(200.0 * s, 46.0 * s));
+        let kind = if state.row == DONE { Kind::Primary } else { Kind::Normal };
+        if widgets::button(ui, cx, done, Id::new("hdr_calibration_done"), "Done", kind, true) {
+            close = true;
+        }
+    });
+    if close {
+        cx.sfx(Sfx::Back);
+        state.open = false;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::new(CALIBRATION), state);
+        if state.open {
+            d.insert_temp(Id::new(CALIBRATION_PATCHES), patches);
+        }
+    });
+    close.then_some(state.alone)
+}
+
+// ---------------------------------------------------------------------------------------------
 // The screen: the menu of pages, and the page that is open
 // ---------------------------------------------------------------------------------------------
 
@@ -1755,8 +2351,8 @@ impl Pages<'_> {
 pub struct Screen<'a> {
     /// The pages offered, in the menu's order.
     pub tabs: &'a [Tab],
-    /// Over the game: the menu begins with Resume and ends in Quit Game, in place of Back after
-    /// the pages.
+    /// Over the game: the menu begins with Resume and ends in Restart Game and Quit Game, in
+    /// place of Back after the pages.
     pub in_game: bool,
     /// The page that is open.
     pub tab: &'a mut Tab,
@@ -1828,12 +2424,14 @@ pub fn menu_id() -> Id {
 pub enum Leave {
     /// Back (over the game, Resume) was chosen, or B pressed on the menu.
     Back,
+    /// Restart Game was chosen.
+    Restart,
     /// Quit Game was chosen.
     Quit,
 }
 
 /// The settings screen: the menu of `screen.tabs` and then Back (over the game, Resume, the
-/// pages and Quit Game) in the layout's menu column, and the open page in its window. `nav` is this frame's moves (none
+/// pages, Restart Game and Quit Game) in the layout's menu column, and the open page in its window. `nav` is this frame's moves (none
 /// while a list, a prompt or a question has the keys). Returns how the player left the screen,
 /// when they did.
 #[allow(clippy::too_many_arguments)]
@@ -1850,13 +2448,23 @@ pub fn settings_screen(
     let tabs = screen.tabs;
     // The first page's place in the menu.
     let first = usize::from(screen.in_game);
-    let mut items: Vec<MenuItem> = Vec::with_capacity(tabs.len() + 2);
+    // Over the game, the place of Restart Game; Quit Game comes after it.
+    let restart = first + tabs.len();
+    let mut items: Vec<MenuItem> = Vec::with_capacity(tabs.len() + 3);
     if screen.in_game {
         items.push(MenuItem::new("Resume").back());
     }
     items.extend(tabs.iter().map(|t| MenuItem::new(t.label()).current(*t == *screen.tab)));
-    items.push(if screen.in_game { MenuItem::new("Quit Game") } else { MenuItem::new("Back").back() });
+    if screen.in_game {
+        items.push(MenuItem::new("Restart Game"));
+        items.push(MenuItem::new("Quit Game"));
+    } else {
+        items.push(MenuItem::new("Back").back());
+    }
     let page_at = |item: usize| item.checked_sub(first).and_then(|at| tabs.get(at)).copied();
+    // A long menu (in a headset, with the VR page) is set a little smaller, to end above the
+    // button hints.
+    let menu_text = (MENU_TEXT * cx.s).min(l.menu.height() / widgets::menu_row(items.len() as f32));
 
     let in_panel = *screen.focus == Focus::Panel;
     let nav_menu = screen.panel_keys(nav);
@@ -1880,7 +2488,7 @@ pub fn settings_screen(
         l.menu.left(),
         l.menu.top(),
         l.menu.width(),
-        MENU_TEXT * cx.s,
+        menu_text,
         &items,
         screen.cursor,
         nav_menu,
@@ -1898,7 +2506,9 @@ pub fn settings_screen(
                     screen.enter_panel();
                 }
             }
-            None => return Some(if screen.in_game && i > 0 { Leave::Quit } else { Leave::Back }),
+            None if !screen.in_game || i == 0 => return Some(Leave::Back),
+            None if i == restart => return Some(Leave::Restart),
+            None => return Some(Leave::Quit),
         },
         None => {}
     }
@@ -1932,6 +2542,7 @@ pub fn settings_screen(
             Tab::Graphics => pages.graphics(ui, cx, rows, host),
             Tab::Audio => pages.audio(ui, cx, rows, host),
             Tab::Controls => pages.controls(ui, cx, rows, host),
+            Tab::Game => pages.game(ui, cx, rows, host),
             Tab::Vr => page::vr_page(
                 ui,
                 cx,
@@ -1963,6 +2574,18 @@ pub fn settings_screen(
 mod tests {
     use super::*;
 
+    /// The note on NVIDIA's updater is shown with DLSS chosen and able to run, and only then.
+    #[test]
+    fn the_dlss_updater_note_is_shown_only_with_dlss_on() {
+        let kits = Kits { dlss: true, fsr: true, ..Kits::default() };
+        assert_eq!(kits.upscaler_note(Upscaler::Dlss), Some(DLSS_UPDATER_NOTE));
+        for other in [Upscaler::Off, Upscaler::Fsr, Upscaler::Xess] {
+            assert_eq!(kits.upscaler_note(other), None, "{other:?}");
+        }
+        // Chosen, but its kit is not there: drawn without it, so Streamline never runs.
+        assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
+    }
+
     #[test]
     fn layout_keeps_menu_left_of_panel_at_every_size() {
         for (w, h) in [(960.0, 562.0), (1280.0, 762.0), (3440.0, 1402.0)] {
@@ -1973,8 +2596,9 @@ mod tests {
             assert!(l.logo.bottom() < l.menu.top(), "{w}x{h}");
             assert!(l.panel.bottom() < l.footer.top(), "{w}x{h}");
             assert!(area.contains_rect(l.panel) && area.contains_rect(l.footer));
-            // Resume, the five pages and Quit Game fit above the footer.
-            assert!(l.menu.top() + 7.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
+            // Resume, the five pages, Restart Game and Quit Game fit above the footer; so do
+            // the launcher's six pages and Back.
+            assert!(l.menu.top() + 8.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
         }
     }
 
@@ -2027,7 +2651,7 @@ mod tests {
     }
 
     fn prompt_for(kind: CaptureKind, action: Action, slot: Slot, started: f64) -> Option<Capture> {
-        Some(Capture { kind, action, slot, started, armed: false, fresh: true })
+        Some(Capture { kind, action, slot, started, armed: false, fresh: true, fast_forward: false })
     }
 
     #[test]
@@ -2101,6 +2725,50 @@ mod tests {
     }
 
     #[test]
+    fn the_fast_forward_prompt_takes_a_free_input_and_an_action_takes_it_back() {
+        let mut input = InputSettings::default();
+        let mut toast = None;
+        use sb4_settings::{Key, PadButton};
+        let mut pads = Presses(None);
+        let space = InputBind::Key(Key::Space);
+        let v = InputBind::Key(Key::KeyV);
+        let fast = |kind, started| Some(Capture { fast_forward: true, ..prompt(kind, Action::A, started).unwrap() });
+        // Space jumps: it is not taken, the prompt stays, and nothing is unbound.
+        let mut capture = fast(CaptureKind::Keyboard, 0.0);
+        update_capture(&mut capture, &mut input, &mut toast, 0.1, &[], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 0.2, &[space], &mut pads);
+        assert!(capture.is_some());
+        assert!(toast.as_ref().is_some_and(|(text, _)| text.contains("Jump")), "{toast:?}");
+        assert_eq!(input.keyboard.user_of(space), Some((Action::A, Slot::Main)));
+        // Still held, it is not asked about again; let go, a free key is taken.
+        update_capture(&mut capture, &mut input, &mut toast, 0.3, &[space], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 0.4, &[], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 0.5, &[v], &mut pads);
+        assert!(capture.is_none());
+        assert_eq!(input.fast_forward_key.0, Some(v));
+        assert_eq!(input.keyboard, InputSettings::default().keyboard, "no action's binding changed");
+        // The gamepad's: a button an action has is refused, a free one taken.
+        let south = GamepadBind::Button(PadButton::South);
+        let free = PadButton::ALL.iter().copied().map(GamepadBind::Button).find(|b| input.gamepad.user_of(*b).is_none()).expect("a button no action has");
+        let mut capture = fast(CaptureKind::Gamepad, 1.0);
+        update_capture(&mut capture, &mut input, &mut toast, 1.1, &[], &mut pads);
+        pads.0 = Some(south);
+        update_capture(&mut capture, &mut input, &mut toast, 1.2, &[], &mut pads);
+        assert!(capture.is_some() && input.fast_forward_button.0.is_none());
+        pads.0 = Some(free);
+        update_capture(&mut capture, &mut input, &mut toast, 1.3, &[], &mut pads);
+        assert!(capture.is_none());
+        assert_eq!(input.fast_forward_button.0, Some(free));
+        // An action bound to the fast-forward key afterwards takes it: one input, one thing.
+        let mut capture = prompt(CaptureKind::Keyboard, Action::Z, 2.0);
+        update_capture(&mut capture, &mut input, &mut toast, 2.1, &[], &mut pads);
+        update_capture(&mut capture, &mut input, &mut toast, 2.2, &[v], &mut pads);
+        assert_eq!(input.keyboard.get(Action::Z), Some(v));
+        assert_eq!(input.fast_forward_key.0, None);
+        assert!(toast.as_ref().is_some_and(|(text, _)| text.contains("fast-forward")), "{toast:?}");
+    }
+
+    #[test]
     fn reset_puts_one_page_back_and_keeps_vr_mode() {
         let mut settings = Settings::default();
         settings.graphics.msaa = 8;
@@ -2121,6 +2789,9 @@ mod tests {
             pad: &NoPad,
             held: &[],
             running: None,
+            hdr_active: false,
+            gpus: &[],
+            kits: Kits::default(),
         };
         let mut pages = Pages {
             settings: &mut settings,

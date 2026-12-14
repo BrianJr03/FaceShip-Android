@@ -235,7 +235,9 @@ shows them. All of it is in `src/saves.rs`, which says how the file is laid out 
   Restore a Backup (newest first, with date, kind and stars; the present save is backed up
   first), Export Save (a copy where you choose), Open Save Folder and Delete Save (asks, says
   what is lost, and keeps a backup all the same). The launcher keeps its own backups, made
-  before it changes the save, to the last 10; backups made by hand are never removed.
+  before it changes the save, to the last 10; backups made by hand are never removed. The game
+  adds its own to the same folder ("before playing": the save as it was before a play
+  session's first save, the last 10), and they are listed and restored with the rest.
 - Nothing is changed while the game runs, whether the launcher started it or not: it says why
   and to close the game first. A file is written whole or not at all (beside the old one, flushed,
   read back, renamed over it), so a failure leaves the old save.

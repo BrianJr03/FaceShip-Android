@@ -132,6 +132,8 @@ pub struct State {
     /// Both lists being read again on a thread, and when that was last begun.
     devices_job: Option<Receiver<(Vec<Monitor>, Vec<String>)>>,
     devices_checked: f64,
+    /// The graphics cards the game could draw with, by name (those Vulkan lists).
+    pub gpus: Vec<String>,
     pub popup: Option<Popup>,
     /// The item picked from a drop-down list, waiting for the control that opened it.
     pub popup_result: Option<(Id, usize)>,
@@ -151,6 +153,10 @@ pub struct State {
     pub texture_pack_files: Option<(PathBuf, usize)>,
     /// A count being made on its own thread: a large pack has thousands of files.
     texture_pack_count: Option<(PathBuf, Receiver<usize>)>,
+    /// Where the game writes dumped textures (see `Settings::texture_dump_dir`).
+    pub texture_dump: PathBuf,
+    /// The folder `sb4 build` fetched the upscaler kits into, if it has.
+    pub kits: Option<PathBuf>,
     /// The look is being read from the game files right now.
     pub look_loading: bool,
     /// When the screen last changed, for the transition.
@@ -182,6 +188,8 @@ pub struct State {
     pub game_running: bool,
     // Requests the app shell acts on after drawing.
     pub want_play: bool,
+    /// The Display page's Calibrate HDR button was pressed: the game is to show the calibration.
+    pub calibrate_hdr: bool,
     /// Bring the running game's window to the front.
     pub want_show_game: bool,
     pub want_quit: bool,
@@ -190,6 +198,12 @@ pub struct State {
     pub want_track: Option<String>,
     /// The game's save: what the Game Files screen shows of it and its lists and questions.
     pub saves: crate::saves::SaveUi,
+    /// What the extracted folder lacks of its disc's files, with the folder it was counted for
+    /// (`gamefiles::missing_files`): counted when the folder is chosen, the first time the paths
+    /// are looked at and at Play, not each time they are looked at again.
+    pub files_scan: Option<(PathBuf, Option<String>)>,
+    /// The disc image being extracted into a folder beside the launcher (Extract Disc).
+    pub extraction: Option<crate::extract::Job>,
 }
 
 /// File name of the game program the launcher starts.
@@ -247,6 +261,17 @@ pub fn find_hd_pack(launcher_dir: &std::path::Path) -> Option<PathBuf> {
         .find(|dir| sb4_hd::is_complete(dir))
 }
 
+/// The upscaler kits' folder, as the game finds it: `hd/kits` beside the launcher (and the game),
+/// else in the development checkout it was built in.
+pub fn find_kits(launcher_dir: &std::path::Path) -> Option<PathBuf> {
+    let checkout = launcher_dir.parent().and_then(|target| target.parent());
+    [Some(launcher_dir), checkout]
+        .into_iter()
+        .flatten()
+        .map(sb4_hd::kits_dir_in_checkout)
+        .find(|dir| dir.is_dir())
+}
+
 /// In a development checkout, the folder the tools extract the disc into (`extracted/` at the
 /// checkout root), when it holds a usable game. Lets a first run start with the game's look
 /// without anyone having to browse for the folder.
@@ -280,6 +305,7 @@ impl State {
         sb4_look::settings::adopt_monitor(&mut settings.display, &monitors);
         let disk_modified = modified(&settings_path);
         let updates = crate::updates::Updates::new(&settings_path);
+        let texture_dump = Settings::texture_dump_dir(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
             saved: settings.clone(),
@@ -309,6 +335,7 @@ impl State {
             audio_devices: Vec::new(),
             devices_job: None,
             devices_checked: f64::NEG_INFINITY,
+            gpus: Vec::new(),
             popup: None,
             popup_result: None,
             modal: unreadable.map(|copy| Modal {
@@ -326,14 +353,19 @@ impl State {
             hd_pack: find_hd_pack(&exe_dir),
             texture_pack_files: None,
             texture_pack_count: None,
+            texture_dump,
+            kits: find_kits(&exe_dir),
             look_loading: false,
             screen_changed: 0.0,
             game_running: false,
             want_play: false,
+            calibrate_hdr: false,
             want_show_game: false,
             want_quit: false,
             want_reload_look: false,
             saves: Default::default(),
+            files_scan: None,
+            extraction: None,
         }
     }
 
@@ -354,11 +386,13 @@ impl State {
         }
     }
 
-    /// Writes the game folder now in the settings to the settings file straight away, leaving
-    /// any other unsaved change alone, so the next start finds the game without asking.
+    /// Writes the game section now in the settings (the game folder, and the disc image and key
+    /// it may have come from) to the settings file straight away, leaving every other unsaved
+    /// change alone, so the next start finds the game without asking.
     pub fn remember_game_folder(&mut self) {
         let mut on_disk = self.saved.clone();
-        on_disk.game.extracted_dir = self.settings.game.extracted_dir.clone();
+        // With the disc image and key it may have come from.
+        on_disk.game = self.settings.game.clone();
         if on_disk.save_to(&self.settings_path).is_ok() {
             self.saved = on_disk;
         }
@@ -457,6 +491,7 @@ impl State {
         follow!(audio);
         follow!(input);
         follow!(vr);
+        follow!(play);
         // Of the launcher's own table, the music switch alone is on a settings page (Audio).
         follow!(launcher.mute_music);
         took
@@ -486,6 +521,8 @@ impl State {
     /// or shows a message saying what is missing and returns `None`.
     pub fn prepare_play(&mut self, now: f64) -> Option<PathBuf> {
         self.want_play = false;
+        // Every file counted again: one may have gone since the folder was chosen.
+        self.files_scan = None;
         self.refresh_checks();
         if !self.checks.ready() {
             let summary = self.checks.summary();
@@ -499,6 +536,9 @@ impl State {
             self.go(Screen::Files, now);
             return None;
         }
+        // What the game's own settings menu wrote since the file was last looked at (it may
+        // have just asked to be restarted): taken in first, or the save would undo it.
+        self.take_in_disk();
         if let Err(e) = self.save() {
             self.show_modal("Couldn't save settings", vec![e.to_string()]);
             return None;
@@ -515,6 +555,48 @@ impl State {
             return None;
         }
         Some(self.game_exe.clone())
+    }
+
+    /// Starts taking the game out of the chosen disc image into a new folder beside the launcher
+    /// (Extract Disc on the Game Files screen), when the image can be read and nothing is being
+    /// extracted already.
+    pub fn start_extraction(&mut self, now: f64) {
+        // Only for a player without a whole game folder: one that plays is never replaced.
+        if self.extraction.is_some() || !self.checks.can_extract() || self.checks.ready() {
+            return;
+        }
+        let Some(image) = self.settings.game.disc_image.clone() else { return };
+        let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else {
+            self.show_modal("Couldn't extract the game", vec!["The launcher's own folder can't be told.".into()]);
+            return;
+        };
+        let dest = crate::extract::destination(&dir);
+        let mut job = crate::extract::Job::start(image, self.settings.game.common_key.clone(), dest);
+        job.folder_before = self.settings.game.extracted_dir.clone();
+        self.extraction = Some(job);
+        self.show_toast("Extracting the game from your disc image", now);
+    }
+
+    /// Takes in an extraction that has ended: its folder becomes the game folder, saved to the
+    /// settings file at once, unless another folder was chosen while it ran, which stays; or
+    /// what went wrong is shown.
+    pub fn poll_extraction(&mut self, now: f64) {
+        let Some(job) = &self.extraction else { return };
+        let Some(outcome) = job.finished() else { return };
+        let (dest, before) = (job.dest.clone(), job.folder_before.clone());
+        self.extraction = None;
+        match outcome {
+            Ok(summary) if self.settings.game.extracted_dir == before => {
+                self.set_path(PathTarget::ExtractedDir, Some(dest.clone()));
+                self.remember_game_folder();
+                self.show_toast(format!("Game extracted: {} files, in {}", summary.files, dest.display()), now);
+            }
+            Ok(_) => self.show_toast(
+                format!("Game extracted into {}; the folder you chose meanwhile stays the game folder", dest.display()),
+                now,
+            ),
+            Err(why) => self.show_modal("Couldn't extract the game", vec![why]),
+        }
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, now: f64) {
@@ -540,7 +622,19 @@ impl State {
     }
 
     pub fn refresh_checks(&mut self) {
-        self.checks = GameChecks::run(&self.settings.game);
+        let checks = GameChecks::run(&self.settings.game);
+        let missing = match (&checks.extracted_dir, &self.settings.game.extracted_dir) {
+            (crate::gamefiles::Check::Good(_), Some(folder)) => match &self.files_scan {
+                Some((counted, missing)) if counted == folder => missing.clone(),
+                _ => {
+                    let missing = crate::gamefiles::GameDir::locate(folder).and_then(|game| crate::gamefiles::missing_files(&game));
+                    self.files_scan = Some((folder.clone(), missing.clone()));
+                    missing
+                }
+            },
+            _ => None,
+        };
+        self.checks = checks.with_missing_files(missing);
         // The game may be built while the launcher is open; look again where it could appear.
         if !self.game_exe.is_file() {
             if let Some(dir) = std::env::current_exe()
@@ -557,6 +651,7 @@ impl State {
         self.hd_pack = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().and_then(find_hd_pack));
+        self.kits = std::env::current_exe().ok().and_then(|p| p.parent().and_then(find_kits));
     }
 
     /// Draws the launcher's pictures from the HD texture pack, when there is one.
@@ -571,6 +666,7 @@ impl State {
             PathTarget::ExtractedDir => {
                 game.extracted_dir = path;
                 self.want_reload_look = true;
+                self.files_scan = None;
             }
             PathTarget::DiscImage => game.disc_image = path,
             PathTarget::CommonKey => game.common_key = path,
@@ -738,6 +834,7 @@ impl State {
             started: now,
             armed: false,
             fresh: true,
+            fast_forward: false,
         });
     }
 }

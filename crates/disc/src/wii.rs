@@ -114,6 +114,11 @@ pub struct PartitionInfo {
     pub common_key_index: u8,
     pub tmd_offset: u64,
     pub tmd_size: u32,
+    /// Absolute offset and size of the certificate chain.
+    pub cert_offset: u64,
+    pub cert_size: u32,
+    /// Absolute offset of the H3 hash table (0x18000 bytes).
+    pub h3_offset: u64,
     /// Absolute offset of the first data cluster.
     pub data_offset: u64,
     pub data_size: u64,
@@ -131,6 +136,9 @@ impl PartitionInfo {
             common_key_index: h[0x1F1],
             tmd_size: be32(&h, 0x2A4),
             tmd_offset: entry.offset + ((be32(&h, 0x2A8) as u64) << 2),
+            cert_size: be32(&h, 0x2AC),
+            cert_offset: entry.offset + ((be32(&h, 0x2B0) as u64) << 2),
+            h3_offset: entry.offset + ((be32(&h, 0x2B4) as u64) << 2),
             data_offset: entry.offset + ((be32(&h, 0x2B8) as u64) << 2),
             data_size: (be32(&h, 0x2BC) as u64) << 2,
         })
@@ -189,7 +197,7 @@ impl<'a> PartitionReader<'a> {
         info: &PartitionInfo,
         common_key: Option<&[u8; 16]>,
     ) -> Result<Self> {
-        let key = if header.encryption_disabled {
+        let key = if header.encryption_disabled || image.keeps_decrypted() {
             None
         } else {
             let common = common_key.ok_or_else(|| {
@@ -255,6 +263,11 @@ impl<'a> PartitionReader<'a> {
             return Ok(());
         }
         self.cached = None;
+        if let Some(read) = self.image.read_decrypted_cluster(self.data_offset, cluster, &mut self.plain) {
+            read?;
+            self.cached = Some(cluster);
+            return Ok(());
+        }
         self.image.read_at(self.data_offset + cluster * CLUSTER_SIZE, &mut self.raw)?;
         self.plain.copy_from_slice(&self.raw[CLUSTER_HASHES..]);
         if let Some(aes) = &self.key {

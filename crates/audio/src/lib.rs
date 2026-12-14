@@ -20,6 +20,7 @@
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
+mod compress;
 pub mod dac;
 pub mod oneshot;
 pub mod output;

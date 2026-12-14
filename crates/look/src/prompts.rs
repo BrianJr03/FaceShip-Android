@@ -19,7 +19,7 @@
 //! Nothing here knows about egui or the renderer: [`Art::symbol`] gives pixels, which the
 //! launcher's look uploads for its hints and the game's renderer puts into the game's textures.
 
-use sb4_formats::brfnt::BitmapFont;
+use sb4_formats::brfnt::{BitmapFont, Sheet};
 use sb4_settings::{
     Action, AxisDirection, GamepadBind, Hand, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind, Prompts,
     VrInput, VrPad, Way,
@@ -159,6 +159,9 @@ const DPAD: [Action; 4] = [Action::DpadUp, Action::DpadDown, Action::DpadLeft, A
 /// What to show for `wii` with these prompts and bindings: the input that does it. `None` for
 /// the game's own picture.
 pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbol> {
+    if let Some(action) = wii.action() {
+        return action_symbol(action, prompts, input);
+    }
     let group = match wii {
         Wii::Stick => Some(STICK),
         Wii::Dpad => Some(DPAD),
@@ -166,17 +169,15 @@ pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbo
     };
     Some(match prompts {
         Prompts::Wii => return None,
-        Prompts::KeyboardMouse => match (wii.action(), group) {
-            (Some(action), _) => input.keyboard.shown(action).map_or(Symbol::Unbound, Symbol::Input),
-            (None, Some(group)) => {
+        Prompts::KeyboardMouse => match group {
+            Some(group) => {
                 let keys = group.map(|a| input.keyboard.shown(a));
                 if keys.iter().all(Option::is_none) { Symbol::Unbound } else { Symbol::Cluster(keys) }
             }
-            (None, None) => Symbol::KeyboardItself,
+            None => Symbol::KeyboardItself,
         },
-        Prompts::Gamepad(kind) => match (wii.action(), group) {
-            (Some(action), _) => input.gamepad.shown(action).map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b)),
-            (None, Some(group)) => {
+        Prompts::Gamepad(kind) => match group {
+            Some(group) => {
                 let binds = group.map(|a| input.gamepad.shown(a));
                 let all = |test: fn(GamepadBind) -> bool| binds.iter().all(|b| b.is_some_and(test));
                 let left = |b| matches!(b, GamepadBind::Axis(PadAxis::LeftStickX | PadAxis::LeftStickY, _));
@@ -194,19 +195,29 @@ pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbo
                     binds.into_iter().flatten().next().map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b))
                 }
             }
-            (None, None) => Symbol::PadItself(kind),
+            None => Symbol::PadItself(kind),
         },
         // A headset's hand controllers are not bound: each input does one thing.
         Prompts::Vr(kind) => {
             let whole = |hand, pushed: Action| kind.shown(pushed).map_or(Symbol::Unbound, |_| Symbol::Vr(kind, VrInput::Stick(hand)));
-            match (wii.action(), wii) {
-                (Some(action), _) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
-                (None, Wii::Stick) => whole(Hand::Left, Action::StickUp),
-                (None, Wii::Dpad) => whole(Hand::Right, Action::DpadUp),
+            match wii {
+                Wii::Stick => whole(Hand::Left, Action::StickUp),
+                Wii::Dpad => whole(Hand::Right, Action::DpadUp),
                 // "On the Nunchuk": the left hand's controller.
-                (None, _) => Symbol::Vr(kind, VrInput::Itself(Hand::Left)),
+                _ => Symbol::Vr(kind, VrInput::Itself(Hand::Left)),
             }
         }
+    })
+}
+
+/// What to show for the input that does `action` alone (a stick pushed one way, say): under the
+/// bindings, or for a headset's controllers by their kind. `None` for the game's own pictures.
+pub fn action_symbol(action: Action, prompts: Prompts, input: &InputSettings) -> Option<Symbol> {
+    Some(match prompts {
+        Prompts::Wii => return None,
+        Prompts::KeyboardMouse => input.keyboard.shown(action).map_or(Symbol::Unbound, Symbol::Input),
+        Prompts::Gamepad(kind) => input.gamepad.shown(action).map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b)),
+        Prompts::Vr(kind) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
     })
 }
 
@@ -489,7 +500,28 @@ struct Mask {
 impl Letters {
     fn new(font: &BitmapFont, hd: bool) -> Letters {
         let scale = if hd && font.sheets.iter().all(|s| s.hd.is_some()) { sb4_hd::SCALE } else { 1 };
-        let mut letters = Letters { font: font.clone(), scale, cap: (0, font.cell_height * scale) };
+        // Of each sheet only the pixels this scale is drawn from are kept: the font's own, or
+        // the HD pack's copy of them (sixteen times as many), not both for each scale.
+        let sheets = font
+            .sheets
+            .iter()
+            .map(|s| match scale {
+                1 => Sheet { width: s.width, height: s.height, rgba: s.rgba.clone(), hd: None },
+                _ => Sheet { width: s.width, height: s.height, rgba: Vec::new(), hd: s.hd.clone() },
+            })
+            .collect();
+        let font = BitmapFont {
+            name: font.name.clone(),
+            cell_height: font.cell_height,
+            cell_width: font.cell_width,
+            baseline: font.baseline,
+            line_feed: font.line_feed,
+            height: font.height,
+            sheets,
+            glyphs: font.glyphs.clone(),
+            fallback: font.fallback.clone(),
+        };
+        let mut letters = Letters { cap: (0, font.cell_height * scale), font, scale };
         // The rows of a capital H: every label is sized and centred by them.
         if let Some(h) = letters.line("H") {
             let rows: Vec<u32> = (0..h.height).filter(|&y| (0..h.width).any(|x| h.coverage[(y * h.width + x) as usize] >= 96)).collect();
@@ -782,8 +814,26 @@ impl Art {
     /// `symbol` as a whole picture of `width` by `height`, filling what `covered` of it the
     /// picture it replaces filled (a layout's button picture).
     pub fn picture_with(&self, symbol: Symbol, width: u32, height: u32, covered: Bounds) -> Bitmap {
+        Self::fitted(&self.symbol(symbol), width, height, covered)
+    }
+
+    /// [`Art::picture_with`] where `symbol` stands for one push of a stick (on a card that shows
+    /// which way to push): a pad's stick, which is drawn whole, gets an arrow the way it is
+    /// pushed, as a headset's has; a key shows the way by itself.
+    pub fn picture_pushed_with(&self, symbol: Symbol, width: u32, height: u32, covered: Bounds) -> Bitmap {
+        use AxisDirection::{Negative, Positive};
+        let way = match symbol {
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickX | PadAxis::RightStickX, Negative)) => Way::Left,
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickX | PadAxis::RightStickX, Positive)) => Way::Right,
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickY | PadAxis::RightStickY, Positive)) => Way::Up,
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickY | PadAxis::RightStickY, Negative)) => Way::Down,
+            _ => return self.picture_with(symbol, width, height, covered),
+        };
+        Self::fitted(&self.pushed(&self.symbol(symbol), way), width, height, covered)
+    }
+
+    fn fitted(picture: &Bitmap, width: u32, height: u32, covered: Bounds) -> Bitmap {
         let mut out = Bitmap::new(width, height);
-        let picture = self.symbol(symbol);
         if picture.width == 0 || picture.height == 0 {
             return out;
         }
@@ -835,7 +885,7 @@ impl Art {
         let ink = face_color(kind, button).unwrap_or(self.ink);
         let label = button.label_for(kind);
         match (kind, button) {
-            (PadKind::Xbox, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
+            (PadKind::Xbox | PadKind::Switch, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
                 art.letters.write(to, label, center, cap, cap * 1.3, ink);
             }),
             (PadKind::PlayStation, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
@@ -867,8 +917,8 @@ impl Art {
             }
             (_, B::LeftThumb | B::RightThumb) => {
                 let text = match (kind, button) {
-                    (PadKind::Xbox, B::LeftThumb) => "LS",
-                    (PadKind::Xbox, _) => "RS",
+                    (PadKind::Xbox | PadKind::Switch, B::LeftThumb) => "LS",
+                    (PadKind::Xbox | PadKind::Switch, _) => "RS",
                     (PadKind::PlayStation, B::LeftThumb) => "L3",
                     (PadKind::PlayStation, _) => "R3",
                 };
@@ -880,6 +930,12 @@ impl Art {
                 let (w, half) = ((cap * 0.15).max(art.px(1.2)), cap * 0.46);
                 let bar = |to: &mut Bitmap, y: f32, half: f32| to.stroke(art.ink, w, |p| segment(p, (center.0 - half, y), (center.0 + half, y)));
                 match (kind, button) {
+                    // The Switch's plus and minus.
+                    (PadKind::Switch, B::Start) => {
+                        bar(to, center.1, half);
+                        to.stroke(art.ink, w, |p| segment(p, (center.0, center.1 - half), (center.0, center.1 + half)));
+                    }
+                    (PadKind::Switch, _) => bar(to, center.1, half),
                     // Menu and Options: three lines.
                     (_, B::Start) => {
                         for row in [-1.0, 0.0, 1.0] {
@@ -906,7 +962,11 @@ impl Art {
             }),
             // The game's own HOME button for the pad's own.
             (_, B::Mode) => self.on_round(|art, to, center, cap| {
-                let text = if kind == PadKind::PlayStation { "PS" } else { "G" };
+                let text = match kind {
+                    PadKind::PlayStation => "PS",
+                    PadKind::Switch => "H",
+                    PadKind::Xbox => "G",
+                };
                 art.letters.write(to, text, center, cap * if text.len() > 1 { 0.74 } else { 1.0 }, cap * 1.5, art.ink);
             }),
             (_, B::DPadUp) => self.original(Wii::DpadUp),
@@ -1205,12 +1265,18 @@ impl Art {
 }
 
 /// Every prompt picture on one sheet, for looking at them: for each of the game's controls the
-/// game's own picture, then what Xbox, PlayStation and keyboard prompts show for it under
+/// game's own picture, then what Xbox, PlayStation, Switch and keyboard prompts show for it under
 /// `input`'s bindings and what each kind of VR hand controller shows; then the pictures of
 /// inputs no default binding uses. Each is in a picture font cell, on a backdrop of the game's
 /// message window colour.
 pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
-    let mut styles = vec![Prompts::Wii, Prompts::Gamepad(PadKind::Xbox), Prompts::Gamepad(PadKind::PlayStation), Prompts::KeyboardMouse];
+    let mut styles = vec![
+        Prompts::Wii,
+        Prompts::Gamepad(PadKind::Xbox),
+        Prompts::Gamepad(PadKind::PlayStation),
+        Prompts::Gamepad(PadKind::Switch),
+        Prompts::KeyboardMouse,
+    ];
     styles.extend(VrPad::ALL.map(Prompts::Vr));
     let mut cells: Vec<Bitmap> = Vec::new();
     for wii in Wii::ALL {
@@ -1222,7 +1288,7 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
         }
     }
     let mut extra: Vec<Symbol> = Vec::new();
-    for kind in [PadKind::Xbox, PadKind::PlayStation] {
+    for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
         extra.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
         extra.push(Symbol::Pad(kind, GamepadBind::Axis(PadAxis::RightStickX, AxisDirection::Positive)));
         extra.push(Symbol::PadItself(kind));
@@ -1483,6 +1549,29 @@ mod tests {
         b.rgba.chunks_exact(4).filter(|p| p[3] >= 128).count()
     }
 
+    /// The lettering holds the font's own pixels or the HD pack's copy of them, whichever it
+    /// draws from, and draws what it would from the whole font.
+    #[test]
+    fn letters_keep_only_the_sheets_they_draw_from() {
+        let (_, text) = test_fonts(true);
+        assert!(text.sheets.iter().all(|s| s.hd.is_some() && !s.rgba.is_empty()));
+        for hd in [false, true] {
+            let letters = Letters::new(&text, hd);
+            assert_eq!(letters.scale, if hd { sb4_hd::SCALE } else { 1 });
+            assert!(letters.font.sheets.iter().all(|s| s.hd.is_some() == hd && s.rgba.is_empty() == hd));
+            let whole = Letters { font: text.clone(), ..letters.clone() };
+            for line in ["H", "Ab1", "x+y?"] {
+                let (kept, all) = (letters.line(line).unwrap(), whole.line(line).unwrap());
+                assert_eq!((kept.width, kept.height, &kept.coverage), (all.width, all.height, &all.coverage), "{line} at scale {}", letters.scale);
+            }
+        }
+        // A font without the pack's copies is drawn from its own pixels, asked for HD or not.
+        let (_, plain) = test_fonts(false);
+        let letters = Letters::new(&plain, true);
+        assert_eq!(letters.scale, 1);
+        assert!(letters.font.sheets.iter().all(|s| s.hd.is_none() && !s.rgba.is_empty()));
+    }
+
     #[test]
     fn keys_drawn_small_side_by_side_are_told_apart() {
         for keys in [[Key::Numpad8, Key::Numpad5, Key::Numpad4, Key::Numpad6], [Key::PageUp, Key::PageDown, Key::Home, Key::End], [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight]] {
@@ -1514,7 +1603,7 @@ mod tests {
             let art = test_art(hd);
             assert_eq!(art.scale(), if hd { 4 } else { 1 });
             let mut symbols: Vec<Symbol> = vec![Symbol::Stick(true), Symbol::Stick(false), Symbol::Dpad, Symbol::KeyboardItself, Symbol::Unbound];
-            for kind in [PadKind::Xbox, PadKind::PlayStation] {
+            for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
                 symbols.push(Symbol::PadItself(kind));
                 symbols.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
                 symbols.extend(PadAxis::ALL.iter().map(|&a| Symbol::Pad(kind, GamepadBind::Axis(a, AxisDirection::Positive))));
@@ -1565,6 +1654,21 @@ mod tests {
                 assert!(picture.rgba.chunks_exact(4).any(near), "{kind:?} {button:?} has none of its colour");
                 seen.push(picture);
             }
+        }
+        // A Switch pad's letters go by where its buttons sit, in the font's own ink: its bottom
+        // button is drawn as the Xbox pad's right one is lettered, and none looks like another.
+        let switch = |button: PadButton| art.symbol(Symbol::Pad(PadKind::Switch, GamepadBind::Button(button)));
+        let faces = [PadButton::South, PadButton::East, PadButton::West, PadButton::North].map(switch);
+        for (i, face) in faces.iter().enumerate() {
+            assert!(!seen.contains(face) && !faces[..i].contains(face), "Switch face button {i} looks like another button");
+        }
+        assert_eq!(PadButton::South.label_for(PadKind::Switch), PadButton::East.label_for(PadKind::Xbox));
+        // Its plus and minus are a plus and a minus, not the Xbox pad's lines and windows.
+        let (plus, minus) = (switch(PadButton::Start), switch(PadButton::Select));
+        assert_ne!(plus, minus);
+        for other in [PadKind::Xbox, PadKind::PlayStation] {
+            assert_ne!(plus, art.symbol(Symbol::Pad(other, GamepadBind::Button(PadButton::Start))));
+            assert_ne!(minus, art.symbol(Symbol::Pad(other, GamepadBind::Button(PadButton::Select))));
         }
         // A trigger is the trigger's shape, a bumper the key's, whichever way it is bound.
         let trigger = art.symbol(Symbol::Pad(PadKind::Xbox, GamepadBind::Button(PadButton::RightTrigger2)));

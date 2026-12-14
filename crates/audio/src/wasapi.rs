@@ -3,6 +3,8 @@
 //! The stream is 32-bit float stereo at the device's own mix rate, so the Windows mixer only
 //! has to place two channels; it is event driven, with a 20 ms buffer. If the device goes away
 //! (unplugged, disabled, its format changed) the thread opens it, or the default device, again.
+//! Playing on the default device, it follows Windows' default when that is changed to another,
+//! and a device named in the settings that was not there is moved to when it comes.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -86,6 +88,9 @@ const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const SPEAKER_FRONT_LEFT_RIGHT: u32 = 3;
 /// How often a playing stream looks whether the sound belongs on another device.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// How long a device that was there but did not take the sound (in use on its own by another
+/// program, say) is let be before it is tried again.
+const REFUSED_FOR: Duration = Duration::from_secs(30);
 /// The stream's buffer, in 100 ns units.
 const BUFFER_DURATION: i64 = 200_000;
 
@@ -289,12 +294,11 @@ struct Stream {
     buffer_frames: u32,
     name: String,
     /// For telling when the sound belongs on another device (see [`Stream::belongs_on`]): what
-    /// the system knows this one by, the name it was opened for (none, when the one asked for
-    /// did not take the sound: it is not gone back to), and one that has turned the sound down
-    /// since.
+    /// the system knows this one by, the name it was opened for, and a device that turned the
+    /// sound down, and when.
     id: Option<String>,
     wanted: String,
-    refused: Option<String>,
+    refused: Option<(String, Instant)>,
 }
 
 impl Drop for Stream {
@@ -316,12 +320,17 @@ enum Ended {
 
 impl Stream {
     /// Opens the device called `wanted`, or the default one where that is not there or does not
-    /// take the sound.
-    unsafe fn open(wanted: &str) -> Result<Stream, String> {
+    /// take the sound (which is said unless `quiet`).
+    unsafe fn open(wanted: &str, quiet: bool) -> Result<Stream, String> {
         match Stream::open_on(wanted) {
             Err(e) if !wanted.is_empty() => {
-                eprintln!("[audio] {wanted}: {e}; trying the default device");
-                Stream::open_on("")
+                let refused = current_device(wanted).map(|id| (id, Instant::now()));
+                let mut stream = Stream::open_on("")?;
+                (stream.wanted, stream.refused) = (wanted.to_string(), refused);
+                if !quiet {
+                    eprintln!("[audio] {wanted}: {e}; playing on the default device for now");
+                }
+                Ok(stream)
             }
             opened => opened,
         }
@@ -335,7 +344,8 @@ impl Stream {
             return None;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let wanted = self.wanted.clone();
+        // While the one asked for is let be, the default one is followed.
+        let wanted = if self.refuses() { String::new() } else { self.wanted.clone() };
         std::thread::Builder::new()
             .name("audio-look".into())
             .spawn(move || unsafe {
@@ -349,9 +359,15 @@ impl Stream {
             .map(|_| rx)
     }
 
+    /// Whether a device turned the sound down a short while ago.
+    fn refuses(&self) -> bool {
+        self.refused.as_ref().is_some_and(|(_, at)| at.elapsed() < REFUSED_FOR)
+    }
+
     /// The other device `id` says the sound belongs on, if it does.
     fn belongs_on(&self, id: Option<String>) -> Option<String> {
-        id.filter(|id| self.id.as_ref().is_some_and(|mine| mine != id) && self.refused.as_ref() != Some(id))
+        let let_be = |id: &String| self.refuses() && self.refused.as_ref().is_some_and(|(refused, _)| refused == id);
+        id.filter(|id| self.id.as_ref().is_some_and(|mine| mine != id) && !let_be(id))
     }
 
     unsafe fn open_on(wanted: &str) -> Result<Stream, String> {
@@ -463,7 +479,11 @@ impl Stream {
             let gaps = feeder.gaps;
             shared.brief(&mut feeder);
             feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]);
-            shared.speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.effects() * shared.volume());
+            // Hushed with the game's sound: the remote's fades with its own short ramp.
+            let heard = if shared.hushed.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { 1.0 };
+            for speaker in &shared.speakers {
+                speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.effects() * shared.volume() * heard);
+            }
             if feeder.gaps != gaps {
                 eprintln!("[audio] the game's sound arrived late; gap {} in playback", feeder.gaps);
             }
@@ -491,7 +511,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
         // The stream to go on with, when one is open already.
         let mut next: Option<Stream> = None;
         while !shared.stop.load(Ordering::Relaxed) {
-            match next.take().map_or_else(|| Stream::open(&settings.device), Ok) {
+            match next.take().map_or_else(|| Stream::open(&settings.device, false), Ok) {
                 Ok(mut stream) => {
                     shared.device.lock().unwrap().clone_from(&stream.name);
                     if let Some(ready) = ready.take() {
@@ -501,7 +521,12 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                         Ended::Stopped => break,
                         // The old stream goes once the new one plays: a device that does not take
                         // the sound leaves it where it was.
-                        Ended::Moved(id) => match Stream::open(&settings.device) {
+                        Ended::Moved(id) => match Stream::open(&settings.device, stream.refused.is_some()) {
+                            // It still does not take the sound, and the default one is this one.
+                            Ok(new) if new.id == stream.id => {
+                                stream.refused = Some((id, Instant::now()));
+                                next = Some(stream);
+                            }
                             Ok(new) => {
                                 eprintln!("[audio] moving from {} to {}", stream.name, new.name);
                                 shared.drop_waiting();
@@ -509,7 +534,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                             }
                             Err(e) => {
                                 eprintln!("[audio] {e}; staying on {}", stream.name);
-                                stream.refused = Some(id);
+                                stream.refused = Some((id, Instant::now()));
                                 next = Some(stream);
                             }
                         },

@@ -74,47 +74,9 @@ pub fn elide_middle(text: &str, max: usize) -> String {
     out
 }
 
-/// `text` broken between words into lines that `fits` says are short enough. A word too long for a
-/// line of its own (a folder path) is broken where it no longer fits.
-pub fn wrap(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if fits(&longer) {
-            line = longer;
-            continue;
-        }
-        if !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
-        }
-        for ch in word.chars() {
-            line.push(ch);
-            if line.chars().count() > 1 && !fits(&line) {
-                line.pop();
-                lines.push(std::mem::replace(&mut line, ch.to_string()));
-            }
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wrapping_loses_nothing_and_keeps_to_the_width() {
-        let fits = |line: &str| line.chars().count() <= 10;
-        assert_eq!(wrap("one two three four", fits), ["one two", "three four"]);
-        assert_eq!(wrap("see C:/Games/Extracted now", fits), ["see", "C:/Games/E", "xtracted", "now"]);
-        assert!(wrap("  ", fits).is_empty());
-        // Where nothing fits, a letter still goes on each line.
-        assert_eq!(wrap("ab", |_| false), ["a", "b"]);
-    }
 
     #[test]
     fn elide_keeps_both_ends() {

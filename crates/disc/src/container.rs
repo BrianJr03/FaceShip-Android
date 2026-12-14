@@ -1,4 +1,5 @@
-//! Disc image containers: WBFS (sparse block container) and plain ISO.
+//! Disc image containers: WBFS (sparse block container), CISO and plain ISO; WIA and RVZ are in
+//! `wia.rs`.
 
 use crate::{Error, Result};
 use std::fs::File;
@@ -9,6 +10,19 @@ use std::path::Path;
 pub trait DiscImage {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
     fn kind(&self) -> &'static str;
+
+    /// For a container that keeps the partitions' data decrypted (WIA, RVZ) instead of the
+    /// encrypted clusters the disc has: the decrypted data (`CLUSTER_DATA` bytes) of cluster
+    /// `cluster` of the partition whose data starts at `data_offset` on the disc. `None` for a
+    /// container that has the clusters as on the disc, read with [`DiscImage::read_at`].
+    fn read_decrypted_cluster(&mut self, _data_offset: u64, _cluster: u64, _out: &mut [u8]) -> Option<Result<()>> {
+        None
+    }
+
+    /// The container keeps the partitions' data decrypted: reading it needs no key.
+    fn keeps_decrypted(&self) -> bool {
+        false
+    }
 }
 
 /// Opens a disc image, detecting the container from its first bytes.
@@ -19,10 +33,8 @@ pub fn open_image(path: &Path) -> Result<Box<dyn DiscImage>> {
     file.seek(SeekFrom::Start(0))?;
     match &magic {
         b"WBFS" => Ok(Box::new(Wbfs::open(file)?)),
-        b"RVZ\x01" | b"WIA\x01" => Err(Error::Format(
-            "RVZ/WIA images are not supported yet; convert to ISO or WBFS first".into(),
-        )),
-        b"CISO" => Err(Error::Format("CISO images are not supported yet".into())),
+        b"RVZ\x01" | b"WIA\x01" => Ok(Box::new(crate::wia::Wia::open(file)?)),
+        b"CISO" => Ok(Box::new(Ciso::open(file)?)),
         _ => Ok(Box::new(RawIso { file })),
     }
 }
@@ -39,6 +51,67 @@ impl DiscImage for RawIso {
     }
     fn kind(&self) -> &'static str {
         "ISO"
+    }
+}
+
+/// A CISO image (Dolphin's "compact ISO"): a 0x8000-byte header holding the magic word, the
+/// block size (little-endian) and one byte per block of the disc, 1 where the block is stored;
+/// the stored blocks follow the header in order, and the others read as zeros.
+pub struct Ciso {
+    file: File,
+    block_size: u64,
+    /// Where each block of the disc is in the file, if it is stored.
+    blocks: Vec<Option<u64>>,
+}
+
+const CISO_HEADER: u64 = 0x8000;
+
+impl Ciso {
+    pub fn open(mut file: File) -> Result<Self> {
+        let mut head = vec![0u8; CISO_HEADER as usize];
+        file.read_exact(&mut head)?;
+        if &head[0..4] != b"CISO" {
+            return Err(Error::Format("not a CISO file".into()));
+        }
+        let block_size = u32::from_le_bytes(head[4..8].try_into().unwrap()) as u64;
+        if block_size == 0 || block_size > 1 << 30 {
+            return Err(Error::Format(format!("unsupported CISO block size {block_size}")));
+        }
+        let mut stored = 0;
+        let blocks = head[8..]
+            .iter()
+            .map(|&present| {
+                (present == 1).then(|| {
+                    stored += 1;
+                    CISO_HEADER + (stored - 1) * block_size
+                })
+            })
+            .collect();
+        Ok(Ciso { file, block_size, blocks })
+    }
+}
+
+impl DiscImage for Ciso {
+    fn read_at(&mut self, mut offset: u64, mut buf: &mut [u8]) -> Result<()> {
+        while !buf.is_empty() {
+            let block = (offset / self.block_size) as usize;
+            let within = offset % self.block_size;
+            let n = buf.len().min((self.block_size - within) as usize);
+            let (head, tail) = buf.split_at_mut(n);
+            match self.blocks.get(block).copied().flatten() {
+                None => head.fill(0),
+                Some(at) => {
+                    self.file.seek(SeekFrom::Start(at + within))?;
+                    self.file.read_exact(head)?;
+                }
+            }
+            buf = tail;
+            offset += n as u64;
+        }
+        Ok(())
+    }
+    fn kind(&self) -> &'static str {
+        "CISO"
     }
 }
 
@@ -120,5 +193,51 @@ impl DiscImage for Wbfs {
     }
     fn kind(&self) -> &'static str {
         "WBFS"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sb4-disc-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_ciso_reads_its_stored_blocks_in_order_and_the_others_as_zeros() {
+        // Blocks of 0x8000: 0 and 2 stored, 1 not, 3 stored.
+        let size = 0x8000usize;
+        let mut file = vec![0u8; CISO_HEADER as usize];
+        file[0..4].copy_from_slice(b"CISO");
+        file[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+        for (block, present) in [1u8, 0, 1, 1].into_iter().enumerate() {
+            file[8 + block] = present;
+        }
+        for value in [0xA0u8, 0xA2, 0xA3] {
+            file.extend(std::iter::repeat_n(value, size));
+        }
+        let path = scratch("ciso").join("disc.ciso");
+        std::fs::write(&path, &file).unwrap();
+        let mut image = open_image(&path).unwrap();
+        assert_eq!(image.kind(), "CISO");
+        // Across the end of block 0, all of the missing block 1 and into block 2.
+        let mut buf = vec![0u8; size + 32];
+        image.read_at(size as u64 - 16, &mut buf).unwrap();
+        assert!(buf[..16].iter().all(|&b| b == 0xA0));
+        assert!(buf[16..16 + size].iter().all(|&b| b == 0));
+        assert!(buf[16 + size..].iter().all(|&b| b == 0xA2));
+        let mut last = [0u8; 4];
+        image.read_at(3 * size as u64 + 8, &mut last).unwrap();
+        assert_eq!(last, [0xA3; 4]);
+        // Past the stored blocks: zeros, as for a block not stored.
+        image.read_at(9 * size as u64, &mut last).unwrap();
+        assert_eq!(last, [0; 4]);
+        assert!(!image.keeps_decrypted());
+        drop(image);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

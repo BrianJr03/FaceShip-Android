@@ -1,5 +1,6 @@
 //! Default contents for the host folder that stands in for the console's internal storage:
-//! the system configuration file and the region settings file, generated on first run.
+//! the system configuration file and the region settings file, generated on first run. The
+//! console's language in the configuration file is set at every start, to the player's choice.
 
 use std::fs;
 use std::io;
@@ -129,6 +130,49 @@ fn build_setting_txt() -> Vec<u8> {
     out
 }
 
+/// The console's language setting in the system configuration: a number (1 English, 3 French,
+/// 4 Spanish, ...), which the game asks for once, at its start, to pick its language.
+const LANGUAGE: &str = "IPL.LNG";
+
+/// Where the one-byte item `name` has its value in a system configuration file, if the file
+/// is one and has it.
+fn byte_item(data: &[u8], name: &str) -> Option<usize> {
+    if data.get(..4)? != b"SCv0" {
+        return None;
+    }
+    let count = u16::from_be_bytes([*data.get(4)?, *data.get(5)?]) as usize;
+    (0..count).find_map(|i| {
+        let at = u16::from_be_bytes([*data.get(6 + 2 * i)?, *data.get(7 + 2 * i)?]) as usize;
+        let head = *data.get(at)?;
+        let len = (head & 0x1F) as usize + 1;
+        // Kind 3 is a byte.
+        (head >> 5 == 3 && data.get(at + 1..at + 1 + len)? == name.as_bytes() && at + 1 + len < data.len()).then_some(at + 1 + len)
+    })
+}
+
+/// Sets the console's language in the system configuration file under `root` to the console's
+/// number for it, if it is not that already. Returns the number it was before, when it changed.
+pub fn set_language(root: &Path, language: u8) -> io::Result<Option<u8>> {
+    let path = root.join("shared2/sys/SYSCONF");
+    let mut data = fs::read(&path)?;
+    let Some(at) = byte_item(&data, LANGUAGE) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the system configuration file has no language setting"));
+    };
+    let before = data[at];
+    if before == language {
+        return Ok(None);
+    }
+    data[at] = language;
+    // Whole or not at all: beside, then renamed over.
+    let beside = path.with_extension("new");
+    fs::write(&beside, &data)?;
+    if let Err(e) = fs::rename(&beside, &path) {
+        let _ = fs::remove_file(&beside);
+        return Err(e);
+    }
+    Ok(Some(before))
+}
+
 /// Creates the folders and system files a game expects, leaving anything that exists alone.
 pub fn prepare(root: &Path, title_dir: &str) -> io::Result<()> {
     for dir in ["tmp", "shared2/sys", "shared2/wc24", "shared1", "sys", "meta", "import", "ticket", "title/00000001/00000002/data"] {
@@ -239,6 +283,41 @@ mod tests {
         // It has ended: the file it left does not keep the next one out.
         drop(other);
         take(&root).unwrap();
+    }
+
+    #[test]
+    fn the_language_is_set_in_a_file_that_exists_and_the_rest_is_left_as_it_is() {
+        let root = std::env::temp_dir().join(format!("sb4-hw-nand-language-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        prepare(&root, "title/00010000/53423445").unwrap();
+        let path = root.join("shared2/sys/SYSCONF");
+        let made = fs::read(&path).unwrap();
+        let at = byte_item(&made, LANGUAGE).unwrap();
+        assert_eq!(made[at], 1, "made in English");
+        assert_eq!(&made[at - 7..at], b"IPL.LNG");
+        // English already: nothing is written.
+        assert_eq!(set_language(&root, 1).unwrap(), None);
+        // French: one byte changes.
+        assert_eq!(set_language(&root, 3).unwrap(), Some(1));
+        let french = fs::read(&path).unwrap();
+        assert_eq!(french[at], 3);
+        let differing: Vec<usize> = (0..made.len()).filter(|&i| made[i] != french[i]).collect();
+        assert_eq!(differing, [at]);
+        assert_eq!(set_language(&root, 3).unwrap(), None);
+        assert_eq!(set_language(&root, 4).unwrap(), Some(3));
+        assert!(!path.with_extension("new").exists());
+        // Other one-byte items are found by their own names, and a longer name is not taken
+        // for a shorter one.
+        assert_eq!(made[byte_item(&made, "IPL.AR").unwrap()], 1);
+        assert_eq!(made[byte_item(&made, "IPL.ARN").unwrap()], 0);
+        assert_eq!(byte_item(&made, "IPL.NOPE"), None);
+        assert_eq!(byte_item(&made, "IPL.CB"), None, "not a byte");
+        // A file that is not a system configuration is left alone, and said to be none.
+        fs::write(&path, b"not a configuration").unwrap();
+        assert!(set_language(&root, 1).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not a configuration");
+        assert_eq!(byte_item(b"SCv0\x00\x09", LANGUAGE), None, "cut short");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

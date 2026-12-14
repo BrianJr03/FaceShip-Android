@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&program).unwrap().trim(), "new");
         assert!(logic::find_aside(&[f.root.clone()]).is_empty());
         // Its progress went from checking this copy through the build's own headings.
-        assert_eq!(seen.first().map(|p| (p.step, p.steps)), Some((1, 7)));
+        assert_eq!(seen.first().map(|p| (p.step, p.steps)), Some((1, logic::OWN_STEPS + logic::BUILD_STEPS_WITHOUT_HD)));
         assert!(seen.iter().any(|p| p.what == "Getting the new version" && p.step == 2));
         assert!(seen.iter().any(|p| p.step == 4 && p.what == "Making the first thing"), "{seen:?}");
         assert!(seen.iter().any(|p| p.news == "[hd-pack] 3/9"));

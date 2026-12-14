@@ -61,6 +61,22 @@ pub fn acceleration(ride: Ride, stick: [f32; 2]) -> [f32; 3] {
     }
 }
 
+/// A pad leant this much less than full (radians) is not leant: its sensors' own unsteadiness.
+const LEAN_STILL: f32 = 2.0 * DEGREE;
+
+/// What a gamepad leant `lean` (rolled right, tipped forwards: [`crate::motion::lean`]) from
+/// how it was held at `rest` tilts the remote by, as a push of the stick: a lean as far as the
+/// Star Ball's full tilt (25 degrees) is a full push. A pad tipped back towards the player at
+/// rest, as pads are held, is level there.
+pub fn stick_of_lean(lean: [f32; 2], rest: [f32; 2]) -> [f32; 2] {
+    let push = |by: f32| {
+        let by = finite(by);
+        (by.signum() * (by.abs() - LEAN_STILL).max(0.0) / (BALL_FULL - LEAN_STILL)).clamp(-1.0, 1.0)
+    };
+    // The stick's y is away from the player: a pad tipped forwards.
+    [push(lean[0] - rest[0]), push(lean[1] - rest[1])]
+}
+
 /// The sign of x for a tilt to the right.
 const BALL_RIGHT: f32 = 1.0;
 const BIRD_RIGHT: f32 = 1.0;
@@ -150,6 +166,29 @@ mod tests {
         // In a full dive the nose takes 0.6 of the one g, which leaves the bank 0.8.
         let diving = acceleration(Ride::Fluzzard, [1.0, 1.0]);
         assert!(close(diving[0], 0.8 * BIRD_RIGHT) && close(diving[1], BIRD_DIVE) && close(diving[2], 0.0), "{diving:?}");
+    }
+
+    #[test]
+    fn a_pad_leant_from_how_it_was_held_pushes_the_stick_that_way() {
+        let held = [0.0, -40.0 * DEGREE];
+        assert_eq!(stick_of_lean(held, held), [0.0, 0.0]);
+        // A wobble is nothing; 25 degrees is a full push, and more is no more.
+        assert_eq!(stick_of_lean([1.5 * DEGREE, -41.0 * DEGREE], held), [0.0, 0.0]);
+        let right = stick_of_lean([25.0 * DEGREE, -40.0 * DEGREE], held);
+        assert!(close(right[0], 1.0) && right[1] == 0.0, "{right:?}");
+        assert_eq!(stick_of_lean([60.0 * DEGREE, -40.0 * DEGREE], held)[0], 1.0);
+        let forwards = stick_of_lean([0.0, -27.0 * DEGREE], held);
+        assert!(forwards[1] > 0.4 && forwards[1] < 0.6, "{forwards:?}");
+        assert!(stick_of_lean([-10.0 * DEGREE, -40.0 * DEGREE], held)[0] < 0.0);
+        assert_eq!(stick_of_lean([f32::NAN, f32::INFINITY], held), [0.0, 0.0]);
+        // From the pad's own sense of up: lying flat is level; its right side down is a roll
+        // to the right; its far edge down, a tip forwards.
+        use crate::motion::lean;
+        assert_eq!(lean([0.0, 1.0, 0.0]), [0.0, 0.0]);
+        let s = (20.0 * DEGREE).sin();
+        let c = (20.0 * DEGREE).cos();
+        assert!(close(lean([-s, c, 0.0])[0], 20.0 * DEGREE));
+        assert!(close(lean([0.0, c, s])[1], 20.0 * DEGREE));
     }
 
     #[test]

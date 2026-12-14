@@ -7,6 +7,7 @@
 pub mod app;
 pub mod audio;
 pub mod capture;
+pub mod extract;
 #[cfg(test)]
 mod click_tests;
 pub use sb4_formats as formats;

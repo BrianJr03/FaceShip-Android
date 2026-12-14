@@ -31,7 +31,14 @@ leaves the pack out; if the pack cannot be made, the build says so and goes on, 
 tries it again. A pack that has to be made again is built in `hd/pack.next` while the old one
 stays in use, and takes its place when finished.
 
-**HD texture pack.** Every texture in your game files (models, menus, HUD, fonts, effects)
+**Gamepads.** Last, `sb4 build` puts `SDL3.dll` beside the game. It is from
+[SDL](https://github.com/libsdl-org/SDL) 3.4.22, the official Windows release, downloaded once
+into `sdl/` and checked against a pinned SHA-256, under the zlib licence. Through it, PlayStation
+and Switch pads point by turning and by their touchpad, spin with a shake, and vibrate. If the
+download fails, the build still finishes and those pads are read without these features;
+`sb4 sdl` tries again on its own.
+
+**HD texture pack.** Every texture stored in your game files (models, menus, HUD, fonts, effects)
 upscaled 4x per side on your GPU by neural networks, with the game's own mipmaps rebuilt to
 match, and compressed as BC7 into `hd/pack` (about 1.2 GB). The console's dither is taken out
 of each texture first, so the networks do not redraw it as hatching; a copy takes strong lines
@@ -39,9 +46,15 @@ from one faithful network and finer detail only where every network draws it, so
 them invents (cells on stone, strokes on bark) does not get in; it may sharpen only where the
 original has an edge or grain to sharpen, so glows and gradients stay soft; and colour the
 networks shifted is put back. No texture is left out for a bad copy: one the networks cannot
-draw well gets a gentler copy or a plain smooth enlargement. Only textures of one colour, and
-ones whose copy would be the same picture, keep the game's own. The first build takes about an
-hour on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted
+draw well gets a gentler copy or a plain smooth enlargement. Only textures of one colour, ones
+whose copy would be the same picture, and any the review's list marks to be left as they are
+(one the game reads as numbers, where a changed texel would change the effect; the list names
+none at present) have no copy in the pack. Nor do the parts of Mii faces: they are kept in the
+Mii library's own file, which the builder does not read, and put together while the game runs.
+In the game a few more still show their originals: the hundred or so textures whose smaller
+mip levels are painted to change with distance (cloud layers, lava, some grass), whose copies
+are not finished, and any texture while a draw reads it as numbers and not as a picture (warp
+maps, depth). The first build takes about an hour on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted
 run stopped. The models' weights are downloaded once into `hd/models` and checked against a pinned
 SHA-256. The game and the launcher both draw from the pack by default; Settings, Graphics, HD
 textures turns it off for both. Like the rest of your game's files, the pack is git-ignored. Four models share
@@ -65,6 +78,7 @@ target/release/sb4-launcher --write-game-icon extracted game/app/icon.ico
 target/release/sb4-launcher --write-icon extracted launcher/icon.ico
 cargo build --release -p sb4-launcher             # the launcher again, now with its icon
 cd game && cargo build --release                  # the game: game/target/release/sb4-game.exe
+target/release/sb4 sdl                            # SDL3.dll beside the game (from the checkout)
 ```
 
 If the checkout sits in a deep folder, the Windows linker can fail with `LNK1104` (paths over 260

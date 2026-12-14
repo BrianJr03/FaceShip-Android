@@ -127,11 +127,19 @@ const TILT_OF_FLUZZARD: [u32; 2] = [0x8043_0808, 0x8043_2258];
 /// The stick as the game last read it, and the tilt that follows it.
 struct Tilt {
     stick: [f32; 2],
+    /// How far the gamepad is leant, if it feels that and may tilt, and how it was held when
+    /// the ride began (level for the ride).
+    lean: Option<[f32; 2]>,
+    rest: Option<[f32; 2]>,
     lever: Lever,
     moved: Option<Instant>,
 }
 
-static TILT: Mutex<Tilt> = Mutex::new(Tilt { stick: [0.0; 2], lever: Lever::new(), moved: None });
+static TILT: Mutex<Tilt> = Mutex::new(Tilt { stick: [0.0; 2], lean: None, rest: None, lever: Lever::new(), moved: None });
+
+/// A ride whose tilt has not been read for this long begins again: how the gamepad is held
+/// then is level (after a menu, a cutscene, another level).
+const RIDE_BEGINS: f32 = 1.0;
 
 /// Which ride a read of the acceleration is for, by where it returns to.
 fn tilt_ride(caller: u32) -> Option<Ride> {
@@ -160,10 +168,20 @@ pub fn hle_core_pad_acceleration(c: &mut Cpu) {
     let tilt = {
         let mut tilt = TILT.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let elapsed = tilt.moved.map_or(0.0, |t| (now - t).as_secs_f32());
+        let elapsed = tilt.moved.map_or(f32::INFINITY, |t| (now - t).as_secs_f32());
         tilt.moved = Some(now);
-        let stick = tilt.stick;
-        tilt.lever.follow(stick, elapsed)
+        // (Or the first read the gamepad has a lean for: one just put in, its sense of up just
+        // settled, or tilting just switched on.)
+        if elapsed > RIDE_BEGINS || tilt.lean.is_none() || tilt.rest.is_none() {
+            tilt.rest = tilt.lean;
+        }
+        // The stick and the gamepad's lean together, as far as a full push.
+        let leant = match (tilt.lean, tilt.rest) {
+            (Some(lean), Some(rest)) => sb4_input::tilt::stick_of_lean(lean, rest),
+            _ => [0.0; 2],
+        };
+        let stick = [0, 1].map(|i| (tilt.stick[i] + leant[i]).clamp(-1.0, 1.0));
+        tilt.lever.follow(stick, if elapsed.is_finite() { elapsed } else { 0.0 })
     };
     for (i, g) in sb4_input::tilt::acceleration(ride, tilt).into_iter().enumerate() {
         c.mem.wf32(acceleration + 4 * i as u32, g);
@@ -224,6 +242,11 @@ fn withdraw(c: &mut Cpu, chan: u32) {
     CONNECTED[chan as usize].store(false, Ordering::Release);
     READERS.lock().unwrap_or_else(|e| e.into_inner())[chan as usize] = None;
     *link(chan) = Link::new();
+    // Its motor stops with it: the game's later word to stop it goes to the remote that is
+    // not there, and the player's pad would shake when it comes back.
+    if chan == 1 {
+        sb4_input::rumble_second(false);
+    }
     if let Some(connect) = r32(c.mem, kpad_block(chan) + KPAD_CONNECT_CALLBACK).filter(|&f| f != 0) {
         call_guest(c, connect, chan, WPAD_ERR_NO_CONTROLLER as i8 as i32 as u32);
     }
@@ -270,7 +293,9 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
     mem.w32(REMOTE_IDLE, 0);
 
     if chan == 0 {
-        TILT.lock().unwrap_or_else(|e| e.into_inner()).stick = remote.stick;
+        let mut tilt = TILT.lock().unwrap_or_else(|e| e.into_inner());
+        tilt.stick = remote.stick;
+        tilt.lean = remote.lean;
     }
     let repeat_at = kpad_block(chan) + KPAD_REPEAT;
     let mut repeat = Repeat {
@@ -338,17 +363,19 @@ pub fn hle_wpad_get_info_async(c: &mut Cpu) {
     c.r[3] = ERR_NONE;
 }
 
-/// `WPADControlMotor(chan, cmd)`: channel 0's motor is the gamepad's rumble. The second
-/// player's remote has none.
+/// `WPADControlMotor(chan, cmd)`: channel 0's motor is the gamepads' rumble, channel 1's the
+/// second player's gamepad's.
 #[unsafe(no_mangle)]
 pub fn hle_wpad_control_motor(c: &mut Cpu) {
     if !connected(c.r[3]) {
         orig_fn_805eb9b0(c);
         return;
     }
-    if c.r[3] == 0 {
-        let enabled = c.mem.r32(MOTOR_ENABLED) != 0;
-        sb4_input::rumble(c.r[4] == 1 && enabled);
+    let on = c.r[4] == 1 && c.mem.r32(MOTOR_ENABLED) != 0;
+    match c.r[3] {
+        0 => sb4_input::rumble(on),
+        1 => sb4_input::rumble_second(on),
+        _ => {}
     }
 }
 
@@ -458,14 +485,13 @@ fn link(chan: u32) -> std::sync::MutexGuard<'static, Link> {
 /// Calls the callbacks of the speaker commands that have finished, from the game's own
 /// controller read (its frame loop, with interrupts as that thread has them).
 ///
-/// Only the first player's remote is heard: the PC has one queue for the remote's speaker, and
-/// two remotes' packets put end to end in it would stretch and cut each other's sounds. The
-/// second player's speaker takes its commands and its packets like the first's, silently.
+/// Each remote's speaker is heard, the second player's too: each has its own queue on the PC,
+/// mixed together, so that two remotes' sounds at once do not stretch and cut each other.
 fn finish_speaker_commands(c: &mut Cpu, chan: u32) {
     let done = link(chan).finish(Instant::now());
     for done in done {
-        if done.silenced && chan == 0 {
-            crate::speaker_clear();
+        if done.silenced {
+            crate::speaker_clear(chan);
         }
         if done.callback != 0 {
             call_guest(c, done.callback, chan, ERR_NONE);
@@ -507,8 +533,9 @@ pub fn hle_wpad_can_send_stream_data(c: &mut Cpu) {
         orig_fn_805ed9e0(c);
         return;
     }
-    let streaming = link(c.r[3]).streaming();
-    c.r[3] = (streaming && (c.r[3] != 0 || crate::speaker_backlog() < MAX_BACKLOG)) as u32;
+    let chan = c.r[3];
+    let streaming = link(chan).streaming();
+    c.r[3] = (streaming && crate::speaker_backlog(chan) < MAX_BACKLOG) as u32;
 }
 
 /// `WENCGetEncodeData(info, first, pcm, samples, out)`: the game encodes each 40-sample
@@ -544,11 +571,9 @@ pub fn hle_wpad_send_stream_data(c: &mut Cpu) {
     };
     c.r[3] = match packet {
         Some(samples) => {
-            if chan == 0 {
-                // The remote's volume register is set from the console's speaker volume.
-                let gain = c.mem.r8(SPEAKER_VOLUME) as f32 / 127.0;
-                crate::speaker_push(&samples, SPEAKER_RATE, gain);
-            }
+            // The remote's volume register is set from the console's speaker volume.
+            let gain = c.mem.r8(SPEAKER_VOLUME) as f32 / 127.0;
+            crate::speaker_push(chan, &samples, SPEAKER_RATE, gain);
             ERR_NONE
         }
         None => ERR_NOT_SENT,

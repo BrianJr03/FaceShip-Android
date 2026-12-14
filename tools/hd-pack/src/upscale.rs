@@ -172,7 +172,7 @@ fn bleed(img: &Rgba) -> Rgba {
 
 /// No texel is taken to have been dithered by more than this (0 to 1): a checkerboard stronger
 /// than it gives is drawn, a mesh or a grille, and keeps what is over.
-const MOST_DITHER: f32 = 24.0 / 255.0;
+pub const MOST_DITHER: f32 = 24.0 / 255.0;
 
 /// By how much storing a texture in `format` rounds each channel (red, green, blue, alpha; 0 to
 /// 1): half a step of the levels it keeps. The formats with eight bits a channel round nothing

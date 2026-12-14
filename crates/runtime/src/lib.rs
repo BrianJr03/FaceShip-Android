@@ -10,6 +10,7 @@ macro_rules! eprintln {
     }};
 }
 
+pub mod clock;
 pub mod cpu;
 pub mod mem;
 pub mod ps;

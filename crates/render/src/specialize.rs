@@ -207,7 +207,10 @@ fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk:
             let special = usize::from(job.words.is_some());
             queue.specialising += special;
             drop(queue);
-            let sent = send.send(Done { key: job.key, pipeline: build(&job) });
+            let building = sb4_perf::timing();
+            let pipeline = build(&job);
+            sb4_perf::slow(if special > 0 { "pipeline for a material made" } else { "generic pipeline made" }, building);
+            let sent = send.send(Done { key: job.key, pipeline });
             queue = shared.queue.lock().unwrap();
             queue.specialising -= special;
             if sent.is_err() {
@@ -314,6 +317,23 @@ mod tests {
         assert_ne!(a, b);
         bp[0xF3] = 0x0012_0000;
         assert_eq!(b, words(&bp, &xf));
+    }
+
+    /// A frame drawn between two game frames has its projection's six values blended (see
+    /// `interpolate`), and its materials are those of the game frame (`Renderer::material`).
+    #[test]
+    fn the_projections_values_are_not_part_of_a_material() {
+        let bp = vec![0u32; 256];
+        let mut xf: Vec<u32> = (0..0x58).map(|n| 0x0101_0101 * n).collect();
+        xf[0x3F] = 8;
+        let a = words(&bp, &xf);
+        for value in &mut xf[0x20..0x26] {
+            *value = !*value;
+        }
+        assert_eq!(a, words(&bp, &xf));
+        // Its kind is.
+        xf[0x26] = 0;
+        assert_ne!(a, words(&bp, &xf));
     }
 
     #[test]

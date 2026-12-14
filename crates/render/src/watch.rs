@@ -53,6 +53,14 @@ impl Stage {
 /// What takes longer than this is written down: well past any hitch, so that the log stays empty
 /// in a game that runs as it should.
 const LONG: Duration = Duration::from_millis(400);
+
+/// [`LONG`], or what `SB4_WATCH_MS` sets instead (for looking into shorter waits).
+fn long() -> Duration {
+    static SET: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        std::env::var("SB4_WATCH_MS").ok().and_then(|ms| ms.trim().parse::<u64>().ok()).map_or(LONG, Duration::from_millis)
+    })
+}
 /// How often the heartbeat beats, and how late it must be for the whole program to have stopped.
 const BEAT: Duration = Duration::from_millis(50);
 const LATE: Duration = Duration::from_millis(300);
@@ -92,7 +100,7 @@ pub fn at(stage: Stage, compiling: impl FnOnce() -> usize) {
         return;
     };
     let took = now.duration_since(since);
-    if took < LONG {
+    if took < long() {
         return;
     }
     // The heartbeat may only be waking up from the same stop: give it a moment to say so.

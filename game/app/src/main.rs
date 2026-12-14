@@ -5,8 +5,10 @@
 extern crate sb4_runtime;
 
 mod hooks;
+mod messages;
 mod remote;
 mod removed;
+mod text;
 mod warp;
 mod widescreen;
 
@@ -51,6 +53,9 @@ struct Options {
     vk_validation: bool,
     /// Development aid: open the window behind the others, without taking the focus.
     background: bool,
+    /// `--hdr-calibration`: open the window only to show the HDR calibration (the launcher
+    /// starts the game so from its Display page); the game itself does not run.
+    hdr_calibration: bool,
     /// The launcher's settings file; the default location when not given.
     settings: Option<PathBuf>,
     /// Development aid: Wii Remote buttons to press, and when.
@@ -83,6 +88,9 @@ struct Options {
     trace_panes: Option<std::ops::RangeInclusive<u64>>,
     /// `--overlay`: the performance overlay shown to start with, over the settings file's.
     overlay: Option<sb4_settings::PerformanceOverlay>,
+    /// `--from-launcher <process id>`: the launcher (that process) started the game and waits
+    /// for it; Restart Game is left to it.
+    from_launcher: Option<u32>,
 }
 
 /// Stands for a shake of the remote (the spin) among the bits of a scripted press: no button has it.
@@ -135,7 +143,23 @@ fn parse_options() -> Result<Options, String> {
             anisotropy: 1,
             texture_filter: sb4_settings::TextureFilter::Game,
             msaa: 1,
-            vsync: false,
+            post_aa: sb4_settings::PostAa::Off,
+            vsync: sb4_settings::Vsync::Off,
+            refresh_rate: None,
+            lines: None,
+            gpu: String::new(),
+            reflex: sb4_settings::Reflex::Off,
+            upscaler: sb4_settings::Upscaler::Off,
+            upscale_quality: sb4_settings::UpscaleQuality::Quality,
+            kits: None,
+            // HDR, 10-bit colour and their settings are the display settings': the window
+            // takes them from there once it knows its screen.
+            hdr: false,
+            ten_bit: false,
+            tone: sb4_render::hdr::Tone::new(200.0, 1000.0, 0.0),
+            glow: 1.0,
+            sharpen: 0.0,
+            line_blend: false,
             interpolate: true,
             frame_cap: sb4_settings::FramerateCap::Uncapped,
             frame_cap_custom: 144,
@@ -149,6 +173,7 @@ fn parse_options() -> Result<Options, String> {
         scale: None,
         vk_validation: false,
         background: false,
+        hdr_calibration: false,
         settings: None,
         presses: Vec::new(),
         holds: Vec::new(),
@@ -165,6 +190,7 @@ fn parse_options() -> Result<Options, String> {
         window: None,
         trace_panes: None,
         overlay: None,
+        from_launcher: None,
     };
     let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend) = (60, 0, None, None);
     let mut args = std::env::args().skip(1);
@@ -199,7 +225,7 @@ fn parse_options() -> Result<Options, String> {
                 let scale = text.parse::<f32>().ok().filter(|s| (0.25..=8.0).contains(s));
                 options.scale = Some(scale.ok_or(format!("--scale takes a number from 0.25 to 8 (times the picture's size on screen), not {text}"))?);
             }
-            "--vsync" => options.render.vsync = true,
+            "--vsync" => options.render.vsync = sb4_settings::Vsync::On,
             "--dump-frames" => {
                 options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, to: None, blend: None })
             }
@@ -214,6 +240,7 @@ fn parse_options() -> Result<Options, String> {
             "--vk-validation" => options.vk_validation = true,
             "--frame-log" => options.render.frame_log = Some(PathBuf::from(value()?)),
             "--background" => options.background = true,
+            "--hdr-calibration" => options.hdr_calibration = true,
             "--trace-gx" => options.trace_gx = Some(parse_frames(&value()?).map_err(|e| format!("--trace-gx {e}"))?),
             "--aspect" => options.aspect = Some(parse_aspect(&value()?)?),
             "--window" => {
@@ -229,6 +256,9 @@ fn parse_options() -> Result<Options, String> {
                 options.overlay = Some(sb4_settings::PerformanceOverlay::from_name(&text).ok_or(format!("--overlay takes off, fps or dev, not {text}"))?);
             }
             "--trace-panes" => options.trace_panes = Some(parse_frames(&value()?).map_err(|e| format!("--trace-panes {e}"))?),
+            sb4_settings::FROM_LAUNCHER => {
+                options.from_launcher = Some(value()?.parse().map_err(|_| format!("{} takes the launcher's process id", sb4_settings::FROM_LAUNCHER))?)
+            }
             "-v" => options.verbosity = 2,
             "-vv" => options.verbosity = 3,
             "-q" => options.verbosity = 0,
@@ -563,12 +593,29 @@ fn find_hd_pack() -> Option<(PathBuf, std::collections::HashSet<u64>)> {
 /// Where the finished HD texture pack is, if one has been built: in this checkout, else beside
 /// this program. `SB4_HD_PACK=<folder>` names another first, for trying a pack out.
 fn hd_pack_dir() -> Option<PathBuf> {
+    // Said once: a folder named to try a pack out that holds no finished pack is passed over,
+    // and the pack that loads in its place is not the one that was meant.
+    static NAMED: std::sync::Once = std::sync::Once::new();
+    let named = std::env::var_os("SB4_HD_PACK").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    if let Some(dir) = named.as_ref().filter(|dir| !sb4_hd::is_complete(dir)) {
+        NAMED.call_once(|| eprintln!("SB4_HD_PACK: no finished HD texture pack of this version in {}; looking in the usual places", dir.display()));
+    }
     let places = [
-        std::env::var_os("SB4_HD_PACK").map(PathBuf::from),
+        named,
         checkout_game_dir().and_then(|game| Some(sb4_hd::pack_dir_in_checkout(game.parent()?))),
         std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::pack_dir_in_checkout(exe.parent()?))),
     ];
     places.into_iter().flatten().find(|dir| sb4_hd::is_complete(dir))
+}
+
+/// Where the upscaler kits were fetched (`sb4 build`): `hd/kits` in this checkout, else beside
+/// this program.
+fn kits_dir() -> Option<PathBuf> {
+    let places = [
+        checkout_game_dir().and_then(|game| Some(sb4_hd::kits_dir_in_checkout(game.parent()?))),
+        std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::kits_dir_in_checkout(exe.parent()?))),
+    ];
+    places.into_iter().flatten().find(|dir| dir.is_dir())
 }
 
 /// The console's internal storage (saves): `--nand`, else `game/nand` in this checkout (where
@@ -599,6 +646,10 @@ struct Sound {
     moving: AtomicBool,
     /// `--dump-audio`'s second file: what the game sent to the Wii Remote's speaker.
     speaker_dump: Mutex<Option<SpeakerDump>>,
+    /// The game's own sound is faded out: it is held still, or muted in the background.
+    hushed: AtomicBool,
+    /// How many times its own speed the game runs at (fast-forward), for the sound output.
+    speed: std::sync::atomic::AtomicU32,
 }
 
 /// The sound sent to the remote's speaker, written as it plays: silence fills the time when
@@ -611,12 +662,15 @@ struct SpeakerDump {
 
 static SOUND: OnceLock<Arc<Sound>> = OnceLock::new();
 
-/// Plays what the game sends to the Wii Remote's speaker (`remote.rs`): mono samples at
-/// `rate`, each times `gain`. The dump file takes them as they are.
-fn speaker_push(samples: &[i16], rate: u32, gain: f32) {
+/// Plays what the game sends to the speaker of the Wii Remote on channel `chan` (`remote.rs`):
+/// mono samples at `rate`, each times `gain`. The dump file takes the first player's as they are.
+fn speaker_push(chan: u32, samples: &[i16], rate: u32, gain: f32) {
     let Some(sound) = SOUND.get() else { return };
     if let Some(output) = &*sound.output.lock().unwrap() {
-        output.push_speaker(samples, rate, gain);
+        output.push_speaker(chan as usize, samples, rate, gain);
+    }
+    if chan != 0 {
+        return;
     }
     let mut dump = sound.speaker_dump.lock().unwrap();
     if let Some(open) = dump.as_mut() {
@@ -637,17 +691,17 @@ fn speaker_push(samples: &[i16], rate: u32, gain: f32) {
     }
 }
 
-/// How many of the remote's samples are queued on the host, not yet played.
-fn speaker_backlog() -> usize {
-    SOUND.get().and_then(|sound| sound.output.lock().unwrap().as_ref().map(|output| output.speaker_backlog())).unwrap_or(0)
+/// How many of the samples of the remote on channel `chan` are queued on the host, not yet played.
+fn speaker_backlog(chan: u32) -> usize {
+    SOUND.get().and_then(|sound| sound.output.lock().unwrap().as_ref().map(|output| output.speaker_backlog(chan as usize))).unwrap_or(0)
 }
 
-/// Stops the remote's sound (its speaker was switched off or muted).
-fn speaker_clear() {
+/// Stops the sound of the remote on channel `chan` (its speaker was switched off or muted).
+fn speaker_clear(chan: u32) {
     if let Some(sound) = SOUND.get()
         && let Some(output) = &*sound.output.lock().unwrap()
     {
-        output.clear_speaker();
+        output.clear_speaker(chan as usize);
     }
 }
 
@@ -680,6 +734,24 @@ impl Sound {
         }
         if let Some(output) = &*self.output.lock().unwrap() {
             output.play(sound);
+        }
+    }
+
+    /// Fades the game's own sound out or back in, on the output open now and on any opened
+    /// later.
+    fn hush(&self, hushed: bool) {
+        self.hushed.store(hushed, Ordering::Relaxed);
+        if let Some(output) = &*self.output.lock().unwrap() {
+            output.hush(hushed);
+        }
+    }
+
+    /// The game runs at `speed` times its own speed from here on: the output plays that share
+    /// of its sound (the one open now, and any opened later).
+    fn set_speed(&self, speed: u32) {
+        self.speed.store(speed, Ordering::Relaxed);
+        if let Some(output) = &*self.output.lock().unwrap() {
+            output.set_speed(speed);
         }
     }
 
@@ -732,6 +804,8 @@ impl Sound {
                     if let Some(output) = &*self.output.lock().unwrap() {
                         output.set_volume(volume);
                         output.set_effects_volume(effects);
+                        output.hush(self.hushed.load(Ordering::Relaxed));
+                        output.set_speed(self.speed.load(Ordering::Relaxed));
                     }
                     *self.status.lock().unwrap() = status;
                 }
@@ -773,6 +847,69 @@ impl Sound {
 /// runs, and how its sound is doing.
 struct MenuHost {
     sound: Arc<Sound>,
+    /// The launcher's process id, when it started the game: it starts it again when asked to.
+    from_launcher: Option<u32>,
+    /// Where dumped textures go (see `Settings::texture_dump_dir`).
+    dump_folder: PathBuf,
+}
+
+/// The last texture pack asked for while the game runs: a pack read after a later one was
+/// asked for is not put in place.
+static PACK_ASKED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Reads the texture pack `graphics` name (none if it is off or has no folder) on a thread of
+/// its own, and puts it in place: the game's texture cache takes it at its next frame, and the
+/// frame takes it to the renderer (see `TextureCache::set_community_pack`).
+fn load_texture_pack(graphics: &sb4_settings::GraphicsSettings) {
+    let folder = graphics.texture_pack.then(|| graphics.texture_pack_folder.clone()).flatten();
+    let asked = {
+        let mut last = PACK_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        *last += 1;
+        *last
+    };
+    let read = move || {
+        let pack = folder.map(|folder| {
+            let pack = sb4_hd::community::Pack::scan(&folder);
+            eprintln!("Texture pack: {} textures in {} (read while the game runs)", pack.len(), folder.display());
+            sb4_render::texture_pack_counted(&folder, pack.len());
+            pack
+        });
+        let last = PACK_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == asked {
+            sb4_hw::set_community_pack(pack.filter(|p| !p.is_empty()).map(Arc::new));
+        }
+    };
+    if std::thread::Builder::new().name("texture-pack".into()).spawn(read).is_err() {
+        eprintln!("Texture pack: could not start reading it");
+    }
+}
+
+/// Whether the process `id` is still running.
+#[cfg(windows)]
+fn process_runs(id: u32) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, id: u32) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_TIMEOUT: u32 = 0x102;
+    // SAFETY: the handle is used only while it is open, and closed here.
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, id);
+        if handle.is_null() {
+            return false;
+        }
+        let runs = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        runs
+    }
+}
+
+#[cfg(not(windows))]
+fn process_runs(_id: u32) -> bool {
+    false
 }
 
 impl sb4_render::MenuHost for MenuHost {
@@ -784,11 +921,42 @@ impl sb4_render::MenuHost for MenuHost {
         if sound(after) != sound(before) {
             self.sound.apply(&after.audio);
         }
+        if after.play.text_speed != before.play.text_speed {
+            text::set_speed(after.play.text_speed);
+        }
         // The game's own mix of its music and its effects.
         let mix = |s: &sb4_settings::Settings| (s.audio.music_volume, s.audio.effects_volume);
         if mix(after) != mix(before) {
             hooks::VOLUMES.set(after.audio.music_volume, after.audio.effects_volume, Instant::now());
         }
+        // The texture pack switched on or off (or, should the settings come to name another
+        // folder, that one): read, and in place at once.
+        let pack = |s: &sb4_settings::Settings| (s.graphics.texture_pack, s.graphics.texture_pack_folder.clone());
+        if pack(after) != pack(before) {
+            load_texture_pack(&after.graphics);
+        }
+        // Dumping started or stopped: at once. Started, every texture in use is decoded again
+        // at the next frame, so the ones on screen are written too.
+        if after.graphics.dump_textures != before.graphics.dump_textures {
+            let dump = after.graphics.dump_textures.then(|| match sb4_hd::dump::Dumper::start(&self.dump_folder) {
+                Ok(dump) => {
+                    eprintln!("Dumping textures to {} ({} files there already)", self.dump_folder.display(), dump.known());
+                    Some(dump)
+                }
+                Err(e) => {
+                    eprintln!("Dumping textures: {} cannot be written to ({e})", self.dump_folder.display());
+                    None
+                }
+            });
+            if !after.graphics.dump_textures {
+                eprintln!("Dumping textures: stopped");
+            }
+            sb4_hw::set_texture_dump(dump.flatten());
+        }
+    }
+
+    fn reload_texture_pack(&self, settings: &sb4_settings::Settings) {
+        load_texture_pack(&settings.graphics);
     }
 
     fn play_sound(&self, samples: &Arc<[f32]>, rate: f32, level: f32) {
@@ -814,6 +982,34 @@ impl sb4_render::MenuHost for MenuHost {
 
     fn before_exit(&self) {
         sb4_hw::finish_saving();
+    }
+
+    fn hush(&self, hushed: bool) {
+        self.sound.hush(hushed);
+    }
+
+    fn fast_forward(&self, speed: u32) {
+        self.sound.set_speed(speed);
+    }
+
+    fn restart(&self) -> i32 {
+        if self.from_launcher.is_some_and(process_runs) {
+            eprintln!("restarting: the launcher starts the game again");
+            return sb4_settings::RESTART_EXIT_CODE;
+        }
+        // Started on its own, or the launcher has been closed since: the same program with
+        // the same options, once more.
+        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn());
+        match started {
+            Ok(_) => {
+                eprintln!("restarting: the game was started again");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: the game could not be started again: {e}");
+                1
+            }
+        }
     }
 }
 
@@ -862,6 +1058,8 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         said_of: Mutex::default(),
         moving: AtomicBool::new(false),
         speaker_dump: Mutex::new(speaker_dump),
+        hushed: AtomicBool::new(false),
+        speed: std::sync::atomic::AtomicU32::new(1),
     });
     let _ = SOUND.set(sound.clone());
     if !silent && sound.output.lock().unwrap().is_none() {
@@ -893,11 +1091,27 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
     Ok(sound)
 }
 
+/// The program's version as a crash report gives it: the package's, and the commit it was
+/// built from when the build knew one.
+fn version() -> String {
+    match option_env!("SB4_COMMIT") {
+        Some(commit) => format!("{} (commit {commit})", env!("CARGO_PKG_VERSION")),
+        None => env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+/// Ends the program over an error: its message, and a crash report of it.
+fn fail(message: String) -> ExitCode {
+    eprintln!("error: {message}");
+    sb4_hw::crash::report_error(&message);
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -915,7 +1129,21 @@ fn main() -> ExitCode {
         },
         None => sb4_settings::Settings::load_or_default(),
     };
+    // From here on a failure leaves a report in `crashes` beside the settings file: a crash,
+    // and an error the program ends itself over (the game's files are not there, the renderer
+    // cannot go on). The guest's memory is added to it once it exists.
+    let settings_file = options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path);
+    sb4_hw::crash::install(
+        sb4_hw::crash::Config {
+            dir: settings_file.with_file_name("crashes"),
+            version: version(),
+            settings: settings.to_toml().unwrap_or_else(|e| format!("(could not be written out: {e})")),
+        },
+        None,
+    );
+    sb4_render::on_failure(sb4_hw::crash::report_error);
     sb4_input::configure(settings.input.clone());
+    text::set_speed(settings.play.text_speed);
     let shown = Arc::new(AtomicU64::new(0));
     if options.scripted() {
         sb4_input::scripted_only();
@@ -962,10 +1190,7 @@ fn main() -> ExitCode {
 
     let disc = match find_disc(options.disc.as_deref(), &settings.game) {
         Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return fail(e),
     };
     if let Some((stage, scenario, _)) = &options.stage {
         if let Err(e) = warp::check_stage(&disc, stage, *scenario) {
@@ -978,28 +1203,24 @@ fn main() -> ExitCode {
     let dol_path = disc.join("sys").join("main.dol");
     let dol = match std::fs::read(&dol_path).map_err(|e| e.to_string()).and_then(|b| Dol::parse(b).map_err(|e| e.to_string())) {
         Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: {}: {e}", dol_path.display());
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return fail(format!("{}: {e}", dol_path.display())),
     };
     if dol.entry != sb4_code::ENTRY_POINT {
-        eprintln!(
-            "error: this executable's entry point {:#010x} does not match the recompiled code ({:#010x}); run `sb4 recompile` again",
+        return fail(format!(
+            "this executable's entry point {:#010x} does not match the recompiled code ({:#010x}); run `sb4 recompile` again",
             dol.entry,
             sb4_code::ENTRY_POINT
-        );
-        return ExitCode::FAILURE;
+        ));
     }
     let (boot_bin, bi2_bin, fst_bin, ios) = match boot::read_boot_files(&disc) {
         Ok(files) => files,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+        // (Why comes first: the launcher shows this line.)
+        Err(e) => return fail(e.to_string()),
     };
 
     let mem = Mem::new();
+    sb4_hw::crash::attach_memory(mem);
+    sb4_hw::crash::crash_on_request();
     for section in &dol.sections {
         mem.write_bytes(section.address, dol.section_bytes(section));
     }
@@ -1009,11 +1230,17 @@ fn main() -> ExitCode {
     install_functions(&sb4_code::FUNCTIONS);
     // Where a crash ends the game: on the window's thread, as every other end.
     let _ = sb4_hw::EXIT.set(sb4_render::exit);
-    let paths = Paths { disc: disc.clone(), nand: nand.clone() };
+    // The save as it was is kept before the game replaces it, in the launcher's folder of
+    // backups: `saves` beside the settings file.
+    let paths = Paths {
+        disc: disc.clone(),
+        nand: nand.clone(),
+        save_backups: Some((settings_file.with_file_name("saves"), "GameData.bin".into())),
+        // The language chosen on the Game page: the game reads it once, as it starts.
+        language: Some(settings.play.language.console_code()),
+    };
     if let Err(e) = sb4_hw::install(mem, GUEST_OS, paths, on_attention) {
-        // Why comes first: the launcher shows this line, and the folders are in the log already.
-        eprintln!("error: {e}");
-        return ExitCode::FAILURE;
+        return fail(e.to_string());
     }
     eprintln!(
         "{} functions, system software version {}, entering guest code at {:#010x}",
@@ -1024,10 +1251,7 @@ fn main() -> ExitCode {
 
     let sound = match start_sound(&options, &settings.audio) {
         Ok(sound) => sound,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return fail(e),
     };
 
     if let Some(seconds) = options.timeout {
@@ -1043,7 +1267,7 @@ fn main() -> ExitCode {
 
     // The picture's shape: `--aspect`, else the settings' choice; "auto" takes the window's.
     // (In a VR headset the game keeps its own 16:9: the window decides that once one is found.)
-    let fixed_aspect = options.aspect.map(|aspect| aspect.max(widescreen::NATIVE_ASPECT)).or(match settings.display.aspect_ratio {
+    let fixed_aspect = options.aspect.map(|aspect| aspect.max(f64::from(sb4_settings::NARROWEST_ASPECT))).or(match settings.display.aspect_ratio {
         sb4_settings::AspectRatio::Auto => None,
         _ => Some(f64::from(settings.display.aspect(1, 1))),
     });
@@ -1051,7 +1275,22 @@ fn main() -> ExitCode {
     // The HD texture pack, when the settings want it and `sb4 build` has made it.
     let hd_pack = if options.headless || !settings.graphics.hd_textures { None } else { find_hd_pack() }.map(|(dir, keys)| (dir, Arc::new(keys)));
     match &hd_pack {
-        Some((dir, keys)) => eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display()),
+        Some((dir, keys)) => {
+            eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display());
+            // The copies for painted mip levels are asked for with SB4_PAINTED_HD and made with
+            // it: said once when the game and the pack were not of one mind about them.
+            match (sb4_hd::painted_switch(), sb4_hd::has_painted_copies(dir)) {
+                (true, false) => eprintln!(
+                    "HD texture pack: SB4_PAINTED_HD is set, but this pack was built without copies for painted mip levels \
+                     (build it with SB4_PAINTED_HD set as well); textures with painted levels keep the game's own"
+                ),
+                (false, true) => eprintln!(
+                    "HD texture pack: this pack has copies for painted mip levels, which are shown only with SB4_PAINTED_HD set; \
+                     without it textures with painted levels keep the game's own"
+                ),
+                _ => {}
+            }
+        }
         None if settings.graphics.hd_textures && !options.headless => {
             eprintln!("HD texture pack: none built (run `sb4 build` or `sb4 hd-pack`); showing the game's own textures")
         }
@@ -1060,6 +1299,7 @@ fn main() -> ExitCode {
 
     // The player's own texture pack (in the Dolphin emulator's format), when the settings name
     // one: its pictures come before the HD pack's copies.
+    let mut texture_pack_files = None;
     let texture_pack = if options.headless || !settings.graphics.texture_pack {
         None
     } else {
@@ -1072,6 +1312,8 @@ fn main() -> ExitCode {
                 let pack = sb4_hd::community::Pack::scan(folder);
                 let twice = if pack.duplicates > 0 { format!(" ({} more files have a name another file has, and are left out)", pack.duplicates) } else { String::new() };
                 eprintln!("Texture pack: {} textures in {}{twice}", pack.len(), folder.display());
+                texture_pack_files = Some(pack.len());
+                sb4_render::texture_pack_counted(folder, pack.len());
                 (!pack.is_empty()).then(|| Arc::new(pack))
             }
         }
@@ -1101,8 +1343,17 @@ fn main() -> ExitCode {
             title: "Starship".into(),
             settings: sb4_render::Settings {
                 aspect: fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT),
-                scale: options.scale.unwrap_or(settings.graphics.internal_scale),
-                vsync: options.render.vsync || settings.graphics.vsync,
+                scale: options.scale.unwrap_or(settings.graphics.internal().0),
+                lines: if options.scale.is_some() { None } else { settings.graphics.internal().1 },
+                vsync: if options.render.vsync.on() { options.render.vsync } else { settings.graphics.vsync },
+                post_aa: settings.graphics.post_aa,
+                sharpen: settings.graphics.sharpening as f32 / 100.0,
+                line_blend: settings.graphics.console_line_blend,
+                gpu: settings.graphics.gpu.clone(),
+                reflex: settings.graphics.reflex,
+                upscaler: settings.graphics.upscaler,
+                upscale_quality: settings.graphics.upscale_quality,
+                kits: kits_dir(),
                 anisotropy: settings.graphics.anisotropy,
                 texture_filter: settings.graphics.texture_filter,
                 msaa: settings.graphics.msaa,
@@ -1137,17 +1388,28 @@ fn main() -> ExitCode {
             settings_file: Some(options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
             hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
             hd_pack_built: hd_pack.is_some() || hd_pack_dir().is_some(),
-            // A folder with nothing in it counts none, which the menu says.
-            texture_pack_files: (settings.graphics.texture_pack && settings.graphics.texture_pack_folder.is_some())
-                .then(|| texture_pack.as_ref().map_or(0, |pack| pack.len())),
-            menu_host: Some(sb4_render::MenuHostRef(Arc::new(MenuHost { sound }))),
+            texture_pack_files,
+            menu_host: Some(sb4_render::MenuHostRef(Arc::new(MenuHost {
+                sound,
+                from_launcher: options.from_launcher,
+                dump_folder: sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
+            }))),
+            hdr_calibration: options.hdr_calibration,
         };
         match sb4_render::create(render_options) {
+            // Only the HDR calibration: a black picture sixty times a second for the settings
+            // menu to be drawn over, until the calibration is closed, which ends the program.
+            Ok((display, sink)) if options.hdr_calibration => {
+                sb4_render::show_black(sink);
+                display.run();
+            }
             Ok((display, mut sink)) => {
                 // The game's button pictures become those of the controller in use.
                 let pack = hd_pack.as_ref().map(|(dir, _)| dir.clone());
                 if options.replay.is_none() {
                     sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(disc.join("files"), pack)));
+                    // And the text that speaks of the Wii Remote, that of the controller.
+                    messages::start(disc.join("files"));
                 }
                 if let Some((_, keys)) = hd_pack {
                     sb4_hw::set_hd_pack(Some(keys));
@@ -1164,10 +1426,7 @@ fn main() -> ExitCode {
                 }
                 Some(display)
             }
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
+            Err(e) => return fail(e),
         }
     };
 

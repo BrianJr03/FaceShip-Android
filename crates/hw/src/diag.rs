@@ -1,6 +1,7 @@
 //! Diagnostics: leveled logging and guest stack traces.
 
 use sb4_runtime::{Cpu, Mem};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// 0 = quiet, 1 = notable events, 2 = every hardware register and service call.
@@ -64,12 +65,19 @@ fn stack_trace(mem: Mem, mut sp: u32) -> Vec<u32> {
 
 /// Lists every guest thread the OS knows about, with where each one is suspended.
 pub fn dump_threads(mem: Mem) {
+    let mut text = String::new();
+    write_threads(&mut text, mem);
+    eprint!("{text}");
+}
+
+/// [`dump_threads`], as text.
+pub fn write_threads(out: &mut String, mem: Mem) {
     // The OS keeps its active-thread list head and the current thread in low memory.
     const ACTIVE_HEAD: u32 = 0x8000_00DC;
     const CURRENT: u32 = 0x8000_00E4;
     let current = mem.r32(CURRENT);
     let mut thread = mem.r32(ACTIVE_HEAD);
-    eprintln!("  guest threads (current {current:08x}):");
+    let _ = writeln!(out, "  guest threads (current {current:08x}):");
     for _ in 0..64 {
         if thread < 0x8000_0000 || !Mem::is_ram(thread, 0x318) {
             break;
@@ -85,24 +93,28 @@ pub fn dump_threads(mem: Mem) {
         let waiting_on = mem.r32(thread + 0x2DC);
         let trace: Vec<String> =
             stack_trace(mem, mem.r32(thread + 4)).iter().map(|a| format!("{a:08x}")).collect();
-        eprintln!(
-            "    {thread:08x} {state:<8} priority {priority:<2} queue {waiting_on:08x}  stack: {}",
-            trace.join(" < ")
-        );
+        let _ = writeln!(out, "    {thread:08x} {state:<8} priority {priority:<2} queue {waiting_on:08x}  stack: {}", trace.join(" < "));
         thread = mem.r32(thread + 0x2FC);
     }
 }
 
 pub fn dump_cpu(cpu: &Cpu) {
-    eprintln!("  lr {:08x}  ctr {:08x}  msr {:08x}  cr {:08x}", cpu.lr, cpu.ctr, cpu.msr, cpu.get_cr());
+    let mut text = String::new();
+    write_cpu(&mut text, cpu);
+    eprint!("{text}");
+}
+
+/// [`dump_cpu`], as text: the registers, the guest call stack and the guest's threads.
+pub fn write_cpu(out: &mut String, cpu: &Cpu) {
+    let _ = writeln!(out, "  lr {:08x}  ctr {:08x}  msr {:08x}  cr {:08x}", cpu.lr, cpu.ctr, cpu.msr, cpu.get_cr());
     for row in 0..8 {
         let regs: Vec<String> =
             (0..4).map(|i| format!("r{:<2} {:08x}", row * 4 + i, cpu.r[row * 4 + i])).collect();
-        eprintln!("  {}", regs.join("  "));
+        let _ = writeln!(out, "  {}", regs.join("  "));
     }
     let trace: Vec<String> = guest_backtrace(cpu).iter().map(|a| format!("{a:08x}")).collect();
-    eprintln!("  guest call stack: {}", trace.join(" < "));
-    dump_threads(cpu.mem);
+    let _ = writeln!(out, "  guest call stack: {}", trace.join(" < "));
+    write_threads(out, cpu.mem);
 }
 
 /// Reports a crash caused by a guest access outside the console's memory (the address space

@@ -102,21 +102,79 @@ fn load_look(state: &State) -> Option<ThemeAssets> {
 /// Why the launcher cannot open yet, in words for a system message box.
 fn startup_problem(state: &State, found: Option<&ThemeAssets>) -> String {
     const NEEDS: &str = "This launcher draws everything on screen from your game's own files, so it needs \
-        your extracted game folder (the one that holds 'files' and 'sys') before it can open.";
+        your extracted game folder (the one that holds 'files' and 'sys') before it can open, or \
+        your disc image to extract that folder from.";
     match (&state.settings.game.extracted_dir, found) {
-        (None, _) => format!("{NEEDS}\n\nChoose that folder now?"),
+        (None, _) => NEEDS.to_string(),
         (Some(dir), None) => format!(
-            "{}\n\n{}\n\n{NEEDS}\n\nChoose another folder?",
+            "{}\n\n{}\n\n{NEEDS}",
             dir.display(),
             state.checks.extracted_dir.message()
         ),
         (Some(dir), Some(assets)) => format!(
             "{}\n\nThe game's font and button art could not be read from this folder, and the \
-             launcher has nothing else to draw with.\n\n{}\n\nChoose another folder?",
+             launcher has nothing else to draw with.\n\n{}",
             dir.display(),
             assets.notes.join("\n")
         ),
     }
+}
+
+/// The first start's way in with only a disc image: asks for the image (and its key file, where
+/// it keeps the game encrypted), extracts the game into a new folder beside the launcher, and
+/// makes that the game folder. `Ok(false)` when the player backed out.
+fn extract_at_start(state: &mut State) -> Result<bool, String> {
+    let Some(image) = rfd::FileDialog::new()
+        .set_title("Choose your disc image")
+        .add_filter("Disc images", &["wbfs", "iso", "rvz", "wia", "ciso"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+    else {
+        return Ok(false);
+    };
+    let header = crate::gamefiles::read_disc_header(&image)?;
+    if header.id != sb4_settings::GAME_ID {
+        return Err(format!("{}\n\nThis image is {}, not Super Mario Galaxy 2 ({}).", image.display(), header.id, sb4_settings::GAME_ID));
+    }
+    let key = if crate::extract::needs_key(&image)? {
+        let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
+        let picked = chosen.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Choose the common key file for this disc image")
+                .add_filter("Key files", &["bin", "key", "txt"])
+                .add_filter("All files", &["*"])
+                .pick_file()
+        });
+        let Some(key) = picked else { return Ok(false) };
+        Some(key)
+    } else {
+        None
+    };
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .ok_or("The launcher's own folder can't be told.")?;
+    let dest = crate::extract::destination(&dir);
+    let go = rfd::MessageDialog::new()
+        .set_title(WINDOW_TITLE)
+        .set_level(rfd::MessageLevel::Info)
+        .set_description(format!(
+            "The launcher will copy the game out of\n{}\ninto\n{}\n(about 1.3 GB).\n\nThis takes up to a minute, with nothing on screen; the launcher opens when it is done.",
+            image.display(),
+            dest.display()
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show();
+    if go != rfd::MessageDialogResult::Ok {
+        return Ok(false);
+    }
+    crate::extract::run(&image, key.as_deref(), &dest, |_, _| true)?;
+    state.set_path(PathTarget::DiscImage, Some(image));
+    if let Some(key) = key {
+        state.set_path(PathTarget::CommonKey, Some(key));
+    }
+    state.set_path(PathTarget::ExtractedDir, Some(dest));
+    Ok(true)
 }
 
 /// Gets a usable look before any window exists. Asks for the game folder with the operating
@@ -137,23 +195,41 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
         if !interactive {
             return Err(problem);
         }
+        // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
+        // is which.
         let answer = rfd::MessageDialog::new()
             .set_title(WINDOW_TITLE)
             .set_level(rfd::MessageLevel::Info)
-            .set_description(problem)
-            .set_buttons(rfd::MessageButtons::OkCancel)
+            .set_description(format!(
+                "{problem}\n\nYes: choose the extracted game folder.\nNo: choose your disc image (.wbfs, .iso, .rvz or .wia) for the launcher to extract.\nCancel: close."
+            ))
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
-        if answer != rfd::MessageDialogResult::Ok {
-            return Ok(None);
+        match answer {
+            rfd::MessageDialogResult::Yes => {
+                let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose your extracted game folder")
+                    .pick_folder()
+                else {
+                    continue;
+                };
+                state.set_path(PathTarget::ExtractedDir, Some(folder));
+                picked = true;
+            }
+            rfd::MessageDialogResult::No => match extract_at_start(state) {
+                Ok(true) => picked = true,
+                Ok(false) => {}
+                Err(why) => {
+                    rfd::MessageDialog::new()
+                        .set_title(WINDOW_TITLE)
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_description(format!("Couldn't extract the game.\n\n{why}"))
+                        .set_buttons(rfd::MessageButtons::Ok)
+                        .show();
+                }
+            },
+            _ => return Ok(None),
         }
-        let Some(folder) = rfd::FileDialog::new()
-            .set_title("Choose your extracted game folder")
-            .pick_folder()
-        else {
-            return Ok(None);
-        };
-        state.set_path(PathTarget::ExtractedDir, Some(folder));
-        picked = true;
     }
 }
 
@@ -288,6 +364,9 @@ pub struct LauncherApp {
     shuffle_failed: u32,
     /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
+    /// When the game that is running (or last ran) was started: a crash report written since
+    /// is its own.
+    game_started: std::time::SystemTime,
     frame: u64,
     next_check: f64,
     screenshot_requested: bool,
@@ -307,6 +386,17 @@ impl LauncherApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         round_window(cc);
         state.game_running = options.pretend_running;
+        // The graphics cards the game can be told to draw with: the ones Vulkan lists here, but
+        // not a driver that draws on the processor (the game passes over those).
+        if let Some(render) = &cc.wgpu_render_state {
+            for adapter in render.available_adapters.iter() {
+                let info = adapter.get_info();
+                let card = info.device_type != eframe::wgpu::DeviceType::Cpu;
+                if info.backend == eframe::wgpu::Backend::Vulkan && card && !state.gpus.contains(&info.name) {
+                    state.gpus.push(info.name);
+                }
+            }
+        }
         if let Some(name) = &options.pretend_update {
             crate::updates::pretend(&mut state.updates, name);
         }
@@ -348,6 +438,7 @@ impl LauncherApp {
             next_shuffle: 0.0,
             shuffle_failed: 0,
             child: None,
+            game_started: std::time::SystemTime::now(),
             frame: 0,
             next_check: 0.0,
             screenshot_requested: false,
@@ -500,6 +591,7 @@ impl LauncherApp {
             self.next_check = now + 2.0;
             self.state.refresh_checks();
         }
+        self.state.poll_extraction(now);
 
         // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
@@ -507,17 +599,31 @@ impl LauncherApp {
             if !matches!(ended, Ok(None)) {
                 self.child = None;
                 self.state.game_running = false;
+                // Restart Game, chosen in the game's settings menu: started again from here,
+                // the launcher staying behind it as it was.
+                let restart = matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
+                if restart {
+                    self.play(now);
+                    if self.child.is_some() {
+                        return;
+                    }
+                }
                 self.state.screen_changed = now;
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
+                // It could not be started again: what `play` said about that stands.
+                if restart {
+                    return;
+                }
                 // Closing the game's window ends it with 0; anything else is a failure, which
                 // would otherwise only show in the log.
                 if let Ok(Some(status)) = ended
                     && !status.success()
                 {
                     let log = game_log_path(&self.state.settings_path);
+                    let report = crash_report_since(&crash_reports_dir(&self.state.settings_path), self.game_started);
                     self.state
-                        .show_modal("The game stopped", game_failure_lines(&log, status));
+                        .show_modal("The game stopped", game_failure_lines(&log, status, report.as_deref()));
                 }
             }
         }
@@ -525,6 +631,12 @@ impl LauncherApp {
 
     /// Saves the settings and starts the game, or explains what is missing.
     fn play(&mut self, now: f64) {
+        self.start_game(now, false);
+    }
+
+    /// Starts the game; with `calibrate`, only to show the HDR calibration on the game's own
+    /// screen (the launcher's window is not HDR), after which it ends by itself.
+    fn start_game(&mut self, now: f64, calibrate: bool) {
         // One game at a time: Play while it runs brings it to the front instead.
         if self.child.is_some() {
             self.state.want_play = false;
@@ -545,7 +657,15 @@ impl LauncherApp {
             return;
         }
         let mut command = Command::new(&exe);
-        command.arg("--settings").arg(&self.state.settings_path);
+        // Whole, since the game starts in its own folder: it finds the same settings file, and
+        // the same dump folder beside it, as the launcher shows.
+        let settings = std::path::absolute(&self.state.settings_path).unwrap_or_else(|_| self.state.settings_path.clone());
+        command.arg("--settings").arg(settings);
+        // The game leaves Restart Game to the launcher: it ends, and is started again here.
+        command.arg(sb4_settings::FROM_LAUNCHER).arg(std::process::id().to_string());
+        if calibrate {
+            command.arg("--hdr-calibration");
+        }
         if let Some(dir) = exe.parent() {
             command.current_dir(dir);
         }
@@ -570,6 +690,7 @@ impl LauncherApp {
                 }
                 // The launcher never closes itself: it waits behind the game, saying so.
                 self.child = Some(child);
+                self.game_started = std::time::SystemTime::now();
                 self.state.game_running = true;
                 self.state.screen_changed = now;
             }
@@ -587,12 +708,19 @@ impl LauncherApp {
             self.state.show_toast("Close the game first, then restart the launcher.", now);
             return;
         }
+        if self.state.extraction.is_some() {
+            self.state.show_toast("The game is being extracted: restart the launcher when it is done.", now);
+            return;
+        }
         // What is being changed is kept for the next one.
         let _ = self.state.save();
         let exe = self.state.updates.exe.clone();
         // In the same working folder, which a path among the arguments may start from.
         let mut command = Command::new(&exe);
-        command.args(std::env::args_os().skip(1));
+        command.args(whole_paths(std::env::args_os().skip(1)));
+        if let Some(dir) = exe.parent() {
+            command.current_dir(dir);
+        }
         match command.spawn() {
             Ok(_) => {
                 self.state.updates.quit_confirmed = true;
@@ -953,9 +1081,33 @@ fn game_log_path(settings_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("game.log"))
 }
 
+/// Where the game keeps its crash reports: `crashes` beside the settings.
+fn crash_reports_dir(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("crashes")
+}
+
+/// The newest crash report (`crash-<date>-<time>.txt`) in `dir` written since `since`: the one
+/// the game that just stopped left, if it left one.
+fn crash_report_since(dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
+    // A little before: the clock a file's time is taken from can lag the one read here.
+    let since = since.checked_sub(std::time::Duration::from_secs(2)).unwrap_or(since);
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("crash-") && name.ends_with(".txt")
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .filter(|(written, _)| *written >= since)
+        .max()
+        .map(|(_, path)| path)
+}
+
 /// What to show when the game ends with a failure: its error lines (or, without any, its last
-/// lines), the exit code, and where the full log is.
-fn game_failure_lines(log: &Path, status: std::process::ExitStatus) -> Vec<String> {
+/// lines), the exit code, the crash report it left (if it left one) and where the full log is.
+fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Option<&Path>) -> Vec<String> {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
     let mut shown = Vec::new();
@@ -980,8 +1132,45 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus) -> Vec<Strin
         Some(code) => shown.push(format!("Exit code {code}")),
         None => shown.push("The game was stopped".into()),
     }
+    if let Some(report) = report {
+        shown.push(format!("Crash report: {}", report.display()));
+    }
     shown.push(format!("Full log: {}", log.display()));
     shown
+}
+
+/// The options of a run with a window (see `main.rs`) that take a value, and whether that
+/// value names a file or folder: a restarted launcher, started in its own folder, would
+/// otherwise look for it there.
+const VALUE_OPTIONS: [(&str, bool); 11] = [
+    ("--settings", true),
+    ("--screenshot", true),
+    ("--nand", true),
+    ("--dolphin", true),
+    ("--import-save", true),
+    ("--page", false),
+    ("--updates-state", false),
+    ("--open-list", false),
+    ("--save-list", false),
+    ("--size", false),
+    ("--pointer", false),
+];
+
+/// The launcher's own arguments, for the one that takes its place, read as `main.rs` reads
+/// them (an option's value is the argument after it, whatever it says): the files and folders
+/// among the values made whole, so it finds the same settings file, saves and folders.
+fn whole_paths(mut args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::new();
+    while let Some(arg) = args.next() {
+        let takes = VALUE_OPTIONS.iter().find(|(name, _)| arg == *name).map(|&(_, path)| path);
+        out.push(arg);
+        if let Some(path) = takes
+            && let Some(value) = args.next()
+        {
+            out.push(if path { std::path::absolute(&value).map_or(value, PathBuf::into_os_string) } else { value });
+        }
+    }
+    out
 }
 
 /// The blue line around the window, while it is not maximised. On Windows 11 the corners are
@@ -1194,6 +1383,9 @@ impl eframe::App for LauncherApp {
         if self.state.want_play {
             self.play(now);
         }
+        if std::mem::take(&mut self.state.calibrate_hdr) {
+            self.start_game(now, true);
+        }
         if std::mem::take(&mut self.state.want_show_game) {
             self.show_game(now);
         }
@@ -1249,7 +1441,7 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::ExitStatusExt;
-            let lines = |code: u32| game_failure_lines(Path::new("no-such.log"), std::process::ExitStatus::from_raw(code)).join(" ");
+            let lines = |code: u32| game_failure_lines(Path::new("no-such.log"), std::process::ExitStatus::from_raw(code), None).join(" ");
             assert!(lines(0xC000_0135).contains("Exit code 0xC0000135"), "{}", lines(0xC000_0135));
             assert!(lines(1).contains("Exit code 1 "), "{}", lines(1));
         }
@@ -1300,5 +1492,65 @@ mod tests {
         assert!(look.icon().is_some());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_game_that_stopped_names_its_own_crash_report() {
+        let dir = std::env::temp_dir().join(format!("sb4-launcher-crashes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let crashes = dir.join("crashes");
+        std::fs::create_dir_all(&crashes).unwrap();
+        assert_eq!(crash_reports_dir(&dir.join("settings.toml")), crashes);
+        let hour = std::time::Duration::from_secs(3600);
+        let now = std::time::SystemTime::now();
+        // No folder, or nothing in it: no report.
+        assert_eq!(crash_report_since(&dir.join("none"), now), None);
+        assert_eq!(crash_report_since(&crashes, now), None);
+        // A report left by an earlier game, and files that are not reports.
+        let old = crashes.join("crash-20261213-090000.txt");
+        std::fs::write(&old, "old").unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(now - hour).unwrap();
+        std::fs::write(crashes.join("notes.txt"), "mine").unwrap();
+        std::fs::write(crashes.join("crash-20261214-100000.log"), "not a report").unwrap();
+        assert_eq!(crash_report_since(&crashes, now), None, "an earlier game's report is not this one's");
+        // The game started a minute ago and has just left one.
+        let new = crashes.join("crash-20261214-100000.txt");
+        std::fs::write(&new, "new").unwrap();
+        assert_eq!(crash_report_since(&crashes, now - std::time::Duration::from_secs(60)), Some(new.clone()));
+        assert_eq!(crash_report_since(&crashes, now - 2 * hour), Some(new.clone()), "the newest of those since");
+
+        // The message: the error lines, the exit code, the report, the log.
+        let log = dir.join("game.log");
+        std::fs::write(&log, "sound on Speakers\nerror: rendering: device lost\n").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            let status = std::process::ExitStatus::from_raw(101);
+            let lines = game_failure_lines(&log, status, Some(&new));
+            assert_eq!(lines, [
+                "error: rendering: device lost".to_string(),
+                "Exit code 101".to_string(),
+                format!("Crash report: {}", new.display()),
+                format!("Full log: {}", log.display()),
+            ]);
+            let lines = game_failure_lines(&log, status, None);
+            assert!(!lines.iter().any(|l| l.starts_with("Crash report")), "{lines:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restarted_launcher_is_given_whole_paths() {
+        let whole = |path: &str| std::path::absolute(path).unwrap().into_os_string();
+        let args = ["--settings", "rel\\settings.toml", "--play", "--dolphin", "Dolphin Emulator", "--page", "music"].map(std::ffi::OsString::from);
+        let out = whole_paths(args.clone().into_iter());
+        assert_eq!(out, [args[0].clone(), whole("rel\\settings.toml"), args[2].clone(), args[3].clone(), whole("Dolphin Emulator"), args[5].clone(), args[6].clone()]);
+        // A value is the argument after its option, whatever it says, as `main.rs` reads it.
+        let args = ["--screenshot", "--settings", "--play", "--page", "--nand"].map(std::ffi::OsString::from);
+        let out = whole_paths(args.clone().into_iter());
+        assert_eq!(out, [args[0].clone(), whole("--settings"), args[2].clone(), args[3].clone(), args[4].clone()]);
+        // An option left without its value is passed on as it is.
+        let args = ["--play", "--nand"].map(std::ffi::OsString::from);
+        assert_eq!(whole_paths(args.clone().into_iter()), args);
     }
 }
