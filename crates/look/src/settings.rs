@@ -1049,31 +1049,25 @@ impl Pages<'_> {
             percent,
             true,
         );
-        if host.running.is_some() {
-            // The game mixes its music and effects together before they reach the PC.
-            rows.note(
+        // The launcher's alone: in the game its own sound is the test, every volume acting
+        // on it at once.
+        if host.running.is_none() {
+            let control = rows.labeled(ui, cx, "Test effects", true);
+            let pressed = rows.keys().is_some_and(|k| k.select);
+            let test = Rect::from_min_size(control.min, vec2(190.0 * s, control.height()));
+            let has_sounds = cx.theme.sounds.count() > 0;
+            if widgets::button(
                 ui,
                 cx,
-                "Music and effects volume are the launcher's: the game mixes its own together.",
-                color::FAINT,
-            );
-        }
-
-        let control = rows.labeled(ui, cx, "Test effects", true);
-        let pressed = rows.keys().is_some_and(|k| k.select);
-        let test = Rect::from_min_size(control.min, vec2(190.0 * s, control.height()));
-        let has_sounds = cx.theme.sounds.count() > 0;
-        if widgets::button(
-            ui,
-            cx,
-            test,
-            Id::new("test_sfx"),
-            "Play a Sound",
-            Kind::Normal,
-            has_sounds,
-        ) || (pressed && has_sounds)
-        {
-            cx.sfx(Sfx::Play);
+                test,
+                Id::new("test_sfx"),
+                "Play a Sound",
+                Kind::Normal,
+                has_sounds,
+            ) || (pressed && has_sounds)
+            {
+                cx.sfx(Sfx::Play);
+            }
         }
 
         rows.space(8.0);

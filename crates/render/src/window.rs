@@ -218,6 +218,18 @@ const MENU_SAVE_AGAIN: Duration = Duration::from_secs(1);
 /// How often the menu asks how the sound is doing while it is open.
 const MENU_STATUS: Duration = Duration::from_millis(250);
 
+/// The menu's interface sounds, played by the program around the window over the game's own
+/// sound; unheard without one.
+struct MenuSounds<'a>(Option<&'a dyn crate::MenuHost>);
+
+impl sb4_look::ui::Sounds for MenuSounds<'_> {
+    fn play(&self, sound: &sb4_look::assets::Sound, level: f32) {
+        if let Some(host) = self.0 {
+            host.play_sound(&sound.samples, sound.rate, level);
+        }
+    }
+}
+
 impl Menu {
     fn new(options: &Options, in_vr: bool, max_texture_side: usize, refresh_rate: Option<u32>) -> Menu {
         let file = options.settings_file.clone();
@@ -337,6 +349,7 @@ impl Menu {
             pad,
             audio_devices: &self.audio_devices,
             audio_status: (self.audio_status.0, &self.audio_status.1),
+            sounds: &MenuSounds(self.host.as_deref()),
         };
         let update = self.menu.update(nav, now, &world);
         if let Some(frame) = update.frame {

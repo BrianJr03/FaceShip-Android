@@ -19,7 +19,7 @@ use sb4_look::monitors::Monitor;
 use sb4_look::page::{self, Popup};
 use sb4_look::settings::{self, Capture, Focus, Host, Pages, Tab, VrHost};
 use sb4_look::ui::theme::Theme;
-use sb4_look::ui::{Cx, NavInput, Silent, fade, interface_scale};
+use sb4_look::ui::{Cx, NavInput, Sounds, fade, interface_scale};
 use sb4_settings::{FramerateCap, GamepadBind, InputBind, Settings};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -191,6 +191,8 @@ pub struct World<'a> {
     /// The sound output devices by name, and the output's state: open or not, in words.
     pub audio_devices: &'a [String],
     pub audio_status: (bool, &'a str),
+    /// Where the screen's interface sounds go.
+    pub sounds: &'a dyn Sounds,
 }
 
 /// The mouse, from the window, in the screen's points.
@@ -689,6 +691,7 @@ impl SettingsMenu {
                 },
                 in_headset: running.in_headset,
                 recenter: &recenter,
+                sounds: world.sounds,
             };
             let events = std::mem::take(events);
             run_egui(ctx, events, textures, time, *max_texture_side, world.shape, |ctx| back = draw_screen(ctx, &scene, settings, screen))
@@ -756,19 +759,20 @@ struct Scene<'a> {
     host: Host<'a>,
     in_headset: bool,
     recenter: &'a Cell<bool>,
+    sounds: &'a dyn Sounds,
 }
 
 /// One frame of the menu: the launcher's settings screen over the darkened game, laid out as
 /// in the launcher's window (below where its title strip is), with the button hints at the
 /// foot. Returns true when the player went back out of it.
 fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, screen: &mut ScreenState) -> bool {
-    let Scene { theme, time, tabs, host, in_headset, recenter, .. } = scene;
+    let Scene { theme, time, tabs, host, in_headset, recenter, sounds, .. } = scene;
     let rect = ctx.screen_rect();
     let s = interface_scale(rect);
     // While a prompt waits for a key or button, nothing else hears the keys; while a list is
     // open, it has them.
     let nav = if screen.capture.is_some() { NavInput::default() } else { scene.keys };
-    let cx = Cx { theme, sounds: &Silent, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
+    let cx = Cx { theme, sounds: *sounds, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
     let screen_nav = if screen.popup.is_some() { NavInput::default() } else { nav };
     let mode_note = match (settings.vr.enabled, *in_headset) {
         (true, false) => Some("VR mode comes on the next time the game starts."),
@@ -829,12 +833,13 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
 mod tests {
     use super::*;
     use sb4_look::monitors::Mode;
+    use sb4_look::ui::Silent;
     use sb4_settings::{Action, Key, PadButton, ScreenCurve, VR_SCREEN_WIDTH, VrSettings, VrTheme};
 
     const SHAPE: Shape = Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.5 };
 
     fn world(current: &Settings) -> World<'_> {
-        World { current, shape: SHAPE, held: &[], pad: None, audio_devices: &[], audio_status: (false, "No sound in this test"), }
+        World { current, shape: SHAPE, held: &[], pad: None, audio_devices: &[], audio_status: (false, "No sound in this test"), sounds: &Silent }
     }
 
     /// One monitor, whatever this machine has.
@@ -996,6 +1001,67 @@ mod tests {
             press(&mut menu, LEFT, &mut at, &current);
         }
         assert_eq!(menu.settings.audio.master_volume, 0.0);
+    }
+
+    /// Interface sounds as they would be played: which, and how loud.
+    #[derive(Default)]
+    struct Heard(std::cell::RefCell<Vec<(String, f32)>>);
+
+    impl Sounds for Heard {
+        fn play(&self, sound: &sb4_look::assets::Sound, level: f32) {
+            self.0.borrow_mut().push((sound.source.clone(), level));
+        }
+    }
+
+    #[test]
+    fn moving_selecting_and_going_back_make_the_launchers_sounds_at_its_levels() {
+        let mut menu = menu(false, "sounds");
+        let current = Settings::default();
+        let heard = Heard::default();
+        let mut at = Instant::now();
+        let mut press = |menu: &mut SettingsMenu, nav: Nav| {
+            for nav in [nav, NONE] {
+                menu.update(nav, at, &World { sounds: &heard, ..world(&current) });
+                at += Duration::from_millis(20);
+            }
+        };
+        menu.toggle(&current);
+        press(&mut menu, NONE);
+        assert!(heard.0.borrow().is_empty(), "opening it and drawing it make no sound");
+        // Down the menu of pages, into a page, back out of it, and out of the menu.
+        press(&mut menu, DOWN);
+        press(&mut menu, ACCEPT);
+        press(&mut menu, BACK);
+        press(&mut menu, BACK);
+        assert!(!menu.is_open());
+        let Look::Ready(theme) = &menu.look else { unreachable!() };
+        let source = |s: &Option<sb4_look::assets::Sound>| s.as_ref().expect("the test game has the four sounds").source.clone();
+        assert_eq!(
+            *heard.0.borrow(),
+            [(source(&theme.sounds.hover), 0.16), (source(&theme.sounds.select), 0.32), (source(&theme.sounds.back), 0.32)],
+            "the launcher's sound for each, at the launcher's level"
+        );
+    }
+
+    #[test]
+    fn the_audio_page_has_no_sound_test_in_the_game() {
+        let mut menu = menu(false, "audio-rows");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        menu.start_on(Tab::Audio);
+        open(&mut menu, &mut at, &current);
+        press(&mut menu, RIGHT, &mut at, &current);
+        // Master, music and effects volume, the output device, the launcher's music and the
+        // page's reset: the launcher's fourth row, "Test effects" with its "Play a Sound"
+        // button, is the launcher's alone.
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row_count), (Tab::Audio, Focus::Panel, 6));
+        // Three rows down from the master volume is the output device, where the launcher has
+        // the test: selecting it opens the list of devices.
+        for _ in 0..3 {
+            press(&mut menu, DOWN, &mut at, &current);
+        }
+        press(&mut menu, ACCEPT, &mut at, &current);
+        assert!(menu.screen.popup.is_some(), "the fourth row is the output device");
     }
 
     #[test]
