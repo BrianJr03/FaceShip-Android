@@ -13,7 +13,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Hresult = i32;
 type Handle = *mut c_void;
@@ -84,6 +84,8 @@ const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
 const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 2;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const SPEAKER_FRONT_LEFT_RIGHT: u32 = 3;
+/// How often a playing stream looks whether the sound belongs on another device.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// The stream's buffer, in 100 ns units.
 const BUFFER_DURATION: i64 = 200_000;
 
@@ -151,6 +153,7 @@ mod slot {
     pub const COLLECTION_ITEM: usize = 4;
     pub const DEVICE_ACTIVATE: usize = 3;
     pub const DEVICE_OPEN_PROPERTY_STORE: usize = 4;
+    pub const DEVICE_GET_ID: usize = 5;
     pub const STORE_GET_VALUE: usize = 5;
     pub const CLIENT_INITIALIZE: usize = 3;
     pub const CLIENT_GET_BUFFER_SIZE: usize = 4;
@@ -217,6 +220,32 @@ unsafe fn find_device(enumerator: &Com, wanted: &str) -> Option<Com> {
     active_devices(enumerator).into_iter().find(|(_, name)| name.as_deref() == Some(wanted)).map(|(device, _)| device)
 }
 
+/// The device to play on: the one called `wanted` if it is there, else (or with no name) the
+/// system's default one.
+unsafe fn choose_device(enumerator: &Com, wanted: &str) -> Result<Com, String> {
+    let named = if wanted.is_empty() { None } else { find_device(enumerator, wanted) };
+    if let Some(device) = named {
+        return Ok(device);
+    }
+    let default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> Hresult = enumerator.slot(slot::GET_DEFAULT_AUDIO_ENDPOINT);
+    let mut device = Com(null_mut());
+    check(default(enumerator.0, E_RENDER, E_CONSOLE, &mut device.0), "finding the default output device")?;
+    Ok(device)
+}
+
+/// What the system knows the device by, whatever its name.
+unsafe fn device_id(device: &Com) -> Option<String> {
+    let get: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> Hresult = device.slot(slot::DEVICE_GET_ID);
+    let mut text: *mut u16 = null_mut();
+    if get(device.0, &mut text) < 0 || text.is_null() {
+        return None;
+    }
+    let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+    let id = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+    CoTaskMemFree(text as *mut c_void);
+    Some(id)
+}
+
 /// The names of the active output devices, in the system's order, each once. Asked on a
 /// thread of its own, so the caller's COM state does not matter.
 pub fn devices() -> Vec<String> {
@@ -250,6 +279,12 @@ struct Stream {
     rate: u32,
     buffer_frames: u32,
     name: String,
+    /// For telling when the sound belongs on another device (see [`Stream::moved`]): what the
+    /// system knows this one by, and the name it was opened for (none, when the one asked for
+    /// did not take the sound: it is not gone back to).
+    enumerator: Com,
+    id: Option<String>,
+    wanted: String,
 }
 
 impl Drop for Stream {
@@ -264,27 +299,43 @@ impl Drop for Stream {
 
 enum Ended {
     Stopped,
+    /// The sound belongs on another device now.
+    Moved,
     Lost(String),
 }
 
 impl Stream {
+    /// Opens the device called `wanted`, or the default one where that is not there or does not
+    /// take the sound.
     unsafe fn open(wanted: &str) -> Result<Stream, String> {
+        match Stream::open_on(wanted) {
+            Err(e) if !wanted.is_empty() => {
+                eprintln!("[audio] {wanted}: {e}; trying the default device");
+                Stream::open_on("")
+            }
+            opened => opened,
+        }
+    }
+
+    /// Whether the sound belongs on another device than this one: another was made the system's
+    /// default, or the one asked for is back.
+    unsafe fn moved(&self) -> bool {
+        // On the device asked for by name there is nothing to look for.
+        if !self.wanted.is_empty() && self.wanted == self.name {
+            return false;
+        }
+        let now = choose_device(&self.enumerator, &self.wanted).ok().and_then(|device| device_id(&device));
+        now.is_some() && self.id.is_some() && now != self.id
+    }
+
+    unsafe fn open_on(wanted: &str) -> Result<Stream, String> {
         let mut enumerator = Com(null_mut());
         check(
             CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator.0),
             "creating the device enumerator",
         )?;
-        let named = if wanted.is_empty() { None } else { find_device(&enumerator, wanted) };
-        let device = match named {
-            Some(device) => device,
-            None => {
-                let default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> Hresult =
-                    enumerator.slot(slot::GET_DEFAULT_AUDIO_ENDPOINT);
-                let mut device = Com(null_mut());
-                check(default(enumerator.0, E_RENDER, E_CONSOLE, &mut device.0), "finding the default output device")?;
-                device
-            }
-        };
+        let device = choose_device(&enumerator, wanted)?;
+        let id = device_id(&device);
         let name = friendly_name(&device).unwrap_or_else(|| "unnamed device".into());
 
         let activate: unsafe extern "system" fn(*mut c_void, *const Guid, u32, *mut c_void, *mut *mut c_void) -> Hresult =
@@ -338,7 +389,7 @@ impl Stream {
             CloseHandle(event);
             return Err(e);
         }
-        let stream = Stream { client, render, event, rate, buffer_frames, name };
+        let stream = Stream { client, render, event, rate, buffer_frames, name, enumerator, id, wanted: wanted.to_string() };
         // Start from a buffer of silence.
         let mut data = null_mut();
         let get_buffer: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> Hresult =
@@ -358,9 +409,16 @@ impl Stream {
         let release_buffer: unsafe extern "system" fn(*mut c_void, u32, u32) -> Hresult = self.render.slot(slot::RENDER_RELEASE_BUFFER);
         let mut feeder = Feeder::new(self.rate, shared.volume());
         let mut frames: Vec<Frame> = vec![[0.0; 2]; self.buffer_frames as usize];
+        let mut looked = Instant::now();
         loop {
             if shared.stop.load(Ordering::Relaxed) {
                 return Ended::Stopped;
+            }
+            if looked.elapsed() >= LOOK_AGAIN {
+                looked = Instant::now();
+                if self.moved() {
+                    return Ended::Moved;
+                }
             }
             WaitForSingleObject(self.event, 100);
             let mut padding = 0;
@@ -407,6 +465,10 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                     }
                     match stream.play(&shared) {
                         Ended::Stopped => break,
+                        Ended::Moved => {
+                            shared.drop_waiting();
+                            eprintln!("[audio] moving on from {}", stream.name);
+                        }
                         Ended::Lost(e) => {
                             eprintln!("[audio] lost {}: {e}; opening it again", stream.name);
                             // Start the new stream from current sound, not what piled up.

@@ -1,6 +1,9 @@
 //! The game executable: loads the game's code and boot state into guest memory, installs the
 //! console layer, and runs the recompiled entry point.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 mod hooks;
 mod remote;
 mod removed;
@@ -324,7 +327,7 @@ fn parse_hold(text: &str) -> Result<Hold, String> {
     let at = frame.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or_else(bad)?;
     let (name, frames) = what.split_once(':').ok_or_else(bad)?;
     let bits = parse_button(name).filter(|&bits| bits != SPIN).ok_or_else(bad)?;
-    Ok(Hold { bits, at, frames: frames.parse().map_err(|_| bad())? })
+    Ok(Hold { bits, at, frames: frames.parse().ok().filter(|&frames| frames > 0).ok_or_else(bad)? })
 }
 
 /// `--replay`: draws each frame recorded in `from` (see [`sb4_hw::gx::record`]) a few times over, the
@@ -700,43 +703,66 @@ impl Sound {
             return;
         }
         let sound = self.clone();
-        let spawned = std::thread::Builder::new().name("audio-device".into()).spawn(move || {
-            loop {
-                let wanted = sound.wanted.lock().unwrap().clone();
-                let (output, status) = Sound::open(&wanted);
-                match output {
-                    Some(output) => {
-                        // The old output stops outside the lock: stopping waits for its thread.
-                        let old = sound.output.lock().unwrap().replace(output);
-                        drop(old);
-                        // Turned up or down while it was being opened: the volumes wanted now,
-                        // set once the new output is the one a later change reaches.
-                        let (volume, effects) = {
-                            let wanted = sound.wanted.lock().unwrap();
-                            (wanted.volume, wanted.effects)
-                        };
-                        if let Some(output) = &*sound.output.lock().unwrap() {
-                            output.set_volume(volume);
-                            output.set_effects_volume(effects);
-                        }
-                        *sound.status.lock().unwrap() = status;
-                    }
-                    None => {
-                        let playing = sound.output.lock().unwrap().is_some();
-                        let mut said = sound.status.lock().unwrap();
-                        *said = (playing, if playing { format!("{}; the sound stays where it was", status.1) } else { status.1 });
-                    }
-                }
-                sound.moving.store(false, Ordering::Release);
-                // Changed again meanwhile: once more, unless another thread has taken it up.
-                if sound.wanted.lock().unwrap().device == wanted.device || sound.moving.swap(true, Ordering::AcqRel) {
-                    break;
-                }
-            }
-        });
+        let spawned = std::thread::Builder::new().name("audio-device".into()).spawn(move || sound.move_to_wanted());
         if spawned.is_err() {
             self.moving.store(false, Ordering::Release);
         }
+    }
+
+    /// Opens the device wanted and plays there from then on. For the thread that has set
+    /// `moving`.
+    fn move_to_wanted(&self) {
+        loop {
+            let wanted = self.wanted.lock().unwrap().clone();
+            let (output, status) = Sound::open(&wanted);
+            match output {
+                Some(output) => {
+                    // The old output stops outside the lock: stopping waits for its thread.
+                    let old = self.output.lock().unwrap().replace(output);
+                    drop(old);
+                    // Turned up or down while it was being opened: the volumes wanted now,
+                    // set once the new output is the one a later change reaches.
+                    let (volume, effects) = {
+                        let wanted = self.wanted.lock().unwrap();
+                        (wanted.volume, wanted.effects)
+                    };
+                    if let Some(output) = &*self.output.lock().unwrap() {
+                        output.set_volume(volume);
+                        output.set_effects_volume(effects);
+                    }
+                    *self.status.lock().unwrap() = status;
+                }
+                None => {
+                    let playing = self.output.lock().unwrap().is_some();
+                    let mut said = self.status.lock().unwrap();
+                    *said = (playing, if playing { format!("{}; the sound stays where it was", status.1) } else { status.1 });
+                }
+            }
+            self.moving.store(false, Ordering::Release);
+            // Changed again meanwhile: once more, unless another thread has taken it up.
+            if self.wanted.lock().unwrap().device == wanted.device || self.moving.swap(true, Ordering::AcqRel) {
+                break;
+            }
+        }
+    }
+
+    /// There was no device to play on when the game started: looks for one now and then (one may
+    /// be plugged in, or Windows' sound may have been slower to start than the game).
+    fn wait_for_device(self: &Arc<Self>) {
+        let sound = self.clone();
+        let _ = std::thread::Builder::new().name("audio-wait".into()).spawn(move || {
+            let mut pause = Duration::from_secs(2);
+            loop {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_secs(16));
+                if sound.output.lock().unwrap().is_some() {
+                    break;
+                }
+                if !sound.moving.swap(true, Ordering::AcqRel) {
+                    sound.move_to_wanted();
+                }
+            }
+        });
     }
 }
 
@@ -772,6 +798,10 @@ impl sb4_render::MenuHost for MenuHost {
 
     fn audio_status(&self) -> (bool, String) {
         self.sound.status.lock().unwrap().clone()
+    }
+
+    fn before_exit(&self) {
+        sb4_hw::finish_saving();
     }
 }
 
@@ -821,6 +851,9 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         speaker_dump: Mutex::new(speaker_dump),
     });
     let _ = SOUND.set(sound.clone());
+    if !silent && sound.output.lock().unwrap().is_none() {
+        sound.wait_for_device();
+    }
     if silent && wav.is_none() {
         return Ok(sound);
     }
@@ -948,7 +981,7 @@ fn main() -> ExitCode {
     let (boot_bin, bi2_bin, fst_bin, ios) = match boot::read_boot_files(&disc) {
         Ok(files) => files,
         Err(e) => {
-            eprintln!("error: reading boot files under {}: {e}", disc.display());
+            eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -963,7 +996,8 @@ fn main() -> ExitCode {
     install_functions(&sb4_code::FUNCTIONS);
     let paths = Paths { disc: disc.clone(), nand: nand.clone() };
     if let Err(e) = sb4_hw::install(mem, GUEST_OS, paths, on_attention) {
-        eprintln!("error: setting up the console (disc {}, storage {}): {e}", disc.display(), nand.display());
+        // Why comes first: the launcher shows this line, and the folders are in the log already.
+        eprintln!("error: {e}");
         return ExitCode::FAILURE;
     }
     eprintln!(
@@ -1088,6 +1122,9 @@ fn main() -> ExitCode {
             settings_file: Some(options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
             hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
             hd_pack_built: hd_pack.is_some() || hd_pack_dir().is_some(),
+            // A folder with nothing in it counts none, which the menu says.
+            texture_pack_files: (settings.graphics.texture_pack && settings.graphics.texture_pack_folder.is_some())
+                .then(|| texture_pack.as_ref().map_or(0, |pack| pack.len())),
             menu_host: Some(sb4_render::MenuHostRef(Arc::new(MenuHost { sound }))),
         };
         match sb4_render::create(render_options) {

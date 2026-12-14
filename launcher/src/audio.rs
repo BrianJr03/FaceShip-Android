@@ -4,7 +4,7 @@
 
 use crate::assets::{Music, Sound};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -202,6 +202,9 @@ impl Mixer {
     }
 }
 
+/// Seconds between two looks for a sound device while none is playing.
+const RETRY_SECONDS: f64 = 3.0;
+
 /// The launcher's audio output.
 pub struct Audio {
     shared: Arc<Shared>,
@@ -211,6 +214,10 @@ pub struct Audio {
     device_rate: u32,
     /// The device name asked for; empty means the system default.
     requested: String,
+    /// The open stream's device has gone (unplugged, switched off): set by its own thread.
+    gone: Arc<AtomicBool>,
+    /// When a device was last looked for again because none is playing.
+    retried: f64,
     /// The device actually in use, or why there is none.
     pub status: String,
     silent: bool,
@@ -226,6 +233,8 @@ impl Audio {
             voices: None,
             device_rate: 48_000,
             requested: device_name.to_string(),
+            gone: Arc::default(),
+            retried: 0.0,
             status: "Audio is off".into(),
             silent,
         };
@@ -265,9 +274,25 @@ impl Audio {
         }
     }
 
+    /// Goes on with the sound when the device it played on has gone, or when there was none: on
+    /// the device asked for if it is back, else on the system's. Looks every few seconds.
+    pub fn keep_playing(&mut self, now: f64) {
+        if self.gone.load(Ordering::Relaxed) && self.stream.is_some() {
+            self.stream = None;
+            self.voices = None;
+            self.status = "The sound device was taken out".into();
+        }
+        if self.silent || self.stream.is_some() || (now - self.retried).abs() < RETRY_SECONDS {
+            return;
+        }
+        self.retried = now;
+        self.open();
+    }
+
     fn open(&mut self) {
         self.stream = None;
         self.voices = None;
+        self.gone = Arc::default();
         let host = cpal::default_host();
         let named = if self.requested.is_empty() {
             None
@@ -293,7 +318,11 @@ impl Audio {
         let rate = config.sample_rate().0;
         let (tx, rx) = channel::<Voice>();
         let mut mixer = Mixer::new(self.shared.clone(), rx, rate);
-        let on_error = |e: cpal::StreamError| eprintln!("audio stream error: {e}");
+        let gone = self.gone.clone();
+        let on_error = move |e: cpal::StreamError| {
+            eprintln!("audio stream error: {e}");
+            gone.store(true, Ordering::Relaxed);
+        };
         let stream_config: cpal::StreamConfig = config.config();
 
         let built = match config.sample_format() {
