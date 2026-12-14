@@ -623,6 +623,16 @@ impl CommandStream {
         self.textures.set_hd_pack(keys);
     }
 
+    /// Uses the player's own texture pack, or none (see [`crate::texture::TextureCache::set_community_pack`]).
+    pub fn set_community_pack(&mut self, pack: Option<std::sync::Arc<sb4_hd::community::Pack>>) {
+        self.textures.set_community_pack(pack);
+    }
+
+    /// Writes every texture shown from now on to `dump`, once each, or stops doing so.
+    pub fn set_texture_dump(&mut self, dump: Option<std::sync::Arc<sb4_hd::dump::Dumper>>) {
+        self.textures.set_texture_dump(dump);
+    }
+
     /// Repaints the textures `replacements` names (the button prompts), or none.
     pub fn set_replacements(&mut self, replacements: Option<std::sync::Arc<dyn crate::texture::Replacements>>) {
         self.textures.set_replacements(replacements);
@@ -1031,7 +1041,7 @@ impl CommandStream {
         } else {
             (&[][..], 0)
         };
-        let key = TextureKey { address, width, height, format: fmt, levels, tlut: tlut_key };
+        let key = TextureKey { address, width, height, format: fmt, levels, mipmapped: (mode0 >> 5) & 3 != 0, tlut: tlut_key };
         let id = self.textures.resolve(key, data, palette, hd, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
         binding(id)
     }
@@ -2209,7 +2219,7 @@ mod tests {
             let frames = frames.lock().unwrap();
             frames[0].uploads.iter().map(|u| u.hd).collect::<Vec<_>>()
         };
-        assert_eq!(copies(1 << 4 | 4 << 5), [Some(key)]);
+        assert_eq!(copies(1 << 4 | 4 << 5), [Some(crate::frame::HdCopy::Built(key))]);
         assert_eq!(copies(0), [None]);
     }
 

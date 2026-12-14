@@ -134,6 +134,13 @@ impl Settings {
         Self::default_dir().join(SETTINGS_FILE_NAME)
     }
 
+    /// Where the game writes its textures when `graphics.dump_textures` is on: `texture-dump`
+    /// beside the settings file `settings_file`. The files are the player's game data, and stay
+    /// out of the program's own folders.
+    pub fn texture_dump_dir(settings_file: &Path) -> PathBuf {
+        settings_file.parent().map(PathBuf::from).unwrap_or_default().join("texture-dump")
+    }
+
     /// Reads the default path. A missing or unreadable file gives the defaults.
     pub fn load_or_default() -> Self {
         Self::load_or_default_from(&Self::default_path())
@@ -578,6 +585,16 @@ pub struct GraphicsSettings {
     pub texture_filter: TextureFilter,
     /// Show the HD texture pack's upscaled copies of the game's textures, where it has them.
     pub hd_textures: bool,
+    /// Show the pictures of a texture pack made for the Dolphin emulator, from
+    /// `texture_pack_folder`, in place of the textures they are named after. A texture the pack
+    /// has comes before the HD pack's copy; the others are as without it.
+    pub texture_pack: bool,
+    /// The folder that pack is in (with any folders inside it).
+    #[serde(skip_serializing_if = "is_none")]
+    pub texture_pack_folder: Option<PathBuf>,
+    /// Write every texture the game shows to the texture dump folder (see
+    /// [`Settings::texture_dump_dir`]), once each, as PNG files named as such a pack names them.
+    pub dump_textures: bool,
     /// Draw frames between game ticks by interpolating transforms.
     pub frame_interpolation: bool,
     /// The frame-rate counter drawn over the picture: off, a small counter, or the developer panel.
@@ -597,6 +614,9 @@ impl Default for GraphicsSettings {
             anisotropy: 16,
             texture_filter: TextureFilter::Game,
             hd_textures: true,
+            texture_pack: false,
+            texture_pack_folder: None,
+            dump_textures: false,
             frame_interpolation: true,
             performance_overlay: PerformanceOverlay::Off,
         }
@@ -709,6 +729,38 @@ impl PointerSource {
     }
 }
 
+/// What plays the second player, whose Co-Star Luma helps Mario: it points, holds things and
+/// enemies still with A, shoots Star Bits with B and spins with a shake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoStar {
+    /// The mouse: its cursor is the second pointer, the left button A, the right button B and
+    /// the middle button the shake. Player 1 keeps the keyboard and the gamepads, and points
+    /// with the right stick.
+    Mouse,
+    /// The second gamepad connected: either stick moves the pointer, A (Cross) or the right
+    /// trigger is A, B (Circle) or the left trigger is B, X or Y (Square or Triangle) the shake.
+    /// Player 1 keeps the keyboard, the mouse and every other gamepad.
+    Gamepad,
+    /// No second player. Last, as serde wants it so: also what any word the file has here that
+    /// is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl CoStar {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Mouse, Self::Gamepad];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Mouse => "Mouse",
+            Self::Gamepad => "Second gamepad",
+        }
+    }
+}
+
 /// What the player plays on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
@@ -801,6 +853,15 @@ pub struct InputSettings {
     pub pointer_deadzone: f32,
     /// How far an analog trigger or stick must travel to count as a button press, 0.05 to 0.95.
     pub trigger_threshold: f32,
+    /// The stick moves the pointer the other way up and down: pushed up, the pointer goes down.
+    pub invert_pointer: bool,
+    /// The gamepad shakes when the game runs the Wii Remote's motor.
+    pub rumble: bool,
+    /// How hard it shakes, 0.1 to 1.0.
+    pub rumble_strength: f32,
+    /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
+    /// the file a plain value comes before the tables.)
+    pub co_star: CoStar,
     /// Keyboard and mouse bindings for each action.
     pub keyboard: Bindings<InputBind>,
     /// Gamepad bindings for each action.
@@ -828,6 +889,10 @@ impl Default for InputSettings {
             stick_deadzone: Self::STICK_DEADZONE,
             pointer_deadzone: Self::STICK_DEADZONE,
             trigger_threshold: Self::TRIGGER_THRESHOLD,
+            invert_pointer: false,
+            rumble: true,
+            rumble_strength: 1.0,
+            co_star: CoStar::Off,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
         }
@@ -847,6 +912,7 @@ impl InputSettings {
         self.stick_deadzone = fix(self.stick_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
         self.pointer_deadzone = fix(self.pointer_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
         self.trigger_threshold = fix(self.trigger_threshold, 0.05, 0.95, Self::TRIGGER_THRESHOLD);
+        self.rumble_strength = fix(self.rumble_strength, 0.1, 1.0, 1.0);
     }
 
     /// Brings what a version 1 file held up to date. Whatever still has version 1's default
@@ -1269,6 +1335,9 @@ mod tests {
         s.graphics.anisotropy = 4;
         s.graphics.texture_filter = TextureFilter::Linear;
         s.graphics.hd_textures = false;
+        s.graphics.texture_pack = true;
+        s.graphics.texture_pack_folder = Some(PathBuf::from(r"D:\Games\Packs\SB4E01"));
+        s.graphics.dump_textures = true;
         s.graphics.frame_interpolation = false;
         s.graphics.performance_overlay = PerformanceOverlay::Dev;
         s.audio.master_volume = 0.5;
@@ -1297,6 +1366,35 @@ mod tests {
         s.launcher.music_track = "AudioRes/Stream/SMG2_galaxy07_strm.ast".into();
         s.launcher.music_shuffle = true;
         s
+    }
+
+    #[test]
+    fn rumble_is_on_at_full_strength_unless_the_file_says_otherwise() {
+        let s = Settings::from_toml("").unwrap();
+        assert_eq!((s.input.rumble, s.input.rumble_strength, s.input.invert_pointer), (true, 1.0, false));
+        let s = Settings::from_toml("[input]\nrumble = false\nrumble_strength = 0.4\ninvert_pointer = true\n").unwrap();
+        assert_eq!((s.input.rumble, s.input.rumble_strength, s.input.invert_pointer), (false, 0.4, true));
+        // A strength out of range is brought into it; one that is no number is the default.
+        for (text, strength) in [("7.0", 1.0), ("0.0", 0.1), ("-3.0", 0.1), ("nan", 1.0)] {
+            let s = Settings::from_toml(&format!("[input]\nrumble_strength = {text}\n")).unwrap();
+            assert_eq!(s.input.rumble_strength, strength, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_second_player_is_off_unless_the_file_says_who_plays_it() {
+        assert_eq!(Settings::default().input.co_star, CoStar::Off);
+        assert_eq!(Settings::from_toml("").unwrap().input.co_star, CoStar::Off);
+        for (word, who) in [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("off", CoStar::Off), ("wii_remote", CoStar::Off)] {
+            let s = Settings::from_toml(&format!("[input]\nco_star = \"{word}\"\n")).unwrap();
+            assert_eq!(s.input.co_star, who, "{word}");
+        }
+        // It is written before the binding tables, and read back as it was.
+        let mut s = Settings::default();
+        s.input.co_star = CoStar::Mouse;
+        let text = s.to_toml().unwrap();
+        assert!(text.contains("co_star = \"mouse\""), "{text}");
+        assert_eq!(Settings::from_toml(&text).unwrap().input.co_star, CoStar::Mouse);
     }
 
     #[test]
@@ -1346,6 +1444,8 @@ mod tests {
         assert_eq!(s.graphics.framerate_cap, FramerateCap::Uncapped);
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
+        assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
+        assert!(!s.graphics.dump_textures);
         assert_eq!(s.graphics.performance_overlay, PerformanceOverlay::Off);
         assert_eq!(s.display.aspect_ratio, AspectRatio::Auto);
         assert_eq!(s.display.hud, HudPlacement::Centered16x9);
@@ -1523,6 +1623,31 @@ mod tests {
         );
         // A gamepad table holding only the dropped HOME button is all defaults.
         assert_eq!(s.input.gamepad, Settings::default().input.gamepad);
+    }
+
+    #[test]
+    fn a_texture_pack_folder_is_kept_until_it_is_cleared() {
+        let text = customized().to_toml().unwrap();
+        assert!(text.contains("texture_pack = true") && text.contains("dump_textures = true"), "{text}");
+        assert!(text.contains(r"texture_pack_folder = 'D:\Games\Packs\SB4E01'") || text.contains(r#"texture_pack_folder = "D:\\Games\\Packs\\SB4E01""#), "{text}");
+        // A file from before these settings reads as no pack and no dump.
+        let old = Settings::from_toml("[graphics]\nhd_textures = true\n").unwrap();
+        assert_eq!((old.graphics.texture_pack, old.graphics.texture_pack_folder.clone(), old.graphics.dump_textures), (false, None, false));
+        assert!(!old.to_toml().unwrap().contains("texture_pack_folder"));
+        // The game's menu turning the pack off leaves the folder the launcher chose; clearing
+        // the folder takes it out of the file.
+        let before = customized();
+        let mut after = before.clone();
+        after.graphics.texture_pack = false;
+        let mut on_disk = before.clone();
+        on_disk.apply_changes(&before, &after).unwrap();
+        assert_eq!(on_disk.graphics.texture_pack_folder, before.graphics.texture_pack_folder);
+        assert!(!on_disk.graphics.texture_pack);
+        after.graphics.texture_pack_folder = None;
+        on_disk.apply_changes(&before, &after).unwrap();
+        assert_eq!(on_disk.graphics.texture_pack_folder, None);
+        // The dump folder is beside the settings file, wherever that is.
+        assert_eq!(Settings::texture_dump_dir(Path::new(r"C:\Users\me\AppData\Roaming\sb4-recomp\settings.toml")), PathBuf::from(r"C:\Users\me\AppData\Roaming\sb4-recomp\texture-dump"));
     }
 
     #[test]

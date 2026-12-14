@@ -1,14 +1,16 @@
-//! Upscaling one texture level: decode it as the console shows it, pad it the way it repeats,
-//! run the networks over it (in tiles when it is large), and put colour and alpha back together.
+//! Upscaling one texture level: decode it as the console shows it, take out its dither, pad it
+//! the way it repeats, run the networks over it (in tiles when it is large), and put colour and
+//! alpha back together.
 //!
-//! Three networks share the work. One made for alpha channels draws transparency, and the letter
-//! shapes of font sheets, keeping cut-out edges smooth. Colour is drawn by one of two: a network
-//! for material surfaces, which adds convincing detail to rock, soil, wood and the like but draws
-//! the hard edges of painted art ragged, and a faithful one, which keeps painted art (faces, eyes,
-//! icons, lettering, glows) clean but invents grain on some surfaces. Interface pictures, fonts and
-//! particle effects take the faithful one; a model's texture takes it too unless its copy comes
-//! out much grainier than the surface network's (see [`GRAINIER`]).
+//! Four networks share the work. One made for alpha channels draws transparency, and the letter
+//! shapes of font sheets, keeping cut-out edges smooth. Colour is drawn by three: a faithful one,
+//! which keeps painted art (faces, eyes, icons, lettering) clean; one for material surfaces,
+//! which adds convincing detail to rock, soil and wood; and a second faithful one. Each invents
+//! things of its own on some textures (cells on smooth stone, strokes on bark, specks in grass),
+//! and no two the same, so a copy takes strong lines from the first and everything finer only
+//! where all of them draw it (see [`Upscaler::make`] and [`crate::clean`]).
 
+use crate::clean::{self, Treatment};
 use crate::nets::Net;
 use burn::tensor::{Device, Tensor, TensorData};
 use sb4_assets::textures::{GameTexture, Wrap};
@@ -55,7 +57,7 @@ pub enum Alpha {
 }
 
 /// What a texture's texels hold, which decides how its channels are upscaled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kind {
     /// Red, green and blue are always equal (the intensity formats).
     pub gray: bool,
@@ -71,40 +73,8 @@ pub struct Kind {
     /// Drawn art by where it comes from: interface pictures, fonts and particle effects. Its
     /// colour goes through the faithful network.
     pub drawn: bool,
-}
-
-/// On a model's texture, the faithful network's copy is used unless it holds this many times the
-/// fine detail of the surface network's copy (mean difference of each texel's brightness from its
-/// 3x3 neighbourhood, over texels the original shows): then it invented grain on a surface, where
-/// the surface network draws material detail better. Set from blind side-by-side judgements of
-/// both copies of 276 of the game's textures, where it picked the better copy three times in four.
-pub const GRAINIER: f32 = 1.5;
-
-/// The network that drew a copy's colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Colour {
-    /// The network for material surfaces.
-    Surface,
-    /// The faithful network for drawn art.
-    Drawn,
-    /// The transparency network, for font glyph sheets.
-    Glyphs,
-}
-
-/// The network to try when the faithfulness check refuses a copy whose colour `used` drew, if
-/// any: the other colour network, when there are two. Glyph sheets have only theirs.
-pub fn fallback(used: Colour, two_colour_nets: bool) -> Option<Colour> {
-    match used {
-        Colour::Surface if two_colour_nets => Some(Colour::Drawn),
-        Colour::Drawn if two_colour_nets => Some(Colour::Surface),
-        _ => None,
-    }
-}
-
-/// Whether the faithful copy, with `drawn` fine detail, invented grain where the surface copy has
-/// `surface`. With nothing to tell them apart (no detail in either) the faithful copy stays.
-fn grainier(drawn: f32, surface: f32) -> bool {
-    drawn > 0.0 && drawn >= GRAINIER * surface
+    /// By how much the format rounds red, green, blue and alpha (see [`rounding_of`]).
+    pub rounding: [f32; 4],
 }
 
 /// How to upscale `t`, decoded as `img`. `uses` lists every place the game holds the same
@@ -128,31 +98,7 @@ pub fn kind_of(t: &GameTexture, uses: &[String], img: &Rgba) -> Kind {
     let font = held_in(".brfnt");
     let glyphs = format <= 3 && font;
     let drawn = font || held_in("LayoutData/") || held_in("ParticleData/");
-    Kind { gray, intensity, alpha, cmpr: format == 14, glyphs, drawn }
-}
-
-/// Mean difference of each texel's brightness (0-255) from the mean of its 3x3 neighbourhood,
-/// over the texels marked `seen`: how much fine detail an image holds.
-fn fine_detail(lum: &[f32], w: usize, h: usize, seen: &[bool]) -> f32 {
-    let (mut sum, mut n) = (0.0f64, 0u64);
-    for y in 0..h {
-        for x in 0..w {
-            if !seen[y * w + x] {
-                continue;
-            }
-            let mut around = 0.0f32;
-            for dy in -1i64..=1 {
-                for dx in -1i64..=1 {
-                    let sx = (x as i64 + dx).clamp(0, w as i64 - 1) as usize;
-                    let sy = (y as i64 + dy).clamp(0, h as i64 - 1) as usize;
-                    around += lum[sy * w + sx];
-                }
-            }
-            sum += (lum[y * w + x] - around / 9.0).abs() as f64;
-            n += 1;
-        }
-    }
-    if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
+    Kind { gray, intensity, alpha, cmpr: format == 14, glyphs, drawn, rounding: rounding_of(format) }
 }
 
 /// Which source texel a position outside `0..n` reads, the way the texture repeats.
@@ -224,6 +170,25 @@ fn bleed(img: &Rgba) -> Rgba {
     }
 }
 
+/// No texel is taken to have been dithered by more than this (0 to 1): a checkerboard stronger
+/// than it gives is drawn, a mesh or a grille, and keeps what is over.
+const MOST_DITHER: f32 = 24.0 / 255.0;
+
+/// By how much storing a texture in `format` rounds each channel (red, green, blue, alpha; 0 to
+/// 1): half a step of the levels it keeps. The formats with eight bits a channel round nothing
+/// worth undoing; CMPR's are 5, 6 and 5 bits at best, and RGB5A3's 5 (4 and 3 when see-through).
+/// The formats of 16 levels are left alone: what such a texture shows is often no more than a
+/// level or two of difference, and evening those out takes the picture with them.
+fn rounding_of(format: u32) -> [f32; 4] {
+    use sb4_gx::texture::format as f;
+    let half_step = |bits: u32| 0.5 / ((1u32 << bits) - 1) as f32;
+    match format {
+        f::RGB565 | f::CMPR => [half_step(5), half_step(6), half_step(5), 0.0],
+        f::RGB5A3 => [half_step(5), half_step(5), half_step(5), 0.0],
+        _ => [0.0; 4],
+    }
+}
+
 /// The tile input sizes used: every tile is grown to the smallest that holds it.
 const BUCKETS: [u32; 5] = [64, 96, 160, 288, 544];
 
@@ -243,9 +208,36 @@ pub struct Upscaler<'a> {
     pub pad: u32,
     /// Largest tile side, before padding.
     pub tile: u32,
+    /// What a copy may add to the smooth enlargement of its original (see [`crate::clean`]).
+    pub treatment: Treatment,
+    /// More networks whose agreement a copy's finer detail needs (see [`Upscaler::make`]).
+    pub agreeing: Vec<&'a Net>,
 }
 
-impl Upscaler<'_> {
+/// How a texture's copy is made (see [`Upscaler::make`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Make {
+    /// By the networks, as far as the treatment lets them go.
+    Network,
+    /// By the networks, held [`GENTLE`] times closer to the smooth enlargement: sharper than
+    /// the original drawn larger, but a soft thing stays soft.
+    Gentle,
+    /// The smooth enlargement alone.
+    Smooth,
+}
+
+/// What the build lets a copy add (see [`crate::clean`]): the networks run once; ordered
+/// dither goes by up to two and a half times its strength over the whole texture; a copy may
+/// differ from the smooth enlargement by twice the roughness around the texel (a hard edge
+/// drawn as sharp as it can be needs that) plus a 255th of roughness everywhere, and leave the
+/// range of the texels around it by 15% of that range and 2/255. Set by looking at copies of
+/// the textures earlier recipes' copies were found wrong on, beside ones found good.
+pub const TREATMENT: Treatment = Treatment { turns: 1, dither: 2.5, gate: 2.0, gate_floor: 1.0 / 255.0, range: 0.15, range_floor: 2.0 / 255.0 };
+
+/// How much of the treatment's gate a gentle copy has.
+pub const GENTLE: f32 = 0.3;
+
+impl<'a> Upscaler<'a> {
     /// Runs a network over three planes (`[3, h, w]` values 0..1) and returns `[3, h*s, w*s]`.
     fn run_planes(&self, net: &Net, planes: &[f32], w: u32, h: u32, wrap: (Wrap, Wrap)) -> Vec<f32> {
         let s = net.scale() as u32;
@@ -292,79 +284,215 @@ impl Upscaler<'_> {
         out
     }
 
+    /// [`Self::run_planes`] over the texture turned and flipped the treatment's number of ways,
+    /// each result turned back, and their mean.
+    fn run_turned(&self, net: &Net, planes: &[f32], w: u32, h: u32, wrap: (Wrap, Wrap)) -> Vec<f32> {
+        let turns = self.treatment.turns.clamp(1, clean::TURNS.len());
+        if turns == 1 {
+            return self.run_planes(net, planes, w, h, wrap);
+        }
+        let s = net.scale();
+        let mut sum = vec![0f32; planes.len() * s * s];
+        for &t in &clean::TURNS[..turns] {
+            let (there, tw, th) = clean::turned(planes, 3, w as usize, h as usize, t);
+            let out = self.run_planes(net, &there, tw as u32, th as u32, clean::turned_wrap(wrap, t));
+            for (sum, v) in sum.iter_mut().zip(clean::turned_back(&out, 3, tw * s, th * s, t)) {
+                *sum += v;
+            }
+        }
+        sum.iter_mut().for_each(|v| *v /= turns as f32);
+        sum
+    }
+
     /// One channel upscaled through a three-channel network (fed as gray, averaged back).
     fn run_gray(&self, net: &Net, plane: &[f32], w: u32, h: u32, wrap: (Wrap, Wrap)) -> Vec<f32> {
         let mut planes = Vec::with_capacity(plane.len() * 3);
         for _ in 0..3 {
             planes.extend_from_slice(plane);
         }
-        let out = self.run_planes(net, &planes, w, h, wrap);
+        let out = self.run_turned(net, &planes, w, h, wrap);
         let n = out.len() / 3;
         (0..n).map(|i| (out[i] + out[n + i] + out[2 * n + i]) / 3.0).collect()
     }
 
-    /// The colour planes of `src` (one for gray textures) through `net`, `scale` times larger.
-    fn colour(&self, net: &Net, src: &Rgba, gray: bool, wrap: (Wrap, Wrap)) -> Vec<f32> {
-        let channel = |c: usize| src.pixels.chunks_exact(4).map(move |p| p[c] as f32 / 255.0);
-        if gray {
-            self.run_gray(net, &channel(0).collect::<Vec<_>>(), src.width, src.height, wrap)
-        } else {
-            let planes: Vec<f32> = channel(0).chain(channel(1)).chain(channel(2)).collect();
-            self.run_planes(net, &planes, src.width, src.height, wrap)
+    /// The planes of a picture as one network draws them, `scale` times larger: the three of a
+    /// colour picture together, or one alone (fed as gray).
+    fn raw(&self, net: &Net, originals: &[Vec<f32>], w: u32, h: u32, wrap: (Wrap, Wrap)) -> Vec<f32> {
+        match originals {
+            [one] => self.run_gray(net, one, w, h, wrap),
+            planes => self.run_turned(net, &planes.concat(), w, h, wrap),
         }
     }
 
-    /// The texture `scale` times larger on each side.
-    pub fn upscale(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> Rgba {
-        self.upscale_by(img, kind, wrap, None).0
-    }
-
-    /// Whether there are two colour networks to choose from.
-    pub fn two_colour_nets(&self) -> bool {
-        !std::ptr::eq(self.net, self.drawn_net)
-    }
-
-    /// The texture `scale` times larger on each side, its colour drawn by `colour` or, given
-    /// None, by the network that suits it (see the module notes), and which network that was.
-    /// Glyph sheets always take the transparency network.
-    pub fn upscale_by(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap), colour: Option<Colour>) -> (Rgba, Colour) {
-        let (w, h) = (img.width, img.height);
-        let s = self.net.scale() as u32;
-        let src = if kind.cmpr && kind.alpha != Alpha::Opaque { bleed(img) } else { img.clone() };
-        let channel = |c: usize| -> Vec<f32> { src.pixels.chunks_exact(4).map(|p| p[c] as f32 / 255.0).collect() };
-        let (ow, oh) = ((w * s) as usize, (h * s) as usize);
-        let (on, mut out) = (ow * oh, vec![0u8; ow * oh * 4]);
-        let to8 = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-        let colour = if kind.glyphs { Some(Colour::Glyphs) } else { colour };
-        let (rgb, used) = match colour {
-            Some(Colour::Glyphs) => (self.colour(self.alpha_net, &src, kind.gray, wrap), Colour::Glyphs),
-            Some(Colour::Surface) => (self.colour(self.net, &src, kind.gray, wrap), Colour::Surface),
-            Some(Colour::Drawn) => (self.colour(self.drawn_net, &src, kind.gray, wrap), Colour::Drawn),
-            None if kind.drawn || !self.two_colour_nets() => (self.colour(self.drawn_net, &src, kind.gray, wrap), Colour::Drawn),
-            None => {
-                let surface = self.colour(self.net, &src, kind.gray, wrap);
-                let drawn = self.colour(self.drawn_net, &src, kind.gray, wrap);
-                // Over the texels the original shows, each covering s x s texels of the copy. An
-                // intensity texture's alpha is its brightness, so all of it counts.
-                let seen: Vec<bool> = if kind.intensity || kind.alpha == Alpha::Opaque {
-                    vec![true; on]
-                } else {
-                    (0..on).map(|i| img.at((i % ow) as u32 / s, (i / ow) as u32 / s)[3] > 128).collect()
-                };
-                let lum = |v: &[f32]| -> Vec<f32> {
-                    if kind.gray {
-                        v.iter().map(|x| x * 255.0).collect()
-                    } else {
-                        (0..on).map(|i| 255.0 * (0.299 * v[i] + 0.587 * v[on + i] + 0.114 * v[2 * on + i])).collect()
+    /// One copy of the planes from what each network drew of them (`copies`, see [`Self::raw`]):
+    /// what they agree on when there are several, the smooth enlargement alone when there is
+    /// none, held to what the treatment lets a copy add to the original (see [`crate::clean`]).
+    ///
+    /// With `edges`, the first of several copies is the faithful network's, and strong edges
+    /// are its own (see [`clean::edges_from`]).
+    fn settled(&self, copies: Vec<Vec<f32>>, originals: &[Vec<f32>], w: u32, h: u32, wrap: (Wrap, Wrap), edges: bool) -> Vec<f32> {
+        let treatment = &self.treatment;
+        let (w, h, s) = (w as usize, h as usize, self.net.scale());
+        let on = w * s * h * s;
+        let limited = treatment.gate.is_finite() || treatment.range.is_finite();
+        let base: Vec<f32> = if copies.len() == 1 && !treatment.gate.is_finite() {
+            Vec::new()
+        } else {
+            originals.iter().flat_map(|original| clean::cubic(original, w, h, s, wrap)).collect()
+        };
+        let planes: Vec<&[f32]> = originals.iter().map(Vec::as_slice).collect();
+        let rough = clean::roughness(&planes, w, h, wrap);
+        let mut out = match copies.len() {
+            0 => return base.iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+            1 => copies.into_iter().next().unwrap(),
+            _ => {
+                let mut agreed = clean::agreed(&copies, &base);
+                if edges {
+                    let lines = clean::lines(&planes, &rough, w, h, wrap);
+                    for c in 0..originals.len() {
+                        clean::edges_from(&copies[0][c * on..(c + 1) * on], &mut agreed[c * on..(c + 1) * on], &lines, w, h, s, wrap);
                     }
-                };
-                if grainier(fine_detail(&lum(&drawn), ow, oh, &seen), fine_detail(&lum(&surface), ow, oh, &seen)) {
-                    (surface, Colour::Surface)
-                } else {
-                    (drawn, Colour::Drawn)
                 }
+                agreed
             }
         };
+        if limited {
+            for (c, original) in originals.iter().enumerate() {
+                let copy = &mut out[c * on..(c + 1) * on];
+                if treatment.gate.is_finite() {
+                    clean::gate(copy, &base[c * on..(c + 1) * on], &rough, w, h, s, wrap, treatment);
+                }
+                clean::within_range(copy, original, w, h, s, wrap, treatment);
+            }
+        }
+        out
+    }
+
+    /// The texture `scale` times larger on each side, made the way `how` says.
+    ///
+    /// A network's copy has the faithful network's own drawing at strong edges, and elsewhere
+    /// only what every network draws alike: the faithful one, the one for surfaces, any in
+    /// `agreeing`, and for a texture of one value per texel (a mask, a glow, a shade map) the
+    /// transparency network too. Transparency is made the same way with the transparency
+    /// network drawing the strong lines, and glyph sheets are that network's alone.
+    /// Everything is made from the texture with its rounding and dither taken out, and held to
+    /// the treatment (see [`crate::clean`]). Colour or transparency that is noise from texel to
+    /// texel is enlarged smoothly and no more.
+    pub fn make(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap), how: Make) -> Rgba {
+        let source = self.source(img, kind, wrap);
+        let (w, h) = (img.width, img.height);
+        let gate = match how {
+            Make::Network => self.treatment.gate,
+            Make::Gentle => self.treatment.gate * GENTLE,
+            Make::Smooth => 0.0,
+        };
+        let held = Upscaler { treatment: Treatment { gate, ..self.treatment }, agreeing: Vec::new(), ..*self };
+        // The networks whose agreement a plane's finer detail needs, the one that draws its
+        // strong lines first. (The same network given twice is one.)
+        let nets_after = |first: &'a Net, surface: bool| -> Vec<&'a Net> {
+            let mut nets = vec![first];
+            for net in [self.drawn_net].into_iter().chain(surface.then_some(self.net)).chain(self.agreeing.iter().copied()) {
+                if !nets.iter().any(|have| std::ptr::eq(*have, net)) {
+                    nets.push(net);
+                }
+            }
+            nets
+        };
+        // Planes that are noise get nothing from a network (see `clean::lone`).
+        let noise = |planes: &[Vec<f32>]| planes.iter().any(|plane| clean::lone(plane, w as usize, h as usize, wrap) >= clean::NOISE);
+        let rgb = if how == Make::Smooth || noise(&source.colours) {
+            held.settled(Vec::new(), &source.colours, w, h, wrap, false)
+        } else if kind.glyphs {
+            held.settled(vec![self.raw(self.alpha_net, &source.colours, w, h, wrap)], &source.colours, w, h, wrap, false)
+        } else {
+            let mut nets = nets_after(self.drawn_net, true);
+            if kind.intensity && !nets.iter().any(|have| std::ptr::eq(*have, self.alpha_net)) {
+                nets.push(self.alpha_net);
+            }
+            let copies = nets.iter().map(|net| self.raw(net, &source.colours, w, h, wrap)).collect();
+            held.settled(copies, &source.colours, w, h, wrap, true)
+        };
+        // Transparency the same way, its strong lines (a cut-out's edge) the transparency
+        // network's: alone, that network draws worms of an alpha that is noise or dither. The
+        // network for surfaces has no say in it: transparency is nothing it was made for, and
+        // it is the slowest by far.
+        let alpha = source.alpha.as_ref().map(|a| {
+            let plane = std::slice::from_ref(a);
+            let copies = if how == Make::Smooth || noise(plane) { Vec::new() } else { nets_after(self.alpha_net, false).iter().map(|net| self.raw(net, plane, w, h, wrap)).collect() };
+            held.settled(copies, plane, w, h, wrap, true)
+        });
+        self.put_together(img, kind, &rgb, alpha.as_deref())
+    }
+
+    /// The texture as the copies are made from it and measured against: with its rounding and
+    /// dither taken out of every channel (see [`clean::unrounded`]), and nothing else changed.
+    pub fn cleaned(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> Rgba {
+        let mut out = img.clone();
+        if self.treatment.dither <= 0.0 {
+            return out;
+        }
+        for c in 0..4 {
+            let plane: Vec<f32> = img.pixels.chunks_exact(4).map(|p| p[c] as f32 / 255.0).collect();
+            for (p, v) in out.pixels.chunks_exact_mut(4).zip(self.unrounded(&plane, kind, c, img.width as usize, img.height as usize, wrap)) {
+                p[c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        if kind.intensity {
+            // One value per texel: alpha is the brightness.
+            out.pixels.chunks_exact_mut(4).for_each(|p| p[3] = p[0]);
+        }
+        out
+    }
+
+    /// A channel with its ordered dither and its format's rounding taken out.
+    fn unrounded(&self, plane: &[f32], kind: Kind, c: usize, w: usize, h: usize, wrap: (Wrap, Wrap)) -> Vec<f32> {
+        if self.treatment.dither <= 0.0 {
+            return plane.to_vec();
+        }
+        // Dither of under a 255th is none: a picture's own texels fall that much in step.
+        let dither = clean::checker(plane, w, h, wrap);
+        let plain = if dither < 1.0 / 255.0 {
+            plane.to_vec()
+        } else {
+            clean::without_checker(plane, w, h, wrap, (self.treatment.dither * dither).min(MOST_DITHER))
+        };
+        clean::unrounded(&plain, w, h, wrap, kind.rounding[c])
+    }
+
+    /// The texture `scale` times larger on each side, its colour what the networks `colour` agree
+    /// on and its transparency what the networks `alpha` do (see [`clean::agreed`]); with none,
+    /// the smooth enlargement.
+    pub fn upscale_with(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap), colour: &[&Net], alpha: &[&Net]) -> Rgba {
+        let source = self.source(img, kind, wrap);
+        let (w, h) = (img.width, img.height);
+        let drawn = |nets: &[&Net], planes: &[Vec<f32>]| self.settled(nets.iter().map(|net| self.raw(net, planes, w, h, wrap)).collect(), planes, w, h, wrap, false);
+        let rgb = drawn(colour, &source.colours);
+        let a = source.alpha.as_ref().map(|a| drawn(alpha, std::slice::from_ref(a)));
+        self.put_together(img, kind, &rgb, a.as_deref())
+    }
+
+    /// What the networks are given of a texture: its colour planes (one for gray textures) and
+    /// its alpha when that is a channel of its own, values 0 to 1, with colours spread under
+    /// filler and ordered dither taken out.
+    fn source(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> Source {
+        let (w, h) = (img.width as usize, img.height as usize);
+        let src = if kind.cmpr && kind.alpha != Alpha::Opaque { bleed(img) } else { img.clone() };
+        let channel = |c: usize| -> Vec<f32> {
+            let plane: Vec<f32> = src.pixels.chunks_exact(4).map(|p| p[c] as f32 / 255.0).collect();
+            self.unrounded(&plane, kind, c, w, h, wrap)
+        };
+        Source {
+            colours: if kind.gray { vec![channel(0)] } else { (0..3).map(channel).collect() },
+            alpha: (kind.alpha != Alpha::Opaque && !kind.intensity).then(|| channel(3)),
+        }
+    }
+
+    /// The copy's texels from its planes, each `scale` times the size of `img`.
+    fn put_together(&self, img: &Rgba, kind: Kind, rgb: &[f32], alpha: Option<&[f32]>) -> Rgba {
+        let s = self.net.scale() as u32;
+        let (ow, oh) = ((img.width * s) as usize, (img.height * s) as usize);
+        let (on, mut out) = (ow * oh, vec![0u8; ow * oh * 4]);
+        let to8 = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
         if kind.gray {
             for i in 0..on {
                 out[i * 4..i * 4 + 3].fill(to8(rgb[i]));
@@ -378,8 +506,7 @@ impl Upscaler<'_> {
                 out[i * 4 + 3] = 255;
             }
         }
-        if kind.alpha != Alpha::Opaque && !kind.intensity {
-            let a = self.run_gray(self.alpha_net, &channel(3), w, h, wrap);
+        if let Some(a) = alpha {
             for i in 0..on {
                 let alpha = match kind.alpha {
                     Alpha::Binary => if a[i] >= 0.5 { 255 } else { 0 },
@@ -393,8 +520,14 @@ impl Upscaler<'_> {
                 }
             }
         }
-        (Rgba { width: w * s, height: h * s, pixels: out }, used)
+        Rgba { width: img.width * s, height: img.height * s, pixels: out }
     }
+}
+
+/// A texture's planes as the networks are given them (see [`Upscaler::source`]).
+struct Source {
+    colours: Vec<Vec<f32>>,
+    alpha: Option<Vec<f32>>,
 }
 
 /// Bilinear magnification, wrap-aware, as the console's GPU would draw the texture larger.
@@ -489,40 +622,12 @@ mod tests {
     }
 
     #[test]
-    fn fine_detail_counts_only_seen_texels() {
-        let (w, h) = (8, 8);
-        let flat = vec![100.0f32; w * h];
-        let all = vec![true; w * h];
-        assert_eq!(fine_detail(&flat, w, h, &all), 0.0);
-        let checker: Vec<f32> = (0..w * h).map(|i| if (i % w + i / w) % 2 == 0 { 0.0 } else { 90.0 }).collect();
-        let busy = fine_detail(&checker, w, h, &all);
-        assert!(busy > 30.0, "{busy}");
-        // Grain where nothing is seen does not count.
-        let left: Vec<bool> = (0..w * h).map(|i| i % w < 2).collect();
-        let mut half = flat.clone();
-        for i in 0..w * h {
-            if i % w >= 4 {
-                half[i] = checker[i];
-            }
-        }
-        assert_eq!(fine_detail(&half, w, h, &left), 0.0);
-        assert_eq!(fine_detail(&half, w, h, &vec![false; w * h]), 0.0);
-    }
-
-    #[test]
-    fn the_faithful_copy_stays_unless_it_is_much_grainier() {
-        assert!(!grainier(0.0, 0.0), "nothing to tell them apart");
-        assert!(!grainier(1.0, 2.0));
-        assert!(!grainier(2.9, 2.0));
-        assert!(grainier(3.0, 2.0));
-        assert!(grainier(0.5, 0.0), "grain where the surface copy is flat");
-    }
-
-    #[test]
-    fn a_refused_copy_gives_way_to_the_other_colour_network() {
-        assert_eq!(fallback(Colour::Drawn, true), Some(Colour::Surface));
-        assert_eq!(fallback(Colour::Surface, true), Some(Colour::Drawn));
-        assert_eq!(fallback(Colour::Drawn, false), None, "one colour network: nothing else to try");
-        assert_eq!(fallback(Colour::Glyphs, true), None, "glyph sheets have only theirs");
+    fn only_the_formats_of_five_and_six_bits_are_unrounded() {
+        use sb4_gx::texture::format as f;
+        assert_eq!(rounding_of(f::I4), [0.0; 4]);
+        assert_eq!(rounding_of(f::RGBA8), [0.0; 4]);
+        let cmpr = rounding_of(f::CMPR);
+        assert!((cmpr[0] - 0.5 / 31.0).abs() < 1e-6 && (cmpr[1] - 0.5 / 63.0).abs() < 1e-6 && cmpr[3] == 0.0);
+        assert_eq!(rounding_of(f::RGB5A3)[2], 0.5 / 31.0);
     }
 }

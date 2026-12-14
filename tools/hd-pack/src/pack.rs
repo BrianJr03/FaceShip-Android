@@ -16,6 +16,9 @@ use std::time::Instant;
 /// Records the models, layout and recipe a pack folder is being built with.
 const STAMP: &str = "build.txt";
 
+/// Lists how each copy in a pack folder came to be made (see [`Made`]).
+pub const MADE: &str = "made.txt";
+
 /// How copies are made, beyond the models and the fidelity thresholds the stamp names: raised
 /// when that changes, so a pack built the old way starts over. (The layout the game reads is
 /// `sb4_hd::PACK_VERSION`.)
@@ -31,17 +34,24 @@ const STAMP: &str = "build.txt";
 /// is as recipe 4 made it.
 /// 6: the review's list says of each texture whether it is left out or its copy is made by the
 /// other colour network; copies of textures the list does not name are as before.
-pub const RECIPE: u32 = 6;
+/// 7: every texture with a picture in it gets a copy. Copies are made from the texture with its
+/// dither and rounding taken out, start from its smooth enlargement, take strong lines from the
+/// faithful network and finer detail only where every network agrees, and are held to what the
+/// original supports (see [`crate::clean`] and [`Upscaler::make`]); a copy the check would
+/// have refused is made gentler or smooth instead, and the review's list says which textures
+/// are made that way from the start. Every copy differs from recipe 6's: an older pack starts over.
+pub const RECIPE: u32 = 7;
+
+/// A copy no texel of which differs from the original drawn larger by more than this (0-255)
+/// shows nothing the original does not, and is left out: flat fills, even gradients.
+pub const SAME_PICTURE: u8 = 2;
 
 /// A mip level differing from the box-filtered largest level by more than this (mean absolute
 /// difference per channel, 0-255) was drawn by hand, and is kept as it is.
 const ARBITRARY_MIP: f32 = 6.0;
 
-/// Textures this small, or of one colour, gain nothing; the game keeps the original.
-pub fn worth_upscaling(t: &GameTexture, level0: &Rgba) -> bool {
-    if t.width <= 8 && t.height <= 8 {
-        return false;
-    }
+/// A texture of one colour gains nothing; the game keeps the original.
+pub fn worth_upscaling(_t: &GameTexture, level0: &Rgba) -> bool {
     let first = &level0.pixels[..4];
     level0.pixels.chunks_exact(4).any(|p| p != first)
 }
@@ -110,9 +120,114 @@ fn small_levels(last: &Rgba, intensity: bool) -> Vec<Rgba> {
     }
 }
 
-/// The HD mip chain, or None when the copy is refused (see [`fidelity::true_to`]) and the game
-/// keeps the original. Level 0 is the upscaled largest level, made true to the original,
-/// and level 1 halves it. From the original's size down the levels are the original's own, so
+/// How a texture's copy came to be made (see [`top_level`]), from the most the networks may
+/// add to the least.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Made {
+    /// By the networks.
+    Network,
+    /// By the networks, held closer to the smooth enlargement: the review's list says so, or
+    /// the networks' own copy strayed too far from the original.
+    Gentle,
+    /// The smooth enlargement: the list says so, the texture is noise from texel to texel
+    /// (where a network can only invent something else), or the gentle copy strayed too.
+    Smooth,
+    /// No copy: it would show nothing the original drawn larger does not.
+    Same,
+}
+
+impl Made {
+    fn parse(word: &str) -> Option<Made> {
+        [Made::Network, Made::Gentle, Made::Smooth, Made::Same].into_iter().find(|m| format!("{m:?}") == word)
+    }
+
+    /// The way to make a copy that comes out like this one.
+    fn how(self) -> upscale::Make {
+        match self {
+            Made::Network => upscale::Make::Network,
+            Made::Gentle => upscale::Make::Gentle,
+            Made::Smooth | Made::Same => upscale::Make::Smooth,
+        }
+    }
+}
+
+/// The textures that belong together and are made the same way: the frames of one animation,
+/// the sheets of one font, the faces of one eye. They are the ones of one file, format and size
+/// whose names differ only in the number they end with. A frame the networks may sharpen
+/// beside one held smooth would flicker as the animation runs.
+pub fn group_of(t: &GameTexture) -> (String, String, u32, u32, u32) {
+    // `Name12`, `Name.3`, `Sheet.brfnt#7`, and `steam03_ia` (the particles' names end with what
+    // their texels hold): the name without its last run of digits.
+    let (stem, kind) = match t.name.rfind('_') {
+        Some(at) if (1..=3).contains(&(t.name.len() - at - 1)) && t.name[at + 1..].chars().all(|c| c.is_ascii_lowercase()) => t.name.split_at(at),
+        _ => (t.name.as_str(), ""),
+    };
+    let name = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = if name.len() == stem.len() { name } else { name.trim_end_matches(['.', '#', '_']) };
+    (t.source.clone(), format!("{name}{kind}"), t.format, t.width, t.height)
+}
+
+/// How the copies in a pack folder came to be made, as its `made.txt` says (the last word on
+/// a texture counts).
+pub fn read_made(pack: &Path) -> std::collections::HashMap<u64, Made> {
+    std::fs::read_to_string(pack.join(MADE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (key, made) = line.split_once(' ')?;
+            Some((u64::from_str_radix(key, 16).ok()?, Made::parse(made.trim())?))
+        })
+        .collect()
+}
+
+/// Whether `copy` shows nothing that `original` drawn larger does not (see [`SAME_PICTURE`]).
+pub fn same_picture(original: &Rgba, copy: &Rgba, wrap: (sb4_assets::textures::Wrap, sb4_assets::textures::Wrap)) -> bool {
+    let plain = upscale::bilinear(original, sb4_hd::SCALE, wrap);
+    plain.pixels.len() == copy.pixels.len() && plain.pixels.iter().zip(&copy.pixels).all(|(a, b)| a.abs_diff(*b) <= SAME_PICTURE)
+}
+
+/// The largest level of a texture's copy and how it was made, starting the way `how` says:
+/// the networks' copy unless it strays from the original as a redrawn one does (see
+/// [`fidelity::Measure::refusal`]), then a gentle one, then the smooth enlargement, which
+/// cannot stray. A texture that is noise from texel to texel goes straight to the smooth one.
+/// The networks' copies are made true to the texture with its dither and rounding taken out.
+pub fn top_level(level0: &Rgba, kind: upscale::Kind, wrap: (sb4_assets::textures::Wrap, sb4_assets::textures::Wrap), up: &Upscaler, how: upscale::Make) -> (Rgba, Made) {
+    use upscale::Make;
+    let cleaned = up.cleaned(level0, kind, wrap);
+    let noise = {
+        let (detail, spread) = (fidelity::fine_detail(level0), fidelity::spread(level0));
+        detail >= fidelity::NOISE_DETAIL && spread > 0.0 && detail / spread >= fidelity::NOISE_SHARE
+    };
+    let steps: &[(Make, Made)] = match how {
+        _ if noise => &[],
+        Make::Network => &[(Make::Network, Made::Network), (Make::Gentle, Made::Gentle)],
+        Make::Gentle => &[(Make::Gentle, Made::Gentle)],
+        Make::Smooth => &[],
+    };
+    for &(make, made) in steps {
+        if let Ok(top) = fidelity::true_to(&cleaned, up.make(level0, kind, wrap, make), kind, wrap) {
+            return (top, made);
+        }
+    }
+    // The smooth enlargement is the cleaned texture drawn larger and nothing else: it has its
+    // colours and brightness already, and putting back what its texels lack of the original's
+    // sharpness would only lay a faint grid of ripples over it.
+    (up.make(level0, kind, wrap, Make::Smooth), Made::Smooth)
+}
+
+/// Whether the texture's mip levels are painted, as the game finds out.
+pub fn painted_levels(t: &GameTexture) -> bool {
+    let mut rgba = Vec::new();
+    for level in 0..t.levels.max(1) {
+        rgba.extend_from_slice(&upscale::decode_level(t, level).pixels);
+    }
+    sb4_gx::texture::PaintedMips::of(&rgba, t.width, t.height, t.levels.max(1)).any()
+}
+
+/// The HD mip chain and how its largest level was made, or None with [`Made::Same`] when the
+/// copy would show nothing new and the game keeps the original. Level 0 is the upscaled
+/// largest level (see [`top_level`]) and level 1 halves it. From the original's size down the
+/// levels are the original's own, so
 /// surfaces drawn no larger than the console drew them look as they did: each halves the one
 /// before, except where the game's level was drawn by hand, which is kept.
 /// The chain has two levels more than the original at the top, and below the original's
@@ -120,25 +235,26 @@ fn small_levels(last: &Rgba, intensity: bool) -> Vec<Rgba> {
 /// levels, but the VR theater's room draws its scenery far smaller than the console ever did,
 /// and without smaller levels a sky's stars sparkle as the head moves.
 ///
-/// With `other_network`, the colour is drawn by the other network than the one the build would
-/// pick (a review found the picked one's copy wrong, see [`crate::reviewed`]); there is no
-/// copy when there is no other network, or the check refuses its copy.
-pub fn hd_levels(t: &GameTexture, uses: &[String], level0: &Rgba, up: &Upscaler, other_network: bool) -> Option<Vec<Rgba>> {
+/// A texture whose levels are painted gets a second chain as well: a copy of each level.
+pub fn hd_levels(t: &GameTexture, uses: &[String], level0: &Rgba, up: &Upscaler, how: upscale::Make) -> (Option<Chains>, Made) {
     let wrap = (t.wrap_s, t.wrap_t);
     let kind = upscale::kind_of(t, uses, level0);
-    let (copy, used) = up.upscale_by(level0, kind, wrap, None);
-    let other = || upscale::fallback(used, up.two_colour_nets()).map(|other| up.upscale_by(level0, kind, wrap, Some(other)).0);
-    let top = if other_network {
-        fidelity::true_to(level0, other()?, kind, wrap).ok()?
-    } else {
-        match fidelity::true_to(level0, copy, kind, wrap) {
-            Ok(top) => top,
-            // A copy refused gives way to the other colour network's, if there is one: the
-            // faithful network brightens some one-channel textures evenly, which the check
-            // counts as redrawn.
-            Err(_) => fidelity::true_to(level0, other()?, kind, wrap).ok()?,
+    let (top, made) = top_level(level0, kind, wrap, up, how);
+    if same_picture(level0, &top, wrap) {
+        return (None, Made::Same);
+    }
+    // Each level of a texture with painted levels shows something of its own, and the game
+    // picks among them as the console does: for that, a second chain with a copy of each,
+    // made the way the largest came out (see `sb4_hd::painted_key`).
+    // (Made only with `SB4_PAINTED_HD` set, as the game asks for them only then: one of these
+    // copies still draws wrong.)
+    let painted = (std::env::var_os("SB4_PAINTED_HD").is_some_and(|v| v != "0") && painted_levels(t)).then(|| {
+        let mut levels = vec![top.clone()];
+        for j in 1..t.levels {
+            levels.push(top_level(&upscale::decode_level(t, j), kind, wrap, up, made.how()).0);
         }
-    };
+        levels
+    });
     let mut levels = vec![top];
     levels.push(down2(&levels[0]));
     let mut box_filtered = level0.clone();
@@ -158,7 +274,15 @@ pub fn hd_levels(t: &GameTexture, uses: &[String], level0: &Rgba, up: &Upscaler,
     }
     let small = small_levels(levels.last().unwrap(), kind.intensity);
     levels.extend(small);
-    Some(levels)
+    (Some(Chains { usual: levels, painted }), made)
+}
+
+/// The mip chains of a texture's copies (see [`hd_levels`]).
+pub struct Chains {
+    /// Two levels more than the game's at the top, the game's own from there, down to one texel.
+    pub usual: Vec<Rgba>,
+    /// For a texture with painted levels: a copy of each of the game's levels.
+    pub painted: Option<Vec<Rgba>>,
 }
 
 /// One level as BC7 blocks; partial blocks repeat the last row and column.
@@ -220,7 +344,7 @@ fn prepare(pack: &Path, stamp: &str) -> Result<(), String> {
         let mut removed = 0;
         for entry in std::fs::read_dir(pack).map_err(|e| e.to_string())?.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".dds") || name.ends_with(".dds.tmp") || name.ends_with(".original") || name == sb4_hd::MANIFEST {
+            if name.ends_with(".dds") || name.ends_with(".dds.tmp") || name.ends_with(".original") || name == sb4_hd::MANIFEST || name == MADE {
                 std::fs::remove_file(entry.path()).map_err(|e| format!("{name}: {e}"))?;
                 removed += 1;
             }
@@ -238,13 +362,21 @@ struct Job {
     levels: Vec<Rgba>,
 }
 
+#[derive(Default)]
 pub struct Summary {
+    /// Copies made now, of which `gentle` and `smooth` came out that way (see [`Made`]).
     pub written: usize,
+    pub gentle: usize,
+    pub smooth: usize,
+    /// Copies made again, gentler, to be like the others of their group (see [`group_of`]).
+    pub alike: usize,
+    /// Copies kept from an earlier run of this build.
     pub kept: usize,
+    /// Textures of one colour: nothing to copy.
     pub skipped: usize,
-    /// Copies refused (redrawn, of noise, or found wrong by a review), so the game keeps the
-    /// originals.
-    pub redrawn: usize,
+    /// Textures left as they are: their copy would show nothing new, or the game reads their
+    /// texels as numbers and the review's list says to leave them.
+    pub left: usize,
 }
 
 fn minutes(seconds: f64) -> String {
@@ -255,133 +387,10 @@ fn minutes(seconds: f64) -> String {
 /// folder holding anything else starts over.
 pub fn stamp(models: &Set) -> String {
     let mut text = format!("version = {}\nrecipe = {RECIPE}\n", sb4_hd::PACK_VERSION);
-    for (role, m) in [("model", models.surface), ("drawn_model", models.drawn), ("alpha_model", models.alpha)] {
+    for (role, m) in [("model", models.surface), ("drawn_model", models.drawn), ("alpha_model", models.alpha), ("agreeing_model", models.agreeing)] {
         text += &format!("{role} = \"{}\"\n{role}_sha256 = \"{}\"\n", m.id, m.sha256);
     }
-    text + &format!("grainier = {}\nfidelity = \"{}\"\n", upscale::GRAINIER, fidelity::settings())
-}
-
-/// What `build.txt` holds for a pack built the same way by recipe `recipe`.
-fn stamp_of_recipe(models: &Set, recipe: u32) -> String {
-    stamp(models).replacen(&format!("recipe = {RECIPE}\n"), &format!("recipe = {recipe}\n"), 1)
-}
-
-/// Whether recipe 3 makes this texture's copy differently from recipe 2: CMPR textures with
-/// see-through texels, and no others.
-pub fn remade_since_recipe_2(t: &GameTexture) -> bool {
-    t.format == sb4_gx::texture::format::CMPR && upscale::decode_level(t, 0).pixels.chunks_exact(4).any(|p| p[3] == 0)
-}
-
-/// Gives a copy written by recipe 2 or 3 the levels recipe 4 adds below its smallest, made from
-/// that smallest level as the build makes them. Whether anything was added.
-fn add_small_levels(path: &Path, intensity: bool) -> Result<bool, String> {
-    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let bytes = std::fs::read(path).map_err(|e| named(&e))?;
-    let mut texture = dds::read(&bytes).ok_or_else(|| named(&"not a pack file"))?;
-    let last = texture.levels.len().saturating_sub(1);
-    let (width, height) = texture.level_dims(last);
-    if texture.format != Format::Bc7 || (width <= 1 && height <= 1) {
-        return Ok(false);
-    }
-    let pixels = dds::level_rgba(&texture, last).ok_or_else(|| named(&"its smallest level could not be read"))?;
-    let small = small_levels(&Rgba { width, height, pixels }, intensity);
-    texture.levels.extend(small.iter().map(bc7));
-    write_atomically(path, &dds::write(&texture)).map_err(|e| named(&e))?;
-    Ok(true)
-}
-
-/// What [`carry_over`] did to an older pack.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Carried {
-    /// Copies removed, to be made anew by the build that follows.
-    pub removed: usize,
-    /// Copies given the levels below their smallest.
-    pub extended: usize,
-    /// Copies taken out because a review found them wrong (see [`crate::reviewed`]).
-    pub reviewed: usize,
-}
-
-/// Brings a pack built by an earlier recipe (2 to 5), otherwise the same way, up to this one
-/// without starting over:
-/// - the copies the review says to leave out are taken out (the game keeps its originals);
-/// - the copies it says to make with the other colour network are removed, to be made anew by
-///   the build that follows, and so are the copies recipe 3 makes differently in a recipe 2 pack;
-/// - a texture marked left out that the review does not say to leave out is tried again (the
-///   list has changed since recipe 5: some textures came off it, some now try the other
-///   network);
-/// - every other copy is kept, and one from before recipe 4 is given the small levels that
-///   recipe adds.
-///
-/// `found` is every texture in the game, whatever part of them that build is for. None when the
-/// pack is not such a pack (the build then keeps it or starts it over as before).
-pub fn carry_over(found: &[Found], pack: &Path, models: &Set) -> Result<Option<Carried>, String> {
-    let stamp_path = pack.join(STAMP);
-    let current = std::fs::read_to_string(&stamp_path).unwrap_or_default();
-    let from = (2..RECIPE).find(|&recipe| !current.is_empty() && current == stamp_of_recipe(models, recipe));
-    let (Some(from), 6) = (from, RECIPE) else { return Ok(None) };
-    // The manifest goes first: without it the pack counts as unfinished until the build ends.
-    let manifest = pack.join(sb4_hd::MANIFEST);
-    if manifest.is_file() {
-        std::fs::remove_file(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    }
-    let remove = |path: &Path| std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()));
-    let mut carried = Carried::default();
-    for f in found {
-        let (path, marker) = (file_for(pack, f.key), left_out_marker(pack, f.key));
-        match crate::reviewed::action(f.key) {
-            Some(crate::reviewed::Action::Leave) => {
-                if path.is_file() {
-                    remove(&path)?;
-                    carried.reviewed += 1;
-                }
-                std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
-                continue;
-            }
-            // Made anew, by the other network.
-            Some(crate::reviewed::Action::Other) => {
-                for path in [path, marker] {
-                    if path.is_file() {
-                        remove(&path)?;
-                        carried.removed += 1;
-                    }
-                }
-                continue;
-            }
-            None => {}
-        }
-        if from == 2 && remade_since_recipe_2(&f.texture) {
-            for path in [path, marker] {
-                if path.is_file() {
-                    remove(&path)?;
-                    carried.removed += 1;
-                }
-            }
-            continue;
-        }
-        // Left out by recipe 5's list, or by the check: tried again.
-        if from == 5 && marker.is_file() && !path.is_file() {
-            remove(&marker)?;
-            carried.removed += 1;
-        }
-        if from < 4 && path.is_file() {
-            // I4 and I8: one value for colour and alpha alike (see `upscale::kind_of`).
-            match add_small_levels(&path, matches!(f.texture.format, 0 | 1)) {
-                Ok(true) => carried.extended += 1,
-                Ok(false) => {}
-                // A file that is no pack file (cut short, or put there by something else) does not
-                // hold the pack up: it goes, and the build that follows makes the copy anew.
-                Err(e) => {
-                    eprintln!("[hd-pack] {e}; the copy is made anew");
-                    remove(&path)?;
-                    carried.removed += 1;
-                }
-            }
-        }
-    }
-    // The stamp last: stopped before it, the next build does this again (a copy that has its
-    // small levels already is left as it is).
-    std::fs::write(&stamp_path, stamp(models)).map_err(|e| format!("{}: {e}", stamp_path.display()))?;
-    Ok(Some(carried))
+    text + &format!("treatment = \"{:?}, gentle {}, same {SAME_PICTURE}\"\nfidelity = \"{}\"\n", upscale::TREATMENT, upscale::GENTLE, fidelity::settings())
 }
 
 /// The layout version in a pack folder's `build.txt`, if any.
@@ -396,21 +405,20 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
     prepare(pack, &stamp)?;
     let _ = std::fs::remove_file(pack.join(sb4_hd::MANIFEST));
 
+    // How many of the textures are in each group (see `group_of`).
+    let mut groups: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+    for f in found {
+        *groups.entry(group_of(&f.texture)).or_default() += 1;
+    }
+
     // What is left to do.
     let mut todo = Vec::new();
-    let mut summary = Summary { written: 0, kept: 0, skipped: 0, redrawn: 0 };
+    let mut summary = Summary::default();
     for f in found {
-        // The review's list wins over a copy made before the texture was put on it.
-        if crate::reviewed::left_out(f.key) && file_for(pack, f.key).is_file() {
-            let path = file_for(pack, f.key);
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let marker = left_out_marker(pack, f.key);
-            std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
-        }
         if file_for(pack, f.key).is_file() {
             summary.kept += 1;
         } else if left_out_marker(pack, f.key).is_file() {
-            summary.redrawn += 1;
+            summary.left += 1;
         } else {
             todo.push(f);
         }
@@ -452,6 +460,10 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
     let started = Instant::now();
     let mut last_report = Instant::now();
     let mut texels_done = 0u64;
+    // How each copy came to be made, added to `made.txt` in the pack as it is made (a build
+    // stopped half-way keeps what it found out): the groups are made alike by it.
+    let made_path = pack.join(MADE);
+    let mut made_log = std::fs::OpenOptions::new().create(true).append(true).open(&made_path).map_err(|e| format!("{}: {e}", made_path.display()))?;
     for (i, f) in todo.iter().enumerate() {
         if let Some(e) = failure.lock().unwrap().clone() {
             drop(sender);
@@ -459,20 +471,40 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
         }
         let t = &f.texture;
         let level0 = upscale::decode_level(t, 0);
+        // The list's word on any texture of a group goes for all of it (the gentlest of them).
+        let listed = found.iter().filter(|other| groups[&group_of(&other.texture)] > 1 && group_of(&other.texture) == group_of(t)).chain([*f]);
+        let listed = listed.filter_map(|other| crate::reviewed::action(other.key)).filter(|a| *a != crate::reviewed::Action::Leave).max_by_key(|a| *a == crate::reviewed::Action::Smooth);
         if !worth_upscaling(t, &level0) {
             summary.skipped += 1;
-        } else if crate::reviewed::left_out(f.key) {
-            // A review found this texture's copy wrong: the game keeps the original.
-            let marker = left_out_marker(pack, f.key);
-            std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
-            summary.redrawn += 1;
-        } else if let Some(levels) = hd_levels(t, &f.uses, &level0, up, crate::reviewed::other_network(f.key)) {
-            sender.send(Job { key: f.key, levels }).map_err(|_| "the compression threads stopped")?;
-            summary.written += 1;
         } else {
-            let marker = left_out_marker(pack, f.key);
-            std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
-            summary.redrawn += 1;
+            let how = match (crate::reviewed::action(f.key), listed) {
+                // The game reads its texels as numbers: it keeps the original.
+                (Some(crate::reviewed::Action::Leave), _) => None,
+                (_, Some(crate::reviewed::Action::Smooth)) => Some(upscale::Make::Smooth),
+                (_, Some(_)) => Some(upscale::Make::Gentle),
+                (_, None) => Some(upscale::Make::Network),
+            };
+            match how.map(|how| hd_levels(t, &f.uses, &level0, up, how)) {
+                Some((Some(chains), made)) => {
+                    // (The painted copy first: the usual one marks the texture done.)
+                    if let Some(levels) = chains.painted {
+                        sender.send(Job { key: sb4_hd::painted_key(f.key), levels }).map_err(|_| "the compression threads stopped")?;
+                    }
+                    sender.send(Job { key: f.key, levels: chains.usual }).map_err(|_| "the compression threads stopped")?;
+                    summary.written += 1;
+                    summary.gentle += usize::from(made == Made::Gentle);
+                    summary.smooth += usize::from(made == Made::Smooth);
+                    {
+                        use std::io::Write;
+                        writeln!(made_log, "{:016x} {made:?}", f.key).map_err(|e| format!("{}: {e}", made_path.display()))?;
+                    }
+                }
+                _ => {
+                    let marker = left_out_marker(pack, f.key);
+                    std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
+                    summary.left += 1;
+                }
+            }
         }
         texels_done += t.width as u64 * t.height as u64;
         if last_report.elapsed().as_secs_f64() >= 5.0 || i + 1 == todo.len() {
@@ -494,21 +526,115 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
     for h in handles {
         h.join().map_err(|_| "a compression thread panicked")?;
     }
+    drop(made_log);
+    summary.alike = make_groups_alike(found, &groups, up, pack)?;
     if let Some(e) = failure.lock().unwrap().clone() {
         return Err(e);
     }
     let manifest = sb4_hd::Manifest {
         version: sb4_hd::PACK_VERSION,
         model: models.label(),
-        textures: summary.written + summary.kept,
+        // (Counted from the folder: making a group alike can leave one of it without a copy.)
+        textures: found.iter().filter(|f| file_for(pack, f.key).is_file()).count(),
     };
     std::fs::write(pack.join(sb4_hd::MANIFEST), manifest.to_text()).map_err(|e| e.to_string())?;
     Ok(summary)
 }
 
+/// Makes again, the group's gentlest way, the copies of a group (see [`group_of`]) that came out
+/// another way than others of it: the check turned one frame's copy down and not the next's.
+/// How many were made again.
+fn make_groups_alike(found: &[Found], groups: &std::collections::HashMap<(String, String, u32, u32, u32), usize>, up: &Upscaler, pack: &Path) -> Result<usize, String> {
+    let made = read_made(pack);
+    let mut gentlest: std::collections::HashMap<_, Made> = std::collections::HashMap::new();
+    for f in found {
+        if let (Some(&m), true) = (made.get(&f.key).filter(|m| **m != Made::Same), file_for(pack, f.key).is_file()) {
+            let entry = gentlest.entry(group_of(&f.texture)).or_insert(m);
+            *entry = (*entry).max(m);
+        }
+    }
+    let mut again = 0;
+    let mut log = String::new();
+    for f in found {
+        let group = group_of(&f.texture);
+        let (Some(&mine), Some(&theirs)) = (made.get(&f.key), gentlest.get(&group)) else { continue };
+        if groups[&group] < 2 || mine >= theirs || !file_for(pack, f.key).is_file() {
+            continue;
+        }
+        let level0 = upscale::decode_level(&f.texture, 0);
+        let (levels, now) = hd_levels(&f.texture, &f.uses, &level0, up, theirs.how());
+        let path = file_for(pack, f.key);
+        let painted = file_for(pack, sb4_hd::painted_key(f.key));
+        match levels {
+            Some(chains) => {
+                if let Some(levels) = chains.painted {
+                    write_atomically(&painted, &dds::write(&encode(&levels))).map_err(|e| format!("{}: {e}", painted.display()))?;
+                }
+                write_atomically(&path, &dds::write(&encode(&chains.usual))).map_err(|e| format!("{}: {e}", path.display()))?
+            }
+            None => {
+                let _ = std::fs::remove_file(&painted);
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let marker = left_out_marker(pack, f.key);
+                std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
+            }
+        }
+        log += &format!("{:016x} {now:?}\n", f.key);
+        again += 1;
+    }
+    if !log.is_empty() {
+        use std::io::Write;
+        let path = pack.join(MADE);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        file.write_all(log.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(again)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_of_one_animation_are_a_group() {
+        let texture = |source: &str, name: &str, width: u32| GameTexture {
+            source: source.into(),
+            name: name.into(),
+            format: 1,
+            width,
+            height: 32,
+            levels: 1,
+            wrap_s: sb4_assets::textures::Wrap::Clamp,
+            wrap_t: sb4_assets::textures::Wrap::Clamp,
+            data: Vec::new(),
+            palette: None,
+        };
+        let a = group_of(&texture("ObjectData/Sea.arc:Sea.bdl", "Wave00", 32));
+        assert_eq!(a, group_of(&texture("ObjectData/Sea.arc:Sea.bdl", "Wave13", 32)));
+        assert_eq!(group_of(&texture("Font.arc:Menu.brfnt", "Menu.brfnt#0", 32)), group_of(&texture("Font.arc:Menu.brfnt", "Menu.brfnt#12", 32)));
+        assert_eq!(group_of(&texture("Eye.arc:Eye.bdl", "Eye.1", 32)), group_of(&texture("Eye.arc:Eye.bdl", "Eye.2", 32)));
+        let steam = group_of(&texture("Effect.arc:Particles.jpc", "mr_steam03_ia", 32));
+        assert_eq!(steam, group_of(&texture("Effect.arc:Particles.jpc", "mr_steam04_ia", 32)));
+        assert_ne!(steam, group_of(&texture("Effect.arc:Particles.jpc", "mr_steam03_i", 32)));
+        assert_ne!(steam, group_of(&texture("Effect.arc:Particles.jpc", "mr_smoke03_ia", 32)));
+        // Another file, another size or another name is another group.
+        assert_ne!(a, group_of(&texture("ObjectData/Lake.arc:Lake.bdl", "Wave00", 32)));
+        assert_ne!(a, group_of(&texture("ObjectData/Sea.arc:Sea.bdl", "Wave00", 64)));
+        assert_ne!(a, group_of(&texture("ObjectData/Sea.arc:Sea.bdl", "Foam00", 32)));
+    }
+
+    #[test]
+    fn how_copies_were_made_is_read_back_last_word_first() {
+        let pack = std::env::temp_dir().join(format!("sb4-hd-pack-made-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pack);
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join(MADE), "0000000000000001 Network\n00000000000000ff Gentle\n0000000000000001 Smooth\nnot a line\n0000000000000002 Unknown\n").unwrap();
+        let made = read_made(&pack);
+        assert_eq!(made.len(), 2);
+        assert_eq!((made[&1], made[&0xff]), (Made::Smooth, Made::Gentle));
+        assert!(Made::Network < Made::Gentle && Made::Gentle < Made::Smooth);
+        let _ = std::fs::remove_dir_all(&pack);
+    }
 
     #[test]
     fn down2_weights_colour_by_alpha() {
@@ -522,154 +648,58 @@ mod tests {
         assert_eq!(down2(&img).width, 1);
     }
 
-    /// An 8x8 CMPR texture of one colour; with `see_through`, its first texel is see-through.
-    fn cmpr(see_through: bool, shade: u8) -> GameTexture {
-        // Four sub-blocks of two equal colours: index 0 is the colour, index 3 see-through.
-        let mut data = Vec::new();
-        for _ in 0..4 {
-            data.extend_from_slice(&[shade, 0x1F, shade, 0x1F, 0, 0, 0, 0]);
-        }
-        if see_through {
-            data[4] = 0b11_00_00_00;
-        }
-        GameTexture {
-            source: "ObjectData/Test.arc:Test.bdl".into(),
-            name: "Test".into(),
-            format: sb4_gx::texture::format::CMPR,
-            width: 8,
-            height: 8,
-            levels: 1,
-            wrap_s: sb4_assets::textures::Wrap::Repeat,
-            wrap_t: sb4_assets::textures::Wrap::Repeat,
-            data,
-            palette: None,
-        }
-    }
-
     fn models() -> Set {
         let find = |id| crate::models::find(id).unwrap();
-        Set { surface: find(crate::models::DEFAULT), drawn: find(crate::models::DEFAULT_DRAWN), alpha: find(crate::models::DEFAULT_ALPHA) }
+        Set {
+            surface: find(crate::models::DEFAULT),
+            drawn: find(crate::models::DEFAULT_DRAWN),
+            alpha: find(crate::models::DEFAULT_ALPHA),
+            agreeing: find(crate::models::DEFAULT_AGREEING),
+        }
     }
 
     #[test]
-    fn only_cmpr_textures_with_see_through_texels_are_remade() {
-        assert!(remade_since_recipe_2(&cmpr(true, 0x12)));
-        assert!(!remade_since_recipe_2(&cmpr(false, 0x12)));
-        // Another format's see-through texels were never painted black.
-        let mut other = cmpr(true, 0x12);
-        other.format = sb4_gx::texture::format::RGB5A3;
-        other.data = vec![0; 8 * 8 * 2];
-        assert!(!remade_since_recipe_2(&other));
-    }
-
-    /// A copy as recipes 2 and 3 wrote one for an 8x8 texture of one level: 32x32, 16x16 and the
-    /// original's 8x8.
-    fn older_copy(shade: u8) -> Vec<u8> {
-        let level = |side: u32| Rgba { width: side, height: side, pixels: [shade, 40, 90, 255].repeat((side * side) as usize) };
-        dds::write(&encode(&[level(32), level(16), level(8)]))
-    }
-
-    #[test]
-    fn an_older_pack_is_brought_up_to_date_without_starting_over() {
-        let pack = std::env::temp_dir().join(format!("sb4-hd-pack-carry-{}", std::process::id()));
+    fn a_pack_built_another_way_starts_over() {
+        let pack = std::env::temp_dir().join(format!("sb4-hd-pack-over-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&pack);
         std::fs::create_dir_all(&pack).unwrap();
-        let models = models();
-        // Four textures: see-through with a copy, see-through left out, opaque with a copy,
-        // opaque left out.
-        let found: Vec<Found> = [(1u64, true), (2, true), (3, false), (4, false)]
-            .into_iter()
-            .map(|(key, clear)| Found { key, texture: cmpr(clear, key as u8), uses: Vec::new() })
-            .collect();
-        let write_all = |stamp_text: &str| {
-            for path in [file_for(&pack, 1), file_for(&pack, 3)] {
-                std::fs::write(path, older_copy(200)).unwrap();
-            }
-            for path in [left_out_marker(&pack, 2), left_out_marker(&pack, 4), pack.join(sb4_hd::MANIFEST)] {
-                std::fs::write(path, b"x").unwrap();
-            }
-            std::fs::write(pack.join(STAMP), stamp_text).unwrap();
-        };
-        let levels = |key: u64| dds::read(&std::fs::read(file_for(&pack, key)).unwrap()).unwrap().levels.len();
-        let recipe_2 = stamp_of_recipe(&models, 2);
-        assert_ne!(recipe_2, stamp(&models));
-
-        // From recipe 2: the see-through ones are made anew, the others kept and given their
-        // small levels (32, 16, 8, then 4, 2 and 1).
-        write_all(&recipe_2);
-        assert_eq!(carry_over(&found, &pack, &models), Ok(Some(Carried { removed: 2, extended: 1, reviewed: 0 })));
-        assert!(!file_for(&pack, 1).exists() && !left_out_marker(&pack, 2).exists(), "the see-through ones are made anew");
-        assert!(left_out_marker(&pack, 4).exists(), "a copy left out stays left out");
-        assert_eq!(levels(3), 6);
-        assert!(!pack.join(sb4_hd::MANIFEST).exists(), "unfinished until the build ends");
-        assert_eq!(std::fs::read_to_string(pack.join(STAMP)).unwrap(), stamp(&models));
-        // The levels it had are untouched, and the new ones are the same colour.
-        let kept = dds::read(&std::fs::read(file_for(&pack, 3)).unwrap()).unwrap();
-        assert_eq!(kept.levels[..3], dds::read(&older_copy(200)).unwrap().levels[..]);
-        let smallest = dds::level_rgba(&kept, 5).unwrap();
-        assert!(smallest.iter().zip([200u8, 40, 90, 255]).all(|(a, b)| a.abs_diff(b) <= 2), "{smallest:?}");
-
-        // Up to date: left alone.
-        std::fs::write(pack.join(sb4_hd::MANIFEST), b"x").unwrap();
-        assert_eq!(carry_over(&found, &pack, &models), Ok(None));
-        assert!(pack.join(sb4_hd::MANIFEST).exists());
-
-        // From recipe 3: nothing is made anew, every copy gets its small levels.
-        write_all(&stamp_of_recipe(&models, 3));
-        assert_eq!(carry_over(&found, &pack, &models), Ok(Some(Carried { removed: 0, extended: 2, reviewed: 0 })));
-        assert_eq!((levels(1), levels(3)), (6, 6));
-        assert!(left_out_marker(&pack, 2).exists());
-        // Stopped before the stamp was written and run again: copies already extended stay.
-        std::fs::write(pack.join(STAMP), stamp_of_recipe(&models, 3)).unwrap();
-        assert_eq!(carry_over(&found, &pack, &models), Ok(Some(Carried::default())));
-        assert_eq!(levels(1), 6);
-
-        // From recipe 4, with a texture a review found wrong: its copy is taken out and marked
-        // left out, and nothing else is touched.
-        // 02a2cd8928b88d36 is on the list as left out, 0161a4658b2231e9 as made by the other network.
-        let (listed, other) = (0x02a2_cd89_28b8_8d36, 0x0161_a465_8b22_31e9);
-        assert!(crate::reviewed::left_out(listed) && crate::reviewed::other_network(other));
-        let mut with_listed: Vec<Found> = vec![Found { key: listed, texture: cmpr(false, 9), uses: Vec::new() }];
-        with_listed.extend([3u64, 4].into_iter().map(|key| Found { key, texture: cmpr(false, key as u8), uses: Vec::new() }));
-        write_all(&stamp_of_recipe(&models, 4));
-        std::fs::write(file_for(&pack, listed), older_copy(90)).unwrap();
-        assert_eq!(carry_over(&with_listed, &pack, &models), Ok(Some(Carried { removed: 0, extended: 0, reviewed: 1 })));
-        assert!(!file_for(&pack, listed).exists() && left_out_marker(&pack, listed).exists());
-        assert_eq!(levels(3), 3, "a recipe 4 copy is left as it is");
-        assert!(left_out_marker(&pack, 4).exists(), "a recipe 4 pack's left-out textures stay left out");
-        assert_eq!(std::fs::read_to_string(pack.join(STAMP)).unwrap(), stamp(&models));
-        let _ = std::fs::remove_file(left_out_marker(&pack, listed));
-
-        // From recipe 5: a texture the list now gives to the other network is made anew, whether
-        // it was left out or had a copy; one left out that the list does not say to leave out
-        // is tried again; one the list says to leave out stays out.
-        let mut with_other = with_listed;
-        with_other.push(Found { key: other, texture: cmpr(false, 7), uses: Vec::new() });
-        write_all(&stamp_of_recipe(&models, 5));
-        for marker in [listed, other] {
-            std::fs::write(left_out_marker(&pack, marker), b"").unwrap();
+        let stamp = stamp(&models());
+        assert!(stamp.contains("recipe = 7\n") && stamp.contains("agreeing_model = "), "{stamp}");
+        // A recipe 6 pack: copies, markers, its list of how they were made and its manifest go.
+        let older = stamp.replacen("recipe = 7\n", "recipe = 6\n", 1);
+        for name in ["0000000000000001.dds", "0000000000000002.original", MADE, sb4_hd::MANIFEST] {
+            std::fs::write(pack.join(name), b"x").unwrap();
         }
-        assert_eq!(carry_over(&with_other, &pack, &models), Ok(Some(Carried { removed: 2, extended: 0, reviewed: 0 })));
-        assert!(!left_out_marker(&pack, other).exists() && !file_for(&pack, other).exists(), "to be made by the other network");
-        assert!(!left_out_marker(&pack, 4).exists(), "tried again");
-        assert!(left_out_marker(&pack, listed).exists() && file_for(&pack, 3).exists());
-        let _ = std::fs::remove_file(left_out_marker(&pack, listed));
-
-        // A file that is no pack file does not stop it: it is removed, to be made anew.
-        write_all(&stamp_of_recipe(&models, 3));
-        std::fs::write(file_for(&pack, 3), b"not a pack file").unwrap();
-        assert_eq!(carry_over(&found, &pack, &models), Ok(Some(Carried { removed: 1, extended: 1, reviewed: 0 })));
-        assert!(!file_for(&pack, 3).exists() && levels(1) == 6);
-        assert_eq!(std::fs::read_to_string(pack.join(STAMP)).unwrap(), stamp(&models));
-
-        // Built another way (other thresholds, say): not carried over; the build starts it over.
-        write_all(&recipe_2.replace("grainier = ", "grainier = 9"));
-        assert_eq!(carry_over(&found, &pack, &models), Ok(None));
-        assert!(file_for(&pack, 1).exists() && pack.join(sb4_hd::MANIFEST).exists());
-        assert_eq!(levels(1), 3);
-        // No pack yet.
+        std::fs::write(pack.join("notes.txt"), b"mine").unwrap();
+        std::fs::write(pack.join(STAMP), &older).unwrap();
+        prepare(&pack, &stamp).unwrap();
+        let left: Vec<String> = std::fs::read_dir(&pack).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert_eq!(std::fs::read_to_string(pack.join(STAMP)).unwrap(), stamp);
+        assert!(pack.join("notes.txt").exists(), "what is not the pack's stays");
+        // Built this way: nothing is touched.
+        std::fs::write(pack.join("0000000000000001.dds"), b"x").unwrap();
+        prepare(&pack, &stamp).unwrap();
+        assert!(pack.join("0000000000000001.dds").exists());
         let _ = std::fs::remove_dir_all(&pack);
-        assert_eq!(carry_over(&found, &pack, &models), Ok(None));
+    }
+
+    #[test]
+    fn a_copy_that_shows_nothing_new_is_the_same_picture() {
+        use sb4_assets::textures::Wrap;
+        let wrap = (Wrap::Clamp, Wrap::Clamp);
+        // A ramp across: drawn larger it is the same ramp, to within a 255th or two.
+        let ramp = Rgba { width: 8, height: 2, pixels: (0..16).flat_map(|i| [(i % 8 * 30) as u8, 0, 0, 255]).collect() };
+        let plain = upscale::bilinear(&ramp, 4, wrap);
+        assert!(same_picture(&ramp, &plain, wrap));
+        let mut nudged = plain.clone();
+        nudged.pixels[40] = nudged.pixels[40].saturating_add(SAME_PICTURE);
+        assert!(same_picture(&ramp, &nudged, wrap));
+        // A sharper edge somewhere is a new picture.
+        let mut sharper = plain.clone();
+        sharper.pixels[40] = sharper.pixels[40].saturating_add(SAME_PICTURE + 1);
+        assert!(!same_picture(&ramp, &sharper, wrap));
+        assert!(!same_picture(&ramp, &ramp, wrap), "not four times the size");
     }
 
     #[test]

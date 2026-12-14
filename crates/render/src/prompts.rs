@@ -303,15 +303,15 @@ impl Loaded {
     }
 }
 
-/// An HD copy as it was read from the pack, with the buttons on it painted over if it is one
-/// of the prompt textures: decoded to RGBA for that, which the pack's compressed copies are
-/// not. While the game's own pictures are shown the copy is left as it is.
-pub fn repaint_hd(replacements: &PromptTextures, key: u64, texture: sb4_hd::dds::Texture) -> sb4_hd::dds::Texture {
-    use sb4_hd::dds::{Format, Texture, level_rgba};
+/// A larger copy as it was read from a pack (the HD pack or the player's own), with the buttons
+/// on it painted over if it is one of the prompt textures: decoded to RGBA for that, which
+/// compressed copies are not. While the game's own pictures are shown the copy is left as it is.
+pub fn repaint_hd(replacements: &PromptTextures, key: u64, texture: sb4_hd::community::Picture) -> sb4_hd::community::Picture {
+    use sb4_hd::community::{Format, Picture as Texture};
     if !replacements.replaces(key) || !replacements.painting() {
         return texture;
     }
-    let Some(levels) = (0..texture.levels.len()).map(|l| level_rgba(&texture, l)).collect::<Option<Vec<_>>>() else {
+    let Some(levels) = (0..texture.levels.len()).map(|l| texture.level_rgba(l)).collect::<Option<Vec<_>>>() else {
         return texture;
     };
     let mut all = levels.concat();
@@ -413,8 +413,8 @@ mod tests {
         textures.show(Prompts::KeyboardMouse, &InputSettings::default());
         // The pack's copy: four times the size, then half that, then the game's own size.
         let levels: Vec<Bitmap> = [4u32, 2, 1].iter().map(|k| sheet.resized(sheet.width * k, sheet.height * k)).collect();
-        let copy = sb4_hd::dds::Texture {
-            format: sb4_hd::dds::Format::Rgba8,
+        let copy = sb4_hd::community::Picture {
+            format: sb4_hd::community::Format::Rgba8,
             width: sheet.width * 4,
             height: sheet.height * 4,
             levels: levels.iter().map(|l| l.rgba.clone()).collect(),
@@ -457,7 +457,7 @@ mod tests {
             let dims = |level: u32| ((width >> level).max(1), (height >> level).max(1));
             let levels: Vec<Vec<u8>> = (0..count).map(|l| vec![9u8; (dims(l).0 * dims(l).1 * 4) as usize]).collect();
             assert_eq!(dims(count - 1), (1, 1));
-            let copy = sb4_hd::dds::Texture { format: sb4_hd::dds::Format::Rgba8, width, height, levels: levels.clone() };
+            let copy = sb4_hd::community::Picture { format: sb4_hd::community::Format::Rgba8, width, height, levels: levels.clone() };
             let painted = repaint_hd(&textures, key, copy);
             assert_eq!(painted.levels.iter().map(Vec::len).collect::<Vec<_>>(), levels.iter().map(Vec::len).collect::<Vec<_>>());
             assert_ne!(painted.levels[0], levels[0], "the largest level of {key} is painted");

@@ -47,58 +47,6 @@ pub struct Measure {
     pub excess: f32,
     /// The original's fine detail as a share of all its variation (see [`spread`]).
     pub noise: f32,
-    /// How much of a cut-out shape the copy lost or filled (see [`shape_lost`]), 0-1.
-    pub shape: f32,
-    /// How much steeper the copy of a soft picture is than the picture (see [`hardened`]).
-    pub hard: f32,
-}
-
-/// Of a texture cut out by its alpha (all but solid or clear, and some of both), how much of the
-/// shape the copy changed: the texels it shows the other way round nearly whole, as a share of the
-/// solid or the clear ones, whichever are fewer. 0 for any other texture. A network that takes
-/// the thin bars of a grating for noise drops every other one, which the mean difference of the
-/// whole texture does not show.
-pub fn shape_lost(original: &Rgba, copy: &Rgba) -> f32 {
-    let small = down4(copy);
-    if (small.width, small.height) != (original.width, original.height) {
-        return 0.0;
-    }
-    let alpha = |img: &Rgba| img.pixels.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>();
-    let (from, to) = (alpha(original), alpha(&small));
-    let solid = from.iter().filter(|&&a| a >= 240).count();
-    let clear = from.iter().filter(|&&a| a <= 15).count();
-    if (solid + clear) * 100 < from.len() * 90 || solid.min(clear) * 100 < from.len() {
-        return 0.0;
-    }
-    let turned = from.iter().zip(&to).filter(|&(&a, &b)| a >= 240 && b < 64 || a <= 15 && b > 191).count();
-    turned as f32 / solid.min(clear) as f32
-}
-
-/// Of a soft picture (a glow, a highlight: no step between neighbouring texels over 90), how much
-/// steeper its copy's steepest place is: 1 for as soft, 4 where a ramp became an edge from one
-/// texel to the next. 0 for any other texture.
-pub fn hardened(original: &Rgba, copy: &Rgba) -> f32 {
-    let steepest = |img: &Rgba| {
-        let (w, h) = (img.width as usize, img.height as usize);
-        let mut steps = Vec::with_capacity(2 * w * h);
-        for y in 0..h {
-            for x in 0..w {
-                let at = |x: usize, y: usize| &img.pixels[(y * w + x) * 4..(y * w + x) * 4 + 4];
-                let step = |p: &[u8], q: &[u8]| (0..4).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0);
-                if x + 1 < w {
-                    steps.push(step(at(x, y), at(x + 1, y)));
-                }
-                if y + 1 < h {
-                    steps.push(step(at(x, y), at(x, y + 1)));
-                }
-            }
-        }
-        // (Not the very steepest few, which may be an odd texel.)
-        steps.sort_unstable();
-        steps.get(steps.len().saturating_sub(9)).copied().unwrap_or(0) as f32
-    };
-    let own = steepest(original);
-    if !(4.0..=90.0).contains(&own) { 0.0 } else { 4.0 * steepest(copy) / own }
 }
 
 /// The thresholds, as a pack's `build.txt` records them.
@@ -206,8 +154,6 @@ pub fn measure(original: &Rgba, copy: &Rgba, wrap: (Wrap, Wrap)) -> Measure {
         difference,
         excess: difference - mean_difference(original, &plain),
         noise: if spread > 0.0 { detail / spread } else { 0.0 },
-        shape: shape_lost(original, copy),
-        hard: hardened(original, copy),
     }
 }
 
@@ -223,6 +169,13 @@ pub fn true_to(original: &Rgba, copy: Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> R
     if let Some(refusal) = m.refusal() {
         return Err(refusal);
     }
+    Ok(put_back(original, copy, kind, wrap, m.kept < GRAIN_LOST))
+}
+
+/// `copy` with what it changed of `original` over areas put back, and with `grain` the
+/// original's fine detail too (see [`true_to`]). `copy` is four times `original`'s size.
+pub fn put_back(original: &Rgba, copy: Rgba, kind: Kind, wrap: (Wrap, Wrap), grain: bool) -> Rgba {
+    let (w, h) = (original.width as usize, original.height as usize);
     // Alpha that is only clear or opaque stays as sharp as the network drew it.
     let fix_alpha = kind.alpha == Alpha::Smooth;
     let small = down4(&copy);
@@ -251,11 +204,19 @@ pub fn true_to(original: &Rgba, copy: Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> R
     }
     // Over areas: the weighted mean of the differences around each texel, fading out where
     // little around it is seen (a lone, nearly clear texel does not set a colour on its own).
-    let weighted: Vec<f32> = missing.iter().zip(&weight).map(|(m, w)| m * w).collect();
-    let (sum, total) = (smooth(&weighted, w, h, wrap), smooth(&weight, w, h, wrap));
+    // An area is where the original is flat: beside an edge the copy differs from it because
+    // it draws the edge sharp where the original's texels blend across it, and putting that
+    // back would lay the blend down again as a grey fringe along the sharp edge. So the texels
+    // at an edge count for little, and what is put back there is what the flat texels around
+    // them miss: the mean is taken a little wider (three texels each way) to reach them.
+    let flat = flatness(original, kind, wrap);
+    let area: Vec<f32> = weight.iter().zip(&flat).map(|(w, f)| w * f).collect();
+    let weighted: Vec<f32> = missing.iter().zip(&area).map(|(m, w)| m * w).collect();
+    let wide = |v: &[f32]| smooth(&smooth(&smooth(v, w, h, wrap), w, h, wrap), w, h, wrap);
+    let (sum, total, seen) = (wide(&weighted), wide(&area), smooth(&weight, w, h, wrap));
     let mut add: Vec<f32> =
-        sum.iter().zip(&total).map(|(s, t)| if *t > 1e-6 { s / t * (t / SEEN).min(1.0) } else { 0.0 }).collect();
-    if m.kept < GRAIN_LOST {
+        sum.iter().zip(&total).zip(&seen).map(|((s, t), seen)| if *t > 1e-6 { s / t * (seen / SEEN).min(1.0) } else { 0.0 }).collect();
+    if grain {
         // The fine part too, beyond compression noise.
         for ((a, &all), &wt) in add.iter_mut().zip(&missing).zip(&weight) {
             let fine = all - *a;
@@ -277,7 +238,57 @@ pub fn true_to(original: &Rgba, copy: Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> R
             p[..3].fill(0);
         }
     }
-    Ok(out)
+    out
+}
+
+/// Roughness (0-255, see [`flatness`]) up to which a texel counts as flat, and from which it
+/// counts as an edge.
+const FLAT: (f32, f32) = (4.0, 16.0);
+
+/// What a texel at an edge counts for beside a flat one when differences are put back over
+/// areas. Not nothing: a texture that is rough all over (grass, gravel) has only such texels,
+/// and its colour is put back from them.
+const AT_EDGE: f32 = 0.03;
+
+/// How flat `original` is around each texel, per channel: 1 where it is, down to [`AT_EDGE`]
+/// at an edge. A texel is at an edge when it stands out from the texels around it by more
+/// than [`FLAT`]: in colour (among the texels that are seen: what is stored
+/// under clear ones is no edge of the picture's) for the colour channels, in alpha for alpha.
+fn flatness(original: &Rgba, kind: Kind, wrap: (Wrap, Wrap)) -> Vec<f32> {
+    let (w, h) = (original.width as usize, original.height as usize);
+    // Colour times cover and the cover itself, blurred: their quotient is the colour around
+    // a texel among what is seen.
+    let mut covered = vec![0.0f32; w * h * 4];
+    for (c, p) in covered.chunks_exact_mut(4).zip(original.pixels.chunks_exact(4)) {
+        let cover = if kind.intensity { 1.0 } else { p[3] as f32 / 255.0 };
+        for k in 0..3 {
+            c[k] = p[k] as f32 * cover;
+        }
+        c[3] = cover;
+    }
+    let around = smooth(&covered, w, h, wrap);
+    let alphas: Vec<f32> = original.pixels.chunks_exact(4).flat_map(|p| [p[3] as f32; 4]).collect();
+    let alpha_around = smooth(&alphas, w, h, wrap);
+    // Per texel: how far its colour and its alpha stand out.
+    let mut rough = vec![0.0f32; w * h * 4];
+    for i in 0..w * h {
+        let (p, a) = (&original.pixels[i * 4..i * 4 + 4], &around[i * 4..i * 4 + 4]);
+        let colour = if p[3] == 0 && !kind.intensity || a[3] <= 1e-6 {
+            0.0
+        } else {
+            (0..3).map(|k| (p[k] as f32 - a[k] / a[3]).abs()).fold(0.0, f32::max)
+        };
+        let alpha = (p[3] as f32 - alpha_around[i * 4]).abs();
+        rough[i * 4..i * 4 + 3].fill(if kind.intensity { alpha } else { colour });
+        rough[i * 4 + 3] = alpha;
+    }
+    rough
+        .into_iter()
+        .map(|r| {
+            let t = ((r - FLAT.0) / (FLAT.1 - FLAT.0)).clamp(0.0, 1.0);
+            (1.0 - t * t * (3.0 - 2.0 * t)).max(AT_EDGE)
+        })
+        .collect()
 }
 
 /// A 3x3 binomial blur of four-channel values, edges as the texture repeats.
@@ -334,7 +345,7 @@ mod tests {
     use super::*;
 
     const REPEAT: (Wrap, Wrap) = (Wrap::Repeat, Wrap::Repeat);
-    const OPAQUE: Kind = Kind { gray: false, intensity: false, alpha: Alpha::Opaque, cmpr: false, glyphs: false, drawn: false };
+    const OPAQUE: Kind = Kind { gray: false, intensity: false, alpha: Alpha::Opaque, cmpr: false, glyphs: false, drawn: false, rounding: [0.0; 4] };
 
     /// A 16x16 opaque texture: a mid colour with a fine checker of +-`grain`.
     fn grainy(grain: i32) -> Rgba {
@@ -516,27 +527,36 @@ mod tests {
     }
 
     #[test]
-    fn a_grating_that_lost_its_bars_and_a_glow_made_hard_are_told() {
-        // Bars two texels wide, eight apart, and a copy without every other one.
-        let bars = |scale: u32, every: u32| {
-            let pixels = (0..(32 * scale) * (32 * scale)).flat_map(|i| {
-                let x = i % (32 * scale) / scale;
-                [90, 60, 30, if x % 8 < 2 && (x / 8) % every == 0 { 255 } else { 0 }]
-            });
-            Rgba { width: 32 * scale, height: 32 * scale, pixels: pixels.collect() }
-        };
-        assert_eq!(shape_lost(&bars(1, 1), &bars(4, 1)), 0.0);
-        assert!((shape_lost(&bars(1, 1), &bars(4, 2)) - 0.5).abs() < 0.01);
-        assert_eq!(shape_lost(&flat(32, 32, [1, 2, 3, 255]), &flat(128, 128, [1, 2, 3, 255])), 0.0);
-        // A ramp, the same ramp drawn finer, and a step in its place.
-        let across = |scale: u32, at: &dyn Fn(f32) -> f32| {
-            let w = 32 * scale;
-            let pixels = (0..w * w).flat_map(|i| [at((i % w) as f32 / scale as f32) as u8; 4]);
-            Rgba { width: w, height: w, pixels: pixels.collect() }
-        };
-        let (ramp, step) = (|x: f32| 8.0 * x, |x: f32| if x < 16.0 { 60.0 } else { 190.0 });
-        assert!(hardened(&across(1, &ramp), &across(4, &ramp)) < 1.6);
-        assert!(hardened(&across(1, &ramp), &across(4, &step)) > 4.0);
+    fn an_edge_drawn_sharp_gets_no_fringe() {
+        // White on the right from column 8, the column before it a blend (a third white), as an
+        // edge a third of a texel into it stores. The copy draws the edge hard at column 8,
+        // so it misses the blend's brightness in column 7.
+        let mut original = flat(16, 16, [0, 0, 0, 255]);
+        let mut copy = flat(64, 64, [0, 0, 0, 255]);
+        for y in 0..16 {
+            original.pixels[(y * 16 + 7) * 4..][..3].fill(85);
+            for x in 8..16 {
+                original.pixels[(y * 16 + x) * 4..][..3].fill(255);
+            }
+        }
+        for y in 0..64 {
+            for x in 32..64 {
+                copy.pixels[(y * 64 + x) * 4..][..3].fill(255);
+            }
+        }
+        let out = put_back(&original, copy, OPAQUE, (Wrap::Clamp, Wrap::Clamp), false);
+        // The dark side stays dark right up to the edge, and the bright side bright.
+        let row = &out.pixels[32 * 64 * 4..][..64 * 4];
+        let most_dark = (0..32).map(|x| row[x * 4]).max().unwrap();
+        let least_bright = (32..64).map(|x| row[x * 4]).min().unwrap();
+        assert!(most_dark <= 6 && least_bright >= 249, "{most_dark} {least_bright}");
+        // A texture rough all over still gets its colour back: the grainy one, drawn 10 too dark.
+        let original = grainy(12);
+        let mut copy = bilinear(&original, 4, REPEAT);
+        copy.pixels.chunks_exact_mut(4).for_each(|p| p[0] -= 10);
+        let out = put_back(&original, copy, OPAQUE, REPEAT, false);
+        let (red, red_original): (u64, u64) = (down4(&out).pixels.chunks_exact(4).map(|p| p[0] as u64).sum(), original.pixels.chunks_exact(4).map(|p| p[0] as u64).sum());
+        assert!(red.abs_diff(red_original) <= 2 * 256, "{red} for {red_original}");
     }
 
     #[test]

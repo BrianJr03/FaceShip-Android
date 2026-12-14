@@ -354,75 +354,91 @@ in the settings. This applies to the game and the launcher.
 Built on the player's machine from their own files, never shipped: `tools/hd-pack` (its own
 cargo workspace, for its GPU inference stack) finds every texture in `extracted/` (J3D models,
 TPL layout pictures, BRFNT font sheets, JPA particles, BTI files, inside Yaz0/RARC/U8
-archives), 3,412 distinct ones, 58.3 million texels.
+archives), 3,412 distinct ones, 58.3 million texels. Every one with a picture in it gets a copy
+four times as large each way (recipe 7): 3,266 copies, 1.23 GB, about 70 minutes on an RTX 5090.
+The 146 without are of one colour (73) or would be the same picture (73), see *What has no
+copy*. Until recipe 6, 257 textures were left as the originals because their copies were bad
+and 25 because they were small; all of them have copies now.
 
+- **The original, cleaned first**: most of the game's colour textures carry ordered dither from
+  when their colours were cut down for the console: one checkerboard of a few 255ths, in step
+  over the whole texture (a single sharp peak at the corner of its spectrum). A network takes it
+  for drawn detail and turns it into hatching, weave and brush strokes, which is what earlier
+  recipes' copies were most often found wrong for. So it is taken out before anything is made
+  (`clean::without_checker`, by up to two and a half times its strength over the whole texture;
+  a texture without one is left alone), and the 5- and 6-bit formats are unrounded by half a
+  step (`clean::unrounded`: the smoothest picture that still stores to the same texels). The
+  copy is made from, and measured against, that cleaned original.
 - **Upscaling**: 4x models run on the GPU with Burn (Vulkan), in tiles of up to 256 texels with
   16 of padding that follows each texture's wrap mode (clamp, repeat, mirror), so tiles and
   repeating edges meet without seams. Alpha is upscaled on its own; cut-out alpha stays cut-out.
   Intensity and gray textures go through once.
-- **Which model**: three share the work (`tools/hd-pack/src/upscale.rs`). Alpha channels and the
-  letter sheets of fonts go through 4xHDcube-Alpha: PBRify drew cut-out edges ragged and sharpened
-  the soft glyph edges some text styles turn into outlines, leaving them hollow and speckled
-  (the title's copyright line, the HUD's star counter). Colour goes through PBRify V4 or the more
-  faithful 4xHDcube3. Layout pictures, fonts and particle effects always take HDcube3; a model's
-  texture takes it too unless its copy holds 1.5 times the fine detail of PBRify's (it invented
-  grain on a surface, where PBRify's material detail is better). PBRify turned the hard edges of
-  painted art into jagged lines with specks (Mario's eyes on the file-select screen). The rule
-  came from blind side-by-side judgements of both copies of 276 of the game's textures: HDcube3
-  was better on 46 of 52 decided drawn textures and PBRify on 48 of 79 surfaces, and the rule picks
-  the better copy in about three cases in four, more often where the difference is clear. A copy
-  the fidelity check refuses gives way to the other colour network's before the original is
-  kept: HDcube3 brightens some one-channel textures (environment and highlight maps, glow masks)
-  evenly, which the check counts as redrawn, and PBRify's copies of those pass. CMPR textures get their colour spread under
+- **Which model**: four share the work (`tools/hd-pack/src/upscale.rs`, `Upscaler::make`).
+  Alpha channels and the letter sheets of fonts go through 4xHDcube-Alpha. Colour is drawn by
+  three: the faithful 4xHDcube3, 4x-PBRify_UpscalerV4 (made for material surfaces) and
+  4xHDcubeDigital-A, and on a texture of one value per texel (a mask, a glow, a shade map) by
+  the alpha model as well. Each of them invents things of its own on some textures (HDcube3
+  cells on smooth stone and specks in grass, PBRify strokes, scratches and jagged outlines on
+  drawn art), and no two the same; what they draw alike is what the texture has. So a copy
+  starts from the original enlarged smoothly (a cubic through the texels, `clean::cubic`), takes
+  strong lines (rough, and running one way: an outline, a letter's stroke, the rim of an eye;
+  `clean::lines`) from HDcube3 alone, which draws their whole length one way, and takes
+  everything finer only where every network differs from the smooth enlargement the same way,
+  by the least of them (`clean::agreed`).
+- **Held to the original**: a copy may differ from the smooth enlargement by twice the
+  original's roughness around the texel and no more (`clean::gate`): a hard edge has the
+  roughness for being drawn as sharp as it can be, a glow or an even gradient has none and stays
+  as soft as it is. And no texel of a copy may leave the range of the original's 3x3 texels
+  around it by more than 15% of that range (`clean::within_range`): no bright fringe beside an
+  edge, no outline darker than what it outlines. CMPR textures get their colour spread under
   transparent texels first, so edges do not darken. Only black see-through texels are filled this way and stay
   black in the copy: a CMPR block's see-through texel has the colour half-way between the block's two, the
   game's decoder keeps it, and a surface that ignores alpha shows it. Hundreds of the game's opaque textures
   have such texels, most often a one-texel border in the surface's own colour (the miniature galaxies' grass
   and stone); painted black, as every see-through texel was until recipe 3, they drew a grid of black lines
-  wherever the texture repeats. Textures of 8x8 or less and one-colour
-  textures are left as they are. The weights are downloaded at build time, pinned by SHA-256,
+  wherever the texture repeats. The weights are downloaded at build time, pinned by SHA-256,
   into `hd/models`; DAT, ESRGAN and Compact networks are implemented in Rust.
-- **Fidelity**: each copy is brought back to the original's size and compared with it
-  (`tools/hd-pack/src/fidelity.rs`). Colour or brightness the network shifted over areas is put
-  back in every copy. Where it smoothed away fine grain or dither as if it were compression noise
-  (keeping under three quarters of what plain magnification keeps), the original's fine detail
-  is put back too, leaving out differences of 2/255 or less, which are compression noise. Two
-  kinds of copy are refused and the game keeps the original: noise maps (fine detail of 25/255
-  or more making up most of the texture's variation), where a network can only invent something
-  else, and copies that differ from the original by over 5.75/255 more than plain magnification
-  does, which were redrawn (soft glows and reflection maps turned into hard shapes). The
-  thresholds were set by looking at every copy near them; `sb4-hd-pack audit` lists and lays out
-  copies by these measures (on a pack built before the pass, what it would do with each).
-  A colour difference counts only as much as the texel is seen in both the original and the
-  copy, so a thin cut-out line the network dropped does not tint what lies beside it.
-- **Review**: no measure the build takes tells a copy that invents detail finer than the original's
-  texels, or redraws a soft glow with hard edges, from a good sharper one (several were tried against
-  the review's verdicts: how smooth the original is, how much harder and busier the copy; all flagged
-  as many good copies as bad). So every copy of recipe 4 was laid out beside its original
-  (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by six Sonnet viewers,
-  each flag checked again by a second: 315 flagged, 269 confirmed. About half had detail invented on
-  smooth stone, sand, wood and noise (cells, crosshatch, fibres); a quarter were soft glows, smoke,
-  clouds and star sparkles redrawn hard-edged or spiky; the rest outlines and halos added to icons,
-  seams and ragged cut-out edges. `tools/hd-pack/src/reviewed.txt` lists them by key with what was
-  wrong and what the pack does about each (recipe 6): `leave`, the texture is left out and the game
-  keeps its original, or `other`, its copy is made by the other colour network than the one the
-  build would pick. The 116 surfaces with invented detail were made again that way and judged a
-  second time (two viewers, a third for the rows they split on): 52 of the other network's copies
-  were found fair and are kept, 63 were wrong too (weave and crosshatch for the most part, and soft
-  masks made hard) and one was refused by the build's own check, so those stay originals. Four
-  interface icons whose only fault was a soft dark edge drawn as a hard black outline were taken
-  off the list at the user's word: the copy is the sharper picture. One texture is listed from the
-  game rather than the sheets: a miniature's water effect, whose copy looked fair but whose sharper
-  lines changed the patches the game makes by laying two moving copies of it over each other. A
-  third review drew recorded frames of every level with and without the pack (see *Checking
-  pictures against the console's*) and looked through every reflection, highlight and light map left: 42
-  more soft lights drawn as hard discs, rings or blobs, small in a picture that is faithful otherwise
-  (the shine on the glass of Bowser Jr.'s machines). `sb4-hd-pack audit --by-hardness` ranks soft
-  pictures by how much steeper the copy is, `--by-shape` cut-outs by how much of them the copy
-  lost. It also found gratings with every second bar gone: a copy is known by the largest level
-  alone, and three gratings have levels of their own below it in one model and others in another;
-  those keep the original. The list has 311 textures: 259 left out, 52 made by the other network. A
-  change to the list reaches a finished pack with the next build.
+- **Fidelity, and no refusals**: each copy is brought back to the original's size and compared with it
+  (`tools/hd-pack/src/fidelity.rs`). Colour or brightness the networks shifted over areas is put
+  back in every copy; where they smoothed away fine grain (keeping under three quarters of what
+  plain magnification keeps), the cleaned original's fine detail is put back too, leaving out
+  differences of 2/255 or less. Until recipe 6 a copy that differed from the original by over
+  5.75/255 more than plain magnification does was refused and the game kept the original; now
+  it is made again *gentle* (the gate at three tenths: sharper than the original drawn larger,
+  but a soft thing stays soft), and if that strays too, *smooth* (the smooth enlargement alone,
+  which cannot stray). A smooth copy is the cleaned texture drawn larger and nothing
+  else: nothing is put back into it. A texture that is noise from texel to texel (fine detail of 25/255 or
+  more making up most of its variation) goes straight to the smooth copy: a network can only
+  invent something else there. `made.txt` in the pack says how each copy came out.
+- **By hand** (`tools/hd-pack/src/reviewed.txt`): no measure tells a soft glow that should stay
+  soft from a blurred shape that should come out crisp when both have the same texels, so the
+  textures whose copy by the rule was found wrong (on review sheets, or in the game) are listed
+  by key with how they are made instead: `gentle` or `smooth`, or `leave` for one the game
+  reads as numbers or one that cannot be told from another: a copy is known by the largest level
+  alone, and three gratings have other levels below it in one model than in another (a fence of
+  Bowser Jr.'s fleet has twice the bars from its second level on, and showed every other one
+  missing). Recipe 7's copies were all laid out beside their originals
+  (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by fourteen
+  Sonnet viewers, each flag checked by a second: 142 flagged (4%), 126 confirmed, mostly soft
+  effects drawn crisp (steam, sparkles, clouds) and patches with hard borders on a few rocks.
+  Those were made again gentle and looked through once more; the 29 still found wrong are made
+  smooth. A last pass over the finished pack flagged 57 more (56 confirmed, six of them plain
+  at a glance): its gentle ones went to smooth and its 22 others were listed as gentle, and
+  those 22 have not been looked at again. A viewer's row number is checked against the key
+  printed on the sheet: eight flags in all named the right texture on the wrong sheet. Viewers
+  do not agree with themselves from pass to pass (each pass flags about one copy in a hundred
+  the pass before let through), so "a pass with nothing flagged" is not to be had; what is
+  flagged and confirmed steps down a level, and a smooth copy cannot be wrong that way. The
+  list has 160 textures (94 gentle, 63 smooth, one of the smooth ones from the game: a
+  miniature's water effect whose softness is what the effect is made of; 3 gratings left). The pack has 3,061
+  copies by the networks, 102 gentle and 103 smooth (19 of those noise, the rest listed or of a
+  listed one's group).
+- **What has no copy** (the game keeps the original): a texture of one colour; a texture whose
+  copy would be the same picture (no texel differing from the original drawn larger by more
+  than 2/255: even gradients, soft fills; `pack::same_picture`); a texture the list says to
+  leave. In the game, whatever the pack holds: a draw that reads a texture as numbers (an
+  indirect map's offsets, a depth texture) binds the exact original, and framebuffer copies
+  and textures the game makes while it runs are not in the pack at all.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),
@@ -431,34 +447,141 @@ archives), 3,412 distinct ones, 58.3 million texels.
   the intensity formats, whose alpha is brightness; colour weighted by alpha otherwise): the game
   never samples that far, but the VR theater's room draws its scenery much smaller than the
   console did, and without those levels a sky's stars sparkle as the head moves.
+- **Painted mip levels** (see *Painted mip levels* under graphics): a texture whose levels are
+  painted to change with distance is picked level by level as the console picks them, so the
+  chain above is no use to it, and such textures (101, among them cloud layers, lava and the
+  Starship's turf) show their originals, as they always have. Not finished: with
+  `SB4_PAINTED_HD=1` the builder writes a second copy for each under `sb4_hd::painted_key` (the
+  game's own levels, each a copy four times the size of the game's level; the same largest
+  level is used with painted levels in one model and without in another, hence a key of its
+  own) and the game asks for it and samples it at the console's levels (where the colour is
+  painted the sampler's bias takes back the two levels a texture four times the size answers
+  further down; where only the alpha is, the shader names the level itself; only when the
+  picture is at least 1.75 times the console's size, below which such a copy is finer than the
+  pixels). The Starship's far clouds come out right that way, the same clouds and sharper, but
+  Yoshi Star's far cloud layer (`W1SkyFarCloud`) comes out much thinner than it should though
+  its copy's levels match the original's level for level, and the reason is not found; so it
+  stays off.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
-  the three models and their SHA-256, the detail ratio and the fidelity thresholds, and a pack
-  built with different ones starts over, except one built by recipe 2 to 5 and otherwise the same, which is
-  brought up to date in place: a recipe 2 pack's copies of CMPR textures with see-through texels are made
-  anew (about 230 copies, two or three minutes), copies from before recipe 4 are given their levels below
-  the original's size (about a minute for the whole pack, no upscaling), and the review's list (below) is
-  applied: copies taken out, and about a hundred textures made anew or tried again (two minutes). A refused copy leaves an empty `<key>.original` file, so a
-  repeated build does not upscale it again.
+  the four models and their SHA-256, the treatment and the fidelity thresholds, and a pack
+  built with different ones starts over in the same folder (every copy of recipe 7 differs from
+  recipe 6's). A texture left without a copy leaves an empty `<key>.original` file, so a
+  repeated build does not make it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
   copies) a game frame, less in one that has textures and models of its own to put in place, so
   loading never stalls a frame and a texture shows its original until its copy is ready (the
   copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
-  sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
-  meaning. Indirect-texture maps and textures read as depth always use the exact original, and textures with
-  painted mip levels (see *Painted mip levels*) get no HD copy, so their levels keep the console's
-  distances. Nor does a texture where the game reads it without smoothing, texel by texel: the wall
-  of lights behind the bosses' tower has one for the colour of each light, and its copy put several
-  colours in each. GPUs
-  without BC7 get the copies decoded to RGBA8.
+  sampler's LOD range is moved down by the levels the copy adds (two for the pack's 4x; worked out
+  from the copy's size, see *Texture packs and texture dumping*), so the game's own LOD bias and clamps keep their
+  meaning. Indirect-texture maps and textures read as depth always use the exact original, and so
+  does a draw that reads a texture without smoothing, texel by texel: the wall of lights behind the
+  bosses' tower has one for the colour of each light, and its copy put several colours in each. GPUs
+  without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
+  try, and `SB4_TEX_LOG=<file>` lists every texture the game binds with its key and whether it
+  is shown as a picture or read as numbers (with `SB4_TEX_LOG_BYTES=<folder>` beside it, the raw
+  bytes of each one's largest level too, for `sb4-hd-pack find`: a development aid for the
+  builder, not the texture dump of *Texture packs and texture dumping*, which writes pictures).
 - **In the launcher**: every game picture and font sheet it draws takes its copy from the same
   pack, uploaded at 4x and 2x beside the original; with no mipmaps in egui, each draw picks the
   sharpest one that is not shrunk by more than half again. It follows the HD textures switch as
   it is flipped. A picture the look uses twice (its font for two faces, a sky in two layers) is
   uploaded once, matched by its pixels; with the pack the launcher settles at the same working
   set as without it (about 230 MB), and starts in about 1.2 s.
+- **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
+  it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
+  copy beside its original; `find` says which game file holds given bytes.
+
+## Texture packs and texture dumping
+
+Beside the pack it builds, the game shows a texture pack made by other people, and writes its
+own textures out for people who make one. Both use the Dolphin emulator's format, taken from
+Dolphin's source (`VideoCommon/TextureInfo.cpp`, `HiresTextures.cpp`,
+`Assets/TextureAssetUtils.cpp`, `Assets/CustomTextureData.cpp`, `TextureUtils.cpp`), so a pack
+made for the game in Dolphin works here and a dump made here suits a pack for Dolphin.
+
+- **Names** (`crates/hd/src/dolphin.rs`): `tex1_<width>x<height>[_m]_<texture hash>[_<palette
+  hash>]_<format>`. `_m` is there when the game samples the texture with a mipmap filter,
+  whatever number of levels that leaves it (the texture cache's key carries it, `mipmapped`).
+  The texture hash is XXH64, seed 0, of the largest level's bytes as the console stores them
+  (the same bytes the built pack's key is made of); the palette hash, for the paletted formats
+  only, is XXH64 of the palette's entries from the lowest to the highest index the texture
+  uses (for the 14-bit format Dolphin reads one byte of each texel there, and so does this).
+  Sixteen lower-case hex digits each; the format is the console's number in decimal. A pack
+  may put `$` for the palette hash (any palette) or for the texture hash (any texture with that
+  palette); a file is looked for by the exact name first, then those two, as Dolphin does.
+- **A pack** (`crates/hd/src/community.rs`) is a folder with any folders inside it: every
+  `tex1_*.png` and `tex1_*.dds` is a texture's picture, of any size. Where two files have one
+  name the first by path is used. PNG of any kind (palette, grey, 16-bit) is read as RGBA8.
+  DDS is read as BC1, BC2, BC3 or BC7 blocks (the old DXT1/3/5 headers or the DX10 one) or as
+  plain texels of 24 or 32 bits, with the levels the file holds. Smaller levels may also be
+  files of their own, `<name>_mip1`, `_mip2` and so on, each half the one before; a level of
+  another size ends the chain, as in Dolphin. Levels still missing are made by halving,
+  colours weighted by how opaque they are, for which a compressed picture without all its
+  levels is decoded (Dolphin shows such a picture with the levels it has, so a lone PNG
+  shimmers in the distance there; here it does not).
+- **In the game.** The setting names a folder (`graphics.texture_pack_folder`) and a switch
+  (`graphics.texture_pack`); the folder is read once at the start. A texture the pack has a
+  picture for shows that; any other keeps the built pack's copy if that is on and has one, or
+  the original (`TextureCache::resolve`, `HdCopy::Community` before `HdCopy::Built`). The
+  rules for what must stay as the game has it are the built pack's own: a draw that reads a
+  texture as data (an indirect map, a depth texture) gets the exact bytes, framebuffer copies
+  are never replaced, and a texture with painted mip levels keeps its own levels whichever
+  pack has a picture for it, whether or not the file is marked `_arb`. The pictures are read
+  and decoded on the threads that read the built pack's copies (`crates/render/src/hd.rs`),
+  PNG included, and put in place within the same budget a frame; the original shows until
+  then. A picture that cannot be read (said once in the log) gives way to the built pack's copy. A button-prompt texture is repainted on the pack's picture as it is on the built
+  pack's. The VR room's scenery takes the pack's pictures too.
+- **Any size.** A copy's sampler no longer assumes two extra levels: when a copy is put in
+  place the renderer works out how far above the texture's own its largest level is
+  (`hd::lod_shift`: the base-2 logarithm of the larger of the two enlargements, in eighths of a
+  level) and moves the game's least and most level of detail by that, so 2x, 3x, 4x, 8x and
+  pictures enlarged more one way than the other are all sampled where the game's own levels
+  would be. The built pack's copies go the same way and come out as before (two levels).
+- **The launcher's own art** does not take a pack's pictures, nor does the settings menu in
+  the game: both show the game's own pictures or the built pack's enlargements of them and
+  nothing made by anyone else (the launcher's rule), and their drawing needs copies of exactly
+  four times the size with a matching half-size one.
+- **Not read**: files marked `_arb` as Dolphin means them (kept levels at the console's
+  distances for a pack's own painted levels: such textures keep the game's own here);
+  Dolphin's graphics mods and anything else that is not a `tex1_` picture (`efb1_`, `xfb1_`
+  dumps, materials, shaders, meshes, `gameids` text files, which need no reading: the folder is
+  chosen by hand); DDS with other compressions (BC4, BC5, BC6H, ASTC, premultiplied DXT2 and
+  DXT4) or rows padded out, cube maps, volumes and arrays; pictures over 16,384 texels a side,
+  of more than 8192 by 8192 texels in all, or larger than the GPU can hold (the original stays).
+  A pack is not reloaded while the game runs. The game has no paletted textures (none in its
+  files, none seen at run time), so palette names are held to Dolphin's rule by tests alone; and
+  textures the console keeps loaded in its texture memory, which Dolphin names by those bytes,
+  are not something this renderer reads (the game was not seen to use them).
+- **Dumping** (`crates/hd/src/dump.rs`, `graphics.dump_textures`): every texture the game
+  decodes is written once as a PNG under its name, as the game decodes it, to `texture-dump`
+  beside the settings file, on two threads of its own (the game waits only when it shows new
+  textures faster than they are written). A file that is already in the folder, or in a folder
+  inside it, is not written again, so a pack maker can sort them. A texture the player's pack
+  has a picture for is left out, as in Dolphin. A texture with painted smaller levels is written with
+  them, `<name>_arb.png` and `<name>_arb_mip<n>.png`; others with their largest level alone
+  (Dolphin writes every level of every texture by default, and marks `_arb` by a measure of
+  its own, so the two can differ in which textures carry the mark; a pack's file is found with
+  or without it). A texture the game redraws every frame gets a file for each state, as in
+  Dolphin.
+- **All of them at once**: `sb4-hd-pack export <game-folder> <out-folder>` writes every
+  texture the scanner finds in the game's files the same way, with `index.tsv` saying where
+  each is stored (3,412 textures, 3,771 files, under three seconds). `_m` is the mipmap filter
+  the file that stores the texture names for it (`sb4_assets::textures::textures_and_filters_in`),
+  not whether smaller levels are stored: some models store them and sample the largest alone,
+  and a texture that different files sample differently is written under both names. Of 322
+  textures a run into Yoshi Star Galaxy dumped, the 315 that are in the game's files all have
+  the export's name; the other seven are made at run time. It refuses a folder inside a git
+  repository that is not ignored there: the pictures are game data.
+- **Checked in the game** with a pack made by hand from dumped textures (Mario's cap at 4x, his
+  body at 2x, interface icons at 3x, 4x and 2x by 4x, a rock as a one-level DXT5 DDS, walls
+  whose every level is painted a colour of its own through `_mip<n>` files, a file that is not
+  a picture, and a magenta picture for a painted-level grass that must not show), with the
+  built pack on and off: the pictures show, the rest keeps the built pack's copies or the
+  originals, the grass keeps its own, and the walls show the same level's colour whether the
+  pack's picture is 1x, 2x or 4x.
 
 ## Launcher contract
 
@@ -469,7 +592,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
-  (`performance_overlay`: off / on / dev, see "Performance overlay"). There is no graphics API
+  (`performance_overlay`: off / on / dev, see "Performance overlay"); HD textures on/off, a
+  texture pack of the player's own (`texture_pack`, `texture_pack_folder`) and dumping textures
+  (`dump_textures`), see "Texture packs and texture dumping". There is no graphics API
   choice: the PC build renders with Vulkan only.
 - **Audio**: master, music, and effects volume; output device. The game applies all four: the
   master volume and the device at its sound output, the music and the effects volume inside
@@ -478,7 +603,10 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`).
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`),
+  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*),
+  whether and how hard the gamepad shakes (`rumble`, `rumble_strength`), and an inverted stick
+  pointer (`invert_pointer`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
   (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
   (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
@@ -570,7 +698,9 @@ overrides.
   and refresh rate (the window and its display mode are made once), aspect ratio (the game
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
-  count), HD textures (the pack is found and its keys handed to the texture cache at start).
+  count), HD textures (the pack is found and its keys handed to the texture cache at start),
+  the player's own texture pack and its folder (read once at the start; the folder is chosen
+  in the launcher, whose folder dialog the game does not have) and dumping textures.
   The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
@@ -621,7 +751,7 @@ drawing ever more of a frame with both finds the first draw that differs.
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
-| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: PBRify V4 chosen, then joined by HDcube3 for drawn art and HDcube-Alpha for transparency and font letters after AI artifacts showed in Mario's eyes and on text; 3,267 textures upscaled and kept true to the originals in about 40 minutes on an RTX 5090 (1.2 GB); 43 left as the originals; game and launcher load it, and the switch turns it off for both |
+| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 7 gives every texture with a picture in it a copy (3,266; 73 of one colour and 73 that would be the same picture keep the game's own), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 70 minutes on an RTX 5090 (1.23 GB); game and launcher load it, and the switch turns it off for both. Open: copies for textures with painted mip levels (behind `SB4_PAINTED_HD`), Mii face parts |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
 on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working
@@ -670,6 +800,9 @@ the remote points at x, y, each from -1 to 1 across the picture, x right and y d
 then it points away from the screen), `--stick <x>,<y>@f<frame>` (from that frame on, the
 Nunchuk stick is at x, y, each from -1 to 1, y up; any `--press`, `--point` or `--stick` makes
 the run scripted only, so the keyboard, mouse and gamepad are ignored; so does `--hold`),
+`--point2 <x>,<y>@f<frame>` and `--hold2 <button>:<frames>@f<frame>` (a second player, there
+from the first of them on, whose remote points and holds buttons as `--point` and `--hold` make
+the first player's; `--leave2 f<frame>` takes that player away again),
 `--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on the Starship for a few seconds,
 and not before that main loop frame (counted in the game's own main loop frames, unlike the shown frames of
 the other options; the hub script's request goes out at 1313), goes to that galaxy and scenario, 1 when not given, as the world
@@ -812,6 +945,8 @@ errors.
   between powers of two. A GPU's formula gave another shade of haze in the skies by the angle they
   were seen at, up to half a level off. Measured with a recorded frame in which every level of a
   sky was painted its own shade: Dolphin's software renderer and the port agree to 0.01 of a level.
+  The HD texture pack has no copies for such textures yet (see *HD texture pack*: a copy of each
+  painted level is written and sampled behind a switch, and one sky still comes out wrong).
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
   embedded framebuffer is a colour + depth render target scaled across and down to the
   picture's shape and size on screen (see Ultrawide); display copies are letterboxed in the
@@ -1021,12 +1156,20 @@ render thread's time a frame.
 
 ## Phase 6: what exists (input)
 
-One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad.
+One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad,
+and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
 
 - **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
   focus; gamepads are read when the game reads its controller. Each action counts by whichever
   of its bindings is pushed furthest. Rumble goes to XInput gamepads, if the console's rumble
-  setting is on.
+  setting is on and the port's own is (`[input] rumble`, Controls' "Vibration"), at the strength
+  of `rumble_strength` (10 to 100% of the motors' speeds). It stops while the port's menu is
+  open or the window is behind another, and starts again after if the game still runs the
+  motor. A headset's controller follows the switch and the menu too, whatever window is in
+  front, at its own fixed strength. The second player's gamepad is left
+  still: the motor is the first player's remote's. `invert_pointer` ("Invert stick pointer up
+  and down") turns the stick's pointing over for both players. Checked by unit tests of when it
+  shakes; the motors' speeds are not tested, and it was not felt on a gamepad.
 - **Gamepads**: Xbox pads and whatever presents itself as one through XInput (`xinput.rs`), up
   to four, combined. DualShock, DualSense and other controllers Windows knows as game
   controllers but XInput does not serve are read through gilrs (`other.rs`), as the launcher
@@ -1063,11 +1206,69 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   edges and auto-repeat (KPAD's own counter, kept in its block so `KPADSetBtnRepeat` resets
   it), the accelerometers at rest or in a
   shake burst, the pointer gliding to the target, and the Nunchuk stick and its shake.
+- **Tilt** (`crates/input/src/tilt.rs`, `hle_core_pad_acceleration` in `game/app/src/remote.rs`):
+  the Star Ball is rolled by tilting the remote held upright, and Fluzzard is flown by tilting
+  it held flat. The stick that moves Mario (or the keys bound to it) stands in: it says how far
+  the remote is tilted. The records above keep saying "at rest", so a push of the stick is never
+  taken for a shake. Instead the one function the game's code asks the remote's acceleration
+  through (`MR::getCorePadAcceleration`, 80029f20) is hooked. It has four callers in the whole
+  game and each is known by where the call returns to: the Star Ball's tilt reader (through a
+  jump from 804407c0, so the return is 80440974) and the picture in its lesson (804480d0),
+  Fluzzard's flight (80430808) and his lesson (80432258). Each is given the acceleration of a
+  remote held its own way and tilted as far as the stick is pushed; any other caller gets the
+  game's own answer. The numbers are the game's: the Star Ball's reader (804408c0) measures two
+  angles, with nothing under 5 degrees and everything at 25, about a rest position that leans
+  10 degrees towards the screen; Fluzzard's pitch is the remote's nose between 49 degrees up and
+  37 down, level flight being 25 up, and his bank the sine of the roll, of which a full push
+  gives 0.9 (0.8 in a full dive, where the nose takes more of the one g). Stick forward rolls the ball forward and puts Fluzzard's nose down. The tilt
+  follows the stick at six full pushes a second, so a key does not throw the remote over in
+  one frame. Checked in the game with scripted runs (`--stage TamakoroSliderGalaxy` and
+  `JungleGliderGalaxy`): the ball rolls forward and to the right with the stick, and
+  Fluzzard's lesson ticks off "level" with the stick at rest, "tilt left" with it pushed left
+  and the nosedive with it pushed forward. Not checked: a whole glide to the goal, the two
+  other tilt galaxies, and how it feels in the hand.
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
-  part) answer for channel 0; channels 1–3 have no remote. The Bluetooth stack underneath never
-  sees a remote.
+  part) answer for channel 0, and for channel 1 while there is a second player; channels 2 and 3
+  have no remote. The Bluetooth stack underneath never sees a remote.
+- **Co-Star Mode** (`[input] co_star`, the Controls page's "Co-Star Luma"; `Host::sample_second`
+  in `crates/input`, channel 1 in `game/app/src/remote.rs`): the game's own second player, who
+  points at the screen and whose Co-Star Luma holds enemies still and brings Mario coins (A),
+  shoots Star Bits (B) and spins (a shake). All of that is the game's; the port only gives it a
+  second Wii Remote, one with no Nunchuk. `mouse`: the cursor is that remote's pointer, the left
+  button A, the right button B, the middle button the shake; the first player keeps the keyboard
+  and every gamepad, bindings to mouse buttons do nothing meanwhile, and the first pointer is
+  the right stick's. `gamepad`: the second gamepad connected is the second player's and no
+  longer the first's: either stick moves the pointer (a stick's click puts it back in the
+  middle), A (Cross), the right bumper or the right trigger is A, B (Circle), the left bumper or
+  the left trigger is B, X or Y (Square or Triangle) the shake. These are fixed, not bindings.
+  While the port's menu is open or the window is behind another, the second remote is there and
+  does nothing (the mouse's points away from the screen, the gamepad's pointer stays put). The
+  second player's gamepad is known by its name from then on, so it stays that player's while
+  the first player's is pulled out and put back (two gamepads with one name cannot be told
+  apart: the later in the list is the second player's, and one left alone is the first's).
+  A gamepad that joins the one being played on is the second player's wherever it comes in
+  the list (XInput's gamepads come first): the first player's is the one that was connected
+  alone, or failing that the one played on last. With the mouse as the second player the
+  system's cursor is hidden over the picture, whatever the pointer setting. The remote is announced to the game on channel 1 as the first is on channel 0 (the
+  connect callback in KPAD's block for the channel, `0x80750a00 + 1672 * channel`, then the
+  extension callback of WPAD's block, found through the table at `0x80791c10`, saying "nothing
+  plugged in"), its records say "remote alone" (`Synth::core`), and when the player goes (the
+  setting is switched off, or the gamepad is pulled out) the same connect callback is called
+  with "no controller". Each channel has its own auto-repeat state, record builder and speaker
+  link; only the first remote's speaker is heard (the PC has one queue for it, and two remotes'
+  packets end to end in it would stretch and cut each other), the second's takes its commands
+  and packets silently. Checked in the game with a
+  scripted second player (`--point2`, `--hold2`, `--leave2`): on connecting, the game shows its
+  own "Things you can do in Co-Star Mode" card, then the P1 and P2 pointers and the orange Luma;
+  pointed at a coin with A held, the Luma fetched it and Mario's coin count went up; on leaving,
+  the second pointer goes. Not checked: the mouse and a second gamepad in the hand (their
+  mapping is covered by unit tests only), freezing an enemy, shooting Star Bits and the spin.
+  Not done: the game's pictures of buttons show the first player's bindings in the Co-Star card
+  too, the second remote's speaker sounds are not
+  played, and a headset's controllers are always the first player's. With the mouse as the
+  second player, a first player on the keyboard alone has no way to move the first pointer.
 - **The remote counts as used at every read.** The console dims the picture five minutes after a
   remote was last used (`VIGetDimmingCount`, 805c5ad0, reaches 0), and the game then turns its
   sound down, the music to a third and effects and voices to a quarter (800799f0). On the
@@ -1291,9 +1492,9 @@ left shows that, an action with nothing bound a question mark.
 
 ### Still open in phase 6
 
-- **Tilt and twist** (Fluzzard, the Star Ball): the remote only reports rest and shake today.
-  A stick could stand in for the tilt, but only while the game is in one of those two modes
-  (at other times a quick push would read as a shake), and nothing here knows the mode yet.
+- **Tilt by a real motion sensor**: the stick stands in for the tilt (see *Tilt* above). A
+  gamepad's own motion sensor, or the turn of a hand in a headset, is not read. The lessons'
+  text and pictures still speak of the Wii Remote (see *Button prompts*, "Not covered").
 - **Distance** from the screen is fixed; the game uses it little.
 - **PlayStation pads on real hardware**: read through gilrs as the launcher reads them, and
   told from Xbox pads by Sony's vendor id; not tried with a pad in hand. They do not rumble

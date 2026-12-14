@@ -29,26 +29,29 @@ and gives each its icon from your game's files: the launcher the game's picture 
 game its save file's icon. Each step skips what is already up to date. `sb4 build --no-hd`
 leaves the pack out.
 
-**HD texture pack.** Every texture in your game files (models, menus, HUD, fonts) upscaled 4x
-per side on your GPU by neural networks, with the game's own mipmaps rebuilt to match, and
-compressed as BC7 into `hd/pack` (about 1.2 GB). Each copy is checked against the original:
-colour the network shifted and fine grain it smoothed away are put back, and the few textures it
-redrew, noise maps, and the copies a review of the whole pack found wrong (soft glows drawn hard,
-detail invented on smooth surfaces) stay as the game has them, unless the other network's copy of a
-surface was found fair, which is then used. The first build takes the better part of an hour
-on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted run
-stopped. The model's weights are downloaded once into `hd/models` and checked against a pinned
+**HD texture pack.** Every texture in your game files (models, menus, HUD, fonts, effects)
+upscaled 4x per side on your GPU by neural networks, with the game's own mipmaps rebuilt to
+match, and compressed as BC7 into `hd/pack` (about 1.2 GB). The console's dither is taken out
+of each texture first, so the networks do not redraw it as hatching; a copy takes strong lines
+from one faithful network and finer detail only where every network draws it, so what one of
+them invents (cells on stone, strokes on bark) does not get in; it may sharpen only where the
+original has an edge or grain to sharpen, so glows and gradients stay soft; and colour the
+networks shifted is put back. No texture is left out for a bad copy: one the networks cannot
+draw well gets a gentler copy or a plain smooth enlargement. Only textures of one colour, and
+ones whose copy would be the same picture, keep the game's own. The first build takes about an
+hour on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted
+run stopped. The models' weights are downloaded once into `hd/models` and checked against a pinned
 SHA-256. The game and the launcher both draw from the pack by default; Settings, Graphics, HD
-textures turns it off for both. Like the rest of your game's files, the pack is git-ignored. Three models share
-the work, each where it draws best:
-[4x-PBRify_UpscalerV4](https://github.com/Kim2091/Kim2091-Models) by Kim2091 (CC0) for the
-colour of material surfaces (rock, soil, wood, metal), and two of Venomalia's
+textures turns it off for both. Like the rest of your game's files, the pack is git-ignored. Four models share
+the work:
+[4x-PBRify_UpscalerV4](https://github.com/Kim2091/Kim2091-Models) by Kim2091 (CC0), made for
+material surfaces (rock, soil, wood, metal), and three of Venomalia's
 [HDcube](https://github.com/Venomalia/HDcube) models, trained on GameCube and Wii textures:
-4xHDcube3 for the colour of drawn art (menus, HUD icons, fonts, effects, and painted model
-textures such as faces and eyes), and 4xHDcube-Alpha for transparency and font letter shapes,
-which keeps cut-out edges and text outlines smooth. `sb4 hd-pack --model <name>` picks another
-surface model; `sb4-hd-pack build` also takes `--drawn-model` and `--alpha-model`, and
-`tools/hd-pack/target/release/sb4-hd-pack models` lists them all.
+4xHDcube3, the faithful one that draws strong lines (outlines, lettering, faces and eyes),
+4xHDcubeDigital-A, a second faithful one, and 4xHDcube-Alpha for transparency and font letter
+shapes, which keeps cut-out edges and text outlines smooth. `sb4 hd-pack --model <name>` picks
+another surface model; `sb4-hd-pack build` also takes `--drawn-model`, `--agreeing-model` and
+`--alpha-model`, and `tools/hd-pack/target/release/sb4-hd-pack models` lists them all.
 
 By hand, the same steps are:
 
@@ -71,6 +74,14 @@ characters). Point cargo's intermediate files somewhere short first, for example
 Start `target/release/sb4-launcher.exe`, pick your extracted game folder if it does not find it
 on its own, set your controls, and press Play. The game can also be started on its own from
 `game/` with `target/release/sb4-game`; [PLAN.md](PLAN.md) lists its options.
+
+A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
+DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures
+come before the HD pack's copies. To make one, turn on Dump textures there (the game then writes
+each texture it shows to `texture-dump` beside the settings file), or write them all at once with
+`sb4-hd-pack export <game-folder> <out-folder>`; [PLAN.md](PLAN.md), "Texture packs and texture
+dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the
+repository.
 
 ## Status
 
