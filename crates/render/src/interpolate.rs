@@ -69,6 +69,11 @@ const CUT_MIN_DRAWS: usize = 16;
 /// Instances of the same draw are paired by distance up to this many; more, in order.
 const NEAREST_LIMIT: usize = 4096;
 
+/// The nearest to a place is looked for among at most this many each way along the axis the
+/// instances are spread along: in a dense clump every one is about as near, and looking at them
+/// all for each would hold the frame up.
+const LOOK_AT: usize = 256;
+
 /// How far from its middle a thing reaches, in its own units, where two instances are told apart by
 /// their size and turn as well as their place: the half side of the square the game draws a
 /// particle on. (A glow is several particles of different sizes at one spot.)
@@ -420,10 +425,11 @@ impl Places {
         }
         let along = to.at[self.axis];
         let start = self.sorted.partition_point(|e| e.0 < along);
-        let mut best: Option<(f32, usize, usize)> = None;
+        // The one in the same place in the order first: in a clump, as near as any.
+        let mut best = self.place(order).map(|p| (p.apart(&to), 0, order));
         // Up, then down the axis, each until the distance along it alone rules out anything nearer.
-        let mut up = self.sorted[start..].iter();
-        let mut down = self.sorted[..start].iter().rev();
+        let mut up = self.sorted[start..].iter().take(LOOK_AT);
+        let mut down = self.sorted[..start].iter().rev().take(LOOK_AT);
         for side in [&mut up as &mut dyn Iterator<Item = &(f32, usize, Place)>, &mut down] {
             for &(x, k, p) in side {
                 if best.is_some_and(|b| (x - along) * (x - along) > b.0) {
@@ -482,36 +488,43 @@ fn continuous(a: &Rows, b: &Rows) -> bool {
     })
 }
 
+/// How a draw makes its texture coordinate `i`, if it makes that many: from what, and the first
+/// row of the matrix it is put through.
+fn texture_coordinate(frame: &Frame, d: &Draw, i: usize) -> Option<(u32, u32)> {
+    let regs = block(&frame.consts, d.blocks.xf_regs, XF_REG_WORDS)?;
+    let index = if i < 4 { regs[MATRIX_INDEX_A] >> (6 + 6 * i) } else { regs[MATRIX_INDEX_B] >> (6 * (i - 4)) } & 63;
+    (i < regs[TEXGEN_COUNT].min(8) as usize).then(|| (regs[TEXGENS + i], index))
+}
+
 /// Matrix rows of a matched draw that are not blended: its texture matrices (and the rest of the
 /// memory they share), but for those that place a texture by where the surface is or faces, or
-/// that place a copy of the picture.
+/// that place a copy of the picture, in both frames.
 fn kept_rows(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> u64 {
-    let regs = db.blocks.xf_regs as usize;
-    let reg = |r: usize| b.consts.get(regs + r).copied().unwrap_or(0);
-    let count = reg(TEXGEN_COUNT).min(8) as usize;
-    let (first, second) = (reg(MATRIX_INDEX_A), reg(MATRIX_INDEX_B));
     let copies = copy_coordinates(b, db);
     // How far the row moves the texture between the frames.
     let moved = |row: usize| {
-        let at = |f: &Frame, d: &Draw| f.consts.get(d.blocks.matrices as usize + 4 * row + 3).map_or(0.0, |w| f32::from_bits(*w));
+        let at = |f: &Frame, d: &Draw| block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row + 3)).map_or(0.0, |w| f32::from_bits(*w));
         (at(b, db) - at(a, da)).abs()
     };
-    let (mut textures, mut placing) = (u64::MAX << (3 * POSITION_MATRICES), 0u64);
-    for i in 0..count {
-        let index = if i < 4 { first >> (6 + 6 * i) } else { second >> (6 * (i - 4)) } & 63;
+    let (mut scrolling, mut by_surface, mut copied) = (0u64, 0u64, 0u64);
+    for i in 0..8 {
+        let Some((texgen, index)) = texture_coordinate(b, db, i) else { break };
         let rows = 7u64 << index;
-        let texgen = reg(TEXGENS + i);
-        let by_surface = matches!(texgen >> 7 & 31, 0 | 1 | 3 | 4);
         // Projected ones are divided by their third row: their numbers are not texture widths.
         let projected = texgen >> 1 & 1 != 0;
         let wrapped = || !projected && (0..2).any(|r| moved(index as usize + r) > TEXTURE_WRAPPED);
-        if copies >> i & 1 != 0 || by_surface && !wrapped() {
-            placing |= rows;
+        let same = texture_coordinate(a, da, i) == Some((texgen, index));
+        if same && copies >> i & 1 != 0 {
+            copied |= rows;
+        } else if same && matches!(texgen >> 7 & 31, 0 | 1 | 3 | 4) && !wrapped() {
+            by_surface |= rows;
         } else {
-            textures |= rows;
+            scrolling |= rows;
         }
     }
-    textures & !placing
+    // Where the draw itself is, is always blended.
+    let own = 7u64 << position_row(b, db);
+    (u64::MAX << (3 * POSITION_MATRICES) & !by_surface | scrolling) & !copied & !own
 }
 
 /// The texture coordinates (a bit each) with which the draw looks up copies of the picture.
@@ -1098,6 +1111,37 @@ mod tests {
         assert_eq!(placed(0.2, 0.4, own), 0.4);
         // A projection's numbers are not texture widths.
         assert!((placed(1500.0, 1510.0, position | 2) - 1505.0).abs() < 1e-3);
+        // What the frame before put in those rows for something else is not blended with.
+        let (a, b) = (shiny(0.2, own), shiny(0.4, normal));
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
+        let at = blocks[1].matrices as usize + 30 * 4 + 3;
+        assert_eq!(f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()])), 0.4);
+    }
+
+    /// A draw that puts its own texture coordinates through the matrix it stands by still moves.
+    #[test]
+    fn a_draw_moves_whatever_its_textures_share_with_its_place() {
+        let shared = |x: f32| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, x)]);
+            let Command::Draw(d) = &f.commands[1] else { unreachable!() };
+            let regs = d.blocks.xf_regs as usize;
+            f.consts[regs + MATRIX_INDEX_A] = 0;
+            f
+        };
+        let (a, b) = (shared(0.0), shared(4.0));
+        assert_eq!(blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.25)[1].0, 1.0);
+    }
+
+    /// Thousands of particles in one place are paired in a moment.
+    #[test]
+    fn a_dense_clump_does_not_hold_the_frame_up() {
+        let clump = |x: f32| frame(&vec![(0x100, x); 4000]);
+        let (a, b) = (clump(0.0), clump(1.0));
+        let started = std::time::Instant::now();
+        let pairing = Pairing::new(&a, &b, None);
+        assert!(started.elapsed().as_millis() < 400, "{:?}", started.elapsed());
+        assert_eq!(pairing.matched, 4000);
     }
 
     /// Ground, trees and rocks: enough that stands still to tell the camera's movement by.
