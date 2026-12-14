@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
-const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 1700.0));
+const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 2000.0));
 
 const TITLE_STREAM: &str = "AudioRes/Stream/Test_title_strm.ast";
 const WORLD_STREAM: &str = "AudioRes/Stream/Test_boss_strm.ast";
@@ -481,18 +481,36 @@ fn controls_page_binds_clears_and_resets() {
     let mut h = Harness::new("controls");
     h.open_settings(Tab::Controls);
 
-    h.click(Id::new("pointer_source").with(1usize));
+    assert_eq!(h.state.settings.input.pointer_source, PointerSource::Auto);
+    h.click(Id::new("pointer_source").with(2usize));
     assert_eq!(
         h.state.settings.input.pointer_source,
         PointerSource::RightStick
     );
 
+    // The prompt setting's list: Automatic first, then Xbox.
+    assert_eq!(h.state.settings.input.prompts, sb4_settings::PromptStyle::Auto);
+    h.click(Id::new("prompts"));
+    h.click(Id::new("prompts").with(("item", 1usize)));
+    assert_eq!(h.state.settings.input.prompts, sb4_settings::PromptStyle::Xbox);
+
+    // An action's alternate has its own field, and the prompt it opens is for the alternate.
+    h.click(Id::new(("bind", Action::Z, 1usize)));
+    let capture = h.state.capture.as_ref().expect("the prompt opened");
+    assert_eq!((capture.kind, capture.action, capture.slot), (CaptureKind::Keyboard, Action::Z, sb4_settings::Slot::Alt));
+    let now = h.time;
+    let v = InputBind::Key(sb4_settings::Key::KeyV);
+    h.state.update_capture(now, &[v], &mut h.pads);
+    assert_eq!(h.state.settings.input.keyboard.alt(Action::Z), Some(v));
+    assert_eq!(h.state.settings.input.keyboard.get(Action::Z), Settings::default().input.keyboard.get(Action::Z));
+    h.frame(vec![]);
+
     // Clicking a binding opens the prompt; while it is open nothing underneath reacts.
-    h.click(Id::new(("bind_key", Action::A)));
+    h.click(Id::new(("bind", Action::A, 0usize)));
     let capture = h.state.capture.as_ref().expect("the prompt opened");
     assert_eq!(
-        (capture.kind, capture.action),
-        (CaptureKind::Keyboard, Action::A)
+        (capture.kind, capture.action, capture.slot),
+        (CaptureKind::Keyboard, Action::A, sb4_settings::Slot::Main)
     );
     let source_before = h.state.settings.input.pointer_source;
     h.click(Id::new("pointer_source").with(0usize));
@@ -514,7 +532,7 @@ fn controls_page_binds_clears_and_resets() {
     h.frame(vec![]);
 
     // A gamepad prompt is cancelled by clicking anywhere below the title strip.
-    h.click(Id::new(("bind_pad", Action::B)));
+    h.click(Id::new(("bind", Action::B, 2usize)));
     assert_eq!(
         h.state.capture.as_ref().map(|c| c.kind),
         Some(CaptureKind::Gamepad)
@@ -523,7 +541,7 @@ fn controls_page_binds_clears_and_resets() {
     assert!(h.state.capture.is_none());
 
     // Right-click clears a binding.
-    let pos = h.rect(Id::new(("bind_pad", Action::Z))).center();
+    let pos = h.rect(Id::new(("bind", Action::Z, 2usize))).center();
     let secondary = |pressed| Event::PointerButton {
         pos,
         button: PointerButton::Secondary,

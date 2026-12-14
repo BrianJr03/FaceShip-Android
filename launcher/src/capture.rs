@@ -484,6 +484,10 @@ impl sb4_look::settings::Pad for Pads {
         Pads::name(self)
     }
 
+    fn kind(&self) -> sb4_settings::PadKind {
+        Pads::kind(self)
+    }
+
     fn stick(&self, left: bool) -> (f32, f32) {
         Pads::stick(self, left)
     }
@@ -505,6 +509,27 @@ impl Pads {
         let gilrs = self.gilrs.as_ref()?;
         let pad = gilrs.connected_gamepad(self.active?)?;
         Some(pad.name().to_string())
+    }
+
+    /// What kind of gamepad the one in use is (an Xbox pad's, with none connected).
+    pub fn kind(&self) -> sb4_settings::PadKind {
+        let pad = self.gilrs.as_ref().zip(self.active).and_then(|(g, id)| g.connected_gamepad(id));
+        pad.map_or(sb4_settings::PadKind::default(), |pad| sb4_settings::PadKind::detect(pad.vendor_id(), pad.name()))
+    }
+
+    /// The gamepad in use as the game's device tracking takes one: with a button held while
+    /// any of its buttons is, or a stick is pushed well clear of rest. None with none connected.
+    pub fn connected(&self) -> Vec<sb4_input::Connected> {
+        let Some(pad) = self.gilrs.as_ref().zip(self.active).and_then(|(g, id)| g.connected_gamepad(id)) else {
+            return Vec::new();
+        };
+        let pushed = |x: Axis, y: Axis| pad.value(x).hypot(pad.value(y)) > 0.5;
+        let in_use = sb4_settings::PadButton::ALL.iter().any(|&b| pad.is_pressed(unmap_button(b)))
+            || pushed(Axis::LeftStickX, Axis::LeftStickY)
+            || pushed(Axis::RightStickX, Axis::RightStickY);
+        let mut state = sb4_input::Pad::default();
+        state.set_button(sb4_settings::PadButton::South, in_use);
+        vec![sb4_input::Connected { pad: state, kind: self.kind(), name: pad.name().to_string() }]
     }
 
     /// Position of the left (`true`) or right stick, each axis in -1.0..1.0, up positive.

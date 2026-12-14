@@ -14,3 +14,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_Input_XboxController",
 ] }
+# Gamepads XInput does not serve (see `other.rs`), read as the launcher reads its gamepads.
+gilrs = "0.11"

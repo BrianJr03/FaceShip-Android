@@ -1314,6 +1314,37 @@ fn load_fonts(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAsse
     assets.title_font = title.map(|f| f.font);
 }
 
+/// The two fonts the button prompts are built from (see [`crate::prompts`]): the game's
+/// picture font, and the font its text is lettered with.
+pub fn prompt_fonts(game: &GameDir) -> Option<(BitmapFont, BitmapFont)> {
+    let fonts = find_fonts(game);
+    let pictures = fonts.iter().find(|f| f.font.name.to_ascii_lowercase().contains("picture"))?;
+    let text = pick_font(&fonts, false)?;
+    Some((pictures.font.clone(), text.font.clone()))
+}
+
+/// Writes every button prompt picture as one sheet (see [`crate::prompts::sheet`]) under the
+/// default bindings: `prompts-1x.png` from the game's own art and, when the HD texture pack in
+/// use has copies of both fonts, `prompts-4x.png` from those.
+pub fn dump_prompts(game: &GameDir, out_dir: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(out_dir)?;
+    let Some((pictures, text)) = prompt_fonts(game) else {
+        return Ok(0);
+    };
+    let input = sb4_settings::InputSettings::default();
+    let mut written = 0;
+    for hd in [false, true] {
+        let Some(art) = crate::prompts::Art::new(&pictures, &text, hd) else { continue };
+        if hd && art.scale() == 1 {
+            continue;
+        }
+        let sheet = crate::prompts::sheet(&art, &input);
+        crate::util::write_png(&out_dir.join(format!("prompts-{}x.png", art.scale())), sheet.width, sheet.height, &sheet.rgba)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// The logo: the picture the overrides name, or the one assembled the way the game's own title
 /// layout arranges it.
 fn load_logo(game: &GameDir, overrides: &ThemeOverrides) -> Option<Logo> {

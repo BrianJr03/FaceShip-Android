@@ -78,6 +78,30 @@ struct Widths {
     advance: i8,
 }
 
+/// The key the HD texture pack knows each of a font's sheets by (`sb4_hd::texture_key`): the
+/// key the game's renderer computes for the same bytes when the game uploads a sheet.
+pub fn sheet_keys(data: &[u8]) -> Option<Vec<u64>> {
+    if data.get(..4)? != b"RFNT" || be::u16(data, 4)? != 0xFEFF {
+        return None;
+    }
+    let tglp = be::u32(data, find_block(data, b"FINF")? + 8)? as usize;
+    let sheet_size = be::u32(data, tglp + 4)? as usize;
+    let sheet_count = be::u16(data, tglp + 8)? as usize;
+    let format = (be::u16(data, tglp + 10)? & 0x7FFF) as u32;
+    let (width, height) = (be::u16(data, tglp + 16)? as u32, be::u16(data, tglp + 18)? as u32);
+    let sheet_data = be::u32(data, tglp + 20)? as usize;
+    if sheet_count > 512 || gxtex::is_indexed(format) {
+        return None;
+    }
+    let size = gxtex::encoded_size(format, width, height)?;
+    (0..sheet_count)
+        .map(|i| {
+            let start = sheet_data.checked_add(i.checked_mul(sheet_size)?)?;
+            Some(sb4_hd::texture_key(format, width, height, data.get(start..start.checked_add(size)?)?, None))
+        })
+        .collect()
+}
+
 /// Parses a font. `None` if the data is not a BRFNT or its tables are inconsistent.
 pub fn decode(data: &[u8], name: &str) -> Option<BitmapFont> {
     if data.get(..4)? != b"RFNT" || be::u16(data, 4)? != 0xFEFF {

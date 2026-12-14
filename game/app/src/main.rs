@@ -912,6 +912,9 @@ fn main() -> ExitCode {
         };
         match sb4_render::create(render_options) {
             Ok((display, mut sink)) => {
+                // The game's button pictures become those of the controller in use.
+                let pack = hd_pack.as_ref().map(|(dir, _)| dir.clone());
+                sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(disc.join("files"), pack)));
                 if let Some((_, keys)) = hd_pack {
                     sb4_hw::set_hd_pack(Some(keys));
                 }

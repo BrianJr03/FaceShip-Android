@@ -253,6 +253,20 @@ pub struct TextureKey {
     pub tlut: u32,
 }
 
+/// Pictures made at run time that stand in for some of the game's textures: the button prompts
+/// of the controller in use, which change as the player changes controller or bindings. A
+/// texture is known by the key the HD texture pack knows it by (`sb4_hd::texture_key`).
+pub trait Replacements: Send + Sync {
+    /// A number that changes whenever [`Self::repaint`] would paint something else, or
+    /// [`Self::replaces`] would answer otherwise.
+    fn generation(&self) -> u64;
+    /// Whether the texture stored under `key` is one that is repainted.
+    fn replaces(&self, key: u64) -> bool;
+    /// Repaints the texture: `rgba` holds its `levels` mip levels back to back, the first
+    /// `width` by `height`. It may be the game's own or the HD pack's larger copy of it.
+    fn repaint(&self, key: u64, width: u32, height: u32, levels: u32, rgba: &mut [u8]);
+}
+
 struct Entry {
     hash: u64,
     /// The renderer's ids for the texture as the game made it and for its HD copy, each made
@@ -260,6 +274,12 @@ struct Entry {
     ids: [Option<u64>; 2],
     /// The HD pack's key for these bytes, when the pack has a copy.
     hd_key: Option<u64>,
+    /// The key the HD pack and the replacements know these bytes by.
+    content: Option<u64>,
+    /// The texture was repainted (see [`Replacements`]), and the generation of the replacements
+    /// it was last painted in or looked up in.
+    repainted: bool,
+    generation: Option<u64>,
     /// Frame the contents were last checked in.
     checked: u64,
     /// Frame the texture was last bound in.
@@ -278,6 +298,8 @@ pub struct TextureCache {
     next_id: u64,
     /// The keys of the textures the HD pack has, when it is used.
     hd_pack: Option<Arc<HashSet<u64>>>,
+    /// Pictures that stand in for some textures, when there are any.
+    replacements: Option<Arc<dyn Replacements>>,
 }
 
 /// Decodes every level of a texture, back to back, and finds which channels are painted.
@@ -295,9 +317,19 @@ fn decode_levels(key: &TextureKey, data: &[u8], palette: &[u8]) -> (Vec<u8>, Pai
     (rgba, painted_mips)
 }
 
-/// Decodes every level of a texture for the renderer.
-fn decode_upload(id: u64, key: &TextureKey, data: &[u8], palette: &[u8], hd: Option<u64>) -> TextureUpload {
-    let (rgba, painted_mips) = decode_levels(key, data, palette);
+/// Decodes every level of a texture for the renderer, repainted if it is one of `repaint`'s.
+fn decode_upload(
+    id: u64,
+    key: &TextureKey,
+    data: &[u8],
+    palette: &[u8],
+    hd: Option<u64>,
+    repaint: Option<(&dyn Replacements, u64)>,
+) -> TextureUpload {
+    let (mut rgba, painted_mips) = decode_levels(key, data, palette);
+    if let Some((replacements, content)) = repaint {
+        replacements.repaint(content, key.width, key.height, key.levels, &mut rgba);
+    }
     TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd }
 }
 
@@ -310,17 +342,23 @@ impl TextureCache {
         self.hd_pack = keys;
     }
 
-    /// The HD pack's key for a texture, when the pack has it.
-    fn hd_key(&self, key: &TextureKey, data: &[u8]) -> Option<u64> {
-        let pack = self.hd_pack.as_ref()?;
+    /// Repaints the textures `replacements` names, or none.
+    pub fn set_replacements(&mut self, replacements: Option<Arc<dyn Replacements>>) {
+        self.replacements = replacements;
+    }
+
+    /// The key the HD pack and the replacements know a texture by, when either is in use.
+    fn content_key(&self, key: &TextureKey, data: &[u8]) -> Option<u64> {
+        if self.hd_pack.is_none() && self.replacements.is_none() {
+            return None;
+        }
         // The pack keys paletted textures by the palette stored with them, which TMEM does not
         // keep apart; and the game has none.
         if is_paletted(key.format) {
             return None;
         }
         let base = data.get(..level_size(key.format, key.width, key.height) as usize)?;
-        let k = sb4_hd::texture_key(key.format, key.width, key.height, base, None);
-        pack.contains(&k).then_some(k)
+        Some(sb4_hd::texture_key(key.format, key.width, key.height, base, None))
     }
 
     /// The renderer's id for this texture, decoding it into `uploads` if it is new or changed.
@@ -337,12 +375,21 @@ impl TextureCache {
         uploads: &mut Vec<TextureUpload>,
         evictions: &mut Vec<u64>,
     ) -> u64 {
+        let replacements = self.replacements.clone();
+        let generation = replacements.as_ref().map(|r| r.generation());
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = frame;
-            let changed = e.checked != frame && {
-                e.checked = frame;
-                hash_bytes(data, hash_bytes(palette, 0)) != e.hash
+            // A repainted texture is made again when what it should show has changed, and any
+            // texture when the replacements have come to name it.
+            let stale = e.generation != generation && {
+                e.generation = generation;
+                e.repainted || e.content.zip(replacements.as_deref()).is_some_and(|(k, r)| r.replaces(k))
             };
+            let changed = stale
+                || e.checked != frame && {
+                    e.checked = frame;
+                    hash_bytes(data, hash_bytes(palette, 0)) != e.hash
+                };
             if !changed {
                 let variant = usize::from(hd && e.hd_key.is_some());
                 if let Some(id) = e.ids[variant] {
@@ -351,7 +398,8 @@ impl TextureCache {
                 self.next_id += 1;
                 let id = self.next_id;
                 e.ids[variant] = Some(id);
-                uploads.push(decode_upload(id, &key, data, palette, e.hd_key.filter(|_| variant == 1)));
+                let repaint = replacements.as_deref().zip(e.content.filter(|_| e.repainted));
+                uploads.push(decode_upload(id, &key, data, palette, e.hd_key.filter(|_| variant == 1), repaint));
                 return id;
             }
             evictions.extend(e.ids.iter().flatten());
@@ -361,16 +409,22 @@ impl TextureCache {
         self.next_id += 1;
         let id = self.next_id;
         let hash = hash_bytes(data, hash_bytes(palette, 0));
-        let (rgba, painted_mips) = decode_levels(&key, data, palette);
+        let (mut rgba, painted_mips) = decode_levels(&key, data, palette);
+        let content = self.content_key(&key, data);
         // Mip levels painted to change with distance are picked as the console picks them; the
         // HD pack's copies have plain smaller copies there, so such textures keep their own.
-        let hd_key = if painted_mips.any() { None } else { self.hd_key(&key, data) };
+        let in_pack = |k: &u64| self.hd_pack.as_ref().is_some_and(|pack| pack.contains(k));
+        let hd_key = if painted_mips.any() { None } else { content.filter(in_pack) };
+        let repainted = content.zip(replacements.as_deref()).filter(|(k, r)| r.replaces(*k)).is_some_and(|(k, r)| {
+            r.repaint(k, key.width, key.height, key.levels, &mut rgba);
+            true
+        });
         let variant = usize::from(hd && hd_key.is_some());
         let mut ids = [None; 2];
         ids[variant] = Some(id);
         let hd = hd_key.filter(|_| variant == 1);
         uploads.push(TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd });
-        self.entries.insert(key, Entry { hash, ids, hd_key, checked: frame, used: frame });
+        self.entries.insert(key, Entry { hash, ids, hd_key, content, repainted, generation, checked: frame, used: frame });
         id
     }
 
@@ -484,6 +538,72 @@ mod tests {
         let c = cache.resolve(key, &changed, &[], false, 3, &mut up, &mut ev);
         assert_ne!(a, c);
         assert_eq!(ev, vec![a]);
+    }
+
+    /// Paints every texel of the textures it is given the key of with its generation. Until
+    /// its generation is 7 it names no texture (it is still reading its pictures).
+    struct Painter {
+        key: u64,
+        generation: std::sync::atomic::AtomicU64,
+    }
+
+    impl Replacements for Painter {
+        fn generation(&self) -> u64 {
+            self.generation.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn replaces(&self, key: u64) -> bool {
+            key == self.key && self.generation() >= 7
+        }
+
+        fn repaint(&self, _key: u64, _width: u32, _height: u32, _levels: u32, rgba: &mut [u8]) {
+            rgba.fill(self.generation() as u8);
+        }
+    }
+
+    #[test]
+    fn a_replaced_texture_is_repainted_and_made_again_when_its_picture_changes() {
+        let key = TextureKey { address: 0x1000, width: 4, height: 4, format: format::I8, levels: 1, tlut: 0 };
+        let other = TextureKey { address: 0x2000, ..key };
+        let (data, plain) = (vec![1u8; 32], vec![9u8; 32]);
+        let content = sb4_hd::texture_key(format::I8, 4, 4, &data, None);
+        let painter = Arc::new(Painter { key: content, generation: 0.into() });
+        let mut cache = TextureCache::default();
+        cache.set_replacements(Some(painter.clone()));
+        // The HD pack has a copy too: both the original and the copy's stand-in are repainted.
+        cache.set_hd_pack(Some(Arc::new(HashSet::from([content]))));
+        let (mut up, mut ev) = (Vec::new(), Vec::new());
+        // Uploaded before the replacements were ready, the texture is the game's own; once they
+        // are, it is made again.
+        let early = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        assert!(up[0].rgba.iter().all(|&b| b == 1));
+        painter.generation.store(7, std::sync::atomic::Ordering::Relaxed);
+        let exact = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        assert_ne!(exact, early);
+        assert_eq!(std::mem::take(&mut ev), vec![early]);
+        up.remove(0);
+        let hd = cache.resolve(key, &data, &[], true, 1, &mut up, &mut ev);
+        let untouched = cache.resolve(other, &plain, &[], false, 1, &mut up, &mut ev);
+        assert_eq!(up.len(), 3);
+        assert!(up[0].rgba.iter().all(|&b| b == 7) && up[1].rgba.iter().all(|&b| b == 7));
+        assert_eq!((up[0].hd, up[1].hd), (None, Some(content)));
+        assert!(up[2].rgba.iter().all(|&b| b == 9), "another texture is left as the game made it");
+        // Nothing changed: the same ids, nothing uploaded.
+        assert_eq!(cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev), exact);
+        assert_eq!(cache.resolve(key, &data, &[], true, 2, &mut up, &mut ev), hd);
+        assert_eq!((up.len(), ev.len()), (3, 0));
+        // The picture changes: the texture is made again, in the same frame it is asked for.
+        painter.generation.store(8, std::sync::atomic::Ordering::Relaxed);
+        let again = cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev);
+        assert_ne!(again, exact);
+        assert_eq!(ev, vec![exact, hd]);
+        assert!(up[3].rgba.iter().all(|&b| b == 8));
+        assert_eq!(cache.resolve(other, &plain, &[], false, 2, &mut up, &mut ev), untouched);
+        assert_eq!(up.len(), 4);
+        // Without replacements the texture is the game's own.
+        let mut plain_cache = TextureCache::default();
+        plain_cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        assert!(up[4].rgba.iter().all(|&b| b == 1));
     }
 
     #[test]

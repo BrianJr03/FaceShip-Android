@@ -11,6 +11,7 @@ mod overlay;
 mod painter;
 #[cfg(windows)]
 mod placement;
+pub mod prompts;
 mod renderer;
 mod room;
 mod settings_menu;

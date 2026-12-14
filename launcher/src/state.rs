@@ -603,6 +603,7 @@ impl State {
         self.capture = Some(Capture {
             kind,
             action,
+            slot: sb4_settings::Slot::Main,
             started: now,
             armed: false,
             fresh: true,
@@ -678,7 +679,8 @@ mod tests {
         s.update_capture(1.1, &[space], &mut pads);
         assert_eq!(s.settings.input.keyboard.get(Action::Shake), Some(space));
         assert_eq!(s.settings.input.keyboard.get(Action::A), None);
-        assert!(s.toast.as_ref().unwrap().0.contains("A Button"));
+        // Jump keeps its alternate, and the message names what the input was taken from.
+        assert!(s.toast.as_ref().unwrap().0.contains("Jump"));
     }
 
     #[test]
