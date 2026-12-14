@@ -161,18 +161,25 @@ pub fn take(root: &Path) -> io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(0);
     }
-    match options.open(root.join(".in-use")) {
-        Ok(file) => {
-            let _ = TAKEN.set(file);
-            Ok(())
+    for tries in 0.. {
+        match options.open(root.join(".in-use")) {
+            Ok(file) => {
+                let _ = TAKEN.set(file);
+                break;
+            }
+            // ERROR_SHARING_VIOLATION: another game has it, or a virus scanner for a moment, or a
+            // game that is just ending.
+            Err(e) if e.raw_os_error() == Some(32) => {
+                if tries >= 8 {
+                    return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the game is already running, and two at once would write over each other's save"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            // A storage that cannot be written to says so when the game saves.
+            Err(_) => break,
         }
-        // ERROR_SHARING_VIOLATION: another game has it.
-        Err(e) if e.raw_os_error() == Some(32) => {
-            Err(io::Error::new(io::ErrorKind::ResourceBusy, "the game is already running, and two at once would write over each other's save"))
-        }
-        // A storage that cannot be written to says so when the game saves.
-        Err(_) => Ok(()),
     }
+    Ok(())
 }
 
 #[cfg(test)]

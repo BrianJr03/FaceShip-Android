@@ -161,9 +161,8 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
         let why = format!("{}{more} missing: extract the whole disc again", first.display());
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, why));
     }
-    std::fs::create_dir_all(&paths.nand)?;
-    nand::take(&paths.nand)?;
-    nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/'))?;
+    let saves = std::fs::create_dir_all(&paths.nand).and_then(|()| nand::take(&paths.nand)).and_then(|()| nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/')));
+    saves.map_err(|e| std::io::Error::new(e.kind(), format!("{e} (the folder of the saves, {})", paths.nand.display())))?;
     Ok(ios::Environment {
         nand: paths.nand.clone(),
         disc: paths.disc.clone(),
@@ -171,6 +170,9 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
         group_id: u16::from_be_bytes([maker[0], maker[1]]),
     })
 }
+
+/// How the program is ended with an exit code, when not simply by the thread that wants to.
+pub static EXIT: OnceLock<fn(i32) -> !> = OnceLock::new();
 
 /// Sets up the machine around `mem`. Call once, before running guest code.
 pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::io::Result<()> {
@@ -203,6 +205,15 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
             eprintln!("guest state at the failure:");
             diag::dump_cpu(cpu);
         });
+        // On the window's thread where there is one: ended from another while that is in the
+        // graphics driver, the process may never be gone. Not waited for longer than a little.
+        if let Some(exit) = EXIT.get() {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+                std::process::exit(101);
+            });
+            exit(101);
+        }
         std::process::exit(101);
     }));
 

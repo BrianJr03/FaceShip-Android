@@ -11,7 +11,7 @@ use crate::resample::Frame;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -233,6 +233,15 @@ unsafe fn choose_device(enumerator: &Com, wanted: &str) -> Result<Com, String> {
     Ok(device)
 }
 
+/// What the system knows the device by that the sound belongs on (see [`choose_device`]).
+unsafe fn current_device(wanted: &str) -> Option<String> {
+    let mut enumerator = Com(null_mut());
+    if CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator.0) < 0 {
+        return None;
+    }
+    device_id(&choose_device(&enumerator, wanted).ok()?)
+}
+
 /// What the system knows the device by, whatever its name.
 unsafe fn device_id(device: &Com) -> Option<String> {
     let get: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> Hresult = device.slot(slot::DEVICE_GET_ID);
@@ -279,12 +288,13 @@ struct Stream {
     rate: u32,
     buffer_frames: u32,
     name: String,
-    /// For telling when the sound belongs on another device (see [`Stream::moved`]): what the
-    /// system knows this one by, and the name it was opened for (none, when the one asked for
-    /// did not take the sound: it is not gone back to).
-    enumerator: Com,
+    /// For telling when the sound belongs on another device (see [`Stream::belongs_on`]): what
+    /// the system knows this one by, the name it was opened for (none, when the one asked for
+    /// did not take the sound: it is not gone back to), and one that has turned the sound down
+    /// since.
     id: Option<String>,
     wanted: String,
+    refused: Option<String>,
 }
 
 impl Drop for Stream {
@@ -299,8 +309,8 @@ impl Drop for Stream {
 
 enum Ended {
     Stopped,
-    /// The sound belongs on another device now.
-    Moved,
+    /// The sound belongs on another device now, which the system knows by this.
+    Moved(String),
     Lost(String),
 }
 
@@ -317,15 +327,31 @@ impl Stream {
         }
     }
 
-    /// Whether the sound belongs on another device than this one: another was made the system's
-    /// default, or the one asked for is back.
-    unsafe fn moved(&self) -> bool {
-        // On the device asked for by name there is nothing to look for.
+    /// Asks on a thread of its own which device the sound belongs on: another may have been made
+    /// the system's default, or the one asked for may be back. (Looking through the devices takes
+    /// longer than the sound may be late.) Nothing to ask on the device asked for by name.
+    fn ask_where(&self) -> Option<Receiver<Option<String>>> {
         if !self.wanted.is_empty() && self.wanted == self.name {
-            return false;
+            return None;
         }
-        let now = choose_device(&self.enumerator, &self.wanted).ok().and_then(|device| device_id(&device));
-        now.is_some() && self.id.is_some() && now != self.id
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wanted = self.wanted.clone();
+        std::thread::Builder::new()
+            .name("audio-look".into())
+            .spawn(move || unsafe {
+                let com = CoInitializeEx(null_mut(), COINIT_MULTITHREADED) >= 0;
+                let _ = tx.send(current_device(&wanted));
+                if com {
+                    CoUninitialize();
+                }
+            })
+            .ok()
+            .map(|_| rx)
+    }
+
+    /// The other device `id` says the sound belongs on, if it does.
+    fn belongs_on(&self, id: Option<String>) -> Option<String> {
+        id.filter(|id| self.id.as_ref().is_some_and(|mine| mine != id) && self.refused.as_ref() != Some(id))
     }
 
     unsafe fn open_on(wanted: &str) -> Result<Stream, String> {
@@ -389,7 +415,7 @@ impl Stream {
             CloseHandle(event);
             return Err(e);
         }
-        let stream = Stream { client, render, event, rate, buffer_frames, name, enumerator, id, wanted: wanted.to_string() };
+        let stream = Stream { client, render, event, rate, buffer_frames, name, id, wanted: wanted.to_string(), refused: None };
         // Start from a buffer of silence.
         let mut data = null_mut();
         let get_buffer: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> Hresult =
@@ -410,15 +436,19 @@ impl Stream {
         let mut feeder = Feeder::new(self.rate, shared.volume());
         let mut frames: Vec<Frame> = vec![[0.0; 2]; self.buffer_frames as usize];
         let mut looked = Instant::now();
+        let mut asked: Option<Receiver<Option<String>>> = None;
         loop {
             if shared.stop.load(Ordering::Relaxed) {
                 return Ended::Stopped;
             }
-            if looked.elapsed() >= LOOK_AGAIN {
-                looked = Instant::now();
-                if self.moved() {
-                    return Ended::Moved;
+            if let Some(id) = asked.as_ref().and_then(|asked| asked.try_recv().ok()) {
+                asked = None;
+                if let Some(id) = self.belongs_on(id) {
+                    return Ended::Moved(id);
                 }
+            } else if looked.elapsed() >= LOOK_AGAIN {
+                looked = Instant::now();
+                asked = self.ask_where();
             }
             WaitForSingleObject(self.event, 100);
             let mut padding = 0;
@@ -457,18 +487,31 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
         let task_name = wide("Pro Audio");
         let mmcss = AvSetMmThreadCharacteristicsW(task_name.as_ptr(), &mut task);
         let mut ready = Some(ready);
+        // The stream to go on with, when one is open already.
+        let mut next: Option<Stream> = None;
         while !shared.stop.load(Ordering::Relaxed) {
-            match Stream::open(&settings.device) {
-                Ok(stream) => {
+            match next.take().map_or_else(|| Stream::open(&settings.device), Ok) {
+                Ok(mut stream) => {
+                    shared.device.lock().unwrap().clone_from(&stream.name);
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Ok(stream.name.clone()));
                     }
                     match stream.play(&shared) {
                         Ended::Stopped => break,
-                        Ended::Moved => {
-                            shared.drop_waiting();
-                            eprintln!("[audio] moving on from {}", stream.name);
-                        }
+                        // The old stream goes once the new one plays: a device that does not take
+                        // the sound leaves it where it was.
+                        Ended::Moved(id) => match Stream::open(&settings.device) {
+                            Ok(new) => {
+                                eprintln!("[audio] moving from {} to {}", stream.name, new.name);
+                                shared.drop_waiting();
+                                next = Some(new);
+                            }
+                            Err(e) => {
+                                eprintln!("[audio] {e}; staying on {}", stream.name);
+                                stream.refused = Some(id);
+                                next = Some(stream);
+                            }
+                        },
                         Ended::Lost(e) => {
                             eprintln!("[audio] lost {}: {e}; opening it again", stream.name);
                             // Start the new stream from current sound, not what piled up.

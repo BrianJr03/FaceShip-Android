@@ -490,7 +490,8 @@ impl DisplaySettings {
         named.unwrap_or(self.monitor as usize).min(monitors.len().saturating_sub(1))
     }
 
-    /// Width divided by height of the picture, for an output surface of the given size.
+    /// Width divided by height of the picture, for an output surface of the given size: at least
+    /// the game's own 16:9, which a narrower one would only squeeze (it gets bars instead).
     pub fn aspect(&self, surface_width: u32, surface_height: u32) -> f32 {
         let value = match self.aspect_ratio {
             AspectRatio::Auto => surface_width as f32 / surface_height.max(1) as f32,
@@ -500,11 +501,7 @@ impl DisplaySettings {
             AspectRatio::SuperUltrawide32x9 => 32.0 / 9.0,
             AspectRatio::Custom => self.custom_aspect_width / self.custom_aspect_height,
         };
-        if value.is_finite() && value > 0.0 {
-            value
-        } else {
-            NATIVE_ASPECT
-        }
+        if value.is_finite() { value.max(NATIVE_ASPECT) } else { NATIVE_ASPECT }
     }
 
     fn sanitize(&mut self) {
@@ -2043,7 +2040,12 @@ mod tests {
         s.display.aspect_ratio = AspectRatio::Custom;
         s.display.custom_aspect_width = 4.0;
         s.display.custom_aspect_height = 3.0;
-        assert!((s.display.aspect(1920, 1080) - 4.0 / 3.0).abs() < 1e-6);
+        assert!((s.display.aspect(1920, 1080) - 16.0 / 9.0).abs() < 1e-6, "with bars, not squeezed");
+        s.display.custom_aspect_width = 21.0;
+        s.display.custom_aspect_height = 10.0;
+        assert!((s.display.aspect(1920, 1080) - 2.1).abs() < 1e-6);
+        s.display.aspect_ratio = AspectRatio::Auto;
+        assert!((s.display.aspect(1280, 800) - 16.0 / 9.0).abs() < 1e-6, "on a 16:10 screen");
 
         assert!((s.audio.music_gain() - 0.8).abs() < 1e-6);
     }

@@ -490,6 +490,14 @@ pub struct Renderer {
     gpu: Gpu,
     alloc: Allocator,
     swapchain: Option<Swapchain>,
+    /// The window's surface is to be made again with the next swapchain.
+    surface_lost: bool,
+    /// Since when the window cannot be drawn to, and when it was last tried.
+    no_display: Option<(Instant, Instant)>,
+    /// Render targets of so many pixels did not fit on the card.
+    too_many_pixels: u64,
+    /// Whether there is room for more HD textures, and when that was looked at.
+    hd_room: (bool, Instant),
     window: (u32, u32),
     recreate: bool,
     settings: Settings,
@@ -785,39 +793,88 @@ fn data_units(draw: &Draw, blocks: &Blocks, consts: &[u32]) -> u8 {
     (0..indirect_stages).fold(0, |units, i| units | 1 << (bp[0x27] >> (6 * i) & 7))
 }
 
+/// How often the window is tried again while it cannot be drawn to, and for how long before the
+/// game gives up.
+const DISPLAY_RETRY: Duration = Duration::from_millis(250);
+const DISPLAY_GONE: Duration = Duration::from_secs(30);
+
+/// Whether what showing a picture failed with only means that the swapchain is to be made again,
+/// and then whether the window's surface is too (`Some(true)`); `None` for a real failure.
+fn display_changed(e: vk::Result) -> Option<bool> {
+    match e {
+        vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT => Some(false),
+        vk::Result::ERROR_SURFACE_LOST_KHR => Some(true),
+        _ => None,
+    }
+}
+
+/// The share of the card's memory budget in use above which no more HD textures are put there:
+/// they are optional, and the game's own need the room.
+const HD_MEMORY_SHARE: f64 = 0.9;
+
 /// The render target's colour and depth images, `extent` in size, with `samples` samples a
 /// pixel, and if that is more than one, single-sample images to resolve them into. Ready them
 /// with [`Renderer::record_ready_efb`] before drawing.
-fn create_efb(gpu: &Gpu, alloc: &mut Allocator, extent: vk::Extent2D, samples: vk::SampleCountFlags) -> Result<(Image, Image, Option<[Image; 2]>)> {
+fn create_efb(gpu: &Gpu, alloc: &mut Allocator, extent: vk::Extent2D, samples: vk::SampleCountFlags) -> Result<Efb> {
     use vk::ImageUsageFlags as U;
-    let read = if samples == vk::SampleCountFlags::TYPE_1 { U::TRANSFER_SRC | U::SAMPLED } else { U::empty() };
-    let color = gpu.create_multisampled_image(
-        alloc,
-        COLOR_FORMAT,
-        extent,
-        1,
-        samples,
-        U::COLOR_ATTACHMENT | U::TRANSFER_DST | read,
-        vk::ImageAspectFlags::COLOR,
-    )?;
-    let depth = gpu.create_multisampled_image(
-        alloc,
-        DEPTH_FORMAT,
-        extent,
-        1,
-        samples,
-        U::DEPTH_STENCIL_ATTACHMENT | U::TRANSFER_DST | (read & U::SAMPLED),
-        vk::ImageAspectFlags::DEPTH,
-    )?;
-    let resolved = if samples == vk::SampleCountFlags::TYPE_1 {
-        None
-    } else {
-        Some([
-            gpu.create_image(alloc, COLOR_FORMAT, extent, 1, U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::SAMPLED, vk::ImageAspectFlags::COLOR)?,
-            gpu.create_image(alloc, DEPTH_FORMAT, extent, 1, U::DEPTH_STENCIL_ATTACHMENT | U::SAMPLED, vk::ImageAspectFlags::DEPTH)?,
-        ])
-    };
-    Ok((color, depth, resolved))
+    let single = vk::SampleCountFlags::TYPE_1;
+    let read = if samples == single { U::TRANSFER_SRC | U::SAMPLED } else { U::empty() };
+    let (color, depth) = (vk::ImageAspectFlags::COLOR, vk::ImageAspectFlags::DEPTH);
+    let mut wanted = vec![
+        (COLOR_FORMAT, samples, U::COLOR_ATTACHMENT | U::TRANSFER_DST | read, color),
+        (DEPTH_FORMAT, samples, U::DEPTH_STENCIL_ATTACHMENT | U::TRANSFER_DST | (read & U::SAMPLED), depth),
+    ];
+    if samples != single {
+        wanted.push((COLOR_FORMAT, single, U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::SAMPLED, color));
+        wanted.push((DEPTH_FORMAT, single, U::DEPTH_STENCIL_ATTACHMENT | U::SAMPLED, depth));
+    }
+    let mut made: Vec<Image> = Vec::new();
+    for (format, samples, usage, aspect) in wanted {
+        match gpu.create_multisampled_image(alloc, format, extent, 1, samples, usage, aspect) {
+            Ok(image) => made.push(image),
+            // Callers may carry on with a smaller one: what there was room for is given back.
+            Err(e) => {
+                made.iter().for_each(|image| gpu.destroy_image(alloc, image));
+                return Err(e);
+            }
+        }
+    }
+    let mut made = made.into_iter();
+    let mut next = || made.next().expect("every image was made");
+    let (color, depth) = (next(), next());
+    Ok((color, depth, if samples == single { None } else { Some([next(), next()]) }))
+}
+
+/// The render target's colour and depth, and what they are resolved into with more than one
+/// sample a pixel.
+type Efb = (Image, Image, Option<[Image; 2]>);
+
+/// The shares of the internal resolution asked for that are tried in turn.
+const SHARES: [f32; 6] = [1.0, 0.8, 0.6, 0.45, 0.3, 0.2];
+
+/// The render target for a picture `width`×`height` on screen at `scale` times that size, with
+/// its scale (see [`efb_scale`]); where the card has no room for it, the largest of some smaller
+/// ones that fits, for the game to go on with. Those of `too_many` pixels and more are not tried:
+/// so many did not fit before. What did not fit this time is noted there.
+fn create_efb_that_fits(gpu: &Gpu, alloc: &mut Allocator, (width, height): (u32, u32), scale: f32, samples: vk::SampleCountFlags, too_many: &mut u64) -> Result<([f32; 2], Efb)> {
+    let mut why = "no room for the picture on the graphics card".to_string();
+    for share in SHARES {
+        let scale = efb_scale(width, height, scale * share, gpu.limits.max_image_dimension2_d);
+        let extent = efb_extent(scale);
+        let pixels = u64::from(extent.width) * u64::from(extent.height);
+        if pixels >= *too_many {
+            continue;
+        }
+        match create_efb(gpu, alloc, extent, samples) {
+            Ok(efb) => return Ok((scale, efb)),
+            Err(e) => {
+                eprintln!("[render] the card has no room for an internal resolution of {}x{} with {} samples ({e}); trying a lower one", extent.width, extent.height, samples.as_raw());
+                *too_many = pixels;
+                why = e.to_string();
+            }
+        }
+    }
+    Err(why.into())
 }
 
 /// The most samples a pixel, up to `wanted`, that the GPU can draw colour and depth with.
@@ -954,7 +1011,7 @@ impl Renderer {
         let gpu = Gpu::new(hwnd, hinstance, validation, host)?;
         let d = gpu.device.clone();
         let mut alloc = Allocator::new();
-        let swapchain = Some(gpu.create_swapchain(size.0, size.1, settings.vsync, settings.covers_monitor, vk::SwapchainKHR::null())?);
+        let swapchain = gpu.create_swapchain(size.0, size.1, settings.vsync, settings.covers_monitor, vk::SwapchainKHR::null())?;
 
         let pool_info = vk::CommandPoolCreateInfo::default()
             .queue_family_index(gpu.queue_family)
@@ -996,10 +1053,10 @@ impl Renderer {
         }
 
         let (x0, y0, x1, y1) = letterbox(size.0, size.1, settings.aspect);
-        let efb_scale = efb_scale((x1 - x0) as u32, (y1 - y0) as u32, settings.scale, gpu.limits.max_image_dimension2_d);
-        let efb_extent = efb_extent(efb_scale);
         let samples = sample_count(settings.msaa, &gpu.limits);
-        let (efb_color, efb_depth, efb_resolved) = create_efb(&gpu, &mut alloc, efb_extent, samples)?;
+        let mut too_many_pixels = u64::MAX;
+        let picture = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let (efb_scale, (efb_color, efb_depth, efb_resolved)) = create_efb_that_fits(&gpu, &mut alloc, picture, settings.scale, samples, &mut too_many_pixels)?;
         let white = gpu.create_image(
             &mut alloc,
             COLOR_FORMAT,
@@ -1115,6 +1172,10 @@ impl Renderer {
         let mut renderer = Renderer {
             gpu,
             alloc,
+            surface_lost: false,
+            no_display: None,
+            too_many_pixels,
+            hd_room: (true, Instant::now()),
             swapchain,
             window: size,
             recreate: false,
@@ -1284,7 +1345,15 @@ impl Renderer {
             self.efb_scale = scale;
             return Ok(());
         }
-        let (color, depth, resolved) = create_efb(&self.gpu, &mut self.alloc, extent, self.samples)?;
+        let (scale, (color, depth, resolved)) =
+            match create_efb_that_fits(&self.gpu, &mut self.alloc, (width, height), internal, self.samples, &mut self.too_many_pixels) {
+                Ok(made) => made,
+                // Better the picture as it was, stretched, than none.
+                Err(e) => {
+                    eprintln!("[render] the internal resolution stays as it was: {e}");
+                    return Ok(());
+                }
+            };
         let d = self.gpu.device.clone();
         Self::one_off(&self.gpu, self.setup_cmd, |cmd| Self::record_ready_efb(&d, cmd, &color, &depth))?;
         let old = [std::mem::replace(&mut self.efb_color, color), std::mem::replace(&mut self.efb_depth, depth)];
@@ -1293,6 +1362,19 @@ impl Renderer {
         }
         self.efb_scale = scale;
         Ok(())
+    }
+
+    /// Whether the card has room for more HD textures (see [`HD_MEMORY_SHARE`]), looked at once
+    /// a second.
+    fn room_for_hd(&mut self) -> bool {
+        if self.hd_room.1.elapsed() >= Duration::from_secs(1) {
+            let room = self.gpu.vram_usage().is_none_or(|(used, budget)| budget == 0 || used as f64 <= budget as f64 * HD_MEMORY_SHARE);
+            if !room && self.hd_room.0 {
+                eprintln!("[render] the graphics card's memory is nearly full; more HD textures wait");
+            }
+            self.hd_room = (room, Instant::now());
+        }
+        self.hd_room.0
     }
 
     /// What the game's side tells how much staging the frames it sends will need.
@@ -1356,27 +1438,35 @@ impl Renderer {
     fn recreate_swapchain_now(&mut self) -> Result<()> {
         self.recreate = false;
         unsafe { self.gpu.device.device_wait_idle() }.map_err(vk_err("wait for GPU"))?;
-        if self.window.0 == 0 || self.window.1 == 0 {
-            // Minimised: keep rendering, show nothing (in VR, on the headset).
-            if let Some(old) = self.swapchain.take() {
+        let mut old = self.swapchain.take();
+        if self.surface_lost {
+            if let Some(old) = old.take() {
                 self.gpu.destroy_swapchain(&old);
             }
+            self.gpu.remake_surface()?;
+            self.surface_lost = false;
+        }
+        let new = if self.window.0 == 0 || self.window.1 == 0 {
+            Ok(None)
+        } else {
+            self.gpu.create_swapchain(
+                self.window.0,
+                self.window.1,
+                self.settings.vsync,
+                self.settings.covers_monitor,
+                old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle),
+            )
+        };
+        if let Some(old) = old {
+            self.gpu.destroy_swapchain(&old);
+        }
+        let Some(new) = new? else {
+            // Minimised: keep rendering, show nothing (in VR, on the headset).
             return match self.picture_size {
                 Some((w, h)) => self.fit_efb(w, h),
                 None => Ok(()),
             };
-        }
-        let old = self.swapchain.take();
-        let new = self.gpu.create_swapchain(
-            self.window.0,
-            self.window.1,
-            self.settings.vsync,
-            self.settings.covers_monitor,
-            old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle),
-        )?;
-        if let Some(old) = old {
-            self.gpu.destroy_swapchain(&old);
-        }
+        };
         let (x0, y0, x1, y1) = letterbox(new.extent.width, new.extent.height, self.settings.aspect);
         self.swapchain = Some(new);
         let (w, h) = self.picture_size.unwrap_or(((x1 - x0) as u32, (y1 - y0) as u32));
@@ -1706,6 +1796,9 @@ impl Renderer {
                 eprintln!("[render] an HD texture of {}x{} is too large for this GPU; keeping the original", texture.width, texture.height);
                 continue;
             }
+            if !self.room_for_hd() {
+                continue;
+            }
             // The copy of a texture with painted levels has a copy of each level the game uses
             // (see `sb4_hd::painted_key`); one with fewer is not that copy.
             if self.painted_levels.get(&id).is_some_and(|levels| (texture.levels.len() as u32) < *levels) {
@@ -1885,8 +1978,27 @@ impl Renderer {
         let entered = Instant::now();
         let game = matches!(pass, Pass::Game);
         // Not while an eye's render target stands in for the game's.
-        if self.recreate && game {
-            self.recreate_swapchain()?;
+        if self.recreate && game && self.no_display.is_none_or(|(_, tried)| tried.elapsed() >= DISPLAY_RETRY) {
+            match self.recreate_swapchain() {
+                Ok(()) => {
+                    if self.no_display.take().is_some() {
+                        eprintln!("[render] the window can be drawn to again");
+                    }
+                }
+                // The display is going through a change (a monitor switched off, a driver being
+                // replaced): the game goes on unseen meanwhile, and the surface is made anew.
+                Err(e) => {
+                    let now = Instant::now();
+                    let since = self.no_display.map_or(now, |(since, _)| since);
+                    if self.no_display.is_none() {
+                        eprintln!("[render] the window cannot be drawn to just now ({e}); trying again");
+                    } else if since.elapsed() >= DISPLAY_GONE {
+                        return Err(e);
+                    }
+                    self.no_display = Some((since, now));
+                    (self.recreate, self.surface_lost) = (true, true);
+                }
+            }
         }
         let d = self.gpu.device.clone();
         let f = self.current;
@@ -2010,8 +2122,13 @@ impl Renderer {
                             self.recreate = true;
                         }
                     }
-                    Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.recreate = true,
-                    Err(e) => return Err(format!("acquire swapchain image: {e}")),
+                    Err(e) => match display_changed(e) {
+                        Some(surface_lost) => {
+                            self.recreate = true;
+                            self.surface_lost |= surface_lost;
+                        }
+                        None => return Err(format!("acquire swapchain image: {e}")),
+                    },
                 }
             }
         }
@@ -2266,8 +2383,13 @@ impl Renderer {
             }
             match queued {
                 Ok(suboptimal) => self.recreate |= suboptimal,
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.recreate = true,
-                Err(e) => return Err(format!("present: {e}")),
+                Err(e) => match display_changed(e) {
+                    Some(surface_lost) => {
+                        self.recreate = true;
+                        self.surface_lost |= surface_lost;
+                    }
+                    None => return Err(format!("present: {e}")),
+                },
             }
             // With vsync, the next frame waits until the one before this is on screen, so no
             // more are drawn than are shown; only so long, in case it never shows (a hidden

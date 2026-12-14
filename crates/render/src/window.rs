@@ -672,6 +672,9 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn fail(message: String) -> ! {
+    if message.contains("device has been lost") {
+        eprintln!("error: the graphics card was reset, or its driver was replaced, while the game ran: start the game again");
+    }
     eprintln!("error: {message}");
     exit(1);
 }
@@ -687,6 +690,15 @@ fn shows(frame: &Frame) -> bool {
 }
 
 impl App {
+    /// Ends the game because drawing failed. The app is in use here, so what its end would do is
+    /// done first: a setting not yet written is, and the game is let go of where it waits for a
+    /// frame to be taken, so that it can finish a save.
+    fn fail(&mut self, message: String) -> ! {
+        self.menu.save(None);
+        self.frames = sync_channel(1).1;
+        fail(message)
+    }
+
     /// Draws every frame the game has queued whose turn has come, at least once each, in order, and shows it if
     /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
@@ -798,7 +810,7 @@ impl App {
         if !show {
             pace.exact = true;
             if let Err(e) = self.renderer.render_blended(current, None, false) {
-                fail(format!("rendering: {e}"));
+                self.fail(format!("rendering: {e}"));
             }
             return;
         }
@@ -822,7 +834,7 @@ impl App {
             self.renderer.render(current)
         };
         if let Err(e) = result {
-            fail(format!("rendering: {e}"));
+            self.fail(format!("rendering: {e}"));
         }
         self.count_shown();
         // Development aid: the same frame dumped again at other shares of the way to it.
@@ -836,7 +848,7 @@ impl App {
                 let t = if pairing.cut { 1.0 } else { step.clamp(0.0, 1.0) };
                 pairing.blend(before, current, t, &mut pace.extra, &mut pace.blocks);
                 if let Err(e) = self.renderer.render_blended(current, Some((&pace.extra, &pace.blocks)), true) {
-                    fail(format!("rendering: {e}"));
+                    self.fail(format!("rendering: {e}"));
                 }
                 self.renderer.dump_as = None;
             }
@@ -846,7 +858,7 @@ impl App {
     /// Draws a game frame as it is, and shows it if `show`.
     fn draw(&mut self, frame: &Frame, show: bool) {
         if let Err(e) = self.renderer.render_blended(frame, None, show) {
-            fail(format!("rendering: {e}"));
+            self.fail(format!("rendering: {e}"));
         }
         if show && shows(frame) {
             self.count_shown();
@@ -1294,6 +1306,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             0
         }
+        // Windows is shutting down or the player signing out, and ends the program after this: a
+        // save being written is finished first.
+        WM_ENDSESSION if wparam != 0 => shutdown(0),
         WM_EXIT => shutdown(wparam as u32 as i32),
         WM_CLOSE | WM_DESTROY => shutdown(0),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1430,6 +1445,11 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         } else {
             ShowWindow(hwnd, SW_SHOW);
+            // Started from a shortcut that says "minimised", it opens so: but the picture takes its
+            // shape from the window.
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
         }
         // Windows tells a window when it gets the focus and loses it, not that it opened without:
         // the player may be working in another program by now.
@@ -1442,7 +1462,8 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let mut settings = options.settings.clone();
         settings.covers_monitor = !framed;
         if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
-            settings.aspect = f64::from(size.0) / f64::from(size.1);
+            // Not narrower than the game's own picture, which it would squeeze: that gets bars.
+            settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(crate::NATIVE_ASPECT);
         }
         let mut aspect = settings.aspect;
         let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));

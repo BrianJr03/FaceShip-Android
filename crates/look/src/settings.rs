@@ -503,6 +503,10 @@ pub fn draw_capture(capture: &mut Option<Capture>, ctx: &egui::Context, cx: &Cx,
 // The pages
 // ---------------------------------------------------------------------------------------------
 
+/// The widest and highest picture today's graphics cards draw: a larger internal resolution is
+/// drawn at this.
+const LARGEST_PICTURE: f32 = 16384.0;
+
 /// Points `display` at the primary monitor and its desktop resolution.
 pub fn use_desktop_resolution(display: &mut DisplaySettings, monitors: &[Monitor]) {
     let Some(monitor) = monitors.first() else {
@@ -1068,8 +1072,8 @@ impl Pages<'_> {
             |v| {
                 format!(
                     "{v:.2}x  ({} x {})",
-                    (width as f32 * v).round() as u32,
-                    (height as f32 * v).round() as u32
+                    (width as f32 * v).min(LARGEST_PICTURE).round() as u32,
+                    (height as f32 * v).min(LARGEST_PICTURE).round() as u32
                 )
             },
             true,

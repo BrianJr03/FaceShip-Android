@@ -172,7 +172,9 @@ port widens the game by changing that one number rather than every projection:
   resolution setting); framebuffer copies are scaled the same way; the picture is
   letterboxed in the window at the chosen aspect, and the pointer maps across it.
 - **Aspect.** Settings' "auto" takes the window's shape when it opens; 16:9, 21:9, 32:9 and
-  custom are fixed, with bars if the window's shape differs.
+  custom are fixed, with bars if the window's shape differs. Never narrower than 16:9, the least
+  the layouts and the camera are made for: on a 16:10, 4:3 or upright screen the picture is 16:9
+  with bars above and below.
 
 ## Uncapped framerate
 

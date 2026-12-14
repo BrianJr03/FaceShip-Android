@@ -650,16 +650,17 @@ fn speaker_clear() {
 }
 
 impl Sound {
+    /// Where the sound plays, in words, `wanted` being the device asked for (none: the default).
+    fn playing_on(device: &str, wanted: &str) -> String {
+        if wanted.is_empty() || device == wanted { format!("Playing on {device}") } else { format!("\"{wanted}\" is not there or not working; playing on {device}") }
+    }
+
     /// Opens the device `settings` names (the default one if it is not there) and says where
     /// the sound went.
     fn open(settings: &sb4_audio::output::Settings) -> (Option<sb4_audio::output::Output>, (bool, String)) {
         match sb4_audio::output::Output::open(settings) {
             Ok(output) => {
-                let status = if !settings.device.is_empty() && output.device() != settings.device {
-                    format!("\"{}\" not found; playing on {}", settings.device, output.device())
-                } else {
-                    format!("Playing on {}", output.device())
-                };
+                let status = Sound::playing_on(&output.device(), &settings.device);
                 (Some(output), (true, status))
             }
             Err(e) => (None, (false, format!("No sound: {e}"))),
@@ -797,7 +798,16 @@ impl sb4_render::MenuHost for MenuHost {
     }
 
     fn audio_status(&self) -> (bool, String) {
-        self.sound.status.lock().unwrap().clone()
+        // The sound moves by itself when the system's default changes or a device goes.
+        let device = self.sound.output.lock().unwrap().as_ref().map(|output| output.device());
+        let mut said = self.sound.status.lock().unwrap();
+        if let Some(device) = device
+            && said.0
+            && !said.1.contains(&device)
+        {
+            said.1 = Sound::playing_on(&device, &self.sound.wanted.lock().unwrap().device);
+        }
+        said.clone()
     }
 
     fn before_exit(&self) {
@@ -994,6 +1004,8 @@ fn main() -> ExitCode {
     boot::setup(mem, &image);
 
     install_functions(&sb4_code::FUNCTIONS);
+    // Where a crash ends the game: on the window's thread, as every other end.
+    let _ = sb4_hw::EXIT.set(sb4_render::exit);
     let paths = Paths { disc: disc.clone(), nand: nand.clone() };
     if let Err(e) = sb4_hw::install(mem, GUEST_OS, paths, on_attention) {
         // Why comes first: the launcher shows this line, and the folders are in the log already.
