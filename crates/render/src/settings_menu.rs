@@ -1207,6 +1207,10 @@ mod tests {
         assert!(menu.screen.popup.is_some(), "the fourth row is the output device");
     }
 
+    /// The Controls page's row of the first binding: after the prompt style, the second player,
+    /// the pointer's source, and the pointer speed, two dead zones and the trigger threshold.
+    const FIRST_BINDING: usize = 7;
+
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {
         let mut menu = menu(false, "bind");
@@ -1215,11 +1219,12 @@ mod tests {
         menu.start_on(Tab::Controls);
         open(&mut menu, &mut at, &current);
         press(&mut menu, ACCEPT, &mut at, &current);
-        // Past the prompt, pointer and stick rows to the first binding: its keyboard column.
-        for _ in 0..6 {
+        // Past the prompt, second player, pointer and stick rows to the first binding: its
+        // keyboard column.
+        for _ in 0..FIRST_BINDING {
             press(&mut menu, DOWN, &mut at, &current);
         }
-        assert_eq!(menu.screen.row, 6);
+        assert_eq!(menu.screen.row, FIRST_BINDING);
         let action = Action::ALL[0];
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.capture.as_ref().is_some_and(|c| c.action == action), "A asks for a key");
@@ -1230,12 +1235,12 @@ mod tests {
         assert!(menu.screen.capture.is_none());
         assert_eq!(menu.settings.input.keyboard.get(action), Some(held[0]));
         assert_eq!(changes(&update).len(), 1, "saved as a change");
-        assert_eq!(menu.screen.row, 6, "the press the prompt took is not also a move");
+        assert_eq!(menu.screen.row, FIRST_BINDING, "the press the prompt took is not also a move");
         // Still held when the prompt has gone: not a fresh press, so nothing moves.
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
         at += Duration::from_millis(600);
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
-        assert_eq!(menu.screen.row, 6);
+        assert_eq!(menu.screen.row, FIRST_BINDING);
         press(&mut menu, Nav::default(), &mut at, &current);
 
         // The gamepad's first column, past the keyboard's alternate: Right twice, then A, then
@@ -1559,7 +1564,7 @@ mod tests {
         // 1280 x 720: the keys go down to its row, which scrolls it into view, and it is
         // clicked where the page then draws it.
         press(&mut menu, ACCEPT, &mut at, &current);
-        for _ in 0..6 {
+        for _ in 0..FIRST_BINDING {
             press(&mut menu, DOWN, &mut at, &current);
         }
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
