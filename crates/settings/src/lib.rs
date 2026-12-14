@@ -13,8 +13,8 @@
 mod bindings;
 
 pub use bindings::{
-    Action, AxisDirection, Bindings, GamepadBind, InputBind, Key, MouseButton, PadAxis, PadButton,
-    PadKind, ParseBindError, Slot,
+    Action, AxisDirection, Bindings, GamepadBind, Hand, InputBind, Key, MouseButton, PadAxis, PadButton,
+    PadKind, ParseBindError, Slot, VrInput, VrPad, Way,
 };
 
 use serde::{Deserialize, Serialize};
@@ -711,6 +711,8 @@ impl PointerSource {
 pub enum Device {
     KeyboardMouse,
     Gamepad(PadKind),
+    /// A VR headset's hand controllers.
+    Vr(VrPad),
 }
 
 /// Which buttons the game's prompts show: the ones of what is played on, or one kind always.
@@ -721,6 +723,8 @@ pub enum PromptStyle {
     #[serde(rename = "playstation")]
     PlayStation,
     Keyboard,
+    /// A VR headset's hand controllers: those in use, or Touch controllers while none are.
+    Vr,
     /// The game's own Wii Remote and Nunchuk pictures.
     Wii,
     /// Those of the device used last. Last, as serde wants it so: also what any word the
@@ -731,7 +735,7 @@ pub enum PromptStyle {
 }
 
 impl PromptStyle {
-    pub const ALL: [Self; 5] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Keyboard, Self::Wii];
+    pub const ALL: [Self; 6] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Keyboard, Self::Vr, Self::Wii];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -739,6 +743,7 @@ impl PromptStyle {
             Self::Xbox => "Xbox",
             Self::PlayStation => "PlayStation",
             Self::Keyboard => "Keyboard and mouse",
+            Self::Vr => "VR controllers",
             Self::Wii => "Wii",
         }
     }
@@ -751,6 +756,8 @@ impl PromptStyle {
             (Self::PlayStation, _) => Prompts::Gamepad(PadKind::PlayStation),
             (Self::Keyboard, _) | (Self::Auto, Device::KeyboardMouse) => Prompts::KeyboardMouse,
             (Self::Auto, Device::Gamepad(kind)) => Prompts::Gamepad(kind),
+            (Self::Vr | Self::Auto, Device::Vr(kind)) => Prompts::Vr(kind),
+            (Self::Vr, _) => Prompts::Vr(VrPad::default()),
         }
     }
 }
@@ -762,6 +769,7 @@ pub enum Prompts {
     Wii,
     KeyboardMouse,
     Gamepad(PadKind),
+    Vr(VrPad),
 }
 
 impl Prompts {
@@ -770,6 +778,7 @@ impl Prompts {
             Self::Wii => "Wii",
             Self::KeyboardMouse => "Keyboard and mouse",
             Self::Gamepad(kind) => kind.label(),
+            Self::Vr(kind) => kind.label(),
         }
     }
 }
@@ -873,7 +882,6 @@ impl InputSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum VrTheme {
-    #[default]
     World1,
     World2,
     World3,
@@ -881,6 +889,8 @@ pub enum VrTheme {
     World5,
     World6,
     WorldS,
+    /// The deck of Starship Mario: the room a new settings file starts with.
+    #[default]
     Starship,
 }
 
@@ -925,7 +935,7 @@ impl VrTheme {
 }
 
 impl From<String> for VrTheme {
-    /// A word this does not know reads as the first world.
+    /// A word this does not know reads as Starship Mario.
     fn from(name: String) -> Self {
         Self::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
     }
@@ -1082,7 +1092,7 @@ impl Default for VrSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            theme: VrTheme::World1,
+            theme: VrTheme::Starship,
             screen_width: 4.0,
             screen_distance: 3.0,
             curve: ScreenCurve::Slight,
@@ -1310,7 +1320,7 @@ mod tests {
         // Words it does not know keep the rest of the file.
         let s = Settings::from_toml("[vr]\ntheme = \"world9\"\ncurve = \"wavy\"\neye_resolution = \"big\"\n[graphics]\nmsaa = 2\n")
             .unwrap();
-        assert_eq!(s.vr.theme, VrTheme::World1);
+        assert_eq!(s.vr.theme, VrTheme::Starship);
         assert_eq!(s.vr.curve, ScreenCurve::Slight);
         assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
         assert_eq!(s.graphics.msaa, 2);
@@ -1634,6 +1644,44 @@ mod tests {
         assert_eq!(PromptStyle::Keyboard.shown(pad), Prompts::KeyboardMouse);
         assert_eq!(PromptStyle::Wii.shown(Device::KeyboardMouse), Prompts::Wii);
         assert_eq!(PromptStyle::PlayStation.shown(Device::KeyboardMouse), Prompts::Gamepad(PadKind::PlayStation));
+        // A headset's controllers: their own kind when they are what is in use.
+        let hands = Device::Vr(VrPad::Index);
+        assert_eq!(PromptStyle::Auto.shown(hands), Prompts::Vr(VrPad::Index));
+        assert_eq!(PromptStyle::Vr.shown(hands), Prompts::Vr(VrPad::Index));
+        assert_eq!(PromptStyle::Vr.shown(pad), Prompts::Vr(VrPad::Touch));
+        assert_eq!(PromptStyle::Xbox.shown(hands), Prompts::Gamepad(PadKind::Xbox));
+        assert_eq!(PromptStyle::Wii.shown(hands), Prompts::Wii);
+    }
+
+    #[test]
+    fn vr_controllers_have_an_input_for_what_they_can_do() {
+        use bindings::{Hand, VrInput, Way};
+        assert_eq!(VrPad::detect("/interaction_profiles/oculus/touch_controller"), VrPad::Touch);
+        assert_eq!(VrPad::detect("/interaction_profiles/valve/index_controller"), VrPad::Index);
+        assert_eq!(VrPad::detect("/interaction_profiles/htc/vive_controller"), VrPad::Wand);
+        assert_eq!(VrPad::detect("/interaction_profiles/microsoft/motion_controller"), VrPad::Wmr);
+        assert_eq!(VrPad::detect("/interaction_profiles/khr/simple_controller"), VrPad::Simple);
+        assert_eq!(VrPad::detect("/interaction_profiles/somebody/new_controller"), VrPad::Touch);
+        // Touch and Index do everything.
+        for kind in [VrPad::Touch, VrPad::Index] {
+            assert!(Action::ALL.iter().all(|&a| kind.shown(a).is_some()), "{kind:?}");
+            assert_eq!(kind.shown(Action::Shake), Some(VrInput::Secondary(Hand::Right)));
+            assert_eq!(kind.menu(false), VrInput::Secondary(Hand::Right));
+        }
+        assert_eq!(VrPad::Touch.shown(Action::DpadDown), Some(VrInput::Push(Hand::Right, Way::Down)));
+        assert_eq!(VrPad::Touch.shown(Action::StickLeft), Some(VrInput::Push(Hand::Left, Way::Left)));
+        // A wand has no second button: the spin is a swing, plus and going back the menu button.
+        assert_eq!(VrPad::Wand.shown(Action::Shake), Some(VrInput::Itself(Hand::Right)));
+        assert_eq!(VrPad::Wand.shown(Action::Plus), Some(VrInput::Menu(Hand::Right)));
+        assert_eq!((VrPad::Wand.shown(Action::One), VrPad::Wand.shown(Action::Minus)), (None, None));
+        assert_eq!(VrPad::Wand.menu(false), VrInput::Menu(Hand::Right));
+        assert_eq!(VrPad::Wmr.shown(Action::Minus), Some(VrInput::Primary(Hand::Left)));
+        // A simple controller: A, Z, plus and a swing.
+        let simple: Vec<_> = Action::ALL.into_iter().filter(|&a| VrPad::Simple.shown(a).is_some()).collect();
+        assert_eq!(simple, [Action::A, Action::Z, Action::Plus, Action::Shake]);
+        for kind in VrPad::ALL {
+            assert_eq!(kind.menu(true), VrInput::Primary(Hand::Right));
+        }
     }
 
     #[test]

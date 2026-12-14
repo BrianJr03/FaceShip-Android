@@ -819,7 +819,7 @@ mod tests {
         s.save().unwrap();
         let mut theirs = Settings::load_from(&s.settings_path).unwrap();
         theirs.vr.screen_width = 6.5;
-        theirs.vr.theme = sb4_settings::VrTheme::Starship;
+        theirs.vr.theme = sb4_settings::VrTheme::World3;
         theirs.audio.master_volume = 0.4;
         theirs.launcher.mute_music = !theirs.launcher.mute_music;
         theirs.launcher.music_shuffle = !theirs.launcher.music_shuffle;

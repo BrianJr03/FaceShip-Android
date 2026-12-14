@@ -1458,6 +1458,7 @@ dependencies = [
  "ash",
  "openxr",
  "sb4-input",
+ "sb4-settings",
  "windows-sys",
 ]
 

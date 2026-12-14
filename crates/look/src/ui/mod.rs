@@ -111,6 +111,8 @@ pub enum Sfx {
     Select,
     Back,
     Play,
+    /// A menu popping up over the game.
+    Open,
 }
 
 /// Menu moves this frame, from the keyboard and the gamepad together.
@@ -188,13 +190,14 @@ fn sfx_level(kind: Sfx) -> (f32, f64) {
         Sfx::Select => (0.32, 0.12),
         Sfx::Back => (0.32, 0.12),
         Sfx::Play => (0.55, 0.5),
+        Sfx::Open => (0.42, 0.4),
     }
 }
 
 thread_local! {
     /// When each kind of interface sound last played, and when any sound other than the hover
     /// tick last played.
-    static LAST_SFX: Cell<([f64; 4], f64)> = const { Cell::new(([f64::MIN; 4], f64::MIN)) };
+    static LAST_SFX: Cell<([f64; 5], f64)> = const { Cell::new(([f64::MIN; 5], f64::MIN)) };
 }
 
 /// Whether a sound of `kind` may play at `now`, noting it if so: never the same kind twice
@@ -206,7 +209,7 @@ fn sfx_allowed(kind: Sfx, now: f64) -> bool {
         let (_, gap) = sfx_level(kind);
         // A clock that went backwards (a new run in the same thread) starts afresh.
         if times[slot] > now || loud > now {
-            times = [f64::MIN; 4];
+            times = [f64::MIN; 5];
             loud = f64::MIN;
         }
         if now - times[slot] < gap || (kind == Sfx::Hover && now - loud < 0.15) {
@@ -221,19 +224,27 @@ fn sfx_allowed(kind: Sfx, now: f64) -> bool {
     })
 }
 
+/// Plays the interface sound of `kind` at `time` (seconds on the clock the screen is drawn by),
+/// unless the look has none or one like it has only just played. For a sound that goes with
+/// something happening to the screen as a whole, where there is no [`Cx`]: a menu popping up.
+pub fn play_sfx(theme: &Theme, sounds: &dyn Sounds, kind: Sfx, time: f64) {
+    let sound = match kind {
+        Sfx::Hover => &theme.sounds.hover,
+        Sfx::Select => &theme.sounds.select,
+        Sfx::Back => &theme.sounds.back,
+        Sfx::Play => &theme.sounds.play,
+        Sfx::Open => &theme.sounds.open,
+    };
+    if let Some(sound) = sound {
+        if sfx_allowed(kind, time) {
+            sounds.play(sound, sfx_level(kind).0);
+        }
+    }
+}
+
 impl Cx<'_> {
     pub fn sfx(&self, kind: Sfx) {
-        let sound = match kind {
-            Sfx::Hover => &self.theme.sounds.hover,
-            Sfx::Select => &self.theme.sounds.select,
-            Sfx::Back => &self.theme.sounds.back,
-            Sfx::Play => &self.theme.sounds.play,
-        };
-        if let Some(sound) = sound {
-            if sfx_allowed(kind, self.time) {
-                self.sounds.play(sound, sfx_level(kind).0);
-            }
-        }
+        play_sfx(self.theme, self.sounds, kind, self.time);
     }
 
     /// Notes that the pointer is over `id`. Quiet: only menus and lists tick as the pointer
@@ -427,8 +438,13 @@ mod tests {
         assert!(sfx_allowed(Sfx::Back, 10.31), "a different sound is not held back");
         assert!(sfx_allowed(Sfx::Select, 10.4));
         // Every sound plays well under full level.
-        for kind in [Sfx::Hover, Sfx::Select, Sfx::Back, Sfx::Play] {
+        for kind in [Sfx::Hover, Sfx::Select, Sfx::Back, Sfx::Play, Sfx::Open] {
             assert!(sfx_level(kind).0 <= 0.6);
         }
+        // A menu popping up is heard with whatever was pressed just before, and quiets the
+        // tick of the row it opens on.
+        assert!(sfx_allowed(Sfx::Open, 10.41));
+        assert!(!sfx_allowed(Sfx::Open, 10.5), "opened, closed and opened again at once");
+        assert!(!sfx_allowed(Sfx::Hover, 10.5));
     }
 }

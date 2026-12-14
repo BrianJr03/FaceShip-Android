@@ -7,11 +7,16 @@
 //! second puts the view straight again.
 //!
 //! The PC port's own menus read them as menus are read: either stick to move, A or X to choose,
-//! B or Y to go back; both sticks pressed together (held) open the settings menu.
+//! B, Y or a menu button to go back; both sticks pressed together (held) open the settings menu.
+//!
+//! What each input does is also what the button prompts show for these controllers
+//! (`sb4_settings::VrPad::shown`, to be changed with [`Controls::read`]); a test here holds
+//! the prompts to inputs the controllers are bound by.
 
 use crate::screen::Screen;
 use openxr as xr;
 use sb4_input::{Nav, Remote, button};
+use sb4_settings::VrPad;
 
 /// Trigger and grip pulls count as pressed past the first and let go below the second.
 const PRESS: (f32, f32) = (0.55, 0.35);
@@ -21,6 +26,10 @@ const DPAD: f32 = 0.6;
 const SHAKE_SPEED: f32 = 2.2;
 /// Both grips held this long recentre the view, in seconds.
 const RECENTER_HOLD: f64 = 1.0;
+/// Once the runtime has said which controllers are in use, it is asked again every this many
+/// readings: they can be swapped for others while playing. Until it has (it only knows once
+/// a reading has been taken with the controllers on), it is asked at every reading.
+const KIND_EVERY: u32 = 120;
 
 const LEFT: usize = 0;
 const RIGHT: usize = 1;
@@ -34,6 +43,8 @@ pub struct Reading {
     pub recenter: bool,
     /// The controllers as a menu reads them.
     pub nav: Nav,
+    /// The kind of controllers they are, as the runtime last said (Touch until it has).
+    pub kind: VrPad,
 }
 
 pub(crate) struct Controls {
@@ -59,6 +70,87 @@ pub(crate) struct Controls {
     /// When both grips were first held together, and whether that hold has recentred already.
     grips_since: Option<(xr::Time, bool)>,
     rumbling: bool,
+    kind: VrPad,
+    /// Readings taken since the runtime was last asked for the kind.
+    since_kind: u32,
+}
+
+/// An action, where bindings are suggested for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum A {
+    Grip,
+    Aim,
+    Trigger,
+    Squeeze,
+    Stick,
+    StickClick,
+    Primary,
+    Secondary,
+    Menu,
+    Haptic,
+}
+
+/// Which input of each hand goes to which action, for every controller suggested: (action,
+/// left hand's input, right hand's input).
+type Suggested = Vec<(A, Option<&'static str>, Option<&'static str>)>;
+
+/// The controllers the common runtimes know, each with its inputs' bindings.
+fn profiles() -> [(&'static str, Suggested); 5] {
+    [
+        (
+            "/interaction_profiles/oculus/touch_controller",
+            vec![
+                (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                (A::Squeeze, Some("input/squeeze/value"), Some("input/squeeze/value")),
+                (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
+                (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
+                (A::Primary, Some("input/x/click"), Some("input/a/click")),
+                (A::Secondary, Some("input/y/click"), Some("input/b/click")),
+                (A::Menu, Some("input/menu/click"), None),
+            ],
+        ),
+        (
+            "/interaction_profiles/valve/index_controller",
+            vec![
+                (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                (A::Squeeze, Some("input/squeeze/value"), Some("input/squeeze/value")),
+                (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
+                (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
+                (A::Primary, Some("input/a/click"), Some("input/a/click")),
+                (A::Secondary, Some("input/b/click"), Some("input/b/click")),
+            ],
+        ),
+        (
+            "/interaction_profiles/htc/vive_controller",
+            vec![
+                (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                (A::Squeeze, Some("input/squeeze/click"), Some("input/squeeze/click")),
+                (A::Stick, Some("input/trackpad"), Some("input/trackpad")),
+                (A::StickClick, Some("input/trackpad/click"), None),
+                (A::Primary, None, Some("input/trackpad/click")),
+                (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
+            ],
+        ),
+        (
+            "/interaction_profiles/microsoft/motion_controller",
+            vec![
+                (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
+                (A::Squeeze, Some("input/squeeze/click"), Some("input/squeeze/click")),
+                (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
+                (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
+                (A::Primary, Some("input/trackpad/click"), Some("input/trackpad/click")),
+                (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
+            ],
+        ),
+        (
+            "/interaction_profiles/khr/simple_controller",
+            vec![
+                (A::Trigger, Some("input/select/click"), None),
+                (A::Primary, None, Some("input/select/click")),
+                (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
+            ],
+        ),
+    ]
 }
 
 fn fail(what: &'static str) -> impl Fn(xr::sys::Result) -> String {
@@ -113,80 +205,12 @@ impl Unattached {
     /// Suggests bindings for the controllers the common runtimes know. A runtime that does not
     /// know a controller, or one of its inputs, turns that one down; the others still count.
     fn suggest(&self, instance: &xr::Instance) {
-        // Which binding goes where, by hand: (action, left input, right input).
-        #[derive(Clone, Copy)]
-        enum A {
-            Grip,
-            Aim,
-            Trigger,
-            Squeeze,
-            Stick,
-            StickClick,
-            Primary,
-            Secondary,
-            Menu,
-            Haptic,
-        }
         let common: [(A, Option<&str>, Option<&str>); 3] = [
             (A::Grip, Some("input/grip/pose"), Some("input/grip/pose")),
             (A::Aim, Some("input/aim/pose"), Some("input/aim/pose")),
             (A::Haptic, Some("output/haptic"), Some("output/haptic")),
         ];
-        let profiles: [(&str, Vec<(A, Option<&str>, Option<&str>)>); 5] = [
-            (
-                "/interaction_profiles/oculus/touch_controller",
-                vec![
-                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
-                    (A::Squeeze, Some("input/squeeze/value"), Some("input/squeeze/value")),
-                    (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
-                    (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
-                    (A::Primary, Some("input/x/click"), Some("input/a/click")),
-                    (A::Secondary, Some("input/y/click"), Some("input/b/click")),
-                    (A::Menu, Some("input/menu/click"), None),
-                ],
-            ),
-            (
-                "/interaction_profiles/valve/index_controller",
-                vec![
-                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
-                    (A::Squeeze, Some("input/squeeze/value"), Some("input/squeeze/value")),
-                    (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
-                    (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
-                    (A::Primary, Some("input/a/click"), Some("input/a/click")),
-                    (A::Secondary, Some("input/b/click"), Some("input/b/click")),
-                ],
-            ),
-            (
-                "/interaction_profiles/htc/vive_controller",
-                vec![
-                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
-                    (A::Squeeze, Some("input/squeeze/click"), Some("input/squeeze/click")),
-                    (A::Stick, Some("input/trackpad"), Some("input/trackpad")),
-                    (A::StickClick, Some("input/trackpad/click"), None),
-                    (A::Primary, None, Some("input/trackpad/click")),
-                    (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
-                ],
-            ),
-            (
-                "/interaction_profiles/microsoft/motion_controller",
-                vec![
-                    (A::Trigger, Some("input/trigger/value"), Some("input/trigger/value")),
-                    (A::Squeeze, Some("input/squeeze/click"), Some("input/squeeze/click")),
-                    (A::Stick, Some("input/thumbstick"), Some("input/thumbstick")),
-                    (A::StickClick, Some("input/thumbstick/click"), Some("input/thumbstick/click")),
-                    (A::Primary, Some("input/trackpad/click"), Some("input/trackpad/click")),
-                    (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
-                ],
-            ),
-            (
-                "/interaction_profiles/khr/simple_controller",
-                vec![
-                    (A::Trigger, Some("input/select/click"), None),
-                    (A::Primary, None, Some("input/select/click")),
-                    (A::Menu, Some("input/menu/click"), Some("input/menu/click")),
-                ],
-            ),
-        ];
+        let profiles = profiles();
         for (profile, list) in &profiles {
             let mut bindings = Vec::new();
             for &(action, left, right) in common.iter().chain(list.iter()) {
@@ -238,6 +262,8 @@ impl Unattached {
             held: [[false; 2]; 2],
             grips_since: None,
             rumbling: false,
+            kind: VrPad::default(),
+            since_kind: KIND_EVERY,
         })
     }
 }
@@ -247,7 +273,19 @@ impl Controls {
     /// `screen`.
     pub(crate) fn read<G: xr::Graphics>(&mut self, session: &xr::Session<G>, seat: &xr::Space, time: xr::Time, screen: &Screen) -> Reading {
         if session.sync_actions(&[xr::ActiveActionSet::new(&self.set)]).is_err() {
-            return Reading::default();
+            return Reading { kind: self.kind, ..Reading::default() };
+        }
+        self.since_kind = self.since_kind.saturating_add(1);
+        if self.since_kind >= KIND_EVERY {
+            // The right hand's, or the left's when only that one is on.
+            let named = [RIGHT, LEFT].into_iter().find_map(|hand| {
+                let profile = session.current_interaction_profile(self.hands[hand]).ok().filter(|p| *p != xr::Path::NULL)?;
+                session.instance().path_to_string(profile).ok()
+            });
+            if let Some(profile) = named {
+                self.kind = VrPad::detect(&profile);
+                self.since_kind = 0;
+            }
         }
         let mut remote = Remote::default();
         let mut active = false;
@@ -346,11 +384,12 @@ impl Controls {
         }
         let nav = Nav::from_stick(sticks[LEFT]).or(Nav::from_stick(sticks[RIGHT])).or(Nav {
             accept: left[0] || right[0],
-            back: left[1] || right[1],
+            // The upper buttons, or a menu button (all there is on a wand).
+            back: left[1] || right[1] || left[2] || right[2],
             both_sticks: left[3] && right[3],
             ..Nav::default()
         });
-        Reading { remote: active.then_some(remote), recenter, nav }
+        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind }
     }
 
     /// Makes the right controller rumble (the remote's motor) or stops it.
@@ -395,5 +434,37 @@ mod tests {
         let v = rotate(q, [0.0, 0.0, -1.0]);
         assert!((v[0] + 1.0).abs() < 1e-5 && v[1].abs() < 1e-5 && v[2].abs() < 1e-5, "{v:?}");
         assert_eq!(clamp_unit([3.0, 4.0]), [0.6, 0.8]);
+    }
+
+    #[test]
+    fn the_prompts_show_only_inputs_the_controllers_are_bound_by() {
+        use sb4_settings::{Action, Hand, VrInput};
+        // The action an input is read through, as `Controls::read` reads it.
+        let read_as = |input: VrInput| match input {
+            VrInput::Primary(hand) => Some((A::Primary, hand)),
+            VrInput::Secondary(hand) => Some((A::Secondary, hand)),
+            VrInput::Trigger(hand) => Some((A::Trigger, hand)),
+            VrInput::Grip(hand) => Some((A::Squeeze, hand)),
+            VrInput::Stick(hand) | VrInput::Push(hand, _) => Some((A::Stick, hand)),
+            VrInput::StickClick(hand) => Some((A::StickClick, hand)),
+            VrInput::Menu(hand) => Some((A::Menu, hand)),
+            // A swing needs no button.
+            VrInput::Itself(_) => None,
+        };
+        let profiles = profiles();
+        for (kind, (profile, list)) in VrPad::ALL.into_iter().zip(&profiles) {
+            assert_eq!(VrPad::detect(profile), kind, "the kinds are listed in the order of the profiles");
+            let bound = |input: VrInput| {
+                read_as(input).is_none_or(|(action, hand)| {
+                    list.iter().any(|&(a, left, right)| a == action && if hand == Hand::Left { left } else { right }.is_some())
+                })
+            };
+            for action in Action::ALL {
+                if let Some(input) = kind.shown(action) {
+                    assert!(bound(input), "{kind:?} shows {input:?} for {action:?}, which {profile} does not bind");
+                }
+            }
+            assert!(bound(kind.menu(true)) && bound(kind.menu(false)), "{kind:?}'s menu inputs");
+        }
     }
 }

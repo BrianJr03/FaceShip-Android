@@ -3,15 +3,17 @@
 //!
 //! The game shows its buttons as pictures: glyphs of its picture font inside message text, and
 //! a few layout pictures (the A over someone to talk to, the A and B on the pointer). The
-//! pictures made here stand in for them when the player uses an Xbox pad, a PlayStation pad or
-//! the keyboard and mouse, and each shows the input that does the thing under the player's own
-//! bindings.
+//! pictures made here stand in for them when the player uses an Xbox pad, a PlayStation pad,
+//! the keyboard and mouse or a VR headset's hand controllers, and each shows the input that
+//! does the thing: under the player's own bindings, or for the hand controllers, whose inputs
+//! are fixed, by their kind.
 //!
 //! They are built in code from the game's own art, by decision an exception to the rule that
 //! nothing in the look is drawn: the round button is the game's `-` button with its sign taken
 //! off, the key its Z button, the trigger its B button, the stick and D-pad its own; letters
 //! come from its message font; only the four PlayStation shapes, the small marks of the menu
-//! buttons, the mouse and the two device pictures are drawn, as plain outlines. With the HD
+//! buttons, the mouse, a trackpad's ring, the arrow by a stick pushed one way and the device
+//! pictures (gamepad, keyboard, hand controller) are drawn, as plain outlines. With the HD
 //! texture pack everything is made the same way from the pack's copies, four times the size.
 //!
 //! Nothing here knows about egui or the renderer: [`Art::symbol`] gives pixels, which the
@@ -19,7 +21,8 @@
 
 use sb4_formats::brfnt::BitmapFont;
 use sb4_settings::{
-    Action, AxisDirection, GamepadBind, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind, Prompts,
+    Action, AxisDirection, GamepadBind, Hand, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind, Prompts,
+    VrInput, VrPad, Way,
 };
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -144,6 +147,8 @@ pub enum Symbol {
     /// A picture of the gamepad itself, or of the keyboard.
     PadItself(PadKind),
     KeyboardItself,
+    /// An input of a VR headset's hand controllers, as controllers of this kind show it.
+    Vr(VrPad, VrInput),
     /// Nothing is bound to it.
     Unbound,
 }
@@ -191,16 +196,29 @@ pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbo
             }
             (None, None) => Symbol::PadItself(kind),
         },
+        // A headset's hand controllers are not bound: each input does one thing.
+        Prompts::Vr(kind) => {
+            let whole = |hand, pushed: Action| kind.shown(pushed).map_or(Symbol::Unbound, |_| Symbol::Vr(kind, VrInput::Stick(hand)));
+            match (wii.action(), wii) {
+                (Some(action), _) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
+                (None, Wii::Stick) => whole(Hand::Left, Action::StickUp),
+                (None, Wii::Dpad) => whole(Hand::Right, Action::DpadUp),
+                // "On the Nunchuk": the left hand's controller.
+                (None, _) => Symbol::Vr(kind, VrInput::Itself(Hand::Left)),
+            }
+        }
     })
 }
 
 /// What a menu of the PC port's shows for choosing (`accept`) or going back. Those are fixed,
-/// not bindings, as the port's menus read them: A or Cross and B or Circle, Enter and Esc.
+/// not bindings, as the port's menus read them: A or Cross and B or Circle, Enter and Esc, and
+/// on a headset's controllers the right hand's lower and upper button (or its menu button).
 pub fn menu_symbol(accept: bool, prompts: Prompts) -> Option<Symbol> {
     Some(match prompts {
         Prompts::Wii => return None,
         Prompts::KeyboardMouse => Symbol::Input(InputBind::Key(if accept { Key::Enter } else { Key::Escape })),
         Prompts::Gamepad(kind) => Symbol::Pad(kind, GamepadBind::Button(if accept { PadButton::South } else { PadButton::East })),
+        Prompts::Vr(kind) => Symbol::Vr(kind, kind.menu(accept)),
     })
 }
 
@@ -782,6 +800,7 @@ impl Art {
             Symbol::Cluster(keys) => self.cluster(keys),
             Symbol::PadItself(kind) => self.pad_itself(kind),
             Symbol::KeyboardItself => self.keyboard_itself(),
+            Symbol::Vr(kind, input) => self.vr(kind, input),
             Symbol::Unbound => self.on_round(|art, to, center, cap| {
                 art.letters.write(to, "?", center, cap, cap * 1.2, art.ink);
             }),
@@ -1023,6 +1042,137 @@ impl Art {
         out
     }
 
+    /// An input of a VR headset's hand controllers of `kind`. The lettered buttons are the
+    /// game's round button with their letter (an L before it for the Index's left A and B,
+    /// which the right hand has too); a trigger is the game's B button and a grip its key, with
+    /// the hand's letter; the stick is the game's stick with the hand's letter, with an arrow
+    /// beside it when it is pushed one way, and the round button with LS or RS when pressed in;
+    /// a trackpad is the round button with a ring on it, lit inside when pressed.
+    fn vr(&self, kind: VrPad, input: VrInput) -> Bitmap {
+        let letter = |hand: Hand| if hand == Hand::Left { "L" } else { "R" };
+        let trackpad = matches!(kind, VrPad::Wand);
+        let words = |text: &'static str| {
+            self.on_round(|art, to, center, cap| {
+                art.letters.write(to, text, center, cap * if text.len() > 1 { 0.74 } else { 1.0 }, cap * 1.5, art.ink);
+            })
+        };
+        match input {
+            VrInput::Primary(hand) | VrInput::Secondary(hand) => {
+                let upper = matches!(input, VrInput::Secondary(_));
+                match (kind, hand) {
+                    (VrPad::Touch, Hand::Left) => words(if upper { "Y" } else { "X" }),
+                    (VrPad::Index, Hand::Left) => words(if upper { "LB" } else { "LA" }),
+                    (VrPad::Touch | VrPad::Index, Hand::Right) => words(if upper { "B" } else { "A" }),
+                    // No lettered buttons: the trackpad's click, or a simple controller's one
+                    // button, which is its trigger.
+                    (VrPad::Wand | VrPad::Wmr, _) => self.trackpad(letter(hand), true),
+                    (VrPad::Simple, _) => self.vr(kind, VrInput::Trigger(hand)),
+                }
+            }
+            VrInput::Trigger(hand) => {
+                let mut out = self.trigger.art.clone();
+                let room = out.width as f32 - self.px(7.0);
+                self.letters.write(&mut out, letter(hand), self.trigger.center, self.trigger.cap * 0.9, room, self.ink);
+                out
+            }
+            VrInput::Grip(hand) => self.key((letter(hand), Some("Grip")), self.cell.0, 0.62),
+            VrInput::Stick(hand) if trackpad => self.trackpad(letter(hand), false),
+            VrInput::Stick(hand) => self.stick(letter(hand)),
+            VrInput::Push(hand, way) => self.pushed(&self.vr(kind, VrInput::Stick(hand)), way),
+            VrInput::StickClick(hand) if trackpad => self.trackpad(letter(hand), true),
+            VrInput::StickClick(hand) => words(if hand == Hand::Left { "LS" } else { "RS" }),
+            // Three lines, as a gamepad's menu button has.
+            VrInput::Menu(_) => self.on_round(|art, to, center, cap| {
+                let (w, half) = ((cap * 0.15).max(art.px(1.2)), cap * 0.46);
+                for row in [-1.0, 0.0, 1.0] {
+                    let y = center.1 + row * cap * 0.3;
+                    to.stroke(art.ink, w, |p| segment(p, (center.0 - half, y), (center.0 + half, y)));
+                }
+            }),
+            VrInput::Itself(hand) => self.hand_controller(letter(hand)),
+        }
+    }
+
+    /// A trackpad: the game's round button with a ring on it and the hand's letter; pressed,
+    /// the ring is lit inside as the game lights a D-pad's arm.
+    fn trackpad(&self, letter: &str, pressed: bool) -> Bitmap {
+        self.on_round(|art, to, center, cap| {
+            let (r, w) = (cap * 0.74, (cap * 0.13).max(art.px(1.1)));
+            let ring = |p: (f32, f32)| ((p.0 - center.0).powi(2) + (p.1 - center.1).powi(2)).sqrt() - r;
+            if pressed {
+                to.fill(LIT, ring);
+            }
+            to.stroke(art.ink, w, ring);
+            art.letters.write(to, letter, center, cap * 0.78, cap * 1.1, if pressed { WHITE } else { art.ink });
+        })
+    }
+
+    /// `base` (a stick or a trackpad) with an arrow beside it on the side it is pushed to, lit
+    /// as the game lights a D-pad's arm.
+    fn pushed(&self, base: &Bitmap, way: Way) -> Bitmap {
+        let room = self.px(7.5).ceil() as u32;
+        let (dx, dy) = match way {
+            Way::Up => (0.0f32, -1.0f32),
+            Way::Down => (0.0, 1.0),
+            Way::Left => (-1.0, 0.0),
+            Way::Right => (1.0, 0.0),
+        };
+        let across = dx != 0.0;
+        let (width, height) = if across { (base.width + room, base.height) } else { (base.width, base.height + room) };
+        let mut out = Bitmap::new(width, height);
+        out.lay(base, if dx < 0.0 { room as i32 } else { 0 }, if dy < 0.0 { room as i32 } else { 0 });
+        // The arrow's middle: half way into the room made for it.
+        let middle = (
+            if dx < 0.0 { room as f32 * 0.5 } else if dx > 0.0 { width as f32 - room as f32 * 0.5 } else { width as f32 * 0.5 },
+            if dy < 0.0 { room as f32 * 0.5 } else if dy > 0.0 { height as f32 - room as f32 * 0.5 } else { height as f32 * 0.5 },
+        );
+        let (long, wide, line) = (self.px(2.7), self.px(5.0), self.px(1.3));
+        // A triangle pointing along (dx, dy): inside all three of its sides.
+        let tip = (middle.0 + dx * long, middle.1 + dy * long);
+        let (sx, sy) = (-dy, dx);
+        let a = (middle.0 - dx * long + sx * wide, middle.1 - dy * long + sy * wide);
+        let b = (middle.0 - dx * long - sx * wide, middle.1 - dy * long - sy * wide);
+        let side = |p: (f32, f32), from: (f32, f32), to: (f32, f32)| {
+            let (ex, ey) = (to.0 - from.0, to.1 - from.1);
+            let len = (ex * ex + ey * ey).sqrt().max(1e-6);
+            ((p.0 - from.0) * ey - (p.1 - from.1) * ex) / len
+        };
+        // Wound so that the inside is negative on every side.
+        let turn = side(tip, a, b).signum();
+        let arrow = |p: (f32, f32)| (side(p, a, b) * -turn).max(side(p, b, tip) * -turn).max(side(p, tip, a) * -turn);
+        out.fill(LIT, arrow);
+        out.stroke(OUTLINE, line, arrow);
+        out
+    }
+
+    /// A hand controller, for "on the Nunchuk" and a swing of the hand: a handle under a ring,
+    /// with the hand's letter.
+    fn hand_controller(&self, letter: &str) -> Bitmap {
+        let (w, h) = (self.px(24.0), self.px(33.0));
+        let mut out = Bitmap::new(w.ceil() as u32, h.ceil() as u32);
+        let line = self.px(1.7);
+        // The ring's middle line and half its thickness; its outline is half a line more, and
+        // all of it is inside the picture, with a pixel to spare above.
+        let (radius, thick) = (w * 0.5 - line * 2.1, line * 1.35);
+        let hoop = (w * 0.5, radius + thick + line * 0.5 + self.px(1.0));
+        let body = |p: (f32, f32)| {
+            let ring = (((p.0 - hoop.0).powi(2) + (p.1 - hoop.1).powi(2)).sqrt() - radius).abs() - thick;
+            let handle = rounded_box(p, (w * 0.5, h * 0.67), (w * 0.25, h * 0.33 - line), w * 0.2);
+            ring.min(handle)
+        };
+        out.fill(WHITE, body);
+        out.stroke(OUTLINE, line, body);
+        // The stick on its face, and which hand's it is.
+        let mark = line * 0.8;
+        out.stroke(self.ink, mark, |p| ((p.0 - w * 0.5).powi(2) + (p.1 - h * 0.47).powi(2)).sqrt() - w * 0.085);
+        self.letters.write(&mut out, letter, (w * 0.5, h * 0.77), h * 0.21, w * 0.4, self.ink);
+        // Cropped to its art, as the other pictures are.
+        match out.bounds() {
+            Some(bounds) => out.crop(bounds),
+            None => out,
+        }
+    }
+
     /// A keyboard: the game's key, wide, with rows of keys marked on it.
     fn keyboard_itself(&self) -> Bitmap {
         let width = (self.cell.0 as f32 * 0.86) as u32;
@@ -1046,15 +1196,17 @@ impl Art {
     }
 }
 
-/// Every prompt picture on one sheet, for looking at them: a row for each of the game's
-/// controls with the game's own picture, then what Xbox, PlayStation and keyboard prompts show
-/// for it under `input`'s bindings; then the pictures of inputs no default binding uses. Each
-/// is in a picture font cell, on a backdrop of the game's message window colour.
+/// Every prompt picture on one sheet, for looking at them: for each of the game's controls the
+/// game's own picture, then what Xbox, PlayStation and keyboard prompts show for it under
+/// `input`'s bindings and what each kind of VR hand controller shows; then the pictures of
+/// inputs no default binding uses. Each is in a picture font cell, on a backdrop of the game's
+/// message window colour.
 pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
-    let styles = [Prompts::Wii, Prompts::Gamepad(PadKind::Xbox), Prompts::Gamepad(PadKind::PlayStation), Prompts::KeyboardMouse];
+    let mut styles = vec![Prompts::Wii, Prompts::Gamepad(PadKind::Xbox), Prompts::Gamepad(PadKind::PlayStation), Prompts::KeyboardMouse];
+    styles.extend(VrPad::ALL.map(Prompts::Vr));
     let mut cells: Vec<Bitmap> = Vec::new();
     for wii in Wii::ALL {
-        for prompts in styles {
+        for &prompts in &styles {
             cells.push(match symbol(wii, prompts, input) {
                 Some(symbol) => art.cell_with(wii, symbol),
                 None => art.cells[&wii].picture.clone(),
@@ -1071,6 +1223,7 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
     extra.extend(MouseButton::ALL.iter().map(|&b| Symbol::Input(InputBind::Mouse(b))));
     extra.push(Symbol::KeyboardItself);
     extra.push(Symbol::Unbound);
+    extra.extend(vr_symbols());
     cells.extend(extra.into_iter().map(|symbol| art.cell_with(Wii::A, symbol)));
     let columns = 16u32;
     let (cw, ch) = art.cell();
@@ -1085,6 +1238,24 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
         out.lay(cell, (gap + col * (cw + gap)) as i32, (gap + row * (ch + gap)) as i32);
     }
     out
+}
+
+/// Every picture a kind of VR hand controller has, each once: what it shows for the game's
+/// controls and for the port's menus, and both hands' controllers.
+pub fn vr_symbols() -> Vec<Symbol> {
+    let mut all: Vec<Symbol> = Vec::new();
+    for kind in VrPad::ALL {
+        let inputs = Action::ALL.into_iter().filter_map(move |action| kind.shown(action));
+        let more = [kind.menu(true), kind.menu(false), VrInput::Itself(Hand::Left), VrInput::Itself(Hand::Right)];
+        let wholes = [Hand::Left, Hand::Right].map(VrInput::Stick).into_iter().filter(move |_| kind != VrPad::Simple);
+        for input in inputs.chain(more).chain(wholes) {
+            let symbol = Symbol::Vr(kind, input);
+            if !all.contains(&symbol) {
+                all.push(symbol);
+            }
+        }
+    }
+    all
 }
 
 /// A button's art made `width` wide by drawing its middle column out: the ends stay as they are.
@@ -1337,6 +1508,7 @@ mod tests {
             let wasd = [Key::KeyW, Key::KeyS, Key::KeyA, Key::KeyD].map(|k| Some(InputBind::Key(k)));
             symbols.push(Symbol::Cluster(wasd));
             symbols.push(Symbol::Cluster([None, Some(InputBind::Mouse(MouseButton::Left)), None, None]));
+            symbols.extend(vr_symbols());
             for symbol in symbols {
                 let picture = art.symbol(symbol);
                 assert!(picture.width > 0 && picture.height > 0, "{symbol:?}");
@@ -1392,6 +1564,54 @@ mod tests {
         let letter = art.symbol(Symbol::Input(InputBind::Key(Key::KeyE)));
         let word = art.symbol(Symbol::Input(InputBind::Key(Key::Space)));
         assert!(word.width > letter.width && word.height == letter.height, "{} {}", word.width, letter.width);
+    }
+
+    #[test]
+    fn a_hand_controllers_pictures_tell_its_inputs_apart() {
+        let art = test_art(false);
+        let of = |kind, input| art.symbol(Symbol::Vr(kind, input));
+        // Every picture of one kind of controller is its own.
+        for kind in VrPad::ALL {
+            let mine: Vec<(Symbol, Bitmap)> =
+                vr_symbols().into_iter().filter(|s| matches!(s, Symbol::Vr(k, _) if *k == kind)).map(|s| (s, art.symbol(s))).collect();
+            for (i, (a, picture)) in mine.iter().enumerate() {
+                for (b, other) in &mine[i + 1..] {
+                    // A simple controller's one button is its trigger, drawn as one.
+                    let same_by_design = kind == VrPad::Simple && matches!((a, b), (Symbol::Vr(_, VrInput::Primary(_) | VrInput::Trigger(_)), Symbol::Vr(_, VrInput::Primary(_) | VrInput::Trigger(_))));
+                    assert!(picture != other || same_by_design, "{a:?} and {b:?} look the same");
+                }
+            }
+        }
+        // Left and right, and the two buttons of a hand.
+        assert_ne!(of(VrPad::Touch, VrInput::Trigger(Hand::Left)), of(VrPad::Touch, VrInput::Trigger(Hand::Right)));
+        assert_ne!(of(VrPad::Touch, VrInput::Primary(Hand::Left)), of(VrPad::Index, VrInput::Primary(Hand::Left)));
+        assert_eq!(of(VrPad::Touch, VrInput::Primary(Hand::Right)), of(VrPad::Index, VrInput::Primary(Hand::Right)));
+        // A push is the stick with an arrow on the side pushed to: wider or taller by its room.
+        let stick = of(VrPad::Touch, VrInput::Stick(Hand::Right));
+        let (up, right) = (of(VrPad::Touch, VrInput::Push(Hand::Right, Way::Up)), of(VrPad::Touch, VrInput::Push(Hand::Right, Way::Right)));
+        assert!(up.height > stick.height && up.width == stick.width, "{}x{} against {}x{}", up.width, up.height, stick.width, stick.height);
+        assert!(right.width > stick.width && right.height == stick.height);
+        let lit = |b: &Bitmap, x0: u32, x1: u32, y0: u32, y1: u32| (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| b.at(x, y)[..3] == LIT).count();
+        assert!(lit(&up, 0, up.width, 0, up.height - stick.height) > 4, "the arrow is over the stick");
+        assert_eq!(lit(&up, 0, up.width, up.height - stick.height, up.height), 0);
+        let down = of(VrPad::Touch, VrInput::Push(Hand::Right, Way::Down));
+        assert!(lit(&down, 0, down.width, stick.height, down.height) > 4, "the arrow is under the stick");
+        // The hand controller is whole: its ring's outline closes over the top, and nothing of
+        // it is cut by the picture's edge.
+        for hd in [false, true] {
+            let art = test_art(hd);
+            let whole = art.symbol(Symbol::Vr(VrPad::Touch, VrInput::Itself(Hand::Left)));
+            let middle = whole.width / 2;
+            let top = (0..whole.height).find(|&y| whole.at(middle, y)[3] > 200).expect("something is drawn");
+            assert!(whole.at(middle, top)[..3].iter().all(|&c| c < 90), "the ring's top is its outline, not its white cut open");
+            assert!(top <= art.scale() * 2, "cropped to its art");
+            let edge = |x: u32, y: u32| whole.at(x, y)[3] > 200 && whole.at(x, y)[..3].iter().all(|&c| c > 200);
+            assert!(!(0..whole.width).any(|x| edge(x, 0)) && !(0..whole.height).any(|y| edge(0, y) || edge(whole.width - 1, y)), "no white reaches an edge");
+        }
+        // A wand's trackpad: pressed, it is lit.
+        let (pad, press) = (of(VrPad::Wand, VrInput::Stick(Hand::Left)), of(VrPad::Wand, VrInput::StickClick(Hand::Left)));
+        assert_eq!(lit(&pad, 0, pad.width, 0, pad.height), 0);
+        assert!(lit(&press, 0, press.width, 0, press.height) > 20);
     }
 
     #[test]
@@ -1456,6 +1676,23 @@ mod tests {
         }
         assert_eq!(symbol(Wii::Dpad, xbox, &input), Some(Symbol::Stick(false)));
         assert_eq!(symbol(Wii::DpadUp, xbox, &input), Some(Symbol::Pad(PadKind::Xbox, GamepadBind::Axis(PadAxis::RightStickY, AxisDirection::Positive))));
+        // A headset's hand controllers: fixed inputs, by their kind, whatever is bound.
+        let touch = Prompts::Vr(VrPad::Touch);
+        assert_eq!(symbol(Wii::A, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Primary(Hand::Right))));
+        assert_eq!(symbol(Wii::B, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Trigger(Hand::Right))));
+        assert_eq!(symbol(Wii::C, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Grip(Hand::Left))));
+        assert_eq!(symbol(Wii::Stick, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Stick(Hand::Left))));
+        assert_eq!(symbol(Wii::Dpad, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Stick(Hand::Right))));
+        assert_eq!(symbol(Wii::DpadDown, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Push(Hand::Right, Way::Down))));
+        assert_eq!(symbol(Wii::Remote, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Secondary(Hand::Right))));
+        assert_eq!(symbol(Wii::Nunchuk, touch, &input), Some(Symbol::Vr(VrPad::Touch, VrInput::Itself(Hand::Left))));
+        let wand = Prompts::Vr(VrPad::Wand);
+        assert_eq!(symbol(Wii::Remote, wand, &input), Some(Symbol::Vr(VrPad::Wand, VrInput::Itself(Hand::Right))));
+        assert_eq!(symbol(Wii::One, wand, &input), Some(Symbol::Unbound));
+        assert_eq!(symbol(Wii::Stick, Prompts::Vr(VrPad::Simple), &input), Some(Symbol::Unbound));
+        assert_eq!(menu_symbol(true, touch), Some(Symbol::Vr(VrPad::Touch, VrInput::Primary(Hand::Right))));
+        assert_eq!(menu_symbol(false, touch), Some(Symbol::Vr(VrPad::Touch, VrInput::Secondary(Hand::Right))));
+        assert_eq!(menu_symbol(false, wand), Some(Symbol::Vr(VrPad::Wand, VrInput::Menu(Hand::Right))));
         // The port's own menus: fixed buttons, by kind.
         assert_eq!(menu_symbol(true, Prompts::Gamepad(PadKind::PlayStation)), Some(Symbol::Pad(PadKind::PlayStation, south)));
         assert_eq!(menu_symbol(false, Prompts::KeyboardMouse), Some(Symbol::Input(InputBind::Key(Key::Escape))));

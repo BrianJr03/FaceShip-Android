@@ -183,6 +183,139 @@ impl PadKind {
     }
 }
 
+/// A hand, for a VR headset's controllers: the left one stands for the Nunchuk, the right one
+/// for the Wii Remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hand {
+    Left,
+    Right,
+}
+
+/// A way a stick is pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Way {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// An input of a VR headset's hand controllers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VrInput {
+    /// The lower of a hand's two buttons (A, X), or the trackpad's click on controllers
+    /// that have a trackpad in their place, or the one button of a simple controller.
+    Primary(Hand),
+    /// The upper of a hand's two buttons (B, Y).
+    Secondary(Hand),
+    Trigger(Hand),
+    Grip(Hand),
+    /// The whole stick (the trackpad of a Vive wand).
+    Stick(Hand),
+    /// The stick pushed one way.
+    Push(Hand, Way),
+    /// The stick pressed in.
+    StickClick(Hand),
+    Menu(Hand),
+    /// The controller itself: held, pointed or swung.
+    Itself(Hand),
+}
+
+/// The kind of a VR headset's hand controllers, which decides what their inputs are called and
+/// drawn as. Their inputs are not bindings: each does one thing (`sb4_xr`'s `controls`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VrPad {
+    /// Touch controllers (Meta Quest and Rift), and every kind not known to be another: on
+    /// each hand a stick, a trigger, a grip and two buttons, X and Y on the left, A and B on
+    /// the right.
+    #[default]
+    Touch,
+    /// Valve Index: as Touch, with an A and a B on both hands.
+    Index,
+    /// HTC Vive wands: a trackpad, a trigger, a grip and a menu button each.
+    Wand,
+    /// Windows Mixed Reality: a stick and a trackpad each, with a menu button.
+    Wmr,
+    /// A controller the headset only tells a select and a menu button of.
+    Simple,
+}
+
+impl VrPad {
+    pub const ALL: [VrPad; 5] = [VrPad::Touch, VrPad::Index, VrPad::Wand, VrPad::Wmr, VrPad::Simple];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VrPad::Touch => "Touch controllers",
+            VrPad::Index => "Index controllers",
+            VrPad::Wand => "Vive wands",
+            VrPad::Wmr => "Mixed Reality controllers",
+            VrPad::Simple => "VR controllers",
+        }
+    }
+
+    /// The kind of the controllers in use, from the OpenXR interaction profile the headset's
+    /// runtime says is current (`/interaction_profiles/valve/index_controller` and so on).
+    pub fn detect(profile: &str) -> VrPad {
+        let profile = profile.to_ascii_lowercase();
+        let has = |word: &str| profile.contains(word);
+        if has("valve/index") {
+            VrPad::Index
+        } else if has("htc/vive_controller") {
+            VrPad::Wand
+        } else if has("microsoft/motion_controller") {
+            VrPad::Wmr
+        } else if has("khr/simple_controller") {
+            VrPad::Simple
+        } else {
+            VrPad::Touch
+        }
+    }
+
+    /// The input of these controllers that does `action`, or `None` where they have none for
+    /// it. The left hand is the Nunchuk (stick, Z on the trigger, C on the grip, minus and
+    /// plus on its buttons, 2 on the stick's click); the right hand the Wii Remote (B on the
+    /// trigger, A, the D-pad on the stick, 1 on the stick's click, the spin on its upper
+    /// button or, where it has none, on a swing of the hand).
+    pub fn shown(self, action: Action) -> Option<VrInput> {
+        use Hand::{Left, Right};
+        use VrPad::{Index, Simple, Touch, Wand};
+        let way = |action| match action {
+            Action::StickUp | Action::DpadUp => Way::Up,
+            Action::StickDown | Action::DpadDown => Way::Down,
+            Action::StickLeft | Action::DpadLeft => Way::Left,
+            _ => Way::Right,
+        };
+        Some(match (action, self) {
+            (Action::A, _) => VrInput::Primary(Right),
+            (Action::Z, _) => VrInput::Trigger(Left),
+            (Action::Shake, Touch | Index) => VrInput::Secondary(Right),
+            (Action::Shake, _) => VrInput::Itself(Right),
+            (Action::Plus, Touch | Index) => VrInput::Secondary(Left),
+            (Action::Plus, _) => VrInput::Menu(Right),
+            // A simple controller has nothing more.
+            (_, Simple) => return None,
+            (Action::B, _) => VrInput::Trigger(Right),
+            (Action::C, _) => VrInput::Grip(Left),
+            (Action::StickUp | Action::StickDown | Action::StickLeft | Action::StickRight, _) => VrInput::Push(Left, way(action)),
+            (Action::DpadUp | Action::DpadDown | Action::DpadLeft | Action::DpadRight, _) => VrInput::Push(Right, way(action)),
+            (Action::Two, _) => VrInput::StickClick(Left),
+            // A wand's right trackpad click is A, and its left hand has no button for minus.
+            (Action::One | Action::Minus, Wand) => return None,
+            (Action::One, _) => VrInput::StickClick(Right),
+            (Action::Minus, _) => VrInput::Primary(Left),
+        })
+    }
+
+    /// What chooses (`accept`) and what goes back in the PC port's own menus.
+    pub fn menu(self, accept: bool) -> VrInput {
+        match (accept, self) {
+            (true, _) => VrInput::Primary(Hand::Right),
+            (false, VrPad::Touch | VrPad::Index) => VrInput::Secondary(Hand::Right),
+            (false, _) => VrInput::Menu(Hand::Right),
+        }
+    }
+}
+
 impl PadButton {
     /// What the button is called on a pad of `kind`.
     pub fn label_for(self, kind: PadKind) -> &'static str {

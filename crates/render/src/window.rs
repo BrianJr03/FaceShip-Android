@@ -896,7 +896,7 @@ impl App {
         }
         let views = vr.session.views(&frame)?;
         let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
-        sb4_input::vr(reading.remote);
+        sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         if reading.recenter {
             vr.session.recenter();
         }

@@ -15,7 +15,7 @@ mod xinput;
 use device::Tracker;
 use sb4_settings::{
     Action, Device, GamepadBind, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind,
-    PointerSource, Prompts,
+    PointerSource, Prompts, VrPad,
 };
 use std::sync::Mutex;
 use std::time::Instant;
@@ -502,6 +502,14 @@ impl Host {
         pads.iter().map(|c| c.pad).reduce(|a, b| a.merge(&b))
     }
 
+    fn hands(&mut self, hands: Option<(Remote, VrPad)>) {
+        self.vr = hands.map(|(remote, _)| remote);
+        let now = self.now();
+        // Touched on purpose: a button or trigger, the stick pushed half way, a swing.
+        let touched = |r: Remote| r.buttons != 0 || r.shake || r.stick[0] * r.stick[0] + r.stick[1] * r.stick[1] > 0.25;
+        self.tracker.hands(now, hands.map(|(remote, kind)| (kind, touched(remote))));
+    }
+
     /// Seconds since this host was made (a test sets the clock itself).
     fn now(&self) -> f64 {
         #[cfg(test)]
@@ -764,9 +772,10 @@ pub fn rumbling() -> bool {
 }
 
 /// What the VR headset's controllers are doing now, as a remote and Nunchuk, played along
-/// with everything else; `None` when none is in use.
-pub fn vr(remote: Option<Remote>) {
-    with_host(|h| h.vr = remote);
+/// with everything else, and their kind; `None` when none is in use. They count as the device
+/// played on as a gamepad does (see [`device::Tracker::hands`]).
+pub fn vr(hands: Option<(Remote, VrPad)>) {
+    with_host(|h| h.hands(hands));
 }
 
 /// True when the mouse can drive the pointer, so the window should hide its own cursor over
@@ -985,6 +994,16 @@ mod tests {
         h.sample();
         h.nav();
         assert_eq!(h.prompts(), Prompts::KeyboardMouse);
+        // A headset's controllers, once one is touched: played along with the rest, and what
+        // the prompts show.
+        h.test_now = Some(h.now().max(0.0) + 10.0);
+        h.hands(Some((Remote { buttons: button::A, ..Remote::default() }, VrPad::Index)));
+        assert_eq!(h.vr.map(|r| r.buttons), Some(button::A));
+        assert_eq!(h.prompts(), Prompts::Vr(VrPad::Index));
+        h.settings.prompts = sb4_settings::PromptStyle::Vr;
+        h.hands(None);
+        assert_eq!(h.vr, None);
+        assert_eq!(h.prompts(), Prompts::Vr(VrPad::Index));
     }
 
     #[test]
