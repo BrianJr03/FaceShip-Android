@@ -154,6 +154,13 @@ impl Harness {
         self.click_at(pos);
     }
 
+    /// Moves the pointer onto `id`.
+    fn hover(&mut self, id: Id) {
+        let pos = self.rect(id).center();
+        self.frame(vec![Event::PointerMoved(pos - vec2(3.0, 0.0))]);
+        self.frame(vec![Event::PointerMoved(pos)]);
+    }
+
     /// Takes the pointer off the window, so it hovers nothing while keys are pressed.
     fn pointer_away(&mut self) {
         self.frame(vec![Event::PointerGone]);
@@ -329,7 +336,7 @@ fn the_updates_settings_are_changed_from_the_menu_and_saved_with_the_rest() {
     // Follow goes round the two choices, and what was found for the other kind is forgotten.
     assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Releases);
     h.click(line(4));
-    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::EveryChange);
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Nightly);
     assert!(matches!(h.state.updates.status, crate::updates::Status::Idle));
     h.click(line(4));
     assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Releases);
@@ -898,10 +905,21 @@ fn the_pointer_lights_menu_items_without_turning_pages() {
     assert_eq!(bar_on(&h, "settings_menu"), Some(back_item), "resting on Back");
     assert_eq!(h.state.tab, Tab::Display);
 
-    // Off the menu, the bar goes back to the open page.
+    // Off the menu, the bar stays where the pointer left it, and the open page stays open.
+    h.frame(vec![Event::PointerMoved(audio)]);
     h.pointer_away();
-    h.frame(vec![]);
-    assert_eq!(bar_on(&h, "settings_menu"), Some(0));
+    for _ in 0..5 {
+        h.frame(vec![]);
+    }
+    assert_eq!((bar_on(&h, "settings_menu"), h.state.tab), (Some(2), Tab::Display));
+    // The keys go on from there, and Select takes what is lit.
+    h.key(Key::ArrowDown);
+    assert_eq!((bar_on(&h, "settings_menu"), h.state.tab), (Some(3), Tab::Controls));
+    h.hover(menu(1));
+    h.pointer_away();
+    h.key(Key::Enter);
+    assert_eq!((h.state.tab, h.state.focus), (Tab::Graphics, Focus::Panel));
+    h.key(Key::Escape);
 
     // A click opens a page; the keys then lead until the pointer moves again.
     h.click(menu(3));
@@ -909,6 +927,56 @@ fn the_pointer_lights_menu_items_without_turning_pages() {
     h.key(Key::ArrowUp);
     assert_eq!(h.state.tab, Tab::Audio);
     assert_eq!(bar_on(&h, "settings_menu"), Some(2), "the bar follows the keys");
+}
+
+/// Home's bar stays where the pointer left it; away and back, a menu starts on its cursor; and
+/// Back quits only from a Quit that is lit.
+#[test]
+fn a_menus_bar_stays_where_the_pointer_left_it() {
+    let mut h = Harness::new("stays");
+    let item = |i: usize| Id::new("home_menu").with(i);
+    for i in [3usize, 1] {
+        h.hover(item(i));
+        h.pointer_away();
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        assert_eq!(bar_on(&h, "home_menu"), Some(i));
+    }
+    // Escape goes to Quit; pointed away from it, Escape goes back to it instead of quitting.
+    h.key(Key::Escape);
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    h.hover(item(0));
+    h.pointer_away();
+    h.frame(vec![]);
+    assert_eq!(bar_on(&h, "home_menu"), Some(0));
+    h.key(Key::Escape);
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    h.key(Key::Escape);
+    assert!(h.state.want_quit);
+    h.state.want_quit = false;
+    // With the pointer only resting on Quit, the first Escape goes there and the second quits.
+    h.hover(item(0));
+    h.hover(item(5));
+    h.key(Key::Escape);
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    h.key(Key::Escape);
+    assert!(h.state.want_quit);
+    h.state.want_quit = false;
+
+    // A screen left and opened again has its bar on its cursor, not where the pointer was.
+    h.click(item(3));
+    assert_eq!(h.state.screen, Screen::Music);
+    h.hover(Id::new("music_menu").with(1usize));
+    h.pointer_away();
+    h.frame(vec![]);
+    assert_eq!(bar_on(&h, "music_menu"), Some(1));
+    h.key(Key::Escape);
+    assert_eq!(h.state.screen, Screen::Home);
+    h.frame(vec![]);
+    h.key(Key::Enter);
+    h.frame(vec![]);
+    assert_eq!((h.state.screen, bar_on(&h, "music_menu")), (Screen::Music, Some(0)));
 }
 
 #[test]

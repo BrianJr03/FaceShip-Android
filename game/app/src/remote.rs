@@ -17,6 +17,7 @@
 //! Addresses are for SB4E01 (see `game/sb4.cfg`).
 
 use sb4_input::kpad::{self, Repeat, STATUS_SIZE, Synth};
+use sb4_input::tilt::{Lever, Ride};
 use sb4_runtime::{Cpu, Mem};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 unsafe extern "Rust" {
+    safe fn orig_fn_80029f20(c: &mut Cpu);
     safe fn orig_fn_8054fb40(c: &mut Cpu);
     safe fn orig_fn_805eb410(c: &mut Cpu);
     safe fn orig_fn_805eb790(c: &mut Cpu);
@@ -85,6 +87,60 @@ struct Reader {
 }
 
 static READER: Mutex<Option<Reader>> = Mutex::new(None);
+
+/// Where the game's read of the remote's acceleration (`MR::getCorePadAcceleration`) returns
+/// to, for each of its four callers. Nothing else in the game reads it: the Star Ball's tilt
+/// reader (through a jump, so the return is into the reader), the picture of the remote in the
+/// Star Ball's lesson, Fluzzard's flight, and Fluzzard's lesson.
+const TILT_OF_STAR_BALL: [u32; 2] = [0x8044_0974, 0x8044_80d0];
+const TILT_OF_FLUZZARD: [u32; 2] = [0x8043_0808, 0x8043_2258];
+
+/// The stick as the game last read it, and the tilt that follows it.
+struct Tilt {
+    stick: [f32; 2],
+    lever: Lever,
+    moved: Option<Instant>,
+}
+
+static TILT: Mutex<Tilt> = Mutex::new(Tilt { stick: [0.0; 2], lever: Lever::new(), moved: None });
+
+/// Which ride a read of the acceleration is for, by where it returns to.
+fn tilt_ride(caller: u32) -> Option<Ride> {
+    if TILT_OF_STAR_BALL.contains(&caller) {
+        Some(Ride::StarBall)
+    } else if TILT_OF_FLUZZARD.contains(&caller) {
+        Some(Ride::Fluzzard)
+    } else {
+        None
+    }
+}
+
+/// `MR::getCorePadAcceleration(TVec3f* acceleration, s32 chan) -> bool`: the newest reading of
+/// the remote's motion sensor. The virtual remote lies flat and still (or shakes), so the Star
+/// Ball and Fluzzard, which are steered by tilting the remote, are given the acceleration of a
+/// remote tilted as far as the stick is pushed (`sb4_input::tilt`), each held its own way. The
+/// records the game reads keep saying "at rest", so a push of the stick is never taken for a
+/// shake.
+#[unsafe(no_mangle)]
+pub fn hle_core_pad_acceleration(c: &mut Cpu) {
+    let (acceleration, chan, caller) = (c.r[3], c.r[4], c.lr);
+    orig_fn_80029f20(c);
+    let Some(ride) = tilt_ride(caller).filter(|_| chan == 0 && Mem::is_ram(acceleration, 12)) else {
+        return;
+    };
+    let tilt = {
+        let mut tilt = TILT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let elapsed = tilt.moved.map_or(0.0, |t| (now - t).as_secs_f32());
+        tilt.moved = Some(now);
+        let stick = tilt.stick;
+        tilt.lever.follow(stick, elapsed)
+    };
+    for (i, g) in sb4_input::tilt::acceleration(ride, tilt).into_iter().enumerate() {
+        c.mem.wf32(acceleration + 4 * i as u32, g);
+    }
+    c.r[3] = 1;
+}
 
 fn r32(mem: Mem, addr: u32) -> Option<u32> {
     Mem::is_ram(addr, 4).then(|| mem.r32(addr))
@@ -157,6 +213,7 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
     mem.w32(REMOTE_IDLE, 0);
 
     let remote = sb4_input::sample();
+    TILT.lock().unwrap_or_else(|e| e.into_inner()).stick = remote.stick;
     let mut repeat = Repeat {
         count: mem.r16(KPAD_REPEAT),
         threshold: mem.r16(KPAD_REPEAT + 2),
@@ -432,6 +489,19 @@ mod tests {
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn only_the_star_ball_and_fluzzard_are_given_a_tilt() {
+        // The Star Ball's tilt reader and its lesson's picture; Fluzzard's flight and lesson.
+        assert_eq!(tilt_ride(0x8044_0974), Some(Ride::StarBall));
+        assert_eq!(tilt_ride(0x8044_80d0), Some(Ride::StarBall));
+        assert_eq!(tilt_ride(0x8043_0808), Some(Ride::Fluzzard));
+        assert_eq!(tilt_ride(0x8043_2258), Some(Ride::Fluzzard));
+        // The instruction before one of them, a call from native code, anything else.
+        for caller in [0x8044_0970, 0, 0x8002_9f48, 0x804c_e9ec] {
+            assert_eq!(tilt_ride(caller), None, "{caller:#010x}");
+        }
     }
 
     /// Runs the commands the game sends to bring the speaker up, returning when each ended.

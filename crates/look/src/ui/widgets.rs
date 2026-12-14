@@ -260,10 +260,35 @@ pub fn menu_row(size: f32) -> f32 {
     size * 1.55
 }
 
+/// Where a menu's bar was left by the pointer, kept from frame to frame.
+#[derive(Clone, Copy)]
+struct Bar {
+    /// The item the pointer was last over. `None`: the bar is on the menu's cursor.
+    on: Option<usize>,
+    /// The cursor then: moved by anything else since, the bar goes with it.
+    cursor: usize,
+    /// How many items there were: an item that comes or goes moves the others along.
+    items: usize,
+    /// When the menu was last drawn: one that was away starts on its cursor again.
+    pass: u64,
+}
+
+/// Menu `id` is opened again, where nothing was drawn while it was away: its bar starts on the
+/// cursor, as that of a menu another screen took the place of does by itself.
+pub fn menu_opens(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Bar>(id.with("bar")));
+}
+
+/// The item of menu `id` the bar is on, if the pointer left it somewhere other than the cursor.
+pub fn menu_bar(ctx: &egui::Context, id: Id) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<Bar>(id.with("bar"))).and_then(|bar| bar.on)
+}
+
 /// The big menu down the left of each screen: large white lettering, with the game's white
-/// select button and its cyan glow under the item the pointer is over (or, with the pointer
-/// elsewhere, on `cursor`). The arrow keys and the gamepad move `cursor`; a click moves it too. Returns
-/// the item picked with a click, Enter or the A button.
+/// select button and its cyan glow under the item the pointer is over, or was last over: it
+/// stays there when the pointer leaves the menu. The arrow keys and the gamepad go on from where
+/// it is, and with them, as with a click, `cursor` moves too. Returns the item picked with a
+/// click, Enter or the A button.
 #[allow(clippy::too_many_arguments)]
 pub fn menu(
     ui: &Ui,
@@ -284,6 +309,21 @@ pub fn menu(
     let row = menu_row(size);
     *cursor = (*cursor).min(items.len() - 1);
     let mut picked = None;
+
+    let bar_id = id.with("bar");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let last = ui.ctx().data(|d| d.get_temp::<Bar>(bar_id)).filter(|bar| pass <= bar.pass + 1);
+    let opened = last.is_none();
+    let mut rests = last
+        .filter(|bar| bar.cursor == *cursor && bar.items == items.len())
+        .and_then(|bar| bar.on)
+        .filter(|&i| items.get(i).is_some_and(|item| item.enabled));
+    // The keys go on from where the bar is seen to be.
+    if nav.down || nav.up || nav.select {
+        if let Some(on) = rests.take() {
+            *cursor = on;
+        }
+    }
 
     // Keyboard and gamepad.
     let step = |from: usize, down: bool| -> usize {
@@ -308,11 +348,12 @@ pub fn menu(
         picked = Some(*cursor);
     }
 
-    // After a key press the bar stays with the keys until the pointer moves again.
+    // After a key press the bar stays with the keys until the pointer moves again; and a menu
+    // that opens under a resting pointer starts on its cursor.
     let keys_id = id.with("keys_lead");
     let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
     let mut keys_lead = ui.ctx().data(|d| d.get_temp::<bool>(keys_id)).unwrap_or(false);
-    if nav.any() {
+    if nav.any() || opened {
         keys_lead = true;
     } else if moved {
         keys_lead = false;
@@ -342,7 +383,11 @@ pub fn menu(
             picked = Some(i);
         }
     }
-    let shown = hovered.unwrap_or(*cursor);
+    if hovered.is_some() {
+        rests = hovered;
+    }
+    let shown = rests.unwrap_or(*cursor);
+    ui.ctx().data_mut(|d| d.insert_temp(bar_id, Bar { on: rests, cursor: *cursor, items: items.len(), pass }));
     // A tick each time the pointer brings the bar to another item.
     let shown_id = id.with("shown");
     let before = ui.ctx().data(|d| d.get_temp::<usize>(shown_id));

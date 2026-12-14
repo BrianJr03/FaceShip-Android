@@ -1663,11 +1663,12 @@ impl Pages<'_> {
 pub struct Screen<'a> {
     /// The pages offered, in the menu's order.
     pub tabs: &'a [Tab],
-    /// The menu ends in Quit Game, under Back: inside the game.
-    pub quit: bool,
+    /// Over the game: the menu begins with Resume and ends in Quit Game, in place of Back after
+    /// the pages.
+    pub in_game: bool,
     /// The page that is open.
     pub tab: &'a mut Tab,
-    /// The menu's cursor: a page, one past the last for Back, or after that Quit Game.
+    /// The menu's cursor, over its items in order (see [`menu_place`]).
     pub cursor: &'a mut usize,
     pub focus: &'a mut Focus,
     /// The panel row the keyboard or gamepad is on, how many rows the panel had last frame,
@@ -1720,17 +1721,27 @@ pub struct VrHost<'a> {
     pub mode_note: Option<&'a str>,
 }
 
+/// Where `tab` is in the menu of `tabs`: over the game, Resume comes before the pages.
+pub fn menu_place(tabs: &[Tab], tab: Tab, in_game: bool) -> Option<usize> {
+    tabs.iter().position(|t| *t == tab).map(|at| at + usize::from(in_game))
+}
+
+/// The settings screen's menu, among egui's things.
+pub fn menu_id() -> Id {
+    Id::new("settings_menu")
+}
+
 /// How the player leaves the settings screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leave {
-    /// Back was chosen, or B pressed on the menu.
+    /// Back (over the game, Resume) was chosen, or B pressed on the menu.
     Back,
     /// Quit Game was chosen.
     Quit,
 }
 
-/// The settings screen: the menu of `screen.tabs` (then Back, and Quit Game if offered) in the
-/// layout's menu column, and the open page in its window. `nav` is this frame's moves (none
+/// The settings screen: the menu of `screen.tabs` and then Back (over the game, Resume, the
+/// pages and Quit Game) in the layout's menu column, and the open page in its window. `nav` is this frame's moves (none
 /// while a list, a prompt or a question has the keys). Returns how the player left the screen,
 /// when they did.
 #[allow(clippy::too_many_arguments)]
@@ -1745,15 +1756,15 @@ pub fn settings_screen(
     vr: VrHost,
 ) -> Option<Leave> {
     let tabs = screen.tabs;
-    let back = tabs.len();
-    let mut items: Vec<MenuItem> = tabs
-        .iter()
-        .map(|t| MenuItem::new(t.label()).current(*t == *screen.tab))
-        .collect();
-    items.push(MenuItem::new("Back").back());
-    if screen.quit {
-        items.push(MenuItem::new("Quit Game"));
+    // The first page's place in the menu.
+    let first = usize::from(screen.in_game);
+    let mut items: Vec<MenuItem> = Vec::with_capacity(tabs.len() + 2);
+    if screen.in_game {
+        items.push(MenuItem::new("Resume").back());
     }
+    items.extend(tabs.iter().map(|t| MenuItem::new(t.label()).current(*t == *screen.tab)));
+    items.push(if screen.in_game { MenuItem::new("Quit Game") } else { MenuItem::new("Back").back() });
+    let page_at = |item: usize| item.checked_sub(first).and_then(|at| tabs.get(at)).copied();
 
     let in_panel = *screen.focus == Focus::Panel;
     let nav_menu = screen.panel_keys(nav);
@@ -1768,12 +1779,12 @@ pub fn settings_screen(
     }
     // The page shown follows the menu cursor, which only the keys and clicks move: the
     // pointer passing over the menu lights items without turning pages. With the cursor on
-    // Back or Quit Game, the last page stays up.
+    // an item that is no page, the last page stays up.
     let before = *screen.cursor;
     let picked = widgets::menu(
         ui,
         cx,
-        Id::new("settings_menu"),
+        menu_id(),
         l.menu.left(),
         l.menu.top(),
         l.menu.width(),
@@ -1787,19 +1798,20 @@ pub fn settings_screen(
         *screen.focus = Focus::Menu;
     }
     match picked {
-        Some(i) if i == back => return Some(Leave::Back),
-        Some(i) if i > back => return Some(Leave::Quit),
-        Some(i) => {
-            *screen.tab = tabs[i];
-            // Chosen with the keys: carry on into the page.
-            if nav_menu.select {
-                screen.enter_panel();
+        Some(i) => match page_at(i) {
+            Some(tab) => {
+                *screen.tab = tab;
+                // Chosen with the keys: carry on into the page.
+                if nav_menu.select {
+                    screen.enter_panel();
+                }
             }
-        }
+            None => return Some(if screen.in_game && i > 0 { Leave::Quit } else { Leave::Back }),
+        },
         None => {}
     }
-    if let Some(tab) = tabs.get(*screen.cursor) {
-        *screen.tab = *tab;
+    if let Some(tab) = page_at(*screen.cursor) {
+        *screen.tab = tab;
     }
 
     let s = cx.s;
@@ -1869,7 +1881,7 @@ mod tests {
             assert!(l.logo.bottom() < l.menu.top(), "{w}x{h}");
             assert!(l.panel.bottom() < l.footer.top(), "{w}x{h}");
             assert!(area.contains_rect(l.panel) && area.contains_rect(l.footer));
-            // The five pages, Back and Quit Game fit above the footer.
+            // Resume, the five pages and Quit Game fit above the footer.
             assert!(l.menu.top() + 7.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
         }
     }

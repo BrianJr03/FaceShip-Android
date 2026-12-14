@@ -1206,8 +1206,10 @@ impl Default for LauncherSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateFollow {
-    /// Every change the moment it lands on the project's main branch, for those who want each one.
-    EveryChange,
+    /// Every change the moment it lands on the project's main branch, for those who want each
+    /// one. (Called `every_change` at first: files that say so still mean it.)
+    #[serde(alias = "every_change")]
+    Nightly,
     /// Only the numbered releases (`v1.2.3`). Last, as serde wants it so: also what any word the
     /// file has here that is not known reads as.
     #[default]
@@ -1216,12 +1218,12 @@ pub enum UpdateFollow {
 }
 
 impl UpdateFollow {
-    pub const ALL: [Self; 2] = [Self::Releases, Self::EveryChange];
+    pub const ALL: [Self; 2] = [Self::Releases, Self::Nightly];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Releases => "Releases",
-            Self::EveryChange => "Every change",
+            Self::Nightly => "Nightly",
         }
     }
 }
@@ -1340,12 +1342,14 @@ mod tests {
         // A file from before the table existed reads as the defaults.
         assert_eq!(Settings::from_toml("[launcher]\nmute_music = true\n").unwrap().updates, d);
         let mut s = Settings::default();
-        s.updates = UpdateSettings { check_at_start: false, install_by_itself: false, follow: UpdateFollow::EveryChange };
+        s.updates = UpdateSettings { check_at_start: false, install_by_itself: false, follow: UpdateFollow::Nightly };
         let text = s.to_toml().unwrap();
-        assert!(text.contains("[updates]") && text.contains("follow = \"every_change\""), "{text}");
+        assert!(text.contains("[updates]") && text.contains("follow = \"nightly\""), "{text}");
         assert_eq!(Settings::from_toml(&text).unwrap().updates, s.updates);
+        // Its first name is still read.
+        assert_eq!(Settings::from_toml("[updates]\nfollow = \"every_change\"\n").unwrap().updates.follow, UpdateFollow::Nightly);
         // A word the file has that is not known reads as the default, and the rest is kept.
-        let odd = Settings::from_toml("[updates]\nfollow = \"nightly\"\ncheck_at_start = false\n").unwrap().updates;
+        let odd = Settings::from_toml("[updates]\nfollow = \"weekly\"\ncheck_at_start = false\n").unwrap().updates;
         assert_eq!((odd.follow, odd.check_at_start, odd.install_by_itself), (UpdateFollow::Releases, false, true));
         for follow in UpdateFollow::ALL {
             assert!(!follow.label().is_empty());

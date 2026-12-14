@@ -102,7 +102,7 @@ pub fn decide(follow: Follow, remote: &Remote, contains: impl Fn(&str) -> bool) 
             Some(release) if contains(&release.commit) => Decision::UpToDate,
             Some(release) => Decision::Release(release.clone()),
         },
-        Follow::EveryChange => match &remote.main {
+        Follow::Nightly => match &remote.main {
             None => Decision::NoMain,
             Some(main) if contains(main) => Decision::UpToDate,
             Some(main) => Decision::Change(main.clone()),
@@ -404,13 +404,13 @@ bbbb\trefs/heads/other
         // It has the newest, or a later change that includes it.
         assert_eq!(decide(Follow::Releases, &remote, |s| s == "r1" || s == "r2"), Decision::UpToDate);
         // Following every change, the main branch's newest commit is what counts.
-        assert_eq!(decide(Follow::EveryChange, &remote, has), Decision::Change("m1".into()));
-        assert_eq!(decide(Follow::EveryChange, &remote, |s| s == "m1"), Decision::UpToDate);
+        assert_eq!(decide(Follow::Nightly, &remote, has), Decision::Change("m1".into()));
+        assert_eq!(decide(Follow::Nightly, &remote, |s| s == "m1"), Decision::UpToDate);
         // No release published yet is not an error; nor is a remote with no main (a different thing to say).
         let none = parse_ls_remote("m1\trefs/heads/main\n");
         assert_eq!(decide(Follow::Releases, &none, |_| false), Decision::NoRelease);
-        assert_eq!(decide(Follow::EveryChange, &none, |_| true), Decision::UpToDate);
-        assert_eq!(decide(Follow::EveryChange, &Remote::default(), |_| false), Decision::NoMain);
+        assert_eq!(decide(Follow::Nightly, &none, |_| true), Decision::UpToDate);
+        assert_eq!(decide(Follow::Nightly, &Remote::default(), |_| false), Decision::NoMain);
     }
 
     #[test]

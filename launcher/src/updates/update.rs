@@ -756,7 +756,7 @@ mod tests {
         let newest = f.commit("a change", "changed\n");
         f.push();
         let mut plan = plan(&f, fake_build(&f.root, "ok", 0, None), vec![]);
-        plan.follow = Follow::EveryChange;
+        plan.follow = Follow::Nightly;
         let done = run_update(&plan, &mut |_| {}).unwrap();
         assert_eq!(head(&f), newest);
         assert_eq!(done.label, newest[..7]);
