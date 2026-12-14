@@ -8,7 +8,10 @@
 //! Each texture is one DDS file named `<key as 16 hex digits>.dds`, holding BC7 blocks (or plain
 //! RGBA8) with a full chain of mip levels.
 
+pub mod community;
 pub mod dds;
+pub mod dolphin;
+pub mod dump;
 
 use std::path::{Path, PathBuf};
 

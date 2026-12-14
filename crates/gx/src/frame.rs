@@ -333,9 +333,21 @@ pub struct TextureUpload {
     /// with distance, so they must be picked as the console picks them, whatever the resolution.
     pub painted_mips: crate::texture::PaintedMips,
     pub rgba: Vec<u8>,
-    /// The HD texture pack's copy to show in its place once it is loaded: its key in the pack
-    /// (see `sb4_hd::texture_key`). `rgba` is shown until then, and if it cannot be loaded.
-    pub hd: Option<u64>,
+    /// The larger copy to show in its place once it is loaded. `rgba` is shown until then, and
+    /// if it cannot be loaded.
+    pub hd: Option<HdCopy>,
+}
+
+/// A larger copy of a texture, and where it is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HdCopy {
+    /// The HD texture pack built from the game's own textures has it, under this key (see
+    /// `sb4_hd::texture_key`).
+    Built(u64),
+    /// The player's own texture pack has it: the file's number in the pack (see
+    /// `sb4_hd::community::Pack`). `content` is the key the built pack knows the texture by,
+    /// when that was worked out: the pictures made at run time (button prompts) go by it.
+    Community { file: u32, content: Option<u64> },
 }
 
 /// The vertices and indices of a run of draws that never change, to keep on the GPU and draw

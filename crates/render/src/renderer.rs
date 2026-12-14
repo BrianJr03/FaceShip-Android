@@ -109,6 +109,9 @@ pub struct Settings {
     pub dump: Option<Dump>,
     /// The HD texture pack folder whose copies replace the game's textures, if they do.
     pub hd_pack: Option<PathBuf>,
+    /// The player's own texture pack, whose files replace the textures they are named after,
+    /// if one is used.
+    pub texture_pack: Option<Arc<sb4_hd::community::Pack>>,
     /// The window covers its whole monitor (borderless or fullscreen); set by the window.
     pub covers_monitor: bool,
     /// Development aid: write a timing log of every frame here when the game ends (see
@@ -471,7 +474,7 @@ pub struct Renderer {
     copy: CopyPass,
     /// By sampler word, whether for a texture with painted mip levels, and whether for one
     /// showing its HD copy.
-    samplers: FastMap<(u32, bool, bool, bool), vk::Sampler>,
+    samplers: FastMap<(u32, bool, Option<i8>, bool), vk::Sampler>,
     /// The textures that are framebuffer copies (until a texture of the game's takes the id).
     copies: FastSet<u64>,
     textures: FastMap<u64, Image>,
@@ -485,8 +488,9 @@ pub struct Renderer {
     hd_ready: VecDeque<Loaded>,
     /// …the textures whose copies are asked for and not yet in place…
     hd_pending: FastSet<u64>,
-    /// …and the textures showing their copy.
-    hd_shown: FastSet<u64>,
+    /// …and the textures showing their copy, with how many levels further up the copy's largest
+    /// level is than the texture's own, in eighths of a level (see [`crate::hd::lod_shift`]).
+    hd_shown: FastMap<u64, i8>,
     /// For each framebuffer copy: a second image, so that a game frame drawn again reads what
     /// it read the first time. The game frame's first copy into a texture goes into the spare,
     /// and the texture as it was becomes the spare.
@@ -1006,14 +1010,15 @@ impl Renderer {
             samples.as_raw(),
             swapchain.as_ref().map(|sc| sc.mode),
         );
-        let hd = settings.hd_pack.clone().map(|pack| {
-            eprintln!(
-                "[render] HD textures from {}{}",
-                pack.display(),
-                if gpu.bc7 { "" } else { " (decoded: this GPU does not sample BC7)" }
-            );
-            HdLoader::new(pack, gpu.bc7)
-        });
+        let decoded = if gpu.bc7 { "" } else { " (decoded: this GPU does not sample compressed textures)" };
+        if let Some(pack) = &settings.hd_pack {
+            eprintln!("[render] HD textures from {}{decoded}", pack.display());
+        }
+        if let Some(pack) = &settings.texture_pack {
+            eprintln!("[render] texture pack: {} textures from {}{decoded}", pack.len(), pack.folder().display());
+        }
+        let hd = (settings.hd_pack.is_some() || settings.texture_pack.is_some())
+            .then(|| HdLoader::new(settings.hd_pack.clone(), settings.texture_pack.clone(), gpu.bc7));
         let log = settings.frame_log.clone().map(FrameLog::new);
         let ahead = Arc::new(StagingAhead::new(gpu.host_buffer_maker(), if hd.is_some() { HD_UPLOAD_BUDGET as u64 } else { 0 }));
         let mut renderer = Renderer {
@@ -1056,7 +1061,7 @@ impl Renderer {
             hd,
             hd_ready: VecDeque::new(),
             hd_pending: FastSet::default(),
-            hd_shown: FastSet::default(),
+            hd_shown: FastMap::default(),
             spares: FastMap::default(),
             copied_this_frame: FastSet::default(),
             copied_in_pass: FastSet::default(),
@@ -1423,13 +1428,19 @@ impl Renderer {
         id
     }
 
+    /// The player's own texture pack, when one is used.
+    pub(crate) fn texture_pack(&self) -> Option<Arc<sb4_hd::community::Pack>> {
+        self.settings.texture_pack.clone()
+    }
+
     /// The sampler for a sampler word; with `painted_mips`, for a texture whose colour mip
-    /// levels are painted; with `hd`, for a texture showing its HD copy; with `picture`, for a
+    /// levels are painted; with `hd`, for a texture showing a larger copy, whose largest level
+    /// is that many eighths of a mip level above the texture's own; with `picture`, for a
     /// texture of the game's that a draw shows as a picture, which the texture filtering setting
     /// applies to. Framebuffer copies and textures read as data keep the game's own filtering
     /// whatever the setting: the game blurs, glows and warps by the filtering it chose for
     /// them, and forced blending smears offsets and depths that are meant to be read exactly.
-    fn sampler(&mut self, word: u32, painted_mips: bool, hd: bool, picture: bool) -> Result<vk::Sampler> {
+    fn sampler(&mut self, word: u32, painted_mips: bool, hd: Option<i8>, picture: bool) -> Result<vk::Sampler> {
         let texture_filter = if picture { self.settings.texture_filter } else { TextureFilter::Game };
         let forced = texture_filter != TextureFilter::Game;
         if let Some(&s) = self.samplers.get(&(word, painted_mips, hd, forced)) {
@@ -1451,18 +1462,20 @@ impl Renderer {
         let max_bias = self.gpu.limits.max_sampler_lod_bias;
         let (mut min_lod, mut max_lod) = if mip == 0 { (0.0, 0.0) } else { (sampler::min_lod(word), sampler::max_lod(word).max(sampler::min_lod(word))) };
         let mut mip_linear = mip_linear;
-        if hd {
-            // An HD copy has more levels at the top: the game's level n is its level n + extra.
-            let extra = sb4_hd::EXTRA_LEVELS as f32;
+        if let Some(shift) = hd {
+            // A larger copy has more levels at the top: the game's level n is its level
+            // n + extra. A copy four times the size adds two, one twice the size one, one three
+            // times the size a level and a half and a bit.
+            let extra = f32::from(shift) / 8.0;
             if mip == 0 {
                 // The game samples its one level: blend from the new levels down to that one.
-                max_lod = extra;
+                max_lod = extra.max(0.0);
                 mip_linear = min;
             } else {
                 if min_lod > 0.0 {
-                    min_lod += extra;
+                    min_lod = (min_lod + extra).max(0.0);
                 }
-                max_lod += extra;
+                max_lod = (max_lod + extra).max(min_lod);
             }
         }
         // Anisotropic filtering sharpens textures seen at a slant; it only means something when
@@ -1506,18 +1519,18 @@ impl Renderer {
             if !self.hd_pending.contains(&loaded.id) {
                 continue;
             }
-            let Some(texture) = loaded.texture else {
+            let Some(texture) = loaded.picture else {
                 self.hd_pending.remove(&loaded.id);
                 continue;
             };
             let size: usize = texture.levels.iter().map(|l| l.len().div_ceil(16) * 16).sum();
             if !hd_now.is_empty() && (hd_bytes + own + size > HD_UPLOAD_BUDGET || hd_now.len() >= HD_UPLOADS_PER_FRAME) {
-                self.hd_ready.push_front(Loaded { id: loaded.id, texture: Some(texture) });
+                self.hd_ready.push_front(Loaded { id: loaded.id, picture: Some(texture), original: loaded.original });
                 break;
             }
             self.hd_pending.remove(&loaded.id);
             hd_bytes += size;
-            hd_now.push((loaded.id, texture));
+            hd_now.push((loaded.id, texture, loaded.original));
         }
         let textures = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + hd_bytes;
         if textures + geometry > 0 {
@@ -1583,16 +1596,20 @@ impl Renderer {
                 self.painted_mips.insert(up.id, up.painted_mips);
             }
             offset += up.rgba.len().div_ceil(16) * 16;
-            if let (Some(key), Some(hd)) = (up.hd, &self.hd) {
-                hd.request(up.id, key);
+            if let (Some(copy), Some(hd)) = (up.hd, &self.hd) {
+                hd.request(up.id, copy, (up.width, up.height));
                 self.hd_pending.insert(up.id);
             }
         }
-        for (id, texture) in &hd_now {
+        for (id, texture, original) in &hd_now {
             let id = *id;
+            use sb4_hd::community::Format;
             let format = match texture.format {
-                sb4_hd::dds::Format::Bc7 => vk::Format::BC7_UNORM_BLOCK,
-                sb4_hd::dds::Format::Rgba8 => COLOR_FORMAT,
+                Format::Bc1 => vk::Format::BC1_RGBA_UNORM_BLOCK,
+                Format::Bc2 => vk::Format::BC2_UNORM_BLOCK,
+                Format::Bc3 => vk::Format::BC3_UNORM_BLOCK,
+                Format::Bc7 => vk::Format::BC7_UNORM_BLOCK,
+                Format::Rgba8 => COLOR_FORMAT,
             };
             // An HD copy is optional: one this GPU cannot hold leaves the original in place.
             let largest = self.gpu.limits.max_image_dimension2_d;
@@ -1646,7 +1663,7 @@ impl Renderer {
             if let Some(old) = self.textures.insert(id, image) {
                 self.frames[f].garbage.push(old);
             }
-            self.hd_shown.insert(id);
+            self.hd_shown.insert(id, crate::hd::lod_shift(*original, (texture.width, texture.height)));
         }
         self.frames[f].staging.write_many(&copies);
         Ok(textures)
@@ -2865,7 +2882,7 @@ impl Renderer {
                 samplers[i] = self.sampler(
                     t.sampler,
                     self.painted_mips.get(&t.id).is_some_and(|p| p.color),
-                    self.hd_shown.contains(&t.id),
+                    self.hd_shown.get(&t.id).copied(),
                     data & (1 << i) == 0 && !self.copies.contains(&t.id),
                 )?;
             }

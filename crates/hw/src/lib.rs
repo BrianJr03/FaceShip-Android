@@ -240,6 +240,17 @@ pub fn set_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>)
     machine().bus.graphics.lock().unwrap().stream.set_hd_pack(keys);
 }
 
+/// Shows the files of the player's own texture pack (in Dolphin's format) in place of the
+/// textures they are named after, before the HD pack's copies, or, with `None`, no such pack.
+pub fn set_community_pack(pack: Option<std::sync::Arc<sb4_hd::community::Pack>>) {
+    machine().bus.graphics.lock().unwrap().stream.set_community_pack(pack);
+}
+
+/// Writes every texture the game shows from now on to `dump`, once each, or stops doing so.
+pub fn set_texture_dump(dump: Option<std::sync::Arc<sb4_hd::dump::Dumper>>) {
+    machine().bus.graphics.lock().unwrap().stream.set_texture_dump(dump);
+}
+
 /// Repaints the game's textures that `replacements` names as they are uploaded (the button
 /// prompts of the controller in use), or, with `None`, leaves every texture as the game has it.
 pub fn set_texture_replacements(replacements: Option<std::sync::Arc<dyn gx::texture::Replacements>>) {

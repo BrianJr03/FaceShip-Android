@@ -512,6 +512,23 @@ fn graphics_page_controls_change_the_settings() {
     assert!(!h.state.settings.graphics.hd_textures);
     h.click(Id::new("hd_textures").with(1usize));
     assert!(h.state.settings.graphics.hd_textures);
+    // The player's own texture pack and the texture dump: off until asked for.
+    assert!(!h.state.settings.graphics.texture_pack && !h.state.settings.graphics.dump_textures);
+    h.click(Id::new("texture_pack").with(1usize));
+    assert!(h.state.settings.graphics.texture_pack);
+    h.click(Id::new("texture_pack").with(0usize));
+    assert!(!h.state.settings.graphics.texture_pack);
+    let folder = h.game.clone();
+    h.state.set_path(PathTarget::TexturePack, Some(folder.clone()));
+    assert!(h.state.settings.graphics.texture_pack, "choosing a folder switches the pack on");
+    assert_eq!(h.state.path(PathTarget::TexturePack), Some(&folder));
+    h.frame(vec![]);
+    h.click(Id::new("texture_pack_clear"));
+    assert_eq!(h.state.settings.graphics.texture_pack_folder, None);
+    h.click(Id::new("dump_textures").with(1usize));
+    assert!(h.state.settings.graphics.dump_textures);
+    h.click(Id::new("dump_textures").with(0usize));
+    assert!(!h.state.settings.graphics.dump_textures);
     h.click(Id::new("performance_overlay").with(2usize));
     assert_eq!(
         h.state.settings.graphics.performance_overlay,
