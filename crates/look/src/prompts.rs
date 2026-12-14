@@ -827,7 +827,7 @@ impl Art {
         let ink = face_color(kind, button).unwrap_or(self.ink);
         let label = button.label_for(kind);
         match (kind, button) {
-            (PadKind::Xbox, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
+            (PadKind::Xbox | PadKind::Switch, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
                 art.letters.write(to, label, center, cap, cap * 1.3, ink);
             }),
             (PadKind::PlayStation, B::South | B::East | B::West | B::North) => self.on_round(|art, to, center, cap| {
@@ -859,8 +859,8 @@ impl Art {
             }
             (_, B::LeftThumb | B::RightThumb) => {
                 let text = match (kind, button) {
-                    (PadKind::Xbox, B::LeftThumb) => "LS",
-                    (PadKind::Xbox, _) => "RS",
+                    (PadKind::Xbox | PadKind::Switch, B::LeftThumb) => "LS",
+                    (PadKind::Xbox | PadKind::Switch, _) => "RS",
                     (PadKind::PlayStation, B::LeftThumb) => "L3",
                     (PadKind::PlayStation, _) => "R3",
                 };
@@ -872,6 +872,12 @@ impl Art {
                 let (w, half) = ((cap * 0.15).max(art.px(1.2)), cap * 0.46);
                 let bar = |to: &mut Bitmap, y: f32, half: f32| to.stroke(art.ink, w, |p| segment(p, (center.0 - half, y), (center.0 + half, y)));
                 match (kind, button) {
+                    // The Switch's plus and minus.
+                    (PadKind::Switch, B::Start) => {
+                        bar(to, center.1, half);
+                        to.stroke(art.ink, w, |p| segment(p, (center.0, center.1 - half), (center.0, center.1 + half)));
+                    }
+                    (PadKind::Switch, _) => bar(to, center.1, half),
                     // Menu and Options: three lines.
                     (_, B::Start) => {
                         for row in [-1.0, 0.0, 1.0] {
@@ -898,7 +904,11 @@ impl Art {
             }),
             // The game's own HOME button for the pad's own.
             (_, B::Mode) => self.on_round(|art, to, center, cap| {
-                let text = if kind == PadKind::PlayStation { "PS" } else { "G" };
+                let text = match kind {
+                    PadKind::PlayStation => "PS",
+                    PadKind::Switch => "H",
+                    PadKind::Xbox => "G",
+                };
                 art.letters.write(to, text, center, cap * if text.len() > 1 { 0.74 } else { 1.0 }, cap * 1.5, art.ink);
             }),
             (_, B::DPadUp) => self.original(Wii::DpadUp),
@@ -1197,12 +1207,18 @@ impl Art {
 }
 
 /// Every prompt picture on one sheet, for looking at them: for each of the game's controls the
-/// game's own picture, then what Xbox, PlayStation and keyboard prompts show for it under
+/// game's own picture, then what Xbox, PlayStation, Switch and keyboard prompts show for it under
 /// `input`'s bindings and what each kind of VR hand controller shows; then the pictures of
 /// inputs no default binding uses. Each is in a picture font cell, on a backdrop of the game's
 /// message window colour.
 pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
-    let mut styles = vec![Prompts::Wii, Prompts::Gamepad(PadKind::Xbox), Prompts::Gamepad(PadKind::PlayStation), Prompts::KeyboardMouse];
+    let mut styles = vec![
+        Prompts::Wii,
+        Prompts::Gamepad(PadKind::Xbox),
+        Prompts::Gamepad(PadKind::PlayStation),
+        Prompts::Gamepad(PadKind::Switch),
+        Prompts::KeyboardMouse,
+    ];
     styles.extend(VrPad::ALL.map(Prompts::Vr));
     let mut cells: Vec<Bitmap> = Vec::new();
     for wii in Wii::ALL {
@@ -1214,7 +1230,7 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
         }
     }
     let mut extra: Vec<Symbol> = Vec::new();
-    for kind in [PadKind::Xbox, PadKind::PlayStation] {
+    for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
         extra.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
         extra.push(Symbol::Pad(kind, GamepadBind::Axis(PadAxis::RightStickX, AxisDirection::Positive)));
         extra.push(Symbol::PadItself(kind));
@@ -1498,7 +1514,7 @@ mod tests {
             let art = test_art(hd);
             assert_eq!(art.scale(), if hd { 4 } else { 1 });
             let mut symbols: Vec<Symbol> = vec![Symbol::Stick(true), Symbol::Stick(false), Symbol::Dpad, Symbol::KeyboardItself, Symbol::Unbound];
-            for kind in [PadKind::Xbox, PadKind::PlayStation] {
+            for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
                 symbols.push(Symbol::PadItself(kind));
                 symbols.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
                 symbols.extend(PadAxis::ALL.iter().map(|&a| Symbol::Pad(kind, GamepadBind::Axis(a, AxisDirection::Positive))));
@@ -1549,6 +1565,21 @@ mod tests {
                 assert!(picture.rgba.chunks_exact(4).any(near), "{kind:?} {button:?} has none of its colour");
                 seen.push(picture);
             }
+        }
+        // A Switch pad's letters go by where its buttons sit, in the font's own ink: its bottom
+        // button is drawn as the Xbox pad's right one is lettered, and none looks like another.
+        let switch = |button: PadButton| art.symbol(Symbol::Pad(PadKind::Switch, GamepadBind::Button(button)));
+        let faces = [PadButton::South, PadButton::East, PadButton::West, PadButton::North].map(switch);
+        for (i, face) in faces.iter().enumerate() {
+            assert!(!seen.contains(face) && !faces[..i].contains(face), "Switch face button {i} looks like another button");
+        }
+        assert_eq!(PadButton::South.label_for(PadKind::Switch), PadButton::East.label_for(PadKind::Xbox));
+        // Its plus and minus are a plus and a minus, not the Xbox pad's lines and windows.
+        let (plus, minus) = (switch(PadButton::Start), switch(PadButton::Select));
+        assert_ne!(plus, minus);
+        for other in [PadKind::Xbox, PadKind::PlayStation] {
+            assert_ne!(plus, art.symbol(Symbol::Pad(other, GamepadBind::Button(PadButton::Start))));
+            assert_ne!(minus, art.symbol(Symbol::Pad(other, GamepadBind::Button(PadButton::Select))));
         }
         // A trigger is the trigger's shape, a bumper the key's, whichever way it is bound.
         let trigger = art.symbol(Symbol::Pad(PadKind::Xbox, GamepadBind::Button(PadButton::RightTrigger2)));

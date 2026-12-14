@@ -52,7 +52,14 @@ impl Others {
         while gilrs.next_event().is_some() {}
         for (_, gamepad) in gilrs.gamepads() {
             let kind = PadKind::detect(gamepad.vendor_id(), gamepad.name());
-            if xinput_has_pads && gamepad.mapping_source() == MappingSource::Driver && kind == PadKind::Xbox {
+            // Sony's and Nintendo's own pads are never XInput's. Another maker's pad with the
+            // Switch's layout may be (in its XInput mode), whatever it calls itself.
+            let xinputs = match kind {
+                PadKind::Xbox => true,
+                PadKind::Switch => !PadKind::nintendos_own(gamepad.vendor_id()),
+                PadKind::PlayStation => false,
+            };
+            if xinput_has_pads && gamepad.mapping_source() == MappingSource::Driver && xinputs {
                 continue;
             }
             let mut pad = Pad::default();

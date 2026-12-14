@@ -757,6 +757,8 @@ pub enum PromptStyle {
     Xbox,
     #[serde(rename = "playstation")]
     PlayStation,
+    /// Nintendo Switch pads' letters and their plus and minus.
+    Switch,
     Keyboard,
     /// A VR headset's hand controllers: those in use, or Touch controllers while none are.
     Vr,
@@ -770,13 +772,14 @@ pub enum PromptStyle {
 }
 
 impl PromptStyle {
-    pub const ALL: [Self; 6] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Keyboard, Self::Vr, Self::Wii];
+    pub const ALL: [Self; 7] = [Self::Auto, Self::Xbox, Self::PlayStation, Self::Switch, Self::Keyboard, Self::Vr, Self::Wii];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Automatic",
             Self::Xbox => "Xbox",
             Self::PlayStation => "PlayStation",
+            Self::Switch => "Nintendo Switch",
             Self::Keyboard => "Keyboard and mouse",
             Self::Vr => "VR controllers",
             Self::Wii => "Wii",
@@ -789,6 +792,7 @@ impl PromptStyle {
             (Self::Wii, _) => Prompts::Wii,
             (Self::Xbox, _) => Prompts::Gamepad(PadKind::Xbox),
             (Self::PlayStation, _) => Prompts::Gamepad(PadKind::PlayStation),
+            (Self::Switch, _) => Prompts::Gamepad(PadKind::Switch),
             (Self::Keyboard, _) | (Self::Auto, Device::KeyboardMouse) => Prompts::KeyboardMouse,
             (Self::Auto, Device::Gamepad(kind)) => Prompts::Gamepad(kind),
             (Self::Vr | Self::Auto, Device::Vr(kind)) => Prompts::Vr(kind),
@@ -1783,9 +1787,12 @@ mod tests {
 
     #[test]
     fn words_this_version_does_not_know_read_as_automatic() {
-        let s = Settings::from_toml("[input]\npointer_source = \"gyro\"\nprompts = \"switch\"\n").unwrap();
+        let s = Settings::from_toml("[input]\npointer_source = \"gyro\"\nprompts = \"steam_deck\"\n").unwrap();
         assert_eq!(s.input.pointer_source, PointerSource::Auto);
         assert_eq!(s.input.prompts, PromptStyle::Auto);
+        let s = Settings::from_toml("[input]\nprompts = \"switch\"\n").unwrap();
+        assert_eq!(s.input.prompts, PromptStyle::Switch);
+        assert_eq!(s.input.prompts.shown(Device::KeyboardMouse), Prompts::Gamepad(PadKind::Switch));
         let defaults = Settings::default().to_toml().unwrap();
         assert!(defaults.contains("pointer_source = \"auto\"") && defaults.contains("prompts = \"auto\""), "{defaults}");
         for style in PromptStyle::ALL {

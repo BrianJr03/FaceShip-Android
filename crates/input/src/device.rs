@@ -60,10 +60,10 @@ impl Tracker {
     /// device in use changed.
     pub fn update(&mut self, now: f64, keyboard: bool, pads: &[Connected]) -> bool {
         let before = self.device;
-        // Of two pads touched in the same moment the PlayStation one counts: an Xbox pad
-        // moving with it is a tool presenting that same pad as one (Steam Input and the like).
-        let in_use = |kind: PadKind| pads.iter().find(|c| c.kind == kind && c.pad.in_use());
-        let touched_pad = in_use(PadKind::PlayStation).or_else(|| pads.iter().find(|c| c.pad.in_use()));
+        // Of two pads touched in the same moment the PlayStation or Switch one counts: an Xbox
+        // pad moving with it is a tool presenting that same pad as one (Steam Input and the like).
+        let own_kind = || pads.iter().find(|c| c.kind != PadKind::Xbox && c.pad.in_use());
+        let touched_pad = own_kind().or_else(|| pads.iter().find(|c| c.pad.in_use()));
         // The pad shown by name: the one touched, else the one already known if it is still
         // there, else the first there is.
         if let Some(c) = touched_pad {
@@ -84,8 +84,9 @@ impl Tracker {
             self.device = Device::KeyboardMouse;
             self.touched = f64::NEG_INFINITY;
         }
-        // An Xbox pad in use gives way at once to a PlayStation pad touched with it (see above).
-        if let (Device::Gamepad(PadKind::Xbox), Some(c)) = (self.device, in_use(PadKind::PlayStation)) {
+        // An Xbox pad in use gives way at once to a PlayStation or Switch pad touched with it
+        // (see above).
+        if let (Device::Gamepad(PadKind::Xbox), Some(c)) = (self.device, own_kind()) {
             self.device = Device::Gamepad(c.kind);
         }
         let touching = |device: Device| match device {
@@ -186,6 +187,22 @@ mod tests {
         assert_eq!(t.device(), Device::KeyboardMouse);
         // Without a headset nothing changes.
         assert!(!t.hands(10.0, None));
+    }
+
+    #[test]
+    fn a_switch_pad_touched_with_an_xbox_pad_is_the_one_in_use() {
+        // A tool that presents the Switch pad as an Xbox pad too moves both at once.
+        let switch = |held: bool| Connected { name: "Pro Controller".into(), kind: PadKind::Switch, ..pad(PadKind::Xbox, held) };
+        let mut t = Tracker::default();
+        t.update(0.0, false, &[pad(PadKind::Xbox, true), switch(true)]);
+        assert_eq!(t.device(), Device::Gamepad(PadKind::Switch));
+        assert_eq!((t.pad_kind(), t.pad_name()), (PadKind::Switch, Some("Pro Controller")));
+        // An Xbox pad in use gives way to it at once, with no wait.
+        let mut t = Tracker::default();
+        t.update(0.0, false, &[pad(PadKind::Xbox, true), switch(false)]);
+        assert_eq!(t.device(), XBOX);
+        t.update(0.1, false, &[pad(PadKind::Xbox, true), switch(true)]);
+        assert_eq!(t.device(), Device::Gamepad(PadKind::Switch));
     }
 
     #[test]

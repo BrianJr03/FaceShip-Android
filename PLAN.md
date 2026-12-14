@@ -50,7 +50,7 @@ handled in `game/app/src/removed.rs`:
 - **The launcher uses only the game's own assets.** Nothing in its look or sound is created,
   generated or a stand-in: it reads the game's pictures, fonts, music and sounds from the user's
   extracted folder at run time, so none of it is stored in the repository. The one exception
-  is the button prompts of Xbox pads, PlayStation pads, the keyboard and mouse and VR hand
+  is the button prompts of Xbox, PlayStation and Switch pads, the keyboard and mouse and VR hand
   controllers (see *Button prompts*): they are built in code on the game's own button art and lettered with its font,
   with a few plain drawn marks. No picture file of them exists anywhere.
 
@@ -494,7 +494,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`),
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `switch`, `keyboard`, `vr`,
+  `wii`),
   what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*),
   whether and how hard the gamepad shakes (`rumble`, `rumble_strength`), and an inverted stick
   pointer (`invert_pointer`).
@@ -1015,8 +1016,8 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   controllers but XInput does not serve are read through gilrs (`other.rs`), as the launcher
   reads its gamepads: it names their buttons by position from its table of controllers, so
   Cross is where A is. A pad the system itself presents with the Xbox layout is left to XInput,
-  so it is not read twice. A pad's kind (`PadKind`: Xbox or PlayStation) comes from its USB
-  vendor (Sony's) or its name. Plugging in and pulling out work while the game runs: an empty
+  so it is not read twice. A pad's kind (`PadKind`: Xbox, PlayStation or Switch) comes from its
+  USB vendor (Sony's, Nintendo's) or its name. Plugging in and pulling out work while the game runs: an empty
   XInput slot is asked again every second, gilrs reports arrivals, a pad that arrives starts
   with the motor as the game wants it, and nothing stays held from a pad that left. When the
   pad being played on (one that was touched, not merely connected) has been gone for a second
@@ -1028,8 +1029,8 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   Moving the mouse is not one, nor a stick resting off centre. Another device takes over only
   once the one in use has been left alone for three quarters of a second, so a stick held
   while the mouse shoots does not make prompts flicker. Before anything is touched, a connected
-  gamepad is taken to be what will be played on. A PlayStation pad touched in the same moment
-  as an Xbox pad counts as the one in use: the Xbox pad moving with it is a tool (Steam Input
+  gamepad is taken to be what will be played on. A PlayStation or Switch pad touched in the same
+  moment as an Xbox pad counts as the one in use: the Xbox pad moving with it is a tool (Steam Input
   and the like) presenting that same pad as one.
 - **Pointer**: `auto` (the default) follows whichever of the mouse and the right stick moved
   last; the stick, pushed past half way, takes the pointer over from where the cursor had it,
@@ -1120,7 +1121,7 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
 Every action has a main binding and an alternate, on each device (`crates/settings/src/
 bindings.rs`). What changed from the first layouts, with the reason:
 
-| Action | Keyboard and mouse | Gamepad (Xbox / PlayStation names) |
+| Action | Keyboard and mouse | Gamepad (Xbox / PlayStation names; a Switch pad's go by position) |
 |---|---|---|
 | Move | W A S D; the arrow keys | Left stick |
 | Jump (A) | Space; Enter | A / Cross; RB / R1 |
@@ -1258,8 +1259,11 @@ windowed run with sound logged no playback gaps.
 
 The game shows its controls as pictures of the Wii Remote and Nunchuk. With the prompt setting
 (Controls page; `[input] prompts`) they become those of what is played on: `auto` (the
-default) follows the device in use and its kind, `xbox`, `playstation`, `keyboard` and `vr`
-fix them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
+default) follows the device in use and its kind, `xbox`, `playstation`, `switch`, `keyboard` and
+`vr` fix them, `wii` leaves the game's own. A Nintendo Switch pad's buttons are named and drawn
+by where they sit, as every pad's are: the bottom face button, which jumps by default, is its B,
+the right one its A, with X at the top and Y on the left, L, ZL, R and ZR for the shoulders, and
+its plus and minus drawn as a plus and a minus. Each prompt shows the input that does the thing under the
 player's bindings: a rebound jump shows the new button, an action with only its alternate
 left shows that, an action with nothing bound a question mark.
 
@@ -1289,7 +1293,7 @@ left shows that, an action with nothing bound a question mark.
   the four PlayStation shapes, the three lines, two windows and three rays of the menu
   buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, a
   trackpad's ring (lit inside when pressed), the arrow beside a stick pushed one way, and a
-  gamepad, a keyboard and a hand controller for "on the Nunchuk". Face buttons carry their pads' colours, toned
+  gamepad, a keyboard and a hand controller for "on the Nunchuk". Xbox and PlayStation face buttons carry their pads' colours (a Switch pad's are lettered plainly), toned
   down. With the HD texture pack everything is made the same way from the pack's copies of
   the two fonts, four times the size, so the prompts are as sharp as the glyphs beside them.
 - **In the game** (`crates/render/src/prompts.rs`): the texture cache hands every texture it
@@ -1339,7 +1343,10 @@ left shows that, an action with nothing bound a question mark.
 - **PlayStation pads on real hardware**: read through gilrs as the launcher reads them, and
   told from Xbox pads by Sony's vendor id; not tried with a pad in hand. They do not rumble
   (XInput pads do), and their motion sensors and touchpad are not read.
-- **Switch controllers** are read (gilrs knows them) and shown with Xbox prompts, by position.
+- **Switch controllers** are read through gilrs and have their own names and prompts (see
+  *Button prompts*); not tried with one in hand, so that gilrs gives their buttons by position
+  as it does the others' is taken from its table, not seen. They do not rumble, and their
+  motion sensors are not read. A left and a right Joy-Con are two gamepads here, not one.
 - **Saves** (internal storage works; the save flow is untested).
 - **Audio gaps**: the back and Dolby surround buffers are mixed but not output (Dolphin does
   the same; the game's stereo output does not use them). The reverb blocks also feed each
