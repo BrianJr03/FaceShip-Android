@@ -1996,6 +1996,10 @@ impl Renderer {
             }
         }
         let mut read_back: Vec<(usize, &CopyRead)> = Vec::new();
+        // The drawing before ended by clearing the framebuffer: its clear is done before the sky,
+        // the first thing this one draws, not over it.
+        barrier(&d, cmd, self.efb_color.image, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), Self::efb_attachment());
+        barrier(&d, cmd, self.efb_depth.image, vk::ImageAspectFlags::DEPTH, Self::depth_attachment(), Self::depth_attachment());
         self.begin_efb(cmd);
         let mut bound = Bound::default();
         let mut presented = false;

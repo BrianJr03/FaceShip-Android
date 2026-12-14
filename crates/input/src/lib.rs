@@ -9,6 +9,7 @@ pub mod kpad;
 #[cfg(all(windows, not(test)))]
 mod other;
 pub mod scancode;
+pub mod tilt;
 #[cfg(all(windows, not(test)))]
 mod xinput;
 

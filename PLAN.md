@@ -505,7 +505,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   something is changed.
 
 - **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
-  `follow` (`releases`, or `every_change` for the newest commit of `main`). The launcher asks
+  `follow` (`releases`, or `nightly` for the newest commit of `main`). The launcher asks
   GitHub through the git program (the repository is private and git is signed in on the player's
   PC; the launcher holds no token), and an update is the new source fast-forwarded into the
   checkout and built there with `sb4 build` from the player's own game files, since the game's
@@ -548,8 +548,10 @@ overrides.
   where the menu opens on it (see *VR theater mode*); a normal game never shows it.
 - **Working it.** Up and down choose, left and right change, A, Enter or Space selects (steps
   into a page, opens a list, asks for a binding), B, Escape or Backspace goes back: out of a
-  list, then from the page to the menu of pages, then out of the menu; the Back item and F2
-  close it too. Quit Game, under Back, in the window and in a headset, asks "Quit the game?"
+  list, then from the page to the menu of pages, then out of the menu; Resume, first in the
+  menu (the launcher has Back after the pages instead), and F2 close it too. The bar stays on
+  the item the pointer was last over, and the keys go on from there; the open page follows only
+  keys and clicks. Quit Game, last, in the window and in a headset, asks "Quit the game?"
   (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
   the game as closing its window does. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
@@ -1030,6 +1032,27 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   edges and auto-repeat (KPAD's own counter, kept in its block so `KPADSetBtnRepeat` resets
   it), the accelerometers at rest or in a
   shake burst, the pointer gliding to the target, and the Nunchuk stick and its shake.
+- **Tilt** (`crates/input/src/tilt.rs`, `hle_core_pad_acceleration` in `game/app/src/remote.rs`):
+  the Star Ball is rolled by tilting the remote held upright, and Fluzzard is flown by tilting
+  it held flat. The stick that moves Mario (or the keys bound to it) stands in: it says how far
+  the remote is tilted. The records above keep saying "at rest", so a push of the stick is never
+  taken for a shake. Instead the one function the game's code asks the remote's acceleration
+  through (`MR::getCorePadAcceleration`, 80029f20) is hooked. It has four callers in the whole
+  game and each is known by where the call returns to: the Star Ball's tilt reader (through a
+  jump from 804407c0, so the return is 80440974) and the picture in its lesson (804480d0),
+  Fluzzard's flight (80430808) and his lesson (80432258). Each is given the acceleration of a
+  remote held its own way and tilted as far as the stick is pushed; any other caller gets the
+  game's own answer. The numbers are the game's: the Star Ball's reader (804408c0) measures two
+  angles, with nothing under 5 degrees and everything at 25, about a rest position that leans
+  10 degrees towards the screen; Fluzzard's pitch is the remote's nose between 49 degrees up and
+  37 down, level flight being 25 up, and his bank the sine of the roll, of which a full push
+  gives 0.9 (0.8 in a full dive, where the nose takes more of the one g). Stick forward rolls the ball forward and puts Fluzzard's nose down. The tilt
+  follows the stick at six full pushes a second, so a key does not throw the remote over in
+  one frame. Checked in the game with scripted runs (`--stage TamakoroSliderGalaxy` and
+  `JungleGliderGalaxy`): the ball rolls forward and to the right with the stick, and
+  Fluzzard's lesson ticks off "level" with the stick at rest, "tilt left" with it pushed left
+  and the nosedive with it pushed forward. Not checked: a whole glide to the goal, the two
+  other tilt galaxies, and how it feels in the hand.
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
@@ -1258,9 +1281,9 @@ left shows that, an action with nothing bound a question mark.
 
 ### Still open in phase 6
 
-- **Tilt and twist** (Fluzzard, the Star Ball): the remote only reports rest and shake today.
-  A stick could stand in for the tilt, but only while the game is in one of those two modes
-  (at other times a quick push would read as a shake), and nothing here knows the mode yet.
+- **Tilt by a real motion sensor**: the stick stands in for the tilt (see *Tilt* above). A
+  gamepad's own motion sensor, or the turn of a hand in a headset, is not read. The lessons'
+  text and pictures still speak of the Wii Remote (see *Button prompts*, "Not covered").
 - **Distance** from the screen is fixed; the game uses it little.
 - **PlayStation pads on real hardware**: read through gilrs as the launcher reads them, and
   told from Xbox pads by Sony's vendor id; not tried with a pad in hand. They do not rumble
