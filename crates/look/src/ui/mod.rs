@@ -47,6 +47,9 @@ pub mod color {
     pub const GOLD: Color32 = Color32::from_rgb(255, 216, 72);
     pub const ORANGE: Color32 = Color32::from_rgb(255, 140, 26);
     pub const ORANGE_DEEP: Color32 = Color32::from_rgb(226, 78, 14);
+    /// The line round a window: the blue of the first world's sky as the title strip shows it,
+    /// a little lighter so the edge can be told from a dark desktop.
+    pub const WINDOW_EDGE: Color32 = Color32::from_rgb(66, 98, 178);
     pub const ACCENT: Color32 = CHOSEN;
     pub const ON_ACCENT: Color32 = Color32::WHITE;
     pub const GOOD: Color32 = Color32::from_rgb(16, 160, 96);

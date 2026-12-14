@@ -74,11 +74,12 @@ on its own, set your controls, and press Play. The game can also be started on i
 
 ## Status
 
-The game boots, plays its opening with its music and sound, runs its menus and reaches the
-first galaxy with keyboard, mouse or an XInput gamepad. It widens to any aspect ratio (21:9,
-32:9 or custom) with menus that cover the whole width, and draws frames between the game's own
-60 a second, uncapped or up to a cap, with MSAA. Left out on purpose: the Wii Remote
-wrist-strap warning at boot and the HOME menu, which a PC game has no use for.
+The game boots, plays its opening with its music and sound (the sounds the Wii Remote's speaker
+makes come from the PC's speakers), runs its menus and reaches the first galaxy with keyboard,
+mouse or an XInput gamepad. It widens to any aspect ratio (21:9, 32:9 or custom) with menus that
+cover the whole width, and draws frames between the game's own 60 a second, uncapped or up to a
+cap, with MSAA. Left out on purpose: the Wii Remote wrist-strap warning at boot and the HOME
+menu, which a PC game has no use for.
 [PLAN.md](PLAN.md) has the phases, what exists and what is open.
 
 ## License

@@ -14,8 +14,8 @@ use sb4_runtime::{Mem, install_functions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Guest calls nest as host calls, so the guest's first thread gets a deep host stack.
 const MAIN_THREAD_STACK: usize = 256 << 20;
@@ -522,6 +522,58 @@ struct Sound {
     status: Mutex<(bool, String)>,
     /// A thread is moving the sound to the device wanted.
     moving: AtomicBool,
+    /// `--dump-audio`'s second file: what the game sent to the Wii Remote's speaker.
+    speaker_dump: Mutex<Option<SpeakerDump>>,
+}
+
+/// The sound sent to the remote's speaker, written as it plays: silence fills the time when
+/// nothing was sent, so the file lines up with the run.
+struct SpeakerDump {
+    wav: sb4_audio::wav::WavFile,
+    /// When the samples written so far end, by the clock.
+    end: Instant,
+}
+
+static SOUND: OnceLock<Arc<Sound>> = OnceLock::new();
+
+/// Plays what the game sends to the Wii Remote's speaker (`remote.rs`): mono samples at
+/// `rate`, each times `gain`. The dump file takes them as they are.
+fn speaker_push(samples: &[i16], rate: u32, gain: f32) {
+    let Some(sound) = SOUND.get() else { return };
+    if let Some(output) = &*sound.output.lock().unwrap() {
+        output.push_speaker(samples, rate, gain);
+    }
+    let mut dump = sound.speaker_dump.lock().unwrap();
+    if let Some(open) = dump.as_mut() {
+        let now = Instant::now();
+        let mut stereo: Vec<[i16; 2]> = Vec::new();
+        // The samples are played end to end; a pause longer than a packet's jitter is silence.
+        if now > open.end + Duration::from_millis(3) {
+            let silence = (now - open.end).as_secs_f64() * rate as f64;
+            stereo.resize(silence as usize, [0, 0]);
+            open.end = now;
+        }
+        stereo.extend(samples.iter().map(|&s| [s, s]));
+        open.end += Duration::from_secs_f64(samples.len() as f64 / rate as f64);
+        if let Err(e) = open.wav.push(&stereo, rate) {
+            eprintln!("error: writing the speaker's sound file: {e}; no more of it is written");
+            *dump = None;
+        }
+    }
+}
+
+/// How many of the remote's samples are queued on the host, not yet played.
+fn speaker_backlog() -> usize {
+    SOUND.get().and_then(|sound| sound.output.lock().unwrap().as_ref().map(|output| output.speaker_backlog())).unwrap_or(0)
+}
+
+/// Stops the remote's sound (its speaker was switched off or muted).
+fn speaker_clear() {
+    if let Some(sound) = SOUND.get()
+        && let Some(output) = &*sound.output.lock().unwrap()
+    {
+        output.clear_speaker();
+    }
 }
 
 impl Sound {
@@ -636,7 +688,7 @@ impl sb4_render::MenuHost for MenuHost {
         // The game's own mix of its music and its effects.
         let mix = |s: &sb4_settings::Settings| (s.audio.music_volume, s.audio.effects_volume);
         if mix(after) != mix(before) {
-            hooks::VOLUMES.set(after.audio.music_volume, after.audio.effects_volume, std::time::Instant::now());
+            hooks::VOLUMES.set(after.audio.music_volume, after.audio.effects_volume, Instant::now());
         }
     }
 
@@ -682,6 +734,14 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         Some(path) => Some(sb4_audio::wav::WavFile::create(path).map_err(|e| format!("{}: {e}", path.display()))?),
         None => None,
     };
+    let speaker_dump = match &options.dump_audio {
+        Some(path) => {
+            let path = path.with_extension("speaker.wav");
+            let wav = sb4_audio::wav::WavFile::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(SpeakerDump { wav, end: Instant::now() })
+        }
+        None => None,
+    };
     let sound = Arc::new(Sound {
         output: Mutex::new(output),
         wanted: Mutex::new(wanted),
@@ -689,7 +749,9 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         silent,
         status: Mutex::new(status),
         moving: AtomicBool::new(false),
+        speaker_dump: Mutex::new(speaker_dump),
     });
+    let _ = SOUND.set(sound.clone());
     if silent && wav.is_none() {
         return Ok(sound);
     }

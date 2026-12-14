@@ -21,8 +21,15 @@ const CHUNK_SIZE: u32 = 1 << CHUNK_SHIFT;
 const MEM1_CHUNKS: u32 = MEM1_SIZE >> CHUNK_SHIFT;
 const CHUNKS: usize = ((MEM1_SIZE + MEM2_SIZE) >> CHUNK_SHIFT) as usize;
 
-/// Frames a chunk must have gone unchanged before geometry made from it is kept.
+/// Frames a chunk must have gone unchanged before geometry made from it is kept, and the
+/// fewer it must when it has changed only once (or long since): memory a level has just loaded
+/// is written once and then stays as it is, and decoding what it holds again in each of ten
+/// frames takes longer than a frame for a model the size of the Starship's.
 const STABLE_FRAMES: u32 = 10;
+const STABLE_FRAMES_NEW: u32 = 0;
+
+/// A change this many frames after the one before it is a new one-time change, not a repeat.
+const REPEAT_WITHIN: u32 = 120;
 
 /// Frames kept geometry may go unused before the renderer is told to drop it.
 const KEEP_FRAMES: u32 = 600;
@@ -42,6 +49,9 @@ struct Chunk {
     /// Time the hash was last seen to differ at: finer than the frame, since memory may be
     /// rewritten between two display list calls of the same frame.
     changed_at: u32,
+    /// How many times in a row the hash differed less than [`REPEAT_WITHIN`] frames after the
+    /// time before (the first sighting counts): memory rewritten often has more than one.
+    changes: u8,
 }
 
 /// What a kept run draws.
@@ -203,6 +213,7 @@ impl GeometryCache {
         let hash = mem.bytes(chunk_address(chunk), CHUNK_SIZE).map_or(0, |b| hash_block(b, 0));
         self.stats.hashed += CHUNK_SIZE as u64;
         if c.checked == 0 || hash != c.hash {
+            c.changes = if c.checked == 0 || self.frame.saturating_sub(c.changed) > REPEAT_WITHIN { 1 } else { c.changes.saturating_add(1) };
             c.hash = hash;
             c.changed = self.frame;
             c.changed_at = self.time;
@@ -217,7 +228,8 @@ impl GeometryCache {
         for &(first, last) in ranges {
             for chunk in first..=last {
                 self.touch(mem, chunk);
-                stable &= self.frame - self.chunks[chunk as usize].changed >= STABLE_FRAMES;
+                let c = &self.chunks[chunk as usize];
+                stable &= self.frame - c.changed >= if c.changes > 1 { STABLE_FRAMES } else { STABLE_FRAMES_NEW };
             }
         }
         stable
@@ -388,11 +400,10 @@ mod tests {
         let mem = Mem::new();
         let mut cache = GeometryCache::new(false);
         let found = run(&mut cache, mem, 1, 14, &[1, 2]);
-        // Streamed while new, then kept, then found again.
-        assert!(found[..STABLE_FRAMES as usize].iter().all(|f| f.is_none()));
-        let id = found[STABLE_FRAMES as usize].unwrap();
-        assert!(found[STABLE_FRAMES as usize..].iter().all(|&f| f == Some(id)));
-        assert_eq!((cache.stats.kept, cache.stats.hits), (1, 3));
+        // Kept as soon as it is seen, then found again.
+        let id = found[0].unwrap();
+        assert!(found.iter().all(|&f| f == Some(id)));
+        assert_eq!((cache.stats.kept, cache.stats.hits), (1, 13));
     }
 
     #[test]
@@ -431,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_that_changes_every_frame_is_never_kept() {
+    fn memory_that_changes_every_frame_is_kept_only_when_first_seen() {
         let mem = Mem::new();
         let mut cache = GeometryCache::new(false);
         for f in 1..40u64 {
@@ -440,10 +451,10 @@ mod tests {
             cache.begin_frame(f);
             let mut dropped = Vec::new();
             assert!(cache.find(mem, LIST, 64, &[1, 2], &mut dropped).is_none());
-            assert!(keep(&mut cache, mem, 0x2000, &[1, 2]).is_none());
+            assert_eq!(keep(&mut cache, mem, 0x2000, &[1, 2]).is_some(), f == 1, "frame {f}");
             mem.w8(0x2004, !(f as u8));
         }
-        assert_eq!((cache.stats.kept, cache.stats.streamed), (0, 39));
+        assert_eq!((cache.stats.kept, cache.stats.streamed), (1, 38));
     }
 
     #[test]

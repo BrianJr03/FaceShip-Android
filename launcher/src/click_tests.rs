@@ -824,11 +824,13 @@ fn going_into_a_page_with_the_keys_changes_no_setting() {
         assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on Select");
         h.key(Key::Escape);
         assert_eq!(h.state.focus, Focus::Menu);
-        // So does Right.
-        h.key(Key::ArrowRight);
-        assert_eq!((h.state.focus, h.state.row), (Focus::Panel, 0));
-        assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on Right");
-        h.key(Key::Escape);
+        // Right and Left do nothing on the menu: neither steps in, where the other would then
+        // change the first row (the master volume, on the Audio page) instead of stepping out.
+        for key in [Key::ArrowRight, Key::ArrowLeft, Key::ArrowLeft] {
+            h.key(key);
+            assert_eq!(h.state.focus, Focus::Menu);
+            assert_eq!(format!("{:?}", h.state.settings), before, "{tab:?} changed on {key:?}");
+        }
         h.key(Key::ArrowDown);
     }
 }

@@ -1,6 +1,6 @@
 //! The game window's own title bar, in the launcher's look and made only of the game's own
-//! pictures: the galaxy sky's starfield with its nebula drifting along it, the player's ship and
-//! the window's title in the game's lettering on the left, and the HOME Menu's minus, the world
+//! pictures: the sky of the first world's map, as behind the launcher, with the galaxy sky's stars
+//! over it, the player's ship and the window's title in the game's lettering on the left, and the HOME Menu's minus, the world
 //! map's frame and the guidance cross as the window's buttons, lit as the launcher lights them.
 //!
 //! Windows still draws the window's edges, corners and shadow and does the moving, sizing,
@@ -38,8 +38,8 @@ const MARGIN: f32 = 12.0;
 const SHIP_GAP: f32 = 7.0;
 const INFO_GAP: f32 = 14.0;
 const BUTTON_CLEARANCE: f32 = 10.0;
-/// The ship's height as a share of the bar's.
-const SHIP_SHARE: f32 = 0.86;
+/// The ship's height as a share of the bar's, as in the launcher.
+const SHIP_SHARE: f32 = sb4_look::settings::SHIP_SHARE;
 /// The marks' sizes as shares of the bar's height (the frame a little larger, as it is open),
 /// and how much larger a mark grows under the pointer.
 const MARK_SHARE: f32 = 0.38;
@@ -59,18 +59,20 @@ const SHADOW_OFFSET: [f32; 2] = [0.05, 0.08];
 /// How much of their strength the title and the marks keep while the window is in the background.
 const INACTIVE: f32 = 0.6;
 
-/// The sky, as the launcher's title sky: the galaxy sky's starfield in tiles this many pixels
-/// across at 100 % scale, again larger and tinted blue over it (where it adds light, offset so
-/// the two do not line up).
-const STAR_TILE: f32 = 512.0;
-const BLUE_STAR_TILE: f32 = 900.0;
-const BLUE_STAR_OFFSET: [f32; 2] = [0.31, 0.57];
-const BLUE_STARS: [f32; 4] = [170.0 / 255.0, 190.0 / 255.0, 1.0, 0.55];
-/// Then the galaxy sky's nebula, as light along the bar: each copy this many pixels across at
-/// 100 % scale, from these rows of the picture (shares of its height), at this strength.
-const NEBULA_TILE: f32 = 420.0;
-const NEBULA_ROWS: [f32; 2] = [0.1, 0.9];
-const NEBULA: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
+/// The sky: a strip of the first world's map sky across the whole bar, in its own proportions,
+/// round this row of the picture (a share of its height). It is never drawn smaller than for a
+/// bar this many pixels wide at 100 % scale, where the strip would show more than sky. Its day
+/// blue is deepened to night with this tint, so the title reads well on it.
+const SKY_ROW: f32 = 0.33;
+const SKY_WIDTH: f32 = 1280.0;
+const NIGHT: [f32; 4] = [0.26, 0.33, 0.58, 1.0];
+/// Over it the galaxy sky's starfield, as light, twice: tiles this many pixels across at 100 %
+/// scale, begun at this share of the picture so that the two do not line up, in this colour and
+/// strength (the stars are warm in the picture; here they take the sky's blue).
+const STARS: [(f32, [f32; 2], [f32; 4]); 2] = [
+    (512.0, [0.0, 0.0], [0.80, 0.90, 1.0, 0.60]),
+    (360.0, [0.31, 0.57], [0.66, 0.80, 1.0, 0.40]),
+];
 
 const fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
     [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
@@ -353,7 +355,8 @@ impl Lettering {
 /// Everything the bar is drawn from, read from the player's game files.
 pub struct Art {
     stars: Mipped,
-    nebula: Option<Mipped>,
+    /// The first world's map sky.
+    sky: Option<Mipped>,
     ship: Option<Mipped>,
     /// Minimise, maximise, close.
     marks: [Option<Mipped>; 3],
@@ -385,16 +388,17 @@ impl Art {
 
     fn read(files: &Path) -> Result<Art, String> {
         let lettering = Lettering::new(font(files, "MessageFont26").ok_or("the game's message font (MessageFont26) is missing")?);
-        // The galaxy sky model's solid colour pictures: the largest is its starfield, the next
-        // its nebula.
-        let mut sky: Vec<Image> = model_textures(files, "ObjectData/GalaxySky.arc")
+        // The galaxy sky model's starfield: the largest of its solid colour pictures.
+        let stars = model_textures(files, "ObjectData/GalaxySky.arc")
             .into_iter()
             .filter(|i| !matches!(i.format, gxtex::I4 | gxtex::I8 | gxtex::IA4 | gxtex::IA8) && i.coverage() > 0.98)
-            .collect();
-        sky.sort_by_key(|i| std::cmp::Reverse(i.pixel_count()));
-        let mut sky = sky.iter().filter_map(Mipped::of);
-        let stars = sky.next().ok_or("the game's starry sky (ObjectData/GalaxySky.arc) is missing")?;
-        let nebula = sky.next();
+            .max_by_key(Image::pixel_count)
+            .as_ref()
+            .and_then(Mipped::of)
+            .ok_or("the game's starry sky (ObjectData/GalaxySky.arc) is missing")?;
+        // Enlarged smoothly and with richer colours, as the launcher shows it: it is a small picture.
+        let sky = picture(files, "LayoutData/ResultMapBG.arc", "timg/MyWorldMapBG1.tpl")
+            .and_then(|image| Mipped::of(&sb4_look::ui::theme::grade_sky(&image, 4)));
         // The player's ship, as the launcher shows it beside its name.
         let ship = model_textures(files, "ObjectData/StaffRollDecorateFaceShip.arc").get(1).and_then(Mipped::of);
         let minus = languages(files)
@@ -403,7 +407,7 @@ impl Art {
         let frame = picture(files, "LayoutData/MapGalaxyWorld.arc", "timg/MyMapFrame.tpl");
         let cross = first_picture(files, &[("LayoutData/TiltGuidance.arc", "timg/ImBatsu.tpl"), ("LayoutData/BallGuidance.arc", "timg/ImBatsu.tpl")]);
         let marks = [minus, frame, cross].map(|image| image.as_ref().and_then(Mipped::of));
-        Ok(Art { stars, nebula, ship, marks, lettering })
+        Ok(Art { stars, sky, ship, marks, lettering })
     }
 }
 
@@ -514,19 +518,16 @@ fn sky(art: &Art, layout: &Layout) -> Canvas {
     let (width, height) = (layout.width.ceil() as usize, layout.height.ceil() as usize);
     let mut canvas = Canvas::new(width, height);
     let whole = [0.0, 0.0, layout.width, layout.height];
+    if let Some(sky) = &art.sky {
+        let per_pixel = sky.width() / layout.width.max(SKY_WIDTH * layout.scale);
+        let (middle, half) = (SKY_ROW * sky.height(), layout.height * per_pixel / 2.0);
+        canvas.draw(sky, [0.0, middle - half, layout.width * per_pixel, middle + half], whole, NIGHT, Blend::Over, false);
+    }
     let stars = &art.stars;
-    for (tile, offset, tint, blend) in [
-        (STAR_TILE, [0.0, 0.0], [1.0; 4], Blend::Over),
-        (BLUE_STAR_TILE, BLUE_STAR_OFFSET, BLUE_STARS, Blend::Add),
-    ] {
+    for (tile, offset, tint) in STARS {
         let per_pixel = stars.width() / (tile * layout.scale);
         let (u, v) = (offset[0] * stars.width(), offset[1] * stars.height());
-        canvas.draw(stars, [u, v, u + layout.width * per_pixel, v + layout.height * per_pixel], whole, tint, blend, true);
-    }
-    if let Some(nebula) = &art.nebula {
-        let rows = NEBULA_ROWS.map(|share| share * nebula.height());
-        let across = layout.width / (NEBULA_TILE * layout.scale) * nebula.width();
-        canvas.draw(nebula, [0.0, rows[0], across, rows[1]], whole, NEBULA, Blend::Add, true);
+        canvas.draw(stars, [u, v, u + layout.width * per_pixel, v + layout.height * per_pixel], whole, tint, Blend::Add, true);
     }
     if let Some(ship) = &art.ship {
         canvas.draw(ship, [0.0, 0.0, ship.width(), ship.height()], ship.fit(layout.ship()), [1.0; 4], Blend::Over, false);
@@ -991,7 +992,8 @@ mod tests {
         };
         put("LocalizeData/UsEnglish/LayoutData/Font.arc", yaz0_encode(&rarc_build("Font", &[("MessageFont26.brfnt", font_bytes())])));
         if sky {
-            // A dark starfield and a smaller nebula, as in the game's galaxy sky.
+            // A dark starfield and a smaller nebula, as in the game's galaxy sky, and the first
+            // world's map sky.
             let stars = solid(16, [10, 20, 40, 255]);
             let nebula = solid(8, [200, 50, 200, 255]);
             let model = model_build(&[
@@ -999,6 +1001,9 @@ mod tests {
                 TextureSpec { name: "nebula", width: 8, height: 8, format: gxtex::RGBA8, rgba: &nebula },
             ]);
             put("ObjectData/GalaxySky.arc", rarc_build("GalaxySky", &[("GalaxySky.bdl", model)]));
+            let day = solid(16, [120, 170, 250, 255]);
+            let sky = tpl_build(&[TextureSpec { name: "sky", width: 16, height: 16, format: gxtex::RGBA8, rgba: &day }]);
+            put("LayoutData/ResultMapBG.arc", rarc_build("ResultMapBG", &[("timg/MyWorldMapBG1.tpl", sky)]));
         }
         put("LocalizeData/UsEnglish/LayoutData/HomeButton.arc", rarc_build("HomeButton", &[("arc/timg/th_mnsIcon_a.tpl", tpl("minus", 8, gxtex::I8))]));
         put("LayoutData/MapGalaxyWorld.arc", rarc_build("Map", &[("timg/MyMapFrame.tpl", tpl("frame", 8, gxtex::I8))]));
@@ -1116,15 +1121,15 @@ mod tests {
         let art = Art::load(&dir).expect("loads");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(art.stars.width(), 16.0, "the starfield is the larger solid picture");
-        assert_eq!(art.nebula.as_ref().map(Mipped::width), Some(8.0), "the nebula the smaller");
+        assert!(art.sky.is_some(), "the first world's sky");
         assert!(art.marks.iter().all(Option::is_some) && art.ship.is_none());
         let layout = Layout { width: 320.0, height: 38.0, scale: 1.0 };
         let plain = compose(&art, &layout, "Starship - 60 fps", State::default());
         assert_eq!((plain.width, plain.height), (320, 38));
-        // The sky is the starfield's dark blue lit by the magenta nebula; the close mark is the
-        // launcher's pale blue.
+        // The sky is the world's blue, deepened for the title to read on, and the close mark is
+        // the launcher's pale blue.
         let sky = plain.pixels[37 * 320 + 200];
-        assert!(sky[0] > 0.3 && sky[2] > sky[0] && sky[0] > sky[1], "{sky:?}");
+        assert!(sky[2] > 0.5 && sky[1] < sky[2] * 0.6 && sky[0] < sky[1], "{sky:?}");
         let mark = plain.pixels[19 * 320 + 295];
         assert!(close(mark[0], SKY_DIM[0]) && close(mark[2], SKY_DIM[2]), "{mark:?}");
         // Under the pointer it turns red; in the background it dims towards the sky.
@@ -1166,7 +1171,7 @@ mod tests {
         .expect("loads");
         eprintln!("read in {:.0?}", started.elapsed());
         let texels = |m: &Mipped| format!("{}x{} texels for {}x{}", m.levels[0].width, m.levels[0].height, m.width(), m.height());
-        eprintln!("starfield {}; nebula {:?}; ship {:?}", texels(&art.stars), art.nebula.as_ref().map(texels), art.ship.as_ref().map(texels));
+        eprintln!("starfield {}; sky {:?}; ship {:?}", texels(&art.stars), art.sky.as_ref().map(texels), art.ship.as_ref().map(texels));
         eprintln!("marks {:?}; letters {:?}", art.marks.iter().map(|m| m.as_ref().map(texels)).collect::<Vec<_>>(), art.lettering.sheets.first().map(|s| s.as_ref().map(texels)));
         let title = "Starship - 60 fps - Vulkan on NVIDIA GeForce RTX 5090";
         for (name, width, scale, state) in [

@@ -11,8 +11,8 @@ The window has no Windows title bar: the game's picture of the player's ship, th
 name and minimize / maximize / close buttons (the game's own marks) sit straight over the sky
 at the top, with no band or line dividing them
 from the rest. Drag along the top to move the window; double-click there to maximize; drag any
-edge or corner to resize. On Windows 11 the window has rounded corners and a thin orange edge,
-the orange of the logo's "2".
+edge or corner to resize. On Windows 11 the window has rounded corners and a thin edge in
+the blue of the sky.
 
 Below it, the game's logo sits top left. A large menu in white lettering runs down the left:
 the game's white select button, with its cyan glow round it, sits under the item the pointer
@@ -38,7 +38,8 @@ movements never pile sounds up.
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
 the buttons of the device touched last (A and B, Cross and Circle, or Enter and Esc), or the
-ones the Controls page's "Show buttons of" names; "Wii" shows the game's own A and B. On Settings, Right or Select steps into the page;
+ones the Controls page's "Show buttons of" names; "Wii" shows the game's own A and B. On
+Settings, Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
 
@@ -70,7 +71,7 @@ textures apply the next time the game starts, and say so under the option in the
 
 In the game the music volume acts on what the game itself plays as music (its sequenced and
 streamed tracks and its jingles, and the title screen's tune) and the effects volume on every
-other sound, voices and ambience included; each is multiplied by the master volume, as here.
+other sound, voices, ambience and the Wii Remote's own sounds included; each is multiplied by the master volume, as here.
 
 The game writes each change to the settings file at once, only the values changed. The
 launcher looks at the file once a second and takes in every page the game changed (unless

@@ -7,6 +7,7 @@
 //! - [`output`]: plays the audio interface's samples on the host (WASAPI shared mode on its own
 //!   thread), resampled to the device's rate with a little give so the game's clock and the
 //!   device's clock can drift apart without gaps.
+//!   The Wii Remote's own speaker is a second, small input of the same output.
 //! - [`oneshot`]: sounds played once over the game's own (the settings menu's interface
 //!   sounds), mixed into that output.
 //! - [`volumes`]: the music and the effects volume, which the game's own sound system applies
@@ -20,6 +21,7 @@ pub mod dac;
 pub mod oneshot;
 pub mod output;
 mod resample;
+mod speaker;
 #[cfg(windows)]
 mod wasapi;
 pub mod volumes;

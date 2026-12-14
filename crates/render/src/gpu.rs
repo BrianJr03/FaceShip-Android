@@ -178,6 +178,131 @@ pub struct HostBuffer {
     ptr: *mut u8,
 }
 
+// SAFETY: the mapping belongs to the buffer alone, which is moved, not shared.
+unsafe impl Send for HostBuffer {}
+
+/// The device and its memory, for making host buffers from a thread other than the renderer's.
+#[derive(Clone)]
+pub struct HostBufferMaker {
+    device: ash::Device,
+    memory: vk::PhysicalDeviceMemoryProperties,
+}
+
+impl HostBufferMaker {
+    fn create(&self, size: u64, usage: vk::BufferUsageFlags) -> Result<HostBuffer> {
+        create_host_buffer(&self.device, &self.memory, size, usage)
+    }
+
+    fn destroy(&self, b: &mut HostBuffer) {
+        destroy_host_buffer(&self.device, b);
+    }
+}
+
+fn memory_type_in(memory: &vk::PhysicalDeviceMemoryProperties, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
+    (0..memory.memory_type_count).find(|&i| bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(flags))
+}
+
+fn create_host_buffer(device: &ash::Device, memory: &vk::PhysicalDeviceMemoryProperties, size: u64, usage: vk::BufferUsageFlags) -> Result<HostBuffer> {
+    let info = vk::BufferCreateInfo::default().size(size).usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE);
+    let buffer = unsafe { device.create_buffer(&info, None) }.map_err(vk_err("create buffer"))?;
+    let req = unsafe { device.get_buffer_memory_requirements(buffer) };
+    let type_index = memory_type_in(memory, req.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
+        .ok_or("no host-visible memory type")?;
+    let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
+    let memory = unsafe { device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate buffer memory"))?;
+    unsafe { device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind buffer memory"))?;
+    let ptr = unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }.map_err(vk_err("map buffer memory"))? as *mut u8;
+    Ok(HostBuffer { buffer, memory, size, ptr })
+}
+
+fn destroy_host_buffer(device: &ash::Device, b: &mut HostBuffer) {
+    if b.buffer != vk::Buffer::null() {
+        unsafe {
+            device.destroy_buffer(b.buffer, None);
+            device.free_memory(b.memory, None);
+        }
+    }
+    *b = HostBuffer::null();
+}
+
+/// Staging buffers made on a thread of their own before a frame needs one bigger than it has:
+/// the driver takes milliseconds to make a big one (a level's worth of textures and models is
+/// tens of megabytes), time the frame would otherwise spend waiting. The game's side asks when a
+/// frame it sends will need one ([`StagingAhead::want`]), the renderer takes it when it does.
+pub struct StagingAhead {
+    maker: HostBufferMaker,
+    /// Room to leave beside what the game's side asks for, in bytes: HD copies go in with it.
+    extra: u64,
+    /// What the smallest staging buffer in use holds, in bytes.
+    capacity: std::sync::atomic::AtomicU64,
+    made: std::sync::Mutex<Made>,
+}
+
+/// The buffer being made ahead, and its size in bytes; or, once closed, none ever again.
+#[derive(Default)]
+struct Made {
+    making: Option<(u64, std::thread::JoinHandle<Result<HostBuffer>>)>,
+    closed: bool,
+}
+
+impl StagingAhead {
+    pub fn new(maker: HostBufferMaker, extra: u64) -> StagingAhead {
+        StagingAhead { maker, extra, capacity: Default::default(), made: Default::default() }
+    }
+
+    /// The smallest staging buffer in use holds `bytes`.
+    pub fn set_capacity(&self, bytes: u64) {
+        self.capacity.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A frame is on its way that needs `bytes` of staging: makes one for it if there is not room
+    /// (a megabyte is what a frame's buffer starts as, and small ones are quickly made).
+    pub fn want(&self, bytes: u64) {
+        if bytes <= self.capacity.load(std::sync::atomic::Ordering::Relaxed).max(1 << 20) {
+            return;
+        }
+        let mut made = self.made.lock().unwrap();
+        if made.closed || made.making.as_ref().is_some_and(|(size, _)| *size >= bytes) {
+            return;
+        }
+        // One being made that is too small gives way to this one, which does for both frames.
+        let smaller = made.making.take();
+        let maker = self.maker.clone();
+        let size = (bytes + self.extra).next_power_of_two();
+        let make = move || {
+            if let Some((_, handle)) = smaller
+                && let Ok(Ok(mut buffer)) = handle.join()
+            {
+                maker.destroy(&mut buffer);
+            }
+            maker.create(size, vk::BufferUsageFlags::TRANSFER_SRC)
+        };
+        made.making = std::thread::Builder::new().name("staging".into()).spawn(make).ok().map(|handle| (size, handle));
+    }
+
+    /// The buffer made ahead, once it is made, if it holds `bytes`.
+    pub fn take(&self, bytes: u64) -> Option<HostBuffer> {
+        let (_, handle) = self.made.lock().unwrap().making.take()?;
+        let mut buffer = handle.join().ok()?.ok()?;
+        if buffer.size >= bytes {
+            return Some(buffer);
+        }
+        self.maker.destroy(&mut buffer);
+        None
+    }
+
+    /// Gives back what was made and not taken, and makes no more.
+    pub fn close(&self) {
+        let mut made = self.made.lock().unwrap();
+        made.closed = true;
+        if let Some((_, handle)) = made.making.take()
+            && let Ok(Ok(mut buffer)) = handle.join()
+        {
+            self.maker.destroy(&mut buffer);
+        }
+    }
+}
+
 impl HostBuffer {
     pub fn null() -> Self {
         HostBuffer { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), size: 0, ptr: std::ptr::null_mut() }
@@ -531,8 +656,12 @@ impl Gpu {
     }
 
     pub fn memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
-        (0..self.memory.memory_type_count)
-            .find(|&i| bits & (1 << i) != 0 && self.memory.memory_types[i as usize].property_flags.contains(flags))
+        memory_type_in(&self.memory, bits, flags)
+    }
+
+    /// What makes host buffers on another thread.
+    pub fn host_buffer_maker(&self) -> HostBufferMaker {
+        HostBufferMaker { device: self.device.clone(), memory: self.memory }
     }
 
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
@@ -706,18 +835,7 @@ impl Gpu {
     }
 
     pub fn create_host_buffer(&self, size: u64, usage: vk::BufferUsageFlags) -> Result<HostBuffer> {
-        let info = vk::BufferCreateInfo::default().size(size).usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE);
-        let buffer = unsafe { self.device.create_buffer(&info, None) }.map_err(vk_err("create buffer"))?;
-        let req = unsafe { self.device.get_buffer_memory_requirements(buffer) };
-        let type_index = self
-            .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
-            .ok_or("no host-visible memory type")?;
-        let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
-        let memory = unsafe { self.device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate buffer memory"))?;
-        unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind buffer memory"))?;
-        let ptr = unsafe { self.device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
-            .map_err(vk_err("map buffer memory"))? as *mut u8;
-        Ok(HostBuffer { buffer, memory, size, ptr })
+        create_host_buffer(&self.device, &self.memory, size, usage)
     }
 
     /// A device-local buffer for `units` elements of `unit_size` bytes.
@@ -743,13 +861,7 @@ impl Gpu {
     }
 
     pub fn destroy_host_buffer(&self, b: &mut HostBuffer) {
-        if b.buffer != vk::Buffer::null() {
-            unsafe {
-                self.device.destroy_buffer(b.buffer, None);
-                self.device.free_memory(b.memory, None);
-            }
-        }
-        *b = HostBuffer::null();
+        destroy_host_buffer(&self.device, b);
     }
 
     /// Makes sure `b` holds at least `size` bytes, replacing it (contents lost) if not. Only

@@ -624,7 +624,7 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     let painter = ui.painter();
 
     // The game's picture of the player's ship beside the launcher's name.
-    let side = strip.height() * 0.86;
+    let side = strip.height() * sb4_look::settings::SHIP_SHARE;
     let ship = Rect::from_center_size(
         pos2(strip.left() + 12.0 * s + side * 0.5, strip.center().y + 1.0 * s),
         vec2(side, side),
@@ -778,7 +778,7 @@ fn wait_for_refresh() {
 #[cfg(not(windows))]
 fn wait_for_refresh() {}
 
-/// Asks Windows to round the window's corners, to draw its one-pixel edge in the logo's orange,
+/// Asks Windows to round the window's corners, to draw its one-pixel edge in the sky's blue,
 /// and to keep the window's shadow (which needs its frame reaching one pixel into the window).
 /// Elsewhere, and on Windows before 11, nothing happens and the corners stay square.
 #[cfg(windows)]
@@ -799,7 +799,7 @@ fn round_window(cc: &eframe::CreationContext<'_>) {
     };
     let hwnd = win32.hwnd.get() as HWND;
     let corner = DWMWCP_ROUND;
-    let [r, g, b, _] = color::ORANGE.to_array();
+    let [r, g, b, _] = color::WINDOW_EDGE.to_array();
     // COLORREF: 0x00BBGGRR.
     let border: u32 = r as u32 | (g as u32) << 8 | (b as u32) << 16;
     let margins = MARGINS {
@@ -866,15 +866,15 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus) -> Vec<Strin
     shown
 }
 
-/// The orange line around the window, while it is not maximised. On Windows 11 the corners are
-/// rounded by Windows, which carries the same orange round them.
+/// The blue line around the window, while it is not maximised. On Windows 11 the corners are
+/// rounded by Windows, which carries the same blue round them.
 fn window_border(ui: &egui::Ui, cx: &Cx) {
     if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
     }
     let screen = ui.ctx().screen_rect();
     let width = (2.0 * cx.s).max(1.5);
-    cx.theme.outline(ui.painter(), screen, width, color::ORANGE);
+    cx.theme.outline(ui.painter(), screen, width, color::WINDOW_EDGE);
 }
 
 /// The window's edges and corners, which resize it (while it is not maximised).

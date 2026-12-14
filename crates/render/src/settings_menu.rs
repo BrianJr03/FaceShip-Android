@@ -985,7 +985,9 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(menu.screen.focus, Focus::Panel, "Right moves into the page");
+        assert_eq!(menu.screen.focus, Focus::Menu, "Right stays on the menu");
+        press(&mut menu, ACCEPT, &mut at, &current);
+        assert_eq!(menu.screen.focus, Focus::Panel, "Select moves into the page");
         press(&mut menu, BACK, &mut at, &current);
         assert!(menu.is_open());
         assert_eq!(menu.screen.focus, Focus::Menu, "B goes back to the menu of pages");
@@ -1012,7 +1014,7 @@ mod tests {
         let mut at = Instant::now();
         menu.start_on(Tab::Audio);
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row), (Tab::Audio, Focus::Panel, 0));
         let update = press(&mut menu, LEFT, &mut at, &current);
         assert!((changes(&update)[0].1.audio.master_volume - 0.95).abs() < 1e-4);
@@ -1113,7 +1115,7 @@ mod tests {
         let mut at = Instant::now();
         menu.start_on(Tab::Audio);
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         // Master, music and effects volume, the output device, the launcher's music and the
         // page's reset: the launcher's fourth row, "Test effects" with its "Play a Sound"
         // button, is the launcher's alone.
@@ -1134,7 +1136,7 @@ mod tests {
         let mut at = Instant::now();
         menu.start_on(Tab::Controls);
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         // Past the prompt, pointer and stick rows to the first binding: its keyboard column.
         for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
@@ -1185,7 +1187,7 @@ mod tests {
         let current = Settings::default();
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         // Window mode, then the monitor's list.
         press(&mut menu, DOWN, &mut at, &current);
         assert_eq!(menu.screen.row, 1);
@@ -1442,17 +1444,26 @@ mod tests {
         // The first binding's keyboard button is below the page's option rows, out of sight at
         // 1280 x 720: the keys go down to its row, which scrolls it into view, and it is
         // clicked where the page then draws it.
-        press(&mut menu, RIGHT, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
         for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
         }
-        for _ in 0..30 {
-            press(&mut menu, Nav::default(), &mut at, &current);
-        }
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
         let content = page::panel_content(l.panel, 1.0);
-        let button = menu.ctx.read_response(egui::Id::new(("bind", action, 0usize))).expect("the first binding is drawn").rect;
-        // (The page is still easing the row into place: its middle is in view, which is enough.)
+        let place = |menu: &SettingsMenu| menu.ctx.read_response(egui::Id::new(("bind", action, 0usize))).expect("the first binding is drawn").rect;
+        // The page eases the row into place by the clock, so this waits for it, up to three
+        // seconds: until it is in view and has come to rest.
+        let (mut button, waiting) = (place(&menu), Instant::now());
+        loop {
+            press(&mut menu, Nav::default(), &mut at, &current);
+            std::thread::sleep(Duration::from_millis(5));
+            let now = place(&menu);
+            let rests = now == button;
+            button = now;
+            if (rests && content.contains(button.center())) || waiting.elapsed() > Duration::from_secs(3) {
+                break;
+            }
+        }
         assert!(content.contains(button.center()), "{button:?} in {content:?}");
         let p = [button.center().x, button.center().y];
         let mut effects = Vec::new();
