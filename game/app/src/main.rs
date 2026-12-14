@@ -135,6 +135,7 @@ fn parse_options() -> Result<Options, String> {
             frame_cap_custom: 144,
             dump: None,
             hd_pack: None,
+            texture_pack: None,
             frame_log: None,
             covers_monitor: false,
             cache_dir: None,
@@ -971,6 +972,41 @@ fn main() -> ExitCode {
         None => {}
     }
 
+    // The player's own texture pack (in the Dolphin emulator's format), when the settings name
+    // one: its pictures come before the HD pack's copies.
+    let texture_pack = if options.headless || !settings.graphics.texture_pack {
+        None
+    } else {
+        match &settings.graphics.texture_pack_folder {
+            None => {
+                eprintln!("Texture pack: on, but no folder is chosen (the launcher's Graphics settings choose it)");
+                None
+            }
+            Some(folder) => {
+                let pack = sb4_hd::community::Pack::scan(folder);
+                let twice = if pack.duplicates > 0 { format!(" ({} more files have a name another file has, and are left out)", pack.duplicates) } else { String::new() };
+                eprintln!("Texture pack: {} textures in {}{twice}", pack.len(), folder.display());
+                (!pack.is_empty()).then(|| Arc::new(pack))
+            }
+        }
+    };
+    // Dumping textures: each one the game shows, once, to a folder beside the settings file.
+    let texture_dump = if options.headless || !settings.graphics.dump_textures {
+        None
+    } else {
+        let folder = sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path));
+        match sb4_hd::dump::Dumper::start(&folder) {
+            Ok(dump) => {
+                eprintln!("Dumping textures to {} ({} files there already)", folder.display(), dump.known());
+                Some(dump)
+            }
+            Err(e) => {
+                eprintln!("Dumping textures: {} cannot be written to ({e})", folder.display());
+                None
+            }
+        }
+    };
+
     // The window belongs to this (the process's main) thread; the guest runs on its own.
     let display = if options.headless {
         None
@@ -988,6 +1024,7 @@ fn main() -> ExitCode {
                 frame_cap: settings.graphics.framerate_cap,
                 frame_cap_custom: settings.graphics.framerate_custom,
                 hd_pack: hd_pack.as_ref().map(|(dir, _)| dir.clone()),
+                texture_pack: texture_pack.clone(),
                 // Next to the settings file, wherever it is.
                 cache_dir: Some(match &options.settings {
                     Some(path) => path.parent().map(PathBuf::from).unwrap_or_default(),
@@ -1024,6 +1061,8 @@ fn main() -> ExitCode {
                 if let Some((_, keys)) = hd_pack {
                     sb4_hw::set_hd_pack(Some(keys));
                 }
+                sb4_hw::set_community_pack(texture_pack);
+                sb4_hw::set_texture_dump(texture_dump);
                 sb4_hw::set_frame_sink(Box::new(move |mut frame| {
                     shown.store(frame.picture, Ordering::Relaxed);
                     frame.due = sb4_hw::next_field();

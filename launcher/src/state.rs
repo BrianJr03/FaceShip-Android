@@ -102,6 +102,8 @@ pub enum PathTarget {
     ExtractedDir,
     DiscImage,
     CommonKey,
+    /// The folder of the player's own texture pack (Graphics settings).
+    TexturePack,
 }
 
 /// An open drop-down list.
@@ -137,6 +139,11 @@ pub struct State {
     pub game_built: bool,
     /// The finished HD texture pack, when `sb4 build` has made one.
     pub hd_pack: Option<PathBuf>,
+    /// How many textures the chosen texture pack folder has pictures for, once counted, and
+    /// the folder that count is of.
+    pub texture_pack_files: Option<(PathBuf, usize)>,
+    /// A count being made on its own thread: a large pack has thousands of files.
+    texture_pack_count: Option<(PathBuf, Receiver<usize>)>,
     /// The look is being read from the game files right now.
     pub look_loading: bool,
     /// When the screen last changed, for the transition.
@@ -291,6 +298,8 @@ impl State {
             game_built: game_exe.is_file(),
             game_exe,
             hd_pack: find_hd_pack(&exe_dir),
+            texture_pack_files: None,
+            texture_pack_count: None,
             look_loading: false,
             screen_changed: 0.0,
             game_running: false,
@@ -530,6 +539,14 @@ impl State {
             }
             PathTarget::DiscImage => game.disc_image = path,
             PathTarget::CommonKey => game.common_key = path,
+            PathTarget::TexturePack => {
+                // Choosing a folder is asking for the pack: it is switched on with it.
+                self.settings.graphics.texture_pack |= path.is_some();
+                self.settings.graphics.texture_pack_folder = path;
+                // Counted afresh, even when it is the same folder again (its files may be new).
+                self.texture_pack_files = None;
+                self.texture_pack_count = None;
+            }
         }
         self.refresh_checks();
     }
@@ -540,7 +557,37 @@ impl State {
             PathTarget::ExtractedDir => game.extracted_dir.as_ref(),
             PathTarget::DiscImage => game.disc_image.as_ref(),
             PathTarget::CommonKey => game.common_key.as_ref(),
+            PathTarget::TexturePack => self.settings.graphics.texture_pack_folder.as_ref(),
         }
+    }
+
+    /// The number of textures the chosen texture pack folder has pictures for, counted on a
+    /// thread of its own whenever the folder is another; `None` until it is known.
+    pub fn texture_pack_count(&mut self) -> Option<usize> {
+        let folder = self.settings.graphics.texture_pack_folder.clone()?;
+        if let Some((counted, count)) = &self.texture_pack_files
+            && *counted == folder
+        {
+            return Some(*count);
+        }
+        match &self.texture_pack_count {
+            Some((counting, result)) if *counting == folder => {
+                if let Ok(count) = result.try_recv() {
+                    self.texture_pack_files = Some((folder, count));
+                    self.texture_pack_count = None;
+                    return Some(count);
+                }
+            }
+            _ => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let scanned = folder.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(sb4_hd::community::Pack::scan(&scanned).len());
+                });
+                self.texture_pack_count = Some((folder, rx));
+            }
+        }
+        None
     }
 
     /// Opens the system file dialog for `target` on its own thread, so the window keeps drawing.
@@ -578,6 +625,9 @@ impl State {
                     .add_filter("Key files", &["bin", "key"])
                     .add_filter("All files", &["*"])
                     .pick_file(),
+                PathTarget::TexturePack => dialog
+                    .set_title("Choose the texture pack's folder")
+                    .pick_folder(),
             };
             let _ = tx.send(picked);
         });

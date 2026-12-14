@@ -75,6 +75,14 @@ Start `target/release/sb4-launcher.exe`, pick your extracted game folder if it d
 on its own, set your controls, and press Play. The game can also be started on its own from
 `game/` with `target/release/sb4-game`; [PLAN.md](PLAN.md) lists its options.
 
+A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
+DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures
+come before the HD pack's copies. To make one, turn on Dump textures there (the game then writes
+each texture it shows to `texture-dump` beside the settings file), or write them all at once with
+`sb4-hd-pack export <game-folder> <out-folder>`; [PLAN.md](PLAN.md), "Texture packs and texture
+dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the
+repository.
+
 ## Status
 
 The game boots, plays its opening with its music and sound (the sounds the Wii Remote's speaker

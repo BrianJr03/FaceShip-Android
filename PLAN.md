@@ -461,11 +461,14 @@ and 25 because they were small; all of them have copies now.
   copies) a game frame, less in one that has textures and models of its own to put in place, so
   loading never stalls a frame and a texture shows its original until its copy is ready (the
   copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
-  sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
+  sampler's LOD range is moved down by the levels the copy adds (two for the pack's 4x; worked out
+  from the copy's size, see *Texture packs and texture dumping*), so the game's own LOD bias and clamps keep their
   meaning. Indirect-texture maps and textures read as depth always use the exact original. GPUs
   without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
   try, and `SB4_TEX_LOG=<file>` lists every texture the game binds with its key and whether it
-  is shown as a picture or read as numbers.
+  is shown as a picture or read as numbers (with `SB4_TEX_LOG_BYTES=<folder>` beside it, the raw
+  bytes of each one's largest level too, for `sb4-hd-pack find`: a development aid for the
+  builder, not the texture dump of *Texture packs and texture dumping*, which writes pictures).
 - **In the launcher**: every game picture and font sheet it draws takes its copy from the same
   pack, uploaded at 4x and 2x beside the original; with no mipmaps in egui, each draw picks the
   sharpest one that is not shrunk by more than half again. It follows the HD textures switch as
@@ -476,6 +479,95 @@ and 25 because they were small; all of them have copies now.
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
   copy beside its original; `find` says which game file holds given bytes.
 
+## Texture packs and texture dumping
+
+Beside the pack it builds, the game shows a texture pack made by other people, and writes its
+own textures out for people who make one. Both use the Dolphin emulator's format, taken from
+Dolphin's source (`VideoCommon/TextureInfo.cpp`, `HiresTextures.cpp`,
+`Assets/TextureAssetUtils.cpp`, `Assets/CustomTextureData.cpp`, `TextureUtils.cpp`), so a pack
+made for the game in Dolphin works here and a dump made here suits a pack for Dolphin.
+
+- **Names** (`crates/hd/src/dolphin.rs`): `tex1_<width>x<height>[_m]_<texture hash>[_<palette
+  hash>]_<format>`. `_m` is there when the game samples the texture with a mipmap filter,
+  whatever number of levels that leaves it (the texture cache's key carries it, `mipmapped`).
+  The texture hash is XXH64, seed 0, of the largest level's bytes as the console stores them
+  (the same bytes the built pack's key is made of); the palette hash, for the paletted formats
+  only, is XXH64 of the palette's entries from the lowest to the highest index the texture
+  uses (for the 14-bit format Dolphin reads one byte of each texel there, and so does this).
+  Sixteen lower-case hex digits each; the format is the console's number in decimal. A pack
+  may put `$` for the palette hash (any palette) or for the texture hash (any texture with that
+  palette); a file is looked for by the exact name first, then those two, as Dolphin does.
+- **A pack** (`crates/hd/src/community.rs`) is a folder with any folders inside it: every
+  `tex1_*.png` and `tex1_*.dds` is a texture's picture, of any size. Where two files have one
+  name the first by path is used. PNG of any kind (palette, grey, 16-bit) is read as RGBA8.
+  DDS is read as BC1, BC2, BC3 or BC7 blocks (the old DXT1/3/5 headers or the DX10 one) or as
+  plain texels of 24 or 32 bits, with the levels the file holds. Smaller levels may also be
+  files of their own, `<name>_mip1`, `_mip2` and so on, each half the one before; a level of
+  another size ends the chain, as in Dolphin. Levels still missing are made by halving,
+  colours weighted by how opaque they are, for which a compressed picture without all its
+  levels is decoded (Dolphin shows such a picture with the levels it has, so a lone PNG
+  shimmers in the distance there; here it does not).
+- **In the game.** The setting names a folder (`graphics.texture_pack_folder`) and a switch
+  (`graphics.texture_pack`); the folder is read once at the start. A texture the pack has a
+  picture for shows that; any other keeps the built pack's copy if that is on and has one, or
+  the original (`TextureCache::resolve`, `HdCopy::Community` before `HdCopy::Built`). The
+  rules for what must stay as the game has it are the built pack's own: a draw that reads a
+  texture as data (an indirect map, a depth texture) gets the exact bytes, framebuffer copies
+  are never replaced, and a texture with painted mip levels keeps its own levels whichever
+  pack has a picture for it, whether or not the file is marked `_arb`. The pictures are read
+  and decoded on the threads that read the built pack's copies (`crates/render/src/hd.rs`),
+  PNG included, and put in place within the same budget a frame; the original shows until
+  then. A picture that cannot be read (said once in the log) gives way to the built pack's copy. A button-prompt texture is repainted on the pack's picture as it is on the built
+  pack's. The VR room's scenery takes the pack's pictures too.
+- **Any size.** A copy's sampler no longer assumes two extra levels: when a copy is put in
+  place the renderer works out how far above the texture's own its largest level is
+  (`hd::lod_shift`: the base-2 logarithm of the larger of the two enlargements, in eighths of a
+  level) and moves the game's least and most level of detail by that, so 2x, 3x, 4x, 8x and
+  pictures enlarged more one way than the other are all sampled where the game's own levels
+  would be. The built pack's copies go the same way and come out as before (two levels).
+- **The launcher's own art** does not take a pack's pictures, nor does the settings menu in
+  the game: both show the game's own pictures or the built pack's enlargements of them and
+  nothing made by anyone else (the launcher's rule), and their drawing needs copies of exactly
+  four times the size with a matching half-size one.
+- **Not read**: files marked `_arb` as Dolphin means them (kept levels at the console's
+  distances for a pack's own painted levels: such textures keep the game's own here);
+  Dolphin's graphics mods and anything else that is not a `tex1_` picture (`efb1_`, `xfb1_`
+  dumps, materials, shaders, meshes, `gameids` text files, which need no reading: the folder is
+  chosen by hand); DDS with other compressions (BC4, BC5, BC6H, ASTC, premultiplied DXT2 and
+  DXT4) or rows padded out, cube maps, volumes and arrays; pictures over 16,384 texels a side,
+  of more than 8192 by 8192 texels in all, or larger than the GPU can hold (the original stays).
+  A pack is not reloaded while the game runs. The game has no paletted textures (none in its
+  files, none seen at run time), so palette names are held to Dolphin's rule by tests alone; and
+  textures the console keeps loaded in its texture memory, which Dolphin names by those bytes,
+  are not something this renderer reads (the game was not seen to use them).
+- **Dumping** (`crates/hd/src/dump.rs`, `graphics.dump_textures`): every texture the game
+  decodes is written once as a PNG under its name, as the game decodes it, to `texture-dump`
+  beside the settings file, on two threads of its own (the game waits only when it shows new
+  textures faster than they are written). A file that is already in the folder, or in a folder
+  inside it, is not written again, so a pack maker can sort them. A texture the player's pack
+  has a picture for is left out, as in Dolphin. A texture with painted smaller levels is written with
+  them, `<name>_arb.png` and `<name>_arb_mip<n>.png`; others with their largest level alone
+  (Dolphin writes every level of every texture by default, and marks `_arb` by a measure of
+  its own, so the two can differ in which textures carry the mark; a pack's file is found with
+  or without it). A texture the game redraws every frame gets a file for each state, as in
+  Dolphin.
+- **All of them at once**: `sb4-hd-pack export <game-folder> <out-folder>` writes every
+  texture the scanner finds in the game's files the same way, with `index.tsv` saying where
+  each is stored (3,412 textures, 3,771 files, under three seconds). `_m` is the mipmap filter
+  the file that stores the texture names for it (`sb4_assets::textures::textures_and_filters_in`),
+  not whether smaller levels are stored: some models store them and sample the largest alone,
+  and a texture that different files sample differently is written under both names. Of 322
+  textures a run into Yoshi Star Galaxy dumped, the 315 that are in the game's files all have
+  the export's name; the other seven are made at run time. It refuses a folder inside a git
+  repository that is not ignored there: the pictures are game data.
+- **Checked in the game** with a pack made by hand from dumped textures (Mario's cap at 4x, his
+  body at 2x, interface icons at 3x, 4x and 2x by 4x, a rock as a one-level DXT5 DDS, walls
+  whose every level is painted a colour of its own through `_mip<n>` files, a file that is not
+  a picture, and a magenta picture for a painted-level grass that must not show), with the
+  built pack on and off: the pictures show, the rest keeps the built pack's copies or the
+  originals, the grass keeps its own, and the walls show the same level's colour whether the
+  pack's picture is 1x, 2x or 4x.
+
 ## Launcher contract
 
 The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\settings.toml`):
@@ -485,7 +577,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
-  (`performance_overlay`: off / on / dev, see "Performance overlay"). There is no graphics API
+  (`performance_overlay`: off / on / dev, see "Performance overlay"); HD textures on/off, a
+  texture pack of the player's own (`texture_pack`, `texture_pack_folder`) and dumping textures
+  (`dump_textures`), see "Texture packs and texture dumping". There is no graphics API
   choice: the PC build renders with Vulkan only.
 - **Audio**: master, music, and effects volume; output device. The game applies all four: the
   master volume and the device at its sound output, the music and the effects volume inside
@@ -587,7 +681,9 @@ overrides.
   and refresh rate (the window and its display mode are made once), aspect ratio (the game
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
-  count), HD textures (the pack is found and its keys handed to the texture cache at start).
+  count), HD textures (the pack is found and its keys handed to the texture cache at start),
+  the player's own texture pack and its folder (read once at the start; the folder is chosen
+  in the launcher, whose folder dialog the game does not have) and dumping textures.
   The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left

@@ -149,8 +149,11 @@ pub struct Room {
 impl Room {
     /// A room showing `theme`, read from the game's `files` folder; with `hd_keys`, the HD
     /// pack's textures where it has them. It is empty (black) until the theme has been read.
-    pub fn new(files: PathBuf, theme: VrTheme, hd_keys: Option<Arc<HashSet<u64>>>) -> Room {
+    /// With `texture_pack`, the player's own texture pack too: its pictures come before the HD
+    /// pack's copies, as in the game.
+    pub fn new(files: PathBuf, theme: VrTheme, hd_keys: Option<Arc<HashSet<u64>>>, texture_pack: Option<Arc<sb4_hd::community::Pack>>) -> Room {
         let mut stream = CommandStream::new();
+        stream.set_community_pack(texture_pack);
         let (tx, frames) = channel();
         stream.set_sink(Box::new(move |frame| {
             let _ = tx.send(frame);
@@ -1015,7 +1018,7 @@ mod tests {
                 assert!(routes > 4, "{}: {routes} route pieces", theme.label());
             }
 
-            let mut room = Room::new(files.clone(), theme, None);
+            let mut room = Room::new(files.clone(), theme, None, None);
             let started = Instant::now();
             while room.placed.is_none() {
                 assert!(started.elapsed().as_secs() < 30, "{}: not read in time", theme.label());
@@ -1514,7 +1517,7 @@ mod tests {
     #[test]
     fn skinned_models_get_their_normals_posed_in_the_rooms_memory() {
         let Some(files) = game_files() else { return };
-        let mut room = Room::new(files, VrTheme::Starship, None);
+        let mut room = Room::new(files, VrTheme::Starship, None, None);
         let started = Instant::now();
         while room.placed.is_none() {
             assert!(started.elapsed().as_secs() < 30, "not read in time");
@@ -1659,7 +1662,7 @@ mod tests {
     #[test]
     fn flicking_through_the_themes_reads_one_at_a_time_and_ends_on_the_last() {
         let Some(files) = game_files() else { return };
-        let mut room = Room::new(files, VrTheme::World1, None);
+        let mut room = Room::new(files, VrTheme::World1, None, None);
         let mut reads = 1;
         for theme in [VrTheme::World2, VrTheme::World3, VrTheme::Starship, VrTheme::World5] {
             room.set_theme(theme);
