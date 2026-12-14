@@ -456,7 +456,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
             progress.steps = 8;
             Status::Updating { progress, started: Instant::now() - Duration::from_secs(437) }
         }
-        "done" => Status::Done(Done { from: "1a2b3c4".into(), to: "f".repeat(40), label: "v1.1.0".into(), seconds: 742 }),
+        "done" => Status::Done(Done { from: "1a2b3c4".into(), to: "f".repeat(40), label: "v1.1.0".into(), seconds: 742, note: None }),
         "failed" => Status::Failed(Failure {
             error: UpdateError::Build { step: "Building the game".into(), last: "could not compile `sb4-game` (bin \"sb4-game\") due to 2 previous errors".into() },
             back: Back::Done,
@@ -543,6 +543,7 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     match result {
         Ok(done) => {
             println!("Updated to {} in {}. Restart the launcher.", done.label, logic::duration_words(done.seconds));
+            done.note.iter().for_each(|note| println!("{note}"));
             0
         }
         Err(failure) => {

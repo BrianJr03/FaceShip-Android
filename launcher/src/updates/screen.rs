@@ -265,6 +265,9 @@ impl State {
                     }
                     None => wrapped(ui, cx, rows, "Restart the launcher to use the new version.", color::TEXT),
                 }
+                if let Some(note) = &done.note {
+                    wrapped(ui, cx, rows, note, color::ORANGE_DEEP);
+                }
             }
             Status::Failed(failure) => {
                 wrapped(ui, cx, rows, &failure.error.plain(), color::BAD);

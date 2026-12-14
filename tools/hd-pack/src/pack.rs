@@ -134,11 +134,13 @@ pub enum Made {
     Smooth,
     /// No copy: it would show nothing the original drawn larger does not.
     Same,
+    /// No copy: the review's list says to leave it.
+    Left,
 }
 
 impl Made {
     fn parse(word: &str) -> Option<Made> {
-        [Made::Network, Made::Gentle, Made::Smooth, Made::Same].into_iter().find(|m| format!("{m:?}") == word)
+        [Made::Network, Made::Gentle, Made::Smooth, Made::Same, Made::Left].into_iter().find(|m| format!("{m:?}") == word)
     }
 
     /// The way to make a copy that comes out like this one.
@@ -146,7 +148,7 @@ impl Made {
         match self {
             Made::Network => upscale::Make::Network,
             Made::Gentle => upscale::Make::Gentle,
-            Made::Smooth | Made::Same => upscale::Make::Smooth,
+            Made::Smooth | Made::Same | Made::Left => upscale::Make::Smooth,
         }
     }
 }
@@ -515,8 +517,10 @@ fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) 
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("dds.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    // On a full disk, say: what was written of it would only take up more of it.
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Clears a pack folder that was built with another model, layout or fidelity pass, and stamps it
@@ -687,12 +691,11 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
                     let marker = left_out_marker(pack, f.key);
                     std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
                     summary.left += 1;
-                    // That its copy would show nothing new is recorded, so that a change of the list
-                    // does not make the texture again for ever.
-                    if let Some((_, made)) = other {
-                        use std::io::Write;
-                        writeln!(made_log, "{:016x} {made:?}", f.key).map_err(|e| format!("{}: {e}", made_path.display()))?;
-                    }
+                    // Why it has none is recorded: one whose copy would show nothing new is not to
+                    // be made again for ever, and one the list leaves is, once it is off the list.
+                    let made = other.map_or(Made::Left, |(_, made)| made);
+                    use std::io::Write;
+                    writeln!(made_log, "{:016x} {made:?}", f.key).map_err(|e| format!("{}: {e}", made_path.display()))?;
                 }
             }
         }
@@ -873,15 +876,17 @@ mod tests {
             1 | 9 => Some(Action::Leave),
             2 | 5 | 8 => Some(Action::Smooth),
             3 | 7 | 10 => Some(Action::Gentle),
+            // 12 was left by the list and is off it now; 13 was and still is.
+            13 => Some(Action::Leave),
             _ => None,
         };
-        let textures: Vec<Found> = (1..=11).map(|k| found(k, &format!("T{k}x"))).collect();
-        let made = "0000000000000002 Network\n0000000000000003 Smooth\n0000000000000004 Smooth\n0000000000000007 Same\n000000000000000a Gentle\n000000000000000b Gentle\n";
+        let textures: Vec<Found> = (1..=13).map(|k| found(k, &format!("T{k}x"))).collect();
+        let made = "0000000000000002 Network\n0000000000000003 Smooth\n0000000000000004 Smooth\n0000000000000007 Same\n000000000000000a Gentle\n000000000000000b Gentle\n000000000000000c Left\n000000000000000d Left\n";
         std::fs::write(pack.join(MADE), made).unwrap();
         for k in [1, 2, 3, 4, 5, 6] {
             std::fs::write(copy(k), b"x").unwrap();
         }
-        for k in [7, 8, 9, 10, 11] {
+        for k in [7, 8, 9, 10, 11, 12, 13] {
             std::fs::write(marker(k), b"").unwrap();
         }
         // The copy of 1 is no longer wanted; 2's was made less gently than listed, and so was 5's
@@ -894,7 +899,7 @@ mod tests {
             let made = read_made(pack);
             textures.iter().filter_map(|f| stale_one(f.key, ways[&f.key], &made, pack).map(|fix| (f.key, fix))).collect()
         };
-        assert_eq!(changes(&pack), [(1, Fix::Leave), (2, Fix::Again), (5, Fix::Again), (8, Fix::Again), (10, Fix::Again), (11, Fix::Again)]);
+        assert_eq!(changes(&pack), [(1, Fix::Leave), (2, Fix::Again), (5, Fix::Again), (8, Fix::Again), (10, Fix::Again), (11, Fix::Again), (12, Fix::Again)]);
         std::fs::write(file_for(&pack, sb4_hd::painted_key(1)), b"x").unwrap();
         fix(&pack, &changes(&pack)).unwrap();
         assert!(!copy(1).exists() && !file_for(&pack, sb4_hd::painted_key(1)).exists() && marker(1).exists(), "kept as the original");

@@ -358,6 +358,8 @@ pub struct Done {
     /// The release, or the short commit.
     pub label: String,
     pub seconds: u64,
+    /// What the build could not do, though the rest of it went through: the HD texture pack.
+    pub note: Option<String>,
 }
 
 /// Whether what was there before is back.
@@ -397,6 +399,7 @@ fn run_command(
     progress: &mut Progress,
     report: &mut dyn FnMut(&Progress),
     meanwhile: &mut dyn FnMut(&mut Log),
+    note: &mut Option<String>,
 ) -> Result<(i32, String), UpdateError> {
     let mut process = Command::new(&command.program);
     process.args(&command.args).current_dir(&command.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -457,6 +460,11 @@ fn run_command(
                 {
                     last_error = text.clone();
                 }
+                if let BuildLine::News(text) = &parsed
+                    && text.starts_with("The HD texture pack is not finished")
+                {
+                    *note = Some(text.clone());
+                }
                 progress.feed(&parsed);
                 if parsed != BuildLine::Blank {
                     report(progress);
@@ -510,7 +518,7 @@ fn apply(
     log: &mut Log,
     progress: &mut Progress,
     report: &mut dyn FnMut(&Progress),
-) -> Result<(), UpdateError> {
+) -> Result<Option<String>, UpdateError> {
     // The running program (and a running game) holds its file: Windows lets it be renamed but not
     // written over, so a new one is linked into the place it leaves.
     let moved = logic::put_aside(&plan.programs, plan.in_use).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}. Nothing was changed.")))?;
@@ -526,7 +534,8 @@ fn apply(
     // The game's program files, which are moved aside too when the game is started meanwhile, from
     // the old program: else the new one could not be put in its place.
     let of_the_game: Vec<&PathBuf> = plan.programs.iter().filter(|p| plan.game.parent().is_some_and(|dir| p.starts_with(dir))).collect();
-    let mut playing = (plan.running)(&plan.game);
+    // (One that ran before is aside already, and the copy in its place is not in use.)
+    let mut playing = false;
     let mut meanwhile = |log: &mut Log| {
         let runs = (plan.running)(&plan.game);
         if runs && !playing {
@@ -539,19 +548,20 @@ fn apply(
         playing = runs;
     };
     let job = Job::new();
+    let mut note = None;
     for command in &plan.commands {
         if let Some((number, what)) = &command.step {
             progress.at(*number, what);
             report(progress);
         }
         log.line(&format!("$ {} {}", command.program.display(), command.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")));
-        let (code, last) = run_command(command, job.as_ref(), log, progress, report, &mut meanwhile)?;
+        let (code, last) = run_command(command, job.as_ref(), log, progress, report, &mut meanwhile, &mut note)?;
         log.line(&format!("exit code {code}"));
         if code != 0 {
             return Err(UpdateError::Build { step: progress.what.clone(), last: short_line(&last) });
         }
     }
-    Ok(())
+    Ok(note)
 }
 
 /// Installs the new version, step by step, stopping at the first failure and going back to the
@@ -583,6 +593,9 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
     }
     git::refuse_unsafe(&git, plan.resume.is_some()).map_err(plain_failure)?;
     let asides = match &plan.resume {
+        // A state that does not say (of a launcher from before it did, or ended just then) has
+        // them beside the programs.
+        Some(saved) if saved.asides.is_empty() => logic::find_aside(&Plan::program_dirs(&plan.checkout)),
         Some(saved) => saved.asides.clone(),
         // Old programs of an update that went through are no way back from this one.
         None => {
@@ -595,11 +608,11 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
     log.line(&format!("update from {from} to {target} {tag}"));
 
     match apply(plan, &git, &target, &mut saved, &mut log, &mut progress, report) {
-        Ok(()) => {
+        Ok(note) => {
             logic::discard(&saved.asides);
             let _ = std::fs::remove_file(&plan.files.state);
             let label = if tag.is_empty() { target.chars().take(7).collect() } else { tag };
-            Ok(Done { from: from.chars().take(7).collect(), to: target, label, seconds: started.elapsed().as_secs() })
+            Ok(Done { from: from.chars().take(7).collect(), to: target, label, seconds: started.elapsed().as_secs(), note })
         }
         Err(error) => {
             log.line(&format!("failed: {}", error.plain()));
@@ -949,6 +962,36 @@ mod tests {
         assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
         assert_eq!(head(&f), first);
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+    }
+
+    #[test]
+    fn going_on_from_a_state_that_names_no_programs_finds_them_beside_the_new_ones() {
+        let (f, first, second) = two_releases("resume-old-state");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
+        git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
+        let release = f.clone.join("target").join("release");
+        std::fs::create_dir_all(&release).unwrap();
+        let program = release.join("sb4-launcher.exe");
+        std::fs::write(release.join("sb4-launcher.exe.old"), "old program").unwrap();
+        std::fs::write(&program, "new program").unwrap();
+        let mut plan = plan(&f, fake_build(&f.root, "bad", 3, Some(&program)), vec![program.clone()]);
+        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: vec![] });
+        assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+    }
+
+    #[test]
+    fn a_build_without_its_hd_pack_is_an_update_that_says_so() {
+        let (f, _, second) = two_releases("no-pack");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let script = f.root.join(if cfg!(windows) { "nopack.cmd" } else { "nopack.sh" });
+        let line = "The HD texture pack is not finished: run `sb4 hd-pack`";
+        std::fs::write(&script, if cfg!(windows) { format!("@echo off\r\necho {line}\r\n") } else { format!("echo '{line}'\n") }).unwrap();
+        let mut build = fake_build(&f.root, "unused2", 0, None);
+        *build.args.last_mut().unwrap() = script.into_os_string();
+        let done = run_update(&plan(&f, build, vec![]), &mut |_| {}).unwrap();
+        assert_eq!((head(&f), done.note.as_deref()), (second, Some(line)));
     }
 
     #[test]

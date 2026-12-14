@@ -202,8 +202,15 @@ impl Mixer {
     }
 }
 
-/// Seconds between two looks for a sound device while none is playing.
+/// Seconds between two looks for a sound device while none is playing, and between two at
+/// whether the sound belongs on another one.
 const RETRY_SECONDS: f64 = 3.0;
+
+/// The sound devices there are, by name, and the system's default one.
+struct Devices {
+    default: Option<String>,
+    all: Vec<String>,
+}
 
 /// The launcher's audio output.
 pub struct Audio {
@@ -218,6 +225,13 @@ pub struct Audio {
     gone: Arc<AtomicBool>,
     /// When a device was last looked for again because none is playing.
     retried: f64,
+    /// The name of the device in use, and whether the one asked for is there but would not take
+    /// the sound.
+    playing: String,
+    refused: bool,
+    /// A look at which devices there are, on a thread, and when the last was begun.
+    look: Option<Receiver<Devices>>,
+    looked: f64,
     /// The device actually in use, or why there is none.
     pub status: String,
     silent: bool,
@@ -235,6 +249,10 @@ impl Audio {
             requested: device_name.to_string(),
             gone: Arc::default(),
             retried: 0.0,
+            playing: String::new(),
+            refused: false,
+            look: None,
+            looked: 0.0,
             status: "Audio is off".into(),
             silent,
         };
@@ -269,6 +287,7 @@ impl Audio {
             return;
         }
         self.requested = device_name.to_string();
+        self.refused = false;
         if !self.silent {
             self.open();
         }
@@ -282,17 +301,56 @@ impl Audio {
             self.voices = None;
             self.status = "The sound device was taken out".into();
         }
-        if self.silent || self.stream.is_some() || (now - self.retried).abs() < RETRY_SECONDS {
+        if self.silent {
             return;
         }
-        self.retried = now;
-        self.open();
+        if self.stream.is_some() {
+            self.follow(now);
+        } else if (now - self.retried).abs() >= RETRY_SECONDS {
+            self.retried = now;
+            self.open();
+        }
     }
 
+    /// Moves the sound when it belongs on another device than it plays on: the one asked for is
+    /// back, or another was made the system's default.
+    fn follow(&mut self, now: f64) {
+        if !self.requested.is_empty() && self.playing == self.requested {
+            return;
+        }
+        let Some(look) = &self.look else {
+            if (now - self.looked).abs() >= RETRY_SECONDS {
+                self.looked = now;
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let default = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+                    let _ = tx.send(Devices { default, all: Audio::output_devices() });
+                });
+                self.look = Some(rx);
+            }
+            return;
+        };
+        match look.try_recv() {
+            Ok(devices) => {
+                self.look = None;
+                let there = !self.requested.is_empty() && devices.all.contains(&self.requested);
+                // Taken out and put back, one that refused is asked again.
+                self.refused &= there;
+                let wanted = if there && !self.refused { Some(&self.requested) } else { devices.default.as_ref() };
+                if wanted.is_some_and(|name| *name != self.playing) {
+                    self.open();
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.look = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Opens the device asked for, or the system's default one where that is not there or does
+    /// not take the sound.
     fn open(&mut self) {
         self.stream = None;
         self.voices = None;
-        self.gone = Arc::default();
         let host = cpal::default_host();
         let named = if self.requested.is_empty() {
             None
@@ -301,18 +359,37 @@ impl Audio {
                 devices.find(|d| d.name().is_ok_and(|n| n == self.requested))
             })
         };
-        let fell_back = named.is_none() && !self.requested.is_empty();
-        let Some(device) = named.or_else(|| host.default_output_device()) else {
+        if let Some(device) = named {
+            match self.open_on(device) {
+                Ok(name) => {
+                    self.status = format!("Playing on {name}");
+                    return;
+                }
+                Err(why) => {
+                    eprintln!("{why}; trying the default device");
+                    self.refused = true;
+                }
+            }
+        }
+        let Some(device) = host.default_output_device() else {
             self.status = "No audio output device found".into();
             return;
         };
+        self.status = match self.open_on(device) {
+            Ok(name) if self.refused => format!("\"{}\" does not work; playing on {name}", self.requested),
+            Ok(name) if !self.requested.is_empty() => format!("\"{}\" not found; playing on {name}", self.requested),
+            Ok(name) => format!("Playing on {name}"),
+            Err(why) => why,
+        };
+    }
+
+    /// Plays on `device` from now on; its name, or why it cannot be.
+    fn open_on(&mut self, device: cpal::Device) -> Result<String, String> {
+        self.gone = Arc::default();
         let name = device.name().unwrap_or_else(|_| "Unknown device".into());
         let config = match device.default_output_config() {
             Ok(config) => config,
-            Err(e) => {
-                self.status = format!("{name}: {e}");
-                return;
-            }
+            Err(e) => return Err(format!("{name}: {e}")),
         };
         let channels = config.channels() as usize;
         let rate = config.sample_rate().0;
@@ -362,30 +439,18 @@ impl Audio {
                     None,
                 )
             }
-            other => {
-                self.status = format!("{name}: unsupported sample format {other:?}");
-                return;
-            }
+            other => return Err(format!("{name}: unsupported sample format {other:?}")),
         };
         let stream = match built {
             Ok(stream) => stream,
-            Err(e) => {
-                self.status = format!("{name}: {e}");
-                return;
-            }
+            Err(e) => return Err(format!("{name}: {e}")),
         };
-        if let Err(e) = stream.play() {
-            self.status = format!("{name}: {e}");
-            return;
-        }
+        stream.play().map_err(|e| format!("{name}: {e}"))?;
         self.stream = Some(stream);
         self.voices = Some(tx);
         self.device_rate = rate;
-        self.status = if fell_back {
-            format!("\"{}\" not found; playing on {name}", self.requested)
-        } else {
-            format!("Playing on {name}")
-        };
+        self.playing = name.clone();
+        Ok(name)
     }
 
     pub fn is_open(&self) -> bool {

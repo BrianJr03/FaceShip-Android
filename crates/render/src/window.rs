@@ -47,6 +47,9 @@ const WM_FRAMES: u32 = WM_APP + 1;
 /// Posted by [`exit`]: shut down with exit code `wparam`.
 const WM_EXIT: u32 = WM_APP + 2;
 
+/// The program around the window, for [`shutdown`], which may be called while the app is in use.
+static HOST: OnceLock<std::sync::Arc<dyn crate::MenuHost>> = OnceLock::new();
+
 struct App {
     renderer: Renderer,
     frames: Receiver<Frame>,
@@ -197,6 +200,9 @@ struct Menu {
     next_status: Instant,
     /// What the frame-rate cap is worked out from, and whether frame dumps set the pace.
     refresh_rate: Option<u32>,
+    /// The frame-rate cap (and the custom one) and vsync in effect, which the command line may
+    /// have set.
+    paced: (sb4_settings::FramerateCap, u32, bool),
     in_vr: bool,
     dumping: bool,
     /// A change not yet written to the file: the settings before it and after it. Changes
@@ -268,6 +274,7 @@ impl Menu {
             audio_status: (false, String::new()),
             next_status: now,
             refresh_rate,
+            paced: (options.settings.frame_cap, options.settings.frame_cap_custom, options.settings.vsync),
             in_vr,
             dumping: options.settings.dump.is_some(),
             unsaved: None,
@@ -441,6 +448,7 @@ impl Menu {
             renderer.set_shape(aspect, now.vsync);
         }
         if (now.framerate_cap, now.framerate_custom, now.vsync) != (was.framerate_cap, was.framerate_custom, was.vsync) {
+            self.paced = (now.framerate_cap, now.framerate_custom, now.vsync);
             pace.min_interval = frame_interval(now.framerate_cap, now.framerate_custom, now.vsync, self.refresh_rate, VSYNC_MARGIN);
         }
         // Dumped frames are the game's own, whatever the settings say.
@@ -477,6 +485,7 @@ impl Menu {
         match written {
             Ok(settings) => {
                 self.save_failed = false;
+                self.menu.set_unsaved(false);
                 // Where the file now says of VR what is in effect, there is nothing in it for
                 // the headset to follow. (If the launcher wrote other VR settings meanwhile,
                 // they are in the file still, and the headset takes them in as it would have.)
@@ -489,8 +498,8 @@ impl Menu {
             Err(e) => {
                 if !std::mem::replace(&mut self.save_failed, true) {
                     eprintln!("[menu] the settings were not saved (trying again): {e}");
-                    self.menu.not_saved();
                 }
+                self.menu.set_unsaved(true);
                 self.unsaved = Some((before, after));
                 self.next_save = Instant::now() + MENU_SAVE_AGAIN;
             }
@@ -640,11 +649,11 @@ fn shutdown(code: i32) -> ! {
     sb4_input::rumble(false);
     placement::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));
-    let host = app.as_ref().and_then(|app| app.menu.host.clone());
     // With it goes the end the game sends its frames to, so the game does not wait for a frame
-    // to be taken while it finishes what must not be cut off.
+    // to be taken while it finishes what must not be cut off. (Where drawing failed, the app is
+    // in use further up and stays.)
     drop(app);
-    if let Some(host) = host {
+    if let Some(host) = HOST.get() {
         host.before_exit();
     }
     std::process::exit(code);
@@ -1005,10 +1014,10 @@ impl App {
         }
         let was = std::mem::replace(&mut self.menu.refresh_rate, refresh_rate);
         self.renderer.set_refresh_rate(refresh_rate);
-        let graphics = &self.menu.settings.graphics;
-        let interval = |rate| frame_interval(graphics.framerate_cap, graphics.framerate_custom, graphics.vsync, rate, VSYNC_MARGIN);
-        // Only a pace that came from the monitor's rate changes with it.
-        if interval(was) != interval(refresh_rate) && self.pace.min_interval == interval(was) {
+        // (In a headset there is none: its runtime sets the pace.)
+        let (cap, custom, vsync) = self.menu.paced;
+        let interval = |rate| frame_interval(cap, custom, vsync, rate, VSYNC_MARGIN);
+        if self.pace.min_interval == interval(was) {
             self.pace.min_interval = interval(refresh_rate);
         }
     }
@@ -1079,11 +1088,13 @@ fn alt_gr_follows(hwnd: HWND) -> bool {
     let mut next: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: only looks at the next key message, which stays in the queue.
     unsafe {
+        // Before looking: that makes the next message's time the one given here.
+        let time = GetMessageTime() as u32;
         PeekMessageW(&mut next, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) != 0
             && matches!(next.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
             && (next.lParam >> 16) & 0xFF == 0x38
             && (next.lParam >> 24) & 1 != 0
-            && next.time == GetMessageTime() as u32
+            && next.time == time
     }
 }
 
@@ -1511,11 +1522,14 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 in_vr,
                 preview,
                 menu,
-                covers: (mode == WindowMode::Borderless).then(|| options.display.clone()),
+                covers: (!framed && !placement::is_fullscreen()).then(|| options.display.clone()),
             })
         });
 
         let _ = WINDOW.set((PostTarget(hwnd), std::thread::current().id()));
+        if let Some(host) = &options.menu_host {
+            let _ = HOST.set(host.0.clone());
+        }
         let target = PostTarget(hwnd);
         let mut handover = sb4_perf::Handover::default();
         let sink: FrameSink = Box::new(move |frame| {

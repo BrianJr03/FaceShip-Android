@@ -275,15 +275,9 @@ impl State {
             .unwrap_or_else(|| PathBuf::from("."));
         let game_exe = find_game_exe(&exe_dir);
         let monitors = crate::monitors::enumerate();
-        // A file from before the monitor's own id was kept gets it with the next change, or as
-        // the game is started, and the game finds this monitor again whatever its name is then.
+        // Written with the next change, or as the game is started.
         let mut settings = settings;
-        if settings.display.monitor_id.is_empty()
-            && let Some(monitor) = monitors.get(sb4_look::settings::monitor_index(&settings.display, &monitors))
-        {
-            settings.display.monitor_id = monitor.id.clone();
-            settings.display.monitor_name = monitor.device.clone();
-        }
+        sb4_look::settings::adopt_monitor(&mut settings.display, &monitors);
         let disk_modified = modified(&settings_path);
         let updates = crate::updates::Updates::new(&settings_path);
         State {

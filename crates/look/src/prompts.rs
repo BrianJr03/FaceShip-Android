@@ -675,6 +675,14 @@ fn key_label(key: Key) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// What a key says where there is room for one line: the one that tells it from the others.
+fn small_label(key: Key) -> &'static str {
+    match key_label(key) {
+        ("Num" | "Pg", Some(which)) => which,
+        (text, _) => text,
+    }
+}
+
 impl Art {
     /// Builds the art from the game's picture font and message font; with `hd`, from the HD
     /// texture pack's copies of their sheets where both fonts have them. `None` when the
@@ -954,7 +962,7 @@ impl Art {
     fn cluster(&self, keys: [Option<InputBind>; 4]) -> Bitmap {
         let small = |bind: Option<InputBind>| -> Bitmap {
             let full = match bind {
-                Some(InputBind::Key(key)) => self.key((key_label(key).0, None), self.key.art.width, 0.62),
+                Some(InputBind::Key(key)) => self.key((small_label(key), None), self.key.art.width, 0.62),
                 Some(InputBind::Mouse(button)) => self.mouse(button),
                 None => self.key.art.clone(),
             };
@@ -1473,6 +1481,14 @@ mod tests {
 
     fn solid(b: &Bitmap) -> usize {
         b.rgba.chunks_exact(4).filter(|p| p[3] >= 128).count()
+    }
+
+    #[test]
+    fn keys_drawn_small_side_by_side_are_told_apart() {
+        for keys in [[Key::Numpad8, Key::Numpad5, Key::Numpad4, Key::Numpad6], [Key::PageUp, Key::PageDown, Key::Home, Key::End], [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight]] {
+            let labels = keys.map(small_label);
+            assert!((0..4).all(|i| !labels[..i].contains(&labels[i])), "{labels:?}");
+        }
     }
 
     #[test]

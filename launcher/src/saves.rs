@@ -887,6 +887,16 @@ pub fn game_process_running(exe_name: &str) -> bool {
     !processes_named(exe_name).is_empty()
 }
 
+/// Whether `path` is the program file `exe`, or that file as an update has moved it aside
+/// (`sb4-game.exe.old`): the program goes on running from there.
+#[cfg(windows)]
+fn is_program(path: &Path, exe: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let rest = name(path).strip_prefix(&name(exe)).map(str::to_string);
+    let aside = rest.is_some_and(|rest| rest.is_empty() || rest.strip_prefix(".old").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())));
+    aside && path.parent() == exe.parent()
+}
+
 /// The process running this very program file, if there is one: a game left running by a launcher
 /// that was closed, which a second one would share its save with.
 #[cfg(windows)]
@@ -911,7 +921,7 @@ pub fn process_running(exe: &Path) -> Option<u32> {
     let wanted = fs::canonicalize(exe).ok()?;
     processes_named(&exe.file_name()?.to_string_lossy())
         .into_iter()
-        .find(|&pid| path_of(pid).and_then(|path| fs::canonicalize(path).ok()).is_some_and(|path| path == wanted))
+        .find(|&pid| path_of(pid).and_then(|path| fs::canonicalize(path).ok()).is_some_and(|path| is_program(&path, &wanted)))
 }
 
 #[cfg(not(windows))]
@@ -2087,6 +2097,18 @@ mod tests {
             fs::write(&copy, b"x").unwrap();
             assert_eq!(process_running(&copy), None);
             assert_eq!(process_running(&twin.0.join("sb4-no-such-program.exe")), None);
+            // One that an update has moved aside while it runs is still the game.
+            let exe = twin.0.join("probe.exe");
+            let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("PING.EXE");
+            fs::copy(ping, &exe).unwrap();
+            let mut child = std::process::Command::new(&exe).args(["-n", "6", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+            fs::rename(&exe, twin.0.join("probe.exe.old1")).unwrap();
+            fs::write(&exe, b"the new one").unwrap();
+            let found = process_running(&exe);
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(found, Some(child.id()));
+            assert!(!is_program(Path::new("/a/probe.exe.older"), Path::new("/a/probe.exe")) && !is_program(Path::new("/b/probe.exe"), Path::new("/a/probe.exe")));
         }
     }
     #[test]

@@ -890,6 +890,10 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
   being written is whole, `finish_saving`), title services, the disc drive (reads served from `extracted/`), the state
   manager, idle network services, and a Bluetooth adapter that answers setup and reports no
   remotes (the controller is injected above it, see phase 6).
+- **The clock**: the CPU's time base is the date to a game (ticks since 2000-01-01), and the
+  console's menu sets it before it starts one. It starts at the player's own local time
+  (`set_clock`), so a save has the date and time it was made, on the game's file select and in
+  the launcher.
 - **Boot state** (`boot.rs`): the low-memory globals IOS 56 leaves for the game, including its
   MEM2 layout (arena to 0x935E0000, IPC buffer up to 0x93600000). The game sizes its largest
   resident heap from the free MEM2, so a smaller arena makes it run out of memory as soon as it

@@ -370,6 +370,8 @@ pub struct SettingsMenu {
     keys: NavInput,
     events: Vec<egui::Event>,
     drawn: Option<Instant>,
+    /// The last try to write the settings file failed (see [`SettingsMenu::set_unsaved`]).
+    unsaved: bool,
     /// Pictures egui made or let go of, not yet handed to the renderer.
     textures: egui::TexturesDelta,
     /// The renderer is showing the screen.
@@ -401,6 +403,7 @@ impl SettingsMenu {
             keys: NavInput::default(),
             events: Vec::new(),
             drawn: None,
+            unsaved: false,
             textures: egui::TexturesDelta::default(),
             showing: false,
         };
@@ -689,14 +692,17 @@ impl SettingsMenu {
         run_egui(&self.ctx, events, &mut self.textures, self.start.elapsed().as_secs_f64(), self.max_texture_side, shape, ui)
     }
 
-    /// What was changed could not be written to the settings file (it is tried again): says so,
-    /// in place of "Saved".
-    pub fn not_saved(&mut self) {
-        self.screen.saved_at = None;
-        let time = self.start.elapsed().as_secs_f64();
-        sb4_look::page::show_toast(&mut self.screen.toast, "Couldn't save your settings. Trying again...", time);
-        // Drawn at the next step, whatever is or is not pressed.
-        self.drawn = None;
+    /// Whether what was changed could not be written to the settings file (it is tried again
+    /// every second): the screen says so in place of "Saved", for as long as it is so.
+    pub fn set_unsaved(&mut self, unsaved: bool) {
+        self.unsaved = unsaved;
+        if unsaved {
+            self.screen.saved_at = None;
+            let time = self.start.elapsed().as_secs_f64();
+            sb4_look::page::show_toast(&mut self.screen.toast, "Couldn't save your settings. Trying again...", time);
+            // Drawn at the next step, whatever is or is not pressed.
+            self.drawn = None;
+        }
     }
 
     /// Draws the screen with the presses noted since it was last drawn.
@@ -745,7 +751,7 @@ impl SettingsMenu {
         };
         self.drawn = Some(now);
         if self.settings != before {
-            self.screen.saved_at = Some(time);
+            self.screen.saved_at = (!self.unsaved).then_some(time);
             effects.push(Effect::Changed { before: Box::new(before), after: Box::new(self.settings.clone()) });
         }
         if recenter.get() {

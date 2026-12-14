@@ -8,7 +8,7 @@ use crate::mem::Mem;
 use crate::ps::{self, Ps};
 use crate::table::lookup_function;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Condition-register field bits.
@@ -77,10 +77,23 @@ fn boot_instant() -> Instant {
     *START.get_or_init(Instant::now)
 }
 
-/// Current value of the 64-bit time base.
-pub fn time_base() -> u64 {
+/// What the time base stood at when the program started.
+static CLOCK_START: AtomicU64 = AtomicU64::new(0);
+
+fn ticks_since_start() -> u64 {
     let ns = boot_instant().elapsed().as_nanos();
     (ns * TIMEBASE_HZ as u128 / 1_000_000_000) as u64
+}
+
+/// Current value of the 64-bit time base.
+pub fn time_base() -> u64 {
+    CLOCK_START.load(Ordering::Relaxed).wrapping_add(ticks_since_start())
+}
+
+/// Sets the time base to `ticks` now. To be called before guest code runs: to a game the time
+/// base is the date, and it counts on from what the console's menu left in it.
+pub fn set_time_base(ticks: u64) {
+    CLOCK_START.store(ticks.wrapping_sub(ticks_since_start()), Ordering::Relaxed);
 }
 
 #[repr(C)]

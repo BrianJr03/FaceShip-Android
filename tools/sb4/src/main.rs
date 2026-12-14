@@ -174,9 +174,19 @@ fn require_game(found: &str, what: &str) -> AnyResult<()> {
 /// by itself), when that file is there: another region's folder would fail only after a long
 /// analysis, with an error that does not say why.
 fn check_game_folder(path: &Path) -> AnyResult<()> {
-    let sys = if path.is_dir() { Some(path.join("sys")).filter(|d| d.is_dir()).unwrap_or_else(|| path.join("DATA").join("sys")) } else { path.parent().unwrap_or(path).to_path_buf() };
+    // Wherever it is beside the folder or file given: the folder with `sys` in it, a Dolphin
+    // extraction's, the `files` folder itself, or the one that holds `main.dol`.
+    let beside = path.parent().unwrap_or(path);
+    let places = [path.join("sys"), path.join("DATA").join("sys"), beside.join("sys"), path.to_path_buf(), beside.to_path_buf()];
+    let is_files = path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("files"));
+    let places = places.iter().enumerate().filter(|(i, _)| match i {
+        2 => is_files,
+        4 => !path.is_dir(),
+        _ => true,
+    });
+    let Some(boot) = places.map(|(_, dir)| dir.join("boot.bin")).find(|boot| boot.is_file()) else { return Ok(()) };
     let mut id = [0u8; 6];
-    let read = std::fs::File::open(sys.join("boot.bin")).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut id));
+    let read = std::fs::File::open(boot).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut id));
     if read.is_ok() {
         require_game(&String::from_utf8_lossy(&id), &format!("{}", path.display()))?;
     }
@@ -222,7 +232,7 @@ fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -
 }
 
 /// What `sb4 build` says of the HD texture pack when it could not be made.
-const HD_NOT_MADE: &str = "the game and launcher are built without it; run `sb4 hd-pack` to try again";
+const HD_NOT_MADE: &str = "the one from before, if there is one, stays in use; run `sb4 hd-pack` to try again";
 
 /// The note printed where the pack step failed and the build goes on.
 fn hd_note(error: &dyn Error) -> String {
@@ -626,6 +636,9 @@ mod tests {
         let said = check_game_folder(&dir).unwrap_err().to_string();
         assert!(said.contains("SB4P01") && said.contains("SB4E01"), "{said}");
         assert!(check_game_folder(&dir.join("sys").join("main.dol")).is_err(), "a main.dol given by itself");
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        assert!(check_game_folder(&dir.join("files")).is_err(), "the files folder");
+        assert!(check_game_folder(&dir.join("sys")).is_err(), "the folder main.dol is in");
         assert!(require_game("SB4E01", "x").is_ok() && require_game("RMGE01", "this disc").unwrap_err().to_string().contains("RMGE01"));
         let _ = std::fs::remove_dir_all(&dir);
     }

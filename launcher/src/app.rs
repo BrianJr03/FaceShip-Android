@@ -175,13 +175,18 @@ fn start_size(room: Option<(f32, f32)>) -> ((f32, f32), (f32, f32)) {
 /// The room on the primary monitor without the taskbar, in points.
 #[cfg(windows)]
 fn desktop_size() -> Option<(f32, f32)> {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
     let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: the call fills in the RECT it is given; both measures are in the same pixels,
-    // whether or not this program already handles the screen's scaling itself.
-    let (ok, dpi) = unsafe { (SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0), GetDpiForSystem()) };
+    let (mut dpi, mut dpi_y) = (96, 96);
+    // SAFETY: each call fills in what it is given. The monitor is asked for its scaling: the
+    // system's own is the one it had when the player signed in.
+    let ok = unsafe {
+        GetDpiForMonitor(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0)
+    };
     let points = |pixels: i32| pixels as f32 * 96.0 / dpi.max(96) as f32;
     let size = (points(area.right - area.left), points(area.bottom - area.top));
     (ok != 0 && size.0 >= 320.0 && size.1 >= 240.0).then_some(size)
@@ -276,8 +281,10 @@ pub struct LauncherApp {
     look_job: Option<Receiver<ThemeAssets>>,
     /// A music track being decoded on a worker thread.
     music_job: Option<Receiver<Option<Music>>>,
-    /// Length of the music playing, in seconds, for shuffling.
+    /// Length of the music playing, in seconds, for shuffling; and when another may be picked,
+    /// after one that could not be read.
     music_seconds: f32,
+    next_shuffle: f64,
     /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
     frame: u64,
@@ -337,6 +344,7 @@ impl LauncherApp {
             look_job: None,
             music_job: None,
             music_seconds,
+            next_shuffle: 0.0,
             child: None,
             frame: 0,
             next_check: 0.0,
@@ -448,6 +456,7 @@ impl LauncherApp {
             && self.music_job.is_none()
             && self.state.want_track.is_none()
             && self.music_seconds > 0.0
+            && now >= self.next_shuffle
             && self.audio.music_seconds_played() >= self.music_seconds as f64
         {
             self.state.want_track = self.shuffle_pick();
@@ -463,6 +472,8 @@ impl LauncherApp {
                         self.music_seconds = music.seconds();
                         self.audio.set_music(Some(music));
                     } else {
+                        // Shuffling, another is picked, but not at once: they may all be like it.
+                        self.next_shuffle = now + 10.0;
                         self.state
                             .show_toast("That music could not be read from your game files", now);
                     }

@@ -414,8 +414,9 @@ fn message_lines(cx: &Cx, screen: Rect, lines: &[String]) -> Vec<String> {
             continue;
         }
         if parts.len() > 4 {
-            parts.truncate(4);
-            parts[3].push_str("...");
+            // The last line shows how it goes on and how it ends.
+            let rest = parts.split_off(3).join(" ");
+            parts.push(cx.theme.fit(Face::Body, &rest, size, room));
         }
         broken.extend(parts);
     }
@@ -513,6 +514,17 @@ pub fn use_desktop_resolution(display: &mut DisplaySettings, monitors: &[Monitor
     display.width = monitor.current.width;
     display.height = monitor.current.height;
     display.refresh_rate = 0;
+}
+
+/// Gives settings from before the monitor's own id was kept the id of the monitor they mean, so
+/// that it is found again whatever its name is then. Not while it is not there: what the
+/// settings say of it is all there is to know it by when it is back.
+pub fn adopt_monitor(display: &mut DisplaySettings, monitors: &[Monitor]) {
+    let Some(monitor) = monitors.get(monitor_index(display, monitors)) else { return };
+    if display.monitor_id.is_empty() && (display.monitor == 0 || monitor.device == display.monitor_name) {
+        display.monitor_id = monitor.id.clone();
+        display.monitor_name = monitor.device.clone();
+    }
 }
 
 /// Index of the monitor the settings point at (see [`DisplaySettings::choose_monitor`]).
@@ -1953,6 +1965,28 @@ mod tests {
             // Resume, the five pages and Quit Game fit above the footer.
             assert!(l.menu.top() + 7.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
         }
+    }
+
+    #[test]
+    fn an_older_files_monitor_is_known_by_its_id_once_it_is_seen() {
+        let monitor = |device: &str, id: &str| {
+            let current = crate::monitors::Mode { width: 1920, height: 1080, refresh: 60 };
+            Monitor { device: device.into(), id: id.into(), label: id.into(), primary: id == "wide", current, modes: vec![current] }
+        };
+        let both = [monitor("D2", "wide"), monitor("D1", "upright")];
+        let older = |place, name: &str| DisplaySettings { monitor: place, monitor_name: name.into(), ..Default::default() };
+        let adopted = |mut display: DisplaySettings, monitors: &[Monitor]| {
+            adopt_monitor(&mut display, monitors);
+            (display.monitor_id, display.monitor_name)
+        };
+        // The primary one was chosen, by a name that is another's now.
+        assert_eq!(adopted(older(0, "D1"), &both), ("wide".into(), "D2".into()));
+        assert_eq!(adopted(older(1, "D1"), &both), ("upright".into(), "D1".into()));
+        // The second one, which is not connected today: kept as it is for when it is back.
+        assert_eq!(adopted(older(1, "D1"), &both[..1]), (String::new(), "D1".into()));
+        // One already known is left alone.
+        let known = DisplaySettings { monitor_id: "upright".into(), ..older(0, "old") };
+        assert_eq!(adopted(known, &both), ("upright".into(), "old".into()));
     }
 
     #[test]

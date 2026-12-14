@@ -206,6 +206,7 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
         std::process::exit(101);
     }));
 
+    set_clock();
     raise_timer_resolution();
     let first = Instant::now() + bus::FIELD_PERIOD;
     set_next_field(first);
@@ -229,6 +230,12 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
         })
         .expect("spawn timer thread");
     Ok(())
+}
+
+/// Sets the console's clock to the player's own, as the console's menu does before it starts a
+/// game. Call before guest code runs.
+pub fn set_clock() {
+    sb4_runtime::cpu::set_time_base(u64::from(exi::console_seconds()) * TIMEBASE_HZ);
 }
 
 /// Asks the running guest thread to print its state at its next poll point, then calls the

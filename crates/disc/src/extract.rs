@@ -61,6 +61,11 @@ pub fn extract_partition(
     fs::create_dir_all(&sys)?;
     fs::create_dir_all(&files)?;
 
+    // One from an extraction before this one would make a folder broken off now pass for whole.
+    match fs::remove_file(sys.join("main.dol")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let mut buf = vec![0u8; 1 << 20];
     let mut summary = ExtractSummary::default();
 
@@ -86,9 +91,11 @@ pub fn extract_partition(
         summary.files += 1;
         summary.bytes += file.size as u64;
     }
-    // Last: the folder passes for a complete one as soon as `sys/main.dol` is there, so an
-    // extraction that stops half-way must not have written it.
-    copy_range(part, boot.dol_offset, dol_len, &sys.join("main.dol"), &mut buf)?;
+    // Last, and whole or not at all: the folder passes for a complete one as soon as
+    // `sys/main.dol` is there, so an extraction that stops half-way must not have written it.
+    let (dol, dol_part) = (sys.join("main.dol"), sys.join("main.dol.part"));
+    copy_range(part, boot.dol_offset, dol_len, &dol_part, &mut buf)?;
+    fs::rename(&dol_part, &dol)?;
     Ok(summary)
 }
 
