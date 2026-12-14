@@ -1645,6 +1645,11 @@ pub fn menu_place(tabs: &[Tab], tab: Tab, in_game: bool) -> Option<usize> {
     tabs.iter().position(|t| *t == tab).map(|at| at + usize::from(in_game))
 }
 
+/// The settings screen's menu, among egui's things.
+pub fn menu_id() -> Id {
+    Id::new("settings_menu")
+}
+
 /// How the player leaves the settings screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leave {
@@ -1698,7 +1703,7 @@ pub fn settings_screen(
     let picked = widgets::menu(
         ui,
         cx,
-        Id::new("settings_menu"),
+        menu_id(),
         l.menu.left(),
         l.menu.top(),
         l.menu.width(),

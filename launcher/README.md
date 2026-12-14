@@ -16,7 +16,8 @@ the blue of the sky.
 
 Below it, the game's logo sits top left. A large menu in white lettering runs down the left:
 the game's white select button, with its cyan glow round it, sits under the item the pointer
-is on, or, with the pointer elsewhere, the item the keys or a click last chose. On Settings
+is on, or was last on: it stays there when the pointer leaves the menu, and the keys go on from
+it. A screen that opens has it on the item chosen there last. On Settings
 the open page's name stays gold while the button is on another item, and pointing at an item
 does not turn the page: the keys or a click do. Game Files, Settings and Music open in a panel
 to the right. Key hints along the bottom are the game's own button pictures. Home has no

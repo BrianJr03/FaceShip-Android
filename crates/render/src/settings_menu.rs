@@ -479,6 +479,7 @@ impl SettingsMenu {
 
     fn open_on(&mut self, current: &Settings) {
         self.open = true;
+        sb4_look::ui::widgets::menu_opens(&self.ctx, settings::menu_id());
         self.settings = current.clone();
         let tabs = self.tabs();
         let screen = &mut self.screen;
@@ -1492,8 +1493,15 @@ mod tests {
         for audio in [item(3), [item(3)[0] + 4.0, item(3)[1]], [l.panel.center().x, l.panel.top() + 8.0], [l.panel.center().x, 715.0]] {
             point(&mut menu, Pointer::Moved(audio));
         }
-        assert_eq!(sb4_look::ui::widgets::menu_bar(&menu.ctx, Id::new("settings_menu")), Some(3), "still on Audio");
+        let bar = |menu: &SettingsMenu| sb4_look::ui::widgets::menu_bar(&menu.ctx, settings::menu_id());
+        assert_eq!(bar(&menu), Some(3), "still on Audio");
         assert_eq!(menu.screen.tab, Tab::Display);
+        // Closed and opened again, it is on the open page, and Select takes that.
+        menu.toggle(&current);
+        point(&mut menu, Pointer::Moved([1270.0, 715.0]));
+        menu.toggle(&current);
+        point(&mut menu, Pointer::Moved([1270.0, 716.0]));
+        assert_eq!((bar(&menu), menu.screen.cursor, menu.screen.tab), (None, 1, Tab::Display));
         for down in [true, false] {
             point(&mut menu, Pointer::Button { at: item(0), button: egui::PointerButton::Primary, down });
         }

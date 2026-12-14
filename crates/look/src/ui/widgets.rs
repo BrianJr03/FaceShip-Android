@@ -267,8 +267,16 @@ struct Bar {
     on: Option<usize>,
     /// The cursor then: moved by anything else since, the bar goes with it.
     cursor: usize,
+    /// How many items there were: an item that comes or goes moves the others along.
+    items: usize,
     /// When the menu was last drawn: one that was away starts on its cursor again.
     pass: u64,
+}
+
+/// Menu `id` is opened again, where nothing was drawn while it was away: its bar starts on the
+/// cursor, as that of a menu another screen took the place of does by itself.
+pub fn menu_opens(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Bar>(id.with("bar")));
 }
 
 /// The item of menu `id` the bar is on, if the pointer left it somewhere other than the cursor.
@@ -307,7 +315,7 @@ pub fn menu(
     let last = ui.ctx().data(|d| d.get_temp::<Bar>(bar_id)).filter(|bar| pass <= bar.pass + 1);
     let opened = last.is_none();
     let mut rests = last
-        .filter(|bar| bar.cursor == *cursor)
+        .filter(|bar| bar.cursor == *cursor && bar.items == items.len())
         .and_then(|bar| bar.on)
         .filter(|&i| items.get(i).is_some_and(|item| item.enabled));
     // The keys go on from where the bar is seen to be.
@@ -379,7 +387,7 @@ pub fn menu(
         rests = hovered;
     }
     let shown = rests.unwrap_or(*cursor);
-    ui.ctx().data_mut(|d| d.insert_temp(bar_id, Bar { on: rests, cursor: *cursor, pass }));
+    ui.ctx().data_mut(|d| d.insert_temp(bar_id, Bar { on: rests, cursor: *cursor, items: items.len(), pass }));
     // A tick each time the pointer brings the bar to another item.
     let shown_id = id.with("shown");
     let before = ui.ctx().data(|d| d.get_temp::<usize>(shown_id));

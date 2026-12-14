@@ -938,6 +938,14 @@ fn a_menus_bar_stays_where_the_pointer_left_it() {
     h.key(Key::Escape);
     assert!(h.state.want_quit);
     h.state.want_quit = false;
+    // With the pointer only resting on Quit, the first Escape goes there and the second quits.
+    h.hover(item(0));
+    h.hover(item(5));
+    h.key(Key::Escape);
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    h.key(Key::Escape);
+    assert!(h.state.want_quit);
+    h.state.want_quit = false;
 
     // A screen left and opened again has its bar on its cursor, not where the pointer was.
     h.click(item(3));
