@@ -591,8 +591,10 @@ struct Sound {
     recorded: Option<Mutex<Vec<OneShot>>>,
     /// The run plays no sound at all (muted, windowless or scripted).
     silent: bool,
-    /// Whether sound is playing, and what to say about it, as the launcher's Audio page says it.
+    /// Whether sound is playing, and what to say about it, as the launcher's Audio page says it;
+    /// and the device that was said of.
     status: Mutex<(bool, String)>,
+    said_of: Mutex<String>,
     /// A thread is moving the sound to the device wanted.
     moving: AtomicBool,
     /// `--dump-audio`'s second file: what the game sent to the Wii Remote's speaker.
@@ -800,12 +802,12 @@ impl sb4_render::MenuHost for MenuHost {
     fn audio_status(&self) -> (bool, String) {
         // The sound moves by itself when the system's default changes or a device goes.
         let device = self.sound.output.lock().unwrap().as_ref().map(|output| output.device());
+        let wanted = self.sound.wanted.lock().unwrap().device.clone();
         let mut said = self.sound.status.lock().unwrap();
-        if let Some(device) = device
-            && said.0
-            && !said.1.contains(&device)
-        {
-            said.1 = Sound::playing_on(&device, &self.sound.wanted.lock().unwrap().device);
+        let mut said_of = self.sound.said_of.lock().unwrap();
+        if let Some(device) = device.filter(|device| *device != *said_of) {
+            *said = (true, Sound::playing_on(&device, &wanted));
+            *said_of = device;
         }
         said.clone()
     }
@@ -857,6 +859,7 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         recorded: wav.as_ref().map(|_| Mutex::new(Vec::new())),
         silent,
         status: Mutex::new(status),
+        said_of: Mutex::default(),
         moving: AtomicBool::new(false),
         speaker_dump: Mutex::new(speaker_dump),
     });
@@ -1040,7 +1043,7 @@ fn main() -> ExitCode {
 
     // The picture's shape: `--aspect`, else the settings' choice; "auto" takes the window's.
     // (In a VR headset the game keeps its own 16:9: the window decides that once one is found.)
-    let fixed_aspect = options.aspect.or(match settings.display.aspect_ratio {
+    let fixed_aspect = options.aspect.map(|aspect| aspect.max(widescreen::NATIVE_ASPECT)).or(match settings.display.aspect_ratio {
         sb4_settings::AspectRatio::Auto => None,
         _ => Some(f64::from(settings.display.aspect(1, 1))),
     });

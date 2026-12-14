@@ -494,8 +494,10 @@ pub struct Renderer {
     surface_lost: bool,
     /// Since when the window cannot be drawn to, and when it was last tried.
     no_display: Option<(Instant, Instant)>,
-    /// Render targets of so many pixels did not fit on the card.
-    too_many_pixels: u64,
+    /// The size of the render target last asked for: the one there is may be smaller, where the
+    /// card has no room for it. And whether there is none any more (the game is about to end).
+    efb_asked: vk::Extent2D,
+    efb_gone: bool,
     /// Whether there is room for more HD textures, and when that was looked at.
     hd_room: (bool, Instant),
     window: (u32, u32),
@@ -854,22 +856,16 @@ const SHARES: [f32; 6] = [1.0, 0.8, 0.6, 0.45, 0.3, 0.2];
 
 /// The render target for a picture `width`×`height` on screen at `scale` times that size, with
 /// its scale (see [`efb_scale`]); where the card has no room for it, the largest of some smaller
-/// ones that fits, for the game to go on with. Those of `too_many` pixels and more are not tried:
-/// so many did not fit before. What did not fit this time is noted there.
-fn create_efb_that_fits(gpu: &Gpu, alloc: &mut Allocator, (width, height): (u32, u32), scale: f32, samples: vk::SampleCountFlags, too_many: &mut u64) -> Result<([f32; 2], Efb)> {
+/// ones that fits, for the game to go on with.
+fn create_efb_that_fits(gpu: &Gpu, alloc: &mut Allocator, (width, height): (u32, u32), scale: f32, samples: vk::SampleCountFlags) -> Result<([f32; 2], Efb)> {
     let mut why = "no room for the picture on the graphics card".to_string();
     for share in SHARES {
         let scale = efb_scale(width, height, scale * share, gpu.limits.max_image_dimension2_d);
         let extent = efb_extent(scale);
-        let pixels = u64::from(extent.width) * u64::from(extent.height);
-        if pixels >= *too_many {
-            continue;
-        }
         match create_efb(gpu, alloc, extent, samples) {
             Ok(efb) => return Ok((scale, efb)),
             Err(e) => {
                 eprintln!("[render] the card has no room for an internal resolution of {}x{} with {} samples ({e}); trying a lower one", extent.width, extent.height, samples.as_raw());
-                *too_many = pixels;
                 why = e.to_string();
             }
         }
@@ -1054,9 +1050,9 @@ impl Renderer {
 
         let (x0, y0, x1, y1) = letterbox(size.0, size.1, settings.aspect);
         let samples = sample_count(settings.msaa, &gpu.limits);
-        let mut too_many_pixels = u64::MAX;
         let picture = ((x1 - x0) as u32, (y1 - y0) as u32);
-        let (efb_scale, (efb_color, efb_depth, efb_resolved)) = create_efb_that_fits(&gpu, &mut alloc, picture, settings.scale, samples, &mut too_many_pixels)?;
+        let (efb_scale, (efb_color, efb_depth, efb_resolved)) = create_efb_that_fits(&gpu, &mut alloc, picture, settings.scale, samples)?;
+        let efb_asked = efb_extent(crate::renderer::efb_scale(picture.0, picture.1, settings.scale, gpu.limits.max_image_dimension2_d));
         let white = gpu.create_image(
             &mut alloc,
             COLOR_FORMAT,
@@ -1174,7 +1170,8 @@ impl Renderer {
             alloc,
             surface_lost: false,
             no_display: None,
-            too_many_pixels,
+            efb_asked,
+            efb_gone: false,
             hd_room: (true, Instant::now()),
             swapchain,
             window: size,
@@ -1341,27 +1338,41 @@ impl Renderer {
         let internal = if self.picture_size.is_some() { 1.0 } else { self.settings.scale };
         let scale = efb_scale(width, height, internal, self.gpu.limits.max_image_dimension2_d);
         let extent = efb_extent(scale);
-        if extent == self.efb_extent() {
-            self.efb_scale = scale;
+        if extent == self.efb_asked {
+            // The one there is was made for this, at its size or, for want of room, a smaller one.
+            if extent == self.efb_extent() {
+                self.efb_scale = scale;
+            }
             return Ok(());
         }
-        let (scale, (color, depth, resolved)) =
-            match create_efb_that_fits(&self.gpu, &mut self.alloc, (width, height), internal, self.samples, &mut self.too_many_pixels) {
-                Ok(made) => made,
-                // Better the picture as it was, stretched, than none.
-                Err(e) => {
-                    eprintln!("[render] the internal resolution stays as it was: {e}");
-                    return Ok(());
-                }
-            };
         let d = self.gpu.device.clone();
-        Self::one_off(&self.gpu, self.setup_cmd, |cmd| Self::record_ready_efb(&d, cmd, &color, &depth))?;
-        let old = [std::mem::replace(&mut self.efb_color, color), std::mem::replace(&mut self.efb_depth, depth)];
-        for image in old.iter().chain(std::mem::replace(&mut self.efb_resolved, resolved).iter().flatten()) {
+        let (scale, (color, depth, resolved)) = match create_efb(&self.gpu, &mut self.alloc, extent, self.samples) {
+            Ok(made) => {
+                self.destroy_efb();
+                (scale, made)
+            }
+            // There may be room for it once the old one is gone, if not for both.
+            Err(_) => {
+                self.destroy_efb();
+                create_efb_that_fits(&self.gpu, &mut self.alloc, (width, height), internal, self.samples)?
+            }
+        };
+        (self.efb_color, self.efb_depth, self.efb_resolved) = (color, depth, resolved);
+        self.efb_gone = false;
+        let (color, depth) = (&self.efb_color, &self.efb_depth);
+        Self::one_off(&self.gpu, self.setup_cmd, |cmd| Self::record_ready_efb(&d, cmd, color, depth))?;
+        (self.efb_scale, self.efb_asked) = (scale, extent);
+        Ok(())
+    }
+
+    /// Lets go of the render target. With the GPU idle.
+    fn destroy_efb(&mut self) {
+        if std::mem::replace(&mut self.efb_gone, true) {
+            return;
+        }
+        for image in [&self.efb_color, &self.efb_depth].into_iter().chain(self.efb_resolved.iter().flatten()) {
             self.gpu.destroy_image(&mut self.alloc, image);
         }
-        self.efb_scale = scale;
-        Ok(())
     }
 
     /// Whether the card has room for more HD textures (see [`HD_MEMORY_SHARE`]), looked at once
@@ -1685,7 +1696,11 @@ impl Renderer {
         let mut hd_bytes = 0usize;
         // What the frame puts in place besides: the HD copies share what is left of the budget.
         let own = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + geometry;
-        while let Some(loaded) = self.hd_ready.pop_front() {
+        // (With no room for more on the card they stay where they are, for when there is.)
+        while !self.hd_ready.is_empty()
+            && self.room_for_hd()
+            && let Some(loaded) = self.hd_ready.pop_front()
+        {
             // A texture let go of meanwhile, or a copy that could not be read (the original stays).
             if !self.hd_pending.contains(&loaded.id) {
                 continue;
@@ -1794,9 +1809,6 @@ impl Renderer {
             let largest = self.gpu.limits.max_image_dimension2_d;
             if texture.width > largest || texture.height > largest || texture.levels.is_empty() {
                 eprintln!("[render] an HD texture of {}x{} is too large for this GPU; keeping the original", texture.width, texture.height);
-                continue;
-            }
-            if !self.room_for_hd() {
                 continue;
             }
             // The copy of a texture with painted levels has a copy of each level the game uses
@@ -1992,7 +2004,8 @@ impl Renderer {
                     let since = self.no_display.map_or(now, |(since, _)| since);
                     if self.no_display.is_none() {
                         eprintln!("[render] the window cannot be drawn to just now ({e}); trying again");
-                    } else if since.elapsed() >= DISPLAY_GONE {
+                    } else if since.elapsed() >= DISPLAY_GONE && self.picture_size.is_none() {
+                        // (In a headset the game is played without the window.)
                         return Err(e);
                     }
                     self.no_display = Some((since, now));
@@ -3280,9 +3293,8 @@ impl Drop for Renderer {
                 d.destroy_query_pool(pf.queries, None);
             }
         }
-        for image in [&self.efb_color, &self.efb_depth, &self.white].into_iter().chain(self.efb_resolved.iter().flatten()) {
-            self.gpu.destroy_image(&mut self.alloc, image);
-        }
+        self.destroy_efb();
+        self.gpu.destroy_image(&mut self.alloc, &self.white);
         for target in self.eyes.iter_mut().filter_map(Option::take) {
             for image in target.images() {
                 self.gpu.destroy_image(&mut self.alloc, image);

@@ -142,9 +142,10 @@ pub struct Saved {
     /// The release being installed, empty for a change of the main branch.
     #[serde(default)]
     pub tag: String,
-    /// The programs moved aside so far, the way back.
+    /// The programs moved aside so far, the way back; `None` in a state written by a launcher
+    /// from before they were kept in it.
     #[serde(default)]
-    pub asides: Vec<Aside>,
+    pub asides: Option<Vec<Aside>>,
 }
 
 impl Saved {
@@ -502,7 +503,7 @@ fn note_asides(plan: &Plan, saved: &mut Saved, moved: Vec<Aside>, log: &mut Log)
         log.line(&format!("moved aside: {} -> {}", aside.original.display(), aside.aside.display()));
     }
     if !moved.is_empty() {
-        saved.asides.extend(moved);
+        saved.asides.get_or_insert_default().extend(moved);
         saved.write(&plan.files.state);
     }
 }
@@ -593,30 +594,28 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
     }
     git::refuse_unsafe(&git, plan.resume.is_some()).map_err(plain_failure)?;
     let asides = match &plan.resume {
-        // A state that does not say (of a launcher from before it did, or ended just then) has
-        // them beside the programs.
-        Some(saved) if saved.asides.is_empty() => logic::find_aside(&Plan::program_dirs(&plan.checkout)),
-        Some(saved) => saved.asides.clone(),
+        // With a state that does not say, they are looked for beside the programs.
+        Some(saved) => saved.asides.clone().unwrap_or_else(|| logic::find_aside(&Plan::program_dirs(&plan.checkout))),
         // Old programs of an update that went through are no way back from this one.
         None => {
             logic::discard(&logic::find_aside(&Plan::program_dirs(&plan.checkout)));
             Vec::new()
         }
     };
-    let mut saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone(), asides };
+    let mut saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone(), asides: Some(asides) };
     saved.write(&plan.files.state);
     log.line(&format!("update from {from} to {target} {tag}"));
 
     match apply(plan, &git, &target, &mut saved, &mut log, &mut progress, report) {
         Ok(note) => {
-            logic::discard(&saved.asides);
+            logic::discard(saved.asides.as_deref().unwrap_or_default());
             let _ = std::fs::remove_file(&plan.files.state);
             let label = if tag.is_empty() { target.chars().take(7).collect() } else { tag };
             Ok(Done { from: from.chars().take(7).collect(), to: target, label, seconds: started.elapsed().as_secs(), note })
         }
         Err(error) => {
             log.line(&format!("failed: {}", error.plain()));
-            logic::put_back(&saved.asides);
+            logic::put_back(saved.asides.as_deref().unwrap_or_default());
             let moved = git.ok(&["rev-parse", "HEAD"]).map(|h| h.trim() != from).unwrap_or(true);
             let back = if !moved {
                 let _ = std::fs::remove_file(&plan.files.state);
@@ -655,7 +654,7 @@ fn go_back_in(plan: &Plan, saved: &Saved, dirs: &[PathBuf]) -> Result<(), Update
         return Err(UpdateError::Refused("This copy has moved on since the update was broken off, so it is left as it is.".into()));
     }
     git::go_back_to(&git, &saved.from)?;
-    let asides = if saved.asides.is_empty() { logic::find_aside(dirs) } else { saved.asides.clone() };
+    let asides = saved.asides.clone().unwrap_or_else(|| logic::find_aside(dirs));
     logic::put_back(&asides);
     let _ = std::fs::remove_file(&plan.files.state);
     Ok(())
@@ -907,7 +906,7 @@ mod tests {
         // aside and a new half-made one, the state saved, no lock held.
         git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
         git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
-        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into(), asides: vec![] };
+        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into(), asides: None };
         saved.write(&plan.files.state);
         std::fs::rename(&program, f.root.join("sb4-launcher.exe.old")).unwrap();
         std::fs::write(&program, "half made").unwrap();
@@ -958,7 +957,7 @@ mod tests {
         std::fs::write(&program, "new program").unwrap();
         let build = fake_build(&f.root, "bad", 3, Some(&program));
         let mut plan = plan(&f, build, vec![program.clone()]);
-        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: vec![Aside { original: program.clone(), aside }] });
+        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: Some(vec![Aside { original: program.clone(), aside }]) });
         assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
         assert_eq!(head(&f), first);
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
@@ -976,7 +975,7 @@ mod tests {
         std::fs::write(release.join("sb4-launcher.exe.old"), "old program").unwrap();
         std::fs::write(&program, "new program").unwrap();
         let mut plan = plan(&f, fake_build(&f.root, "bad", 3, Some(&program)), vec![program.clone()]);
-        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: vec![] });
+        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: None });
         assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
     }
@@ -1069,7 +1068,7 @@ mod tests {
         assert!(release.join("a.exe.old").exists());
         drop(lock);
         // Broken off: the old one is kept as a way back.
-        Saved { from: "a".into(), to: "b".into(), tag: String::new(), asides: vec![] }.write(&files.state);
+        Saved { from: "a".into(), to: "b".into(), tag: String::new(), asides: None }.write(&files.state);
         settle_at_start(&root, &files);
         assert!(release.join("a.exe.old").exists());
         // Finished (no state): it goes.

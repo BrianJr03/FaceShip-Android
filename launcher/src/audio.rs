@@ -229,6 +229,8 @@ pub struct Audio {
     /// the sound.
     playing: String,
     refused: bool,
+    /// A device the sound was to move to that did not take it.
+    turned_down: Option<String>,
     /// A look at which devices there are, on a thread, and when the last was begun.
     look: Option<Receiver<Devices>>,
     looked: f64,
@@ -251,6 +253,7 @@ impl Audio {
             retried: 0.0,
             playing: String::new(),
             refused: false,
+            turned_down: None,
             look: None,
             looked: 0.0,
             status: "Audio is off".into(),
@@ -288,6 +291,7 @@ impl Audio {
         }
         self.requested = device_name.to_string();
         self.refused = false;
+        self.turned_down = None;
         if !self.silent {
             self.open();
         }
@@ -336,9 +340,19 @@ impl Audio {
                 let there = !self.requested.is_empty() && devices.all.contains(&self.requested);
                 // Taken out and put back, one that refused is asked again.
                 self.refused &= there;
-                let wanted = if there && !self.refused { Some(&self.requested) } else { devices.default.as_ref() };
-                if wanted.is_some_and(|name| *name != self.playing) {
+                let wanted = if there && !self.refused { Some(self.requested.clone()) } else { devices.default };
+                if let Some(wanted) = wanted.filter(|name| *name != self.playing && self.turned_down.as_ref() != Some(name)) {
+                    // Kept until another plays: the new one may not take the sound.
+                    let old = (self.stream.take(), self.voices.take(), self.device_rate, self.playing.clone(), self.gone.clone(), self.status.clone());
+                    let shared_rate = self.shared.device_rate.load(Ordering::Relaxed);
                     self.open();
+                    if self.stream.is_some() {
+                        self.turned_down = None;
+                    } else {
+                        (self.stream, self.voices, self.device_rate, self.playing, self.gone, self.status) = old;
+                        self.shared.device_rate.store(shared_rate, Ordering::Relaxed);
+                        self.turned_down = Some(wanted);
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.look = None,

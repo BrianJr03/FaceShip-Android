@@ -646,6 +646,14 @@ pub fn exit(code: i32) -> ! {
 
 /// On the window thread: release the renderer, then exit.
 fn shutdown(code: i32) -> ! {
+    // After a crash the thread that crashed may hold any lock there is: nothing is waited for but a
+    // save being written. (101 is what a Rust program that panics ends with.)
+    if code == 101 {
+        if let Some(host) = HOST.get() {
+            host.before_exit();
+        }
+        std::process::exit(code);
+    }
     sb4_input::rumble(false);
     placement::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));

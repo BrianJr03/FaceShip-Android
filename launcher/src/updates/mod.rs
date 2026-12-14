@@ -463,7 +463,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
         }),
         "offline" => Status::CheckFailed(UpdateError::NoNetwork),
         "signin" => Status::CheckFailed(UpdateError::NotSignedIn),
-        "interrupted" => Status::Interrupted(Saved { from: "a".repeat(40), to: "f".repeat(40), tag: "v1.1.0".into(), asides: vec![] }),
+        "interrupted" => Status::Interrupted(Saved { from: "a".repeat(40), to: "f".repeat(40), tag: "v1.1.0".into(), asides: None }),
         "notcheckout" => {
             updates.checkout = Err(UpdateError::NotCheckout);
             Status::Idle

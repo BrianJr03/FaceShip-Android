@@ -414,9 +414,16 @@ fn message_lines(cx: &Cx, screen: Rect, lines: &[String]) -> Vec<String> {
             continue;
         }
         if parts.len() > 4 {
-            // The last line shows how it goes on and how it ends.
-            let rest = parts.split_off(3).join(" ");
-            parts.push(cx.theme.fit(Face::Body, &rest, size, room));
+            // The last line shows how it goes on and how it ends. (Taken from the text itself: a
+            // long word was broken where there is no space.)
+            parts.truncate(3);
+            let mut shown = parts.iter().flat_map(|part| part.chars()).filter(|c| !c.is_whitespace()).count();
+            let rest = line.trim_start_matches(|c: char| {
+                let before = c.is_whitespace() || shown > 0;
+                shown -= usize::from(shown > 0 && !c.is_whitespace());
+                before
+            });
+            parts.push(cx.theme.fit(Face::Body, rest, size, room));
         }
         broken.extend(parts);
     }

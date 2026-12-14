@@ -443,10 +443,11 @@ impl Stream {
             }
             if let Some(id) = asked.as_ref().and_then(|asked| asked.try_recv().ok()) {
                 asked = None;
+                looked = Instant::now();
                 if let Some(id) = self.belongs_on(id) {
                     return Ended::Moved(id);
                 }
-            } else if looked.elapsed() >= LOOK_AGAIN {
+            } else if asked.is_none() && looked.elapsed() >= LOOK_AGAIN {
                 looked = Instant::now();
                 asked = self.ask_where();
             }

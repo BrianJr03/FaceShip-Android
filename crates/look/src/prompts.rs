@@ -678,7 +678,7 @@ fn key_label(key: Key) -> (&'static str, Option<&'static str>) {
 /// What a key says where there is room for one line: the one that tells it from the others.
 fn small_label(key: Key) -> &'static str {
     match key_label(key) {
-        ("Num" | "Pg", Some(which)) => which,
+        ("Num" | "Pg" | "R", Some(which)) => which,
         (text, _) => text,
     }
 }

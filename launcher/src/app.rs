@@ -281,10 +281,11 @@ pub struct LauncherApp {
     look_job: Option<Receiver<ThemeAssets>>,
     /// A music track being decoded on a worker thread.
     music_job: Option<Receiver<Option<Music>>>,
-    /// Length of the music playing, in seconds, for shuffling; and when another may be picked,
-    /// after one that could not be read.
+    /// Length of the music playing, in seconds, for shuffling; and when another may be picked
+    /// after one that could not be read, and how many could not in a row.
     music_seconds: f32,
     next_shuffle: f64,
+    shuffle_failed: u32,
     /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
     frame: u64,
@@ -345,6 +346,7 @@ impl LauncherApp {
             music_job: None,
             music_seconds,
             next_shuffle: 0.0,
+            shuffle_failed: 0,
             child: None,
             frame: 0,
             next_check: 0.0,
@@ -457,6 +459,7 @@ impl LauncherApp {
             && self.state.want_track.is_none()
             && self.music_seconds > 0.0
             && now >= self.next_shuffle
+            && self.shuffle_failed < 3
             && self.audio.music_seconds_played() >= self.music_seconds as f64
         {
             self.state.want_track = self.shuffle_pick();
@@ -470,10 +473,13 @@ impl LauncherApp {
                     self.music_job = None;
                     if let Some(music) = music {
                         self.music_seconds = music.seconds();
+                        self.shuffle_failed = 0;
                         self.audio.set_music(Some(music));
                     } else {
-                        // Shuffling, another is picked, but not at once: they may all be like it.
+                        // Shuffling, another is picked, but not at once, and not for ever: they may
+                        // all be like it.
                         self.next_shuffle = now + 10.0;
+                        self.shuffle_failed += 1;
                         self.state
                             .show_toast("That music could not be read from your game files", now);
                     }
