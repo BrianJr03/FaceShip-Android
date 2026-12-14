@@ -459,6 +459,20 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 
 The launcher starts the game executable with `--settings <path>` and stays out of the way.
 
+The launcher also looks after the game's save (Game Files: Import Save, Save Options;
+`launcher/src/saves.rs`). The save is `GameData.bin` in the console's storage (12,448 bytes,
+big-endian): a check number (the sum of the 16-bit words after it in its upper half, the sum
+of their complements in its lower half), version 3, seven blocks named `user1`, `config1`, `user2`,
+`config2`, `user3`, `config3`, `sysconf`, each of chunks (tag, a word, total length, contents). What the
+game's file select shows of a file is in `configN` (`CONF`'s byte: begun; `MISC`: the time of the
+last save as 64-bit timer ticks at 60.75 MHz since 2000-01-01) and in `userN`'s `GALA` chunk (a
+record per galaxy; a mission's Power Star is the lowest bit of its record's last 6-byte entry).
+These were found by changing bytes of a copy and looking at the file select. The game also
+refuses a save without `banner.bin` beside it ("the data is corrupted"), so an import makes
+one when there is none. The save is only ever written whole (beside, flushed, renamed), after
+a dated copy of what it replaces in `saves` beside the settings file; nothing is changed while any
+`sb4-game` runs.
+
 ## Settings menu in the game
 
 F2, or both sticks pressed and held a moment, opens the launcher's settings screen over the

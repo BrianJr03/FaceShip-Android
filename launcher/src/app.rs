@@ -53,6 +53,16 @@ pub struct Options {
     pub pointer_at: Option<(f32, f32)>,
     /// Draw it closed, as while the mouse button is held.
     pub pointer_held: bool,
+    /// Keep the game's save in this storage folder instead of where the game program keeps it.
+    pub nand: Option<PathBuf>,
+    /// Look for Dolphin's save in this user folder only.
+    pub dolphin: Option<PathBuf>,
+    /// Open this save list once the Game Files window is up: import, options or restore.
+    pub save_list: Option<String>,
+    /// Import this save as if it had been picked in the file window.
+    pub import_save: Option<PathBuf>,
+    /// Do not look for game programs started elsewhere before changing the save.
+    pub own_game_only: bool,
 }
 
 pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
@@ -248,6 +258,11 @@ impl LauncherApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         round_window(cc);
         state.game_running = options.pretend_running;
+        state.saves.nand = options.nand.clone();
+        state.saves.dolphin_roots = options.dolphin.clone().map(|d| vec![d]);
+        state.saves.open_list = options.save_list.clone();
+        state.saves.import_path = options.import_save.clone();
+        state.saves.own_game_only = options.own_game_only;
         if let Some((screen, tab)) = options.page {
             state.screen = screen;
             if let Some(tab) = tab {
@@ -912,7 +927,7 @@ pub use sb4_look::ui::interface_scale;
 
 /// The window below the title strip: what an overlay covers, so the window can still be moved
 /// and closed while one is up.
-fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
+pub(crate) fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
     let screen = ctx.screen_rect();
     Rect::from_min_max(pos2(screen.left(), screen.top() + TITLE_STRIP * cx.s), screen.max)
 }
@@ -920,7 +935,7 @@ fn below_title(ctx: &egui::Context, cx: &Cx) -> Rect {
 /// Runs `draw` on a layer above the screens, with a catcher under it covering the window below
 /// the title strip, so clicks never reach the controls below. Returns true when the catcher
 /// itself was clicked.
-fn overlay(
+pub(crate) fn overlay(
     ctx: &egui::Context,
     cx: &Cx,
     name: &str,
@@ -953,6 +968,8 @@ fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
             );
         });
     }
+
+    crate::saves::draw_overlays(state, ctx, cx);
 
     if let Some(modal) = &state.modal {
         let mut close = cx.nav.select || cx.nav.back;

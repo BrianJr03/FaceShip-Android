@@ -39,6 +39,13 @@ Options for scripted screenshots:
   --size <width>x<height>        window size in points
   --pointer <x>,<y>              draw the pointer at this position
   --pointer-held                 draw it closed, as while the mouse button is held
+  --nand <folder>                keep the game's save in this storage folder
+  --dolphin <folder>             look for Dolphin's save in this user folder only
+  --save-list <name>             open a save list on the Game Files screen: import, options,
+                                 restore
+  --import-save <file>           import this save as if it had been picked
+  --own-game-only                before changing the save, do not look for game programs that
+                                 were started elsewhere
 ";
 
 /// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
@@ -99,6 +106,11 @@ fn run() -> Result<(), String> {
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,
             "--open-list" => options.open_list = Some(value(&mut i, "--open-list")?),
+            "--nand" => options.nand = Some(PathBuf::from(value(&mut i, "--nand")?)),
+            "--dolphin" => options.dolphin = Some(PathBuf::from(value(&mut i, "--dolphin")?)),
+            "--own-game-only" => options.own_game_only = true,
+            "--save-list" => options.save_list = Some(value(&mut i, "--save-list")?),
+            "--import-save" => options.import_save = Some(PathBuf::from(value(&mut i, "--import-save")?)),
             "--size" => {
                 let text = value(&mut i, "--size")?;
                 let parsed = text

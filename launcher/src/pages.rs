@@ -38,6 +38,7 @@ impl State {
             || self.modal.is_some()
             || self.capture.is_some()
             || self.dialog.is_some()
+            || self.saves.busy()
         {
             NavInput::default()
         } else {
@@ -347,13 +348,21 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_files(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const BACK: usize = 4;
+        const IMPORT: usize = 4;
+        const OPTIONS: usize = 5;
+        const BACK: usize = 6;
+        // The save's lists open over the window at the right.
+        let anchor_width = (l.panel.width() - 80.0 * cx.s).max(200.0 * cx.s);
+        self.saves.anchor = Some(Rect::from_min_size(l.panel.min + vec2(40.0 * cx.s, 96.0 * cx.s), vec2(anchor_width, 40.0 * cx.s)));
+        self.poll_saves(cx.time);
         let can_reload = self.checks.extracted_dir.is_usable() && !self.look_loading;
         let items = [
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
             MenuItem::new("Reload Look").enabled(can_reload),
+            MenuItem::new("Import Save"),
+            MenuItem::new("Save Options"),
             MenuItem::new("Back").back(),
         ];
         if nav.back {
@@ -369,10 +378,14 @@ impl State {
         match self.screen_menu(ui, cx, l, "files_menu", &items, nav) {
             Some(i) if i < 3 => self.browse(targets[i]),
             Some(3) => self.want_reload_look = true,
+            Some(IMPORT) => self.open_import_list(cx.time),
+            Some(OPTIONS) => self.open_options_list(cx.time),
             Some(BACK) => self.go(Screen::Home, cx.time),
             _ => {}
         }
         let lit = targets.get(*self.cursor()).copied();
+        // On the save's own menu items the save comes first in the window.
+        let save_first = matches!(*self.cursor(), IMPORT | OPTIONS);
 
         let s = cx.s;
         widgets::panel(ui, cx, l.panel);
@@ -383,6 +396,10 @@ impl State {
             l.panel.max - vec2(24.0 * s, (widgets::BAND_BOTTOM + 8.0) * s),
         );
         self.scrolled_rows(ui, cx, inner, "files_panel", NavInput::default(), |state, ui, rows| {
+            if save_first {
+                state.save_data_section(ui, cx, rows);
+                rows.space(12.0);
+            }
             rows.heading(ui, cx, "Your game");
             rows.note(
                 ui,
@@ -453,6 +470,10 @@ impl State {
                 SMALL * s,
                 color::FAINT,
             );
+            if !save_first {
+                rows.space(12.0);
+                state.save_data_section(ui, cx, rows);
+            }
         });
     }
 
