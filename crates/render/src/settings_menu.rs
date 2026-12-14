@@ -1207,9 +1207,10 @@ mod tests {
         assert!(menu.screen.popup.is_some(), "the fourth row is the output device");
     }
 
-    /// The Controls page's row of the first binding: after the prompt style, the second player,
-    /// the pointer's source, and the pointer speed, two dead zones and the trigger threshold.
-    const FIRST_BINDING: usize = 7;
+    /// The Controls page's row of the first binding: after the prompt style, vibration and its
+    /// strength, the second player, the pointer's source, and the pointer speed, two dead zones,
+    /// the inverted pointer and the trigger threshold.
+    const FIRST_BINDING: usize = 10;
 
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {

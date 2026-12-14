@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
-const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 2000.0));
+const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 2300.0));
 
 const TITLE_STREAM: &str = "AudioRes/Stream/Test_title_strm.ast";
 const WORLD_STREAM: &str = "AudioRes/Stream/Test_boss_strm.ast";

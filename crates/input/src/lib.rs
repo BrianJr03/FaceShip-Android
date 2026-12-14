@@ -425,6 +425,9 @@ struct Second {
     /// player's while the first player's is pulled out and put back.
     pad: Option<Pad>,
     pad_name: Option<(String, bool)>,
+    /// The name of the gamepad that was the first player's while it was the only one: a
+    /// gamepad that joins it is the second player's, wherever it comes in the list.
+    first_name: Option<String>,
     /// The second remote was read since the first one last was (see [`Host::sample`]).
     read: bool,
     /// Pointer driven by that gamepad's sticks.
@@ -545,6 +548,7 @@ impl Host {
     fn read_pad(&mut self) -> Option<Pad> {
         let mut pads = self.read_pads();
         self.second.pad = self.take_second_pad(&mut pads);
+        self.update_rumble();
         let now = self.now();
         let played_on = self.tracker.on_gamepad();
         self.tracker.update(now, self.desk.in_use(self.settings.co_star != CoStar::Mouse), &pads);
@@ -562,23 +566,39 @@ impl Host {
     }
 
     /// Takes the second player's gamepad out of `pads`, if a gamepad plays the second player:
-    /// the one taken before, known by its name, else the second in the list. With the first
-    /// player's gamepad pulled out, the second player's stays that player's, and the first
-    /// player has none. Two gamepads of one name cannot be told apart: the later in the list
-    /// is the second player's, and when only one of them is left it is the first player's.
+    /// the one taken before, known by its name; else, of two or more, one that is not the
+    /// first player's. The first player's is the one that was connected alone before, or
+    /// failing that the one played on last, or the first in the list; so a gamepad that joins
+    /// the one being played on is the second player's, wherever it comes in the list (XInput's
+    /// gamepads come before the others). With the first player's gamepad pulled out, the
+    /// second player's stays that player's, and the first player has none. Two gamepads of one
+    /// name cannot be told apart: the later in the list is the second player's, and when only
+    /// one of them is left it is the first player's.
     fn take_second_pad(&mut self, pads: &mut Vec<Connected>) -> Option<Pad> {
         if self.settings.co_star != CoStar::Gamepad {
-            self.second.pad_name = None;
+            (self.second.pad_name, self.second.first_name) = (None, None);
             return None;
         }
         let named = |name: &str| pads.iter().filter(|c| c.name == name).count();
         let known = match &self.second.pad_name {
             Some((name, twins)) if named(name) > *twins as usize => pads.iter().rposition(|c| &c.name == name),
-            // Its gamepad is away: the others are the first player's until it is back.
-            Some(_) if pads.len() < 2 => return None,
             _ => None,
         };
-        let index = known.or((pads.len() >= 2).then_some(1))?;
+        let index = match known {
+            Some(index) => index,
+            // One gamepad, and not the second player's: it is the first player's from now on.
+            None if pads.len() < 2 => {
+                if let Some(only) = pads.first() {
+                    self.second.first_name = Some(only.name.clone());
+                }
+                return None;
+            }
+            None => {
+                let first = self.second.first_name.as_deref().or(self.tracker.pad_name());
+                let first = first.and_then(|name| pads.iter().position(|c| c.name == name)).unwrap_or(0);
+                if first == 0 { 1 } else { 0 }
+            }
+        };
         let taken = pads.remove(index);
         let twins = pads.iter().any(|c| c.name == taken.name);
         self.second.pad_name = Some((taken.name, twins));
@@ -653,6 +673,7 @@ impl Host {
         let mouse_is_second = self.settings.co_star == CoStar::Mouse;
         let mouse = self.desk.cursor.filter(|c| !mouse_is_second && c.iter().all(|v| (-1.0..=1.0).contains(v)));
         let speed = pad.map_or([0.0, 0.0], |p| stick_pointer_speed(p.stick(false), self.settings.pointer_deadzone));
+        let speed = if self.settings.invert_pointer { [speed[0], -speed[1]] } else { speed };
         let pushed = pad.is_some_and(|p| {
             let [x, y] = p.stick(false);
             x * x + y * y > STICK_TAKES_POINTER * STICK_TAKES_POINTER
@@ -729,6 +750,7 @@ impl Host {
                 let (left, right) = (pad.stick(true), pad.stick(false));
                 let len = |v: [f32; 2]| v[0] * v[0] + v[1] * v[1];
                 let speed = stick_pointer_speed(if len(left) >= len(right) { left } else { right }, self.settings.pointer_deadzone);
+                let speed = if self.settings.invert_pointer { [speed[0], -speed[1]] } else { speed };
                 let s = self.settings.pointer_sensitivity * dt;
                 let at = &mut self.second.stick_pointer;
                 *at = [(at[0] + speed[0] * s).clamp(-1.0, 1.0), (at[1] + speed[1] * s).clamp(-1.0, 1.0)];
@@ -741,13 +763,24 @@ impl Host {
         }
     }
 
-    fn set_rumble(&mut self, on: bool) {
+    /// How hard the gamepads shake now, 0 (not at all) to 1: at the strength of the settings
+    /// while the game runs the remote's motor, unless the settings switch it off, a menu of the
+    /// PC port's is open or the window is behind another.
+    fn rumble_level(&self) -> f32 {
+        if self.rumbling && self.settings.rumble && self.focused && !self.menu_open { self.settings.rumble_strength } else { 0.0 }
+    }
+
+    /// Brings the gamepads' motors to [`Host::rumble_level`]; the second player's gamepad is
+    /// left still.
+    fn update_rumble(&mut self) {
         #[cfg(all(windows, not(test)))]
-        if let Some((xinput, _)) = self.pads.as_mut() {
-            xinput.rumble(on);
+        {
+            let level = self.rumble_level();
+            let still = self.second.pad_name.as_ref().and_then(|(name, _)| xinput::slot_of(name));
+            if let Some((xinput, _)) = self.pads.as_mut() {
+                xinput.rumble(level, still);
+            }
         }
-        #[cfg(not(all(windows, not(test))))]
-        let _ = on;
     }
 
     fn nav(&mut self) -> Nav {
@@ -821,7 +854,10 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
 
 /// Uses these bindings and options from now on.
 pub fn configure(settings: InputSettings) {
-    with_host(|h| h.settings = settings);
+    with_host(|h| {
+        h.settings = settings;
+        h.update_rumble();
+    });
 }
 
 /// A key went down or up.
@@ -857,8 +893,8 @@ pub fn focus(focused: bool) {
         h.focused = focused;
         if !focused {
             h.desk.release_all();
-            h.set_rumble(false);
         }
+        h.update_rumble();
     });
 }
 
@@ -900,13 +936,16 @@ pub fn stick(position: [f32; 2]) {
 pub fn rumble(on: bool) {
     with_host(|h| {
         h.rumbling = on;
-        h.set_rumble(on && h.focused);
+        h.update_rumble();
     });
 }
 
 /// The game wants the remote's motor on (for the VR controller to rumble).
+///
+/// Whatever window has the focus: the player is in the headset, not at the desk. Not while the
+/// settings switch vibration off or a menu of the PC port's is open.
 pub fn rumbling() -> bool {
-    with_host(|h| h.rumbling)
+    with_host(|h| h.rumbling && h.settings.rumble && !h.menu_open)
 }
 
 /// What the VR headset's controllers are doing now, as a remote and Nunchuk, played along
@@ -919,7 +958,7 @@ pub fn vr(hands: Option<(Remote, VrPad)>) {
 /// True when the mouse can drive the pointer, so the window should hide its own cursor over
 /// the picture (the game draws one).
 pub fn mouse_points() -> bool {
-    with_host(|h| h.settings.pointer_source != PointerSource::RightStick)
+    with_host(|h| h.settings.pointer_source != PointerSource::RightStick || h.settings.co_star == CoStar::Mouse)
 }
 
 /// The device the player is using: the one touched last, a gamepad at the start if one is
@@ -1004,7 +1043,10 @@ pub fn settings() -> InputSettings {
 /// Opens or closes the game's ears: while a menu of the PC port's is open the game reads nothing
 /// held, so working the menu never moves Mario.
 pub fn menu_open(open: bool) {
-    with_host(|h| h.menu_open = open);
+    with_host(|h| {
+        h.menu_open = open;
+        h.update_rumble();
+    });
 }
 
 #[cfg(test)]
@@ -1173,6 +1215,45 @@ mod tests {
     }
 
     #[test]
+    fn the_gamepad_shakes_only_while_the_game_is_played_and_the_setting_allows() {
+        let mut h = Host::new();
+        assert_eq!(h.rumble_level(), 0.0);
+        h.rumbling = true;
+        assert_eq!(h.rumble_level(), 1.0);
+        h.settings.rumble_strength = 0.4;
+        assert_eq!(h.rumble_level(), 0.4);
+        // Not with a menu of the port's open, the window behind another, or the setting off;
+        // and again once each is over, if the game still runs the motor.
+        h.menu_open = true;
+        assert_eq!(h.rumble_level(), 0.0);
+        h.menu_open = false;
+        h.focused = false;
+        assert_eq!(h.rumble_level(), 0.0);
+        h.focused = true;
+        h.settings.rumble = false;
+        assert_eq!(h.rumble_level(), 0.0);
+        h.settings.rumble = true;
+        assert_eq!(h.rumble_level(), 0.4);
+        h.rumbling = false;
+        assert_eq!(h.rumble_level(), 0.0);
+    }
+
+    #[test]
+    fn an_inverted_pointer_goes_down_when_the_stick_goes_up() {
+        let mut pad = Pad::default();
+        pad.set_axis(PadAxis::RightStickY, 1.0);
+        let after = |invert: bool| {
+            let mut h = Host::new();
+            h.settings.pointer_source = PointerSource::RightStick;
+            h.settings.invert_pointer = invert;
+            h.point(Some(&pad), 0.05).unwrap()
+        };
+        let (plain, inverted) = (after(false), after(true));
+        assert!(plain[1] < -0.05 && plain[0] == 0.0, "{plain:?}");
+        assert_eq!(inverted, [plain[0], -plain[1]]);
+    }
+
+    #[test]
     fn without_a_second_player_there_is_no_second_remote() {
         let mut h = Host::new();
         h.test_pads = vec![plugged(PadKind::Xbox, Pad::default()), plugged(PadKind::Xbox, Pad::default())];
@@ -1277,7 +1358,40 @@ mod tests {
         // Switched off, both are the first player's again, and nothing is remembered.
         h.settings.co_star = CoStar::Off;
         assert!(h.sample().buttons & button::A != 0);
-        assert_eq!((h.sample_second(), h.second.pad_name.clone()), (None, None));
+        assert_eq!((h.sample_second(), h.second.pad_name.clone(), h.second.first_name.clone()), (None, None, None));
+    }
+
+    #[test]
+    fn a_gamepad_that_joins_the_one_played_on_is_the_second_players() {
+        let named = |name: &str, kind: PadKind, pad: Pad| Connected { pad, kind, name: name.into() };
+        let (mut sense, mut xbox) = (Pad::default(), Pad::default());
+        sense.set_button(PadButton::West, true);
+        xbox.set_button(PadButton::South, true);
+        // Player 1 plays on a PlayStation pad, alone at first.
+        let mut h = Host::new();
+        h.settings.co_star = CoStar::Gamepad;
+        h.test_pads = vec![named("Wireless Controller", PadKind::PlayStation, sense)];
+        assert!(h.sample().shake);
+        assert_eq!(h.sample_second(), None);
+        // A friend plugs in an Xbox pad, which the list puts first: it is the friend's, and
+        // the pad played on stays player 1's.
+        h.test_pads.insert(0, named("Xbox controller 1", PadKind::Xbox, xbox));
+        let first = h.sample();
+        assert!(first.shake && first.buttons & button::A == 0, "{first:?}");
+        assert_eq!(h.sample_second().unwrap().buttons, button::A);
+        // The same with the setting switched on while both are connected and the PlayStation
+        // pad is the one being played on.
+        let mut h = Host::new();
+        h.test_pads = vec![named("Xbox controller 1", PadKind::Xbox, Pad::default()), named("Wireless Controller", PadKind::PlayStation, sense)];
+        h.test_now = Some(1.0);
+        h.sample();
+        assert_eq!(h.tracker.pad_name(), Some("Wireless Controller"));
+        h.settings.co_star = CoStar::Gamepad;
+        h.test_pads[0] = named("Xbox controller 1", PadKind::Xbox, xbox);
+        h.test_now = Some(1.1);
+        let first = h.sample();
+        assert!(first.shake && first.buttons & button::A == 0, "{first:?}");
+        assert_eq!(h.sample_second().unwrap().buttons, button::A);
     }
 
     #[test]
