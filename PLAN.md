@@ -344,68 +344,88 @@ in the settings. This applies to the game and the launcher.
 Built on the player's machine from their own files, never shipped: `tools/hd-pack` (its own
 cargo workspace, for its GPU inference stack) finds every texture in `extracted/` (J3D models,
 TPL layout pictures, BRFNT font sheets, JPA particles, BTI files, inside Yaz0/RARC/U8
-archives), 3,412 distinct ones, 58.3 million texels.
+archives), 3,412 distinct ones, 58.3 million texels. Every one with a picture in it gets a copy
+four times as large each way (recipe 7): 3,266 copies, 1.23 GB, about 70 minutes on an RTX 5090.
+The 146 without are of one colour (73) or would be the same picture (73), see *What has no
+copy*. Until recipe 6, 257 textures were left as the originals because their copies were bad
+and 25 because they were small; all of them have copies now.
 
+- **The original, cleaned first**: most of the game's colour textures carry ordered dither from
+  when their colours were cut down for the console: one checkerboard of a few 255ths, in step
+  over the whole texture (a single sharp peak at the corner of its spectrum). A network takes it
+  for drawn detail and turns it into hatching, weave and brush strokes, which is what earlier
+  recipes' copies were most often found wrong for. So it is taken out before anything is made
+  (`clean::without_checker`, by up to two and a half times its strength over the whole texture;
+  a texture without one is left alone), and the 5- and 6-bit formats are unrounded by half a
+  step (`clean::unrounded`: the smoothest picture that still stores to the same texels). The
+  copy is made from, and measured against, that cleaned original.
 - **Upscaling**: 4x models run on the GPU with Burn (Vulkan), in tiles of up to 256 texels with
   16 of padding that follows each texture's wrap mode (clamp, repeat, mirror), so tiles and
   repeating edges meet without seams. Alpha is upscaled on its own; cut-out alpha stays cut-out.
   Intensity and gray textures go through once.
-- **Which model**: three share the work (`tools/hd-pack/src/upscale.rs`). Alpha channels and the
-  letter sheets of fonts go through 4xHDcube-Alpha: PBRify drew cut-out edges ragged and sharpened
-  the soft glyph edges some text styles turn into outlines, leaving them hollow and speckled
-  (the title's copyright line, the HUD's star counter). Colour goes through PBRify V4 or the more
-  faithful 4xHDcube3. Layout pictures, fonts and particle effects always take HDcube3; a model's
-  texture takes it too unless its copy holds 1.5 times the fine detail of PBRify's (it invented
-  grain on a surface, where PBRify's material detail is better). PBRify turned the hard edges of
-  painted art into jagged lines with specks (Mario's eyes on the file-select screen). The rule
-  came from blind side-by-side judgements of both copies of 276 of the game's textures: HDcube3
-  was better on 46 of 52 decided drawn textures and PBRify on 48 of 79 surfaces, and the rule picks
-  the better copy in about three cases in four, more often where the difference is clear. A copy
-  the fidelity check refuses gives way to the other colour network's before the original is
-  kept: HDcube3 brightens some one-channel textures (environment and highlight maps, glow masks)
-  evenly, which the check counts as redrawn, and PBRify's copies of those pass. CMPR textures get their colour spread under
+- **Which model**: four share the work (`tools/hd-pack/src/upscale.rs`, `Upscaler::make`).
+  Alpha channels and the letter sheets of fonts go through 4xHDcube-Alpha. Colour is drawn by
+  three: the faithful 4xHDcube3, 4x-PBRify_UpscalerV4 (made for material surfaces) and
+  4xHDcubeDigital-A, and on a texture of one value per texel (a mask, a glow, a shade map) by
+  the alpha model as well. Each of them invents things of its own on some textures (HDcube3
+  cells on smooth stone and specks in grass, PBRify strokes, scratches and jagged outlines on
+  drawn art), and no two the same; what they draw alike is what the texture has. So a copy
+  starts from the original enlarged smoothly (a cubic through the texels, `clean::cubic`), takes
+  strong lines (rough, and running one way: an outline, a letter's stroke, the rim of an eye;
+  `clean::lines`) from HDcube3 alone, which draws their whole length one way, and takes
+  everything finer only where every network differs from the smooth enlargement the same way,
+  by the least of them (`clean::agreed`).
+- **Held to the original**: a copy may differ from the smooth enlargement by twice the
+  original's roughness around the texel and no more (`clean::gate`): a hard edge has the
+  roughness for being drawn as sharp as it can be, a glow or an even gradient has none and stays
+  as soft as it is. And no texel of a copy may leave the range of the original's 3x3 texels
+  around it by more than 15% of that range (`clean::within_range`): no bright fringe beside an
+  edge, no outline darker than what it outlines. CMPR textures get their colour spread under
   transparent texels first, so edges do not darken. Only black see-through texels are filled this way and stay
   black in the copy: a CMPR block's see-through texel has the colour half-way between the block's two, the
   game's decoder keeps it, and a surface that ignores alpha shows it. Hundreds of the game's opaque textures
   have such texels, most often a one-texel border in the surface's own colour (the miniature galaxies' grass
   and stone); painted black, as every see-through texel was until recipe 3, they drew a grid of black lines
-  wherever the texture repeats. Textures of 8x8 or less and one-colour
-  textures are left as they are. The weights are downloaded at build time, pinned by SHA-256,
+  wherever the texture repeats. The weights are downloaded at build time, pinned by SHA-256,
   into `hd/models`; DAT, ESRGAN and Compact networks are implemented in Rust.
-- **Fidelity**: each copy is brought back to the original's size and compared with it
-  (`tools/hd-pack/src/fidelity.rs`). Colour or brightness the network shifted over areas is put
-  back in every copy. Where it smoothed away fine grain or dither as if it were compression noise
-  (keeping under three quarters of what plain magnification keeps), the original's fine detail
-  is put back too, leaving out differences of 2/255 or less, which are compression noise. Two
-  kinds of copy are refused and the game keeps the original: noise maps (fine detail of 25/255
-  or more making up most of the texture's variation), where a network can only invent something
-  else, and copies that differ from the original by over 5.75/255 more than plain magnification
-  does, which were redrawn (soft glows and reflection maps turned into hard shapes). The
-  thresholds were set by looking at every copy near them; `sb4-hd-pack audit` lists and lays out
-  copies by these measures (on a pack built before the pass, what it would do with each).
-  A colour difference counts only as much as the texel is seen in both the original and the
-  copy, so a thin cut-out line the network dropped does not tint what lies beside it.
-- **Review**: no measure the build takes tells a copy that invents detail finer than the original's
-  texels, or redraws a soft glow with hard edges, from a good sharper one (several were tried against
-  the review's verdicts: how smooth the original is, how much harder and busier the copy; all flagged
-  as many good copies as bad). So every copy of recipe 4 was laid out beside its original
-  (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by six Sonnet viewers,
-  each flag checked again by a second: 315 flagged, 269 confirmed. About half had detail invented on
-  smooth stone, sand, wood and noise (cells, crosshatch, fibres); a quarter were soft glows, smoke,
-  clouds and star sparkles redrawn hard-edged or spiky; the rest outlines and halos added to icons,
-  seams and ragged cut-out edges. `tools/hd-pack/src/reviewed.txt` lists them by key with what was
-  wrong and what the pack does about each (recipe 6): `leave`, the texture is left out and the game
-  keeps its original, or `other`, its copy is made by the other colour network than the one the
-  build would pick. The 116 surfaces with invented detail were made again that way and judged a
-  second time (two viewers, a third for the rows they split on): 52 of the other network's copies
-  were found fair and are kept, 63 were wrong too (weave and crosshatch for the most part, and soft
-  masks made hard) and one was refused by the build's own check, so those stay originals. Four
-  interface icons whose only fault was a soft dark edge drawn as a hard black outline were taken
-  off the list at the user's word: the copy is the sharper picture. One texture is listed from the
-  game rather than the sheets: a miniature's water effect, whose copy looked fair but whose sharper
-  lines changed the patches the game makes by laying two moving copies of it over each other. The
-  list has 266 textures: 214 left out, 52 made by the other network. A change to the list reaches a
-  finished pack with the next build.
+- **Fidelity, and no refusals**: each copy is brought back to the original's size and compared with it
+  (`tools/hd-pack/src/fidelity.rs`). Colour or brightness the networks shifted over areas is put
+  back in every copy; where they smoothed away fine grain (keeping under three quarters of what
+  plain magnification keeps), the cleaned original's fine detail is put back too, leaving out
+  differences of 2/255 or less. Until recipe 6 a copy that differed from the original by over
+  5.75/255 more than plain magnification does was refused and the game kept the original; now
+  it is made again *gentle* (the gate at three tenths: sharper than the original drawn larger,
+  but a soft thing stays soft), and if that strays too, *smooth* (the smooth enlargement alone,
+  which cannot stray). A smooth copy is the cleaned texture drawn larger and nothing
+  else: nothing is put back into it. A texture that is noise from texel to texel (fine detail of 25/255 or
+  more making up most of its variation) goes straight to the smooth copy: a network can only
+  invent something else there. `made.txt` in the pack says how each copy came out.
+- **By hand** (`tools/hd-pack/src/reviewed.txt`): no measure tells a soft glow that should stay
+  soft from a blurred shape that should come out crisp when both have the same texels, so the
+  textures whose copy by the rule was found wrong (on review sheets, or in the game) are listed
+  by key with how they are made instead: `gentle` or `smooth`, or `leave` for one the game
+  reads as numbers. Recipe 7's copies were all laid out beside their originals
+  (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by fourteen
+  Sonnet viewers, each flag checked by a second: 142 flagged (4%), 126 confirmed, mostly soft
+  effects drawn crisp (steam, sparkles, clouds) and patches with hard borders on a few rocks.
+  Those were made again gentle and looked through once more; the 29 still found wrong are made
+  smooth. A last pass over the finished pack flagged 57 more (56 confirmed, six of them plain
+  at a glance): its gentle ones went to smooth and its 22 others were listed as gentle, and
+  those 22 have not been looked at again. A viewer's row number is checked against the key
+  printed on the sheet: eight flags in all named the right texture on the wrong sheet. Viewers
+  do not agree with themselves from pass to pass (each pass flags about one copy in a hundred
+  the pass before let through), so "a pass with nothing flagged" is not to be had; what is
+  flagged and confirmed steps down a level, and a smooth copy cannot be wrong that way. The
+  list has 157 textures (94 gentle, 63 smooth, one of the smooth ones from the game: a
+  miniature's water effect whose softness is what the effect is made of). The pack has 3,061
+  copies by the networks, 102 gentle and 103 smooth (19 of those noise, the rest listed or of a
+  listed one's group).
+- **What has no copy** (the game keeps the original): a texture of one colour; a texture whose
+  copy would be the same picture (no texel differing from the original drawn larger by more
+  than 2/255: even gradients, soft fills; `pack::same_picture`); a texture the list says to
+  leave. In the game, whatever the pack holds: a draw that reads a texture as numbers (an
+  indirect map's offsets, a depth texture) binds the exact original, and framebuffer copies
+  and textures the game makes while it runs are not in the pack at all.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),
@@ -414,32 +434,47 @@ archives), 3,412 distinct ones, 58.3 million texels.
   the intensity formats, whose alpha is brightness; colour weighted by alpha otherwise): the game
   never samples that far, but the VR theater's room draws its scenery much smaller than the
   console did, and without those levels a sky's stars sparkle as the head moves.
+- **Painted mip levels** (see *Painted mip levels* under graphics): a texture whose levels are
+  painted to change with distance is picked level by level as the console picks them, so the
+  chain above is no use to it, and such textures (101, among them cloud layers, lava and the
+  Starship's turf) show their originals, as they always have. Not finished: with
+  `SB4_PAINTED_HD=1` the builder writes a second copy for each under `sb4_hd::painted_key` (the
+  game's own levels, each a copy four times the size of the game's level; the same largest
+  level is used with painted levels in one model and without in another, hence a key of its
+  own) and the game asks for it and samples it at the console's levels (where the colour is
+  painted the sampler's bias takes back the two levels a texture four times the size answers
+  further down; where only the alpha is, the shader names the level itself; only when the
+  picture is at least 1.75 times the console's size, below which such a copy is finer than the
+  pixels). The Starship's far clouds come out right that way, the same clouds and sharper, but
+  Yoshi Star's far cloud layer (`W1SkyFarCloud`) comes out much thinner than it should though
+  its copy's levels match the original's level for level, and the reason is not found; so it
+  stays off.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
-  the three models and their SHA-256, the detail ratio and the fidelity thresholds, and a pack
-  built with different ones starts over, except one built by recipe 2 to 5 and otherwise the same, which is
-  brought up to date in place: a recipe 2 pack's copies of CMPR textures with see-through texels are made
-  anew (about 230 copies, two or three minutes), copies from before recipe 4 are given their levels below
-  the original's size (about a minute for the whole pack, no upscaling), and the review's list (below) is
-  applied: copies taken out, and about a hundred textures made anew or tried again (two minutes). A refused copy leaves an empty `<key>.original` file, so a
-  repeated build does not upscale it again.
+  the four models and their SHA-256, the treatment and the fidelity thresholds, and a pack
+  built with different ones starts over in the same folder (every copy of recipe 7 differs from
+  recipe 6's). A texture left without a copy leaves an empty `<key>.original` file, so a
+  repeated build does not make it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
   copies) a game frame, less in one that has textures and models of its own to put in place, so
   loading never stalls a frame and a texture shows its original until its copy is ready (the
   copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
   sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
-  meaning. Indirect-texture maps and textures read as depth always use the exact original, and textures with
-  painted mip levels (see *Painted mip levels*) get no HD copy, so their levels keep the console's
-  distances. GPUs
-  without BC7 get the copies decoded to RGBA8.
+  meaning. Indirect-texture maps and textures read as depth always use the exact original. GPUs
+  without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
+  try, and `SB4_TEX_LOG=<file>` lists every texture the game binds with its key and whether it
+  is shown as a picture or read as numbers.
 - **In the launcher**: every game picture and font sheet it draws takes its copy from the same
   pack, uploaded at 4x and 2x beside the original; with no mipmaps in egui, each draw picks the
   sharpest one that is not shrunk by more than half again. It follows the HD textures switch as
   it is flipped. A picture the look uses twice (its font for two faces, a sky in two layers) is
   uploaded once, matched by its pixels; with the pack the launcher settles at the same working
   set as without it (about 230 MB), and starts in about 1.2 s.
+- **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
+  it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
+  copy beside its original; `find` says which game file holds given bytes.
 
 ## Launcher contract
 
@@ -582,7 +617,7 @@ overrides.
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
-| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: PBRify V4 chosen, then joined by HDcube3 for drawn art and HDcube-Alpha for transparency and font letters after AI artifacts showed in Mario's eyes and on text; 3,267 textures upscaled and kept true to the originals in about 40 minutes on an RTX 5090 (1.2 GB); 43 left as the originals; game and launcher load it, and the switch turns it off for both |
+| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 7 gives every texture with a picture in it a copy (3,266; 73 of one colour and 73 that would be the same picture keep the game's own), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 70 minutes on an RTX 5090 (1.23 GB); game and launcher load it, and the switch turns it off for both. Open: copies for textures with painted mip levels (behind `SB4_PAINTED_HD`), Mii face parts |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
 on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working
@@ -768,7 +803,9 @@ errors.
   distance (streaks across the skies). They are known by the average colour or alpha of a level
   being more than 12 from the largest level's (`PaintedMips`; shrinking keeps the average).
   Where the colour is painted, the level is the one a console pixel would get; where only the
-  alpha is, the colour keeps its detail and the alpha alone comes from that level.
+  alpha is, the colour keeps its detail and the alpha alone comes from that level. The HD
+  texture pack has no copies for such textures yet (see *HD texture pack*: a copy of each
+  painted level is written and sampled behind a switch, and one sky still comes out wrong).
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
   embedded framebuffer is a colour + depth render target scaled across and down to the
   picture's shape and size on screen (see Ultrawide); display copies are letterboxed in the
