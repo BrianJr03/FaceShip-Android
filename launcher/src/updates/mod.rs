@@ -343,7 +343,14 @@ impl State {
 
         // Done: start again by itself only when nothing is going on that the player would lose.
         let ready = matches!(u.status, Status::Done(_));
-        let in_the_middle = busy_input || self.game_running || self.popup.is_some() || self.modal.is_some() || self.capture.is_some() || self.dialog.is_some() || self.updates.ask_quit;
+        let in_the_middle = busy_input
+            || self.game_running
+            || self.popup.is_some()
+            || self.modal.is_some()
+            || self.capture.is_some()
+            || self.dialog.is_some()
+            || self.saves.busy()
+            || self.updates.ask_quit;
         let u = &mut self.updates;
         if ready && settings.updates.install_by_itself && !u.restart_stopped && !scripted {
             match u.restart_at {
@@ -631,6 +638,11 @@ mod tests {
         state.tick_updates(at + 1.0, false, false);
         assert_eq!(state.updates.restart_at, None);
         state.game_running = false;
+        // So does a question about the save.
+        state.saves.put_question();
+        state.tick_updates(at + 1.5, false, false);
+        assert_eq!(state.updates.restart_at, None);
+        state.saves.dismiss_question();
         // And the player can stop it.
         state.updates.restart_stopped = true;
         state.tick_updates(at + 2.0, false, false);

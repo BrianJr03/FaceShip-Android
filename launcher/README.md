@@ -31,7 +31,7 @@ movements never pile sounds up.
 | Screen | Menu | Panel |
 |---|---|---|
 | Home | Play, Game Files, Settings, Music, Check for Updates, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
-| Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
+| Game Files | Game Folder, Disc Image, Common Key, Reload Look, Import Save, Save Options, Back | The three paths with Browse and Clear, what was read from the game, and "Save data": where the save is, when it was last written, its three files and its backups (on the two save items it comes first) |
 | Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 | Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, Back | The version installed, the state of updating, and the three settings |
@@ -206,6 +206,36 @@ On Home the glass plate shows one line while an update is there, being installed
 printing each step (`--settings <file>` names the settings). `--page updates --updates-state
 <name>` shows the screen in a state that is hard to reach, for screenshots.
 
+## Saves
+
+The game keeps its save in the console's internal storage as the port has it: `game/nand` in a
+checkout, else `nand` beside the game program, file
+`title/00010000/53423445/data/GameData.bin` (12,448 bytes, as on a Wii or in Dolphin) with
+`banner.bin` beside it, which the game will not take a save without. The Game Files screen shows
+that save in its "Save data" part: where it is, when it was last written, and for each of the
+three files "empty" or the stars and the date of its last save, as the game's own file select
+shows them. All of it is in `src/saves.rs`, which says how the file is laid out and checked.
+
+- **Import Save** lists Dolphin's save (found in `%APPDATA%\Dolphin Emulator` or
+  `Documents\Dolphin Emulator`, with its date and stars) and offers a file or a folder to
+  choose. A file is checked before anything is replaced: size, header, check number and the layout
+  of its blocks, and from the folder it was found in, which region's game it is from. A Wii's own
+  `data.bin` is locked with the console's keys: it is recognised, and the message says to import
+  it into Dolphin first and choose the `GameData.bin` Dolphin keeps. A save that passes is shown
+  beside the one now in place and "Replace your save?" is asked, starting on "Keep mine"; a
+  European or Japanese save says it may not work. The save that was there is always copied to a
+  dated backup first. If there was no save, the folders the game expects are made, with the
+  `banner.bin` found beside the imported save, or made from the game's own files (its title lines
+  from the system messages, the banner picture and the icon of the save).
+- **Save Options** has Back Up Save (a copy by hand in `saves` beside the settings file),
+  Restore a Backup (newest first, with date, kind and stars; the present save is backed up
+  first), Export Save (a copy where you choose), Open Save Folder and Delete Save (asks, says
+  what is lost, and keeps a backup all the same). The launcher keeps its own backups, made
+  before it changes the save, to the last 10; backups made by hand are never removed.
+- Nothing is changed while the game runs, whether the launcher started it or not: it says why
+  and to close the game first. A file is written whole or not at all (beside the old one, flushed,
+  read back, renamed over it), so a failure leaves the old save.
+
 ## Building and running
 
 ```
@@ -252,6 +282,12 @@ program is looked for beside the launcher, then in a development checkout at
                                look for a new version, or look and install it, without a window
 --play  --open-list <name>  --size <w>x<h>  --pointer <x>,<y>  --pointer-held
                                set up the window for a scripted screenshot
+--nand <folder>  --dolphin <folder>  --save-list import|options|restore
+--import-save <file>  --own-game-only
+                               show the save screens in a screenshot: keep the save in another
+                               storage folder, look for Dolphin's save only in this user folder,
+                               open a list, import as if picked, and skip the look for game
+                               programs started elsewhere
 ```
 
 A scripted run (`--screenshot`) never opens dialogs: without a usable game folder it prints
@@ -304,6 +340,7 @@ open = "SE_SY_PAUSE_ON"        # the settings menu popping up over the game (the
 | `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
 | `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |
 | `src/updates/` | Updating from GitHub: `logic.rs` (versions, what is new, the build's progress, programs moved aside), `git.rs` (asking GitHub through git, the refusals), `update.rs` (installing, the way back, the lock, the saved state), `screen.rs` (the Updates screen and its questions), `mod.rs` (the state and its threads) |
+| `src/saves.rs` | The game's save: its layout and checks, finding, importing, backing up, restoring, exporting and deleting it, and the lists and questions of the Game Files screen |
 | `src/state.rs` | What the screens edit: settings, focus, sky rotation, auto-save |
 | `src/app.rs` | Start-up, the borderless window and its title strip, music jobs, overlays |
 | `src/audio.rs` | Output mixing: crossfaded looping music and one-shot sound effects |

@@ -174,6 +174,8 @@ pub struct State {
     pub want_reload_look: bool,
     /// Music to switch to: a stream under `files/`, or empty for the title music.
     pub want_track: Option<String>,
+    /// The game's save: what the Game Files screen shows of it and its lists and questions.
+    pub saves: crate::saves::SaveUi,
 }
 
 /// File name of the game program the launcher starts.
@@ -296,6 +298,7 @@ impl State {
             want_show_game: false,
             want_quit: false,
             want_reload_look: false,
+            saves: Default::default(),
         }
     }
 
