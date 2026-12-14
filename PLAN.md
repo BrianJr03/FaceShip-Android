@@ -357,18 +357,44 @@ archives), 3,412 distinct ones, 58.3 million texels.
   copies by these measures (on a pack built before the pass, what it would do with each).
   A colour difference counts only as much as the texel is seen in both the original and the
   copy, so a thin cut-out line the network dropped does not tint what lies beside it.
+- **Review**: no measure the build takes tells a copy that invents detail finer than the original's
+  texels, or redraws a soft glow with hard edges, from a good sharper one (several were tried against
+  the review's verdicts: how smooth the original is, how much harder and busier the copy; all flagged
+  as many good copies as bad). So every copy of recipe 4 was laid out beside its original
+  (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by six Sonnet viewers,
+  each flag checked again by a second: 315 flagged, 269 confirmed. About half had detail invented on
+  smooth stone, sand, wood and noise (cells, crosshatch, fibres); a quarter were soft glows, smoke,
+  clouds and star sparkles redrawn hard-edged or spiky; the rest outlines and halos added to icons,
+  seams and ragged cut-out edges. `tools/hd-pack/src/reviewed.txt` lists them by key with what was
+  wrong and what the pack does about each (recipe 6): `leave`, the texture is left out and the game
+  keeps its original, or `other`, its copy is made by the other colour network than the one the
+  build would pick. The 116 surfaces with invented detail were made again that way and judged a
+  second time (two viewers, a third for the rows they split on): 52 of the other network's copies
+  were found fair and are kept, 63 were wrong too (weave and crosshatch for the most part, and soft
+  masks made hard) and one was refused by the build's own check, so those stay originals. Four
+  interface icons whose only fault was a soft dark edge drawn as a hard black outline were taken
+  off the list at the user's word: the copy is the sharper picture. One texture is listed from the
+  game rather than the sheets: a miniature's water effect, whose copy looked fair but whose sharper
+  lines changed the patches the game makes by laying two moving copies of it over each other. The
+  list has 266 textures: 214 left out, 52 made by the other network. A change to the list reaches a
+  finished pack with the next build.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),
   which are kept as drawn. Surfaces no larger on screen than the console drew them look as they
-  did.
+  did. Below the original's smallest level the chain goes on down to one texel (plain means for
+  the intensity formats, whose alpha is brightness; colour weighted by alpha otherwise): the game
+  never samples that far, but the VR theater's room draws its scenery much smaller than the
+  console did, and without those levels a sky's stars sparkle as the head moves.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
   the three models and their SHA-256, the detail ratio and the fidelity thresholds, and a pack
-  built with different ones starts over, except one built by recipe 2 and otherwise the same: it keeps every
-  copy but those of CMPR textures with see-through texels, which are made anew (about 230 copies, two or
-  three minutes). A refused copy leaves an empty `<key>.original` file, so a
+  built with different ones starts over, except one built by recipe 2 to 5 and otherwise the same, which is
+  brought up to date in place: a recipe 2 pack's copies of CMPR textures with see-through texels are made
+  anew (about 230 copies, two or three minutes), copies from before recipe 4 are given their levels below
+  the original's size (about a minute for the whole pack, no upscaling), and the review's list (below) is
+  applied: copies taken out, and about a hundred textures made anew or tried again (two minutes). A refused copy leaves an empty `<key>.original` file, so a
   repeated build does not upscale it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, at most 96 MB a frame,
@@ -429,12 +455,14 @@ overrides.
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
   open the game hears nothing, nor does it hear the press that closed it. In-game menu
   sounds are not played yet, so Audio's "Play a Sound" is greyed there.
-- **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
-  interpolation and the FPS counter (the window's pacing and overlay), internal resolution
-  (the render target is made again), anisotropic and texture filtering (the samplers are made
-  again, `Renderer::set_quality`), HUD placement (the layout hooks read it every frame),
-  master volume (ramped over about 10 ms), the sound output device (opened on a thread of
-  its own while the old one plays on), every control setting and binding
+- **What changes at once**, while the game runs: the frame-rate cap, vsync, frame interpolation and
+  the FPS counter (the window's pacing and overlay), internal resolution (the render target is made
+  again), anisotropic and texture filtering (the samplers are made again, `Renderer::set_quality`;
+  forced linear filtering applies to the textures a draw shows as pictures, while
+  framebuffer copies and the textures read as data, indirect offsets and depth, keep the game's own
+  filtering, which its blurs, glows and warps are made with), HUD placement (the layout hooks read
+  it every frame), master volume (ramped over about 10 ms), the sound output device (opened on a
+  thread of its own while the old one plays on), every control setting and binding
   (`sb4_input::configure`), and in a headset the VR settings as before.
 - **What waits for the next start**, each saying so in the launcher's orange note under the
   option while it differs from what the game started with: window mode, monitor, resolution
@@ -846,9 +874,8 @@ usual.
   mip level down to one texel as they are uploaded, and its draws blend between them: the game shows
   most of them at one size and stores no smaller levels, and from a seat that turns, a sky's stars
   or clouds drawn smaller than their texels sparkled. Textures with painted mip levels are left as
-  the game samples them; an HD copy has only the levels its pack file holds, down to the original's
-  size. A new room is read on a thread of its own, one at a time, and the old one stays until it is
-  ready.
+  the game samples them; an HD copy brings its own levels down to one texel (pack recipe 4). A new
+  room is read on a thread of its own, one at a time, and the old one stays until it is ready.
 - **Controls**: the headset's controllers are a Wii Remote (right hand, pointing at the screen)
   and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
   controller points whenever it aims at the screen, and the mouse or right stick points otherwise
