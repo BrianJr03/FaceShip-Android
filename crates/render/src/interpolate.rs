@@ -99,6 +99,9 @@ const SKY_TURN: f64 = 5e-5;
 const ORDER_FARTHER: f32 = 3.0;
 const ORDER_SLACK: f32 = 1.0;
 
+/// At most so many like pieces of a menu or a counter are paired in the order they are drawn in.
+const FEW_PIECES: usize = 8;
+
 /// Other movements kept beside the camera's, those most of the scene's things share.
 const OTHER_MOTIONS: usize = 4;
 
@@ -367,8 +370,11 @@ fn pair_instances(
             }
         }
     }
-    let models = bs.len() > 1 && as_.len() == bs.len() && draw(b, bs[0]).is_some_and(|d| d.source != 0);
-    if models && (0..bs.len()).all(|n| in_order(&from, &to, n)) {
+    // Models, and the few pieces of one kind a menu or a counter is made of. (Particles are born
+    // and die, so their order says little.)
+    let ordered = |d: &Draw| d.source != 0 || bs.len() <= FEW_PIECES && projection(b, d).is_some_and(|p| p[6] != 0);
+    let ordered = bs.len() > 1 && as_.len() == bs.len() && draw(b, bs[0]).is_some_and(ordered);
+    if ordered && (0..bs.len()).all(|n| in_order(&from, &to, n)) {
         pairs.extend(as_.iter().copied().zip(bs.iter().copied()));
         return motion;
     }
@@ -1421,6 +1427,23 @@ mod tests {
             let was = 100.0 * (n / 2) as f32 + 12.0 * (n % 2) as f32;
             assert!((start[0] - was).abs() < 0.1, "{n}: {start:?}");
         }
+    }
+
+    #[test]
+    fn a_counter_that_slides_in_stays_whole() {
+        // Two like plates of a counter, five apart, slide 35 to the left: each from its own place.
+        let plates = |x: f32| {
+            let mut f = frame(&[(0, x), (0, x - 5.0)]);
+            for i in 0..2 {
+                let Command::Draw(d) = &f.commands[i] else { unreachable!() };
+                let regs = d.blocks.xf_regs as usize;
+                f.consts[regs + PROJECTION_TYPE] = 1;
+            }
+            f
+        };
+        let (a, b) = (plates(270.0), plates(235.0));
+        let starts: Vec<f32> = blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0).iter().map(|p| p.0).collect();
+        assert_eq!(starts, [270.0, 265.0]);
     }
 
     #[test]
