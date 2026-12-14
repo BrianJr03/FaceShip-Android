@@ -192,6 +192,17 @@ struct Menu {
     script_start: Option<Instant>,
 }
 
+/// The menu's sounds, played by the program around the window into the game's own output.
+struct HostSounds<'a>(Option<&'a dyn crate::MenuHost>);
+
+impl sb4_look::ui::Sounds for HostSounds<'_> {
+    fn play(&self, sound: &sb4_look::assets::Sound, level: f32) {
+        if let Some(host) = self.0 {
+            host.play(&sound.samples, sound.rate, level);
+        }
+    }
+}
+
 /// How often the settings menu reads the controls.
 const MENU_POLL: Duration = Duration::from_millis(5);
 /// Changes made in the menu are written to the settings file at most this often while they
@@ -321,6 +332,7 @@ impl Menu {
             pad,
             audio_devices: &self.audio_devices,
             audio_status: (self.audio_status.0, &self.audio_status.1),
+            sounds: &HostSounds(self.host.as_deref()),
         };
         let update = self.menu.update(nav, now, &world);
         if let Some(frame) = update.frame {
@@ -1358,6 +1370,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
         let menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate);
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
+        let ahead = renderer.staging_ahead();
         APP.with(|app| {
             *app.borrow_mut() = Some(App {
                 renderer,
@@ -1380,6 +1393,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let mut handover = sb4_perf::Handover::default();
         let sink: FrameSink = Box::new(move |frame| {
             let target = &target;
+            ahead.want(crate::renderer::staging_bytes(&frame));
             let shown = sb4_perf::enabled() && shows(&frame);
             handover.begin();
             if tx.send(frame).is_ok() {
@@ -1464,12 +1478,13 @@ impl Display {
     }
 }
 
-/// The launcher's look: rounded corners and a one-pixel edge in its orange (the launcher's
-/// `ui::color::ORANGE`, 255 140 26). Windows before 11 ignores both and keeps its own frame.
+/// The launcher's look: rounded corners and a one-pixel edge in the blue of the title bar's sky.
+/// Windows before 11 ignores both and keeps its own frame.
 fn accent(hwnd: HWND) {
     let corner = DWMWCP_ROUND;
     // COLORREF: 0x00BBGGRR.
-    let border: u32 = 255 | 140 << 8 | 26 << 16;
+    let [r, g, b, _] = sb4_look::ui::color::WINDOW_EDGE.to_array();
+    let border = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
     // SAFETY: `hwnd` is this window's live handle; each attribute is passed with its own size.
     unsafe {
         DwmSetWindowAttribute(

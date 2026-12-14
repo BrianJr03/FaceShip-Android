@@ -119,13 +119,15 @@ fn component_size(format: u32) -> usize {
     }
 }
 
-fn read_component(b: &[u8], format: u32, scale: f32) -> f32 {
+/// Reads `out.len()` components of `format` from the start of `b`, scaled as the format asks.
+#[inline(always)]
+fn read_components(b: &[u8], format: u32, scale: f32, out: &mut [f32]) {
     match format {
-        0 => b[0] as f32 * scale,
-        1 => b[0] as i8 as f32 * scale,
-        2 => u16::from_be_bytes([b[0], b[1]]) as f32 * scale,
-        3 => i16::from_be_bytes([b[0], b[1]]) as f32 * scale,
-        _ => f32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+        0 => out.iter_mut().zip(b).for_each(|(o, &x)| *o = x as f32 * scale),
+        1 => out.iter_mut().zip(b).for_each(|(o, &x)| *o = x as i8 as f32 * scale),
+        2 => out.iter_mut().zip(b.chunks_exact(2)).for_each(|(o, x)| *o = u16::from_be_bytes([x[0], x[1]]) as f32 * scale),
+        3 => out.iter_mut().zip(b.chunks_exact(2)).for_each(|(o, x)| *o = i16::from_be_bytes([x[0], x[1]]) as f32 * scale),
+        _ => out.iter_mut().zip(b.chunks_exact(4)).for_each(|(o, x)| *o = f32::from_be_bytes([x[0], x[1], x[2], x[3]])),
     }
 }
 
@@ -251,6 +253,7 @@ impl Loader {
 
     /// Element bytes for an attribute: from the stream, or from its array in memory.
     /// Returns the bytes and advances `at` past what the stream held.
+    #[inline(always)]
     fn fetch<'a>(
         &self,
         attr: &Attr,
@@ -297,11 +300,12 @@ impl Loader {
     pub fn decode(&self, data: &[u8], count: usize, cp_regs: &[u32; 256], mem: Mem, out: &mut Vec<u8>, footprint: &mut Footprint) {
         out.reserve(count * VERTEX_SIZE);
         let mut scratch = [0u8; 64];
+        let mut template = Vertex { color: [[255; 4]; 2], ..Vertex::default() };
+        template.matrix[..9].copy_from_slice(&self.default_matrix);
         for n in 0..count {
             let data = &data[n * self.size..(n + 1) * self.size];
             let mut at = 0;
-            let mut v = Vertex { color: [[255; 4]; 2], ..Vertex::default() };
-            v.matrix[..9].copy_from_slice(&self.default_matrix);
+            let mut v = template;
             if self.position_matrix {
                 v.matrix[0] = data[at] & 0x3F;
                 at += 1;
@@ -317,10 +321,7 @@ impl Loader {
             let size = p.element_size(false);
             let b = self.fetch(p, size, data, &mut at, cp_regs, mem, &mut scratch, footprint);
             if !b.is_empty() {
-                let cs = component_size(p.format);
-                for i in 0..p.count as usize {
-                    v.position[i] = read_component(&b[i * cs..], p.format, p.scale);
-                }
+                read_components(b, p.format, p.scale, &mut v.position[..p.count as usize]);
             }
 
             let nrm = &self.normal;
@@ -331,16 +332,12 @@ impl Loader {
                     // Three indices: the k-th picks vector k of its own array element.
                     for (k, vector) in vectors.iter_mut().enumerate() {
                         let b = self.fetch(nrm, 9 * cs, data, &mut at, cp_regs, mem, &mut scratch, footprint);
-                        for i in 0..3 {
-                            vector[i] = read_component(&b[(3 * k + i) * cs..], nrm.format, nrm.scale);
-                        }
+                        read_components(&b[3 * k * cs..], nrm.format, nrm.scale, vector);
                     }
                 } else {
                     let b = self.fetch(nrm, nrm.element_size(false), data, &mut at, cp_regs, mem, &mut scratch, footprint);
                     for (k, vector) in vectors.iter_mut().enumerate().take(nrm.count as usize / 3) {
-                        for i in 0..3 {
-                            vector[i] = read_component(&b[(3 * k + i) * cs..], nrm.format, nrm.scale);
-                        }
+                        read_components(&b[3 * k * cs..], nrm.format, nrm.scale, vector);
                     }
                 }
                 v.normal = vectors[0];
@@ -357,14 +354,16 @@ impl Loader {
 
             for (i, t) in self.texcoords.iter().enumerate() {
                 if t.desc != 0 {
-                    let cs = component_size(t.format);
                     let b = self.fetch(t, t.element_size(false), data, &mut at, cp_regs, mem, &mut scratch, footprint);
-                    for k in 0..t.count as usize {
-                        v.texcoord[i][k] = read_component(&b[k * cs..], t.format, t.scale);
-                    }
+                    read_components(b, t.format, t.scale, &mut v.texcoord[i][..t.count as usize]);
                 }
             }
-            out.extend_from_slice(v.as_bytes());
+            let len = out.len();
+            // SAFETY: room for one more vertex was reserved above, and the copy fills it.
+            unsafe {
+                std::ptr::copy_nonoverlapping(v.as_bytes().as_ptr(), out.as_mut_ptr().add(len), VERTEX_SIZE);
+                out.set_len(len + VERTEX_SIZE);
+            }
         }
     }
 }
@@ -395,26 +394,21 @@ pub fn index_count(kind: u8, count: u32) -> u32 {
 pub fn coordinates_within_one(vertices: &[u8]) -> u8 {
     const SLACK: f32 = 1.0 / 512.0;
     let first = std::mem::offset_of!(Vertex, texcoord);
-    let mut within = 0xFFu8;
+    let mut outside = 0u8;
     for v in vertices.chunks_exact(VERTEX_SIZE) {
         for set in 0..8 {
-            if within >> set & 1 == 0 {
-                continue;
-            }
             let at = first + 8 * set;
             let inside = |at: usize| {
                 let t = f32::from_ne_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
                 (-SLACK..=1.0 + SLACK).contains(&t)
             };
-            if !inside(at) || !inside(at + 4) {
-                within &= !(1 << set);
-            }
+            outside |= u8::from(!(inside(at) & inside(at + 4))) << set;
         }
-        if within == 0 {
+        if outside == 0xFF {
             break;
         }
     }
-    within
+    !outside
 }
 
 /// Appends indices that draw `count` vertices starting at `base` as primitive `kind` (bits 3–5
@@ -516,6 +510,35 @@ mod tests {
         let mut out = Vec::new();
         loader.decode(&[1], 1, &cp, mem, &mut out, &mut Footprint::default());
         assert_eq!(vertices(&out)[0].position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn components_are_read_in_every_format() {
+        let mut out = [0.0f32; 2];
+        read_components(&[200, 56], 0, 0.5, &mut out);
+        assert_eq!(out, [100.0, 28.0]);
+        read_components(&[200, 56], 1, 0.5, &mut out);
+        assert_eq!(out, [-28.0, 28.0]);
+        read_components(&[0x01, 0x00, 0xFF, 0xFE], 2, 0.25, &mut out);
+        assert_eq!(out, [64.0, 16383.5]);
+        read_components(&[0x01, 0x00, 0xFF, 0xFE], 3, 0.25, &mut out);
+        assert_eq!(out, [64.0, -0.5]);
+        read_components(&[0x3F, 0x80, 0, 0, 0xC0, 0, 0, 0], 4, 1.0, &mut out);
+        assert_eq!(out, [1.0, -2.0]);
+    }
+
+    #[test]
+    fn coordinate_sets_within_one_are_told_from_those_that_leave_it() {
+        let mut vs = vec![Vertex::default(); 3];
+        // Set 1 reaches a little past 1 (within the slack), set 2 goes to 2, set 3 below 0, set 4 is not a number.
+        vs[0].texcoord[1] = [1.001, 0.5];
+        vs[1].texcoord[2] = [0.5, 2.0];
+        vs[2].texcoord[3] = [-0.01, 0.0];
+        vs[2].texcoord[4] = [f32::NAN, 0.0];
+        let bytes: Vec<u8> = vs.iter().flat_map(|v| v.as_bytes().to_vec()).collect();
+        assert_eq!(coordinates_within_one(&bytes), 0b1110_0011);
+        assert_eq!(coordinates_within_one(&bytes[..VERTEX_SIZE]), 0xFF);
+        assert_eq!(coordinates_within_one(&[]), 0xFF);
     }
 
     #[test]

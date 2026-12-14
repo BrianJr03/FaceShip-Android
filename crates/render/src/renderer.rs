@@ -7,9 +7,10 @@
 //! its picture has the size, and so the shape, the picture has on screen, times the internal
 //! resolution setting.
 
-use crate::gpu::{Allocator, Arena, Gpu, HostBuffer, Image, Result, Swapchain, barrier};
+use crate::gpu::{Allocator, Arena, Gpu, HostBuffer, Image, Result, StagingAhead, Swapchain, barrier};
 use crate::overlay::{self, Canvas, Facts, Overlay};
 use crate::specialize::{self, Job, Pool, Words};
+use crate::watch::{self, Stage};
 use ash::vk;
 use sb4_gx::frame::{Blocks, Command, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
 use sb4_gx::hash::{FastMap, FastSet};
@@ -87,9 +88,12 @@ pub struct Settings {
     pub cache_dir: Option<PathBuf>,
 }
 
-/// Bytes of HD texture copies put in place each frame at most, so a level's worth arriving at
-/// once does not stall a frame.
-const HD_UPLOAD_BUDGET: usize = 96 << 20;
+/// Bytes of new textures, kept geometry and HD texture copies put in place in a frame, as far as
+/// the HD copies go: they wait for a frame with room, so a level's worth arriving at once is
+/// spread over some frames instead of stalling one (an HD copy takes about 0.4 ms a megabyte).
+/// A frame takes one copy at least, and no more than `HD_UPLOADS_PER_FRAME`.
+const HD_UPLOAD_BUDGET: usize = 6 << 20;
+const HD_UPLOADS_PER_FRAME: usize = 16;
 
 /// Which shown frames to write as PNGs, and where.
 #[derive(Clone, Debug)]
@@ -214,13 +218,13 @@ struct Builder {
     device: ash::Device,
     layout: vk::PipelineLayout,
     shader: vk::ShaderModule,
-    cache: vk::PipelineCache,
     samples: vk::SampleCountFlags,
 }
 
 impl Builder {
-    /// The pipeline for `key`, with the shader specialised to `words` or, without them, generic.
-    fn build(&self, key: &PipelineKey, words: Option<&Words>) -> Result<vk::Pipeline> {
+    /// The pipeline for `key`, with the shader specialised to `words` or, without them, generic,
+    /// compiled with the help of `cache` and kept in it.
+    fn build(&self, key: &PipelineKey, words: Option<&Words>, cache: vk::PipelineCache) -> Result<vk::Pipeline> {
         // The shader's constants: 0 is its generic switch, which a specialised pipeline leaves off, and the
         // words follow. A generic pipeline has the defaults.
         let mut constants = [0u32; specialize::WORDS + 1];
@@ -338,7 +342,7 @@ impl Builder {
             .dynamic_state(&dynamic)
             .layout(self.layout)
             .push_next(&mut rendering);
-        let pipeline = unsafe { self.device.create_graphics_pipelines(self.cache, &[info], None) }
+        let pipeline = unsafe { self.device.create_graphics_pipelines(cache, &[info], None) }
             .map_err(|(_, e)| format!("create pipeline: {e}"))?[0];
         Ok(pipeline)
     }
@@ -404,6 +408,8 @@ pub struct Renderer {
     layout: vk::PipelineLayout,
     shader: vk::ShaderModule,
     cache: vk::PipelineCache,
+    /// The compiling threads' own caches.
+    compiler_caches: Vec<vk::PipelineCache>,
     cache_path: Option<PathBuf>,
     builder: Arc<Builder>,
     pipelines: FastMap<PipelineKey, vk::Pipeline>,
@@ -467,9 +473,18 @@ pub struct Renderer {
     /// `--frame-log`: the log, and the row each frame slot's timestamps are for.
     log: Option<FrameLog>,
     query_rows: [Option<usize>; FRAMES_IN_FLIGHT],
+    /// Staging buffers made before the frames that need them are drawn.
+    ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
     timing: Option<(std::time::Duration, u32)>,
     overlay: Overlay,
+}
+
+/// Bytes of staging buffer a frame's new textures and kept geometry take (see [`Renderer::upload_textures`]).
+pub(crate) fn staging_bytes(frame: &Frame) -> u64 {
+    let textures: usize = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum();
+    let geometry: usize = frame.geometry_uploads.iter().map(|u| u.vertices.len() + 4 * u.indices.len()).sum();
+    (textures + geometry) as u64
 }
 
 /// What copying framebuffer regions into textures takes.
@@ -866,22 +881,28 @@ impl Renderer {
         let cache_path = settings.cache_dir.as_ref().map(|dir| dir.join("pipelines.bin"));
         let saved = cache_path.as_ref().map(|path| specialize::load_cache(path, &gpu.cache_id, SHADER)).unwrap_or_default();
         // The driver may turn down data its checks pass (another driver version): then none.
-        let cache = unsafe { d.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default().initial_data(&saved), None) }
-            .or_else(|_| unsafe { d.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None) })
-            .map_err(vk_err("create pipeline cache"))?;
+        let new_cache = || {
+            unsafe { d.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default().initial_data(&saved), None) }
+                .or_else(|_| unsafe { d.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None) })
+                .map_err(vk_err("create pipeline cache"))
+        };
+        let cache = new_cache()?;
         let spec = match std::env::var("SB4_PIPELINES").as_deref() {
             Ok("wait") => SpecMode::Wait,
             Ok("generic") => SpecMode::Generic,
             _ => SpecMode::Background,
         };
-        let builder = Arc::new(Builder { device: d.clone(), layout, shader, cache, samples });
+        let builder = Arc::new(Builder { device: d.clone(), layout, shader, samples });
+        let compilers = match spec {
+            SpecMode::Generic => 0,
+            SpecMode::Background => 3,
+            SpecMode::Wait => 6,
+        };
+        // One for each compiling thread (see `specialize`).
+        let compiler_caches = (0..compilers).map(|_| new_cache()).collect::<Result<Vec<_>>>()?;
         let compiler = (spec != SpecMode::Generic).then(|| {
-            let (build, save) = (builder.clone(), (d.clone(), cache, cache_path.clone()));
-            Pool::new(
-                if spec == SpecMode::Wait { 6 } else { 3 },
-                move |job: &Job| build.build(&job.key, job.words.as_deref()),
-                move || save_pipeline_cache(&save.0, save.1, save.2.as_deref()),
-            )
+            let build = builder.clone();
+            Pool::new(&compiler_caches, move |job: &Job, cache| build.build(&job.key, job.words.as_deref(), cache))
         });
         let copy = CopyPass::new(&d)?;
 
@@ -915,6 +936,7 @@ impl Renderer {
             HdLoader::new(pack, gpu.bc7)
         });
         let log = settings.frame_log.clone().map(FrameLog::new);
+        let ahead = Arc::new(StagingAhead::new(gpu.host_buffer_maker(), if hd.is_some() { HD_UPLOAD_BUDGET as u64 } else { 0 }));
         let mut renderer = Renderer {
             gpu,
             alloc,
@@ -935,6 +957,7 @@ impl Renderer {
             layout,
             shader,
             cache,
+            compiler_caches,
             cache_path,
             builder,
             pipelines: FastMap::default(),
@@ -971,6 +994,7 @@ impl Renderer {
             overlay,
             log,
             query_rows: [None; FRAMES_IN_FLIGHT],
+            ahead,
         };
         renderer.make_ahead();
         Ok(renderer)
@@ -1089,6 +1113,11 @@ impl Renderer {
         Ok(())
     }
 
+    /// What the game's side tells how much staging the frames it sends will need.
+    pub fn staging_ahead(&self) -> Arc<StagingAhead> {
+        self.ahead.clone()
+    }
+
     pub fn device_name(&self) -> &str {
         &self.gpu.device_name
     }
@@ -1128,6 +1157,7 @@ impl Renderer {
     }
 
     fn recreate_swapchain(&mut self) -> Result<()> {
+        self.turn_to(Stage::Swapchain);
         let started = Instant::now();
         let result = self.recreate_swapchain_now();
         if let Some(log) = self.log.as_mut() {
@@ -1192,25 +1222,31 @@ impl Renderer {
             }
         }
         let started = Instant::now();
-        let pipeline = self.builder.build(&generic, None)?;
+        self.turn_to(Stage::Pipeline);
+        let pipeline = self.builder.build(&generic, None, self.cache)?;
+        self.turn_to(Stage::Recording);
         if let Some(log) = self.log.as_mut() {
             log.now.pipelines_made += 1;
             log.now.pipeline_us += stats::us(started.elapsed());
         }
         self.pipelines.insert(generic, pipeline);
-        if let Some(c) = &self.compiler {
-            c.touch();
-        }
         Ok(pipeline)
     }
 
     /// Waits for a pipeline the background threads are to make. `None` if they cannot.
     fn wait_for(&mut self, key: PipelineKey) -> Option<vk::Pipeline> {
+        self.turn_to(Stage::PipelineWait);
         while !self.pipelines.contains_key(&key) && !self.failed.contains(&key) {
             let done = self.compiler.as_ref().and_then(|c| c.done.recv().ok())?;
             self.finish(done);
         }
+        self.turn_to(Stage::Recording);
         self.pipelines.get(&key).copied()
+    }
+
+    /// The drawing thread turns to `stage`: should it take long, the log says so (see [`watch`]).
+    fn turn_to(&self, stage: Stage) {
+        watch::at(stage, || self.wanted.keys().filter(|key| !self.pipelines.contains_key(key) && !self.failed.contains(key)).count());
     }
 
     /// Has the generic pipelines for the kinds of draw the game makes made in the background.
@@ -1372,6 +1408,8 @@ impl Renderer {
         }
         let mut hd_now = Vec::new();
         let mut hd_bytes = 0usize;
+        // What the frame puts in place besides: the HD copies share what is left of the budget.
+        let own = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + geometry;
         while let Some(loaded) = self.hd_ready.pop_front() {
             // A texture let go of meanwhile, or a copy that could not be read (the original stays).
             if !self.hd_pending.contains(&loaded.id) {
@@ -1382,7 +1420,7 @@ impl Renderer {
                 continue;
             };
             let size: usize = texture.levels.iter().map(|l| l.len().div_ceil(16) * 16).sum();
-            if !hd_now.is_empty() && hd_bytes + size > HD_UPLOAD_BUDGET {
+            if !hd_now.is_empty() && (hd_bytes + own + size > HD_UPLOAD_BUDGET || hd_now.len() >= HD_UPLOADS_PER_FRAME) {
                 self.hd_ready.push_front(Loaded { id: loaded.id, texture: Some(texture) });
                 break;
             }
@@ -1392,7 +1430,7 @@ impl Renderer {
         }
         let textures = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + hd_bytes;
         if textures + geometry > 0 {
-            self.gpu.ensure_host_buffer(&mut self.frames[f].staging, (textures + geometry) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+            self.ensure_staging(f, (textures + geometry) as u64)?;
         }
         if frame.uploads.is_empty() && hd_now.is_empty() {
             return Ok(0);
@@ -1522,6 +1560,24 @@ impl Renderer {
         Ok(textures)
     }
 
+    /// Makes frame slot `f`'s staging buffer hold `bytes`, with the one made ahead if there is one.
+    fn ensure_staging(&mut self, f: usize, bytes: u64) -> Result<()> {
+        if self.frames[f].staging.size >= bytes {
+            return Ok(());
+        }
+        match self.ahead.take(bytes) {
+            Some(made) => {
+                self.gpu.destroy_host_buffer(&mut self.frames[f].staging);
+                self.frames[f].staging = made;
+            }
+            None => {
+                self.gpu.ensure_host_buffer(&mut self.frames[f].staging, bytes, vk::BufferUsageFlags::TRANSFER_SRC)?;
+            }
+        }
+        self.ahead.set_capacity(self.frames.iter().map(|p| p.staging.size).min().unwrap_or(0));
+        Ok(())
+    }
+
     /// Records making the frame's new kept geometry: copies into the heap's buffers from the
     /// staging buffer, after `offset` bytes of it (taken by the textures).
     fn upload_geometry(&mut self, frame: &Frame, f: usize, mut offset: usize) -> Result<()> {
@@ -1614,6 +1670,12 @@ impl Renderer {
     }
 
     fn render_pass(&mut self, frame: &Frame, blended: Option<(&[u32], &[Blocks])>, show: bool, pass: Pass) -> Result<()> {
+        let result = self.render_pass_now(frame, blended, show, pass);
+        self.turn_to(Stage::Waiting);
+        result
+    }
+
+    fn render_pass_now(&mut self, frame: &Frame, blended: Option<(&[u32], &[Blocks])>, show: bool, pass: Pass) -> Result<()> {
         let entered = Instant::now();
         let game = matches!(pass, Pass::Game);
         // Not while an eye's render target stands in for the game's.
@@ -1631,10 +1693,12 @@ impl Renderer {
         let started = measuring.then(Instant::now);
         let mut waited = Duration::ZERO;
         let waiting = Instant::now();
+        self.turn_to(Stage::Card);
         unsafe {
             d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX).map_err(vk_err("wait for frame"))?;
             d.reset_fences(&[self.frames[f].fence]).map_err(vk_err("reset fence"))?;
         }
+        self.turn_to(Stage::Recording);
         let fence_wait = waiting.elapsed();
         if measuring {
             waited += fence_wait;
@@ -1709,8 +1773,10 @@ impl Renderer {
         let mut written = false;
         if first_time {
             let geometry: usize = frame.geometry_uploads.iter().map(|u| u.vertices.len() + 4 * u.indices.len()).sum();
+            self.turn_to(Stage::Textures);
             let textures = self.upload_textures(frame, f, geometry)?;
             self.upload_geometry(frame, f, textures)?;
+            self.turn_to(Stage::Recording);
             if game {
                 self.prepared = frame.number;
             } else {
@@ -1723,7 +1789,9 @@ impl Renderer {
         if game && show && frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
             if let Some(sc) = &self.swapchain {
                 let waiting = measuring.then(Instant::now);
+                self.turn_to(Stage::Image);
                 let acquired = unsafe { self.gpu.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, self.frames[f].acquired, vk::Fence::null()) };
+                self.turn_to(Stage::Recording);
                 if let Some(waiting) = waiting {
                     waited += waiting.elapsed();
                 }
@@ -1933,7 +2001,9 @@ impl Renderer {
             signals.push(vk::SemaphoreSubmitInfo::default().semaphore(sc.rendered[index as usize]).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
         }
         let submit = vk::SubmitInfo2::default().command_buffer_infos(&cmd_infos).wait_semaphore_infos(&waits).signal_semaphore_infos(&signals);
+        self.turn_to(Stage::Submitting);
         unsafe { d.queue_submit2(self.gpu.queue, &[submit], self.frames[f].fence) }.map_err(vk_err("submit frame"))?;
+        self.turn_to(Stage::Presenting);
         let presenting = Instant::now();
         if let (Some(index), Some(sc)) = (target, &mut self.swapchain) {
             let swapchains = [sc.handle];
@@ -2644,6 +2714,11 @@ impl Drop for Renderer {
                 self.finish(done);
             }
         }
+        if !self.compiler_caches.is_empty()
+            && let Err(e) = unsafe { d.merge_pipeline_caches(self.cache, &self.compiler_caches) }
+        {
+            eprintln!("[render] could not put the pipeline caches together: {e}");
+        }
         save_pipeline_cache(&d, self.cache, self.cache_path.as_deref());
         unsafe {
             let _ = d.device_wait_idle();
@@ -2699,11 +2774,14 @@ impl Drop for Renderer {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
+        self.ahead.close();
         if let Some(sc) = self.swapchain.take() {
             self.gpu.destroy_swapchain(&sc);
         }
         unsafe {
-            d.destroy_pipeline_cache(self.cache, None);
+            for &cache in self.compiler_caches.iter().chain([&self.cache]) {
+                d.destroy_pipeline_cache(cache, None);
+            }
             d.destroy_shader_module(self.shader, None);
             d.destroy_pipeline_layout(self.layout, None);
             d.destroy_descriptor_set_layout(self.set_layout, None);

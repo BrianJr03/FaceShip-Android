@@ -20,6 +20,7 @@ mod stats;
 mod titlebar;
 #[cfg(windows)]
 mod vr;
+mod watch;
 #[cfg(windows)]
 mod window;
 
@@ -68,6 +69,9 @@ pub trait MenuHost: Send + Sync {
     fn audio_devices(&self) -> Vec<String>;
     /// The sound output: whether it is open, and what to say about it.
     fn audio_status(&self) -> (bool, String);
+    /// Plays one of the menu's sounds (mono samples, -1.0 to 1.0, recorded at `rate` frames a
+    /// second) once, at `level` (0 to 1) of the level the menu's sounds are heard at.
+    fn play(&self, _samples: &std::sync::Arc<[f32]>, _rate: f32, _level: f32) {}
 }
 
 /// A [`MenuHost`] to hand over with the [`Options`].

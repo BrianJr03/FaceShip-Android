@@ -176,6 +176,8 @@ pub struct CommandStream {
     /// Runs of draws kept on the GPU between frames, if they may be.
     geometry: GeometryCache,
     geometry_on: bool,
+    /// Vertices and indices of the run being decoded, kept for the next one's.
+    decoded: (Vec<u8>, Vec<u32>),
     /// Development aid: time spent in [`CommandStream::write`] since the last report.
     timing: Option<std::time::Duration>,
 }
@@ -289,6 +291,7 @@ impl CommandStream {
             bound: None,
             geometry: GeometryCache::new(std::env::var_os("SB4_CHECK_GEOMETRY").is_some_and(|v| v != "0")),
             geometry_on: std::env::var_os("SB4_NO_GEOMETRY_CACHE").is_none(),
+            decoded: Default::default(),
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| std::time::Duration::ZERO),
         }
     }
@@ -1045,6 +1048,23 @@ impl CommandStream {
         indices: &mut Vec<u32>,
         footprint: &mut Footprint,
     ) {
+        // Room for everything at once: a run can hold a whole model, and growing by doubling
+        // copies it again and again.
+        let (mut at, mut wanted) = (0, 0usize);
+        while at < run.len {
+            let opcode = rest[at];
+            if opcode == op::NOP {
+                at += 1;
+                continue;
+            }
+            let loader = loaders[(opcode & 7) as usize].as_ref().unwrap();
+            let count = be16(&rest[at + 1..]);
+            at += 3 + count as usize * loader.size;
+            if index_count((opcode >> 3) & 7, count) > 0 {
+                wanted += count as usize;
+            }
+        }
+        vertices.reserve(wanted * VERTEX_SIZE);
         let mut at = 0;
         while at < run.len {
             let opcode = rest[at];
@@ -1087,10 +1107,11 @@ impl CommandStream {
             }
             self.emit_draw(mem, kept.topology, 0, kept.index_count, kept.id, 0, kept.within_one);
         } else {
-            let (first_vertex, first_index) = (self.frame.vertices.len() / VERTEX_SIZE, self.frame.indices.len());
+            // Decoded into vertices of its own: kept as they are, or put into the frame's when not.
+            let (mut vertices, mut indices) = std::mem::take(&mut self.decoded);
             let mut footprint = Footprint::default();
-            Self::decode_run(&self.loaders, &self.cp, rest, &run, mem, &mut self.frame.vertices, &mut self.frame.indices, &mut footprint);
-            let index_count = (self.frame.indices.len() - first_index) as u32;
+            Self::decode_run(&self.loaders, &self.cp, rest, &run, mem, &mut vertices, &mut indices, &mut footprint);
+            let index_count = indices.len() as u32;
             let template = Kept {
                 id: 0,
                 topology: run.topology,
@@ -1098,23 +1119,25 @@ impl CommandStream {
                 source_offset: run.source_offset as u32,
                 draws: run.draws,
                 vertices: run.vertices,
-                within_one: coordinates_within_one(&self.frame.vertices[first_vertex * VERTEX_SIZE..]),
+                within_one: coordinates_within_one(&vertices),
             };
-            let bytes = (self.frame.vertices.len() - first_vertex * VERTEX_SIZE) + 4 * index_count as usize;
-            let frame = &self.frame;
-            let reference = || {
-                let indices = frame.indices[first_index..].iter().map(|i| i - first_vertex as u32).collect();
-                (frame.vertices[first_vertex * VERTEX_SIZE..].to_vec(), indices)
-            };
+            let bytes = vertices.len() + 4 * index_count as usize;
+            let reference = || (vertices.clone(), indices.clone());
             let kept = self.geometry.keep(mem, address, run.len as u32, &layout, &footprint, template, bytes, reference);
             match kept {
                 Some(kept) => {
-                    let vertices = self.frame.vertices.split_off(first_vertex * VERTEX_SIZE);
-                    let indices = self.frame.indices.drain(first_index..).map(|i| i - first_vertex as u32).collect();
                     self.frame.geometry_uploads.push(GeometryUpload { id: kept.id, vertices, indices });
                     self.emit_draw(mem, kept.topology, 0, kept.index_count, kept.id, 0, kept.within_one);
                 }
-                None => self.emit_draw(mem, run.topology, first_index as u32, index_count, 0, first_vertex, template.within_one),
+                None => {
+                    let (first_vertex, first_index) = (self.frame.vertices.len() / VERTEX_SIZE, self.frame.indices.len());
+                    self.frame.vertices.extend_from_slice(&vertices);
+                    self.frame.indices.extend(indices.iter().map(|i| i + first_vertex as u32));
+                    self.emit_draw(mem, run.topology, first_index as u32, index_count, 0, first_vertex, template.within_one);
+                    vertices.clear();
+                    indices.clear();
+                    self.decoded = (vertices, indices);
+                }
             }
         }
         self.geometry.give_scratch(layout);
@@ -1600,24 +1623,19 @@ mod tests {
         play(&mut gx, mem, 14);
 
         let frames = frames.lock().unwrap();
-        // Decoded into each frame while the memory is new…
-        for f in &frames[..10] {
-            assert!(the_draws(f).iter().all(|d| d.geometry == 0));
-            assert_eq!(positions(&f.vertices), [ARRAY_A[0], ARRAY_A[1], ARRAY_A[2]]);
-        }
-        // …then kept once, and drawn from that.
-        let kept = &frames[10];
+        // Kept as soon as it is seen, once, and drawn from that.
+        let kept = &frames[0];
         assert_eq!(kept.geometry_uploads.len(), 1);
         assert!(kept.vertices.is_empty());
         let id = kept.geometry_uploads[0].id;
         assert_eq!(positions(&kept.geometry_uploads[0].vertices), [ARRAY_A[0], ARRAY_A[1], ARRAY_A[2]]);
         assert_eq!(kept.geometry_uploads[0].indices, [0, 1, 2]);
-        for f in &frames[10..] {
+        for f in frames.iter() {
             let draws = the_draws(f);
             assert_eq!(draws.len(), 1);
             assert_eq!((draws[0].geometry, draws[0].index_count, draws[0].source), (id, 3, LIST));
         }
-        assert!(frames[11..].iter().all(|f| f.geometry_uploads.is_empty() && f.vertices.is_empty()));
+        assert!(frames[1..].iter().all(|f| f.geometry_uploads.is_empty() && f.vertices.is_empty()));
         assert_eq!((gx.stats.primitives, gx.stats.vertices), (14, 42));
     }
 
@@ -1630,7 +1648,7 @@ mod tests {
             write_array(mem, &ARRAY_A);
             write_triangle_list(mem, [0, 1, 2]);
             play(&mut gx, mem, 12);
-            let id = frames.lock().unwrap()[10].geometry_uploads[0].id;
+            let id = frames.lock().unwrap()[0].geometry_uploads[0].id;
             let moved = [ARRAY_A[0], ARRAY_A[1], [5.0, 5.0, 5.0], ARRAY_A[3]];
             let expected = match change {
                 "list" => {
@@ -1703,7 +1721,7 @@ mod tests {
         write_array(mem, &ARRAY_A);
         write_triangle_list(mem, [0, 1, 2]);
         play(&mut gx, mem, 12);
-        let id = frames.lock().unwrap()[10].geometry_uploads[0].id;
+        let id = frames.lock().unwrap()[0].geometry_uploads[0].id;
         // Positions as 16-bit integers with no fraction instead of floats.
         let mut s = indexed_setup(3);
         s.extend(call_list(LIST, 32));
@@ -1716,7 +1734,7 @@ mod tests {
         let other_id = other.geometry_uploads[0].id;
         assert_ne!(other_id, id);
         assert_eq!(the_draws(other)[0].geometry, other_id);
-        assert_ne!(positions(&other.geometry_uploads[0].vertices), positions(&frames[10].geometry_uploads[0].vertices));
+        assert_ne!(positions(&other.geometry_uploads[0].vertices), positions(&frames[0].geometry_uploads[0].vertices));
         // Back to the first: the run kept for it is used again, nothing is made.
         assert!(back.geometry_uploads.is_empty());
         assert_eq!(the_draws(back)[0].geometry, id);
@@ -1731,7 +1749,7 @@ mod tests {
         write_array(mem, &ARRAY_A);
         write_triangle_list(mem, [0, 1, 2]);
         play(&mut gx, mem, 12);
-        let id = frames.lock().unwrap()[10].geometry_uploads[0].id;
+        let id = frames.lock().unwrap()[0].geometry_uploads[0].id;
         for _ in 0..700 {
             gx.write(&show(), mem, &mut markers);
         }

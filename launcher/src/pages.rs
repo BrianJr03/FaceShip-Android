@@ -3,8 +3,8 @@
 //! a framed panel on the right, and the version and button hints along the bottom.
 //!
 //! The arrow keys (or the gamepad) move the menu cursor, Enter (A) chooses, Escape (B) goes
-//! back. On the Settings and Music screens, Right (or choosing a page) moves into the panel,
-//! where Up and Down move between rows and Left and Right change the row's value.
+//! back. On the Settings screen choosing a page moves into the panel, and on the Music screen Right
+//! does; there Up and Down move between rows, and Left and Right change a setting's value.
 
 use crate::gamefiles::Check;
 use crate::state::{Focus, PathTarget, Screen, State, Tab};
@@ -64,9 +64,9 @@ impl State {
         self.draw_footer(ui, cx, &l);
     }
 
-    /// While the game runs: that it is running, whether the music waits for it, and a button
-    /// that brings its window to the front. The launcher stays open behind the game and comes
-    /// back to its screens when the game is closed.
+    /// While the game runs: that it is running, and a button that brings its window to the
+    /// front. The launcher stays open behind the game and comes back to its screens when the
+    /// game is closed.
     fn draw_running(&mut self, ui: &mut Ui, cx: &Cx, nav: NavInput) {
         let s = cx.s;
         let area = ui.max_rect();
@@ -109,26 +109,7 @@ impl State {
             cx.white_ink(),
         );
 
-        let note = if self.settings.launcher.mute_music {
-            "Close the game to come back here."
-        } else {
-            "The music stops while you play and comes back when you close the game."
-        };
-        let body = TEXT * 1.15 * s;
-        let fitted = cx.theme.fit(Face::Body, note, body, width);
-        cx.theme.text_ink(
-            painter,
-            Face::Body,
-            pos2(mid, top + 140.0 * s),
-            Align2::CENTER_CENTER,
-            &fitted,
-            body,
-            Ink::plain(color::SKY_DIM)
-                .outlined(color::INK, 1.2 * s)
-                .shadowed(Color32::from_black_alpha(110)),
-        );
-
-        let button = Rect::from_center_size(pos2(mid, top + 240.0 * s), vec2(380.0 * s, 64.0 * s));
+        let button = Rect::from_center_size(pos2(mid, top + 188.0 * s), vec2(380.0 * s, 64.0 * s));
         let clicked = widgets::button(
             ui,
             cx,

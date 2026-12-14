@@ -23,6 +23,8 @@ use sb4_settings::{
 /// Height of the launcher window's title strip at scale 1. The game's settings menu leaves
 /// the same room at the top, so its pages are laid out as the launcher's are.
 pub const TITLE_STRIP: f32 = 38.0;
+/// Height of the player's ship in the title strip, as a share of the strip's.
+pub const SHIP_SHARE: f32 = 0.66;
 
 /// The pages of the settings screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1054,7 +1056,7 @@ impl Pages<'_> {
             rows.note(
                 ui,
                 cx,
-                "Music and effects volume are the launcher's: the game mixes its own together.",
+                "Music volume is the launcher's: the game mixes its own music and effects together.",
                 color::FAINT,
             );
         }
@@ -1562,10 +1564,9 @@ pub fn settings_screen(
             cx.sfx(Sfx::Back);
             return true;
         }
-        if nav.right && *screen.cursor < back {
-            cx.sfx(Sfx::Select);
-            screen.enter_panel();
-        }
+        // Only Select steps into a page. If Right did too, Left would look like the way back
+        // out, and in a page it changes the row the keys are on: on the Audio page the master
+        // volume, down a step with each press.
     }
     // The page shown follows the menu cursor, which only the keys and clicks move: the
     // pointer passing over the menu lights items without turning pages. With the cursor on

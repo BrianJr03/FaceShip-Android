@@ -8,6 +8,8 @@
 //! dry (the game stalled) the sound fades out and resumes once the queue has refilled.
 
 use crate::resample::{Frame, Resampler};
+use crate::speaker::Speaker;
+use crate::voices::{MAX_VOICES, OneShot, Voices};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +29,8 @@ pub(crate) struct Queue {
     pub rate: u32,
     /// Size of the last block pushed, in frames.
     pub block: usize,
+    /// One-shot sounds waiting for the device to take them up (see [`Output::play`]).
+    pub sounds: Vec<OneShot>,
 }
 
 impl Queue {
@@ -69,6 +73,8 @@ pub(crate) struct Feeder {
     last: Frame,
     /// Times the input ran dry while playing.
     pub gaps: usize,
+    /// The one-shot sounds playing over the game's.
+    voices: Voices,
 }
 
 /// Frames over which the sound fades out when the input runs dry.
@@ -91,6 +97,7 @@ impl Feeder {
             fade: (0, [0.0; 2]),
             last: [0.0; 2],
             gaps: 0,
+            voices: Voices::default(),
         }
     }
 
@@ -99,7 +106,20 @@ impl Feeder {
         self.wanted_volume = volume;
     }
 
+    /// Fills `out` with the game's sound from `queue`, and the one-shot sounds over it.
     pub fn fill(&mut self, queue: &mut Queue, out: &mut [Frame]) {
+        for sound in queue.sounds.drain(..) {
+            self.voices.start(sound, self.device_rate);
+        }
+        self.fill_game(queue, out);
+        if !self.playing {
+            // The gain moves with the game's sound; over its silence there is nothing to smooth.
+            self.volume = self.wanted_volume;
+        }
+        self.voices.mix(out, self.volume);
+    }
+
+    fn fill_game(&mut self, queue: &mut Queue, out: &mut [Frame]) {
         let target = queue.target();
         let queued = queue.frames.len() as f64;
         if queue.rate == 0 || (!self.playing && queued < target) {
@@ -153,12 +173,23 @@ impl Feeder {
 
 pub(crate) struct Shared {
     pub queue: Mutex<Queue>,
+    /// What the game sends to the Wii Remote's speaker (see [`Output::push_speaker`]).
+    pub speaker: Mutex<Speaker>,
     pub stop: AtomicBool,
     /// The gain wanted now, as an `f32`'s bits (see [`Output::set_volume`]).
     pub volume: AtomicU32,
 }
 
 impl Shared {
+    /// Drops everything waiting to be played: the game's sound, the one-shots and the remote's.
+    pub fn drop_waiting(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        queue.frames.clear();
+        queue.sounds.clear();
+        drop(queue);
+        self.speaker.lock().unwrap().clear();
+    }
+
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
@@ -176,6 +207,7 @@ impl Output {
     pub fn open(settings: &Settings) -> Result<Output, String> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
+            speaker: Mutex::new(Speaker::default()),
             stop: AtomicBool::new(false),
             volume: AtomicU32::new(settings.volume.to_bits()),
         });
@@ -207,9 +239,37 @@ impl Output {
         self.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
     }
 
+    /// Plays a mono sound (samples from -1.0 to 1.0, recorded at `rate` frames per second) once
+    /// over the game's sound at `gain` (0 to 1) times the volume. At most a few play at once;
+    /// when more come, or no sound is being taken, the extra ones are dropped.
+    pub fn play(&self, samples: &Arc<[f32]>, rate: f32, gain: f32) {
+        let mut queue = self.shared.queue.lock().unwrap();
+        if queue.sounds.len() < MAX_VOICES {
+            queue.sounds.push(OneShot { samples: samples.clone(), rate, gain: gain.clamp(0.0, 1.0) });
+        }
+    }
+
     /// Queues stereo samples (left, right) at `rate` frames per second.
     pub fn push(&self, samples: &[[i16; 2]], rate: u32) {
         self.shared.queue.lock().unwrap().push(samples, rate);
+    }
+
+    /// Queues what the game sends to the Wii Remote's speaker: mono samples at `rate` a
+    /// second, each times `gain` (the remote's own volume). They are played centred, along
+    /// with the game's sound and at its master volume.
+    pub fn push_speaker(&self, samples: &[i16], rate: u32, gain: f32) {
+        self.shared.speaker.lock().unwrap().push(samples, rate, gain);
+    }
+
+    /// How many of the remote's samples are queued, not yet played.
+    pub fn speaker_backlog(&self) -> usize {
+        self.shared.speaker.lock().unwrap().backlog()
+    }
+
+    /// Stops the remote's sound (its speaker was switched off or muted); what had already been
+    /// taken in plays out, a few milliseconds of it.
+    pub fn clear_speaker(&self) {
+        self.shared.speaker.lock().unwrap().clear();
     }
 }
 
@@ -432,6 +492,57 @@ mod tests {
         assert!(out[0][0] > 0.49 && out[0][0] < 0.5, "{:?}", out[0]);
         assert!(out.windows(2).all(|w| w[1][0] <= w[0][0] && w[0][0] - w[1][0] < 0.002));
         assert_eq!(out[600][0], 0.0);
+    }
+
+    fn one_shot(level: f32, gain: f32) -> OneShot {
+        OneShot { samples: vec![level; 4000].into(), rate: 48_000.0, gain }
+    }
+
+    #[test]
+    fn a_one_shot_sound_is_heard_before_the_game_has_started_to_play() {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(DEVICE, 0.5);
+        queue.sounds.push(one_shot(0.5, 0.5));
+        let mut out = vec![[0.0f32; 2]; PERIOD];
+        feeder.fill(&mut queue, &mut out);
+        assert!(queue.sounds.is_empty(), "taken up");
+        // 0.5 at gain 0.5 under the volume of 0.5.
+        assert!(out.iter().all(|f| (f[0] - 0.125).abs() < 1e-6 && f[0] == f[1]), "{:?}", out[0]);
+        feeder.fill(&mut queue, &mut out);
+        assert!(out.iter().all(|f| (f[0] - 0.125).abs() < 1e-6), "plays on across the device's periods");
+    }
+
+    #[test]
+    fn a_one_shot_sound_rides_over_the_game_and_leaves_it_untouched_after() {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(RATE, 1.0);
+        for _ in 0..8 {
+            queue.push(&block(8192), RATE);
+        }
+        let mut out = vec![[0.0f32; 2]; 100];
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[50][0] - 0.25).abs() < 1e-6 && (out[50][1] + 0.25).abs() < 1e-6);
+        queue.sounds.push(OneShot { samples: vec![0.25; 150].into(), rate: RATE as f32, gain: 1.0 });
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[50][0] - 0.5).abs() < 1e-6 && out[50][1].abs() < 1e-6, "added to both sides: {:?}", out[50]);
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[10][0] - 0.5).abs() < 1e-6, "still playing: {:?}", out[10]);
+        assert!((out[80][0] - 0.25).abs() < 1e-6, "over: {:?}", out[80]);
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[0][0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sounds_asked_for_are_kept_few_whatever_the_output_does() {
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue::default()), speaker: Mutex::new(Speaker::default()), stop: AtomicBool::new(false), volume: AtomicU32::new(1f32.to_bits()) });
+        let output = Output { shared: shared.clone(), thread: None, device: String::new() };
+        let samples: Arc<[f32]> = vec![0.1; 100].into();
+        for _ in 0..1000 {
+            output.play(&samples, 32_000.0, 7.0);
+        }
+        let queue = shared.queue.lock().unwrap();
+        assert_eq!(queue.sounds.len(), MAX_VOICES, "the rest are dropped while the device takes none");
+        assert!(queue.sounds.iter().all(|s| s.gain == 1.0), "the gain stays within 0 and 1");
     }
 
     #[test]

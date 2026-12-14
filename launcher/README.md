@@ -11,8 +11,8 @@ The window has no Windows title bar: the game's picture of the player's ship, th
 name and minimize / maximize / close buttons (the game's own marks) sit straight over the sky
 at the top, with no band or line dividing them
 from the rest. Drag along the top to move the window; double-click there to maximize; drag any
-edge or corner to resize. On Windows 11 the window has rounded corners and a thin orange edge,
-the orange of the logo's "2".
+edge or corner to resize. On Windows 11 the window has rounded corners and a thin edge in
+the blue of the sky.
 
 Below it, the game's logo sits top left. A large menu in white lettering runs down the left:
 the game's white select button, with its cyan glow round it, sits under the item the pointer
@@ -36,7 +36,7 @@ movements never pile sounds up.
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
-/ A selects, Escape / Backspace / B goes back. On Settings, Right or Select steps into the page;
+/ A selects, Escape / Backspace / B goes back. On Settings, Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
 
@@ -58,8 +58,9 @@ What the running game can change takes effect at once: the frame-rate cap, vsync
 interpolation, the FPS counter, internal resolution, anisotropic and texture filtering, HUD
 placement, master volume, the output device, and every control setting and binding. Window
 mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD textures apply the
-next time the game starts, and say so under the option in the game. Music and effects volume
-and "Launcher music" are the launcher's own and are only saved there.
+next time the game starts, and say so under the option in the game. The music volume and
+"Launcher music" are the launcher's own and are only saved there; the effects volume also sets
+the sounds of the settings menu in the game.
 
 The game writes each change to the settings file at once, only the values changed. The
 launcher looks at the file once a second and takes in every page the game changed (unless

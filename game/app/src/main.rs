@@ -12,9 +12,9 @@ use sb4_hw::{GuestOs, Paths, boot};
 use sb4_runtime::{Mem, install_functions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Guest calls nest as host calls, so the guest's first thread gets a deep host stack.
 const MAIN_THREAD_STACK: usize = 256 << 20;
@@ -519,6 +519,64 @@ struct Sound {
     status: Mutex<(bool, String)>,
     /// A thread is moving the sound to the device wanted.
     moving: AtomicBool,
+    /// The effects volume the menu's own sounds are heard at, as an `f32`'s bits (the game's
+    /// music and effects are mixed together, but these are the menu's alone).
+    effects: AtomicU32,
+    /// The menu's sounds waiting to go into `--dump-audio`'s file, which is how they are
+    /// checked in a run that plays no sound (none in a run that writes no file).
+    dumped: Option<Mutex<Vec<sb4_audio::voices::OneShot>>>,
+    /// `--dump-audio`'s second file: what the game sent to the Wii Remote's speaker.
+    speaker_dump: Mutex<Option<SpeakerDump>>,
+}
+
+/// The sound sent to the remote's speaker, written as it plays: silence fills the time when
+/// nothing was sent, so the file lines up with the run.
+struct SpeakerDump {
+    wav: sb4_audio::wav::WavFile,
+    /// When the samples written so far end, by the clock.
+    end: Instant,
+}
+
+static SOUND: OnceLock<Arc<Sound>> = OnceLock::new();
+
+/// Plays what the game sends to the Wii Remote's speaker (`remote.rs`): mono samples at
+/// `rate`, each times `gain`. The dump file takes them as they are.
+fn speaker_push(samples: &[i16], rate: u32, gain: f32) {
+    let Some(sound) = SOUND.get() else { return };
+    if let Some(output) = &*sound.output.lock().unwrap() {
+        output.push_speaker(samples, rate, gain);
+    }
+    let mut dump = sound.speaker_dump.lock().unwrap();
+    if let Some(open) = dump.as_mut() {
+        let now = Instant::now();
+        let mut stereo: Vec<[i16; 2]> = Vec::new();
+        // The samples are played end to end; a pause longer than a packet's jitter is silence.
+        if now > open.end + Duration::from_millis(3) {
+            let silence = (now - open.end).as_secs_f64() * rate as f64;
+            stereo.resize(silence as usize, [0, 0]);
+            open.end = now;
+        }
+        stereo.extend(samples.iter().map(|&s| [s, s]));
+        open.end += Duration::from_secs_f64(samples.len() as f64 / rate as f64);
+        if let Err(e) = open.wav.push(&stereo, rate) {
+            eprintln!("error: writing the speaker's sound file: {e}; no more of it is written");
+            *dump = None;
+        }
+    }
+}
+
+/// How many of the remote's samples are queued on the host, not yet played.
+fn speaker_backlog() -> usize {
+    SOUND.get().and_then(|sound| sound.output.lock().unwrap().as_ref().map(|output| output.speaker_backlog())).unwrap_or(0)
+}
+
+/// Stops the remote's sound (its speaker was switched off or muted).
+fn speaker_clear() {
+    if let Some(sound) = SOUND.get()
+        && let Some(output) = &*sound.output.lock().unwrap()
+    {
+        output.clear_speaker();
+    }
 }
 
 impl Sound {
@@ -535,6 +593,23 @@ impl Sound {
                 (Some(output), (true, status))
             }
             Err(e) => (None, (false, format!("No sound: {e}"))),
+        }
+    }
+
+    /// Plays one of the settings menu's sounds into the game's output, at the effects volume.
+    fn play(&self, samples: &Arc<[f32]>, rate: f32, level: f32) {
+        let gain = level * f32::from_bits(self.effects.load(Ordering::Relaxed));
+        if let Some(waiting) = &self.dumped {
+            let mut waiting = waiting.lock().unwrap();
+            if waiting.len() < sb4_audio::voices::MAX_VOICES {
+                waiting.push(sb4_audio::voices::OneShot { samples: samples.clone(), rate, gain });
+            }
+        }
+        if self.silent {
+            return;
+        }
+        if let Some(output) = &*self.output.lock().unwrap() {
+            output.play(samples, rate, gain);
         }
     }
 
@@ -607,6 +682,7 @@ impl sb4_render::MenuHost for MenuHost {
             widescreen::set_hud_at_edges(after.display.hud == sb4_settings::HudPlacement::Edges);
         }
         let sound = |s: &sb4_settings::Settings| (s.audio.master_volume, s.audio.output_device.clone());
+        self.sound.effects.store(after.audio.effects_volume.to_bits(), Ordering::Relaxed);
         if sound(after) != sound(before) {
             self.sound.apply(&after.audio);
         }
@@ -619,12 +695,34 @@ impl sb4_render::MenuHost for MenuHost {
     fn audio_status(&self) -> (bool, String) {
         self.sound.status.lock().unwrap().clone()
     }
+
+    fn play(&self, samples: &Arc<[f32]>, rate: f32, level: f32) {
+        self.sound.play(samples, rate, level);
+    }
+}
+
+/// Writes a block of the game's sound to the dump, with the settings menu's sounds over it
+/// while they play.
+fn dump_block(wav: &mut sb4_audio::wav::WavFile, sound: &Sound, voices: &mut sb4_audio::voices::Voices, samples: &[[i16; 2]], rate: u32) -> std::io::Result<()> {
+    if let Some(waiting) = &sound.dumped {
+        for one_shot in waiting.lock().unwrap().drain(..) {
+            voices.start(one_shot, rate);
+        }
+    }
+    if voices.is_empty() {
+        return wav.push(samples, rate);
+    }
+    let mut frames: Vec<[f32; 2]> = samples.iter().map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]).collect();
+    voices.mix(&mut frames, 1.0);
+    let mixed: Vec<[i16; 2]> = frames.iter().map(|f| f.map(|x| (x * 32768.0).clamp(-32768.0, 32767.0) as i16)).collect();
+    wav.push(&mixed, rate)
 }
 
 /// Plays the game's sound on the output device chosen in the launcher, at its master volume,
 /// unless the run is muted, windowless or scripted (without `--sound`); and writes it to
 /// `--dump-audio`'s file.
-/// The game mixes music and effects together, so their separate volumes cannot apply.
+/// The game mixes music and effects together, so their separate volumes cannot apply to it; the
+/// effects volume is that of the settings menu's own sounds.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<Arc<Sound>, String> {
     let scripted = (!options.presses.is_empty() || !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty())
         && !options.sound;
@@ -643,7 +741,25 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
         }
         (output, status)
     };
-    let sound = Arc::new(Sound { output: Mutex::new(output), wanted: Mutex::new(wanted), silent, status: Mutex::new(status), moving: AtomicBool::new(false) });
+    let speaker_dump = match &options.dump_audio {
+        Some(path) => {
+            let path = path.with_extension("speaker.wav");
+            let wav = sb4_audio::wav::WavFile::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(SpeakerDump { wav, end: Instant::now() })
+        }
+        None => None,
+    };
+    let sound = Arc::new(Sound {
+        output: Mutex::new(output),
+        wanted: Mutex::new(wanted),
+        silent,
+        status: Mutex::new(status),
+        moving: AtomicBool::new(false),
+        effects: AtomicU32::new(audio.effects_volume.to_bits()),
+        dumped: options.dump_audio.is_some().then(Default::default),
+        speaker_dump: Mutex::new(speaker_dump),
+    });
+    let _ = SOUND.set(sound.clone());
     let mut wav = match &options.dump_audio {
         Some(path) => Some(sb4_audio::wav::WavFile::create(path).map_err(|e| format!("{}: {e}", path.display()))?),
         None => None,
@@ -653,11 +769,12 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
     }
     let path = options.dump_audio.clone();
     let playing = sound.clone();
+    let mut menu_sounds = sb4_audio::voices::Voices::default();
     sb4_hw::set_audio_sink(Box::new(move |samples, rate| {
         if let Some(output) = &*playing.output.lock().unwrap() {
             output.push(samples, rate);
         }
-        if let Some(Err(e)) = wav.as_mut().map(|w| w.push(samples, rate)) {
+        if let Some(Err(e)) = wav.as_mut().map(|w| dump_block(w, &playing, &mut menu_sounds, samples, rate)) {
             eprintln!("error: writing {}: {e}; no more sound goes to it", path.as_deref().unwrap_or(Path::new("")).display());
             wav = None;
         }

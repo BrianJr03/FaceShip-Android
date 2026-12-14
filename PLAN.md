@@ -243,7 +243,20 @@ minute of the first level. Windowed 1920×1080, 21:9, 4× MSAA, uncapped, interp
 - **Memory**: device memory comes in 64 MiB blocks, and an emptied block goes back to the
   driver (one spare is kept). An image over 32 MiB (render targets at high resolutions) gets a
   block of its own size, so it leaves no holes too small for the next. When a frame uploads more than 16 MiB (HD textures), texture data
-  goes into the staging buffer on up to four threads.
+  goes into the staging buffer on up to four threads. A frame whose new textures and kept
+  geometry need a bigger staging buffer than its slot has finds one already made: the game's
+  side asks for it, on a thread of its own, when it sends the frame (the Starship's arrival
+  takes 21 MiB, and a buffer that size took the driver 5 ms to make while the frame waited).
+- **Arriving at the Starship** (the file select's Start to control returned, `--frame-log`, 3440×1440,
+  4× MSAA, uncapped): the ship's models and textures (105,000 vertices, 79 textures, 21 MiB with the
+  vertices) show up in one game frame. They used to be decoded again in each of the next ten
+  frames, until their memory had gone ten frames unchanged (see *Kept geometry*): the game
+  missed eight to fourteen frames of its 60 (up to 47 ms apart) and the picture stood still for
+  up to 39 ms. Now one game frame is late (about 30 ms) and the picture stands still for 12 to
+  17 ms, once: that frame decodes the vertices (10 ms, not 20: attributes read a format at a
+  time, not a component) and textures (16-bit formats a block row at a time), and the staging
+  buffer for them is made before it is drawn. What is left is a game frame that takes two of
+  the console's fields. Steady state is unchanged (a 3 ms stream a frame, mostly hashing).
 - **Alt-tab**: when the window covers its monitor (borderless or fullscreen), the swapchain is
   made with full-screen exclusive mode disallowed (`VK_EXT_full_screen_exclusive`, where the
   driver has it). The desktop then always composes the game: switching away no longer blacks out
@@ -371,8 +384,10 @@ archives), 3,412 distinct ones, 58.3 million texels.
   three minutes). A refused copy leaves an empty `<key>.original` file, so a
   repeated build does not upscale it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
-  Copies are read and decoded on four background threads and swapped in, at most 96 MB a frame,
-  so loading never stalls a frame and a texture shows its original until its copy is ready. The
+  Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
+  copies) a game frame, less in one that has textures and models of its own to put in place, so
+  loading never stalls a frame and a texture shows its original until its copy is ready (the
+  copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
   sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
   meaning. Indirect-texture maps and textures read as depth always use the exact original, and textures with
   painted mip levels (see *Painted mip levels*) get no HD copy, so their levels keep the console's
@@ -398,7 +413,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   choice: the PC build renders with Vulkan only.
 - **Audio**: master, music, and effects volume; output device. The game applies the master
   volume and the device; its music and effects come out of the DSP already mixed together,
-  so their own volumes apply in the launcher only.
+  so the music volume applies in the launcher only, and the effects volume to the interface
+  sounds (the launcher's, and the game's settings menu's).
 - **Input**: per-action bindings for keyboard/mouse and gamepad, pointer source, motion-shake
   binding, deadzones.
 
@@ -427,8 +443,14 @@ overrides.
   list, then from the page to the menu of pages, then out of the menu; the Back item and F2
   close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
-  open the game hears nothing, nor does it hear the press that closed it. In-game menu
-  sounds are not played yet, so Audio's "Play a Sound" is greyed there.
+  open the game hears nothing, nor does it hear the press that closed it. The menu makes the
+  launcher's sounds (the game's own menu sounds, read from its sound bank with the look, at the
+  launcher's levels): a tick for each move, select and back, one for opening and closing it, and
+  Audio's "Play a Sound". They are mixed into the game's own output (`Output::play`,
+  `crates/audio/src/voices.rs`: a few one-shot voices over the game's samples once those are at
+  the device's rate, with a soft limit so the sum never clips), so they follow the master volume
+  and the output device, at the effects volume; a silent run (`--mute`, `--headless`, scripted)
+  or an output that could not be opened plays none.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
   (the render target is made again), anisotropic and texture filtering (the samplers are made
@@ -442,8 +464,9 @@ overrides.
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
   count), HD textures (the pack is found and its keys handed to the texture cache at start).
-  Music and effects volume and the launcher's music switch are saved for the launcher: the
-  game's music and effects reach the PC already mixed together.
+  The music volume and the launcher's music switch are saved for the launcher: the game's
+  music and effects reach the PC already mixed together. The effects volume sets the menu's own
+  sounds.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
   when the menu closes or the game ends; a write that fails is tried again a second later).
@@ -505,7 +528,8 @@ set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
-file as it plays, whether or not it is heard),
+file as it plays, whether or not it is heard, and what it sends to the Wii Remote's speaker to
+`<file>.speaker.wav`),
 `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote button once
 at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
 C`, and `SPIN`, a shake of the remote; give several to press buttons together),
@@ -606,10 +630,13 @@ errors.
   registers it reads (descriptors, formats, matrix indices, base and stride of the arrays it
   indexes); it stays valid while its own bytes and the parts of the arrays it read are
   unchanged. Memory is watched in 256-byte chunks, hashed when first needed after each display
-  list call (the game's code runs between calls and may write). Memory that changed within the
-  last 10 frames (skinned vertices, lists built every frame) is never kept: those runs are
-  decoded into the frame each time. Kept runs unused for 600 frames are dropped, and a few
-  megabytes a frame are added at most. `SB4_CHECK_GEOMETRY=1` decodes every kept run again on
+  list call (the game's code runs between calls and may write). A run is kept the first time it
+  is seen, as the memory a level has just loaded is written once and then stays as it is
+  (decoding the Starship's models again in each of ten frames, as waiting for them to settle
+  did, made the game miss ten frames as it appeared). Memory that changes again soon after it
+  changed (skinned vertices, lists built every frame) is not kept again until it has gone 10
+  frames unchanged: those runs are decoded into the frame each time. Kept runs unused for 600
+  frames are dropped, and 24 MiB a frame are added at most. `SB4_CHECK_GEOMETRY=1` decodes every kept run again on
   each use and reports differences, `SB4_NO_GEOMETRY_CACHE=1` turns the cache off, and
   `SB4_GX_TIMING=1` prints the time the command stream and the renderer's recording take, and
   each second the frames shown, their 1% low and the slowest.
@@ -653,10 +680,13 @@ errors.
   the shape of the work (stages, their inputs and operations, lights, coordinate generators, the
   alpha test's comparisons, fog's kind) are also Vulkan specialisation constants; what is only a
   value is not, so one pipeline serves every draw of a material. A draw asks for its material's
-  pipeline and uses the generic one until it is ready; three threads of the lowest priority make
-  them, those most wanted first. The generic ones for the kinds of draw the game makes
+  pipeline and uses the generic one until it is ready; three threads of a lower priority make
+  them, those most wanted first, each into a pipeline cache of its own so that the drawing thread
+  never waits for theirs. The generic ones for the kinds of draw the game makes
   (`renderer.rs`, `KINDS`) are made first of all, as a draw has to wait for its own. All are kept in
-  `pipelines.bin` beside the settings file, for this device, driver and shader only. WGSL has no
+  `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
+  game ends. Should the drawing thread still stand still for longer than 0.4 s, `watch.rs` writes down
+  in the log what it was doing, and whether the whole program stood still with it. WGSL has no
   such constants in naga's SPIR-V writer, so `tools/shaders` makes them out of marked private
   variables, and marks the arithmetic `NoContraction`, so that folding cannot change rounding:
   pictures are the same bit for bit either way. `SB4_PIPELINES=generic` leaves them out, and
@@ -705,7 +735,8 @@ log says which, and nothing is measured then either. An unknown word in the sett
 `--frame-log` is writing a log, which reads the same GPU timestamps); on, it costs about 35 µs of the
 render thread's time a frame.
 
-- `fps`: the frame rate (frames shown a second over the last second), in the top centre, refreshed
+- `fps`: the frame rate (frames shown a second over the last second), in the top left
+  corner, refreshed
   four times a second.
 - `dev`: a panel at the left with the frame rate now and on average, the 1% and 0.1% lows (the
   average frame rate of the slowest 1% and 0.1% of the frames of the last 8 seconds, at least one
@@ -760,9 +791,10 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   it), the accelerometers at rest or in a
   shake burst, the pointer gliding to the target, and the Nunchuk stick and its shake.
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
-  as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery) and
-  `WPADControlMotor` answer for channel 0; channels 1–3 have no remote. The Bluetooth stack
-  underneath never sees a remote.
+  as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
+  speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
+  part) answer for channel 0; channels 1–3 have no remote. The Bluetooth stack underneath never
+  sees a remote.
 
 ## Phase 6: what exists (audio)
 
@@ -792,6 +824,23 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   keep that queue level, so the console's clock and the device's never meet in a gap. The
   launcher's master volume and output device apply (the default device if the named one is
   missing). `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+- **The Wii Remote's speaker** (`game/app/src/remote.rs`, `crates/audio/src/speaker.rs`): the
+  game mixes the sounds it sends only to the remote (menu clicks, star bits shot and caught,
+  the pointer notice, spin hits; 41 waves of 16-bit PCM at 6000 Hz in
+  `AudioRes/SpkRes/SpkRes.arc`) itself. An alarm every 6.7 ms mixes 40 samples for each remote
+  with a sound running, encodes them with WENC to 20 bytes of 4-bit ADPCM and sends them with
+  `WPADSendStreamData` once `WPADCanSendStreamData` allows it. The virtual remote on channel 0
+  takes the game's `WPADControlSpeaker` commands (off, on, mute, unmute, play), answers each
+  through its callback at the game's next controller read after 30 ms (100 ms for "on"), as
+  the Bluetooth link would, and reports the speaker in the info reply. The 16-bit samples are
+  taken in `WENCGetEncodeData`, just before they are encoded (the ADPCM is not decoded), and
+  played at the speaker volume the console's settings hold (`BT.SPKV`, 88 of 127 by default).
+  The host plays them (`speaker.rs`, a second input of the same stream) centred, at half the
+  level the game sends, through a 64-point windowed sinc to the device's rate (the star bit
+  shot and the coin are tones at 2.7 to 2.9 kHz of 3 kHz, which cubic interpolation turns to
+  60 % of their level and noise); they start once 27 ms are queued (in a run the packets were up to 14 ms apart) and
+  the queue never holds more than 80 ms. The master volume applies; `--dump-audio` also keeps
+  what the game sends, at 6000 Hz with silence for the pauses, in the `.speaker.wav` file.
 
 Checked against the game's own files: in a dumped run the title music (the stream
 `AudioRes/Stream/SMG2_title_strm.ast`, PCM at 32 kHz) plays in order without skips, at the
