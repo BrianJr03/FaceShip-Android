@@ -176,6 +176,9 @@ impl Heap {
 struct Bound {
     pipeline: Option<(PipelineKey, vk::Pipeline)>,
     textures: Option<[TextureBinding; 8]>,
+    /// Bits of the texture units the draw bound for read as data (see [`data_units`]): their
+    /// samplers differ from a picture's under a forced texture filter.
+    data: u8,
     /// Bits of the texture units whose mip levels are painted.
     native_lod: u32,
     state: Option<RenderState>,
@@ -423,7 +426,9 @@ pub struct Renderer {
     copy: CopyPass,
     /// By sampler word, whether for a texture with painted mip levels, and whether for one
     /// showing its HD copy.
-    samplers: FastMap<(u32, bool, bool), vk::Sampler>,
+    samplers: FastMap<(u32, bool, bool, bool), vk::Sampler>,
+    /// The textures that are framebuffer copies (until a texture of the game's takes the id).
+    copies: FastSet<u64>,
     textures: FastMap<u64, Image>,
     /// Textures with mip levels painted to change with distance, and in which channels.
     painted_mips: FastMap<u64, PaintedMips>,
@@ -624,6 +629,20 @@ fn efb_scale(width: u32, height: u32, scale: f32, max_image: u32) -> [f32; 2] {
 /// The render target's size at `scale` (from [`efb_scale`]).
 fn efb_extent(scale: [f32; 2]) -> vk::Extent2D {
     vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).ceil() as u32, height: (EFB_HEIGHT as f32 * scale[1]).ceil() as u32 }
+}
+
+/// The texture units a draw reads as data, not as pictures: every unit when its depth comes
+/// from a texture, else the units its indirect stages take their offsets from (`consts` holds
+/// the frame's register blocks, `blocks` the ones the draw is drawn with; none if they cannot
+/// be read).
+fn data_units(draw: &Draw, blocks: &Blocks, consts: &[u32]) -> u8 {
+    if draw.state.depth_from_texture {
+        return 0xFF;
+    }
+    let at = blocks.bp as usize;
+    let Some(bp) = consts.get(at..at + 256) else { return 0 };
+    let indirect_stages = ((bp[0] >> 16) & 7).min(4);
+    (0..indirect_stages).fold(0, |units, i| units | 1 << (bp[0x27] >> (6 * i) & 7))
 }
 
 /// The render target's colour and depth images, `extent` in size, with `samples` samples a
@@ -947,6 +966,7 @@ impl Renderer {
             failed: FastSet::default(),
             copy,
             samplers: FastMap::default(),
+            copies: FastSet::default(),
             textures: FastMap::default(),
             painted_mips: FastMap::default(),
             heap: Heap::default(),
@@ -1302,9 +1322,15 @@ impl Renderer {
     }
 
     /// The sampler for a sampler word; with `painted_mips`, for a texture whose colour mip
-    /// levels are painted; with `hd`, for a texture showing its HD copy.
-    fn sampler(&mut self, word: u32, painted_mips: bool, hd: bool) -> Result<vk::Sampler> {
-        if let Some(&s) = self.samplers.get(&(word, painted_mips, hd)) {
+    /// levels are painted; with `hd`, for a texture showing its HD copy; with `picture`, for a
+    /// texture of the game's that a draw shows as a picture, which the texture filtering setting
+    /// applies to. Framebuffer copies and textures read as data keep the game's own filtering
+    /// whatever the setting: the game blurs, glows and warps by the filtering it chose for
+    /// them, and forced blending smears offsets and depths that are meant to be read exactly.
+    fn sampler(&mut self, word: u32, painted_mips: bool, hd: bool, picture: bool) -> Result<vk::Sampler> {
+        let texture_filter = if picture { self.settings.texture_filter } else { TextureFilter::Game };
+        let forced = texture_filter != TextureFilter::Game;
+        if let Some(&s) = self.samplers.get(&(word, painted_mips, hd, forced)) {
             return Ok(s);
         }
         let address = |w: u32| match w {
@@ -1314,11 +1340,10 @@ impl Renderer {
         };
         let filter = |linear: bool| if linear { vk::Filter::LINEAR } else { vk::Filter::NEAREST };
         let mip = sampler::mip_mode(word);
-        // The settings may force the filtering: point sampling everywhere, or linear with
-        // smooth blending between mip levels (where the texture has them).
-        let (mag, min, mip_linear) = match self.settings.texture_filter {
+        // The settings may force the filtering: linear, with smooth blending between mip levels
+        // (where the texture has them).
+        let (mag, min, mip_linear) = match texture_filter {
             TextureFilter::Game => (sampler::mag_linear(word), sampler::min_linear(word), mip == 2),
-            TextureFilter::Nearest => (false, false, false),
             TextureFilter::Linear => (true, true, true),
         };
         let max_bias = self.gpu.limits.max_sampler_lod_bias;
@@ -1355,7 +1380,7 @@ impl Renderer {
             .anisotropy_enable(anisotropic)
             .max_anisotropy(if anisotropic { anisotropy } else { 1.0 });
         let s = unsafe { self.gpu.device.create_sampler(&info, None) }.map_err(vk_err("create sampler"))?;
-        self.samplers.insert((word, painted_mips, hd), s);
+        self.samplers.insert((word, painted_mips, hd, forced), s);
         if let Some(log) = self.log.as_mut() {
             log.now.samplers_made += 1;
         }
@@ -1449,6 +1474,7 @@ impl Renderer {
             }
             // The id now holds the original again, to be sampled as one until a copy replaces it.
             self.hd_shown.remove(&up.id);
+            self.copies.remove(&up.id);
             if up.painted_mips != PaintedMips::default() {
                 self.painted_mips.insert(up.id, up.painted_mips);
             }
@@ -1657,6 +1683,7 @@ impl Renderer {
                 }
                 self.hd_pending.remove(id);
                 self.hd_shown.remove(id);
+                self.copies.remove(id);
                 self.painted_mips.remove(id);
             }
             for id in &frame.geometry_evictions {
@@ -2225,6 +2252,7 @@ impl Renderer {
         // The game frame's first copy into this texture: the texture as it was becomes the
         // spare, for drawings of the frame again to read until they copy, and the copy goes into
         // the old spare.
+        self.copies.insert(copy.id);
         if self.copied_this_frame.insert(copy.id)
             && let Some(current) = self.textures.remove(&copy.id)
             && let Some(spare) = self.spares.insert(copy.id, current)
@@ -2527,7 +2555,10 @@ impl Renderer {
         // Textures and samplers, when the draw's differ from the last one's.
         let mut views = [self.white.view; 8];
         let mut samplers = [vk::Sampler::null(); 8];
-        let new_textures = bound.textures != Some(draw.textures);
+        // The same textures read another way (as offsets now, as pictures before) take other
+        // samplers while the settings force a filter.
+        let data = if self.settings.texture_filter == TextureFilter::Game { 0 } else { data_units(draw, &blocks, words.0) };
+        let new_textures = bound.textures != Some(draw.textures) || bound.data != data;
         if new_textures {
             for (i, t) in draw.textures.iter().enumerate() {
                 let before_copy = self.copied_this_frame.contains(&t.id) && !self.copied_in_pass.contains(&t.id);
@@ -2538,6 +2569,7 @@ impl Renderer {
                     t.sampler,
                     self.painted_mips.get(&t.id).is_some_and(|p| p.color),
                     self.hd_shown.contains(&t.id),
+                    data & (1 << i) == 0 && !self.copies.contains(&t.id),
                 )?;
             }
             bound.native_lod = draw.textures.iter().enumerate().fold(0, |bits, (i, t)| match self.painted_mips.get(&t.id) {
@@ -2609,6 +2641,7 @@ impl Renderer {
             }
             unsafe { self.gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &writes) };
             bound.textures = Some(draw.textures);
+            bound.data = data;
         }
 
         // A console pixel is 1/640 of a 16:9 picture's width, also where the picture is wider; in
@@ -2732,6 +2765,36 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8], bgra:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_units_a_draw_reads_as_data_are_its_indirect_maps_or_all_for_a_depth_texture() {
+        use sb4_gx::frame::{Blocks, RenderState, TextureBinding, Topology};
+        let mut consts = vec![0u32; 300];
+        let at = 40usize;
+        let mut draw = Draw {
+            source: 0,
+            topology: Topology::Triangles,
+            first_index: 0,
+            index_count: 3,
+            blocks: Blocks { bp: at as u32, ..Default::default() },
+            state: RenderState::default(),
+            textures: [TextureBinding::default(); 8],
+            geometry: 0,
+        };
+        // No indirect stages: every unit shows a picture.
+        assert_eq!(data_units(&draw, &draw.blocks, &consts), 0);
+        // Two indirect stages, reading units 3 and 5; a third order field is not in use.
+        consts[at] = 2 << 16;
+        consts[at + 0x27] = 3 | 5 << 6 | 7 << 12;
+        assert_eq!(data_units(&draw, &draw.blocks, &consts), 1 << 3 | 1 << 5);
+        // Depth from a texture: the last texel sampled is a depth, whichever unit it is.
+        draw.state.depth_from_texture = true;
+        assert_eq!(data_units(&draw, &draw.blocks, &consts), 0xFF);
+        // Registers that cannot be read: nothing is taken for data.
+        draw.state.depth_from_texture = false;
+        draw.blocks.bp = 100;
+        assert_eq!(data_units(&draw, &draw.blocks, &consts), 0);
+    }
 
     #[test]
     fn only_what_matters_to_a_pipeline_is_in_its_key() {

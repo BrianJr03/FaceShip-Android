@@ -478,22 +478,22 @@ impl FramerateCap {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextureFilter {
-    /// Whatever each of the game's materials asks for.
+    /// Whatever each of the game's materials asks for. A settings file from when there was a
+    /// third choice, "nearest" (point sampling of every texture, which only made the game's
+    /// picture blocky and was taken out), reads as this.
     #[default]
+    #[serde(alias = "nearest")]
     Game,
-    /// Force point sampling.
-    Nearest,
     /// Force linear sampling with mipmaps.
     Linear,
 }
 
 impl TextureFilter {
-    pub const ALL: [Self; 3] = [Self::Game, Self::Nearest, Self::Linear];
+    pub const ALL: [Self; 2] = [Self::Game, Self::Linear];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Game => "Game default",
-            Self::Nearest => "Nearest",
             Self::Linear => "Linear",
         }
     }
@@ -1115,6 +1115,18 @@ mod tests {
         s.launcher.music_track = "AudioRes/Stream/SMG2_galaxy07_strm.ast".into();
         s.launcher.music_shuffle = true;
         s
+    }
+
+    #[test]
+    fn a_file_with_the_old_nearest_texture_filter_reads_as_game_default() {
+        // "nearest" was a third choice once; it is gone, and a file that names it still loads.
+        let s = Settings::from_toml("[graphics]\ntexture_filter = \"nearest\"\nmsaa = 2\n").unwrap();
+        assert_eq!(s.graphics.texture_filter, TextureFilter::Game);
+        assert_eq!(s.graphics.msaa, 2, "the rest of the file is read");
+        // It is written back as the choice it now is.
+        assert!(s.to_toml().unwrap().contains("texture_filter = \"game\""));
+        assert_eq!(Settings::from_toml("[graphics]\ntexture_filter = \"linear\"\n").unwrap().graphics.texture_filter, TextureFilter::Linear);
+        assert_eq!(TextureFilter::ALL, [TextureFilter::Game, TextureFilter::Linear]);
     }
 
     #[test]

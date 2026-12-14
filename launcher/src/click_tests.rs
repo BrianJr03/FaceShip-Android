@@ -336,7 +336,7 @@ fn graphics_page_controls_change_the_settings() {
     h.click(Id::new("texture_filter").with(1usize));
     assert_eq!(
         h.state.settings.graphics.texture_filter,
-        sb4_settings::TextureFilter::Nearest
+        sb4_settings::TextureFilter::Linear
     );
     assert!(h.state.settings.graphics.hd_textures);
     h.click(Id::new("hd_textures").with(0usize));
