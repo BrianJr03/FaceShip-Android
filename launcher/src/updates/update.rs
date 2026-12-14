@@ -86,11 +86,13 @@ impl Lock {
         Err(UpdateError::Refused("Another update is already running, in this launcher or another. Wait for it to finish.".into()))
     }
 
-    /// Whether an update holds the lock `path` right now.
+    /// Whether an update holds the lock `path` right now: it was kept fresh, by a launcher that
+    /// still runs.
     pub fn fresh(path: &Path, stale: Duration) -> bool {
-        std::fs::metadata(path)
+        let fresh = std::fs::metadata(path)
             .and_then(|m| m.modified())
-            .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < stale))
+            .is_ok_and(|at| SystemTime::now().duration_since(at).map_or(true, |age| age < stale));
+        fresh && std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<u32>().ok()).is_none_or(process_alive)
     }
 
     /// Shows the update is still alive.
@@ -99,6 +101,29 @@ impl Lock {
             let _ = file.set_modified(SystemTime::now());
         }
     }
+}
+
+/// Whether the process `pid` still runs (or one that has taken its number since).
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: the handle is checked and closed.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            // No process has that number; any other refusal is about one that is there.
+            return GetLastError() != ERROR_INVALID_PARAMETER;
+        }
+        let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        running
+    }
+}
+
+#[cfg(not(windows))]
+fn process_alive(_pid: u32) -> bool {
+    true
 }
 
 impl Drop for Lock {
@@ -117,6 +142,9 @@ pub struct Saved {
     /// The release being installed, empty for a change of the main branch.
     #[serde(default)]
     pub tag: String,
+    /// The programs moved aside so far, the way back.
+    #[serde(default)]
+    pub asides: Vec<Aside>,
 }
 
 impl Saved {
@@ -253,6 +281,10 @@ pub struct Plan {
     /// Program files a build writes, which are moved aside when they cannot be written over.
     pub programs: Vec<PathBuf>,
     pub in_use: fn(&Path) -> bool,
+    /// The game's program, and whether a program is running now: the game may be started while
+    /// the new one is being built, and is then moved aside too.
+    pub game: PathBuf,
+    pub running: fn(&Path) -> bool,
     /// Carry on an update that was broken off instead of starting one.
     pub resume: Option<Saved>,
 }
@@ -264,6 +296,14 @@ impl Plan {
         let cargo = find_program("cargo", &git::cargo_places()).ok_or(UpdateError::CargoMissing)?;
         let release = checkout.join("target").join("release");
         let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
+        // The project's own build command starts cargo by its name, and it may have been found off
+        // the PATH.
+        if let Some(dir) = cargo.parent() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            if let Ok(with) = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path))) {
+                env.push(("PATH".into(), with.to_string_lossy().into_owned()));
+            }
+        }
         if long_checkout(checkout) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
             env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
         }
@@ -287,7 +327,9 @@ impl Plan {
         };
         let mut programs = logic::program_files(&release, "sb4-launcher");
         programs.extend(logic::program_files(&release, "sb4"));
-        programs.extend(logic::program_files(&checkout.join("game").join("target").join("release"), "sb4-game"));
+        let game = logic::program_files(&checkout.join("game").join("target").join("release"), "sb4-game");
+        let game_exe = game[0].clone();
+        programs.extend(game);
         Ok(Plan {
             checkout: checkout.to_path_buf(),
             follow,
@@ -296,6 +338,8 @@ impl Plan {
             commands: vec![tool, build],
             programs,
             in_use: logic::is_running,
+            game: game_exe,
+            running: |exe| crate::saves::process_running(exe).is_some(),
             resume: None,
         })
     }
@@ -338,14 +382,21 @@ fn plain_failure(error: UpdateError) -> Failure {
     Failure { error, back: Back::NotNeeded }
 }
 
-/// Runs one program of the build, feeding what it prints to the progress. Returns its exit code
-/// and the last line that looked like an error.
+/// Whether a line of the build's output only says which of its steps failed: the lines before it
+/// say why.
+fn only_names_the_step(line: &str) -> bool {
+    line.contains(" failed (exit code") || line.contains(" failed (exit status")
+}
+
+/// Runs one program of the build, feeding what it prints to the progress and calling `meanwhile`
+/// about twice a second. Returns its exit code and the last line that said what went wrong.
 fn run_command(
     command: &BuildCommand,
     job: Option<&Job>,
     log: &mut Log,
     progress: &mut Progress,
     report: &mut dyn FnMut(&Progress),
+    meanwhile: &mut dyn FnMut(&mut Log),
 ) -> Result<(i32, String), UpdateError> {
     let mut process = Command::new(&command.program);
     process.args(&command.args).current_dir(&command.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -390,13 +441,19 @@ fn run_command(
     }
     drop(tx);
     let mut last_error = String::new();
+    let mut looked = Instant::now();
     loop {
+        if looked.elapsed() >= Duration::from_millis(400) {
+            looked = Instant::now();
+            meanwhile(log);
+        }
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(line) => {
                 log.line(line.trim_end());
                 let parsed = logic::parse_build_line(&line);
                 if let BuildLine::News(text) = &parsed
                     && text.starts_with("error")
+                    && (last_error.is_empty() || !only_names_the_step(text))
                 {
                     last_error = text.clone();
                 }
@@ -430,6 +487,18 @@ fn short_line(text: &str) -> String {
     }
 }
 
+/// Keeps in the saved state which programs were moved aside: the way back, also for the next
+/// start should this launcher be ended now.
+fn note_asides(plan: &Plan, saved: &mut Saved, moved: Vec<Aside>, log: &mut Log) {
+    for aside in &moved {
+        log.line(&format!("moved aside: {} -> {}", aside.original.display(), aside.aside.display()));
+    }
+    if !moved.is_empty() {
+        saved.asides.extend(moved);
+        saved.write(&plan.files.state);
+    }
+}
+
 /// Everything after the checks: the programs in use moved aside, the new version taken in, the
 /// build run. Any error leaves it to the caller to go back.
 #[allow(clippy::too_many_arguments)]
@@ -437,17 +506,15 @@ fn apply(
     plan: &Plan,
     git: &Git,
     target: &str,
-    asides: &mut Vec<Aside>,
+    saved: &mut Saved,
     log: &mut Log,
     progress: &mut Progress,
     report: &mut dyn FnMut(&Progress),
 ) -> Result<(), UpdateError> {
     // The running program (and a running game) holds its file: Windows lets it be renamed but not
     // written over, so a new one is linked into the place it leaves.
-    *asides = logic::put_aside(&plan.programs, plan.in_use).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}. Nothing was changed.")))?;
-    for aside in asides.iter() {
-        log.line(&format!("moved aside: {} -> {}", aside.original.display(), aside.aside.display()));
-    }
+    let moved = logic::put_aside(&plan.programs, plan.in_use).map_err(|e| UpdateError::Refused(format!("A running program could not be moved out of the way: {e}. Nothing was changed.")))?;
+    note_asides(plan, saved, moved, log);
     progress.at(2, "Getting the new version");
     report(progress);
     if git.run(&["cat-file", "-e", &format!("{target}^{{commit}}")])?.code != 0 {
@@ -456,6 +523,21 @@ fn apply(
     git::move_to(git, target)?;
     log.line(&format!("now at {target}"));
 
+    // The game's program files, which are moved aside too when the game is started meanwhile, from
+    // the old program: else the new one could not be put in its place.
+    let of_the_game: Vec<&PathBuf> = plan.programs.iter().filter(|p| plan.game.parent().is_some_and(|dir| p.starts_with(dir))).collect();
+    let mut playing = (plan.running)(&plan.game);
+    let mut meanwhile = |log: &mut Log| {
+        let runs = (plan.running)(&plan.game);
+        if runs && !playing {
+            for program in &of_the_game {
+                if let Ok(moved) = logic::put_aside(&[(*program).clone()], plan.in_use) {
+                    note_asides(plan, saved, moved, log);
+                }
+            }
+        }
+        playing = runs;
+    };
     let job = Job::new();
     for command in &plan.commands {
         if let Some((number, what)) = &command.step {
@@ -463,7 +545,7 @@ fn apply(
             report(progress);
         }
         log.line(&format!("$ {} {}", command.program.display(), command.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")));
-        let (code, last) = run_command(command, job.as_ref(), log, progress, report)?;
+        let (code, last) = run_command(command, job.as_ref(), log, progress, report, &mut meanwhile)?;
         log.line(&format!("exit code {code}"));
         if code != 0 {
             return Err(UpdateError::Build { step: progress.what.clone(), last: short_line(&last) });
@@ -500,21 +582,28 @@ pub fn run_update(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<Done
         return Err(plain_failure(UpdateError::Refused("This copy has moved on since the update was broken off, so it is left as it is.".into())));
     }
     git::refuse_unsafe(&git, plan.resume.is_some()).map_err(plain_failure)?;
-    let saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone() };
+    let asides = match &plan.resume {
+        Some(saved) => saved.asides.clone(),
+        // Old programs of an update that went through are no way back from this one.
+        None => {
+            logic::discard(&logic::find_aside(&Plan::program_dirs(&plan.checkout)));
+            Vec::new()
+        }
+    };
+    let mut saved = Saved { from: from.clone(), to: target.clone(), tag: tag.clone(), asides };
     saved.write(&plan.files.state);
     log.line(&format!("update from {from} to {target} {tag}"));
 
-    let mut asides = Vec::new();
-    match apply(plan, &git, &target, &mut asides, &mut log, &mut progress, report) {
+    match apply(plan, &git, &target, &mut saved, &mut log, &mut progress, report) {
         Ok(()) => {
-            logic::discard(&asides);
+            logic::discard(&saved.asides);
             let _ = std::fs::remove_file(&plan.files.state);
             let label = if tag.is_empty() { target.chars().take(7).collect() } else { tag };
             Ok(Done { from: from.chars().take(7).collect(), to: target, label, seconds: started.elapsed().as_secs() })
         }
         Err(error) => {
             log.line(&format!("failed: {}", error.plain()));
-            logic::put_back(&asides);
+            logic::put_back(&saved.asides);
             let moved = git.ok(&["rev-parse", "HEAD"]).map(|h| h.trim() != from).unwrap_or(true);
             let back = if !moved {
                 let _ = std::fs::remove_file(&plan.files.state);
@@ -546,8 +635,15 @@ pub fn go_back_interrupted(plan: &Plan, saved: &Saved) -> Result<(), UpdateError
 fn go_back_in(plan: &Plan, saved: &Saved, dirs: &[PathBuf]) -> Result<(), UpdateError> {
     let _lock = Lock::acquire(&plan.files.lock, LOCK_STALE)?;
     let git = Git::new(&plan.checkout);
+    let head = git.ok(&["rev-parse", "HEAD"])?.trim().to_string();
+    if head != saved.from && head != saved.to {
+        // Someone has worked on this copy since: going back would lose their changes.
+        let _ = std::fs::remove_file(&plan.files.state);
+        return Err(UpdateError::Refused("This copy has moved on since the update was broken off, so it is left as it is.".into()));
+    }
     git::go_back_to(&git, &saved.from)?;
-    logic::put_back(&logic::find_aside(dirs));
+    let asides = if saved.asides.is_empty() { logic::find_aside(dirs) } else { saved.asides.clone() };
+    logic::put_back(&asides);
     let _ = std::fs::remove_file(&plan.files.state);
     Ok(())
 }
@@ -600,6 +696,8 @@ mod tests {
             commands: vec![build],
             programs,
             in_use: |_| true,
+            game: PathBuf::new(),
+            running: |_| false,
             resume: None,
         }
     }
@@ -796,7 +894,7 @@ mod tests {
         // aside and a new half-made one, the state saved, no lock held.
         git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
         git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
-        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into() };
+        let saved = Saved { from: first.clone(), to: second.clone(), tag: "v1.1.0".into(), asides: vec![] };
         saved.write(&plan.files.state);
         std::fs::rename(&program, f.root.join("sb4-launcher.exe.old")).unwrap();
         std::fs::write(&program, "half made").unwrap();
@@ -821,6 +919,95 @@ mod tests {
         assert_eq!(head(&f), first);
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
         assert!(!plan.files.state.exists());
+
+        // Someone worked on the copy since: it is left as it is.
+        git::move_to(&f.git(), &second).unwrap();
+        std::fs::write(f.clone.join("mine.txt"), "mine").unwrap();
+        git_in(&f.clone, &["add", "mine.txt"]);
+        git_in(&f.clone, &["commit", "--quiet", "-m", "mine"]);
+        let mine = head(&f);
+        saved.write(&plan.files.state);
+        assert!(go_back_in(&plan, &saved, &[f.root.clone()]).unwrap_err().plain().contains("moved on"));
+        assert_eq!(head(&f), mine);
+        assert!(!plan.files.state.exists(), "not offered again");
+    }
+
+    #[test]
+    fn going_on_and_failing_still_brings_back_the_program_from_before_it_all() {
+        let (f, first, second) = two_releases("resume-fail");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let program = f.root.join("sb4-launcher.exe");
+        // Broken off once: the old program is aside, and the new one is in its place and runs.
+        git_in(&f.clone, &["fetch", "--quiet", "--tags"]);
+        git_in(&f.clone, &["merge", "--quiet", "--ff-only", &second]);
+        let aside = f.root.join("sb4-launcher.exe.old");
+        std::fs::write(&aside, "old program").unwrap();
+        std::fs::write(&program, "new program").unwrap();
+        let build = fake_build(&f.root, "bad", 3, Some(&program));
+        let mut plan = plan(&f, build, vec![program.clone()]);
+        plan.resume = Some(Saved { from: first.clone(), to: second, tag: "v1.1.0".into(), asides: vec![Aside { original: program.clone(), aside }] });
+        assert_eq!(run_update(&plan, &mut |_| {}).unwrap_err().back, Back::Done);
+        assert_eq!(head(&f), first);
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old program");
+    }
+
+    #[test]
+    fn the_game_started_during_the_build_is_moved_aside_too() {
+        let (f, _, _) = two_releases("playing");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let program = f.root.join("sb4-game.exe");
+        std::fs::write(&program, "old game").unwrap();
+        // The build: a program that takes a moment, during which the game is started.
+        let mut build = fake_build(&f.root, "slow", 0, None);
+        (build.program, build.args) = if cfg!(windows) { ("ping".into(), vec!["-n".into(), "4".into(), "127.0.0.1".into()]) } else { ("sleep".into(), vec!["3".into()]) };
+        let mut plan = plan(&f, build, vec![program.clone()]);
+        plan.game = program.clone();
+        plan.in_use = |path| path.with_extension("playing").exists();
+        plan.running = |path| path.with_extension("playing").exists();
+        let start = program.with_extension("playing");
+        let starts = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            std::fs::write(start, "").unwrap();
+        });
+        run_update(&plan, &mut |_| {}).unwrap();
+        starts.join().unwrap();
+        let log = std::fs::read_to_string(&plan.files.log).unwrap();
+        assert_eq!(log.matches("moved aside").count(), 1, "{log}");
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old game", "and a copy stays in its place");
+    }
+
+    #[test]
+    fn what_went_wrong_is_told_not_only_where() {
+        let (f, _, _) = two_releases("told");
+        std::fs::create_dir_all(f.root.join("settings")).unwrap();
+        let script = f.root.join(if cfg!(windows) { "told.cmd" } else { "told.sh" });
+        let lines = ["error: could not compile `sb4-game` due to 2 previous errors", "error: building the game failed, exit code: 101"];
+        let lines = [lines[0].to_string(), lines[1].replace(", exit code: 101", if cfg!(windows) { " ^(exit code: 101^)" } else { " (exit code: 101)" })];
+        let text = if cfg!(windows) { format!("@echo off\r\necho {} 1>&2\r\necho {} 1>&2\r\nexit /b 1\r\n", lines[0], lines[1]) } else { format!("echo '{}' >&2\necho '{}' >&2\nexit 1\n", lines[0], lines[1]) };
+        std::fs::write(&script, text).unwrap();
+        let mut build = fake_build(&f.root, "unused", 0, None);
+        *build.args.last_mut().unwrap() = script.into_os_string();
+        let plan = plan(&f, build, vec![]);
+        let failure = run_update(&plan, &mut |_| {}).unwrap_err();
+        assert!(failure.error.plain().contains("could not compile"), "{}", failure.error.plain());
+        assert!(std::fs::read_to_string(&plan.files.log).unwrap().contains("building the game failed (exit code: 101)"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_lock_of_a_launcher_that_is_gone_holds_nobody_up() {
+        let dir = std::env::temp_dir().join(format!("sb4-updates-dead-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("update.lock");
+        let mut child = Command::new("cmd").args(["/C", "exit"]).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        std::fs::write(&lock, format!("{pid}\n")).unwrap();
+        assert!(!Lock::fresh(&lock, LOCK_STALE), "just written, but by a program that has ended");
+        std::fs::write(&lock, format!("{}\n", std::process::id())).unwrap();
+        assert!(Lock::fresh(&lock, LOCK_STALE));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -839,7 +1026,7 @@ mod tests {
         assert!(release.join("a.exe.old").exists());
         drop(lock);
         // Broken off: the old one is kept as a way back.
-        Saved { from: "a".into(), to: "b".into(), tag: String::new() }.write(&files.state);
+        Saved { from: "a".into(), to: "b".into(), tag: String::new(), asides: vec![] }.write(&files.state);
         settle_at_start(&root, &files);
         assert!(release.join("a.exe.old").exists());
         // Finished (no state): it goes.
@@ -867,6 +1054,9 @@ mod tests {
         // With the HD texture pack the build command is asked for it (no switch).
         let with_hd = Plan::for_checkout(Path::new("C:/some/checkout"), Follow::Releases, Path::new("C:/data/settings.toml"), Path::new("C:/games/extracted"), false).unwrap();
         assert_eq!(with_hd.commands[1].args.len(), 2);
+        // The build command starts cargo by name: its folder comes first on the PATH given.
+        let path = &with_hd.commands[1].env.iter().find(|(name, _)| name == "PATH").unwrap().1;
+        assert_eq!(std::env::split_paths(path).next().as_deref(), with_hd.commands[0].program.parent());
         assert_eq!(short_line("error: could not compile `sb4-look` (lib) due to 1 previous error"), "could not compile `sb4-look` (lib) due to 1 previous error");
         assert!(short_line(&"x".repeat(400)).chars().count() <= 150);
     }

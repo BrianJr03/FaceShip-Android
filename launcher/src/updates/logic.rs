@@ -3,6 +3,7 @@
 //! new one is built in its place. All of it works on text and files, so it is tested without a
 //! network, a build or a window.
 
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -214,7 +215,7 @@ pub fn duration_words(seconds: u64) -> String {
 
 /// A program file renamed out of the way, so that a new one can be built in its place. Windows
 /// lets a running program's file be renamed but not written over.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aside {
     pub original: PathBuf,
     pub aside: PathBuf,
@@ -229,7 +230,8 @@ pub fn is_running(path: &Path) -> bool {
 }
 
 /// Where `path` would be moved to: beside it, with `.old` added (and a number when an earlier
-/// one is still there, being a program that still runs).
+/// one is still there: a program that still runs, or the way back of an update that was broken
+/// off).
 fn aside_name(path: &Path) -> PathBuf {
     let mut n = 0u32;
     loop {
@@ -239,7 +241,7 @@ fn aside_name(path: &Path) -> PathBuf {
             name.push(n.to_string());
         }
         let candidate = PathBuf::from(name);
-        if !candidate.exists() || std::fs::remove_file(&candidate).is_ok() {
+        if !candidate.exists() {
             return candidate;
         }
         n += 1;
@@ -277,8 +279,11 @@ pub fn put_aside(files: &[PathBuf], in_use: impl Fn(&Path) -> bool) -> io::Resul
         // The program stays where it was as a copy that nothing holds open: a build that is broken
         // off (closed, crashed, power lost) before it makes a new one leaves a program to start.
         // When the copy cannot be made (a full disk) nothing has been changed yet.
-        let moved_now = std::fs::rename(file, &aside).and_then(|()| std::fs::copy(&aside, file).map(|_| ()));
-        if let Err(e) = moved_now {
+        if let Err(e) = std::fs::rename(file, &aside) {
+            put_back(&moved);
+            return Err(e);
+        }
+        if let Err(e) = std::fs::copy(&aside, file) {
             let _ = std::fs::remove_file(file);
             let _ = std::fs::rename(&aside, file);
             put_back(&moved);
@@ -289,11 +294,16 @@ pub fn put_aside(files: &[PathBuf], in_use: impl Fn(&Path) -> bool) -> io::Resul
     Ok(moved)
 }
 
-/// Puts each program back, over whatever was built in its place.
+/// Puts each program back, over whatever was built in its place; one moved aside more than once
+/// comes back as it was the first time.
 pub fn put_back(moved: &[Aside]) {
-    for item in moved {
+    for item in moved.iter().rev() {
         if item.aside.is_file() {
-            let _ = std::fs::remove_file(&item.original);
+            // What was built runs itself (it is the launcher going back): it is moved out of the
+            // way too, and goes at the next start.
+            if item.original.exists() && std::fs::remove_file(&item.original).is_err() {
+                let _ = std::fs::rename(&item.original, aside_name(&item.original));
+            }
             let _ = std::fs::rename(&item.aside, &item.original);
         }
     }
@@ -321,11 +331,13 @@ pub fn find_aside(dirs: &[PathBuf]) -> Vec<Aside> {
                 if !digits.bytes().all(|b| b.is_ascii_digit()) || at == 0 {
                     continue;
                 }
-                found.push(Aside { original: folder.join(&name[..at]), aside: entry.path() });
+                found.push((digits.parse::<u32>().unwrap_or(0), Aside { original: folder.join(&name[..at]), aside: entry.path() }));
             }
         }
     }
-    found
+    // The first one moved aside first, which is the one that comes back (see `put_back`).
+    found.sort_by_key(|(n, _)| *n);
+    found.into_iter().map(|(_, aside)| aside).collect()
 }
 
 /// What to do about programs left aside when the launcher starts. After an update that was
@@ -484,6 +496,40 @@ bbbb\trefs/heads/other
         discard(&moved);
         assert_eq!(std::fs::read(&exe).unwrap(), b"new launcher");
         assert!(!moved[0].aside.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_moved_aside_twice_comes_back_as_it_was_first() {
+        let dir = folder("twice");
+        let exe = dir.join("sb4-game.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let mut moved = put_aside(&[exe.clone()], |_| true).unwrap();
+        std::fs::write(&exe, b"half built").unwrap();
+        moved.extend(put_aside(&[exe.clone()], |_| true).unwrap());
+        assert_ne!(moved[0].aside, moved[1].aside, "the way back is not written over");
+        std::fs::write(&exe, b"built").unwrap();
+        // Found again by name after the launcher was closed, in the same order.
+        assert_eq!(find_aside(&[dir.clone()]), moved);
+        put_back(&moved);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_program_that_runs_makes_way_for_the_old_one() {
+        let dir = folder("running-back");
+        let ping = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("PING.EXE")).unwrap();
+        let exe = dir.join("probe.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let moved = put_aside(&[exe.clone()], |_| true).unwrap();
+        std::fs::copy(&ping, &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).args(["-n", "6", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        put_back(&moved);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
