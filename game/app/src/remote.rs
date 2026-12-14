@@ -34,6 +34,10 @@ unsafe extern "Rust" {
     safe fn orig_fn_805eda70(c: &mut Cpu);
 }
 
+/// The video library's mark that no remote has been used since the last field (`VIResetRFIdle`
+/// clears it). While it stands, the console counts towards dimming the picture.
+const REMOTE_IDLE: u32 = 0x807d_6824;
+
 /// KPAD's block for channel 0.
 const KPAD_CHANNEL0: u32 = 0x8075_0a00;
 /// The game's connect callback, set with `KPADSetConnectCallback`.
@@ -145,6 +149,11 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
         announce(c);
     }
     finish_speaker_commands(c);
+    // The console dims the picture five minutes after a remote was last used, against burn-in,
+    // and the game turns its music and voices down with it. The Wii Remote library, which sees
+    // no remote here, never says that one is used: they went down in the middle of play, and
+    // stayed down. Nothing dims here, so the remote always counts as used.
+    mem.w32(REMOTE_IDLE, 0);
 
     let remote = sb4_input::sample();
     let mut repeat = Repeat {
