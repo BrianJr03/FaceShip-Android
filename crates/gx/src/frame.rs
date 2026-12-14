@@ -72,7 +72,7 @@ pub mod extra {
 /// hashable so the renderer can look up pipelines by it and merge consecutive draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RenderState {
-    /// Blend mode register (pixel engine 0x41).
+    /// Blend mode register (pixel engine 0x41), with [`CONSTANT_ALPHA`].
     pub blend: u32,
     /// Depth mode register (0x40).
     pub depth: u32,
@@ -89,6 +89,12 @@ pub struct RenderState {
     /// edge can be smoothed by multisampling.
     pub cutout: bool,
 }
+
+/// In [`RenderState::blend`], beyond the register's bits: the alpha written is a constant (register
+/// 0x42), which goes into the framebuffer as it is, whatever the colours are blended with. The
+/// game sets alpha to 0 that way where it draws see-through things, and shadows, which it draws by
+/// the framebuffer's alpha, then leave those alone.
+pub const CONSTANT_ALPHA: u32 = 1 << 16;
 
 /// Ids of framebuffer copies have this bit set, apart from the texture cache's.
 pub const COPY_ID: u64 = 1 << 63;

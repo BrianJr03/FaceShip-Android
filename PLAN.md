@@ -838,6 +838,11 @@ errors.
   `SB4_PIPELINES=wait` waits for each (for frame dumps). At 3440×1440 with 4× MSAA on an RX 7900 XT
   the heaviest places found went from about 75 to 360 frames a second (Haunty Halls) and from 130
   to 700 (Space Storm).
+- **Constant alpha** (register 0x42): the alpha that goes into the framebuffer is the constant as
+  it is, also where colours are blended (`CONSTANT_ALPHA`), and blending goes by the material's own.
+  The game writes alpha 0 that way with nearly everything see-through, as it counts its shadows'
+  volumes in the framebuffer's alpha. Blended like the colours it left some of the count behind,
+  which showed as dark wedges on the floor of Haunty Halls.
 - **Depth textures** (Z textures): the last TEV stage's texel, as an 8, 16 or 24-bit value,
   replaces or offsets the fragment's depth when depth is tested after texturing. The title
   screen's first draw clears depth this way; without it nothing behind the logo was visible.

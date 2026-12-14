@@ -10,7 +10,7 @@
 //! those are reported whether or not anything is rendered.
 
 use crate::frame::{
-    Blocks, COPY_ID, Clear, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
+    Blocks, CONSTANT_ALPHA, COPY_ID, Clear, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
     copy_gamma, extra, sampler,
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
@@ -55,6 +55,7 @@ pub mod bp {
     pub const TEV_ORDER: usize = 0x28;
     pub const DEPTH_MODE: usize = 0x40;
     pub const BLEND_MODE: usize = 0x41;
+    pub const CONSTANT_ALPHA: usize = 0x42;
     pub const PE_CONTROL: usize = 0x43;
     pub const DONE: usize = 0x45;
     pub const TOKEN: usize = 0x47;
@@ -947,7 +948,7 @@ impl CommandStream {
             height: (bottom - top + 1).max(0),
         };
         RenderState {
-            blend: self.bp[bp::BLEND_MODE] & 0xFFFF,
+            blend: self.bp[bp::BLEND_MODE] & 0xFFFF | if self.bp[bp::CONSTANT_ALPHA] >> 8 & 1 != 0 { CONSTANT_ALPHA } else { 0 },
             depth: self.bp[bp::DEPTH_MODE] & 0x1F,
             cull: (self.bp[bp::GEN_MODE] >> 14 & 3) as u8,
             has_alpha: self.bp[bp::PE_CONTROL] & 7 == 1,

@@ -12,7 +12,7 @@ use crate::overlay::{self, Canvas, Facts, Overlay};
 use crate::specialize::{self, Job, Pool, Words};
 use crate::watch::{self, Stage};
 use ash::vk;
-use sb4_gx::frame::{Blocks, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
+use sb4_gx::frame::{Blocks, CONSTANT_ALPHA, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
 use sb4_gx::hash::{FastMap, FastSet};
 use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
@@ -346,14 +346,15 @@ impl Builder {
             } else {
                 (blend_factor(b >> 8 & 7, true, key.has_alpha), blend_factor(b >> 5 & 7, false, key.has_alpha), vk::BlendOp::ADD)
             };
+            let alpha = if b & CONSTANT_ALPHA != 0 { (vk::BlendFactor::ONE, vk::BlendFactor::ZERO, vk::BlendOp::ADD) } else { (src, dst, op) };
             attachment = attachment
                 .blend_enable(true)
                 .src_color_blend_factor(src)
                 .dst_color_blend_factor(dst)
                 .color_blend_op(op)
-                .src_alpha_blend_factor(src)
-                .dst_alpha_blend_factor(dst)
-                .alpha_blend_op(op);
+                .src_alpha_blend_factor(alpha.0)
+                .dst_alpha_blend_factor(alpha.1)
+                .alpha_blend_op(alpha.2);
         }
         let attachments = [attachment];
         let logic = b >> 12 & 0xF;
@@ -786,6 +787,10 @@ const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
     (0x439, false, Topology::Triangles, false, false),
     (0x4a9, false, Topology::Triangles, false, false),
     (0x4b9, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x4b9, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x139, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x439, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x6f9, true, Topology::Triangles, false, false),
     (0x611, true, Topology::Triangles, false, false),
     (0x6f1, true, Topology::Triangles, false, false),
     (0x6f9, true, Topology::Triangles, false, false),
@@ -812,18 +817,21 @@ fn blend_kind(b: u32, has_alpha: bool) -> (u32, bool) {
     const BLEND: u32 = 1 << 0;
     const LOGIC: u32 = 1 << 1;
     const WRITES: u32 = 3 << 3;
+    const WRITES_ALPHA: u32 = 1 << 4;
     const SUBTRACT: u32 = 1 << 11;
     const FACTORS: u32 = 0x3F << 5;
     const LOGIC_OP: u32 = 0xF << 12;
     // The logic operation that writes the source as it is.
     const COPY: u32 = 3 << 12;
     let writes = b & WRITES;
+    // A constant alpha is told from a blended one where alpha is written at all.
+    let constant = if b & WRITES_ALPHA != 0 { b & CONSTANT_ALPHA } else { 0 };
     if b & (BLEND | SUBTRACT) == BLEND | SUBTRACT {
-        (BLEND | SUBTRACT | writes, false)
+        (BLEND | SUBTRACT | writes | constant, false)
     } else if b & BLEND != 0 {
         // Factors 6 and 7 are the framebuffer's alpha and its complement.
         let reads_alpha = [b >> 5 & 7, b >> 8 & 7].iter().any(|&f| f >= 6);
-        (BLEND | b & FACTORS | writes, has_alpha && reads_alpha)
+        (BLEND | b & FACTORS | writes | constant, has_alpha && reads_alpha)
     } else if b & LOGIC != 0 && b & LOGIC_OP != COPY {
         (LOGIC | b & LOGIC_OP | writes, false)
     } else {
@@ -3146,6 +3154,10 @@ mod tests {
         assert_eq!(blend_kind(0x34BD, true), (0x4B9, false));
         assert_eq!(blend_kind(0x5611, true), (0x611, true));
         assert_eq!(blend_kind(0x5611, false), (0x611, false));
+        // A constant alpha does, where alpha is written and something is blended.
+        assert_eq!(blend_kind(CONSTANT_ALPHA | 0x34BD, true), (CONSTANT_ALPHA | 0x4B9, false));
+        assert_eq!(blend_kind(CONSTANT_ALPHA | 0x34AD, true), (0x4A9, false));
+        assert_eq!(blend_kind(CONSTANT_ALPHA | 0x311C, true), (0x018, false));
         // Subtracting has no factors.
         assert_eq!(blend_kind(0x392D, true), (0x809, false));
         for (n, &(blend, has_alpha, topology, ztex, cutout)) in KINDS.iter().enumerate() {
