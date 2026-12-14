@@ -787,6 +787,22 @@ impl App {
             fail(format!("rendering: {e}"));
         }
         self.count_shown();
+        // Development aid: the same frame dumped again at other shares of the way to it.
+        if self.pace.fixed.is_some()
+            && let Ok(steps) = std::env::var("SB4_DUMP_STEPS")
+        {
+            for step in steps.split(',').filter_map(|s| s.trim().parse::<f32>().ok()) {
+                let pace = &mut self.pace;
+                let (Some(current), Some(before), Some(pairing)) = (pace.current.as_ref(), &pace.before, &pace.pairing) else { return };
+                self.renderer.dump_as = Some(format!("-{step:.2}"));
+                let t = if pairing.cut { 1.0 } else { step.clamp(0.0, 1.0) };
+                pairing.blend(before, current, t, &mut pace.extra, &mut pace.blocks);
+                if let Err(e) = self.renderer.render_blended(current, Some((&pace.extra, &pace.blocks)), true) {
+                    fail(format!("rendering: {e}"));
+                }
+                self.renderer.dump_as = None;
+            }
+        }
     }
 
     /// Draws a game frame as it is, and shows it if `show`.

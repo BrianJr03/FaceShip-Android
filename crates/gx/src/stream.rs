@@ -10,7 +10,7 @@
 //! those are reported whether or not anything is rendered.
 
 use crate::frame::{
-    Blocks, Clear, Command, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
+    Blocks, COPY_ID, Clear, Command, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
     copy_gamma, extra, sampler,
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
@@ -88,9 +88,6 @@ const MAX_COMMANDS: usize = 100_000;
 
 /// Bytes of the pipe's traffic kept to print when the stream is lost.
 const TAIL: usize = 512;
-
-/// Ids of framebuffer copies have this bit set, apart from the texture cache's.
-const COPY_ID: u64 = 1 << 63;
 
 /// Frames a framebuffer copy may go unused before the renderer is told to drop it.
 const COPY_KEEP_FRAMES: u64 = 600;

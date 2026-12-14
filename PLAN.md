@@ -193,8 +193,20 @@ port widens the game by changing that one number rather than every projection:
     (a field of flowers, coins, shadows) is matched exactly, however fast the camera goes, and
     particles that are born and die keep their own partners. What is left over is matched
     again without the texture, for animated ones.
-  - Blended: position and normal matrices (not texture matrices), the positions and directions
-    of lights that kept their colour, and the projection when its type is unchanged.
+  - Not everything moves as most of the scene does. The four movements that the next most things
+    share are kept too, and a group of like draws goes with the one that leaves it nearest to
+    where it was, then with the drift its own members share. On the title screen the camera's
+    movement is the planets' and clouds', while the sparkles Mario leaves hang still in the
+    picture: moved with the planets, each was paired with another sparkle, and they flickered.
+  - Nearest counts size and turn as well as place: the glow round a rock to break is several
+    particles of different sizes at one spot, which took each other's size as one was born or died.
+  - Blended: position and normal matrices, the positions and directions of lights that kept their
+    colour, and the projection when its type is unchanged. Of the texture matrices, those that
+    place a texture by where a surface is or faces (the shine on a Star Bit, light and shadow
+    cast on the ground) and those that place a copy of the picture (the world map zooms away as
+    one when a level or the Starship is entered). Left as the later frame has them, they ran a
+    frame ahead and slid back with the surface sixty times a second: shines flickered, and the
+    whole map shook. Those that move a texture over its surface wrap around, and are not blended.
   - A draw without a partner (a particle just born), or one that jumps (moved far for its
     distance from the camera, or turned more than about 37°), is taken to stand still in the
     world: it moves with the camera. Unmoved, it would slide against everything round it and
@@ -567,7 +579,9 @@ settings file's window mode), `--trace-panes <frame>[-<last>]` (prints every 2D 
 out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>]`
 (PNG of every n-th shown frame, starting at a frame and optionally ending at one; frames are the game's own, unless
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
-frames between game frames are), `--vk-validation` (Khronos validation layer;
+frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
+dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
+where the one before ended, and what does not flickers), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),

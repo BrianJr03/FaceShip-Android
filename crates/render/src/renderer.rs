@@ -529,6 +529,8 @@ pub struct Renderer {
     /// `--frame-log`: the log, and the row each frame slot's timestamps are for.
     log: Option<FrameLog>,
     query_rows: [Option<usize>; FRAMES_IN_FLIGHT],
+    /// Development aid: what to add to the name of a frame dumped once more (see `SB4_DUMP_STEPS`).
+    pub dump_as: Option<String>,
     /// Staging buffers made before the frames that need them are drawn.
     ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
@@ -1077,6 +1079,7 @@ impl Renderer {
             log,
             query_rows: [None; FRAMES_IN_FLIGHT],
             ahead,
+            dump_as: None,
         };
         renderer.make_ahead();
         Ok(renderer)
@@ -1898,7 +1901,7 @@ impl Renderer {
             }
         }
 
-        let dump_this = first_time
+        let dump_this = (first_time || self.dump_as.is_some())
             && match pass {
                 Pass::Game => self.dumps(frame.picture),
                 Pass::Preview => self.settings.dump.is_some(),
@@ -2187,7 +2190,7 @@ impl Renderer {
         if let (Some((w, h)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let name = match pass {
-                Pass::Game => format!("frame-{:06}.png", frame.picture),
+                Pass::Game => format!("frame-{:06}{}.png", frame.picture, self.dump_as.as_deref().unwrap_or("")),
                 _ => format!("room-{:06}.png", frame.number & !crate::room::ROOM_IDS),
             };
             let path = dump.dir.join(name);

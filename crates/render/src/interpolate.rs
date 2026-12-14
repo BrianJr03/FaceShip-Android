@@ -8,19 +8,28 @@
 //! writes directly, the same kind of draw. Where one list draws many things (a field of flowers,
 //! a burst of particles), each is matched to the one nearest to it once the camera's movement is
 //! taken out, so what stands still in the world is found exactly, however fast the camera goes.
+//! Not everything seen goes with the movement most of the scene agrees on: on the title screen the
+//! planets and clouds turn one way while the sparkles Mario leaves hang in another. So a group of
+//! like draws goes with whichever of the movements seen leaves its members nearest to where they
+//! were, and with what its members then still have in common (a swarm that drifts together).
 //!
 //! A matched draw's transforms are blended between the two frames: its position and normal
 //! matrices, its lights' positions and directions, and the projection. Everything else
-//! (vertices, colours, textures) is the later frame's. Texture matrices are not blended, since
-//! scrolling textures wrap around and would run backwards for a moment.
+//! (vertices, colours, textures) is the later frame's. Texture matrices that move a texture over
+//! a surface are not blended, since scrolling textures wrap around and would run backwards for a
+//! moment. Those that place it by where the surface is or faces are (the shine on a Star Bit, light
+//! and shadow cast on the ground), and those that place a copy of the picture (the world map
+//! zooming away as a level is left, what is seen through water): with the later frame's, they
+//! would jump ahead of the surface and slide back with it, flickering.
 //!
 //! A draw without a match (a particle just born), or one that moved too far or turned too much
 //! to have moved continuously, is taken to stand still in the world: it moves with the camera,
-//! like everything around it. When the camera cut to another view, nothing is blended.
+//! or with the others of its group, like everything around it. When the camera cut to another
+//! view, nothing is blended.
 
 use std::collections::{HashMap, HashSet};
 
-use sb4_gx::frame::{Blocks, Command, Draw, Frame, Topology};
+use sb4_gx::frame::{Blocks, COPY_ID, Command, Draw, Frame, Topology};
 
 /// Words in each blended block (see `sb4_gx`'s transform memory layout).
 const MATRIX_WORDS: usize = 0x100;
@@ -34,6 +43,12 @@ const MATRIX_INDEX_B: usize = 0x19;
 const PROJECTION: std::ops::Range<usize> = 0x20..0x26;
 const PROJECTION_TYPE: usize = 0x26;
 const TEXGEN_COUNT: usize = 0x3F;
+/// What each texture coordinate is made from: its source row at bits 7–11 (0 the position, 1 the
+/// normal, 3 and 4 the binormals, 2 colours, from 5 on the vertex's own texture coordinates).
+const TEXGENS: usize = 0x40;
+
+/// A texture moving by more than this between frames (in its own widths) has wrapped around.
+const TEXTURE_WRAPPED: f32 = 0.5;
 
 /// Matrix memory's first rows hold up to ten position matrices, three rows each.
 const POSITION_MATRICES: usize = 10;
@@ -54,10 +69,27 @@ const CUT_MIN_DRAWS: usize = 16;
 /// Instances of the same draw are paired by distance up to this many; more, in order.
 const NEAREST_LIMIT: usize = 4096;
 
+/// How far from its middle a thing reaches, in its own units, where two instances are told apart by
+/// their size and turn as well as their place: the half side of the square the game draws a
+/// particle on. (A glow is several particles of different sizes at one spot.)
+const REACH: f32 = 50.0;
+
 /// The camera's movement is worked out from at most this many draws, and is one that at least
 /// this many of them agree on.
 const CAMERA_SAMPLES: usize = 512;
 const CAMERA_MIN_AGREEING: usize = 3;
+
+/// Other movements kept beside the camera's, those most of the scene's things share.
+const OTHER_MOTIONS: usize = 4;
+
+/// How many members of a group are asked which movement it goes with, and how much nearer (as a
+/// share, and in view units) another movement must leave them than the camera's to be taken.
+const GROUP_SAMPLES: usize = 48;
+const NEARER: f32 = 0.7;
+const NEARER_BY: f32 = 0.25;
+
+/// A group this large has a drift of its own, if its members share one.
+const DRIFT_MIN_PAIRS: usize = 3;
 
 type Rows = [[f32; 4]; 3];
 
@@ -121,6 +153,15 @@ impl Motion {
         }))
     }
 
+    /// This movement, and then `by` further.
+    fn then_shifted(&self, by: [f32; 3]) -> Motion {
+        let mut m = self.0;
+        for (row, d) in m.iter_mut().zip(by) {
+            row[3] += f64::from(d);
+        }
+        Motion(m)
+    }
+
     fn point(&self, p: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|r| ((0..3).map(|c| self.0[r][c] * f64::from(p[c])).sum::<f64>() + self.0[r][3]) as f32)
     }
@@ -170,7 +211,7 @@ enum From {
 }
 
 /// One block to blend: where it is in each frame's register words, and for matrices which
-/// rows (texture matrices) to take from the later frame as they are.
+/// rows (see [`kept_rows`]) to take from the later frame as they are.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Job {
     kind: Kind,
@@ -236,82 +277,159 @@ fn key(d: &Draw, with_texture: bool) -> Key {
 }
 
 /// Pairs the instances `bs` of one draw in frame `b` with its instances `as_` in frame `a`
-/// (command indices), the camera having moved by `camera`: two are a pair when each is the
-/// other's nearest. So a particle born this frame is not paired with one that died next to it
-/// (it is nearer its own successor). Where several are as near (one model drawn in several
-/// passes, particles born at one spot), the one in the same place in the order is taken.
-/// `in_view` says which draws of `a` the camera's movement applies to.
+/// (command indices), and returns the movement they go with: the first of `motions` (the
+/// camera's), or another of them that leaves them clearly nearer to where they were, with the
+/// drift they share. Two are a pair when each is the other's nearest after that movement. So a
+/// particle born this frame is not paired with one that died next to it (it is nearer its own
+/// successor). Where several are as near (one model drawn in several passes, particles born at
+/// one spot), the one in the same place in the order is taken. `in_view` says which draws of `a`
+/// the movements apply to.
 fn pair_instances(
     a: &Frame,
     b: &Frame,
-    camera: &Motion,
+    motions: &[Motion],
     in_view: &dyn Fn(&Draw) -> bool,
     as_: &[usize],
     bs: &[usize],
     pairs: &mut Vec<(usize, usize)>,
-) {
+) -> Motion {
+    let camera = motions[0];
     if as_.len().max(bs.len()) > NEAREST_LIMIT {
         pairs.extend(as_.iter().copied().zip(bs.iter().copied()));
-        return;
+        return camera;
     }
-    let place = |f: &Frame, d: &Draw| position(f, d).map(|m| translation(&m)).filter(|p| p.iter().all(|v| v.is_finite()));
-    let from = Places::new(as_.iter().map(|&i| {
-        let d = draw(a, i)?;
-        place(a, d).map(|p| if in_view(d) { camera.point(p) } else { p })
-    }));
+    let place = |f: &Frame, d: &Draw| position(f, d).and_then(|m| Place::of(&m));
+    let before: Vec<Option<(Place, bool)>> = as_.iter().map(|&i| draw(a, i).and_then(|d| Some((place(a, d)?, in_view(d))))).collect();
+    let after = |motion: &Motion| Places::new(before.iter().map(|p| p.map(|(p, seen)| if seen { Place { at: motion.point(p.at), ..p } } else { p })));
     let to = Places::new(bs.iter().map(|&j| place(b, draw(b, j)?)));
-    for (n, &j) in bs.iter().enumerate() {
+    let mut motion = camera;
+    let mut from = after(&camera);
+    if before.iter().flatten().any(|p| p.1) && bs.len() > 1 {
+        // How far the members are, on the whole, from where the likeliest of those before were.
+        let apart = |from: &Places| {
+            let mut gaps: Vec<f32> = (0..bs.len())
+                .step_by(bs.len().div_ceil(GROUP_SAMPLES))
+                .filter_map(|n| {
+                    let p = to.place(n)?;
+                    let q = from.place(from.nearest(p, n)?)?;
+                    Some(length(std::array::from_fn(|c| p.at[c] - q.at[c])))
+                })
+                .collect();
+            median(&mut gaps)
+        };
+        let mut least = apart(&from).unwrap_or(0.0);
+        for other in &motions[1..] {
+            if least <= NEARER_BY {
+                break;
+            }
+            let moved = after(other);
+            if let Some(gap) = apart(&moved)
+                && gap < NEARER * least
+                && gap + NEARER_BY < least
+            {
+                (least, motion, from) = (gap, *other, moved);
+            }
+        }
+        // What they all still did, in the same way: their drift.
+        let mut shifts: [Vec<f32>; 3] = Default::default();
+        mutual(&from, &to, bs.len(), |k, n| {
+            if let (Some(p), Some(q)) = (from.place(k), to.place(n)) {
+                (0..3).for_each(|c| shifts[c].push(q.at[c] - p.at[c]));
+            }
+        });
+        if shifts[0].len() >= DRIFT_MIN_PAIRS {
+            let drifted = motion.then_shifted(shifts.map(|mut s| median(&mut s).unwrap_or(0.0)));
+            let moved = after(&drifted);
+            if apart(&moved).is_some_and(|gap| gap < NEARER * least && gap + NEARER_BY < least) {
+                (motion, from) = (drifted, moved);
+            }
+        }
+    }
+    mutual(&from, &to, bs.len(), |k, n| pairs.push((as_[k], bs[n])));
+    motion
+}
+
+/// Calls `pair` with each two instances (of `from`, of `to`) that are each other's nearest.
+fn mutual(from: &Places, to: &Places, count: usize, mut pair: impl FnMut(usize, usize)) {
+    for n in 0..count {
         let Some(k) = to.place(n).and_then(|p| from.nearest(p, n)) else { continue };
         if from.place(k).and_then(|p| to.nearest(p, k)) == Some(n) {
-            pairs.push((as_[k], j));
+            pair(k, n);
         }
     }
 }
 
-/// Where each instance of a draw is in one frame, to find the nearest to a point.
+/// The middle value, if there are any.
+fn median(values: &mut [f32]) -> Option<f32> {
+    let middle = values.len() / 2;
+    (!values.is_empty()).then(|| *values.select_nth_unstable_by(middle, f32::total_cmp).1)
+}
+
+/// Where an instance is and, as the corners of a square of [`REACH`] show it, how it is sized and turned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    at: [f32; 3],
+    shape: [f32; 9],
+}
+
+impl Place {
+    /// `None` if the matrix holds something that is no number.
+    fn of(m: &Rows) -> Option<Place> {
+        let shape = std::array::from_fn(|n| m[n / 3][n % 3] * REACH);
+        let place = Place { at: translation(m), shape };
+        place.at.iter().chain(&place.shape).all(|v| v.is_finite()).then_some(place)
+    }
+
+    /// The square of how far apart two are.
+    fn apart(&self, other: &Place) -> f32 {
+        let square = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(u, v)| (u - v) * (u - v)).sum::<f32>();
+        square(&self.at, &other.at) + square(&self.shape, &other.shape)
+    }
+}
+
+/// Where each instance of a draw is in one frame, to find the nearest to another.
 struct Places {
     /// The axis the instances are spread furthest along.
     axis: usize,
     /// (Place along the axis, instance, place), in order.
-    sorted: Vec<(f32, usize, [f32; 3])>,
-    places: Vec<Option<[f32; 3]>>,
+    sorted: Vec<(f32, usize, Place)>,
+    places: Vec<Option<Place>>,
 }
 
 impl Places {
-    fn new(places: impl Iterator<Item = Option<[f32; 3]>>) -> Places {
+    fn new(places: impl Iterator<Item = Option<Place>>) -> Places {
         let places: Vec<_> = places.collect();
         let spread = |c: usize| {
-            let (low, high) = places.iter().flatten().fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p[c]), high.max(p[c])));
+            let (low, high) = places.iter().flatten().fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p.at[c]), high.max(p.at[c])));
             high - low
         };
         let axis = (0..3).max_by(|&p, &q| spread(p).total_cmp(&spread(q))).unwrap_or(0);
-        let mut sorted: Vec<_> = places.iter().enumerate().filter_map(|(k, p)| p.map(|p| (p[axis], k, p))).collect();
+        let mut sorted: Vec<_> = places.iter().enumerate().filter_map(|(k, p)| p.map(|p| (p.at[axis], k, p))).collect();
         sorted.sort_by(|p, q| p.0.total_cmp(&q.0));
         Places { axis, sorted, places }
     }
 
-    fn place(&self, instance: usize) -> Option<[f32; 3]> {
+    fn place(&self, instance: usize) -> Option<Place> {
         self.places.get(instance).copied().flatten()
     }
 
     /// The instance nearest `to`; of those as near, the one nearest `order` in the order.
-    fn nearest(&self, to: [f32; 3], order: usize) -> Option<usize> {
+    fn nearest(&self, to: Place, order: usize) -> Option<usize> {
         if self.place(order) == Some(to) {
             return Some(order);
         }
-        let along = to[self.axis];
+        let along = to.at[self.axis];
         let start = self.sorted.partition_point(|e| e.0 < along);
         let mut best: Option<(f32, usize, usize)> = None;
         // Up, then down the axis, each until the distance along it alone rules out anything nearer.
         let mut up = self.sorted[start..].iter();
         let mut down = self.sorted[..start].iter().rev();
-        for side in [&mut up as &mut dyn Iterator<Item = &(f32, usize, [f32; 3])>, &mut down] {
+        for side in [&mut up as &mut dyn Iterator<Item = &(f32, usize, Place)>, &mut down] {
             for &(x, k, p) in side {
                 if best.is_some_and(|b| (x - along) * (x - along) > b.0) {
                     break;
                 }
-                let d: f32 = p.iter().zip(&to).map(|(u, v)| (u - v) * (u - v)).sum();
-                let key = (d, k.abs_diff(order), k);
+                let key = (p.apart(&to), k.abs_diff(order), k);
                 if best.is_none_or(|b| (key.0, key.1) < (b.0, b.1)) {
                     best = Some(key);
                 }
@@ -364,20 +482,51 @@ fn continuous(a: &Rows, b: &Rows) -> bool {
     })
 }
 
-/// Matrix rows the draw uses as texture matrices.
-fn texture_rows(frame: &Frame, d: &Draw) -> u64 {
-    let regs = d.blocks.xf_regs as usize;
-    let reg = |r: usize| frame.consts.get(regs + r).copied().unwrap_or(0);
+/// Matrix rows of a matched draw that are not blended: its texture matrices (and the rest of the
+/// memory they share), but for those that place a texture by where the surface is or faces, or
+/// that place a copy of the picture.
+fn kept_rows(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> u64 {
+    let regs = db.blocks.xf_regs as usize;
+    let reg = |r: usize| b.consts.get(regs + r).copied().unwrap_or(0);
     let count = reg(TEXGEN_COUNT).min(8) as usize;
-    let (a, b) = (reg(MATRIX_INDEX_A), reg(MATRIX_INDEX_B));
-    let mut rows = 0u64;
+    let (first, second) = (reg(MATRIX_INDEX_A), reg(MATRIX_INDEX_B));
+    let copies = copy_coordinates(b, db);
+    // How far the row moves the texture between the frames.
+    let moved = |row: usize| {
+        let at = |f: &Frame, d: &Draw| f.consts.get(d.blocks.matrices as usize + 4 * row + 3).map_or(0.0, |w| f32::from_bits(*w));
+        (at(b, db) - at(a, da)).abs()
+    };
+    let (mut textures, mut placing) = (u64::MAX << (3 * POSITION_MATRICES), 0u64);
     for i in 0..count {
-        let index = if i < 4 { a >> (6 + 6 * i) } else { b >> (6 * (i - 4)) } & 63;
-        for r in index..(index + 3).min(64) {
-            rows |= 1 << r;
+        let index = if i < 4 { first >> (6 + 6 * i) } else { second >> (6 * (i - 4)) } & 63;
+        let rows = 7u64 << index;
+        let texgen = reg(TEXGENS + i);
+        let by_surface = matches!(texgen >> 7 & 31, 0 | 1 | 3 | 4);
+        // Projected ones are divided by their third row: their numbers are not texture widths.
+        let projected = texgen >> 1 & 1 != 0;
+        let wrapped = || !projected && (0..2).any(|r| moved(index as usize + r) > TEXTURE_WRAPPED);
+        if copies >> i & 1 != 0 || by_surface && !wrapped() {
+            placing |= rows;
+        } else {
+            textures |= rows;
         }
     }
-    rows
+    textures & !placing
+}
+
+/// The texture coordinates (a bit each) with which the draw looks up copies of the picture.
+fn copy_coordinates(frame: &Frame, d: &Draw) -> u8 {
+    if !d.textures.iter().any(|t| t.id & COPY_ID != 0) {
+        return 0;
+    }
+    let Some(bp) = block(&frame.consts, d.blocks.bp, 256) else { return 0 };
+    let stages = (bp[0] >> 10 & 15) + 1;
+    (0..stages).fold(0, |coordinates, s| {
+        // Two stages a register: the texture unit, its coordinate, whether it is looked up.
+        let order = bp[0x28 + (s / 2) as usize] >> (12 * (s & 1));
+        let copy = order >> 6 & 1 != 0 && d.textures[(order & 7) as usize].id & COPY_ID != 0;
+        coordinates | u8::from(copy) << (order >> 3 & 7)
+    })
 }
 
 /// The draw's projection: its kind and parameters.
@@ -391,6 +540,8 @@ fn projection(frame: &Frame, d: &Draw) -> Option<[u32; 7]> {
 /// them have cameras of their own).
 struct View {
     motion: Motion,
+    /// Other movements things seen with the same projections share, those of most things first.
+    others: Vec<Motion>,
     before: [u32; 7],
     after: [u32; 7],
 }
@@ -426,7 +577,7 @@ impl View {
             }
         }
         // Of the movements seen, the one most things share; of those, the one of most draws.
-        let mut best = ((0, 0), None);
+        let mut found = Vec::new();
         for (n, s) in samples.iter().enumerate() {
             // Whatever is like one already tried has as many like it.
             if samples[..n].iter().any(|t| t.2 == s.2 && t.0.agrees(&s.0)) {
@@ -434,13 +585,14 @@ impl View {
             }
             let agreeing = samples.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
             let things: HashSet<_> = agreeing.clone().map(|t| t.3).collect();
-            let votes = (things.len(), agreeing.count());
-            if votes > best.0 {
-                best = (votes, Some(s));
-            }
+            found.push(((things.len(), agreeing.count()), s));
         }
-        let ((_, draws), Some(&(motion, before, after, _))) = best else { return None };
-        (draws >= CAMERA_MIN_AGREEING).then_some(View { motion, before, after })
+        // (A stable sort: of as many votes, the first.)
+        found.sort_by_key(|(votes, _)| std::cmp::Reverse(*votes));
+        let &((_, draws), &(motion, before, after, _)) = found.first()?;
+        let others = found[1..].iter().filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after));
+        let others = others.map(|(_, s)| s.0).take(OTHER_MOTIONS).collect();
+        (draws >= CAMERA_MIN_AGREEING).then_some(View { motion, others, before, after })
     }
 }
 
@@ -465,14 +617,23 @@ impl Pairing {
             view.as_ref().is_some_and(|v| projection(f, d).is_some_and(|p| p == if is_b { v.after } else { v.before }))
         };
         let motion = view.as_ref().map_or(Motion::STILL, |v| v.motion);
+        // The movements a group may go with: the camera's, the others seen, and none at all.
+        let mut motions = vec![motion];
+        motions.extend(view.iter().flat_map(|v| v.others.iter().copied()));
+        motions.push(Motion::STILL);
 
-        // Pairs of command indices (a, b).
+        // Pairs of command indices (a, b), and the movement each draw of `b` goes with where it
+        // is not the camera's.
         let mut pairs = Vec::new();
-        let pair_all = |in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>, pairs: &mut Vec<(usize, usize)>| {
+        let mut goes_with: HashMap<usize, Motion> = HashMap::new();
+        let mut pair_all = |in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>, pairs: &mut Vec<(usize, usize)>| {
             for (k, bs) in in_b {
                 if let Some(as_) = in_a.get(k) {
                     let in_view_a = |d: &Draw| in_view(a, d, false);
-                    pair_instances(a, b, &motion, &in_view_a, as_, bs, pairs);
+                    let own = pair_instances(a, b, &motions, &in_view_a, as_, bs, pairs);
+                    if own != motion {
+                        goes_with.extend(bs.iter().map(|&j| (j, own)));
+                    }
                 }
             }
         };
@@ -495,7 +656,6 @@ impl Pairing {
         let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
         let mut jobs: HashMap<Job, Option<u32>> = HashMap::new();
         let mut alone: HashMap<(u32, u64), Option<u32>> = HashMap::new();
-        let back = motion.reversed();
         for (j, command) in b.commands.iter().enumerate() {
             let Command::Draw(db) = command else { continue };
             let mut job = |kind, at_a: u32, at_b: u32, keep_rows| {
@@ -516,11 +676,11 @@ impl Pairing {
                 if let (Some(ma), Some(mb)) = (position(a, da), position(b, db))
                     && position_row(a, da) == position_row(b, db)
                     // Moved by itself, or with the camera (the sky turns but does not come nearer).
-                    && (continuous(&ma, &mb) || in_view(a, da, false) && continuous(&motion.apply(&ma), &mb))
+                    && (continuous(&ma, &mb) || in_view(a, da, false) && continuous(&goes_with.get(&j).unwrap_or(&motion).apply(&ma), &mb))
                 {
                     let ba = &da.blocks;
                     pairing.draws[j] = DrawJobs {
-                        matrices: job(Kind::Matrices, ba.matrices, bb.matrices, texture_rows(b, db)),
+                        matrices: job(Kind::Matrices, ba.matrices, bb.matrices, kept_rows(a, da, b, db)),
                         normals: job(Kind::Normals, ba.normals, bb.normals, 0),
                         lights: job(Kind::Lights, ba.lights, bb.lights, 0),
                         xf_regs: job(Kind::XfRegs, ba.xf_regs, bb.xf_regs, 0),
@@ -531,13 +691,15 @@ impl Pairing {
             } else {
                 pairing.unmatched += 1;
             }
-            // On its own: still in the world, so it moves as the camera does. Its normals and
-            // lights stay together as the later frame has them.
-            if motion != Motion::STILL && in_view(b, db, true) {
-                let keep_rows = texture_rows(b, db);
+            // On its own: still in the world, so it moves as the camera does, or as its group. Its
+            // normals and lights stay together as the later frame has them.
+            let motion = goes_with.get(&j).unwrap_or(&motion);
+            if *motion != Motion::STILL && in_view(b, db, true) {
+                // Nothing of the frame before to blend its texture matrices with.
+                let keep_rows = kept_rows(b, db, b, db);
                 let job = *alone.entry((bb.matrices, keep_rows)).or_insert_with(|| {
                     let at = pairing.undone.len() as u32;
-                    undo(&back, block(&b.consts, bb.matrices, MATRIX_WORDS)?, &mut pairing.undone);
+                    undo(&motion.reversed(), block(&b.consts, bb.matrices, MATRIX_WORDS)?, &mut pairing.undone);
                     pairing.jobs.push(Job { kind: Kind::Matrices, a: From::Undone(at), b: bb.matrices, keep_rows });
                     Some(pairing.jobs.len() as u32 - 1)
                 });
@@ -612,8 +774,7 @@ impl Job {
     /// two frames.
     fn blends(&self, word: usize, x: &[u32], y: &[u32]) -> bool {
         match self.kind {
-            // The rows past the position matrices hold texture matrices.
-            Kind::Matrices => word < POSITION_MATRICES * 12 && self.keep_rows >> (word / 4) & 1 == 0,
+            Kind::Matrices => self.keep_rows >> (word / 4) & 1 == 0,
             Kind::Normals => true,
             // A light of another colour in the same place is another light.
             Kind::Lights => LIGHT_PLACEMENT.contains(&(word % 16)) && x[word / 16 * 16 + LIGHT_COLOR] == y[word / 16 * 16 + LIGHT_COLOR],
@@ -655,7 +816,7 @@ impl Job {
         };
         // Whole rows at a time: thousands of matrices are blended for every picture shown.
         match self.kind {
-            Kind::Matrices => (0..3 * POSITION_MATRICES).filter(|r| self.keep_rows >> r & 1 == 0).for_each(|r| mix_words(4 * r..4 * r + 4)),
+            Kind::Matrices => (0..MATRIX_WORDS / 4).filter(|r| self.keep_rows >> r & 1 == 0).for_each(|r| mix_words(4 * r..4 * r + 4)),
             Kind::Normals => mix_words(0..NORMAL_WORDS),
             Kind::Lights | Kind::XfRegs => (0..self.len()).filter(|&w| self.blends(w, x, y)).for_each(|w| mix_words(w..w + 1)),
         }
@@ -709,6 +870,7 @@ mod tests {
             let mut regs = vec![0u32; XF_REG_WORDS];
             regs[MATRIX_INDEX_A] = 30 << 6;
             regs[TEXGEN_COUNT] = 1;
+            regs[TEXGENS] = 5 << 7;
             regs[PROJECTION.start] = 1.0f32.to_bits();
             f.consts.extend(regs);
             let blocks = Blocks { matrices, normals, lights, xf_regs, ..Default::default() };
@@ -748,11 +910,11 @@ mod tests {
     #[test]
     fn places_are_searched_along_their_longest_axis() {
         for axis in 0..3 {
-            let at = |k: usize| std::array::from_fn(|c| if c == axis { 3.0 * k as f32 } else { 7.0 });
+            let at = |k: usize| Place { at: std::array::from_fn(|c| if c == axis { 3.0 * k as f32 } else { 7.0 }), shape: [1.0; 9] };
             let places = Places::new((0..100).map(|k| Some(at(k))));
             assert_eq!(places.axis, axis);
             let mut near = at(40);
-            near[axis] += 1.0;
+            near.at[axis] += 1.0;
             assert_eq!(places.nearest(near, 0), Some(40));
         }
     }
@@ -881,6 +1043,63 @@ mod tests {
         length([a[0] - b[0], a[1] - b[1], a[2] - b[2]]) < 0.1
     }
 
+    /// The world map zooms away as a copy of the picture on a sheet before the camera, by its
+    /// texture matrix: it grows from where it was. A texture that scrolls over it does not.
+    #[test]
+    fn a_copy_of_the_picture_is_placed_part_of_the_way_too() {
+        let sheet = |x: f32, texture: u64| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, 0.0)]);
+            let bp = f.consts.len() as u32;
+            let mut regs = vec![0u32; 256];
+            // One stage, which looks texture 0 up with coordinate 0.
+            regs[0x28] = 1 << 6;
+            f.consts.extend(regs);
+            let Command::Draw(d) = &mut f.commands[1] else { unreachable!() };
+            d.blocks.bp = bp;
+            d.textures[0].id = texture;
+            let matrices = d.blocks.matrices as usize;
+            f.consts[matrices + 30 * 4 + 3] = x.to_bits();
+            f
+        };
+        let placed = |texture: u64| {
+            let (a, b) = (sheet(0.5, texture), sheet(0.7, texture));
+            let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+            Pairing::new(&a, &b, None).blend(&a, &b, 0.25, &mut extra, &mut blocks);
+            let at = blocks[1].matrices as usize + 30 * 4 + 3;
+            f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()]))
+        };
+        assert!((placed(COPY_ID | 7) - 0.55).abs() < 1e-6);
+        assert_eq!(placed(7), 0.7);
+    }
+
+    /// The shine on something that turns is placed by its normals: it turns with it, not ahead of
+    /// it. Light cast on the ground that wraps around is the later frame's.
+    #[test]
+    fn a_shine_turns_with_what_it_is_on() {
+        let shiny = |x: f32, texgen: u32| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, 0.0)]);
+            let Command::Draw(d) = &f.commands[1] else { unreachable!() };
+            let (matrices, regs) = (d.blocks.matrices as usize, d.blocks.xf_regs as usize);
+            f.consts[matrices + 30 * 4 + 3] = x.to_bits();
+            f.consts[regs + TEXGENS] = texgen;
+            f
+        };
+        let placed = |from: f32, to: f32, texgen: u32| {
+            let (a, b) = (shiny(from, texgen), shiny(to, texgen));
+            let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+            Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
+            let at = blocks[1].matrices as usize + 30 * 4 + 3;
+            f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()]))
+        };
+        let (position, normal, own) = (0, 1 << 7, 5 << 7);
+        assert!((placed(0.2, 0.4, normal) - 0.3).abs() < 1e-6);
+        assert!((placed(0.2, 0.4, position) - 0.3).abs() < 1e-6);
+        assert_eq!(placed(0.95, 0.05, position), 0.05);
+        assert_eq!(placed(0.2, 0.4, own), 0.4);
+        // A projection's numbers are not texture widths.
+        assert!((placed(1500.0, 1510.0, position | 2) - 1505.0).abs() < 1e-3);
+    }
+
     /// Ground, trees and rocks: enough that stands still to tell the camera's movement by.
     fn scenery() -> Vec<(u32, u64, [f32; 2])> {
         (0..20).map(|i| (0x1000 + i, 1, [i as f32 * 300.0 - 3000.0, -4000.0 - i as f32 * 100.0])).collect()
@@ -916,6 +1135,67 @@ mod tests {
         for (got, d) in places_at(&p, &a, &b, 0.0).iter().zip(&a.commands) {
             let Command::Draw(d) = d else { unreachable!() };
             assert!(near(*got, translation(&position(&a, d).unwrap())));
+        }
+    }
+
+    /// Gives the draws from number `first` on these sizes.
+    fn sized(mut f: Frame, first: usize, sizes: &[f32]) -> Frame {
+        for (c, &size) in f.commands[first..].iter().zip(sizes) {
+            let Command::Draw(d) = c else { unreachable!() };
+            for (r, c) in [(0, 0), (1, 1), (2, 2)] {
+                f.consts[d.blocks.matrices as usize + r * 4 + c] = size.to_bits();
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn sparkles_that_do_not_go_with_the_scenery_keep_their_places() {
+        // The scenery (planets, clouds) sweeps past; a trail of sparkles 40 apart, seen by the same
+        // camera, hangs in front of it and only drifts. Its oldest goes and a new one comes.
+        let trail = |from: i32, drift: f32| -> Vec<_> { (from..from + 12).map(|i| (0x100, 2, [i as f32 * 40.0 + drift, -600.0])).collect() };
+        let a = seen(&camera(0.0, 0.0, 0.0), &scenery());
+        let b = seen(&camera(130.0, 0.0, 0.0), &scenery());
+        let still = camera(0.0, 0.0, 0.0);
+        let join = |mut f: Frame, more: Frame| {
+            // The sparkles' frame after the scenery's, its blocks moved behind that one's.
+            let base = f.consts.len() as u32;
+            f.consts.extend(more.consts.iter());
+            f.commands.extend(more.commands.iter().cloned().map(|c| {
+                let Command::Draw(mut d) = c else { unreachable!() };
+                for at in [&mut d.blocks.matrices, &mut d.blocks.normals, &mut d.blocks.lights, &mut d.blocks.xf_regs] {
+                    *at += base;
+                }
+                Command::Draw(d)
+            }));
+            f
+        };
+        let (a, b) = (join(a, seen(&still, &trail(0, 0.0))), join(b, seen(&still, &trail(1, 6.0))));
+        let p = Pairing::new(&a, &b, None);
+        assert!(p.camera.is_some_and(|m| (m.travel() - 130.0).abs() < 1.0), "{:?}", p.camera);
+        assert_eq!((p.matched, p.unmatched), (20 + 11, 1));
+        // Half way each is half its drift back, the new one too.
+        for (n, got) in places_at(&p, &a, &b, 0.5)[20..].iter().enumerate() {
+            assert!(near(*got, [(n + 1) as f32 * 40.0 + 3.0, 0.0, -600.0]), "{n}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_glow_of_several_sizes_at_one_spot_keeps_its_sizes() {
+        // A glow is particles of several sizes at one spot, each growing a little; the one listed
+        // first goes, and a new small one comes at the end. None takes another's size.
+        let things: Vec<_> = scenery().into_iter().chain([(0x100, 2, [50.0, -600.0]); 4]).collect();
+        let view = camera(0.0, 0.0, 0.0);
+        let a = sized(seen(&view, &things), 20, &[4.0, 3.0, 2.0, 1.0]);
+        let b = sized(seen(&view, &things), 20, &[3.1, 2.1, 1.1, 0.2]);
+        let p = Pairing::new(&a, &b, None);
+        assert_eq!((p.matched, p.unmatched), (20 + 3, 1));
+        let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+        p.blend(&a, &b, 0.5, &mut extra, &mut blocks);
+        let consts: Vec<u32> = b.consts.iter().chain(&extra).copied().collect();
+        let sizes: Vec<f32> = blocks[20..].iter().map(|b| f32::from_bits(consts[b.matrices as usize])).collect();
+        for (got, want) in sizes.iter().zip([3.05, 2.05, 1.05, 0.2]) {
+            assert!((got - want).abs() < 1e-4, "{sizes:?}");
         }
     }
 
