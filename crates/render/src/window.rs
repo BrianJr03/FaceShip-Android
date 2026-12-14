@@ -82,14 +82,19 @@ impl Drop for App {
 /// Development aid, `SB4_VR_PREVIEW=<theme>` with `--dump-frames`: with no headset, the
 /// theater room is drawn every two seconds as the left eye would see it from the seat, turned
 /// 30° further each time, and written out as `room-NNNNNN.png` beside the frame dumps.
-/// `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>]]]` sets the
-/// turn between pictures, the time between them, the first picture's turn and how far the eye
-/// looks up: small steps close together show what flickers as the head moves.
+/// `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>[,<half view
+/// degrees>]]]]` sets the turn between pictures, the time between them, the first picture's turn,
+/// how far the eye looks up and half the width of the view (50 unless given; less looks closer):
+/// small steps close together show what flickers as the head moves.
+/// `SB4_VR_PREVIEW_AT=<right>,<up>,<back>` puts the eye that many metres from the seat (as a
+/// headset's position is counted: back is away from where the seat faces), to look at one thing
+/// from where the game's own camera saw it.
 struct Preview {
     room: crate::room::Room,
     next: Instant,
     turns: u32,
     step: PreviewStep,
+    at: [f32; 3],
 }
 
 /// How the preview's pictures follow one another.
@@ -99,10 +104,12 @@ struct PreviewStep {
     every: Duration,
     first_degrees: f32,
     pitch_degrees: f32,
+    half_wide_degrees: f32,
 }
 
 impl PreviewStep {
-    const DEFAULT: PreviewStep = PreviewStep { turn_degrees: 30.0, every: Duration::from_secs(2), first_degrees: 0.0, pitch_degrees: -10.0 };
+    const DEFAULT: PreviewStep =
+        PreviewStep { turn_degrees: 30.0, every: Duration::from_secs(2), first_degrees: 0.0, pitch_degrees: -10.0, half_wide_degrees: 50.0 };
 
     /// From `SB4_VR_PREVIEW_STEP`'s text; what is left out or unreadable keeps its default.
     fn parse(text: &str) -> PreviewStep {
@@ -116,13 +123,13 @@ impl PreviewStep {
             every: next().map_or(d.every, |ms| Duration::from_millis(ms.clamp(0.0, 60_000.0) as u64)),
             first_degrees: next().map_or(d.first_degrees, turn),
             pitch_degrees: next().unwrap_or(d.pitch_degrees).clamp(-89.0, 89.0),
+            half_wide_degrees: next().unwrap_or(d.half_wide_degrees).clamp(1.0, 60.0),
         }
     }
 }
 
 impl Preview {
     const SIZE: (u32, u32) = (1600, 900);
-    const HALF_WIDE_DEGREES: f32 = 50.0;
 
     fn from_env(options: &Options, renderer: &mut Renderer) -> Option<Preview> {
         let theme = sb4_settings::VrTheme::from(std::env::var("SB4_VR_PREVIEW").ok()?);
@@ -132,21 +139,30 @@ impl Preview {
         }
         eprintln!("[vr-preview] drawing the {} theme", theme.label());
         let step = std::env::var("SB4_VR_PREVIEW_STEP").map_or(PreviewStep::DEFAULT, |text| PreviewStep::parse(&text));
-        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone()), next: Instant::now(), turns: 0, step })
+        let at = std::env::var("SB4_VR_PREVIEW_AT").map_or([0.0; 3], |text| Self::place(&text));
+        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone()), next: Instant::now(), turns: 0, step, at })
     }
 
-    /// The left eye at the seat, turned `turns` steps to the left and looking a little down.
-    fn view(turns: u32, step: &PreviewStep) -> sb4_xr::View {
+    /// From `SB4_VR_PREVIEW_AT`'s text: three numbers of metres, each within a kilometre;
+    /// what is left out or unreadable is 0.
+    fn place(text: &str) -> [f32; 3] {
+        let mut parts = text.split(',').map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(-1000.0, 1000.0)));
+        [0; 3].map(|_| parts.next().unwrap_or(0.0))
+    }
+
+    /// The left eye `at` metres from the seat, turned `turns` steps to the left and looking a
+    /// little down.
+    fn view(turns: u32, step: &PreviewStep, at: [f32; 3]) -> sb4_xr::View {
         let yaw = (step.first_degrees + turns as f32 * step.turn_degrees).to_radians();
         let pitch = step.pitch_degrees.to_radians();
         let (sy, cy) = (yaw / 2.0).sin_cos();
         let (sp, cp) = (pitch / 2.0).sin_cos();
-        let half_wide = Self::HALF_WIDE_DEGREES.to_radians();
+        let half_wide = step.half_wide_degrees.to_radians();
         let half_high = (half_wide.tan() * Self::SIZE.1 as f32 / Self::SIZE.0 as f32).atan();
         sb4_xr::View {
             pose: sb4_xr::Posef {
                 orientation: sb4_xr::Quaternionf { x: cy * sp, y: cp * sy, z: -sy * sp, w: cy * cp },
-                position: sb4_xr::Vector3f { x: -0.032, y: 0.0, z: 0.0 },
+                position: sb4_xr::Vector3f { x: at[0] - 0.032, y: at[1], z: at[2] },
             },
             fov: sb4_xr::Fovf { angle_left: -half_wide, angle_right: half_wide, angle_up: half_high, angle_down: -half_high },
         }
@@ -779,7 +795,7 @@ impl App {
         preview.next = now + preview.step.every;
         // Every frame the room makes is drawn: it carries the textures and models it uses
         // first, which it does not send again.
-        let Some(frame) = preview.room.frame(&Preview::view(preview.turns, &preview.step), self.renderer.eye_units(), now) else { return };
+        let Some(frame) = preview.room.frame(&Preview::view(preview.turns, &preview.step, preview.at), self.renderer.eye_units(), now) else { return };
         if preview.room.ready() {
             preview.turns += 1;
         }
@@ -1498,7 +1514,18 @@ mod tests {
         assert_eq!(PreviewStep::parse("nonsense"), d);
         assert_eq!(PreviewStep::parse("0.05"), PreviewStep { turn_degrees: 0.05, ..d });
         let all = PreviewStep::parse(" 0.1, 50 ,120,15");
-        assert_eq!(all, PreviewStep { turn_degrees: 0.1, every: Duration::from_millis(50), first_degrees: 120.0, pitch_degrees: 15.0 });
+        assert_eq!(all, PreviewStep { turn_degrees: 0.1, every: Duration::from_millis(50), first_degrees: 120.0, pitch_degrees: 15.0, ..d });
+        // The fifth value is half the view's width, kept to what a picture can show.
+        assert_eq!(PreviewStep::parse("1,1,0,0,12.5").half_wide_degrees, 12.5);
+        assert_eq!(PreviewStep::parse("1,1,0,0,0").half_wide_degrees, 1.0);
+        assert_eq!(PreviewStep::parse("1,1,0,0,170").half_wide_degrees, 60.0);
+        // Where the eye is put: metres from the seat, missing or unreadable ones 0.
+        assert_eq!(Preview::place("-3, 0.2,-4.8"), [-3.0, 0.2, -4.8]);
+        assert_eq!(Preview::place("1"), [1.0, 0.0, 0.0]);
+        assert_eq!(Preview::place("x,2,nan,9"), [0.0, 2.0, 0.0]);
+        assert_eq!(Preview::place("5e9,-5e9,0"), [1000.0, -1000.0, 0.0]);
+        let moved = Preview::view(0, &d, [1.0, 2.0, 3.0]).pose.position;
+        assert_eq!((moved.x, moved.y, moved.z), (1.0 - 0.032, 2.0, 3.0));
         // An unreadable part keeps its default; the ones after it are still read.
         assert_eq!(PreviewStep::parse("x,100"), PreviewStep { every: Duration::from_millis(100), ..d });
         // Straight up or down has no turn to show.

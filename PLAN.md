@@ -870,12 +870,40 @@ usual.
   routes its textures are stretched into streaks, its sheets of cloud and bands of stars end in
   straight cuts behind the seat, and its largest pieces (World 6's black hole, World 4's swirl) fill
   the view. The room first drew both: everything was there twice, and two shells of deep space at
-  almost one distance flickered against each other as the head moved. The room's textures get every
-  mip level down to one texel as they are uploaded, and its draws blend between them: the game shows
-  most of them at one size and stores no smaller levels, and from a seat that turns, a sky's stars
-  or clouds drawn smaller than their texels sparkled. Textures with painted mip levels are left as
-  the game samples them; an HD copy brings its own levels down to one texel (pack recipe 4). A new
-  room is read on a thread of its own, one at a time, and the old one stays until it is ready.
+  almost one distance flickered against each other as the head moved. See-through shapes are drawn
+  in the game's order (`sb4_j3d::feed::Picture`): the game never orders them by distance, each model
+  draws its own in its material order whatever the view (many write depth and count on the layer
+  drawn before them, and the artists name materials to set the order: `AWingMat`, `GalaxyMat`,
+  `GlowMat`), and the sky is drawn whole before everything else. The room keeps that order inside a
+  model and orders only whole models, far to near by their origins, since it is seen from every side
+  and the game's one fixed order of models suits only its map camera. Ordered shape by shape by
+  distance, as the room first had it, a model's layers swapped as the head moved: World 4's glow was
+  drawn before the swirl it lies on and cut a flat disc with a hard rim out of it, the swirl's own
+  rim turned hard, and a warp point's backing glow covered its swirl. Star gates are not placed: an
+  opened one is gone from the map (its `Open.bck` ends with nothing), and everything is shown open.
+  The streaks overhead in World 1's sky (the Starship theme's too, which is that sky) and round
+  World 6's black hole are the skies as the game has them, a texture projected through the dome
+  (texture matrix mode 8): the game's first-person view on the Starship shows the same when it
+  looks up. World 2's pale beams are its sun's rays and World S's flat green its sky's own colour.
+  A skinned model's normals are turned into model space for its pose before each picture and read
+  from the room's memory in place of the file's (`Model::posed_normals`, as J3D skins normals on the
+  CPU): the file keeps each normal in its joint's space, and a highlight mapped by the normals is
+  looked up with one matrix for a whole shape, so with the file's own the hungry Lumas and Lubba
+  broke into bands and patches wherever their joints are turned differently. For models that are not
+  skinned, the texture matrices that follow the view or the model are made from each packet's first
+  matrix, joint and all. Animations that are not motion but a list of looks of which the game shows
+  one are held at that look (`Anims::held`): the dressing room's three ring colours (played, the
+  ring flashed red and green 20 times a second) and a star bit's six colours (`StarPieceCC.bpk`, a
+  material colour animation). A hungry Luma holds the game's star bit model on the two joints its
+  model has for them, in the star bit's first two colours (which two the game picks is not in its
+  files). Lubba waits as in the game, mouth shut (`Close.bva`) and eyes open (his texture pattern,
+  `Meister.btp`; the model's eye material names the shut eye).
+  The room's textures get every mip level down to one texel as they are uploaded, and its draws
+  blend between them: the game shows most of them at one size and stores no smaller levels, and from
+  a seat that turns, a sky's stars or clouds drawn smaller than their texels sparkled. Textures with
+  painted mip levels are left as the game samples them; an HD copy brings its own levels down to one
+  texel (pack recipe 4). A new room is read on a thread of its own, one at a time, and
+  the old one stays until it is ready.
 - **Controls**: the headset's controllers are a Wii Remote (right hand, pointing at the screen)
   and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
   controller points whenever it aims at the screen, and the mouse or right stick points otherwise
@@ -893,9 +921,11 @@ usual.
   changes are.
 - **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
   headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
-  `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>]]]` sets the turn
-  between pictures, the time between them, the first turn and how far the eye looks up (small
-  turns close together show what flickers as the head moves);
+  `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>[,<half view
+  degrees>]]]]` sets the turn between pictures, the time between them, the first turn, how far the
+  eye looks up and half the view's width (50 unless given; less looks closer; small turns close
+  together show what flickers as the head moves); `SB4_VR_PREVIEW_AT=<right>,<up>,<back>` puts the
+  eye that many metres from the seat, to see one thing from where the game's own camera saw it;
   `SB4_ROOM_LIST=<theme> cargo test -p sb4-render lists_a_themes_shapes -- --ignored --nocapture`
   lists a theme's sky and backdrop shape by shape, with where each lies as seen from the seat;
   `SB4_VR_TRACE=<first>-<last>` traces the room's own frames in that range; `SB4_VR_MENU=1` opens

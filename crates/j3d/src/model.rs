@@ -87,10 +87,19 @@ pub struct TexMatrix {
     pub effect: [[f32; 4]; 4],
 }
 
+impl TexMatrix {
+    /// Whether the mapping takes the view or the model in (every mode but the plain ones, 0
+    /// and 4): such a matrix is made anew for each matrix a shape is drawn with.
+    pub fn is_mapped(&self) -> bool {
+        !matches!(self.mode, 0 | 4)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     pub name: String,
-    /// Drawn in the second pass, after everything opaque, back to front.
+    /// See-through: drawn after the opaque shapes, in material order within its model (see
+    /// [`crate::feed::Picture`]).
     pub translucent: bool,
     /// The precompiled GX state (`MDL3`), as a range of the file's bytes, when the file has it.
     pub display_list: Option<Range<usize>>,
@@ -595,6 +604,127 @@ impl Model {
             .collect()
     }
 
+    /// Whether any shape is skinned: its vertices name, one by one, the matrix they move with.
+    pub fn skinned(&self) -> bool {
+        self.shapes.iter().any(|s| s.kind == ShapeKind::Multi)
+    }
+
+    /// For each entry of the normal array, the draw matrix (an index into
+    /// [`Model::draw_matrices`]) that the vertices using the entry are drawn with, found by
+    /// reading the shapes' display lists as J3D does for skinning on the CPU (an entry used
+    /// with more than one matrix keeps the last, there as here); `None` for an entry no vertex
+    /// uses. No list at all when the model's vertices are laid out in a way
+    /// this does not read (normals written in the lists, or with tangents).
+    pub fn normal_users(&self) -> Option<Vec<Option<u16>>> {
+        let mut users: Vec<Option<u16>> = Vec::new();
+        for shape in &self.shapes {
+            // Where in a vertex its matrix index and its normal's index are, and its size.
+            let (mut matrix_at, mut normal, mut stride) = (None, None, 0usize);
+            for &(attr, kind) in &shape.attributes {
+                let kind = kind & 3;
+                let size = match (attr, kind) {
+                    (_, 0) => 0,
+                    (0..=8, _) => 1,
+                    (25, _) => return None,
+                    (9..=20, 2) => 1,
+                    (9..=20, 3) => 2,
+                    (10, _) => return None,
+                    (9 | 11..=20, _) => {
+                        let slot = if attr == 9 { 0 } else { attr as usize - 8 };
+                        self.arrays[slot]?.stride(slot) as usize
+                    }
+                    _ => return None,
+                };
+                match attr {
+                    0 if size > 0 => matrix_at = Some(stride),
+                    10 if size > 0 => normal = Some((stride, size)),
+                    _ => {}
+                }
+                stride += size;
+            }
+            let Some((normal_at, normal_size)) = normal else { continue };
+            // A slot a packet leaves out keeps the matrix the packet before loaded.
+            let mut slots = [None; 10];
+            for packet in &shape.packets {
+                for (slot, d) in packet.slots.iter().enumerate().take(slots.len()) {
+                    if d.is_some() {
+                        slots[slot] = *d;
+                    }
+                }
+                let list = self.bytes.get(packet.list.clone())?;
+                let mut at = 0;
+                while at + 3 <= list.len() {
+                    match list[at] {
+                        0 => at += 1,
+                        0x80..=0xBF => {
+                            let count = u16::from_be_bytes([list[at + 1], list[at + 2]]) as usize;
+                            at += 3;
+                            for _ in 0..count {
+                                let vertex = list.get(at..at + stride)?;
+                                let slot = matrix_at.map_or(0, |o| vertex[o] as usize / 3);
+                                let index = match normal_size {
+                                    1 => vertex[normal_at] as usize,
+                                    _ => u16::from_be_bytes([vertex[normal_at], vertex[normal_at + 1]]) as usize,
+                                };
+                                if users.len() <= index {
+                                    users.resize(index + 1, None);
+                                }
+                                if let Some(matrix) = slots.get(slot).copied().flatten() {
+                                    users[index] = Some(matrix);
+                                }
+                                at += stride;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        Some(users)
+    }
+
+    /// The normal array with each entry turned by the matrix its vertices are drawn with
+    /// (`users`, from [`Model::normal_users`]; `draw_matrices` from
+    /// [`Model::draw_matrix_values`]): every normal in model space as the model is posed, in the
+    /// array's own format. This is J3D's skinning of normals on the CPU, which the game uses
+    /// for skinned models: a texture mapped by the normals (a highlight, a sheen) is looked up
+    /// with one matrix for a whole shape, and the file keeps each normal in the space of its
+    /// own joint. `None` when the array is not one this reads.
+    pub fn posed_normals(&self, users: &[Option<u16>], draw_matrices: &[Mtx]) -> Option<Vec<u8>> {
+        let array = self.arrays[1].filter(|a| a.components == 0)?;
+        let (size, one) = match array.kind {
+            1 => (1, 64.0),
+            3 => (2, 16384.0),
+            4 => (4, 1.0),
+            _ => return None,
+        };
+        let mut out = self.bytes.get(array.offset..array.offset + users.len() * size * 3)?.to_vec();
+        for (entry, matrix) in out.chunks_exact_mut(size * 3).zip(users) {
+            let Some(m) = matrix.and_then(|m| draw_matrices.get(m as usize)) else { continue };
+            let read = |k: usize| match size {
+                1 => entry[k] as i8 as f32 / one,
+                2 => i16::from_be_bytes([entry[k * 2], entry[k * 2 + 1]]) as f32 / one,
+                _ => f32::from_be_bytes([entry[k * 4], entry[k * 4 + 1], entry[k * 4 + 2], entry[k * 4 + 3]]),
+            };
+            let n = [read(0), read(1), read(2)];
+            let turn = math::normal_matrix(m);
+            let turned = turn.map(|row| row[0] * n[0] + row[1] * n[1] + row[2] * n[2]);
+            let length = (turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2]).sqrt();
+            if !(length > 1e-12) {
+                continue;
+            }
+            for (k, v) in turned.iter().enumerate() {
+                let v = v / length;
+                match size {
+                    1 => entry[k] = (v * one).round().clamp(-127.0, 127.0) as i8 as u8,
+                    2 => entry[k * 2..k * 2 + 2].copy_from_slice(&((v * one).round().clamp(-32767.0, 32767.0) as i16).to_be_bytes()),
+                    _ => entry[k * 4..k * 4 + 4].copy_from_slice(&v.to_be_bytes()),
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// A material by name.
     pub fn material(&self, name: &str) -> Option<usize> {
         self.materials.iter().position(|m| m.name == name)
@@ -616,5 +746,84 @@ impl Model {
                 (w.div_ceil(bw) * h.div_ceil(bh)) as usize * bytes
             })
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A skinned model of two joints, the second turned a quarter about Y, with one shape of
+    /// three vertices: (matrix slot, position index, normal index), the normals at file offset
+    /// 0x40 and the display list at 0x80.
+    fn two_joints(vertices: &[(u8, u16, u16)], normals: &[[f32; 3]]) -> Model {
+        let mut bytes = vec![0u8; 0x100];
+        for (i, n) in normals.iter().enumerate() {
+            for (k, v) in n.iter().enumerate() {
+                bytes[0x40 + (i * 3 + k) * 4..][..4].copy_from_slice(&v.to_be_bytes());
+            }
+        }
+        let mut list = vec![0x98, 0, vertices.len() as u8];
+        for &(slot, position, normal) in vertices {
+            list.push(slot * 3);
+            list.extend(position.to_be_bytes());
+            list.extend(normal.to_be_bytes());
+        }
+        bytes[0x80..0x80 + list.len()].copy_from_slice(&list);
+        let joint = |rotation: [f32; 3]| Joint { name: String::new(), scale: [1.0; 3], rotation, translation: [0.0; 3] };
+        let mut arrays = [None; 13];
+        arrays[1] = Some(VertexArray { offset: 0x40, components: 0, kind: 4, frac: 0 });
+        Model {
+            bytes,
+            joints: vec![joint([0.0; 3]), joint([0.0, std::f32::consts::FRAC_PI_2, 0.0])],
+            parents: vec![None, Some(0)],
+            draw_matrices: vec![DrawMatrix::Joint(0), DrawMatrix::Joint(1)],
+            envelopes: Vec::new(),
+            inverse_binds: vec![math::IDENTITY; 2],
+            shapes: vec![Shape {
+                kind: ShapeKind::Multi,
+                attributes: vec![(0, 1), (9, 3), (10, 3)],
+                // The second slot's matrix is draw matrix 1.
+                packets: vec![Packet { slots: vec![Some(0), Some(1)], list: 0x80..0x80 + list.len() }],
+                center: [0.0; 3],
+                bounds: [[0.0; 3]; 2],
+            }],
+            materials: Vec::new(),
+            textures: Vec::new(),
+            arrays,
+            draws: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn normals_are_posed_by_the_matrix_their_vertices_move_with() {
+        // Normals 0 and 2 belong to vertices of the first joint, normal 1 to one of the second;
+        // normal 3 is in the array but no vertex uses it.
+        let model = two_joints(&[(0, 0, 0), (1, 1, 1), (0, 2, 2)], &[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]]);
+        assert!(model.skinned());
+        let mut users = model.normal_users().expect("a layout it reads");
+        assert_eq!(users, [Some(0), Some(1), Some(0)]);
+        let draws = model.draw_matrix_values(&model.world_matrices(&model.rest_pose()));
+        let posed = model.posed_normals(&users, &draws).unwrap();
+        let read = |i: usize| [0, 1, 2].map(|k| f32::from_be_bytes(posed[(i * 3 + k) * 4..][..4].try_into().unwrap()));
+        // The first joint is not turned: its normal stays.
+        assert_eq!(read(0), [1.0, 0.0, 0.0]);
+        // The second joint's normal turns with it, to where the joint puts +X.
+        let want = math::transform(&math::rotation_only(&draws[1]), [1.0, 0.0, 0.0]);
+        assert!(want[0].abs() < 1e-6 && (want[2].abs() - 1.0).abs() < 1e-6, "{want:?}");
+        for k in 0..3 {
+            assert!((read(1)[k] - want[k]).abs() < 1e-6, "{:?} for {want:?}", read(1));
+        }
+        // A normal comes out one long, whatever its length in the file.
+        assert_eq!(read(2), [0.0, 1.0, 0.0]);
+        // An entry no vertex uses is left as the file has it, length and all.
+        users.push(None);
+        let posed = model.posed_normals(&users, &draws).unwrap();
+        assert_eq!(posed[36..48], model.bytes[0x40 + 36..0x40 + 48]);
+        assert_eq!(f32::from_be_bytes(posed[44..48].try_into().unwrap()), 3.0);
+        // Normals written in the display list itself are not read.
+        let mut direct = model.clone();
+        direct.shapes[0].attributes[2] = (10, 1);
+        assert!(direct.normal_users().is_none());
     }
 }
