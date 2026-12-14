@@ -127,7 +127,7 @@ impl Ai {
 
     fn sample_count(&self) -> u32 {
         let rate = if self.control & Ai::RATE_48K != 0 { 48_000 } else { 32_000 };
-        self.counting_since.map_or(0, |t| (t.elapsed().as_nanos() as u64 * rate / 1_000_000_000) as u32)
+        self.counting_since.map_or(0, |t| (t.elapsed().as_nanos() * rate as u128 / 1_000_000_000) as u32)
     }
 
     fn dsp_sample_rate(&self) -> u32 {
@@ -494,7 +494,7 @@ impl Machine {
             0x04 => hw.ipc.ctrl(),
             0x08 => hw.ipc.arm_msg,
             // Free-running timer at 1/128 of the bus clock.
-            0x10 => (self.bus.started.elapsed().as_nanos() as u64 * 1_898_437 / 1_000_000_000) as u32,
+            0x10 => (self.bus.started.elapsed().as_nanos() * 1_898_437 / 1_000_000_000) as u32,
             0x30 => hw.irq_flags,
             0x34 => hw.irq_mask,
             0x214 => 0x11, // chip version

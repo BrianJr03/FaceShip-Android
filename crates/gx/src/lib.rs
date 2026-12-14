@@ -3,6 +3,9 @@
 //!
 //! Nothing here talks to a host graphics API; `sb4-render` draws the frames with Vulkan.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 pub mod card;
 pub mod frame;
 pub mod geometry;

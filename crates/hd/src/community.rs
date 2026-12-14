@@ -433,21 +433,35 @@ pub fn read_dds(d: &[u8]) -> Result<Picture, String> {
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| std::io::Error::other("a file name that is not text"))?;
     let beside = path.with_file_name(format!("{name}.part"));
-    {
-        let file = std::io::BufWriter::new(std::fs::File::create(&beside)?);
+    let file = std::io::BufWriter::new(std::fs::File::create(&beside)?);
+    let write = || -> std::io::Result<()> {
         let mut encoder = png::Encoder::new(file, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
         writer.write_image_data(rgba).map_err(std::io::Error::other)?;
-        writer.finish().map_err(std::io::Error::other)?;
-    }
-    std::fs::rename(&beside, path)
+        writer.finish().map_err(std::io::Error::other)
+    };
+    // On a full disk, say: the part written would only take up more of it.
+    write().and_then(|()| std::fs::rename(&beside, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&beside);
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_cannot_be_written_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("sb4-hd-write-{}", std::process::id()));
+        // A folder is in the place the file is to have.
+        let path = dir.join("a.png");
+        std::fs::create_dir_all(path.join("inside")).unwrap();
+        assert!(write_png(&path, 1, 1, &[1, 2, 3, 4]).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the folder that was there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sb4-community-{name}-{}", std::process::id()));

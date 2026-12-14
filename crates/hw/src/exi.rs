@@ -22,6 +22,33 @@ const SRAM_SIZE: u32 = 64;
 /// Seconds between the Unix epoch and the console clock's epoch (2000-01-01).
 const CLOCK_EPOCH: u64 = 946_684_800;
 
+/// Seconds the player's own clock is ahead of UTC now, daylight saving time included.
+#[cfg(windows)]
+fn local_offset() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION};
+    // Windows.h: the half of the year GetTimeZoneInformation says it is.
+    const STANDARD: u32 = 1;
+    const DAYLIGHT: u32 = 2;
+    // SAFETY: the structure is plain data the call fills in.
+    let (zone, season) = unsafe {
+        let mut zone: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let season = GetTimeZoneInformation(&mut zone);
+        (zone, season)
+    };
+    let bias = match season {
+        TIME_ZONE_ID_INVALID => return 0,
+        STANDARD => zone.Bias + zone.StandardBias,
+        DAYLIGHT => zone.Bias + zone.DaylightBias,
+        _ => zone.Bias,
+    };
+    -i64::from(bias) * 60
+}
+
+#[cfg(not(windows))]
+fn local_offset() -> i64 {
+    0
+}
+
 struct ClockDevice {
     command: Vec<u8>,
     cursor: u32,
@@ -41,9 +68,11 @@ impl ClockDevice {
         self.command.clear();
     }
 
+    /// The console's clock, which is set to the time where the player is: the game writes the date
+    /// and time of a save from it, and shows them on its file select.
     fn rtc_seconds() -> u32 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(CLOCK_EPOCH);
-        now.saturating_sub(CLOCK_EPOCH) as u32
+        now.saturating_add_signed(local_offset()).saturating_sub(CLOCK_EPOCH) as u32
     }
 
     fn read_byte(&mut self) -> u8 {
@@ -184,6 +213,15 @@ impl Exi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_is_the_players_own() {
+        let offset = local_offset();
+        assert!((-12 * 3600..=14 * 3600).contains(&offset) && offset % 900 == 0, "{offset}");
+        let utc = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let shown = i64::from(ClockDevice::rtc_seconds()) + CLOCK_EPOCH as i64;
+        assert!((shown - utc - offset).abs() <= 1);
+    }
 
     #[test]
     fn absent_device_reads_all_ones_and_completes() {

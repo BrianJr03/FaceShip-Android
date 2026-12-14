@@ -1,6 +1,9 @@
 //! The console behind the recompiled code: guest threads, interrupts, timers, hardware
 //! registers, and the system-software services the game's SDK calls.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 pub mod boot;
 mod bus;
 pub mod diag;
@@ -147,13 +150,19 @@ fn raise_timer_resolution() {}
 
 /// Reads the running title's identity from the extracted disc and prepares internal storage.
 fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
-    let tmd = std::fs::read(paths.disc.join("tmd.bin"))?;
-    let ticket = std::fs::read(paths.disc.join("ticket.bin"))?;
-    let boot = std::fs::read(paths.disc.join("sys").join("boot.bin"))?;
-    let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
-    let id = tmd.get(0x18C..0x194).ok_or_else(|| invalid("tmd.bin is too short"))?;
-    let id = u64::from_be_bytes(id.try_into().unwrap());
-    let maker = boot.get(4..6).ok_or_else(|| invalid("boot.bin is too short"))?;
+    let tmd = boot::read_file(&paths.disc.join("tmd.bin"), 0x194)?;
+    let ticket = boot::read_file(&paths.disc.join("ticket.bin"), 0)?;
+    let boot = boot::read_file(&paths.disc.join("sys").join("boot.bin"), 0x20)?;
+    let id = u64::from_be_bytes(tmd[0x18C..0x194].try_into().unwrap());
+    let maker = &boot[4..6];
+    let missing = ios::di::missing_files(&paths.disc)?;
+    if let Some(first) = missing.first() {
+        let more = if missing.len() > 1 { format!(" and {} more of the game's files are", missing.len() - 1) } else { " is".into() };
+        let why = format!("{}{more} missing: extract the whole disc again", first.display());
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, why));
+    }
+    std::fs::create_dir_all(&paths.nand)?;
+    nand::take(&paths.nand)?;
     nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/'))?;
     Ok(ios::Environment {
         nand: paths.nand.clone(),
@@ -226,6 +235,15 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
 /// `on_attention` callback given to [`install`].
 pub fn request_state_dump() {
     machine().irq.request_attention();
+}
+
+/// Waits until the game has finished a save it is in the middle of, a few seconds at most: ended
+/// there, it would leave half a save behind.
+pub fn finish_saving() {
+    let since = Instant::now();
+    while ios::fs::saving() && since.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Sends every frame the game finishes to `sink` (a renderer). Without a sink, draws are

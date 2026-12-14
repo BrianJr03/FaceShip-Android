@@ -72,6 +72,15 @@ fn be32(b: &[u8], off: usize) -> u32 {
     b.get(off..off + 4).map_or(0, |s| u32::from_be_bytes(s.try_into().unwrap()))
 }
 
+/// The files the disc's table lists that are not in the extracted folder `disc`: after an
+/// extraction broken off, say. Read as they are, they would be all zeros to the game.
+pub fn missing_files(disc: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let bytes = crate::boot::read_file(&disc.join("sys").join("fst.bin"), 0)?;
+    let fst = Fst::parse(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("sys/fst.bin: {e}")))?;
+    let files = disc.join("files");
+    Ok(fst.files.iter().filter(|file| file.size > 0).map(|file| files.join(&file.path)).filter(|path| !path.is_file()).collect())
+}
+
 impl DiscDrive {
     pub fn new(disc: &Path, title: Arc<Title>) -> std::io::Result<DiscDrive> {
         let sys = disc.join("sys");

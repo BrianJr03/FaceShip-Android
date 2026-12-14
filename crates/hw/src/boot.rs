@@ -31,11 +31,21 @@ pub fn ios_version_from_tmd(tmd: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(bytes[4..8].try_into().unwrap()))
 }
 
+/// Reads a file the game cannot start without, at least `least` bytes long. The error names it.
+pub fn read_file(path: &Path, least: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind::InvalidData};
+    let bytes = std::fs::read(path).map_err(|e| Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    if bytes.len() < least {
+        return Err(Error::new(InvalidData, format!("{} is cut off: extract the disc again", path.display())));
+    }
+    Ok(bytes)
+}
+
 pub fn read_boot_files(disc_dir: &Path) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>, Option<u32>)> {
     let sys = disc_dir.join("sys");
-    let boot = std::fs::read(sys.join("boot.bin"))?;
-    let bi2 = std::fs::read(sys.join("bi2.bin"))?;
-    let fst = std::fs::read(sys.join("fst.bin"))?;
+    let boot = read_file(&sys.join("boot.bin"), 0x20)?;
+    let bi2 = read_file(&sys.join("bi2.bin"), 0)?;
+    let fst = read_file(&sys.join("fst.bin"), 0)?;
     let ios = std::fs::read(disc_dir.join("tmd.bin")).ok().and_then(|tmd| ios_version_from_tmd(&tmd));
     Ok((boot, bi2, fst, ios))
 }

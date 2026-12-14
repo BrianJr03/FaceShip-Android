@@ -8,6 +8,7 @@
 use crate::community::write_png;
 use crate::dolphin::TextureName;
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -97,7 +98,7 @@ fn write_jobs(queue: &Mutex<Receiver<Job>>, folder: &Path, written: &AtomicUsize
             Ok(()) => written.fetch_add(1, Ordering::Relaxed),
             Err(e) => {
                 if failed.fetch_add(1, Ordering::Relaxed) == 0 {
-                    eprintln!("[textures] could not write {}: {e}", folder.join(&job.file).display());
+                    let _ = writeln!(std::io::stderr(), "[textures] could not write {}: {e}", folder.join(&job.file).display());
                 }
                 0
             }
@@ -105,7 +106,8 @@ fn write_jobs(queue: &Mutex<Receiver<Job>>, folder: &Path, written: &AtomicUsize
     }
 }
 
-/// The names of the PNG files in a folder and the folders inside it.
+/// The names of the PNG files in a folder and the folders inside it, in small letters as the dump
+/// names them: a paint program may have saved one as `.PNG`, which is the same file to Windows.
 fn list(dir: &Path, depth: usize, out: &mut HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -114,8 +116,8 @@ fn list(dir: &Path, depth: usize, out: &mut HashSet<String>) {
             if depth < 16 {
                 list(&entry.path(), depth + 1, out);
             }
-        } else if let Some(name) = entry.file_name().to_str().filter(|name| name.to_ascii_lowercase().ends_with(".png")) {
-            out.insert(name.to_string());
+        } else if let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase).filter(|name| name.ends_with(".png")) {
+            out.insert(name);
         }
     }
 }
@@ -133,6 +135,21 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("{} of {files} files written", dumper.counts().0);
+    }
+
+    #[test]
+    fn a_picture_the_player_saved_in_capitals_is_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("sb4-dump-capitals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join("tex1_2x2_m_0000000000001234_6.PNG");
+        std::fs::write(&mine, "painted over").unwrap();
+        let name = TextureName { width: 2, height: 2, mipmapped: true, texture: 0x1234, tlut: None, format: 6 };
+        let dumper = Dumper::start(&dir).unwrap();
+        dumper.texture(&name, 2, 2, 1, false, &[7; 16]);
+        dumper.texture(&TextureName { texture: 0x5678, ..name }, 2, 2, 1, false, &[7; 16]);
+        wait_for(&dumper, 1);
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "painted over");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

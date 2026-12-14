@@ -399,8 +399,10 @@ mod tests {
         let now = Instant::now();
         assert_eq!(dsp.start_audio_buffer(now, 32_000), (0x008B_4FE0, 70));
         assert!(dsp.read16(0x0A) & CSR_AID_INT != 0, "the game is told it can queue the next buffer");
-        let left = dsp.read16(0x3A);
-        assert!(left == 69 || left == 68, "{left}");
+        let left = u128::from(dsp.read16(0x3A));
+        // As many blocks of eight frames as have been played since, on a PC that may be busy.
+        let played = now.elapsed().as_micros() * 32_000 / 8 / 1_000_000;
+        assert!(left <= 69 && left + played + 1 >= 69, "{left} left after {played} played");
         // Once the buffer has played out the count stays at zero until the next one starts.
         dsp.audio_buffer = Some(AudioBuffer { started: now - std::time::Duration::from_millis(30), blocks: 70, rate: 32_000 });
         assert_eq!(dsp.read16(0x3A), 0);

@@ -6,6 +6,8 @@ use sb4_runtime::Mem;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// File-system error codes.
 mod fs_err {
@@ -107,6 +109,7 @@ impl Device for FileSystem {
                     if host.parent().is_some_and(|p| !p.is_dir()) {
                         return Err(fs_err::ENOENT);
                     }
+                    note_change(0);
                     let created =
                         if request == ioctl::CREATE_DIR { fs::create_dir(&host) } else { File::create(&host).map(drop) };
                     created.map(|_| err::OK).map_err(|_| fs_err::EINVAL)
@@ -126,6 +129,7 @@ impl Device for FileSystem {
                 ioctl::DELETE => {
                     let (path, host) = self.resolve(mem, input.addr)?;
                     log_at!(2, "[fs] delete {path}");
+                    note_change(0);
                     let removed = if host.is_dir() { fs::remove_dir_all(&host) } else { fs::remove_file(&host) };
                     removed.map(|_| err::OK).map_err(|_| fs_err::ENOENT)
                 }
@@ -136,9 +140,9 @@ impl Device for FileSystem {
                     if !host_from.exists() {
                         return Err(fs_err::ENOENT);
                     }
-                    if host_to.is_file() {
-                        let _ = fs::remove_file(&host_to);
-                    }
+                    note_change(0);
+                    // Takes the place of a file already there in one step: a save being replaced is
+                    // never gone, however the game is ended.
                     fs::rename(&host_from, &host_to).map(|_| err::OK).map_err(|_| fs_err::EINVAL)
                 }
                 ioctl::SHUTDOWN => Ok(err::OK),
@@ -203,9 +207,34 @@ impl Device for FileSystem {
     }
 }
 
+/// Files of the storage open for writing now, and when the storage was last changed.
+static WRITING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
+
+/// Notes a change of the storage, and `files` more (or fewer) open for writing.
+fn note_change(files: isize) {
+    let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    *writing = (writing.0.saturating_add_signed(files), Some(Instant::now()));
+}
+
+/// Whether the game is in the middle of saving: it has a file open for writing, or has changed
+/// the storage a moment ago (a save is several files, written one after another).
+pub fn saving() -> bool {
+    let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    writing.0 > 0 || writing.1.is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+}
+
 /// An open file in internal storage.
 pub struct StorageFile {
     file: File,
+    writes: bool,
+}
+
+impl Drop for StorageFile {
+    fn drop(&mut self) {
+        if self.writes {
+            note_change(-1);
+        }
+    }
 }
 
 impl StorageFile {
@@ -221,7 +250,11 @@ impl StorageFile {
             .write(mode & 2 != 0)
             .open(&host)
             .map_err(|_| fs_err::ENOENT)?;
-        Ok(StorageFile { file })
+        let writes = mode & 2 != 0;
+        if writes {
+            note_change(1);
+        }
+        Ok(StorageFile { file, writes })
     }
 }
 
@@ -275,6 +308,24 @@ impl Device for StorageFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_game_is_saving_while_a_file_is_open_for_writing_and_a_moment_after() {
+        let root = std::env::temp_dir().join(format!("sb4-fs-saving-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a"), b"x").unwrap();
+        drop(StorageFile::open(&root, "/a", 1).unwrap());
+        assert!(!saving(), "reading is not saving");
+        let file = StorageFile::open(&root, "/a", 2).unwrap();
+        assert!(saving());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(saving(), "for as long as it is open");
+        drop(file);
+        assert!(saving(), "another file of the save may follow");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!saving());
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn host_paths_stay_inside_the_root() {

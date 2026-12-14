@@ -136,15 +136,43 @@ pub fn prepare(root: &Path, title_dir: &str) -> io::Result<()> {
     }
     fs::create_dir_all(root.join(title_dir).join("data"))?;
     fs::create_dir_all(root.join(title_dir).join("content"))?;
-    let sysconf = root.join("shared2/sys/SYSCONF");
-    if !sysconf.exists() {
-        fs::write(&sysconf, build_sysconf(true))?;
+    // Each whole or not at all: one left cut off (the disk was full, the game was ended just
+    // then) would be read as it is ever after, so it is made anew.
+    let make = |path: &str, whole: fn(&[u8]) -> bool, bytes: fn() -> Vec<u8>| -> io::Result<()> {
+        let path = root.join(path);
+        if fs::read(&path).is_ok_and(|there| whole(&there)) {
+            return Ok(());
+        }
+        let part = path.with_extension("part");
+        fs::write(&part, bytes()).and_then(|()| fs::rename(&part, &path))
+    };
+    make("shared2/sys/SYSCONF", |b| b.len() == SYSCONF_SIZE && b.starts_with(b"SCv0") && b.ends_with(b"SCed"), || build_sysconf(true))?;
+    make("title/00000001/00000002/data/setting.txt", |b| b.len() == 0x100 && b.iter().any(|&b| b != 0), build_setting_txt)
+}
+
+/// Takes the storage for this game alone, until the program ends: two games at once would write
+/// the same save over each other. The file it is taken by stays, and means nothing by itself.
+pub fn take(root: &Path) -> io::Result<()> {
+    static TAKEN: std::sync::OnceLock<fs::File> = std::sync::OnceLock::new();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
     }
-    let setting = root.join("title/00000001/00000002/data/setting.txt");
-    if !setting.exists() {
-        fs::write(&setting, build_setting_txt())?;
+    match options.open(root.join(".in-use")) {
+        Ok(file) => {
+            let _ = TAKEN.set(file);
+            Ok(())
+        }
+        // ERROR_SHARING_VIOLATION: another game has it.
+        Err(e) if e.raw_os_error() == Some(32) => {
+            Err(io::Error::new(io::ErrorKind::ResourceBusy, "the game is already running, and two at once would write over each other's save"))
+        }
+        // A storage that cannot be written to says so when the game saves.
+        Err(_) => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -169,6 +197,41 @@ mod tests {
         assert_eq!(&data[second + 1..second + 7], b"IPL.AR");
         assert_eq!(data[second + 7], 1);
         assert!(offset(count) < SYSCONF_SIZE - 4);
+    }
+
+    #[test]
+    fn system_files_cut_off_are_made_anew_and_whole_ones_left_alone() {
+        let root = std::env::temp_dir().join(format!("sb4-nand-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        prepare(&root, "title/a").unwrap();
+        let (sysconf, setting) = (root.join("shared2/sys/SYSCONF"), root.join("title/00000001/00000002/data/setting.txt"));
+        let (whole, txt) = (fs::read(&sysconf).unwrap(), fs::read(&setting).unwrap());
+        // Changed by the game, but whole: kept.
+        let mut mine = whole.clone();
+        mine[100] ^= 1;
+        fs::write(&sysconf, &mine).unwrap();
+        prepare(&root, "title/a").unwrap();
+        assert_eq!(fs::read(&sysconf).unwrap(), mine);
+        // Cut off, and filled with zeros.
+        fs::write(&sysconf, &whole[..1000]).unwrap();
+        fs::write(&setting, [0u8; 0x100]).unwrap();
+        prepare(&root, "title/a").unwrap();
+        assert!(fs::read(&sysconf).unwrap() == whole && fs::read(&setting).unwrap() == txt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_one_game_at_a_time_has_the_storage() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("sb4-nand-taken-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        // As another game holds it.
+        let other = fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(root.join(".in-use")).unwrap();
+        assert!(take(&root).unwrap_err().to_string().contains("already running"));
+        // It has ended: the file it left does not keep the next one out.
+        drop(other);
+        take(&root).unwrap();
     }
 
     #[test]
