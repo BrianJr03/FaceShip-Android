@@ -217,10 +217,15 @@ fn home_menu_opens_the_right_screens() {
     assert_eq!(h.state.screen, Screen::Music);
     h.click(Id::new("music_menu").with(2usize));
     assert_eq!(h.state.screen, Screen::Home);
+    h.click(home(4));
+    assert_eq!(h.state.screen, Screen::Updates);
+    // Back is the last line of the Updates menu: Check, Update Now, the three settings, Back.
+    h.click(Id::new("updates_menu").with(5usize));
+    assert_eq!(h.state.screen, Screen::Home);
     assert!(!h.state.want_play);
     h.click(home(0));
     assert!(h.state.want_play);
-    h.click(home(4));
+    h.click(home(5));
     assert!(h.state.want_quit);
 }
 
@@ -263,10 +268,174 @@ fn the_keys_move_through_menus_and_pages() {
     assert_eq!(h.state.screen, Screen::Home);
     // On Home, Escape goes to Quit, and Escape on Quit quits.
     h.key(Key::Escape);
-    assert_eq!(h.state.cursors[0], 4);
+    assert_eq!(h.state.cursors[0], 5);
     assert!(!h.state.want_quit);
     h.key(Key::Escape);
     assert!(h.state.want_quit);
+}
+
+/// A harness on the Updates screen, in a made-up state that never talks to GitHub.
+fn updates_harness(name: &str, state: &str) -> Harness {
+    let mut h = Harness::new(name);
+    assert!(crate::updates::pretend(&mut h.state.updates, state));
+    h.click(Id::new("home_menu").with(4usize));
+    assert_eq!(h.state.screen, Screen::Updates);
+    h
+}
+
+#[test]
+fn the_updates_menu_asks_for_a_check_and_for_the_install_only_when_there_is_one() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-ask", "uptodate");
+    // Nothing new: Update Now cannot be pressed, and a check can.
+    h.click(line(1));
+    assert!(!h.state.updates.want_install);
+    h.click(line(0));
+    assert!(h.state.updates.want_check);
+    h.state.updates.want_check = false;
+
+    // A new release: Update Now asks for the install.
+    assert!(crate::updates::pretend(&mut h.state.updates, "available"));
+    h.frame(vec![]);
+    h.click(line(1));
+    assert!(h.state.updates.want_install);
+    h.state.updates.want_install = false;
+    assert!(h.state.updates.available());
+
+    // While it checks or installs, neither can be asked for again.
+    assert!(crate::updates::pretend(&mut h.state.updates, "updating"));
+    h.frame(vec![]);
+    h.click(line(0));
+    h.click(line(1));
+    assert!(!h.state.updates.want_check && !h.state.updates.want_install);
+
+    // Once installed, the line is the restart.
+    assert!(crate::updates::pretend(&mut h.state.updates, "done"));
+    h.frame(vec![]);
+    h.click(line(1));
+    assert!(h.state.updates.want_restart);
+}
+
+#[test]
+fn the_updates_settings_are_changed_from_the_menu_and_saved_with_the_rest() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-settings", "available");
+    assert!(h.state.settings.updates.check_at_start && h.state.settings.updates.install_by_itself);
+    h.click(line(2));
+    assert!(!h.state.settings.updates.check_at_start);
+    h.click(line(3));
+    assert!(!h.state.settings.updates.install_by_itself);
+    assert!(h.state.dirty(), "saved by itself like every other setting");
+    // Follow goes round the two choices, and what was found for the other kind is forgotten.
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Releases);
+    h.click(line(4));
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::EveryChange);
+    assert!(matches!(h.state.updates.status, crate::updates::Status::Idle));
+    h.click(line(4));
+    assert_eq!(h.state.settings.updates.follow, sb4_settings::UpdateFollow::Releases);
+    h.state.save().unwrap();
+    let on_disk = Settings::load_from(&h.state.settings_path).unwrap();
+    assert!(!on_disk.updates.check_at_start && !on_disk.updates.install_by_itself);
+}
+
+#[test]
+fn the_updates_keys_move_through_the_menu_and_back_goes_home() {
+    let mut h = updates_harness("updates-keys", "available");
+    h.pointer_away();
+    h.key(Key::ArrowDown);
+    assert_eq!(h.state.cursors[Screen::Updates.index()], 1);
+    h.key(Key::Enter);
+    assert!(h.state.updates.want_install);
+    h.state.updates.want_install = false;
+    h.key(Key::Escape);
+    assert_eq!(h.state.screen, Screen::Home);
+}
+
+#[test]
+fn a_launcher_that_cannot_update_itself_only_says_so() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-nocheckout", "notcheckout");
+    h.click(line(0));
+    h.click(line(1));
+    assert!(!h.state.updates.want_check && !h.state.updates.want_install, "no update is offered");
+    // Every state of the window draws.
+    for name in ["uptodate", "norelease", "available", "changes", "checking", "updating", "done", "failed", "offline", "signin", "interrupted", "notcheckout"] {
+        assert!(crate::updates::pretend(&mut h.state.updates, name));
+        assert!(h.frame(vec![]) > 0, "{name}");
+    }
+}
+
+#[test]
+fn a_broken_off_update_offers_to_go_on_or_go_back() {
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-interrupted", "interrupted");
+    h.click(line(2));
+    assert!(h.state.updates.want_undo, "Go Back is the third line while an update is broken off");
+    h.state.updates.want_undo = false;
+    h.click(line(1));
+    assert!(h.state.updates.want_install, "Continue Update");
+}
+
+#[test]
+fn closing_during_an_update_asks_first_and_the_restart_can_be_stopped() {
+    let mut h = updates_harness("updates-ask-quit", "updating");
+    assert!(!h.state.may_quit());
+    assert!(h.state.updates.ask_quit);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    // The menu does not hear presses behind the question.
+    h.click(Id::new("updates_menu").with(5usize));
+    assert_eq!(h.state.screen, Screen::Updates);
+    h.click(Id::new("update_quit_keep"));
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit);
+    // Asked again, and meant.
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new("update_quit_leave"));
+    assert!(h.state.want_quit && h.state.updates.quit_confirmed && !h.state.updates.ask_quit);
+    h.state.want_quit = false;
+
+    // The restart that is about to happen has a way to stop it.
+    assert!(crate::updates::pretend(&mut h.state.updates, "done"));
+    h.state.updates.restart_at = Some(h.time + 5.0);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new("update_restart_stop"));
+    assert!(h.state.updates.restart_stopped && h.state.updates.restart_at.is_none());
+}
+
+#[test]
+fn the_question_about_closing_can_be_answered_with_the_keys_alone() {
+    let mut h = updates_harness("updates-quit-keys", "updating");
+    h.pointer_away();
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    // Enter keeps updating, the arrow to the right chooses Close Anyway.
+    h.key(Key::Enter);
+    assert!(!h.state.updates.ask_quit && !h.state.want_quit);
+    assert!(!h.state.may_quit());
+    h.frame(vec![]);
+    h.key(Key::ArrowRight);
+    assert!(h.state.updates.quit_leave);
+    h.key(Key::ArrowLeft);
+    assert!(!h.state.updates.quit_leave);
+    h.key(Key::ArrowRight);
+    h.key(Key::Enter);
+    assert!(h.state.want_quit && h.state.updates.quit_confirmed && !h.state.updates.ask_quit);
+}
+
+#[test]
+fn home_says_when_an_update_is_there() {
+    let mut h = Harness::new("updates-home");
+    assert!(crate::updates::pretend(&mut h.state.updates, "available"));
+    assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Update v1.1.0 is available");
+    assert!(h.frame(vec![]) > 0);
+    assert!(crate::updates::pretend(&mut h.state.updates, "updating"));
+    assert_eq!(h.state.updates.home_line(h.time).unwrap().1, "Installing an update: step 4 of 8");
+    assert!(h.frame(vec![]) > 0);
+    assert!(crate::updates::pretend(&mut h.state.updates, "uptodate"));
+    assert!(h.state.updates.home_line(h.time).is_none(), "nothing to say when all is well");
 }
 
 #[test]

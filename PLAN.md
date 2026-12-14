@@ -457,6 +457,14 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   reads as `auto`. Nothing fails on an older file, and the file is only rewritten when
   something is changed.
 
+- **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
+  `follow` (`releases`, or `every_change` for the newest commit of `main`). The launcher asks
+  GitHub through the git program (the repository is private and git is signed in on the player's
+  PC; the launcher holds no token), and an update is the new source fast-forwarded into the
+  checkout and built there with `sb4 build` from the player's own game files, since the game's
+  program holds code made from the disc and can never be a release. Releases are annotated tags
+  `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
+
 The launcher starts the game executable with `--settings <path>` and stays out of the way.
 
 ## Settings menu in the game

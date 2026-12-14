@@ -55,6 +55,8 @@ pub struct Settings {
     pub vr: VrSettings,
     /// Launcher-only preferences. The runtime ignores this table.
     pub launcher: LauncherSettings,
+    /// How the launcher keeps the game and itself up to date. The runtime ignores this table.
+    pub updates: UpdateSettings,
 }
 
 impl Default for Settings {
@@ -68,6 +70,7 @@ impl Default for Settings {
             input: InputSettings::default(),
             vr: VrSettings::default(),
             launcher: LauncherSettings::default(),
+            updates: UpdateSettings::default(),
         }
     }
 }
@@ -1166,6 +1169,57 @@ impl Default for LauncherSettings {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Updates
+// ---------------------------------------------------------------------------------------------
+
+/// Which new versions the launcher offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateFollow {
+    /// Every change the moment it lands on the project's main branch, for those who want each one.
+    EveryChange,
+    /// Only the numbered releases (`v1.2.3`). Last, as serde wants it so: also what any word the
+    /// file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Releases,
+}
+
+impl UpdateFollow {
+    pub const ALL: [Self; 2] = [Self::Releases, Self::EveryChange];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Releases => "Releases",
+            Self::EveryChange => "Every change",
+        }
+    }
+}
+
+/// Keeping the launcher and the game up to date from the project's GitHub page. Nothing about
+/// the player is ever sent: the launcher only asks which versions exist.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Look for a new version each time the launcher starts.
+    pub check_at_start: bool,
+    /// Install a new version as soon as one is found, instead of waiting to be asked.
+    pub install_by_itself: bool,
+    /// Which new versions count.
+    pub follow: UpdateFollow,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            check_at_start: true,
+            install_by_itself: true,
+            follow: UpdateFollow::Releases,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
 
@@ -1243,6 +1297,33 @@ mod tests {
         assert!(s.to_toml().unwrap().contains("texture_filter = \"game\""));
         assert_eq!(Settings::from_toml("[graphics]\ntexture_filter = \"linear\"\n").unwrap().graphics.texture_filter, TextureFilter::Linear);
         assert_eq!(TextureFilter::ALL, [TextureFilter::Game, TextureFilter::Linear]);
+    }
+
+    #[test]
+    fn update_settings_default_to_checking_and_installing_releases_and_survive_a_round_trip() {
+        let d = Settings::default().updates;
+        assert!(d.check_at_start && d.install_by_itself);
+        assert_eq!(d.follow, UpdateFollow::Releases);
+        // A file from before the table existed reads as the defaults.
+        assert_eq!(Settings::from_toml("[launcher]\nmute_music = true\n").unwrap().updates, d);
+        let mut s = Settings::default();
+        s.updates = UpdateSettings { check_at_start: false, install_by_itself: false, follow: UpdateFollow::EveryChange };
+        let text = s.to_toml().unwrap();
+        assert!(text.contains("[updates]") && text.contains("follow = \"every_change\""), "{text}");
+        assert_eq!(Settings::from_toml(&text).unwrap().updates, s.updates);
+        // A word the file has that is not known reads as the default, and the rest is kept.
+        let odd = Settings::from_toml("[updates]\nfollow = \"nightly\"\ncheck_at_start = false\n").unwrap().updates;
+        assert_eq!((odd.follow, odd.check_at_start, odd.install_by_itself), (UpdateFollow::Releases, false, true));
+        for follow in UpdateFollow::ALL {
+            assert!(!follow.label().is_empty());
+        }
+        // The game's own settings menu writes only what it changed: the launcher's table stays.
+        let mut theirs = s.clone();
+        theirs.graphics.msaa = 2;
+        let mut mine = s.clone();
+        mine.updates.follow = UpdateFollow::Releases;
+        mine.apply_changes(&s, &theirs).unwrap();
+        assert_eq!((mine.graphics.msaa, mine.updates.follow), (2, UpdateFollow::Releases));
     }
 
     #[test]

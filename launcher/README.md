@@ -30,10 +30,11 @@ movements never pile sounds up.
 
 | Screen | Menu | Panel |
 |---|---|---|
-| Home | Play, Game Files, Settings, Music, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
+| Home | Play, Game Files, Settings, Music, Check for Updates, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Back | The three paths with Browse and Clear, and what was read from the game |
 | Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
+| Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, Back | The version installed, the state of updating, and the three settings |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
@@ -129,6 +130,82 @@ it plays from notes, such as jingles and some bosses) are left out, so the list 
 without gaps. The chosen track is remembered (`launcher.music_track`); Shuffle
 (`music_shuffle`) picks another when one ends.
 
+## Updates
+
+The Updates screen keeps the launcher and the game up to date from the project's GitHub page.
+The page is private, so GitHub's web interface answers "not found" to anyone who is not signed
+in, and the launcher never talks to GitHub itself: it asks the **git program**, which on the
+player's PC is signed in through its own credential manager (Git Credential Manager), and what
+git can reach the launcher can reach. The launcher holds no password or token and never opens a
+sign-in of its own; git is told never to ask (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`),
+so a PC where git is not signed in gets a plain message instead of a prompt. Nothing about the
+player is sent: only "which versions exist".
+
+An update cannot be a download, because the game's program holds code translated from the
+player's own disc. So an update gets the new **source** into the checkout the launcher runs from
+and **builds it on this PC** with the project's own command, from the player's own game files.
+A launcher that is not inside a checkout of the project (no `game/`, `tools/sb4` and `.git`
+above its program) says so and does not offer updating.
+
+Releases are annotated git tags `vMAJOR.MINOR.PATCH` on `main`, the tag's message being the
+release's notes (shown in the window as rows). The newest is the highest number, not the last
+tag (`v1.10.0` is above `v1.9.0`). With no tag at all the screen says that no release has been
+published yet; that is not an error.
+
+| Setting (`[updates]`) | Default | Meaning |
+|---|---|---|
+| `check_at_start` | on | Look for a new version when the launcher starts |
+| `install_by_itself` | on | Install what is found without being asked, and start the launcher again afterwards when nothing is going on |
+| `follow` | `releases` | `releases`, or `every_change` for the newest commit of `main` |
+
+**Checking** (on a thread; `git ls-remote`, then a fetch of the new release's history and notes
+that changes no file) never blocks the window. Failures are told in plain words: no network,
+git not signed in to GitHub, git not installed, GitHub too slow (45 s), this copy not in a
+checkout.
+
+**Installing** goes step by step on a thread, stopping safely at the first failure:
+
+1. It **refuses**, changing nothing, when tracked files were changed by hand, when HEAD is on a
+   branch other than `main` (a detached HEAD is accepted only exactly at a release), or when
+   there are commits that GitHub does not have. Nothing is
+   discarded, forced, reset hard or cleaned.
+2. It moves forward only (`merge --ff-only`) to the release, or to `origin/main`.
+3. It builds: `cargo build --release --locked -p sb4`, then `sb4 build <the extracted game
+   folder of the settings>` (with `--no-hd` when no HD pack is built), at a lower priority so
+   that the PC stays usable, every line of output going to `update.log` beside the settings
+   file. The window shows the step (`==> [n/N]` headings of `sb4 build`), the latest line
+   (`[hd-pack]` progress, Cargo's `Compiling`), a bar and the time taken. Cargo is found on the
+   `PATH` or in `%USERPROFILE%\.cargo\bin`.
+4. A running program's file can be renamed but not written over on Windows, so before cargo
+   links, the running launcher's program (and the copy Cargo keeps in `deps`), the game's and
+   `sb4`'s, when they run, are renamed aside (`.old`), each leaving a copy of itself in its place
+   (so a build that is broken off never leaves the launcher without a program), and put back if
+   the build fails; leftovers are deleted at the next start. The game that runs keeps running, and Play keeps starting the
+   old game program until the new one replaces it.
+5. If the build fails, `git reset --keep` returns to the commit from before (it refuses rather
+   than lose a change), the old programs come back, and the window says that the old version is
+   still there and works, with where the log is.
+6. When done, "Restart the Launcher" starts the new program with the same arguments and ends
+   the old one. With "Install by Itself" on, that happens by itself after "Restarting in 5 s"
+   (with a way to stop it), only if the game is not running and nothing is open (a list, a
+   prompt, a message, a file dialog, a held mouse button). Without the extracted game folder in
+   the settings nothing is installed by itself: the window says to choose it first.
+
+Only one update runs at a time, also across two launchers: `update.lock` beside the settings is
+made with "create new" and kept fresh by a thread of the running update (a lock not refreshed for 45 s is a
+dead launcher's and is taken over). Closing the launcher during an update asks first (Keep
+Updating by default; left and right choose Close Anyway on keys and gamepad), and closing for
+real removes the lock; the build
+is ended with it (Windows job object), and `update-state.toml` records what it was going from
+and to, so that the next start shows "Continue Update" and "Go Back" (`git reset --keep` and the
+old programs back).
+
+On Home the glass plate shows one line while an update is there, being installed or ready.
+
+`sb4-launcher --check-updates` and `sb4-launcher --install-update` do the same without a window,
+printing each step (`--settings <file>` names the settings). `--page updates --updates-state
+<name>` shows the screen in a state that is hard to reach, for screenshots.
+
 ## Building and running
 
 ```
@@ -166,8 +243,13 @@ program is looked for beside the launcher, then in a development checkout at
 --write-icon <folder> <out.ico>
                                write the game's picture of the player's ship as an icon file
 --screenshot <file.png>        save a picture of the window, then quit
---page <name>                  open on home, files, music, settings, or a settings page:
+--page <name>                  open on home, files, music, updates, settings, or a settings page:
                                display, graphics, audio, controls
+--updates-state <name>         show the Updates screen in one state (uptodate, norelease,
+                               available, changes, checking, updating, done, failed, offline,
+                               signin, interrupted, notcheckout)
+--check-updates  --install-update
+                               look for a new version, or look and install it, without a window
 --play  --open-list <name>  --size <w>x<h>  --pointer <x>,<y>  --pointer-held
                                set up the window for a scripted screenshot
 ```
@@ -220,6 +302,7 @@ play = "SE_SY_TITLE_BUTTON_A"
 | `crates/look/src/page.rs` (shared with the game) | Settings rows, drop-down lists, short messages, key hints, the VR page |
 | `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
 | `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |
+| `src/updates/` | Updating from GitHub: `logic.rs` (versions, what is new, the build's progress, programs moved aside), `git.rs` (asking GitHub through git, the refusals), `update.rs` (installing, the way back, the lock, the saved state), `screen.rs` (the Updates screen and its questions), `mod.rs` (the state and its threads) |
 | `src/state.rs` | What the screens edit: settings, focus, sky rotation, auto-save |
 | `src/app.rs` | Start-up, the borderless window and its title strip, music jobs, overlays |
 | `src/audio.rs` | Output mixing: crossfaded looping music and one-shot sound effects |
