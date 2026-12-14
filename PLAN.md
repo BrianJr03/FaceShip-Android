@@ -577,8 +577,9 @@ each draws and nothing of what the game was doing. `SB4_RECORD=<folder>` with
 `SB4_RECORD_FRAMES=<n>,<n>,...` in the environment writes those shown frames as `<n>.dff`: the
 registers at the frame's start, its commands with the display lists in place of the calls to them,
 and the memory they read, where they read it (`crates/gx/src/record.rs`). They are Dolphin's FIFO logs,
-so Dolphin opens them; `sb4-game --replay <folder>` draws them here, each four times
-(`SB4_REPLAYS=<n>` for more: HD textures load meanwhile), and prints which dumped pictures are
+so Dolphin opens them; `sb4-game --replay <folder>` draws them here, each six times
+(`SB4_REPLAYS=<n>` for more: HD textures load meanwhile; what a picture takes from the one
+before it settles, so compare as many times on both sides), and prints which dumped pictures are
 whose. Three comparisons are worth making, each finding what the others cannot:
 
 - Dolphin's hardware renderer at the same resolution, pixel by pixel, for wrong materials, textures
@@ -838,6 +839,11 @@ errors.
   `SB4_PIPELINES=wait` waits for each (for frame dumps). At 3440×1440 with 4× MSAA on an RX 7900 XT
   the heaviest places found went from about 75 to 360 frames a second (Haunty Halls) and from 130
   to 700 (Space Storm).
+- **Framebuffer offset** (register 0x59): taken from the viewport and the scissor, and it wraps
+  around at 2048 (`wrapped_offset`). For the soft focus of its cut scenes the game draws a small
+  copy of the picture at line 464, below what is shown, with an offset of 1926 for -122, copies it
+  from there and blends it over the next picture. Without the wrap nothing was drawn there, and the
+  pictures of those scenes were a third too dark.
 - **Constant alpha** (register 0x42): the alpha that goes into the framebuffer is the constant as
   it is, also where colours are blended (`CONSTANT_ALPHA`), and blending goes by the material's own.
   The game writes alpha 0 that way with nearly everything see-through, as it counts its shadows'

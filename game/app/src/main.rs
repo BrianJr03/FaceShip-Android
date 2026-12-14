@@ -298,10 +298,10 @@ fn parse_hold(text: &str) -> Result<Hold, String> {
 /// `--replay`: draws each frame recorded in `from` (see [`sb4_hw::gx::record`]) a few times over, the
 /// last time as it was: the copies of the picture it reads before it makes them are then there.
 /// Frame dumps number them: the n-th file's pictures are up to that many times n, and the names are
-/// printed with the numbers. `SB4_REPLAYS` sets how many times (4 otherwise): HD textures are
+/// printed with the numbers. `SB4_REPLAYS` sets how many times (6 otherwise): HD textures are
 /// loaded while a frame is drawn, and take some more.
 fn replay(from: &Path) {
-    let times = std::env::var("SB4_REPLAYS").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(4).max(1);
+    let times = std::env::var("SB4_REPLAYS").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(6).max(1);
     let mut files: Vec<PathBuf> = match std::fs::read_dir(from) {
         Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "dff")).collect(),
         Err(_) => vec![from.to_path_buf()],

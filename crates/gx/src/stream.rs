@@ -88,6 +88,18 @@ const ALL_BLOCKS: u8 = 0x7F;
 /// does not grow one frame without bound.
 const MAX_COMMANDS: usize = 100_000;
 
+/// The framebuffer offset `offset` (what is taken from screen coordinates to find the place in the
+/// framebuffer) as it applies to a scissor from `first` to `last`. Coordinates wrap around at 2048:
+/// an offset that would put everything far above or left of the framebuffer puts it inside that
+/// way. The game draws a small copy of its picture below the picture so, at line 464, for the
+/// soft focus of its cut scenes.
+fn wrapped_offset(offset: i32, first: i32, last: i32) -> i32 {
+    const AROUND: i32 = 2048;
+    const FRAMEBUFFER: i32 = 640;
+    let inside = |offset: &i32| last - offset >= 0 && first - offset < FRAMEBUFFER;
+    [offset, offset - AROUND, offset + AROUND].into_iter().find(inside).unwrap_or(offset)
+}
+
 /// The framebuffer as the game draws its picture in it.
 const PICTURE_SIZE: [i32; 2] = [640, 456];
 
@@ -933,20 +945,15 @@ impl CommandStream {
 
     fn render_state(&self) -> RenderState {
         let f = |reg: usize| f32::from_bits(self.xf[reg]);
-        let offset = self.bp[bp::SCISSOR_OFFSET];
-        let (off_x, off_y) = ((offset & 0x3FF) as f32 * 2.0, ((offset >> 10) & 0x3FF) as f32 * 2.0);
-        let (wd, ht, xo, yo) = (f(0x101A), f(0x101B), f(0x101D), f(0x101E));
-        let viewport = [xo - wd - off_x, yo + ht - off_y, 2.0 * wd, -2.0 * ht];
-
         let (tl, br) = (self.bp[bp::SCISSOR_TL], self.bp[bp::SCISSOR_BR]);
         let (top, left) = ((tl & 0x7FF) as i32, (tl >> 12 & 0x7FF) as i32);
         let (bottom, right) = ((br & 0x7FF) as i32, (br >> 12 & 0x7FF) as i32);
-        let scissor = Rect {
-            x: left - off_x as i32,
-            y: top - off_y as i32,
-            width: (right - left + 1).max(0),
-            height: (bottom - top + 1).max(0),
-        };
+        let offset = self.bp[bp::SCISSOR_OFFSET];
+        let off_x = wrapped_offset((offset & 0x3FF) as i32 * 2, left, right);
+        let off_y = wrapped_offset((offset >> 10 & 0x3FF) as i32 * 2, top, bottom);
+        let scissor = Rect { x: left - off_x, y: top - off_y, width: (right - left + 1).max(0), height: (bottom - top + 1).max(0) };
+        let (wd, ht, xo, yo) = (f(0x101A), f(0x101B), f(0x101D), f(0x101E));
+        let viewport = [xo - wd - off_x as f32, yo + ht - off_y as f32, 2.0 * wd, -2.0 * ht];
         RenderState {
             blend: self.bp[bp::BLEND_MODE] & 0xFFFF | if self.bp[bp::CONSTANT_ALPHA] >> 8 & 1 != 0 { CONSTANT_ALPHA } else { 0 },
             depth: self.bp[bp::DEPTH_MODE] & 0x1F,
@@ -2182,6 +2189,18 @@ mod tests {
         assert_eq!(bound[1], second.id);
         assert_ne!(bound[2], second.id);
         assert_eq!(gx.frame.evictions, vec![first.id, second.id]);
+    }
+
+    #[test]
+    fn framebuffer_offsets_wrap_around() {
+        // As the SDK sends them, with 342 added to everything: no offset, and a small one.
+        assert_eq!(wrapped_offset(342, 342, 981), 342);
+        assert_eq!(wrapped_offset(342 - 64, 342, 501), 278);
+        // Line 464, as the game asks for it: 1926 is 342 - 464, around 2048.
+        let offset = wrapped_offset(1926, 342, 797);
+        assert_eq!(342 - offset, 464);
+        // Nothing is in the framebuffer either way.
+        assert_eq!(wrapped_offset(1100, 0, 100), 1100);
     }
 
     #[test]
