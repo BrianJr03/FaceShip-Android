@@ -18,6 +18,18 @@ use std::path::{Path, PathBuf};
 ///    size down; copies the network redrew left out.
 pub const PACK_VERSION: u32 = 3;
 
+/// The key of a texture's other copy, for when its mip levels are painted (ones that are not
+/// smaller copies of the largest: clouds that thin out with distance, cracks that fade). That
+/// copy has the game's own levels, each four times the size of the game's level and showing
+/// what that level shows, where the usual copy has two levels more than the game's at the top.
+/// The same largest level is stored with painted levels in one file of the game and without
+/// in another, so a pack holds both copies of such a texture, and the game asks for the one
+/// that fits what it is drawing. (A pack from before these copies has none, and such textures
+/// keep their originals, as they did.)
+pub fn painted_key(key: u64) -> u64 {
+    key ^ 0x7061_696E_7465_6421
+}
+
 /// Each side of a texture is this many times larger in the pack.
 pub const SCALE: u32 = 4;
 
@@ -120,6 +132,14 @@ mod tests {
         assert_ne!(k, texture_key(14, 8, 8, &[1, 2, 3, 5], None));
         assert_ne!(k, texture_key(14, 8, 8, &base, Some((0, &[]))));
         assert_ne!(texture_key(9, 8, 8, &base, Some((0, &[0, 1]))), texture_key(9, 8, 8, &base, Some((1, &[0, 1]))));
+    }
+
+    #[test]
+    fn a_painted_copy_has_a_key_of_its_own() {
+        let key = texture_key(14, 8, 8, &[1, 2, 3, 4], None);
+        assert_ne!(painted_key(key), key);
+        assert_eq!(painted_key(painted_key(key)), key);
+        assert_eq!(painted_key(0), 0x7061_696E_7465_6421);
     }
 
     #[test]

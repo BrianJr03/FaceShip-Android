@@ -118,6 +118,55 @@ pub struct Settings {
 }
 
 /// Bytes of HD texture copies put in place each frame at most, so a level's worth arriving at
+/// Whether a texture shows its HD copy, and how the copy's levels are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum HdShown {
+    No,
+    /// Two levels more than the game's at the top: the game's level n is its level n + 2.
+    Plain,
+    /// A copy of each of the game's painted levels, four times its size.
+    Painted,
+}
+
+/// The levels a sampler for the game's sampler word `word` may pick and how: the least and
+/// the most level of detail, the bias, and whether it blends between levels. `mip_linear` and
+/// `min_linear` are the filtering in force; `painted_colour` is for a texture whose colour mip
+/// levels are painted; `hd` says whether the texture shows its HD copy, and which kind.
+fn levels_of_detail(word: u32, mip_linear: bool, min_linear: bool, painted_colour: bool, hd: HdShown) -> (f32, f32, f32, bool) {
+    let one_level = sampler::mip_mode(word) == 0;
+    let (mut min_lod, mut max_lod) = if one_level { (0.0, 0.0) } else { (sampler::min_lod(word), sampler::max_lod(word).max(sampler::min_lod(word))) };
+    let (mut bias, mut mip_linear) = (sampler::lod_bias(word), mip_linear);
+    let extra = sb4_hd::EXTRA_LEVELS as f32;
+    match hd {
+        HdShown::No => {}
+        HdShown::Plain => {
+            // An HD copy has more levels at the top: the game's level n is its level n + extra.
+            if one_level {
+                // The game samples its one level: blend from the new levels down to that one.
+                max_lod = extra;
+                mip_linear = min_linear;
+            } else {
+                if min_lod > 0.0 {
+                    min_lod += extra;
+                }
+                max_lod += extra;
+            }
+        }
+        // A copy of each painted level, four times its size: the game's level n is its level n.
+        // Where the colour is painted the shader asks for the level a console pixel would get
+        // of the game's texture, which so large a texture answers two levels further down: the
+        // bias takes that back. Where only the alpha is, the shader names its level itself,
+        // and the colour's own level, two further down, is the copy of the level it had.
+        HdShown::Painted if painted_colour => bias -= extra,
+        HdShown::Painted => {}
+    }
+    (min_lod, max_lod, bias, mip_linear)
+}
+
+/// A texture with painted mip levels takes its HD copy when the picture is at least this many
+/// times the console's across and down (see where the copies are asked for).
+const PAINTED_HD_SCALE: f32 = 1.75;
+
 /// once does not stall a frame.
 const HD_UPLOAD_BUDGET: usize = 96 << 20;
 
@@ -465,12 +514,14 @@ pub struct Renderer {
     copy: CopyPass,
     /// By sampler word, whether for a texture with painted mip levels, and whether for one
     /// showing its HD copy.
-    samplers: FastMap<(u32, bool, bool, bool), vk::Sampler>,
+    samplers: FastMap<(u32, bool, HdShown, bool), vk::Sampler>,
     /// The textures that are framebuffer copies (until a texture of the game's takes the id).
     copies: FastSet<u64>,
     textures: FastMap<u64, Image>,
     /// Textures with mip levels painted to change with distance, and in which channels.
     painted_mips: FastMap<u64, PaintedMips>,
+    /// How many levels each of those textures has: its HD copy must have a copy of each.
+    painted_levels: FastMap<u64, u32>,
     /// Geometry kept on the GPU.
     heap: Heap,
     /// Reads the HD texture pack's copies, when the pack is used…
@@ -1028,6 +1079,7 @@ impl Renderer {
             copies: FastSet::default(),
             textures: FastMap::default(),
             painted_mips: FastMap::default(),
+            painted_levels: FastMap::default(),
             heap: Heap::default(),
             hd,
             hd_ready: VecDeque::new(),
@@ -1385,12 +1437,12 @@ impl Renderer {
     }
 
     /// The sampler for a sampler word; with `painted_mips`, for a texture whose colour mip
-    /// levels are painted; with `hd`, for a texture showing its HD copy; with `picture`, for a
+    /// levels are painted; `hd` says whether the texture shows its HD copy; with `picture`, for a
     /// texture of the game's that a draw shows as a picture, which the texture filtering setting
     /// applies to. Framebuffer copies and textures read as data keep the game's own filtering
     /// whatever the setting: the game blurs, glows and warps by the filtering it chose for
     /// them, and forced blending smears offsets and depths that are meant to be read exactly.
-    fn sampler(&mut self, word: u32, painted_mips: bool, hd: bool, picture: bool) -> Result<vk::Sampler> {
+    fn sampler(&mut self, word: u32, painted_mips: bool, hd: HdShown, picture: bool) -> Result<vk::Sampler> {
         let texture_filter = if picture { self.settings.texture_filter } else { TextureFilter::Game };
         let forced = texture_filter != TextureFilter::Game;
         if let Some(&s) = self.samplers.get(&(word, painted_mips, hd, forced)) {
@@ -1410,22 +1462,7 @@ impl Renderer {
             TextureFilter::Linear => (true, true, true),
         };
         let max_bias = self.gpu.limits.max_sampler_lod_bias;
-        let (mut min_lod, mut max_lod) = if mip == 0 { (0.0, 0.0) } else { (sampler::min_lod(word), sampler::max_lod(word).max(sampler::min_lod(word))) };
-        let mut mip_linear = mip_linear;
-        if hd {
-            // An HD copy has more levels at the top: the game's level n is its level n + extra.
-            let extra = sb4_hd::EXTRA_LEVELS as f32;
-            if mip == 0 {
-                // The game samples its one level: blend from the new levels down to that one.
-                max_lod = extra;
-                mip_linear = min;
-            } else {
-                if min_lod > 0.0 {
-                    min_lod += extra;
-                }
-                max_lod += extra;
-            }
-        }
+        let (min_lod, max_lod, bias, mip_linear) = levels_of_detail(word, mip_linear, min, painted_mips, hd);
         // Anisotropic filtering sharpens textures seen at a slant; it only means something when
         // the texture is filtered. Painted mip levels fade with the slant: it would undo that.
         let anisotropy = f32::from(self.settings.anisotropy).min(self.gpu.limits.max_sampler_anisotropy);
@@ -1437,7 +1474,7 @@ impl Renderer {
             .mag_filter(filter(mag))
             .min_filter(filter(min))
             .mipmap_mode(if mip_linear { vk::SamplerMipmapMode::LINEAR } else { vk::SamplerMipmapMode::NEAREST })
-            .mip_lod_bias(sampler::lod_bias(word).clamp(-max_bias, max_bias))
+            .mip_lod_bias(bias.clamp(-max_bias, max_bias))
             .min_lod(min_lod)
             .max_lod(max_lod)
             .anisotropy_enable(anisotropic)
@@ -1540,9 +1577,17 @@ impl Renderer {
             self.copies.remove(&up.id);
             if up.painted_mips != PaintedMips::default() {
                 self.painted_mips.insert(up.id, up.painted_mips);
+                self.painted_levels.insert(up.id, up.levels.max(1));
+            } else {
+                self.painted_mips.remove(&up.id);
+                self.painted_levels.remove(&up.id);
             }
             offset += up.rgba.len().div_ceil(16) * 16;
-            if let (Some(key), Some(hd)) = (up.hd, &self.hd) {
+            // A painted level is shown where the console shows it, however large the picture:
+            // its copy, four times as fine, is finer than the screen's pixels in a small picture
+            // and would shimmer there, so a small picture keeps the game's own.
+            let too_fine = up.painted_mips.any() && self.efb_scale.iter().any(|scale| *scale < PAINTED_HD_SCALE);
+            if let (Some(key), Some(hd), false) = (up.hd, &self.hd, too_fine) {
                 hd.request(up.id, key);
                 self.hd_pending.insert(up.id);
             }
@@ -1558,6 +1603,14 @@ impl Renderer {
             if texture.width > largest || texture.height > largest || texture.levels.is_empty() {
                 eprintln!("[render] an HD texture of {}x{} is too large for this GPU; keeping the original", texture.width, texture.height);
                 continue;
+            }
+            // The copy of a texture with painted levels has a copy of each level the game uses
+            // (see `sb4_hd::painted_key`); one with fewer is not that copy.
+            if self.painted_levels.get(&id).is_some_and(|levels| (texture.levels.len() as u32) < *levels) {
+                continue;
+            }
+            if self.painted_levels.contains_key(&id) && std::env::var_os("SB4_TEX_LOG").is_some() {
+                eprintln!("[hd] a copy of painted levels is shown: {}x{}, {} levels", texture.width, texture.height, texture.levels.len());
             }
             let extent = vk::Extent2D { width: texture.width, height: texture.height };
             let image = match self.gpu.create_image(
@@ -1748,6 +1801,7 @@ impl Renderer {
                 self.hd_shown.remove(id);
                 self.copies.remove(id);
                 self.painted_mips.remove(id);
+                self.painted_levels.remove(id);
             }
             for id in &frame.geometry_evictions {
                 if let Some(placement) = self.heap.placed.remove(id) {
@@ -2789,10 +2843,15 @@ impl Renderer {
                 if let Some(image) = if before_copy { self.spares.get(&t.id) } else { self.textures.get(&t.id) } {
                     views[i] = image.view;
                 }
+                let painted = self.painted_mips.get(&t.id);
                 samplers[i] = self.sampler(
                     t.sampler,
-                    self.painted_mips.get(&t.id).is_some_and(|p| p.color),
-                    self.hd_shown.contains(&t.id),
+                    painted.is_some_and(|p| p.color),
+                    match (self.hd_shown.contains(&t.id), painted) {
+                        (false, _) => HdShown::No,
+                        (true, None) => HdShown::Plain,
+                        (true, Some(_)) => HdShown::Painted,
+                    },
                     data & (1 << i) == 0 && !self.copies.contains(&t.id),
                 )?;
             }
@@ -2994,6 +3053,23 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8], bgra:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_painted_copy_keeps_the_games_levels_and_a_plain_one_adds_two() {
+        // Blending between levels (bits 5-7 of mode 0 = 6), up to level 5 (max LOD 5 * 16).
+        let word = sampler::pack(6 << 5, 5 * 16 << 8);
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::No), (0.0, 5.0, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain), (0.0, 7.0, 0.0, true));
+        // Painted colour: the same levels, each asked for two further up than a texture of
+        // four times the size would give.
+        assert_eq!(levels_of_detail(word, true, true, true, HdShown::Painted), (0.0, 5.0, -2.0, true));
+        // Painted alpha only: the same levels, nothing shifted.
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Painted), (0.0, 5.0, 0.0, true));
+        // One level only: its plain HD copy blends from its two new levels down to that one.
+        let one = sampler::pack(4 << 5, 0);
+        assert_eq!(levels_of_detail(one, false, true, false, HdShown::No), (0.0, 0.0, 0.0, false));
+        assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain), (0.0, 2.0, 0.0, true));
+    }
 
     #[test]
     fn the_units_a_draw_reads_as_data_are_its_indirect_maps_or_all_for_a_depth_texture() {
