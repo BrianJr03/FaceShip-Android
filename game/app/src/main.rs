@@ -222,6 +222,9 @@ fn parse_options() -> Result<Options, String> {
         if !options.points.is_empty() || !options.sticks.is_empty() || !options.holds.is_empty() {
             return Err("--point, --stick and --hold need the window: leave out --headless".into());
         }
+        if options.replay.is_some() {
+            return Err("--replay draws in the window: leave out --headless".into());
+        }
     }
     Ok(options)
 }

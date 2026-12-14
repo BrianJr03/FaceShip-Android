@@ -684,20 +684,27 @@ impl View {
         let mut skies: Vec<&Sample> = samples.iter().filter(|s| around_camera(s)).collect();
         // Things held before the camera (a wipe, a glare) are around it too and never turn: they
         // say nothing while a sky does.
-        if skies.iter().any(|s| !same_turn(&s.0, &Motion::STILL)) {
+        let turning = skies.iter().any(|s| !same_turn(&s.0, &Motion::STILL));
+        if turning {
             skies.retain(|s| !same_turn(&s.0, &Motion::STILL));
         }
         let still: Vec<&Sample> = samples.iter().filter(|s| !around_camera(s) && skies.iter().any(|sky| sky.2 == s.2 && same_turn(&sky.0, &s.0))).collect();
         // What turns so may still slide along. The world is many things, of a few parts each:
         // neither one thing of many parts (a character) nor some of one part (coins) is.
-        let votes = |s: &Sample| {
-            let agreeing = still.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
-            let things = agreeing.clone().map(|t| t.3).collect::<HashSet<_>>().len();
-            things + agreeing.count().min(3 * things)
-        };
         let mut best: Option<(usize, &Sample)> = None;
-        for s in &still {
-            let votes = votes(s);
+        for (n, s) in still.iter().enumerate() {
+            // Whatever is like one already tried has as many like it.
+            if still[..n].iter().any(|t| t.2 == s.2 && t.0.agrees(&s.0)) {
+                continue;
+            }
+            let agreeing = still.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
+            let draws = agreeing.clone().count();
+            // A turn is seldom shared by chance; not turning is.
+            if !turning && draws < CAMERA_MIN_AGREEING {
+                continue;
+            }
+            let things = agreeing.map(|t| t.3).collect::<HashSet<_>>().len();
+            let votes = things + draws.min(3 * things);
             if best.is_none_or(|(most, _)| votes > most) {
                 best = Some((votes, s));
             }

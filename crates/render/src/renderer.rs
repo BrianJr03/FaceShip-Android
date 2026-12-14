@@ -2441,8 +2441,8 @@ impl Renderer {
         barrier(d, cmd, image, vk::ImageAspectFlags::COLOR, dst, ready);
     }
 
-    /// Copies a framebuffer region into the texture `copy.id`, at the internal resolution.
-    /// Called outside a render pass.
+    /// Copies a framebuffer region into the texture `copy.id`, at the internal resolution or the
+    /// console's (`copy.detail`). Called outside a render pass.
     fn copy_to_texture(&mut self, cmd: vk::CommandBuffer, f: usize, copy: &TextureCopy) -> Result<()> {
         let d = self.gpu.device.clone();
         let [across, down] = self.efb_scale;
