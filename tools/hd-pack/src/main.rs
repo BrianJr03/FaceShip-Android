@@ -582,9 +582,9 @@ fn build(args: &[String]) -> Result<(), String> {
     // written to files of their own name): the lock is let go when this function ends.
     let _lock = pack::lock(pack_dir)?;
     // A new pack finished by an earlier build, or cut off in being put in place, is put in place first.
+    // (A pack that has to wait is an error: the build and the update say the pack is not finished.)
     if let Some(waiting) = pack::settle(pack_dir)? {
-        eprintln!("[hd-pack] {waiting}");
-        return Ok(());
+        return Err(waiting);
     }
     let mut found = scan::scan(&root);
     keep_only(&mut found, &only);
@@ -640,7 +640,7 @@ fn build(args: &[String]) -> Result<(), String> {
     );
     if work != pack_dir {
         match pack::settle(pack_dir)? {
-            Some(waiting) => eprintln!("[hd-pack] {waiting}"),
+            Some(waiting) => return Err(waiting),
             None => eprintln!("[hd-pack] the new pack is in place in {}", pack_dir.display()),
         }
     }

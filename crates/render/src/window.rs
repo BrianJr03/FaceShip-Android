@@ -924,6 +924,8 @@ fn shutdown(code: i32) -> ! {
     // After a crash the thread that crashed may hold any lock there is: nothing is waited for but a
     // save being written. (101 is what a Rust program that panics ends with.)
     if code == 101 {
+        // (A gamepad read through SDL would go on shaking.)
+        sb4_input::stop_rumble_now();
         if let Some(host) = HOST.get() {
             host.before_exit();
         }
@@ -1923,6 +1925,8 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let focused = GetForegroundWindow() == hwnd;
         sb4_input::focus(focused);
         keep_awake(focused);
+        // (What holds the game still in the background, as the player chose, goes by it too.)
+        FOCUSED.with(|f| f.set(focused));
         let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
 
         let size = client_size(surface);

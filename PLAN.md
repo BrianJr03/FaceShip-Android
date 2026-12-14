@@ -1305,8 +1305,8 @@ launcher is refused until it ends. A `.partial` folder left all the same (a cras
 a clearing that outlasted those 10 s) is removed by the next extraction when it has the marker
 or is empty; one that has anything else is the user's, and is left. When an extraction ends, its
 folder becomes the game folder unless another was chosen meanwhile (`launcher/src/extract.rs`).
-A folder counts as ready only when it has `sys/boot.bin`, `sys/fst.bin`, `tmd.bin` and
-`ticket.bin`, and every file the disc's list names is there, no shorter than the list says
+A folder counts as ready only when it has `sys/main.dol`, `sys/boot.bin`, `sys/bi2.bin`,
+`sys/fst.bin`, `tmd.bin` and `ticket.bin`, none of them empty, and every file the disc's list names is there, no shorter than the list says
 (a longer one is read up to that size, as a changed file may be); otherwise Game Files
 says which file and to extract again (`crates/look/src/gamefiles.rs`, `missing_files`). The
 game says the same in its log (`[disc] … missing or cut short …`), since it reads zeros for a
@@ -1680,7 +1680,9 @@ game does not start without them.
 - **The clock**: the CPU's time base is the date to a game (ticks since 2000-01-01), and the
   console's menu sets it before it starts one. It starts at the player's own local time
   (`set_clock`), so a save has the date and time it was made, on the game's file select and in
-  the launcher.
+  the launcher. It then runs with the guest clock: the time the settings menu holds the game is
+  missing from it, and fast-forwarding moves it on faster, so after those a save's time is that
+  much off (the date and time of the next start are right again).
 - **Boot state** (`boot.rs`): the low-memory globals IOS 56 leaves for the game, including its
   MEM2 layout (arena to 0x935E0000, IPC buffer up to 0x93600000). The game sizes its largest
   resident heap from the free MEM2, so a smaller arena makes it run out of memory as soon as it

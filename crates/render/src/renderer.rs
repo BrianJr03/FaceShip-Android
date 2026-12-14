@@ -2922,6 +2922,8 @@ impl Renderer {
                 }
                 // The display is going through a change (a monitor switched off, a driver being
                 // replaced): the game goes on unseen meanwhile, and the surface is made anew.
+                // (Not where the render target is gone: there was no room for a new one.)
+                Err(e) if self.efb_gone => return Err(e),
                 Err(e) => {
                     let now = Instant::now();
                     let since = self.no_display.map_or(now, |(since, _)| since);

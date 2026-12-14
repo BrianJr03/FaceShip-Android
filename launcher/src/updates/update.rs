@@ -276,7 +276,7 @@ pub struct Plan {
     pub checkout: PathBuf,
     pub follow: Follow,
     pub files: Files,
-    /// Without the HD texture pack, which the player has not built.
+    /// Without the HD texture pack, which the player has neither built nor begun.
     pub no_hd: bool,
     pub commands: Vec<BuildCommand>,
     /// Program files a build writes, which are moved aside when they cannot be written over.

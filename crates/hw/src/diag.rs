@@ -67,7 +67,8 @@ fn stack_trace(mem: Mem, mut sp: u32) -> Vec<u32> {
 pub fn dump_threads(mem: Mem) {
     let mut text = String::new();
     write_threads(&mut text, mem);
-    eprint!("{text}");
+    // (Lost where the log cannot be written: this is said in the panic hook too.)
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
 }
 
 /// [`dump_threads`], as text.
@@ -101,7 +102,7 @@ pub fn write_threads(out: &mut String, mem: Mem) {
 pub fn dump_cpu(cpu: &Cpu) {
     let mut text = String::new();
     write_cpu(&mut text, cpu);
-    eprint!("{text}");
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
 }
 
 /// [`dump_cpu`], as text: the registers, the guest call stack and the guest's threads.

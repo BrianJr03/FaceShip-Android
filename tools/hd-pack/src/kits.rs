@@ -19,7 +19,7 @@
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// How a fetched file is checked.
@@ -272,19 +272,10 @@ fn unpack(zip: &Path, take: &[&str], dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// As the models are: with the same limits, a server that does not answer or a download that
+/// stops moving is given up on.
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    let response = ureq::get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    let mut reader = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
-    let mut file = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("{url}: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", to.display()))?;
-    }
-    file.sync_all().map_err(|e| e.to_string())
+    crate::models::download(url, to)
 }
 
 #[cfg(test)]

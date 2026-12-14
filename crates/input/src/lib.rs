@@ -608,7 +608,8 @@ impl Host {
                 Others::Gilrs(_) => None,
             };
             if let Some(why) = failed {
-                eprintln!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration");
+                // (Lost where the log cannot be written, which is not to end the game.)
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration\n"));
                 pads.others = Others::Gilrs(Box::new(other::Others::new()));
             }
             let mut out = Vec::new();
@@ -1051,7 +1052,7 @@ impl Pads {
         let others = match sdl::Sdl::new() {
             Ok(sdl) => Others::Sdl(sdl),
             Err(why) => {
-                eprintln!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration");
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration\n"));
                 Others::Gilrs(Box::new(other::Others::new()))
             }
         };
@@ -1188,6 +1189,20 @@ pub fn stop_rumble() {
         }
     });
 }
+/// [`stop_rumble`] for the end after a crash, where the thread that crashed may hold the input
+/// in use: then nothing is done, rather than waiting for ever.
+pub fn stop_rumble_now() {
+    let Ok(mut host) = HOST.try_lock() else { return };
+    if let Some(h) = host.as_mut() {
+        (h.rumbling, h.rumbling_second) = (false, false);
+        h.update_rumble();
+        #[cfg(all(windows, not(test)))]
+        if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
+            sdl.wait_for_orders();
+        }
+    }
+}
+
 /// The game wants the remote's motor on (for the VR controller to rumble).
 ///
 /// Whatever window has the focus: the player is in the headset, not at the desk. Not while the

@@ -145,7 +145,8 @@ impl Dumper {
             }
             if self.shared.queued.load(Ordering::Relaxed) >= self.limits.files {
                 if !self.shared.full.swap(true, Ordering::Relaxed) {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "[textures] the texture dump has written {} files in this run and stops here: the game keeps making new textures (one it redraws every frame is a new file each time). Start the game again to go on.",
                         self.limits.files
                     );
@@ -155,7 +156,7 @@ impl Dumper {
             // Too much waiting for the disk: this one is left out unless it is decoded anew.
             if self.shared.waiting_bytes.load(Ordering::Relaxed) + size > self.limits.waiting_bytes {
                 if self.shared.left_out.fetch_add(1, Ordering::Relaxed) == 0 {
-                    eprintln!("[textures] textures come faster than they can be written: some are left out of the dump (a texture is offered again only once the game reads it anew)");
+                    let _ = writeln!(std::io::stderr(), "[textures] textures come faster than they can be written: some are left out of the dump (a texture is offered again only once the game reads it anew)");
                 }
                 continue;
             }

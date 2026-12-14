@@ -151,7 +151,9 @@ struct Limits {
 
 const LIMITS: Limits = Limits { connect: Duration::from_secs(20), response: Duration::from_secs(60), stall: Duration::from_secs(60) };
 
-fn download(url: &str, to: &Path) -> Result<(), String> {
+/// Downloads `url` to `to`, giving up on a server that does not answer or a download that stops
+/// moving.
+pub(crate) fn download(url: &str, to: &Path) -> Result<(), String> {
     download_within(url, to, &LIMITS)
 }
 
