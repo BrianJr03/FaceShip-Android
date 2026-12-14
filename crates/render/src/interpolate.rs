@@ -94,6 +94,11 @@ const CAMERA_MIN_AGREEING: usize = 3;
 const SKY_REACH: f32 = 1.0;
 const SKY_TURN: f64 = 5e-5;
 
+/// A model is taken for the one drawn in its place in the order the frame before if it is at most
+/// this many times as far from it as from the nearest like it, and this much more.
+const ORDER_FARTHER: f32 = 3.0;
+const ORDER_SLACK: f32 = 1.0;
+
 /// Other movements kept beside the camera's, those most of the scene's things share.
 const OTHER_MOTIONS: usize = 4;
 
@@ -297,8 +302,10 @@ fn key(d: &Draw, with_texture: bool) -> Key {
 /// drift they share. Two are a pair when each is the other's nearest after that movement. So a
 /// particle born this frame is not paired with one that died next to it (it is nearer its own
 /// successor). Where several are as near (one model drawn in several passes, particles born at
-/// one spot), the one in the same place in the order is taken. `in_view` says which draws of `a`
-/// the movements apply to.
+/// one spot), the one in the same place in the order is taken. Models are drawn in the same order
+/// each frame: as many as before, and none of them much further from the one in its place in the
+/// order than from the nearest, are paired in order, or of a few alike that chase each other one
+/// would take an arm from its neighbour. `in_view` says which draws of `a` the movements apply to.
 fn pair_instances(
     a: &Frame,
     b: &Frame,
@@ -360,8 +367,22 @@ fn pair_instances(
             }
         }
     }
+    let models = bs.len() > 1 && as_.len() == bs.len() && draw(b, bs[0]).is_some_and(|d| d.source != 0);
+    if models && (0..bs.len()).all(|n| in_order(&from, &to, n)) {
+        pairs.extend(as_.iter().copied().zip(bs.iter().copied()));
+        return motion;
+    }
     mutual(&from, &to, bs.len(), |k, n| pairs.push((as_[k], bs[n])));
     motion
+}
+
+/// Whether instance `n` of `to` may well be the `n`-th of `from`: it is not much further from that
+/// than from the nearest. Where things stand still the nearest is right there, and any other is
+/// much further.
+fn in_order(from: &Places, to: &Places, n: usize) -> bool {
+    let (Some(p), Some(same)) = (to.place(n), from.place(n)) else { return false };
+    let Some(nearest) = from.nearest(p, n).and_then(|k| from.place(k)) else { return false };
+    p.apart(&same).sqrt() <= ORDER_FARTHER * p.apart(&nearest).sqrt() + ORDER_SLACK
 }
 
 /// Calls `pair` with each two instances (of `from`, of `to`) that are each other's nearest.
@@ -1382,6 +1403,24 @@ mod tests {
         // Half way, the camera is at 60, so the spark is 40 to the side and not 100 - 120.
         let spark = *places_at(&p, &a, &b, 0.5).last().unwrap();
         assert!(near(spark, [40.0, 0.0, -300.0]), "{spark:?}");
+    }
+
+    #[test]
+    fn alike_models_that_chase_each_other_keep_their_own_parts() {
+        // Three alike in a row, each of a body and an arm, go 70 on towards the next, which was
+        // 100 away: the next one's place is the nearest, but each is drawn where it was in the order.
+        let gang = |x: f32| -> Vec<(u32, u64, [f32; 2])> {
+            let one = |n: usize| [(0x600, 1, [x + 100.0 * n as f32, -700.0]), (0x640, 1, [x + 100.0 * n as f32 + 12.0, -700.0])];
+            scenery().into_iter().chain((0..3).flat_map(one)).collect()
+        };
+        let view = camera(0.0, 0.0, 0.0);
+        let (a, b) = (seen(&view, &gang(0.0)), seen(&view, &gang(70.0)));
+        let p = Pairing::new(&a, &b, None);
+        let starts = places_at(&p, &a, &b, 0.0);
+        for (n, start) in starts[20..].iter().enumerate() {
+            let was = 100.0 * (n / 2) as f32 + 12.0 * (n % 2) as f32;
+            assert!((start[0] - was).abs() < 0.1, "{n}: {start:?}");
+        }
     }
 
     #[test]

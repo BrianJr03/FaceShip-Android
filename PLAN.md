@@ -194,7 +194,10 @@ port widens the game by changing that one number rather than every projection:
     primitive type and first texture; several instances of one source pair with their mutual
     nearest neighbour by position once the camera's movement is taken out. So what stands still
     (a field of flowers, coins, shadows) is matched exactly, however fast the camera goes, and
-    particles that are born and die keep their own partners. What is left over is matched
+    particles that are born and die keep their own partners. Models alike, as many as the frame
+    before and none much further from the one in its place in the order than from the nearest,
+    are paired in order: a few enemies close together swapped arms and heads otherwise, and were
+    drawn torn between frames. What is left over is matched
     again without the texture, for animated ones.
   - Not everything moves as most of the scene does. The four movements that the next most things
     share are kept too, and a group of like draws goes with the one that leaves it nearest to
