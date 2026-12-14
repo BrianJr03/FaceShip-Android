@@ -482,7 +482,9 @@ overrides.
   (the render target is made again), anisotropic and texture filtering (the samplers are made
   again, `Renderer::set_quality`; forced linear filtering applies to the textures a draw shows as
   pictures, while framebuffer copies and the textures read as data, indirect offsets and depth,
-  keep the game's own filtering, which its blurs, glows and warps are made with), HUD placement (the layout hooks read it every frame),
+  keep the game's own filtering, which its blurs, glows and warps are made with; a copy the game
+  reads back from memory in another format becomes an ordinary texture and is filtered like one,
+  which nothing in the game has been seen to do), HUD placement (the layout hooks read it every frame),
   master volume (ramped over about 10 ms), music and effects volume (the game's own sound
   system applies them to its music and to its effects, there within about 100 ms), the sound
   output device (opened on a thread of its own while the old one plays on), every control

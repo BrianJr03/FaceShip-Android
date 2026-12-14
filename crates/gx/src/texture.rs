@@ -352,6 +352,12 @@ pub struct TextureCache {
     hd_pack: Option<Arc<HashSet<u64>>>,
     /// Pictures that stand in for some textures, when there are any.
     replacements: Option<Arc<dyn Replacements>>,
+    /// The frame being made and the replacements' generation as its first texture found it.
+    /// They change from another thread at any moment (a controller picked up, a binding
+    /// changed); a frame takes them as they were when it began, so a texture that earlier draws
+    /// of the frame already use is never let go under them: the renderer lets a frame's
+    /// evictions go before it draws any of the frame.
+    seen: Option<(u64, Option<u64>)>,
 }
 
 /// Decodes every level of a texture, back to back, and finds which channels are painted.
@@ -428,7 +434,14 @@ impl TextureCache {
         evictions: &mut Vec<u64>,
     ) -> u64 {
         let replacements = self.replacements.clone();
-        let generation = replacements.as_ref().map(|r| r.generation());
+        let generation = match self.seen {
+            Some((seen, generation)) if seen == frame => generation,
+            _ => {
+                let generation = replacements.as_ref().map(|r| r.generation());
+                self.seen = Some((frame, generation));
+                generation
+            }
+        };
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = frame;
             // A repainted texture is made again when what it should show has changed, and any
@@ -665,31 +678,37 @@ mod tests {
         cache.set_hd_pack(Some(Arc::new(HashSet::from([content]))));
         let (mut up, mut ev) = (Vec::new(), Vec::new());
         // Uploaded before the replacements were ready, the texture is the game's own; once they
-        // are, it is made again.
+        // are, it is made again, from the next frame: the frame that already draws with it
+        // keeps it.
         let early = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
         assert!(up[0].rgba.iter().all(|&b| b == 1));
         painter.generation.store(7, std::sync::atomic::Ordering::Relaxed);
-        let exact = cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev);
+        assert_eq!(cache.resolve(key, &data, &[], false, 1, &mut up, &mut ev), early);
+        assert_eq!((up.len(), ev.len()), (1, 0), "nothing a draw of this frame uses is let go");
+        let exact = cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev);
         assert_ne!(exact, early);
         assert_eq!(std::mem::take(&mut ev), vec![early]);
         up.remove(0);
-        let hd = cache.resolve(key, &data, &[], true, 1, &mut up, &mut ev);
-        let untouched = cache.resolve(other, &plain, &[], false, 1, &mut up, &mut ev);
+        let hd = cache.resolve(key, &data, &[], true, 2, &mut up, &mut ev);
+        let untouched = cache.resolve(other, &plain, &[], false, 2, &mut up, &mut ev);
         assert_eq!(up.len(), 3);
         assert!(up[0].rgba.iter().all(|&b| b == 7) && up[1].rgba.iter().all(|&b| b == 7));
         assert_eq!((up[0].hd, up[1].hd), (None, Some(content)));
         assert!(up[2].rgba.iter().all(|&b| b == 9), "another texture is left as the game made it");
         // Nothing changed: the same ids, nothing uploaded.
-        assert_eq!(cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev), exact);
-        assert_eq!(cache.resolve(key, &data, &[], true, 2, &mut up, &mut ev), hd);
+        assert_eq!(cache.resolve(key, &data, &[], false, 3, &mut up, &mut ev), exact);
+        assert_eq!(cache.resolve(key, &data, &[], true, 3, &mut up, &mut ev), hd);
         assert_eq!((up.len(), ev.len()), (3, 0));
-        // The picture changes: the texture is made again, in the same frame it is asked for.
+        // The picture changes while a frame is being made: that frame keeps what it has, and the
+        // next makes the texture again.
         painter.generation.store(8, std::sync::atomic::Ordering::Relaxed);
-        let again = cache.resolve(key, &data, &[], false, 2, &mut up, &mut ev);
+        assert_eq!(cache.resolve(key, &data, &[], false, 3, &mut up, &mut ev), exact);
+        assert_eq!((up.len(), ev.len()), (3, 0));
+        let again = cache.resolve(key, &data, &[], false, 4, &mut up, &mut ev);
         assert_ne!(again, exact);
         assert_eq!(ev, vec![exact, hd]);
         assert!(up[3].rgba.iter().all(|&b| b == 8));
-        assert_eq!(cache.resolve(other, &plain, &[], false, 2, &mut up, &mut ev), untouched);
+        assert_eq!(cache.resolve(other, &plain, &[], false, 4, &mut up, &mut ev), untouched);
         assert_eq!(up.len(), 4);
         // Without replacements the texture is the game's own.
         let mut plain_cache = TextureCache::default();
