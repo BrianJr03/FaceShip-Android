@@ -482,7 +482,8 @@ and 25 because they were small; all of them have copies now.
   from the copy's size, see *Texture packs and texture dumping*), so the game's own LOD bias and clamps keep their
   meaning. Indirect-texture maps and textures read as depth always use the exact original, and so
   does a draw that reads a texture without smoothing, texel by texel: the wall of lights behind the
-  bosses' tower has one for the colour of each light, and its copy put several colours in each. GPUs
+  bosses' tower has one for the colour of each light, and its copy put several colours in each (a
+  picture of the player's own pack is shown there all the same). GPUs
   without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
   try, and `SB4_TEX_LOG=<file>` lists every texture the game binds with its key and whether it
   is shown as a picture or read as numbers (with `SB4_TEX_LOG_BYTES=<folder>` beside it, the raw

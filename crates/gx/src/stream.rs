@@ -16,7 +16,7 @@ use crate::frame::{
 use crate::geometry::{GeometryCache, Kept, layout_words};
 use crate::hash::FastMap;
 use crate::record::{Read, Recorder, Recording};
-use crate::texture::{self, TextureCache, TextureKey};
+use crate::texture::{self, Copies, TextureCache, TextureKey};
 use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive, primitive_topology, coordinates_within_one};
 use sb4_runtime::Mem;
 use std::sync::Arc;
@@ -996,17 +996,20 @@ impl CommandStream {
         (0..indirect.min(4)).fold(0, |used, i| used | 1 << ((self.bp[bp::IND_ORDER] >> (6 * i)) & 7))
     }
 
-    /// The texture in unit `map`; with `hd`, the HD pack's copy where it has one. A texture read
-    /// without smoothing is never replaced: its texels are meant one by one (a wall of lights has
-    /// one for the colour of each light), and a copy has others in between.
-    fn bind_texture(&mut self, map: usize, mem: Mem, hd: bool) -> TextureBinding {
+    /// The texture in unit `map`; as a `picture`, what a texture pack has for it.
+    fn bind_texture(&mut self, map: usize, mem: Mem, picture: bool) -> TextureBinding {
         let (bank, unit) = if map < 4 { (0x80, map) } else { (0xA0, map - 4) };
         let mode0 = self.bp[bank + unit];
         let mode1 = self.bp[bank + 4 + unit];
         let image0 = self.bp[bank + 8 + unit];
         let image3 = self.bp[bank + 0x14 + unit];
         let tlut = self.bp[bank + 0x18 + unit];
-        let hd = hd && mode0 >> 4 & 1 != 0;
+        let smoothed = mode0 >> 4 & 1 != 0;
+        let copies = match (picture, smoothed) {
+            (false, _) => Copies::None,
+            (true, false) => Copies::Players,
+            (true, true) => Copies::All,
+        };
 
         let width = (image0 & 0x3FF) + 1;
         let height = (image0 >> 10 & 0x3FF) + 1;
@@ -1042,7 +1045,7 @@ impl CommandStream {
             (&[][..], 0)
         };
         let key = TextureKey { address, width, height, format: fmt, levels, mipmapped: (mode0 >> 5) & 3 != 0, tlut: tlut_key };
-        let id = self.textures.resolve(key, data, palette, hd, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
+        let id = self.textures.resolve(key, data, palette, copies, self.frame_number + 1, &mut self.frame.uploads, &mut self.frame.evictions);
         binding(id)
     }
 
