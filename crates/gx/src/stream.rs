@@ -986,7 +986,9 @@ impl CommandStream {
         (0..indirect.min(4)).fold(0, |used, i| used | 1 << ((self.bp[bp::IND_ORDER] >> (6 * i)) & 7))
     }
 
-    /// The texture in unit `map`; with `hd`, the HD pack's copy where it has one.
+    /// The texture in unit `map`; with `hd`, the HD pack's copy where it has one. A texture read
+    /// without smoothing is never replaced: its texels are meant one by one (a wall of lights has
+    /// one for the colour of each light), and a copy has others in between.
     fn bind_texture(&mut self, map: usize, mem: Mem, hd: bool) -> TextureBinding {
         let (bank, unit) = if map < 4 { (0x80, map) } else { (0xA0, map - 4) };
         let mode0 = self.bp[bank + unit];
@@ -994,6 +996,7 @@ impl CommandStream {
         let image0 = self.bp[bank + 8 + unit];
         let image3 = self.bp[bank + 0x14 + unit];
         let tlut = self.bp[bank + 0x18 + unit];
+        let hd = hd && mode0 >> 4 & 1 != 0;
 
         let width = (image0 & 0x3FF) + 1;
         let height = (image0 >> 10 & 0x3FF) + 1;
@@ -2189,6 +2192,25 @@ mod tests {
         assert_eq!(bound[1], second.id);
         assert_ne!(bound[2], second.id);
         assert_eq!(gx.frame.evictions, vec![first.id, second.id]);
+    }
+
+    #[test]
+    fn a_texture_read_without_smoothing_keeps_its_own_texels() {
+        let mem = Mem::new();
+        let key = sb4_hd::texture_key(texture::format::I8, 8, 4, &[0; 32], None);
+        let copies = |mode: u32| {
+            let mut gx = CommandStream::new();
+            gx.set_hd_pack(Some(Arc::new(std::collections::HashSet::from([key]))));
+            let frames = collect(&mut gx);
+            let mut s = load_bp(0x80, mode);
+            s.extend(textured_triangle(0x0010_0000, texture::format::I8, 8, 4));
+            s.extend(show());
+            gx.write(&s, mem, &mut Vec::new());
+            let frames = frames.lock().unwrap();
+            frames[0].uploads.iter().map(|u| u.hd).collect::<Vec<_>>()
+        };
+        assert_eq!(copies(1 << 4 | 4 << 5), [Some(key)]);
+        assert_eq!(copies(0), [None]);
     }
 
     #[test]

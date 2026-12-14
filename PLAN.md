@@ -442,7 +442,9 @@ archives), 3,412 distinct ones, 58.3 million texels.
   sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
   meaning. Indirect-texture maps and textures read as depth always use the exact original, and textures with
   painted mip levels (see *Painted mip levels*) get no HD copy, so their levels keep the console's
-  distances. GPUs
+  distances. Nor does a texture where the game reads it without smoothing, texel by texel: the wall
+  of lights behind the bosses' tower has one for the colour of each light, and its copy put several
+  colours in each. GPUs
   without BC7 get the copies decoded to RGBA8.
 - **In the launcher**: every game picture and font sheet it draws takes its copy from the same
   pack, uploaded at 4x and 2x beside the original; with no mipmaps in egui, each draw picks the
