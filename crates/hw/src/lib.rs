@@ -257,6 +257,14 @@ pub fn trace_frames(frames: std::ops::RangeInclusive<u64>) {
     machine().bus.graphics.lock().unwrap().stream.set_trace(frames);
 }
 
+/// Development aid: draws a frame recorded with `SB4_RECORD` (see [`gx::record`]), as if the game
+/// had just sent it.
+pub fn play_recording(recording: &gx::record::Recording) {
+    let m = machine();
+    let mem = m.mem;
+    m.bus.graphics.lock().unwrap().stream.play(recording, mem);
+}
+
 /// Runs the guest from `entry` on the calling host thread, which becomes the guest's first
 /// thread. Returns if the entry point returns.
 pub fn run_main_thread(entry: u32) {

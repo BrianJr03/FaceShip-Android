@@ -15,6 +15,7 @@ use crate::frame::{
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
 use crate::hash::FastMap;
+use crate::record::{Read, Recorder, Recording};
 use crate::texture::{self, TextureCache, TextureKey};
 use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive, primitive_topology, coordinates_within_one};
 use sb4_runtime::Mem;
@@ -219,6 +220,8 @@ pub struct CommandStream {
     /// Development aid (`SB4_GX_CENSUS=1`): the less common things seen so far, each printed
     /// the first time (see [`CommandStream::census`]).
     census: Option<crate::hash::FastSet<(u8, u64, u64)>>,
+    /// Development aid: frames written to files (see [`crate::record`]).
+    recorder: Option<Box<Recorder>>,
 }
 
 /// A run of draw commands in a display list: draws, and no-ops between them, of one topology.
@@ -341,7 +344,61 @@ impl CommandStream {
             decoded: Default::default(),
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| std::time::Duration::ZERO),
             census: std::env::var_os("SB4_GX_CENSUS").is_some_and(|v| v != "0").then(Default::default),
+            recorder: Recorder::from_environment(),
         }
+    }
+
+    /// The frame being written to a file, if one is.
+    fn recording(&mut self) -> Option<&mut Recording> {
+        self.recorder.as_mut()?.now.as_mut().map(|(_, recording)| recording)
+    }
+
+    /// Notes memory the command about to run reads, if the frame is written to a file.
+    fn note(&mut self, kind: Read, address: u32, data: &[u8]) {
+        if let Some(recording) = self.recording() {
+            recording.note(kind, address, data);
+        }
+    }
+
+    /// A picture was shown: the frame that was written to a file is whole, and the next may be
+    /// one to write, from the registers as they are.
+    fn turn_recording(&mut self) {
+        let Some(mut recorder) = self.recorder.take() else { return };
+        recorder.finish();
+        if recorder.wants(self.shown + 1) {
+            let mut recording = Recording::new(&self.bp, &self.cp, &self.xf, &self.tmem);
+            // The colour registers share their addresses with the constants, and are read in two
+            // halves: they are set again at the start.
+            for (bank, konst) in [(&self.tev_colors, 0), (&self.tev_konst, 1u32 << 23)] {
+                for (n, c) in bank.iter().enumerate() {
+                    let half = |low: i32, high: i32| konst | (low as u32 & 0x7FF) | (high as u32 & 0x7FF) << 12;
+                    for (register, value) in [(0xE0 + 2 * n, half(c[0], c[3])), (0xE1 + 2 * n, half(c[2], c[1]))] {
+                        let word = (register as u32) << 24 | value;
+                        recording.command(&[op::LOAD_BP, (word >> 24) as u8, (word >> 16) as u8, (word >> 8) as u8, word as u8]);
+                    }
+                }
+            }
+            recorder.now = Some((self.shown + 1, recording));
+        }
+        self.recorder = Some(recorder);
+    }
+
+    /// Plays a recorded frame, as if the game had just sent it.
+    pub fn play(&mut self, recording: &Recording, mem: Mem) {
+        (self.cp, self.bp) = (std::array::from_fn(|i| recording.cp[i]), std::array::from_fn(|i| recording.bp[i]));
+        self.xf[..0x1058].copy_from_slice(&recording.xf);
+        self.tmem.copy_from_slice(&recording.tmem);
+        (self.dirty, self.loaders, self.bound, self.bp_mask) = (ALL_BLOCKS, Default::default(), None, 0xFF_FFFF);
+        let mut done = 0;
+        let mut markers = Vec::new();
+        for update in &recording.updates {
+            self.write(&recording.commands[done..update.at as usize], mem, &mut markers);
+            done = update.at as usize;
+            if Mem::is_ram(update.address, update.data.len() as u32) {
+                mem.write_bytes(update.address, &update.data);
+            }
+        }
+        self.write(&recording.commands[done..], mem, &mut markers);
     }
 
     /// Development aid (`SB4_GX_CENSUS=1`): prints `what` the first time `key` is seen, so that
@@ -658,7 +715,8 @@ impl CommandStream {
                 at += len;
                 continue;
             }
-            if !top_level && matches!(rest[0], op::DRAW_FIRST..=op::DRAW_LAST) && self.sink.is_some() && self.geometry_on && !self.tracing() {
+            let whole = self.tracing() || self.recorder.as_ref().is_some_and(|r| r.now.is_some());
+            if !top_level && matches!(rest[0], op::DRAW_FIRST..=op::DRAW_LAST) && self.sink.is_some() && self.geometry_on && !whole {
                 at += self.draw_run(rest, at, mem);
                 continue;
             }
@@ -679,6 +737,20 @@ impl CommandStream {
     }
 
     fn execute(&mut self, cmd: &[u8], mem: Mem, markers: &mut Vec<Marker>, top_level: bool) {
+        let shown = self.shown;
+        self.execute_now(cmd, mem, markers, top_level);
+        // What a called list holds was recorded as it ran.
+        if self.recorder.is_some() && cmd[0] != op::CALL_LIST {
+            if let Some(recording) = self.recording() {
+                recording.command(cmd);
+            }
+            if self.shown != shown {
+                self.turn_recording();
+            }
+        }
+    }
+
+    fn execute_now(&mut self, cmd: &[u8], mem: Mem, markers: &mut Vec<Marker>, top_level: bool) {
         match cmd[0] {
             op::LOAD_CP => {
                 let (register, value) = (cmd[1] as usize, be32(&cmd[2..]));
@@ -701,6 +773,7 @@ impl CommandStream {
                 let (index, count, base) = (word >> 16, ((word >> 12) & 0xF) as usize + 1, (word & 0xFFF) as usize);
                 let src = (self.cp[0xA0 + array] & 0x3FFF_FFFF).wrapping_add(index * (self.cp[0xB0 + array] & 0xFF));
                 if let Some(bytes) = mem.bytes(src, 4 * count as u32) {
+                    self.note(Read::Matrix, src, bytes);
                     self.write_xf(base, count, |i| be32(&bytes[4 * i..]));
                 }
             }
@@ -783,6 +856,7 @@ impl CommandStream {
                 let dst = ((value & 0x3FF) << 9) as usize;
                 let len = ((value >> 10) & 0x7FF) * 32;
                 if let Some(bytes) = mem.bytes(src, len) {
+                    self.note(Read::Palette, src, bytes);
                     let end = (dst + bytes.len()).min(self.tmem.len());
                     if dst < end {
                         self.tmem[dst..end].copy_from_slice(&bytes[..end - dst]);
@@ -926,6 +1000,7 @@ impl CommandStream {
         if self.copies_to_ram != CopiesToRam::Never {
             self.settle_copies(address, size, (fmt, width, height, levels), mem);
         }
+        self.note(Read::Texture, address, data);
 
         let (palette, tlut_key) = if texture::is_paletted(fmt) {
             let offset = ((tlut & 0x3FF) << 9) as usize;
@@ -1055,7 +1130,15 @@ impl CommandStream {
         self.loader(vat);
         let base = (self.frame.vertices.len() / VERTEX_SIZE) as u32;
         let loader = self.loaders[vat].as_ref().unwrap();
-        loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices, &mut Footprint::default());
+        let mut footprint = Footprint::default();
+        loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices, &mut footprint);
+        if self.recorder.is_some() {
+            for (_, from, to) in footprint.used() {
+                if let Some(bytes) = mem.bytes(from, to.wrapping_sub(from)) {
+                    self.note(Read::Vertices, from, bytes);
+                }
+            }
+        }
         let first_index = self.frame.indices.len() as u32;
         let topology = primitive((opcode >> 3) & 7, base, count as u32, &mut self.frame.vertices, &mut self.frame.indices);
         let index_count = self.frame.indices.len() as u32 - first_index;

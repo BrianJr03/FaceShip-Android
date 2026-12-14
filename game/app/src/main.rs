@@ -33,6 +33,8 @@ struct Options {
     verbosity: u32,
     /// Run without a window: draws are parsed but not rendered.
     headless: bool,
+    /// `--replay`: instead of running the game, draw the frames recorded in this folder (or file).
+    replay: Option<PathBuf>,
     /// `--mute`: play no sound. Runs without a window or with scripted presses or pointing are silent too,
     /// unless `--sound` asks for sound in a scripted run.
     mute: bool,
@@ -102,6 +104,7 @@ fn parse_options() -> Result<Options, String> {
         timeout: None,
         verbosity: 1,
         headless: false,
+        replay: None,
         mute: false,
         sound: false,
         dump_audio: None,
@@ -155,6 +158,7 @@ fn parse_options() -> Result<Options, String> {
             "--point" => options.points.push(parse_point(&value()?)?),
             "--stick" => options.sticks.push(parse_stick(&value()?)?),
             "--headless" => options.headless = true,
+            "--replay" => options.replay = Some(PathBuf::from(value()?)),
             "--mute" => options.mute = true,
             "--sound" => options.sound = true,
             "--dump-audio" => options.dump_audio = Some(PathBuf::from(value()?)),
@@ -289,6 +293,35 @@ fn parse_hold(text: &str) -> Result<Hold, String> {
     let (name, frames) = what.split_once(':').ok_or_else(bad)?;
     let bits = parse_button(name).filter(|&bits| bits != SPIN).ok_or_else(bad)?;
     Ok(Hold { bits, at, frames: frames.parse().map_err(|_| bad())? })
+}
+
+/// `--replay`: draws each frame recorded in `from` (see [`sb4_hw::gx::record`]) a few times over, the
+/// last time as it was: the copies of the picture it reads before it makes them are then there.
+/// Frame dumps number them: the n-th file's pictures are up to `REPLAYS` times n, and the names are
+/// printed with the numbers.
+fn replay(from: &Path) {
+    const REPLAYS: u64 = 4;
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(from) {
+        Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "dff")).collect(),
+        Err(_) => vec![from.to_path_buf()],
+    };
+    files.sort();
+    let mut picture = 0;
+    for file in &files {
+        let Some(recording) = std::fs::read(file).ok().and_then(|bytes| sb4_hw::gx::record::Recording::load(&bytes)) else {
+            eprintln!("[replay] {} is not a recorded frame", file.display());
+            continue;
+        };
+        for _ in 0..REPLAYS {
+            sb4_hw::play_recording(&recording);
+            // No faster than they are drawn.
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        picture += REPLAYS;
+        eprintln!("[replay] {picture:06} {}", file.display());
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    sb4_render::exit(0);
 }
 
 /// `<x>,<y>,<z>@f<frame>`: Mario is put at that place in the level when that frame is shown.
@@ -976,7 +1009,9 @@ fn main() -> ExitCode {
             Ok((display, mut sink)) => {
                 // The game's button pictures become those of the controller in use.
                 let pack = hd_pack.as_ref().map(|(dir, _)| dir.clone());
-                sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(disc.join("files"), pack)));
+                if options.replay.is_none() {
+                    sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(disc.join("files"), pack)));
+                }
                 if let Some((_, keys)) = hd_pack {
                     sb4_hw::set_hd_pack(Some(keys));
                 }
@@ -1000,6 +1035,15 @@ fn main() -> ExitCode {
     // The game reads its layout width while it starts, so this comes before it runs.
     let aspect = display.as_ref().map_or(fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT), |d| d.aspect());
     widescreen::configure(&mem, aspect, settings.display.hud == sb4_settings::HudPlacement::Edges);
+
+    if let (Some(recordings), true) = (&options.replay, display.is_some()) {
+        let recordings = recordings.clone();
+        std::thread::spawn(move || replay(&recordings));
+        if let Some(display) = display {
+            display.run();
+        }
+        return ExitCode::SUCCESS;
+    }
 
     let entry = dol.entry;
     let guest = std::thread::Builder::new()
