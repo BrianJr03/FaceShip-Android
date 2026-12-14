@@ -1,4 +1,4 @@
-//! The launcher's screens: Home, Game Files, Settings and Music. Each is laid out the same way:
+//! The launcher's screens: Home, Game Files, Settings, Music and Updates. Each is laid out the same way:
 //! the game's logo at the top left with the launcher's name under it, a big menu down the left,
 //! a framed panel on the right, and the version and button hints along the bottom.
 //!
@@ -38,6 +38,7 @@ impl State {
             || self.modal.is_some()
             || self.capture.is_some()
             || self.dialog.is_some()
+            || self.update_question_up()
         {
             NavInput::default()
         } else {
@@ -59,6 +60,7 @@ impl State {
                 Screen::Files => self.draw_files(ui, cx, &l, nav),
                 Screen::Settings => self.draw_settings(ui, cx, &l, nav),
                 Screen::Music => self.draw_music(ui, cx, &l, nav),
+                Screen::Updates => self.draw_updates(ui, cx, &l, nav),
             }
         }
         self.draw_footer(ui, cx, &l);
@@ -159,7 +161,7 @@ impl State {
     }
 
     /// The big menu of the screen that is up, at the layout's menu column.
-    fn screen_menu(
+    pub(crate) fn screen_menu(
         &mut self,
         ui: &Ui,
         cx: &Cx,
@@ -208,7 +210,7 @@ impl State {
     }
 
     /// A scrolling area inside `rect` whose rows the keys can move through.
-    fn scrolled_rows(
+    pub(crate) fn scrolled_rows(
         &mut self,
         ui: &mut Ui,
         cx: &Cx,
@@ -232,12 +234,13 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_home(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const QUIT: usize = 4;
+        const QUIT: usize = 5;
         let items = [
             MenuItem::new("Play").silent(),
             MenuItem::new("Game Files"),
             MenuItem::new("Settings"),
             MenuItem::new("Music"),
+            MenuItem::new("Check for Updates"),
             MenuItem::new("Quit").back(),
         ];
         // Back moves to Quit; Back on Quit quits.
@@ -254,6 +257,7 @@ impl State {
             Some(1) => self.go(Screen::Files, cx.time),
             Some(2) => self.go(Screen::Settings, cx.time),
             Some(3) => self.go(Screen::Music, cx.time),
+            Some(4) => self.go(Screen::Updates, cx.time),
             Some(QUIT) => self.want_quit = true,
             _ => {}
         }
@@ -302,6 +306,9 @@ impl State {
         }
         if self.look_loading {
             lines.push((color::PLATE_TEXT, "Reading your game files...".to_string()));
+        }
+        if let Some((problem, text)) = self.updates.home_line(cx.time) {
+            lines.push((if problem { color::ORANGE_DEEP } else { color::PLATE_TEXT }, text));
         }
         if !self.settings.launcher.mute_music
             && let Some(track) = self.now_playing(cx)

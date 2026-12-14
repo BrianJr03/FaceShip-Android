@@ -20,6 +20,8 @@ pub enum Screen {
     Settings,
     /// The game's music to play in the launcher.
     Music,
+    /// Checking GitHub for a new version, and installing it.
+    Updates,
 }
 
 impl Screen {
@@ -33,6 +35,7 @@ impl Screen {
             "home" | "title" | "main" => (Screen::Home, None),
             "game" | "files" | "game-files" => (Screen::Files, None),
             "music" | "jukebox" => (Screen::Music, None),
+            "updates" | "update" => (Screen::Updates, None),
             "settings" => (Screen::Settings, None),
             other => (Screen::Settings, Some(Tab::from_name(other)?)),
         })
@@ -141,7 +144,9 @@ pub struct State {
     /// The world sky behind the screens.
     pub sky: Sky,
     /// The menu cursor of each screen.
-    pub cursors: [usize; 4],
+    pub cursors: [usize; 5],
+    /// Checking for and installing new versions.
+    pub updates: crate::updates::Updates,
     pub focus: Focus,
     /// The panel row the keyboard or gamepad is on, and how many rows the panel had last frame.
     pub row: usize,
@@ -247,6 +252,7 @@ impl State {
             .unwrap_or_else(|| PathBuf::from("."));
         let game_exe = find_game_exe(&exe_dir);
         let disk_modified = modified(&settings_path);
+        let updates = crate::updates::Updates::new(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
             saved: settings.clone(),
@@ -260,7 +266,8 @@ impl State {
                 to: 0,
                 since: -SKY_FADE,
             },
-            cursors: [0; 4],
+            cursors: [0; 5],
+            updates,
             focus: Focus::Menu,
             row: 0,
             row_count: 0,
@@ -786,6 +793,7 @@ mod tests {
         assert_eq!(Screen::from_name("game"), Some((Screen::Files, None)));
         assert_eq!(Screen::from_name("Music"), Some((Screen::Music, None)));
         assert_eq!(Screen::from_name("title"), Some((Screen::Home, None)));
+        assert_eq!(Screen::from_name("Updates"), Some((Screen::Updates, None)));
         assert_eq!(
             Screen::from_name("controls"),
             Some((Screen::Settings, Some(Tab::Controls)))

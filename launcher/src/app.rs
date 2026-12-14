@@ -45,6 +45,9 @@ pub struct Options {
     pub press_play: bool,
     /// Show the screen the game's run has, with no game started (for screenshots).
     pub pretend_running: bool,
+    /// Show the Updates screen as it is in this state: uptodate, norelease, available, changes,
+    /// checking, updating, done, failed, offline, signin, interrupted, notcheckout (for screenshots).
+    pub pretend_update: Option<String>,
     /// Open the drop-down list with this name once the window is up.
     pub open_list: Option<String>,
     /// Window size in points.
@@ -160,6 +163,12 @@ pub fn run(options: Options) -> Result<(), String> {
         .unwrap_or_else(Settings::default_path);
     let first_run = !settings_path.exists();
     let mut state = State::new(settings_path);
+    if options.screenshot.is_none()
+        && let Ok(checkout) = &state.updates.checkout
+    {
+        // Programs an update left aside are put right before anything else.
+        crate::updates::update::settle_at_start(checkout, &state.updates.files);
+    }
     if first_run {
         // Start from the primary monitor's own resolution rather than a guess.
         state.use_desktop_resolution();
@@ -248,6 +257,9 @@ impl LauncherApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         round_window(cc);
         state.game_running = options.pretend_running;
+        if let Some(name) = &options.pretend_update {
+            crate::updates::pretend(&mut state.updates, name);
+        }
         if let Some((screen, tab)) = options.page {
             state.screen = screen;
             if let Some(tab) = tab {
@@ -413,6 +425,8 @@ impl LauncherApp {
             }
         }
         self.state.poll_dialog();
+        let busy = ctx.input(|i| i.pointer.any_down());
+        self.state.tick_updates(now, self.options.screenshot.is_some() || self.options.pretend_update.is_some(), busy);
 
         // Files can appear or vanish while the launcher is open; look again now and then.
         if now >= self.next_check {
@@ -484,6 +498,33 @@ impl LauncherApp {
             }
             Err(e) => self.state.show_modal(
                 "Couldn't start the game",
+                vec![e.to_string(), format!("Program: {}", exe.display())],
+            ),
+        }
+    }
+
+    /// Starts the launcher again, with the arguments it was started with, and ends this one: the
+    /// program on disk is the new one after an update.
+    fn restart(&mut self, now: f64) {
+        if self.child.is_some() {
+            self.state.show_toast("Close the game first, then restart the launcher.", now);
+            return;
+        }
+        // What is being changed is kept for the next one.
+        let _ = self.state.save();
+        let exe = self.state.updates.exe.clone();
+        let mut command = Command::new(&exe);
+        command.args(std::env::args_os().skip(1));
+        if let Some(dir) = exe.parent() {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(_) => {
+                self.state.updates.quit_confirmed = true;
+                self.state.want_quit = true;
+            }
+            Err(e) => self.state.show_modal(
+                "Couldn't restart the launcher",
                 vec![e.to_string(), format!("Program: {}", exe.display())],
             ),
         }
@@ -937,6 +978,7 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
 
 fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     draw_popup(state, ctx, cx);
+    state.draw_update_overlays(ctx, cx);
 
     // "Press a key or button" prompt.
     sb4_look::settings::draw_capture(&mut state.capture, ctx, cx, below_title(ctx, cx));
@@ -1066,8 +1108,25 @@ impl eframe::App for LauncherApp {
         if std::mem::take(&mut self.state.want_show_game) {
             self.show_game(now);
         }
+        if std::mem::take(&mut self.state.updates.want_restart) {
+            self.restart(now);
+        }
+        // Closing while an update runs asks first, however it was asked for.
+        let scripted = self.options.screenshot.is_some();
+        if !scripted && ctx.input(|i| i.viewport().close_requested()) && !self.state.may_quit() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         if self.state.want_quit {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if scripted || self.state.may_quit() {
+                // An update closed on purpose leaves no lock behind, so that the next start
+                // offers to go on or go back at once.
+                if self.state.updates.updating() {
+                    let _ = std::fs::remove_file(&self.state.updates.files.lock);
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                self.state.want_quit = false;
+            }
         }
         self.handle_screenshot(ctx);
     }
