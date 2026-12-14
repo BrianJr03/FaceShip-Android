@@ -461,11 +461,14 @@ and 25 because they were small; all of them have copies now.
   copies) a game frame, less in one that has textures and models of its own to put in place, so
   loading never stalls a frame and a texture shows its original until its copy is ready (the
   copies of a whole level take a few tenths of a second to come in). One copy always goes in. The
-  sampler's LOD range is moved down two levels, so the game's own LOD bias and clamps keep their
+  sampler's LOD range is moved down by the levels the copy adds (two for the pack's 4x; worked out
+  from the copy's size, see *Texture packs and texture dumping*), so the game's own LOD bias and clamps keep their
   meaning. Indirect-texture maps and textures read as depth always use the exact original. GPUs
   without BC7 get the copies decoded to RGBA8. `SB4_HD_PACK=<folder>` names another pack to
   try, and `SB4_TEX_LOG=<file>` lists every texture the game binds with its key and whether it
-  is shown as a picture or read as numbers.
+  is shown as a picture or read as numbers (with `SB4_TEX_LOG_BYTES=<folder>` beside it, the raw
+  bytes of each one's largest level too, for `sb4-hd-pack find`: a development aid for the
+  builder, not the texture dump of *Texture packs and texture dumping*, which writes pictures).
 - **In the launcher**: every game picture and font sheet it draws takes its copy from the same
   pack, uploaded at 4x and 2x beside the original; with no mipmaps in egui, each draw picks the
   sharpest one that is not shrunk by more than half again. It follows the HD textures switch as
@@ -490,6 +493,95 @@ and 25 because they were small; all of them have copies now.
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
   copy beside its original; `find` says which game file holds given bytes.
 
+## Texture packs and texture dumping
+
+Beside the pack it builds, the game shows a texture pack made by other people, and writes its
+own textures out for people who make one. Both use the Dolphin emulator's format, taken from
+Dolphin's source (`VideoCommon/TextureInfo.cpp`, `HiresTextures.cpp`,
+`Assets/TextureAssetUtils.cpp`, `Assets/CustomTextureData.cpp`, `TextureUtils.cpp`), so a pack
+made for the game in Dolphin works here and a dump made here suits a pack for Dolphin.
+
+- **Names** (`crates/hd/src/dolphin.rs`): `tex1_<width>x<height>[_m]_<texture hash>[_<palette
+  hash>]_<format>`. `_m` is there when the game samples the texture with a mipmap filter,
+  whatever number of levels that leaves it (the texture cache's key carries it, `mipmapped`).
+  The texture hash is XXH64, seed 0, of the largest level's bytes as the console stores them
+  (the same bytes the built pack's key is made of); the palette hash, for the paletted formats
+  only, is XXH64 of the palette's entries from the lowest to the highest index the texture
+  uses (for the 14-bit format Dolphin reads one byte of each texel there, and so does this).
+  Sixteen lower-case hex digits each; the format is the console's number in decimal. A pack
+  may put `$` for the palette hash (any palette) or for the texture hash (any texture with that
+  palette); a file is looked for by the exact name first, then those two, as Dolphin does.
+- **A pack** (`crates/hd/src/community.rs`) is a folder with any folders inside it: every
+  `tex1_*.png` and `tex1_*.dds` is a texture's picture, of any size. Where two files have one
+  name the first by path is used. PNG of any kind (palette, grey, 16-bit) is read as RGBA8.
+  DDS is read as BC1, BC2, BC3 or BC7 blocks (the old DXT1/3/5 headers or the DX10 one) or as
+  plain texels of 24 or 32 bits, with the levels the file holds. Smaller levels may also be
+  files of their own, `<name>_mip1`, `_mip2` and so on, each half the one before; a level of
+  another size ends the chain, as in Dolphin. Levels still missing are made by halving,
+  colours weighted by how opaque they are, for which a compressed picture without all its
+  levels is decoded (Dolphin shows such a picture with the levels it has, so a lone PNG
+  shimmers in the distance there; here it does not).
+- **In the game.** The setting names a folder (`graphics.texture_pack_folder`) and a switch
+  (`graphics.texture_pack`); the folder is read once at the start. A texture the pack has a
+  picture for shows that; any other keeps the built pack's copy if that is on and has one, or
+  the original (`TextureCache::resolve`, `HdCopy::Community` before `HdCopy::Built`). The
+  rules for what must stay as the game has it are the built pack's own: a draw that reads a
+  texture as data (an indirect map, a depth texture) gets the exact bytes, framebuffer copies
+  are never replaced, and a texture with painted mip levels keeps its own levels whichever
+  pack has a picture for it, whether or not the file is marked `_arb`. The pictures are read
+  and decoded on the threads that read the built pack's copies (`crates/render/src/hd.rs`),
+  PNG included, and put in place within the same budget a frame; the original shows until
+  then. A picture that cannot be read (said once in the log) gives way to the built pack's copy. A button-prompt texture is repainted on the pack's picture as it is on the built
+  pack's. The VR room's scenery takes the pack's pictures too.
+- **Any size.** A copy's sampler no longer assumes two extra levels: when a copy is put in
+  place the renderer works out how far above the texture's own its largest level is
+  (`hd::lod_shift`: the base-2 logarithm of the larger of the two enlargements, in eighths of a
+  level) and moves the game's least and most level of detail by that, so 2x, 3x, 4x, 8x and
+  pictures enlarged more one way than the other are all sampled where the game's own levels
+  would be. The built pack's copies go the same way and come out as before (two levels).
+- **The launcher's own art** does not take a pack's pictures, nor does the settings menu in
+  the game: both show the game's own pictures or the built pack's enlargements of them and
+  nothing made by anyone else (the launcher's rule), and their drawing needs copies of exactly
+  four times the size with a matching half-size one.
+- **Not read**: files marked `_arb` as Dolphin means them (kept levels at the console's
+  distances for a pack's own painted levels: such textures keep the game's own here);
+  Dolphin's graphics mods and anything else that is not a `tex1_` picture (`efb1_`, `xfb1_`
+  dumps, materials, shaders, meshes, `gameids` text files, which need no reading: the folder is
+  chosen by hand); DDS with other compressions (BC4, BC5, BC6H, ASTC, premultiplied DXT2 and
+  DXT4) or rows padded out, cube maps, volumes and arrays; pictures over 16,384 texels a side,
+  of more than 8192 by 8192 texels in all, or larger than the GPU can hold (the original stays).
+  A pack is not reloaded while the game runs. The game has no paletted textures (none in its
+  files, none seen at run time), so palette names are held to Dolphin's rule by tests alone; and
+  textures the console keeps loaded in its texture memory, which Dolphin names by those bytes,
+  are not something this renderer reads (the game was not seen to use them).
+- **Dumping** (`crates/hd/src/dump.rs`, `graphics.dump_textures`): every texture the game
+  decodes is written once as a PNG under its name, as the game decodes it, to `texture-dump`
+  beside the settings file, on two threads of its own (the game waits only when it shows new
+  textures faster than they are written). A file that is already in the folder, or in a folder
+  inside it, is not written again, so a pack maker can sort them. A texture the player's pack
+  has a picture for is left out, as in Dolphin. A texture with painted smaller levels is written with
+  them, `<name>_arb.png` and `<name>_arb_mip<n>.png`; others with their largest level alone
+  (Dolphin writes every level of every texture by default, and marks `_arb` by a measure of
+  its own, so the two can differ in which textures carry the mark; a pack's file is found with
+  or without it). A texture the game redraws every frame gets a file for each state, as in
+  Dolphin.
+- **All of them at once**: `sb4-hd-pack export <game-folder> <out-folder>` writes every
+  texture the scanner finds in the game's files the same way, with `index.tsv` saying where
+  each is stored (3,412 textures, 3,771 files, under three seconds). `_m` is the mipmap filter
+  the file that stores the texture names for it (`sb4_assets::textures::textures_and_filters_in`),
+  not whether smaller levels are stored: some models store them and sample the largest alone,
+  and a texture that different files sample differently is written under both names. Of 322
+  textures a run into Yoshi Star Galaxy dumped, the 315 that are in the game's files all have
+  the export's name; the other seven are made at run time. It refuses a folder inside a git
+  repository that is not ignored there: the pictures are game data.
+- **Checked in the game** with a pack made by hand from dumped textures (Mario's cap at 4x, his
+  body at 2x, interface icons at 3x, 4x and 2x by 4x, a rock as a one-level DXT5 DDS, walls
+  whose every level is painted a colour of its own through `_mip<n>` files, a file that is not
+  a picture, and a magenta picture for a painted-level grass that must not show), with the
+  built pack on and off: the pictures show, the rest keeps the built pack's copies or the
+  originals, the grass keeps its own, and the walls show the same level's colour whether the
+  pack's picture is 1x, 2x or 4x.
+
 ## Launcher contract
 
 The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\settings.toml`):
@@ -499,7 +591,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (auto / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges).
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync, internal resolution
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
-  (`performance_overlay`: off / on / dev, see "Performance overlay"). There is no graphics API
+  (`performance_overlay`: off / on / dev, see "Performance overlay"); HD textures on/off, a
+  texture pack of the player's own (`texture_pack`, `texture_pack_folder`) and dumping textures
+  (`dump_textures`), see "Texture packs and texture dumping". There is no graphics API
   choice: the PC build renders with Vulkan only.
 - **Audio**: master, music, and effects volume; output device. The game applies all four: the
   master volume and the device at its sound output, the music and the effects volume inside
@@ -508,7 +602,10 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
-  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`).
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`),
+  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*),
+  whether and how hard the gamepad shakes (`rumble`, `rumble_strength`), and an inverted stick
+  pointer (`invert_pointer`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
   (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
   (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
@@ -600,7 +697,9 @@ overrides.
   and refresh rate (the window and its display mode are made once), aspect ratio (the game
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
-  count), HD textures (the pack is found and its keys handed to the texture cache at start).
+  count), HD textures (the pack is found and its keys handed to the texture cache at start),
+  the player's own texture pack and its folder (read once at the start; the folder is chosen
+  in the launcher, whose folder dialog the game does not have) and dumping textures.
   The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
@@ -677,6 +776,9 @@ the remote points at x, y, each from -1 to 1 across the picture, x right and y d
 then it points away from the screen), `--stick <x>,<y>@f<frame>` (from that frame on, the
 Nunchuk stick is at x, y, each from -1 to 1, y up; any `--press`, `--point` or `--stick` makes
 the run scripted only, so the keyboard, mouse and gamepad are ignored; so does `--hold`),
+`--point2 <x>,<y>@f<frame>` and `--hold2 <button>:<frames>@f<frame>` (a second player, there
+from the first of them on, whose remote points and holds buttons as `--point` and `--hold` make
+the first player's; `--leave2 f<frame>` takes that player away again),
 `--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on the Starship for a few seconds,
 and not before that main loop frame (counted in the game's own main loop frames, unlike the shown frames of
 the other options; the hub script's request goes out at 1313), goes to that galaxy and scenario, 1 when not given, as the world
@@ -1004,12 +1106,20 @@ render thread's time a frame.
 
 ## Phase 6: what exists (input)
 
-One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad.
+One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad,
+and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
 
 - **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
   focus; gamepads are read when the game reads its controller. Each action counts by whichever
   of its bindings is pushed furthest. Rumble goes to XInput gamepads, if the console's rumble
-  setting is on.
+  setting is on and the port's own is (`[input] rumble`, Controls' "Vibration"), at the strength
+  of `rumble_strength` (10 to 100% of the motors' speeds). It stops while the port's menu is
+  open or the window is behind another, and starts again after if the game still runs the
+  motor. A headset's controller follows the switch and the menu too, whatever window is in
+  front, at its own fixed strength. The second player's gamepad is left
+  still: the motor is the first player's remote's. `invert_pointer` ("Invert stick pointer up
+  and down") turns the stick's pointing over for both players. Checked by unit tests of when it
+  shakes; the motors' speeds are not tested, and it was not felt on a gamepad.
 - **Gamepads**: Xbox pads and whatever presents itself as one through XInput (`xinput.rs`), up
   to four, combined. DualShock, DualSense and other controllers Windows knows as game
   controllers but XInput does not serve are read through gilrs (`other.rs`), as the launcher
@@ -1070,8 +1180,45 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
-  part) answer for channel 0; channels 1–3 have no remote. The Bluetooth stack underneath never
-  sees a remote.
+  part) answer for channel 0, and for channel 1 while there is a second player; channels 2 and 3
+  have no remote. The Bluetooth stack underneath never sees a remote.
+- **Co-Star Mode** (`[input] co_star`, the Controls page's "Co-Star Luma"; `Host::sample_second`
+  in `crates/input`, channel 1 in `game/app/src/remote.rs`): the game's own second player, who
+  points at the screen and whose Co-Star Luma holds enemies still and brings Mario coins (A),
+  shoots Star Bits (B) and spins (a shake). All of that is the game's; the port only gives it a
+  second Wii Remote, one with no Nunchuk. `mouse`: the cursor is that remote's pointer, the left
+  button A, the right button B, the middle button the shake; the first player keeps the keyboard
+  and every gamepad, bindings to mouse buttons do nothing meanwhile, and the first pointer is
+  the right stick's. `gamepad`: the second gamepad connected is the second player's and no
+  longer the first's: either stick moves the pointer (a stick's click puts it back in the
+  middle), A (Cross), the right bumper or the right trigger is A, B (Circle), the left bumper or
+  the left trigger is B, X or Y (Square or Triangle) the shake. These are fixed, not bindings.
+  While the port's menu is open or the window is behind another, the second remote is there and
+  does nothing (the mouse's points away from the screen, the gamepad's pointer stays put). The
+  second player's gamepad is known by its name from then on, so it stays that player's while
+  the first player's is pulled out and put back (two gamepads with one name cannot be told
+  apart: the later in the list is the second player's, and one left alone is the first's).
+  A gamepad that joins the one being played on is the second player's wherever it comes in
+  the list (XInput's gamepads come first): the first player's is the one that was connected
+  alone, or failing that the one played on last. With the mouse as the second player the
+  system's cursor is hidden over the picture, whatever the pointer setting. The remote is announced to the game on channel 1 as the first is on channel 0 (the
+  connect callback in KPAD's block for the channel, `0x80750a00 + 1672 * channel`, then the
+  extension callback of WPAD's block, found through the table at `0x80791c10`, saying "nothing
+  plugged in"), its records say "remote alone" (`Synth::core`), and when the player goes (the
+  setting is switched off, or the gamepad is pulled out) the same connect callback is called
+  with "no controller". Each channel has its own auto-repeat state, record builder and speaker
+  link; only the first remote's speaker is heard (the PC has one queue for it, and two remotes'
+  packets end to end in it would stretch and cut each other), the second's takes its commands
+  and packets silently. Checked in the game with a
+  scripted second player (`--point2`, `--hold2`, `--leave2`): on connecting, the game shows its
+  own "Things you can do in Co-Star Mode" card, then the P1 and P2 pointers and the orange Luma;
+  pointed at a coin with A held, the Luma fetched it and Mario's coin count went up; on leaving,
+  the second pointer goes. Not checked: the mouse and a second gamepad in the hand (their
+  mapping is covered by unit tests only), freezing an enemy, shooting Star Bits and the spin.
+  Not done: the game's pictures of buttons show the first player's bindings in the Co-Star card
+  too, the second remote's speaker sounds are not
+  played, and a headset's controllers are always the first player's. With the mouse as the
+  second player, a first player on the keyboard alone has no way to move the first pointer.
 - **The remote counts as used at every read.** The console dims the picture five minutes after a
   remote was last used (`VIGetDimmingCount`, 805c5ad0, reaches 0), and the game then turns its
   sound down, the music to a third and effects and voices to a quarter (800799f0). On the

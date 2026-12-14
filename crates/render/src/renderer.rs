@@ -109,6 +109,9 @@ pub struct Settings {
     pub dump: Option<Dump>,
     /// The HD texture pack folder whose copies replace the game's textures, if they do.
     pub hd_pack: Option<PathBuf>,
+    /// The player's own texture pack, whose files replace the textures they are named after,
+    /// if one is used.
+    pub texture_pack: Option<Arc<sb4_hd::community::Pack>>,
     /// The window covers its whole monitor (borderless or fullscreen); set by the window.
     pub covers_monitor: bool,
     /// Development aid: write a timing log of every frame here when the game ends (see
@@ -118,14 +121,17 @@ pub struct Settings {
     pub cache_dir: Option<PathBuf>,
 }
 
-/// Whether a texture shows its HD copy, and how the copy's levels are laid out.
+/// Whether a texture shows a larger copy (the HD pack's or the player's own pack's), and how the
+/// copy's levels are laid out. The number is how far above the texture's own the copy's largest
+/// level is, in eighths of a mip level (see [`crate::hd::lod_shift`]): 16 for a copy four times
+/// the size, as the HD pack's are, 8 for twice, 24 for eight times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum HdShown {
     No,
-    /// Two levels more than the game's at the top: the game's level n is its level n + 2.
-    Plain,
-    /// A copy of each of the game's painted levels, four times its size.
-    Painted,
+    /// More levels than the game's at the top: the game's level n is its level n + the shift.
+    Plain(i8),
+    /// A copy of each of the game's painted levels, each as much larger as the shift says.
+    Painted(i8),
 }
 
 /// The levels a sampler for the game's sampler word `word` may pick and how: the least and
@@ -136,29 +142,32 @@ fn levels_of_detail(word: u32, mip_linear: bool, min_linear: bool, painted_colou
     let one_level = sampler::mip_mode(word) == 0;
     let (mut min_lod, mut max_lod) = if one_level { (0.0, 0.0) } else { (sampler::min_lod(word), sampler::max_lod(word).max(sampler::min_lod(word))) };
     let (mut bias, mut mip_linear) = (sampler::lod_bias(word), mip_linear);
-    let extra = sb4_hd::EXTRA_LEVELS as f32;
     match hd {
         HdShown::No => {}
-        HdShown::Plain => {
-            // An HD copy has more levels at the top: the game's level n is its level n + extra.
+        HdShown::Plain(shift) => {
+            // A larger copy has more levels at the top: the game's level n is its level
+            // n + extra. A copy four times the size adds two, one twice the size one, one three
+            // times the size a level and a half and a bit.
+            let extra = f32::from(shift) / 8.0;
             if one_level {
                 // The game samples its one level: blend from the new levels down to that one.
-                max_lod = extra;
+                max_lod = extra.max(0.0);
                 mip_linear = min_linear;
             } else {
                 if min_lod > 0.0 {
-                    min_lod += extra;
+                    min_lod = (min_lod + extra).max(0.0);
                 }
-                max_lod += extra;
+                max_lod = (max_lod + extra).max(min_lod);
             }
         }
-        // A copy of each painted level, four times its size: the game's level n is its level n.
-        // Where the colour is painted the shader asks for the level a console pixel would get
-        // of the game's texture, which so large a texture answers two levels further down: the
-        // bias takes that back. Where only the alpha is, the shader names its level itself,
-        // and the colour's own level, two further down, is the copy of the level it had.
-        HdShown::Painted if painted_colour => bias -= extra,
-        HdShown::Painted => {}
+        // A copy of each painted level, each larger by the shift (four times, for the HD
+        // pack's): the game's level n is its level n. Where the colour is painted the shader
+        // asks for the level a console pixel would get of the game's texture, which so large a
+        // texture answers that much further down: the bias takes that back. Where only the
+        // alpha is, the shader names its level itself, and the colour's own level, that much
+        // further down, is the copy of the level it had.
+        HdShown::Painted(shift) if painted_colour => bias -= f32::from(shift) / 8.0,
+        HdShown::Painted(_) => {}
     }
     (min_lod, max_lod, bias, mip_linear)
 }
@@ -536,8 +545,9 @@ pub struct Renderer {
     hd_ready: VecDeque<Loaded>,
     /// …the textures whose copies are asked for and not yet in place…
     hd_pending: FastSet<u64>,
-    /// …and the textures showing their copy.
-    hd_shown: FastSet<u64>,
+    /// …and the textures showing their copy, with how many levels further up the copy's largest
+    /// level is than the texture's own, in eighths of a level (see [`crate::hd::lod_shift`]).
+    hd_shown: FastMap<u64, i8>,
     /// For each framebuffer copy: a second image, so that a game frame drawn again reads what
     /// it read the first time. The game frame's first copy into a texture goes into the spare,
     /// and the texture as it was becomes the spare.
@@ -1057,14 +1067,15 @@ impl Renderer {
             samples.as_raw(),
             swapchain.as_ref().map(|sc| sc.mode),
         );
-        let hd = settings.hd_pack.clone().map(|pack| {
-            eprintln!(
-                "[render] HD textures from {}{}",
-                pack.display(),
-                if gpu.bc7 { "" } else { " (decoded: this GPU does not sample BC7)" }
-            );
-            HdLoader::new(pack, gpu.bc7)
-        });
+        let decoded = if gpu.bc7 { "" } else { " (decoded: this GPU does not sample compressed textures)" };
+        if let Some(pack) = &settings.hd_pack {
+            eprintln!("[render] HD textures from {}{decoded}", pack.display());
+        }
+        if let Some(pack) = &settings.texture_pack {
+            eprintln!("[render] texture pack: {} textures from {}{decoded}", pack.len(), pack.folder().display());
+        }
+        let hd = (settings.hd_pack.is_some() || settings.texture_pack.is_some())
+            .then(|| HdLoader::new(settings.hd_pack.clone(), settings.texture_pack.clone(), gpu.bc7));
         let log = settings.frame_log.clone().map(FrameLog::new);
         let ahead = Arc::new(StagingAhead::new(gpu.host_buffer_maker(), if hd.is_some() { HD_UPLOAD_BUDGET as u64 } else { 0 }));
         let mut renderer = Renderer {
@@ -1108,7 +1119,7 @@ impl Renderer {
             hd,
             hd_ready: VecDeque::new(),
             hd_pending: FastSet::default(),
-            hd_shown: FastSet::default(),
+            hd_shown: FastMap::default(),
             spares: FastMap::default(),
             copied_this_frame: FastSet::default(),
             copied_in_pass: FastSet::default(),
@@ -1475,8 +1486,14 @@ impl Renderer {
         id
     }
 
+    /// The player's own texture pack, when one is used.
+    pub(crate) fn texture_pack(&self) -> Option<Arc<sb4_hd::community::Pack>> {
+        self.settings.texture_pack.clone()
+    }
+
     /// The sampler for a sampler word; with `painted_mips`, for a texture whose colour mip
-    /// levels are painted; `hd` says whether the texture shows its HD copy; with `picture`, for a
+    /// levels are painted; `hd` says whether the texture shows a larger copy, of which kind and
+    /// how much larger; with `picture`, for a
     /// texture of the game's that a draw shows as a picture, which the texture filtering setting
     /// applies to. Framebuffer copies and textures read as data keep the game's own filtering
     /// whatever the setting: the game blurs, glows and warps by the filtering it chose for
@@ -1543,7 +1560,7 @@ impl Renderer {
             if !self.hd_pending.contains(&loaded.id) {
                 continue;
             }
-            let Some(texture) = loaded.texture else {
+            let Some(texture) = loaded.picture else {
                 self.hd_pending.remove(&loaded.id);
                 continue;
             };
@@ -1556,12 +1573,12 @@ impl Renderer {
             }
             let size: usize = texture.levels.iter().map(|l| l.len().div_ceil(16) * 16).sum();
             if !hd_now.is_empty() && (hd_bytes + own + size > HD_UPLOAD_BUDGET || hd_now.len() >= HD_UPLOADS_PER_FRAME) {
-                self.hd_ready.push_front(Loaded { id: loaded.id, texture: Some(texture) });
+                self.hd_ready.push_front(Loaded { id: loaded.id, picture: Some(texture), original: loaded.original });
                 break;
             }
             self.hd_pending.remove(&loaded.id);
             hd_bytes += size;
-            hd_now.push((loaded.id, texture));
+            hd_now.push((loaded.id, texture, loaded.original));
         }
         let textures = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + hd_bytes;
         if textures + geometry > 0 {
@@ -1637,16 +1654,20 @@ impl Renderer {
             // the texture is uploaded: a picture made larger or smaller afterwards keeps what
             // its textures have until they are uploaded anew. One more thing unfinished here.)
             let too_fine = up.painted_mips.any() && self.efb_scale.iter().any(|scale| *scale < PAINTED_HD_SCALE);
-            if let (Some(key), Some(hd), false) = (up.hd, &self.hd, too_fine) {
-                hd.request(up.id, key);
+            if let (Some(copy), Some(hd), false) = (up.hd, &self.hd, too_fine) {
+                hd.request(up.id, copy, (up.width, up.height));
                 self.hd_pending.insert(up.id);
             }
         }
-        for (id, texture) in &hd_now {
+        for (id, texture, original) in &hd_now {
             let id = *id;
+            use sb4_hd::community::Format;
             let format = match texture.format {
-                sb4_hd::dds::Format::Bc7 => vk::Format::BC7_UNORM_BLOCK,
-                sb4_hd::dds::Format::Rgba8 => COLOR_FORMAT,
+                Format::Bc1 => vk::Format::BC1_RGBA_UNORM_BLOCK,
+                Format::Bc2 => vk::Format::BC2_UNORM_BLOCK,
+                Format::Bc3 => vk::Format::BC3_UNORM_BLOCK,
+                Format::Bc7 => vk::Format::BC7_UNORM_BLOCK,
+                Format::Rgba8 => COLOR_FORMAT,
             };
             // An HD copy is optional: one this GPU cannot hold leaves the original in place.
             let largest = self.gpu.limits.max_image_dimension2_d;
@@ -1703,7 +1724,7 @@ impl Renderer {
             if let Some(old) = self.textures.insert(id, image) {
                 self.frames[f].garbage.push(old);
             }
-            self.hd_shown.insert(id);
+            self.hd_shown.insert(id, crate::hd::lod_shift(*original, (texture.width, texture.height)));
         }
         self.frames[f].staging.write_many(&copies);
         Ok(textures)
@@ -2928,10 +2949,10 @@ impl Renderer {
                 samplers[i] = self.sampler(
                     t.sampler,
                     painted.is_some_and(|p| p.color),
-                    match (self.hd_shown.contains(&t.id), painted) {
-                        (false, _) => HdShown::No,
-                        (true, None) => HdShown::Plain,
-                        (true, Some(_)) => HdShown::Painted,
+                    match (self.hd_shown.get(&t.id).copied(), painted) {
+                        (None, _) => HdShown::No,
+                        (Some(shift), None) => HdShown::Plain(shift),
+                        (Some(shift), Some(_)) => HdShown::Painted(shift),
                     },
                     data & (1 << i) == 0 && !self.copies.contains(&t.id),
                 )?;
@@ -3148,16 +3169,29 @@ mod tests {
         // Blending between levels (bits 5-7 of mode 0 = 6), up to level 5 (max LOD 5 * 16).
         let word = sampler::pack(6 << 5, 5 * 16 << 8);
         assert_eq!(levels_of_detail(word, true, true, false, HdShown::No), (0.0, 5.0, 0.0, true));
-        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain), (0.0, 7.0, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain(16)), (0.0, 7.0, 0.0, true));
+        // A copy of another size adds as many levels as it is larger: twice, eight times, three
+        // times the size; one no larger adds none, and a smaller one takes some away.
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain(8)), (0.0, 6.0, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain(24)), (0.0, 8.0, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain(13)), (0.0, 6.625, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain(0)), (0.0, 5.0, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Plain(-8)), (0.0, 4.0, 0.0, true));
+        // A least level above the largest moves with the copy too, and never below the top.
+        let from_one = sampler::pack(6 << 5, 16 | 5 * 16 << 8);
+        assert_eq!(levels_of_detail(from_one, true, true, false, HdShown::Plain(8)), (2.0, 6.0, 0.0, true));
+        assert_eq!(levels_of_detail(from_one, true, true, false, HdShown::Plain(-24)), (0.0, 2.0, 0.0, true));
         // Painted colour: the same levels, each asked for two further up than a texture of
         // four times the size would give.
-        assert_eq!(levels_of_detail(word, true, true, true, HdShown::Painted), (0.0, 5.0, -2.0, true));
+        assert_eq!(levels_of_detail(word, true, true, true, HdShown::Painted(16)), (0.0, 5.0, -2.0, true));
         // Painted alpha only: the same levels, nothing shifted.
-        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Painted), (0.0, 5.0, 0.0, true));
+        assert_eq!(levels_of_detail(word, true, true, false, HdShown::Painted(16)), (0.0, 5.0, 0.0, true));
         // One level only: its plain HD copy blends from its two new levels down to that one.
         let one = sampler::pack(4 << 5, 0);
         assert_eq!(levels_of_detail(one, false, true, false, HdShown::No), (0.0, 0.0, 0.0, false));
-        assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain), (0.0, 2.0, 0.0, true));
+        assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain(16)), (0.0, 2.0, 0.0, true));
+        assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain(8)), (0.0, 1.0, 0.0, true));
+        assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain(-8)), (0.0, 0.0, 0.0, true));
     }
 
     #[test]

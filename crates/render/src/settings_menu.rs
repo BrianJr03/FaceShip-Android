@@ -167,6 +167,11 @@ pub struct Running {
     pub in_headset: bool,
     /// The HD texture pack has been built.
     pub hd_pack: bool,
+    /// How many textures the player's own texture pack has pictures for, when the game started
+    /// with it.
+    pub texture_pack_files: Option<usize>,
+    /// The folder dumped textures are written to.
+    pub texture_dump: PathBuf,
 }
 
 /// The screen's shape: the picture's width for its height, and the most pixels a point covers
@@ -711,6 +716,11 @@ impl SettingsMenu {
                     audio_devices: world.audio_devices,
                     audio_status: world.audio_status,
                     hd_pack: running.hd_pack,
+                    textures: sb4_look::settings::Textures {
+                        pack_files: running.texture_pack_files,
+                        dump_folder: &running.texture_dump,
+                        choose_pack: None,
+                    },
                     world: 0,
                     pad: &pad,
                     held: world.held,
@@ -905,7 +915,7 @@ mod tests {
     fn menu(headset: bool, name: &str) -> SettingsMenu {
         let root = sb4_look::assets::tests::build_test_game(&format!("render-settings-menu-{name}"));
         let look = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true };
+        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new() };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
         while matches!(menu.look, Look::Loading(_)) && waited.elapsed() < Duration::from_secs(20) {
@@ -1207,6 +1217,11 @@ mod tests {
         assert!(menu.screen.popup.is_some(), "the fourth row is the output device");
     }
 
+    /// The Controls page's row of the first binding: after the prompt style, vibration and its
+    /// strength, the second player, the pointer's source, and the pointer speed, two dead zones,
+    /// the inverted pointer and the trigger threshold.
+    const FIRST_BINDING: usize = 10;
+
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {
         let mut menu = menu(false, "bind");
@@ -1215,11 +1230,12 @@ mod tests {
         menu.start_on(Tab::Controls);
         open(&mut menu, &mut at, &current);
         press(&mut menu, ACCEPT, &mut at, &current);
-        // Past the prompt, pointer and stick rows to the first binding: its keyboard column.
-        for _ in 0..6 {
+        // Past the prompt, second player, pointer and stick rows to the first binding: its
+        // keyboard column.
+        for _ in 0..FIRST_BINDING {
             press(&mut menu, DOWN, &mut at, &current);
         }
-        assert_eq!(menu.screen.row, 6);
+        assert_eq!(menu.screen.row, FIRST_BINDING);
         let action = Action::ALL[0];
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.capture.as_ref().is_some_and(|c| c.action == action), "A asks for a key");
@@ -1230,12 +1246,12 @@ mod tests {
         assert!(menu.screen.capture.is_none());
         assert_eq!(menu.settings.input.keyboard.get(action), Some(held[0]));
         assert_eq!(changes(&update).len(), 1, "saved as a change");
-        assert_eq!(menu.screen.row, 6, "the press the prompt took is not also a move");
+        assert_eq!(menu.screen.row, FIRST_BINDING, "the press the prompt took is not also a move");
         // Still held when the prompt has gone: not a fresh press, so nothing moves.
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
         at += Duration::from_millis(600);
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
-        assert_eq!(menu.screen.row, 6);
+        assert_eq!(menu.screen.row, FIRST_BINDING);
         press(&mut menu, Nav::default(), &mut at, &current);
 
         // The gamepad's first column, past the keyboard's alternate: Right twice, then A, then
@@ -1373,7 +1389,7 @@ mod tests {
     fn asked_to_open_while_its_look_is_read_it_opens_once_read_without_the_presses_made_before() {
         let root = sb4_look::assets::tests::build_test_game("render-settings-menu-early");
         let files = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false };
+        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new() };
         let mut menu = SettingsMenu::new(running(), None, 8192);
         let (tx, rx) = channel();
         menu.look = Look::Loading(rx);
@@ -1559,7 +1575,7 @@ mod tests {
         // 1280 x 720: the keys go down to its row, which scrolls it into view, and it is
         // clicked where the page then draws it.
         press(&mut menu, ACCEPT, &mut at, &current);
-        for _ in 0..6 {
+        for _ in 0..FIRST_BINDING {
             press(&mut menu, DOWN, &mut at, &current);
         }
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));

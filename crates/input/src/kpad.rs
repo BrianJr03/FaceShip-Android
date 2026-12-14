@@ -36,10 +36,14 @@ pub mod bits {
 }
 
 /// Device types (`dev_type`).
+/// A remote with nothing plugged in.
+pub const DEV_CORE: u8 = 0;
 pub const DEV_NUNCHUK: u8 = 1;
 pub const DEV_NONE: u8 = 253;
 /// Data format of a remote with a Nunchuk reporting buttons, acceleration and pointer.
 pub const FORMAT_NUNCHUK_ACC_POINTER: u8 = 5;
+/// The format of a remote alone: buttons, acceleration and pointer.
+pub const FORMAT_CORE_ACC_POINTER: u8 = 2;
 
 /// The remote at rest, held level and pointed at the screen: gravity along -y, in g.
 const REST: [f32; 3] = [0.0, -1.0, 0.0];
@@ -244,6 +248,8 @@ pub struct Synth {
     shake_left: u32,
     /// Samples since the last shake started.
     since_shake: u32,
+    /// A Nunchuk is plugged in (the first player's remote); the second player's has none.
+    nunchuk: bool,
 }
 
 impl Default for Synth {
@@ -263,7 +269,13 @@ impl Synth {
             nunchuk_acc: REST,
             shake_left: 0,
             since_shake: SHAKE_PERIOD,
+            nunchuk: true,
         }
+    }
+
+    /// A remote with no Nunchuk: its records say so, and carry no stick.
+    pub fn core() -> Self {
+        Self { nunchuk: false, ..Self::new() }
     }
 
     /// Records for one read, newest first: as many as `elapsed` seconds of 200 Hz sampling
@@ -339,14 +351,14 @@ impl Synth {
                 dist_vec: 0.0,
                 dist_speed: 0.0,
                 acc_vertical: vertical(acc),
-                dev_type: DEV_NUNCHUK,
+                dev_type: if self.nunchuk { DEV_NUNCHUK } else { DEV_CORE },
                 wpad_err: 0,
                 dpd_valid_fg: valid,
-                data_format: FORMAT_NUNCHUK_ACC_POINTER,
-                stick: remote.stick,
-                nunchuk_acc,
-                nunchuk_acc_value: length(&nunchuk_acc),
-                nunchuk_acc_speed,
+                data_format: if self.nunchuk { FORMAT_NUNCHUK_ACC_POINTER } else { FORMAT_CORE_ACC_POINTER },
+                stick: if self.nunchuk { remote.stick } else { [0.0; 2] },
+                nunchuk_acc: if self.nunchuk { nunchuk_acc } else { [0.0; 3] },
+                nunchuk_acc_value: if self.nunchuk { length(&nunchuk_acc) } else { 0.0 },
+                nunchuk_acc_speed: if self.nunchuk { nunchuk_acc_speed } else { 0.0 },
             });
         }
         self.pos = remote.pointer.map(|_| prev_pos).or(self.pos);
@@ -368,6 +380,20 @@ mod tests {
 
     fn press(buttons: u32) -> Remote {
         Remote { buttons, ..Remote::default() }
+    }
+
+    #[test]
+    fn a_remote_alone_says_so_and_carries_no_stick() {
+        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false };
+        let mut repeat = game_repeat();
+        let alone = Synth::core().read(&remote, FRAME, 16, &mut repeat);
+        let r = alone[0];
+        assert_eq!((r.dev_type, r.wpad_err, r.data_format), (DEV_CORE, 0, FORMAT_CORE_ACC_POINTER));
+        assert_eq!((r.hold & !bits::REPEAT, r.pos, r.dpd_valid_fg), (bits::A, [0.1, 0.2], 2));
+        assert_eq!((r.stick, r.nunchuk_acc, r.nunchuk_acc_value), ([0.0; 2], [0.0; 3], 0.0));
+        // The first player's still has its Nunchuk.
+        let with = Synth::new().read(&remote, FRAME, 16, &mut game_repeat());
+        assert_eq!((with[0].dev_type, with[0].stick), (DEV_NUNCHUK, [0.5, 0.5]));
     }
 
     #[test]

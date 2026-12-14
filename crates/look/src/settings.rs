@@ -17,7 +17,7 @@ use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use crate::prompts::Wii;
 use sb4_settings::{
-    ANISOTROPY_LEVELS, Action, AspectRatio, DisplaySettings, FramerateCap, GamepadBind, HudPlacement, InputBind,
+    ANISOTROPY_LEVELS, Action, AspectRatio, CoStar, DisplaySettings, FramerateCap, GamepadBind, HudPlacement, InputBind,
     InputSettings, MSAA_LEVELS, NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, PromptStyle, Settings, Slot,
     TextureFilter, WindowMode,
 };
@@ -212,6 +212,8 @@ pub struct Host<'a> {
     pub audio_status: (bool, &'a str),
     /// The HD texture pack has been built.
     pub hd_pack: bool,
+    /// The player's own texture pack and the texture dump.
+    pub textures: Textures<'a>,
     /// The world whose sky the Display page's preview shows.
     pub world: usize,
     pub pad: &'a dyn Pad,
@@ -221,6 +223,27 @@ pub struct Host<'a> {
     /// start says so under itself while it differs from them. `None` in the launcher, where
     /// every option is for the next start anyway.
     pub running: Option<&'a Settings>,
+}
+
+/// What the Graphics page says about the player's own texture pack and the texture dump.
+#[derive(Clone, Copy)]
+pub struct Textures<'a> {
+    /// How many textures the chosen pack folder has pictures for: in the launcher, as counted
+    /// (`None` while that is being done or with no folder chosen); in the game, what it
+    /// started with (`None` when it started without the pack).
+    pub pack_files: Option<usize>,
+    /// The folder dumped textures are written to.
+    pub dump_folder: &'a std::path::Path,
+    /// Set by the page when the player asks to choose the pack's folder: the launcher then
+    /// opens the system's folder dialog. `None` in the game, which has none to open.
+    pub choose_pack: Option<&'a std::cell::Cell<bool>>,
+}
+
+impl Textures<'_> {
+    /// No pack and nothing to ask: for pages drawn without a program around them.
+    pub fn none() -> Textures<'static> {
+        Textures { pack_files: None, dump_folder: std::path::Path::new(""), choose_pack: None }
+    }
 }
 
 impl Host<'_> {
@@ -530,7 +553,12 @@ impl Pages<'_> {
                 self.settings.display = defaults.display;
                 use_desktop_resolution(&mut self.settings.display, host.monitors);
             }
-            Tab::Graphics => self.settings.graphics = defaults.graphics,
+            // Everything but where the player's texture pack is: a folder chosen is not a
+            // preference, and the game's own menu could not choose it again.
+            Tab::Graphics => {
+                let texture_pack_folder = self.settings.graphics.texture_pack_folder.take();
+                self.settings.graphics = sb4_settings::GraphicsSettings { texture_pack_folder, ..defaults.graphics };
+            }
             Tab::Audio => self.settings.audio = defaults.audio,
             Tab::Controls => self.settings.input = defaults.input,
             // Everything but whether VR is on.
@@ -1075,11 +1103,64 @@ impl Pages<'_> {
             |r| r.graphics.hd_textures != hd,
             "HD textures change the next time the game starts.",
         );
+        self.texture_pack_rows(ui, cx, rows, host);
         rows.note(
             ui,
             cx,
             "The game draws with Vulkan on PC.",
             color::FAINT,
+        );
+    }
+
+    /// The Graphics page's rows for the player's own texture pack and for dumping textures.
+    fn texture_pack_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
+        let s = cx.s;
+        let graphics = &mut self.settings.graphics;
+        page::switch_row(ui, cx, rows, "Texture pack", "texture_pack", &mut graphics.texture_pack);
+        let folder = graphics.texture_pack_folder.as_ref().map(|f| f.display().to_string());
+        let (pack_note, pack_color) = match (&folder, host.textures.pack_files) {
+            (None, _) if host.textures.choose_pack.is_some() => ("No folder chosen: a pack made for the Dolphin emulator, as PNG or DDS pictures.".to_string(), color::FAINT),
+            (None, _) => ("No folder chosen: the launcher's Graphics settings choose the pack's folder.".to_string(), color::FAINT),
+            (Some(folder), Some(0)) => (format!("No tex1_ pictures found in {folder}"), color::WARN),
+            (Some(folder), Some(count)) => (format!("{count} textures in {folder}"), color::FAINT),
+            (Some(folder), None) => (folder.clone(), color::FAINT),
+        };
+        rows.note(ui, cx, &pack_note, pack_color);
+        // The launcher's alone: the game has no folder dialog to open.
+        if let Some(choose) = host.textures.choose_pack {
+            let control = rows.labeled(ui, cx, "Pack folder", true);
+            let pressed = rows.keys().is_some_and(|k| k.select);
+            let pick = Rect::from_min_size(control.min, vec2(190.0 * s, control.height()));
+            let clear = Rect::from_min_size(pos2(pick.right() + 10.0 * s, control.top()), vec2(110.0 * s, control.height()));
+            if widgets::button(ui, cx, pick, Id::new("texture_pack_folder"), "Choose Folder", Kind::Normal, true) || pressed {
+                choose.set(true);
+            }
+            if widgets::button(ui, cx, clear, Id::new("texture_pack_clear"), "Clear", Kind::Quiet, folder.is_some()) {
+                graphics.texture_pack_folder = None;
+            }
+        }
+        let (pack, folder) = (graphics.texture_pack, graphics.texture_pack_folder.clone());
+        host.next_start(
+            ui,
+            cx,
+            rows,
+            |r| r.graphics.texture_pack != pack || (pack && r.graphics.texture_pack_folder != folder),
+            "The texture pack changes the next time the game starts.",
+        );
+        page::switch_row(ui, cx, rows, "Dump textures", "dump_textures", &mut graphics.dump_textures);
+        let dump_note = if graphics.dump_textures {
+            format!("Each texture the game shows is written once, as a PNG, to {}", host.textures.dump_folder.display())
+        } else {
+            "Writes the game's textures to files, for making a texture pack.".to_string()
+        };
+        rows.note(ui, cx, &dump_note, color::FAINT);
+        let dump = graphics.dump_textures;
+        host.next_start(
+            ui,
+            cx,
+            rows,
+            |r| r.graphics.dump_textures != dump,
+            "Dumping textures starts or stops the next time the game starts.",
         );
     }
 
@@ -1244,6 +1325,37 @@ impl Pages<'_> {
         rows.note(ui, cx, &note, color::DIM);
         rows.space(8.0);
 
+        rows.heading(ui, cx, "Vibration");
+        page::switch_row(ui, cx, rows, "Vibration", "rumble", &mut self.settings.input.rumble);
+        let rumble = self.settings.input.rumble;
+        page::slider_row(
+            ui,
+            cx,
+            rows,
+            "Strength",
+            "rumble_strength",
+            &mut self.settings.input.rumble_strength,
+            (0.1, 1.0, 0.05, 0.1),
+            |v| format!("{:.0}%", v * 100.0),
+            rumble,
+        );
+        rows.space(8.0);
+
+        rows.heading(ui, cx, "Second player");
+        let players = CoStar::ALL;
+        let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
+        let current = players.iter().position(|p| *p == self.settings.input.co_star);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Co-Star Luma", "co_star", &labels, current, true) {
+            self.settings.input.co_star = players[i];
+        }
+        let note = match self.settings.input.co_star {
+            CoStar::Off => "A second player points at the screen and helps Mario: holds enemies still, grabs coins, shoots Star Bits.",
+            CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick.",
+            CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
+        };
+        rows.note(ui, cx, note, color::DIM);
+        rows.space(8.0);
+
         rows.heading(ui, cx, "Pointer and sticks");
         let sources = PointerSource::ALL;
         let labels: Vec<&str> = sources.iter().map(|p| p.label()).collect();
@@ -1291,6 +1403,7 @@ impl Pages<'_> {
             percent,
             right_stick,
         );
+        page::switch_row(ui, cx, rows, "Invert stick pointer up and down", "invert_pointer", &mut input.invert_pointer);
         page::slider_row(
             ui,
             cx,
@@ -1909,6 +2022,9 @@ mod tests {
     fn reset_puts_one_page_back_and_keeps_vr_mode() {
         let mut settings = Settings::default();
         settings.graphics.msaa = 8;
+        settings.graphics.texture_pack = true;
+        settings.graphics.texture_pack_folder = Some("packs/mine".into());
+        settings.graphics.dump_textures = true;
         settings.audio.master_volume = 0.2;
         settings.vr.enabled = true;
         settings.vr.screen_width = 7.0;
@@ -1918,6 +2034,7 @@ mod tests {
             audio_devices: &[],
             audio_status: (false, ""),
             hd_pack: false,
+            textures: Textures::none(),
             world: 0,
             pad: &NoPad,
             held: &[],
@@ -1933,6 +2050,9 @@ mod tests {
         };
         pages.reset(Tab::Graphics, &host);
         pages.reset(Tab::Vr, &host);
+        // The texture pack is switched off like everything else, but the folder chosen for it
+        // stays: the game's own menu could not choose it again.
+        assert_eq!(settings.graphics.texture_pack_folder.take(), Some("packs/mine".into()));
         assert_eq!(settings.graphics, Settings::default().graphics);
         assert_eq!(settings.audio.master_volume, 0.2, "the other pages are left alone");
         assert!(settings.vr.enabled);

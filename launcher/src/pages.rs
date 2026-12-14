@@ -554,6 +554,8 @@ impl State {
             PathTarget::ExtractedDir => &self.checks.extracted_dir,
             PathTarget::DiscImage => &self.checks.disc_image,
             PathTarget::CommonKey => &self.checks.common_key,
+            // Not one of the game's files: it has its row on the Graphics page.
+            PathTarget::TexturePack => return,
         };
         widgets::status_line(ui, cx, status, check);
     }
@@ -572,11 +574,15 @@ impl State {
                 "Recentering works while the game is running in VR."
             }
         };
+        let choose_pack = std::cell::Cell::new(false);
+        let pack_files = self.texture_pack_count();
+        let dump_folder = sb4_settings::Settings::texture_dump_dir(&self.settings_path);
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
             audio_status: (cx.audio.is_open(), &cx.audio.status),
             hd_pack: self.hd_pack.is_some(),
+            textures: settings::Textures { pack_files, dump_folder: &dump_folder, choose_pack: Some(&choose_pack) },
             world: self.sky.to,
             pad: cx.pads,
             held: cx.held,
@@ -610,6 +616,9 @@ impl State {
             &host,
             settings::VrHost { recenter: &mut recenter, mode_note: None },
         );
+        if choose_pack.get() {
+            self.browse(PathTarget::TexturePack);
+        }
         if back.is_some() {
             self.go(Screen::Home, cx.time);
         }

@@ -2,6 +2,7 @@
 
 mod audit;
 mod clean;
+mod export;
 mod fidelity;
 mod models;
 mod nets;
@@ -43,6 +44,12 @@ USAGE:
                          copy, and the sheets show its result too; on a newer pack, what it did,
                          and which textures it left out. --only audits just the textures whose
                          file or name (or key) contains any of the texts
+  sb4-hd-pack export <game-folder> <out-folder> [--only <text,...>]
+                         Write every texture in the game's files as a PNG, named as a texture
+                         pack in the Dolphin emulator's format names its file for it, for making
+                         such a pack (a folder outside the repository: the pictures are game
+                         data). A texture with painted smaller levels is written with them
+                         (`_arb`, `_mip<n>`); index.tsv lists each file with where it is stored
   sb4-hd-pack models     List the models the pack can be built with
   sb4-hd-pack list <game-folder> [text]
                          List the distinct textures (those whose file or name contains <text>)
@@ -140,6 +147,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("find") => find(arg(1)?, &args[2..]),
         Some("compare") => compare(args),
         Some("audit") => audit_command(args),
+        Some("export") => export::command(args),
         Some("build") => build(args),
         Some("models") => {
             for m in models::MODELS {

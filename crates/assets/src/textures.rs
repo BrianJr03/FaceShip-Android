@@ -90,12 +90,27 @@ const MAX_DEPTH: usize = 8;
 
 /// Every texture in a file's bytes. `source` names the file in the results.
 pub fn textures_in(source: &str, bytes: Vec<u8>) -> Vec<GameTexture> {
+    textures_and_filters_in(source, bytes).into_iter().map(|(texture, _)| texture).collect()
+}
+
+/// Every texture in a file's bytes, each with whether the file has it sampled with a mipmap
+/// filter. That is not the same as being stored with smaller levels: some models store them
+/// and sample the largest alone. Texture packs in Dolphin's format name a texture by it.
+pub fn textures_and_filters_in(source: &str, bytes: Vec<u8>) -> Vec<(GameTexture, bool)> {
     let mut out = Vec::new();
     scan(source, bytes, 0, &mut out);
     out
 }
 
-fn scan(source: &str, bytes: Vec<u8>, depth: usize, out: &mut Vec<GameTexture>) {
+/// What the finders fill: each texture and whether it is sampled with a mipmap filter.
+type Out = Vec<(GameTexture, bool)>;
+
+/// GX's minification filters from 2 up pick among mip levels.
+fn mip_filter(min_filter: u32) -> bool {
+    min_filter >= 2
+}
+
+fn scan(source: &str, bytes: Vec<u8>, depth: usize, out: &mut Out) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -123,8 +138,9 @@ fn scan(source: &str, bytes: Vec<u8>, depth: usize, out: &mut Vec<GameTexture>) 
     }
 }
 
-/// A BTI header (32 bytes) at `at`; its offsets are relative to the header.
-fn bti(source: &str, name: String, d: &[u8], at: usize) -> Option<GameTexture> {
+/// A BTI header (32 bytes) at `at`; its offsets are relative to the header. With the texture,
+/// whether the header's minification filter is a mipmap one.
+fn bti(source: &str, name: String, d: &[u8], at: usize) -> Option<(GameTexture, bool)> {
     let format = be::u8(d, at)? as u32;
     let width = be::u16(d, at + 2)? as u32;
     let height = be::u16(d, at + 4)? as u32;
@@ -141,7 +157,8 @@ fn bti(source: &str, name: String, d: &[u8], at: usize) -> Option<GameTexture> {
     } else {
         None
     };
-    texture(source, name, d, at.checked_add(data_offset)?, format, width, height, levels, wrap_s, wrap_t, palette)
+    let min_filter = be::u8(d, at + 0x14)? as u32;
+    Some((texture(source, name, d, at.checked_add(data_offset)?, format, width, height, levels, wrap_s, wrap_t, palette)?, mip_filter(min_filter)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -203,7 +220,7 @@ fn name_table(d: &[u8], at: usize) -> Vec<String> {
         .collect()
 }
 
-fn j3d(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
+fn j3d(source: &str, d: &[u8], out: &mut Out) {
     let Some(sections) = be::u32(d, 0x0C) else { return };
     let mut at = 0x20usize;
     for _ in 0..sections.min(64) {
@@ -227,7 +244,7 @@ fn j3d(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
     }
 }
 
-fn tpl(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
+fn tpl(source: &str, d: &[u8], out: &mut Out) {
     let file = source.rsplit([':', '/']).next().unwrap_or(source);
     let count = be::u32(d, 4).unwrap_or(0) as usize;
     let table = be::u32(d, 8).unwrap_or(0) as usize;
@@ -259,12 +276,12 @@ fn tpl(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
         };
         let name = if count == 1 { file.to_string() } else { format!("{file}#{i}") };
         if let Some(t) = texture(source, name, d, data_offset as usize, format, width as u32, height as u32, levels, Wrap::from_gx(wrap_s), Wrap::from_gx(wrap_t), palette) {
-            out.push(t);
+            out.push((t, mip_filter(min_filter)));
         }
     }
 }
 
-fn brfnt(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
+fn brfnt(source: &str, d: &[u8], out: &mut Out) {
     let file = source.rsplit([':', '/']).next().unwrap_or(source);
     let Some(finf) = d.windows(4).position(|w| w == b"FINF") else { return };
     let Some(tglp) = be::u32(d, finf + 8 + 8) else { return };
@@ -282,12 +299,12 @@ fn brfnt(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
     for i in 0..sheets as usize {
         let at = start as usize + i * sheet_size as usize;
         if let Some(t) = texture(source, format!("{file}#{i}"), d, at, (format & 0x7FFF) as u32, width as u32, height as u32, 1, Wrap::Clamp, Wrap::Clamp, None) {
-            out.push(t);
+            out.push((t, false));
         }
     }
 }
 
-fn jpac(source: &str, d: &[u8], out: &mut Vec<GameTexture>) {
+fn jpac(source: &str, d: &[u8], out: &mut Out) {
     let count = be::u16(d, 0x0A).unwrap_or(0) as usize;
     let mut at = be::u32(d, 0x0C).unwrap_or(0) as usize;
     for i in 0..count {
@@ -338,6 +355,21 @@ mod tests {
         assert_eq!((t.wrap_s, t.wrap_t), (Wrap::Repeat, Wrap::Mirror));
         assert_eq!(t.data, pixels);
         assert_eq!(t.base_level(), &pixels[..64]);
+    }
+
+    #[test]
+    fn the_mipmap_filter_is_the_headers_not_the_number_of_levels() {
+        // Two levels stored; the header's minification filter (byte 0x14) says how it is sampled.
+        let pixels: Vec<u8> = (0..96).map(|i| i as u8).collect();
+        let with = |filter: u8| {
+            let mut file = bti_bytes(1, 8, 8, 2, &pixels);
+            file[0x14] = filter;
+            textures_and_filters_in("Icon.bti", file)
+        };
+        // Nearest and linear sample the largest level alone; the four from 2 up pick levels.
+        assert_eq!(with(0).iter().map(|(t, mip)| (t.levels, *mip)).collect::<Vec<_>>(), vec![(2, false)]);
+        assert!(!with(1)[0].1);
+        assert!(with(2)[0].1 && with(5)[0].1);
     }
 
     #[test]

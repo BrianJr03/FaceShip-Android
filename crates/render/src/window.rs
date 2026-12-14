@@ -140,7 +140,7 @@ impl Preview {
         eprintln!("[vr-preview] drawing the {} theme", theme.label());
         let step = std::env::var("SB4_VR_PREVIEW_STEP").map_or(PreviewStep::DEFAULT, |text| PreviewStep::parse(&text));
         let at = std::env::var("SB4_VR_PREVIEW_AT").map_or([0.0; 3], |text| Self::place(&text));
-        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone()), next: Instant::now(), turns: 0, step, at })
+        Some(Preview { room: crate::room::Room::new(options.game_files.clone(), theme, options.hd_keys.clone(), options.settings.texture_pack.clone()), next: Instant::now(), turns: 0, step, at })
     }
 
     /// From `SB4_VR_PREVIEW_AT`'s text: three numbers of metres, each within a kilometre;
@@ -243,7 +243,14 @@ impl Menu {
         // The VR page is for the headset alone. Development aid, `SB4_VR_MENU`: the menu as
         // the headset has it, without one, and open from the start, to see it in frame dumps.
         let as_headset = std::env::var_os("SB4_VR_MENU").is_some();
-        let running = Running { settings: settings.clone(), vr_page: in_vr || as_headset, in_headset: in_vr, hd_pack: options.hd_pack_built };
+        let running = Running {
+            settings: settings.clone(),
+            vr_page: in_vr || as_headset,
+            in_headset: in_vr,
+            hd_pack: options.hd_pack_built,
+            texture_pack_files: options.settings.texture_pack.as_ref().map(|pack| pack.len()),
+            texture_dump: file.as_deref().map(Settings::texture_dump_dir).unwrap_or_default(),
+        };
         let menu = SettingsMenu::new(running, Some(look), max_texture_side);
         let now = Instant::now();
         let mut menu = Menu {
