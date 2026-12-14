@@ -472,6 +472,20 @@ and 25 because they were small; all of them have copies now.
   it is flipped. A picture the look uses twice (its font for two faces, a sky in two layers) is
   uploaded once, matched by its pixels; with the pack the launcher settles at the same working
   set as without it (about 230 MB), and starts in about 1.2 s.
+- **A change to the list**: `made.txt` records, beside how each copy came out, what the list
+  asked for it then; a build compares that with what the list asks now (a texture's own entry or
+  the gentlest of its group's) and makes again the textures for which it differs, and no
+  others, so an entry added, changed or taken off reaches a finished pack with the next build.
+  What decides a copy and is in neither the list nor `build.txt` (the flatness and line
+  thresholds, the noise share, the most dither taken out) is tied to the recipe by a test:
+  changing one without raising the recipe fails it. A group is made alike in as many passes as
+  it takes: a copy made again gentle can come out smooth, and the rest of its group follows.
+- **Not scanned**: the parts of Mii faces (eyes, brows, mouths) are stored in the Mii library's
+  own resource file (`ObjectData/MiiFaceDatabase.arc:RFL_Res.dat`), a format the scanner does
+  not read, and the game puts faces together from them while it runs; they have no copies. Of
+  638 textures the game bound in eleven runs (title, hub, a world map, eight galaxies), 628 are
+  ones the scanner lists; the other ten are such parts, blank buffers, a 4x4 built into the
+  program and textures made while the game runs.
 - **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
   copy beside its original; `find` says which game file holds given bytes.

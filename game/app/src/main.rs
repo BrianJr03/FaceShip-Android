@@ -491,8 +491,15 @@ fn find_hd_pack() -> Option<(PathBuf, std::collections::HashSet<u64>)> {
 /// Where the finished HD texture pack is, if one has been built: in this checkout, else beside
 /// this program. `SB4_HD_PACK=<folder>` names another first, for trying a pack out.
 fn hd_pack_dir() -> Option<PathBuf> {
+    // Said once: a folder named to try a pack out that holds no finished pack is passed over,
+    // and the pack that loads in its place is not the one that was meant.
+    static NAMED: std::sync::Once = std::sync::Once::new();
+    let named = std::env::var_os("SB4_HD_PACK").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    if let Some(dir) = named.as_ref().filter(|dir| !sb4_hd::is_complete(dir)) {
+        NAMED.call_once(|| eprintln!("SB4_HD_PACK: no finished HD texture pack of this version in {}; looking in the usual places", dir.display()));
+    }
     let places = [
-        std::env::var_os("SB4_HD_PACK").map(PathBuf::from),
+        named,
         checkout_game_dir().and_then(|game| Some(sb4_hd::pack_dir_in_checkout(game.parent()?))),
         std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::pack_dir_in_checkout(exe.parent()?))),
     ];

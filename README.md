@@ -38,7 +38,10 @@ them invents (cells on stone, strokes on bark) does not get in; it may sharpen o
 original has an edge or grain to sharpen, so glows and gradients stay soft; and colour the
 networks shifted is put back. No texture is left out for a bad copy: one the networks cannot
 draw well gets a gentler copy or a plain smooth enlargement. Only textures of one colour, and
-ones whose copy would be the same picture, keep the game's own. The first build takes about an
+ones whose copy would be the same picture, have no copy in the pack. In the game a few more
+still show their originals: the hundred or so textures whose smaller mip levels are painted to
+change with distance (cloud layers, lava, some grass), whose copies are not finished, and any
+texture while a draw reads it as numbers and not as a picture (warp maps, depth). The first build takes about an
 hour on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted
 run stopped. The models' weights are downloaded once into `hd/models` and checked against a pinned
 SHA-256. The game and the launcher both draw from the pack by default; Settings, Graphics, HD

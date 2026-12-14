@@ -1547,6 +1547,13 @@ impl Renderer {
                 self.hd_pending.remove(&loaded.id);
                 continue;
             };
+            // The copy of a texture with painted levels has a copy of each level the game uses
+            // (see `sb4_hd::painted_key`); one with fewer is not that copy, and is passed over
+            // here, before it counts toward what the frame puts in place.
+            if self.painted_levels.get(&loaded.id).is_some_and(|levels| (texture.levels.len() as u32) < *levels) {
+                self.hd_pending.remove(&loaded.id);
+                continue;
+            }
             let size: usize = texture.levels.iter().map(|l| l.len().div_ceil(16) * 16).sum();
             if !hd_now.is_empty() && (hd_bytes + own + size > HD_UPLOAD_BUDGET || hd_now.len() >= HD_UPLOADS_PER_FRAME) {
                 self.hd_ready.push_front(Loaded { id: loaded.id, texture: Some(texture) });
@@ -1626,7 +1633,9 @@ impl Renderer {
             offset += up.rgba.len().div_ceil(16) * 16;
             // A painted level is shown where the console shows it, however large the picture:
             // its copy, four times as fine, is finer than the screen's pixels in a small picture
-            // and would shimmer there, so a small picture keeps the game's own.
+            // and would shimmer there, so a small picture keeps the game's own. (Settled as
+            // the texture is uploaded: a picture made larger or smaller afterwards keeps what
+            // its textures have until they are uploaded anew. One more thing unfinished here.)
             let too_fine = up.painted_mips.any() && self.efb_scale.iter().any(|scale| *scale < PAINTED_HD_SCALE);
             if let (Some(key), Some(hd), false) = (up.hd, &self.hd, too_fine) {
                 hd.request(up.id, key);
@@ -1643,11 +1652,6 @@ impl Renderer {
             let largest = self.gpu.limits.max_image_dimension2_d;
             if texture.width > largest || texture.height > largest || texture.levels.is_empty() {
                 eprintln!("[render] an HD texture of {}x{} is too large for this GPU; keeping the original", texture.width, texture.height);
-                continue;
-            }
-            // The copy of a texture with painted levels has a copy of each level the game uses
-            // (see `sb4_hd::painted_key`); one with fewer is not that copy.
-            if self.painted_levels.get(&id).is_some_and(|levels| (texture.levels.len() as u32) < *levels) {
                 continue;
             }
             if self.painted_levels.contains_key(&id) && std::env::var_os("SB4_TEX_LOG").is_some() {

@@ -418,23 +418,32 @@ fn decode_upload(
 /// texture). For checking the pack builder's list of textures against the game's. With
 /// `SB4_TEX_DUMP=<folder>` as well, the bytes of each one's largest level are written there
 /// (`<key>.bin`), for finding where a texture the builder does not list comes from.
+type TextureLog = Option<std::sync::Mutex<(std::fs::File, HashSet<(u64, u32, bool)>)>>;
+
+/// The file `SB4_TEX_LOG` names, opened the first time it is asked for.
+fn texture_log() -> &'static TextureLog {
+    static LOG: std::sync::OnceLock<TextureLog> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let path = std::env::var_os("SB4_TEX_LOG").filter(|path| !path.is_empty())?;
+        Some(std::sync::Mutex::new((std::fs::File::create(path).ok()?, HashSet::new())))
+    })
+}
+
 fn log_texture(key: &TextureKey, content: Option<u64>, hd: bool, data: &[u8]) {
     use std::io::Write;
-    type Log = Option<std::sync::Mutex<(std::fs::File, HashSet<(u64, u32, bool)>)>>;
-    static LOG: std::sync::OnceLock<Log> = std::sync::OnceLock::new();
-    let log = LOG.get_or_init(|| {
-        let path = std::env::var_os("SB4_TEX_LOG")?;
-        Some(std::sync::Mutex::new((std::fs::File::create(path).ok()?, HashSet::new())))
-    });
-    let Some(log) = log else { return };
+    let Some(log) = texture_log() else { return };
     let mut log = log.lock().unwrap();
     let named = content.unwrap_or(u64::from(key.address));
     if log.1.insert((named, key.format << 24 | key.width << 12 | key.height, hd)) {
-        let content = content.map_or("-".to_string(), |k| format!("{k:016x}"));
-        let _ = writeln!(log.0, "{content} {} {} {} {} {}", key.format, key.width, key.height, key.levels, if hd { "hd" } else { "exact" });
+        // (A paletted texture has no pack key: its dump is named by where it is in memory.)
+        let (name, file) = match content {
+            Some(k) => (format!("{k:016x}"), format!("{k:016x}.bin")),
+            None => ("-".to_string(), format!("at-{:08x}-{}x{}.bin", key.address, key.width, key.height)),
+        };
+        let _ = writeln!(log.0, "{name} {} {} {} {} {}", key.format, key.width, key.height, key.levels, if hd { "hd" } else { "exact" });
         if let Some(folder) = std::env::var_os("SB4_TEX_DUMP").filter(|folder| !folder.is_empty()) {
             let base = data.get(..level_size(key.format, key.width, key.height) as usize).unwrap_or(data);
-            let _ = std::fs::write(std::path::Path::new(&folder).join(format!("{content}.bin")), base);
+            let _ = std::fs::write(std::path::Path::new(&folder).join(file), base);
         }
     }
 }
@@ -462,7 +471,8 @@ impl TextureCache {
 
     /// The key the HD pack and the replacements know a texture by, when either is in use.
     fn content_key(&self, key: &TextureKey, data: &[u8]) -> Option<u64> {
-        if self.hd_pack.is_none() && self.replacements.is_none() {
+        // (The texture log names textures by it too, pack or no pack.)
+        if self.hd_pack.is_none() && self.replacements.is_none() && texture_log().is_none() {
             return None;
         }
         // The pack keys paletted textures by the palette stored with them, which TMEM does not

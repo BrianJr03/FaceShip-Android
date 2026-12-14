@@ -9,8 +9,8 @@ use burn::tensor::Device;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// One way of making a copy: the model that draws its colour (`auto` for the build's own
-/// choice between its two) and the treatment.
+/// One way of making a copy: the models that draw it (`rule` for the build's own way) and
+/// the treatment.
 pub struct Variant {
     pub label: String,
     pub model: String,
@@ -18,14 +18,17 @@ pub struct Variant {
 }
 
 impl Variant {
-    /// `label=model:turns:gate:gate floor:range:range floor:dither`, the floors in 255ths, `-` for no gate or no range limit; what is left off is as the network draws it.
-    /// The model is `rule` (the build's way; `rule+model` with another network that must agree),
-    /// `gentle` (the same held closer to the smooth enlargement), `smooth` (no network) or models joined by `+` (what they agree on),
-    /// and may be followed by `/` and the models for transparency in the same form.
+    /// `label=model:turns:gate:gate floor:range:range floor:dither`, the floors in 255ths, `-`
+    /// for no gate or no range limit; what is left off is as the network draws it. The model
+    /// is `rule` (the build's way: its networks, the second faithful one among them;
+    /// `rule+model` has one more network agree), `gentle` (the same held closer to the smooth
+    /// enlargement), `smooth` (no network) or models joined by `+` (what they agree on, and
+    /// nothing else of the build's way), and may be followed by `/` and the models for
+    /// transparency in the same form.
     pub fn parse(text: &str) -> Result<Variant, String> {
         let (label, spec) = text.split_once('=').ok_or_else(|| format!("{text}: expected label=model:turns:gate:floor:range:floor"))?;
         let mut parts = spec.split(':');
-        let model = parts.next().unwrap_or("auto").to_string();
+        let model = parts.next().filter(|m| !m.is_empty()).unwrap_or("rule").to_string();
         let mut number = |default: f32| -> Result<f32, String> {
             match parts.next() {
                 None | Some("") => Ok(default),
@@ -47,7 +50,10 @@ impl Variant {
 pub fn run(picked: &[&Found], variants: &[Variant], pack: Option<&Path>, models_dir: &Path, out: &Path, rows: usize, device: &Device) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let mut loaded: HashMap<&str, nets::Net> = HashMap::new();
-    let mut wanted: Vec<&str> = vec![models::DEFAULT, models::DEFAULT_DRAWN, models::DEFAULT_ALPHA];
+    if rows == 0 {
+        return Err("--rows must be at least 1".into());
+    }
+    let mut wanted: Vec<&str> = vec![models::DEFAULT, models::DEFAULT_DRAWN, models::DEFAULT_ALPHA, models::DEFAULT_AGREEING];
     wanted.extend(variants.iter().flat_map(|v| v.model.split(['+', '/'])).filter(|m| !m.is_empty() && !["smooth", "rule", "gentle"].contains(m)));
     for id in wanted {
         if !loaded.contains_key(id) {
@@ -82,11 +88,17 @@ pub fn run(picked: &[&Found], variants: &[Variant], pack: Option<&Path>, models_
                     pad: 16,
                     tile: 256,
                     treatment: v.treatment,
-                    agreeing: v.model.split_once("rule+").map(|(_, more)| more.split('+').map(|m| &loaded[m]).collect()).unwrap_or_default(),
+                    // The build's second faithful network, and any more the way names.
+                    agreeing: [models::DEFAULT_AGREEING]
+                        .into_iter()
+                        .chain(v.model.split('+').skip(1).filter(|m| !m.is_empty() && *m != models::DEFAULT_AGREEING))
+                        .map(|m| &loaded[m])
+                        .collect(),
                 };
                 let cleaned = up.cleaned(&original, kind, wrap);
-                let copy = if v.model.starts_with("rule") || v.model.starts_with("gentle") {
-                    up.make(&original, kind, wrap, if v.model.starts_with("rule") { upscale::Make::Network } else { upscale::Make::Gentle })
+                let first = v.model.split('+').next().unwrap_or("");
+                let copy = if first == "rule" || first == "gentle" {
+                    up.make(&original, kind, wrap, if first == "rule" { upscale::Make::Network } else { upscale::Make::Gentle })
                 } else {
                     let nets = |list: &str| -> Vec<&nets::Net> { list.split('+').filter(|m| !m.is_empty() && *m != "smooth").map(|m| &loaded[m]).collect() };
                     let (colour, alpha) = v.model.split_once('/').unwrap_or((v.model.as_str(), models::DEFAULT_ALPHA));

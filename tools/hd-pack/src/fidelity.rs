@@ -250,6 +250,13 @@ const FLAT: (f32, f32) = (4.0, 16.0);
 /// and its colour is put back from them.
 const AT_EDGE: f32 = 0.03;
 
+/// The two settings above, for the test that ties them to the pack's recipe: a pack's
+/// `build.txt` does not name them, so a change to them needs [`crate::pack::RECIPE`] raised.
+#[cfg(test)]
+pub fn flat_settings() -> ((f32, f32), f32) {
+    (FLAT, AT_EDGE)
+}
+
 /// How flat `original` is around each texel, per channel: 1 where it is, down to [`AT_EDGE`]
 /// at an edge. A texel is at an edge when it stands out from the texels around it by more
 /// than [`FLAT`]: in colour (among the texels that are seen: what is stored

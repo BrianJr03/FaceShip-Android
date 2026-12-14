@@ -53,8 +53,10 @@ USAGE:
   sb4-hd-pack try <game-folder> <out-folder> [--keys <file>] [--only <text,...>] [--pack <dir>] [--rows <n>] --v <way>...
                          Make the copies of some textures several ways and lay them out side by
                          side after the original (and the copy in --pack). A way is
-                         label=model:turns:gate:floor:range:floor (see `clean`); model `auto` is the
-                         build's own choice, `smooth` the plain smooth enlargement
+                         label=model:turns:gate:floor:range:floor:dither (see `clean`); model `rule`
+                         is the build's own way (give it the build's treatment, 1:2:1:0.15:2:2.5),
+                         `gentle` that held closer, `smooth` the plain smooth enlargement, and
+                         models joined by `+` what those networks agree on
   sb4-hd-pack find <game-folder> <bytes-file>...
                          Say which of the game's files (inside archives too) hold the bytes of each
                          given file: where a texture the game binds comes from
@@ -420,6 +422,12 @@ fn find(game: &str, needles: &[String]) -> Result<(), String> {
     let root = scan::game_root(Path::new(game)).ok_or("no game files (sys/main.dol and files/) there")?;
     let needles: Vec<(String, Vec<u8>)> =
         needles.iter().map(|path| std::fs::read(path).map(|bytes| (path.clone(), bytes)).map_err(|e| format!("{path}: {e}"))).collect::<Result<_, _>>()?;
+    if needles.is_empty() {
+        return Err(USAGE.into());
+    }
+    if let Some((empty, _)) = needles.iter().find(|(_, bytes)| bytes.is_empty()) {
+        return Err(format!("{empty} is empty: nothing to look for"));
+    }
     fn look(name: &str, bytes: Vec<u8>, depth: usize, needles: &[(String, Vec<u8>)], found: &mut Vec<String>) {
         let Some(data) = yaz0::decode_if_needed(bytes) else { return };
         for (needle, wanted) in needles {
@@ -516,6 +524,8 @@ fn build(args: &[String]) -> Result<(), String> {
         if m.model == set.label()
             && stamp == pack::stamp(&set)
             && found.iter().all(|f| pack::done(pack_dir, f.key) || !needs_file(f))
+            // and nothing made another way than the review's list asks now
+            && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
             return Ok(());
@@ -536,10 +546,12 @@ fn build(args: &[String]) -> Result<(), String> {
     let started = Instant::now();
     let summary = pack::build(&found, &up, pack_dir, &set)?;
     eprintln!(
-        "[hd-pack] done in {:.0} s: {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
+        "[hd-pack] done in {:.0} s: {} textures made again because the review's list changed for them; \
+         {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
          {} kept from before, {} textures of one colour, \
          {} left as they are (their copy would show nothing new, or the game reads them as numbers)",
         started.elapsed().as_secs_f64(),
+        summary.changed,
         summary.written,
         summary.gentle,
         summary.smooth,
