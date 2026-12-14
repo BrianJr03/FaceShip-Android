@@ -797,7 +797,12 @@ errors.
   distance (streaks across the skies). They are known by the average colour or alpha of a level
   being more than 12 from the largest level's (`PaintedMips`; shrinking keeps the average).
   Where the colour is painted, the level is the one a console pixel would get; where only the
-  alpha is, the colour keeps its detail and the alpha alone comes from that level.
+  alpha is, the colour keeps its detail and the alpha alone comes from that level. The console
+  works a level out its own way (`console_lod` in `uber.wgsl`): by the steps across and down the
+  picture added up, along each axis of the texture, and a logarithm that goes in straight lines
+  between powers of two. A GPU's formula gave another shade of haze in the skies by the angle they
+  were seen at, up to half a level off. Measured with a recorded frame in which every level of a
+  sky was painted its own shade: Dolphin's software renderer and the port agree to 0.01 of a level.
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
   embedded framebuffer is a colour + depth render target scaled across and down to the
   picture's shape and size on screen (see Ultrawide); display copies are letterboxed in the

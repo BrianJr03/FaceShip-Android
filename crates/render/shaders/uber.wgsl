@@ -869,14 +869,31 @@ fn sample_alpha_at(map: u32, uv: vec2<f32>, lod: f32) -> f32 {
     return a;
 }
 
+// The mip level the console picks for a pixel of its own here. It goes by the texels from a pixel to
+// the next, the most along either axis of the texture: to the next across or down, or, if the
+// texture's sampling mode says so (bit 8, as nearly all do), diagonally, over the longer of the
+// two diagonals. Its logarithm goes in a straight line from each power of two to the next, in
+// 16ths rounded down (here half a 16th is taken off instead, so no steps show). Measured on
+// Dolphin's software renderer with every level painted its own shade.
+fn console_lod(map: u32, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    let size = map_size(map);
+    let across = abs(ddx * size * bitcast<f32>(pc.native_x));
+    let down = abs(ddy * size * bitcast<f32>(pc.native_y));
+    let mode = bpr(select(0xA0u + map - 4u, 0x80u + map, map < 4u));
+    let step = select(max(across, down), across + down, ((mode >> 8u) & 1u) != 0u);
+    let texels = max(max(step.x, step.y), 1e-6);
+    let whole = floor(log2(texels));
+    return whole + texels * exp2(-whole) - 1.0 - 1.0 / 32.0;
+}
+
 fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
     // Mip levels painted to change with distance: the level a console pixel would get.
     var dx = ddx;
     var dy = ddy;
-    let native = vec2<f32>(bitcast<f32>(pc.native_x), bitcast<f32>(pc.native_y));
     if (((pc.native_lod >> map) & 1u) != 0u) {
-        dx *= native.x;
-        dy *= native.y;
+        let step = exp2(console_lod(map, ddx, ddy)) / map_size(map);
+        dx = vec2<f32>(step.x, 0.0);
+        dy = vec2<f32>(0.0, step.y);
     }
     var c: vec4<f32>;
     switch map {
@@ -891,9 +908,7 @@ fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f
     }
     if (((pc.native_lod >> (map + 8u)) & 1u) != 0u) {
         // Only the fade follows the console; the colour keeps its detail.
-        let size = map_size(map);
-        let texels = max(length(ddx * size) * native.x, length(ddy * size) * native.y);
-        c.a = sample_alpha_at(map, uv, log2(max(texels, 1e-6)));
+        c.a = sample_alpha_at(map, uv, console_lod(map, ddx, ddy));
     }
     return c;
 }
