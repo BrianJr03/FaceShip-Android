@@ -917,6 +917,19 @@ fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
     }
 }
 
+/// How a draw's colour is blended by its own alpha: 1 where it is added to what is there, 2 where
+/// it is mixed with it, 0 for every other way (see `rounded_down` in `uber.wgsl`).
+fn blended_by_alpha(state: &RenderState, six_bits: bool) -> u32 {
+    let b = state.blend;
+    let (on, subtract) = (b & 1 != 0, b >> 11 & 1 != 0);
+    match (b >> 8 & 7, b >> 5 & 7) {
+        _ if !on || subtract || six_bits => 0,
+        (4, 1) => 1,
+        (4, 5) => 2,
+        _ => 0,
+    }
+}
+
 /// Development aid, `SB4_DUMP_ONLY=<from>-<to>,...`: of the frames a run dumps, only these.
 fn dump_only(number: u64) -> bool {
     static RANGES: std::sync::OnceLock<Option<Vec<(u64, u64)>>> = std::sync::OnceLock::new();
@@ -3063,7 +3076,7 @@ impl Renderer {
         let native_x = across * (16.0 / 9.0) / (self.settings.aspect as f32).max(16.0 / 9.0);
         let blocks = Blocks {
             x_scale: across.to_bits(),
-            native_lod: bound.native_lod | u32::from(draw.six_bits) << 16,
+            native_lod: bound.native_lod | u32::from(draw.six_bits) << 16 | blended_by_alpha(&draw.state, draw.six_bits) << 17,
             native_x: native_x.max(1.0).to_bits(),
             native_y: down.max(1.0).to_bits(),
             samples: self.samples.as_raw(),
@@ -3192,6 +3205,15 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8], bgra:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layers_blended_by_their_own_alpha_are_told_by_how_they_meet_what_is_there() {
+        let of = |blend: u32, six_bits: bool| blended_by_alpha(&RenderState { blend, ..Default::default() }, six_bits);
+        // A glow added by its alpha, and glass mixed in by it.
+        assert_eq!((of(0x42D, false), of(0x4AD, false)), (1, 2));
+        // Nothing blended, subtracted, by another factor, or cut to six bits already.
+        assert_eq!((of(0x42C, false), of(0xC2D, false), of(0x12D, false), of(0x42D, true)), (0, 0, 0, 0));
+    }
 
     #[test]
     fn a_painted_copy_keeps_the_games_levels_and_a_plain_one_adds_two() {

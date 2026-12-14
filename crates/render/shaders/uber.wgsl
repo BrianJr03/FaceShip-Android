@@ -20,7 +20,8 @@ struct Blocks {
     x_scale: u32,
     // Texture units whose mip level is picked as at the console's resolution (a bit each: the low
     // eight for all channels, the next eight for alpha only), and render-target pixels per
-    // console pixel across and down (f32 bits).
+    // console pixel across and down (f32 bits). Bit 16: the colour is cut to six bits a channel;
+    // bits 17 and 18: it is blended by its alpha, and added or mixed (see `rounded_down`).
     native_lod: u32,
     native_x: u32,
     native_y: u32,
@@ -1302,7 +1303,7 @@ fn fs_main(in: Varyings) -> FragOut {
     let s = shade(in);
     var out: FragOut;
     out.color = written(s.color);
-    out.blend = vec4<f32>(s.color.a);
+    out.blend = vec4<f32>(blend_factor(s.color.a));
     return out;
 }
 
@@ -1311,7 +1312,7 @@ fn fs_ztex(in: Varyings) -> FragOutDepth {
     let s = shade(in);
     var out: FragOutDepth;
     out.color = written(s.color);
-    out.blend = vec4<f32>(s.color.a);
+    out.blend = vec4<f32>(blend_factor(s.color.a));
     out.depth = s.depth;
     return out;
 }
@@ -1338,7 +1339,7 @@ fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
     let run = (1u << count) - 1u;
     var out: FragOutCutout;
     out.color = written(s.color);
-    out.blend = vec4<f32>(s.color.a);
+    out.blend = vec4<f32>(blend_factor(s.color.a));
     out.mask = ((run << turn) | (run >> (n - turn))) & ((1u << n) - 1u);
     return out;
 }
@@ -1373,9 +1374,34 @@ fn cutout_coverage(a: f32, slope: f32) -> f32 {
     return clamp(side, 0.0, 1.0);
 }
 
+// The factor the console blends by for alpha `a`: 0 to 256 in 256ths, 128 and above one more than
+// they are. (One less this is its factor for the opposite of `a`, too.)
+fn blend_factor(a: f32) -> f32 {
+    let n = u32(round(a * 255.0));
+    return f32(n + (n >> 7u)) / 256.0;
+}
+
+// The colour given to blending so that the sum comes out as the console's, which works in whole
+// numbers and drops what is left over, where a GPU rounds to the nearest. One layer differs by up
+// to 1 of 255, but a glow is dozens of them over each other.
+fn rounded_down(color: vec4<f32>) -> vec4<f32> {
+    let factor = blend_factor(color.a);
+    if ((pc.native_lod & 0x20000u) != 0u && factor > 0.0) {
+        // Added to what is there: the product alone is cut, and is known here.
+        return floor(round(color * 255.0) * factor) / (255.0 * factor);
+    }
+    if ((pc.native_lod & 0x40000u) != 0u && factor > 0.0) {
+        // Mixed with what is there, which is not known here: lower by as much as the nearest
+        // whole number is above the one below on average, less what the GPU's own precision
+        // could turn into one whole number too few.
+        return max(color - 0.375 / (255.0 * factor), vec4<f32>(0.0));
+    }
+    return color;
+}
+
 // Constant alpha replaces what is written, not what blending uses.
 fn written(color: vec4<f32>) -> vec4<f32> {
-    var c = color;
+    var c = rounded_down(color);
     if ((sp_calpha() & 256u) != 0u) {
         c.a = f32(bpr(0x42u) & 255u) / 255.0;
     }

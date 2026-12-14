@@ -739,6 +739,15 @@ whose. Three comparisons are worth making, each finding what the others cannot:
   resolution (the glows, painted mip levels): Dolphin drawn larger is off in the same way.
 - The same frame here with the HD textures, anti-aliasing and filtering on and off.
 
+The two renderers of Dolphin's disagree on one thing nobody seems to have measured on a console:
+the software renderer spreads the colours of a triangle's corners straight across the screen, the
+hardware ones in perspective, as this port does. It shows on large triangles close to the camera, as
+a soft difference of up to 20 of 255 (a rock face of GoroRockGalaxy, the grass of a close-up).
+
+Every mission but the green stars' was gone through this way on 2026-12-14 (each star and 20 to 30
+places of it), with the title, the file select, the opening story, the Starship, the eight world
+maps and the credits.
+
 A frame's draws can be left out by overwriting their commands in the file with zeros (no-ops):
 drawing ever more of a frame with both finds the first draw that differs.
 
@@ -751,7 +760,7 @@ drawing ever more of a frame with both finds the first draw that differs.
 | 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
-| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials in levels are not yet checked throughout |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | Done: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials were checked in every level against recorded frames (see *Checking pictures against the console's*) |
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard and mouse, Xbox pads, PlayStation and other pads; prompts show the buttons of what is played on); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
@@ -1005,6 +1014,13 @@ errors.
   copy of the picture at line 464, below what is shown, with an offset of 1926 for -122, copies it
   from there and blends it over the next picture. Without the wrap nothing was drawn there, and the
   pictures of those scenes were a third too dark.
+- **Whole numbers**: the console multiplies colours by blend factors in whole numbers and drops
+  what is left over, where a GPU rounds to the nearest, and its factor for an alpha is 0 to 256 in
+  256ths. One see-through layer differs by up to 1 of 255, but a glow is dozens of them over each
+  other: twenty-four around the Lumas of ChildRoomGalaxy came out 18 of 255 too bright. So the
+  shader gives blending a colour for which the sum comes out as the console's: exactly where a
+  layer is added to what is there (the product is known in the shader), on average where it is mixed with
+  it (`rounded_down` in `uber.wgsl`).
 - **Constant alpha** (register 0x42): the alpha that goes into the framebuffer is the constant as
   it is, also where colours are blended (`CONSTANT_ALPHA`), and blending goes by the material's own.
   The game writes alpha 0 that way with nearly everything see-through, as it counts its shadows'
