@@ -1325,6 +1325,22 @@ impl Pages<'_> {
         rows.note(ui, cx, &note, color::DIM);
         rows.space(8.0);
 
+        rows.heading(ui, cx, "Vibration");
+        page::switch_row(ui, cx, rows, "Vibration", "rumble", &mut self.settings.input.rumble);
+        let rumble = self.settings.input.rumble;
+        page::slider_row(
+            ui,
+            cx,
+            rows,
+            "Strength",
+            "rumble_strength",
+            &mut self.settings.input.rumble_strength,
+            (0.1, 1.0, 0.05, 0.1),
+            |v| format!("{:.0}%", v * 100.0),
+            rumble,
+        );
+        rows.space(8.0);
+
         rows.heading(ui, cx, "Second player");
         let players = CoStar::ALL;
         let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
@@ -1387,6 +1403,7 @@ impl Pages<'_> {
             percent,
             right_stick,
         );
+        page::switch_row(ui, cx, rows, "Invert stick pointer up and down", "invert_pointer", &mut input.invert_pointer);
         page::slider_row(
             ui,
             cx,

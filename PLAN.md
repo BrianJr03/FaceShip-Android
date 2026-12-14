@@ -589,7 +589,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
   which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `vr`, `wii`),
-  and what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*).
+  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*),
+  whether and how hard the gamepad shakes (`rumble`, `rumble_strength`), and an inverted stick
+  pointer (`invert_pointer`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
   (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
   (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
@@ -1096,7 +1098,14 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
 - **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
   focus; gamepads are read when the game reads its controller. Each action counts by whichever
   of its bindings is pushed furthest. Rumble goes to XInput gamepads, if the console's rumble
-  setting is on.
+  setting is on and the port's own is (`[input] rumble`, Controls' "Vibration"), at the strength
+  of `rumble_strength` (10 to 100% of the motors' speeds). It stops while the port's menu is
+  open or the window is behind another, and starts again after if the game still runs the
+  motor. A headset's controller follows the switch and the menu too, whatever window is in
+  front, at its own fixed strength. The second player's gamepad is left
+  still: the motor is the first player's remote's. `invert_pointer` ("Invert stick pointer up
+  and down") turns the stick's pointing over for both players. Checked by unit tests of when it
+  shakes; the motors' speeds are not tested, and it was not felt on a gamepad.
 - **Gamepads**: Xbox pads and whatever presents itself as one through XInput (`xinput.rs`), up
   to four, combined. DualShock, DualSense and other controllers Windows knows as game
   controllers but XInput does not serve are read through gilrs (`other.rs`), as the launcher
@@ -1174,7 +1183,11 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   does nothing (the mouse's points away from the screen, the gamepad's pointer stays put). The
   second player's gamepad is known by its name from then on, so it stays that player's while
   the first player's is pulled out and put back (two gamepads with one name cannot be told
-  apart: the later in the list is the second player's, and one left alone is the first's). The remote is announced to the game on channel 1 as the first is on channel 0 (the
+  apart: the later in the list is the second player's, and one left alone is the first's).
+  A gamepad that joins the one being played on is the second player's wherever it comes in
+  the list (XInput's gamepads come first): the first player's is the one that was connected
+  alone, or failing that the one played on last. With the mouse as the second player the
+  system's cursor is hidden over the picture, whatever the pointer setting. The remote is announced to the game on channel 1 as the first is on channel 0 (the
   connect callback in KPAD's block for the channel, `0x80750a00 + 1672 * channel`, then the
   extension callback of WPAD's block, found through the table at `0x80791c10`, saying "nothing
   plugged in"), its records say "remote alone" (`Synth::core`), and when the player goes (the
@@ -1189,7 +1202,7 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   the second pointer goes. Not checked: the mouse and a second gamepad in the hand (their
   mapping is covered by unit tests only), freezing an enemy, shooting Star Bits and the spin.
   Not done: the game's pictures of buttons show the first player's bindings in the Co-Star card
-  too, the second gamepad shares the first's rumble, the second remote's speaker sounds are not
+  too, the second remote's speaker sounds are not
   played, and a headset's controllers are always the first player's. With the mouse as the
   second player, a first player on the keyboard alone has no way to move the first pointer.
 - **The remote counts as used at every read.** The console dims the picture five minutes after a

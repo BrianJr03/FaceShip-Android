@@ -853,6 +853,12 @@ pub struct InputSettings {
     pub pointer_deadzone: f32,
     /// How far an analog trigger or stick must travel to count as a button press, 0.05 to 0.95.
     pub trigger_threshold: f32,
+    /// The stick moves the pointer the other way up and down: pushed up, the pointer goes down.
+    pub invert_pointer: bool,
+    /// The gamepad shakes when the game runs the Wii Remote's motor.
+    pub rumble: bool,
+    /// How hard it shakes, 0.1 to 1.0.
+    pub rumble_strength: f32,
     /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
     /// the file a plain value comes before the tables.)
     pub co_star: CoStar,
@@ -883,6 +889,9 @@ impl Default for InputSettings {
             stick_deadzone: Self::STICK_DEADZONE,
             pointer_deadzone: Self::STICK_DEADZONE,
             trigger_threshold: Self::TRIGGER_THRESHOLD,
+            invert_pointer: false,
+            rumble: true,
+            rumble_strength: 1.0,
             co_star: CoStar::Off,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
@@ -903,6 +912,7 @@ impl InputSettings {
         self.stick_deadzone = fix(self.stick_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
         self.pointer_deadzone = fix(self.pointer_deadzone, 0.0, 0.9, Self::STICK_DEADZONE);
         self.trigger_threshold = fix(self.trigger_threshold, 0.05, 0.95, Self::TRIGGER_THRESHOLD);
+        self.rumble_strength = fix(self.rumble_strength, 0.1, 1.0, 1.0);
     }
 
     /// Brings what a version 1 file held up to date. Whatever still has version 1's default
@@ -1356,6 +1366,19 @@ mod tests {
         s.launcher.music_track = "AudioRes/Stream/SMG2_galaxy07_strm.ast".into();
         s.launcher.music_shuffle = true;
         s
+    }
+
+    #[test]
+    fn rumble_is_on_at_full_strength_unless_the_file_says_otherwise() {
+        let s = Settings::from_toml("").unwrap();
+        assert_eq!((s.input.rumble, s.input.rumble_strength, s.input.invert_pointer), (true, 1.0, false));
+        let s = Settings::from_toml("[input]\nrumble = false\nrumble_strength = 0.4\ninvert_pointer = true\n").unwrap();
+        assert_eq!((s.input.rumble, s.input.rumble_strength, s.input.invert_pointer), (false, 0.4, true));
+        // A strength out of range is brought into it; one that is no number is the default.
+        for (text, strength) in [("7.0", 1.0), ("0.0", 0.1), ("-3.0", 0.1), ("nan", 1.0)] {
+            let s = Settings::from_toml(&format!("[input]\nrumble_strength = {text}\n")).unwrap();
+            assert_eq!(s.input.rumble_strength, strength, "{text}");
+        }
     }
 
     #[test]
