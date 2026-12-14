@@ -54,7 +54,7 @@ impl Vr {
         renderer.set_eyes(Some(eye_size))?;
         renderer.set_picture_size(Some(picture_size(&settings, eye_size)));
         renderer.set_vr_screen(true);
-        let room = Room::new(game_files, settings.theme, hd_keys);
+        let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
         let name: Vec<u16> = VR_RECENTER_EVENT.encode_utf16().chain(std::iter::once(0)).collect();
         // Auto-reset: each press of the button recentres once.
         let recenter = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };

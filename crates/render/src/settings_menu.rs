@@ -167,6 +167,11 @@ pub struct Running {
     pub in_headset: bool,
     /// The HD texture pack has been built.
     pub hd_pack: bool,
+    /// How many textures the player's own texture pack has pictures for, when the game started
+    /// with it.
+    pub texture_pack_files: Option<usize>,
+    /// The folder dumped textures are written to.
+    pub texture_dump: PathBuf,
 }
 
 /// The screen's shape: the picture's width for its height, and the most pixels a point covers
@@ -711,6 +716,11 @@ impl SettingsMenu {
                     audio_devices: world.audio_devices,
                     audio_status: world.audio_status,
                     hd_pack: running.hd_pack,
+                    textures: sb4_look::settings::Textures {
+                        pack_files: running.texture_pack_files,
+                        dump_folder: &running.texture_dump,
+                        choose_pack: None,
+                    },
                     world: 0,
                     pad: &pad,
                     held: world.held,
@@ -905,7 +915,7 @@ mod tests {
     fn menu(headset: bool, name: &str) -> SettingsMenu {
         let root = sb4_look::assets::tests::build_test_game(&format!("render-settings-menu-{name}"));
         let look = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true };
+        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new() };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
         while matches!(menu.look, Look::Loading(_)) && waited.elapsed() < Duration::from_secs(20) {
@@ -1379,7 +1389,7 @@ mod tests {
     fn asked_to_open_while_its_look_is_read_it_opens_once_read_without_the_presses_made_before() {
         let root = sb4_look::assets::tests::build_test_game("render-settings-menu-early");
         let files = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false };
+        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new() };
         let mut menu = SettingsMenu::new(running(), None, 8192);
         let (tx, rx) = channel();
         menu.look = Look::Loading(rx);

@@ -134,6 +134,13 @@ impl Settings {
         Self::default_dir().join(SETTINGS_FILE_NAME)
     }
 
+    /// Where the game writes its textures when `graphics.dump_textures` is on: `texture-dump`
+    /// beside the settings file `settings_file`. The files are the player's game data, and stay
+    /// out of the program's own folders.
+    pub fn texture_dump_dir(settings_file: &Path) -> PathBuf {
+        settings_file.parent().map(PathBuf::from).unwrap_or_default().join("texture-dump")
+    }
+
     /// Reads the default path. A missing or unreadable file gives the defaults.
     pub fn load_or_default() -> Self {
         Self::load_or_default_from(&Self::default_path())
@@ -578,6 +585,16 @@ pub struct GraphicsSettings {
     pub texture_filter: TextureFilter,
     /// Show the HD texture pack's upscaled copies of the game's textures, where it has them.
     pub hd_textures: bool,
+    /// Show the pictures of a texture pack made for the Dolphin emulator, from
+    /// `texture_pack_folder`, in place of the textures they are named after. A texture the pack
+    /// has comes before the HD pack's copy; the others are as without it.
+    pub texture_pack: bool,
+    /// The folder that pack is in (with any folders inside it).
+    #[serde(skip_serializing_if = "is_none")]
+    pub texture_pack_folder: Option<PathBuf>,
+    /// Write every texture the game shows to the texture dump folder (see
+    /// [`Settings::texture_dump_dir`]), once each, as PNG files named as such a pack names them.
+    pub dump_textures: bool,
     /// Draw frames between game ticks by interpolating transforms.
     pub frame_interpolation: bool,
     /// The frame-rate counter drawn over the picture: off, a small counter, or the developer panel.
@@ -597,6 +614,9 @@ impl Default for GraphicsSettings {
             anisotropy: 16,
             texture_filter: TextureFilter::Game,
             hd_textures: true,
+            texture_pack: false,
+            texture_pack_folder: None,
+            dump_textures: false,
             frame_interpolation: true,
             performance_overlay: PerformanceOverlay::Off,
         }
@@ -1319,6 +1339,9 @@ mod tests {
         s.graphics.anisotropy = 4;
         s.graphics.texture_filter = TextureFilter::Linear;
         s.graphics.hd_textures = false;
+        s.graphics.texture_pack = true;
+        s.graphics.texture_pack_folder = Some(PathBuf::from(r"D:\Games\Packs\SB4E01"));
+        s.graphics.dump_textures = true;
         s.graphics.frame_interpolation = false;
         s.graphics.performance_overlay = PerformanceOverlay::Dev;
         s.audio.master_volume = 0.5;
@@ -1425,6 +1448,8 @@ mod tests {
         assert_eq!(s.graphics.framerate_cap, FramerateCap::Uncapped);
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
+        assert!(!s.graphics.texture_pack && s.graphics.texture_pack_folder.is_none(), "no pack of the player's own until they choose one");
+        assert!(!s.graphics.dump_textures);
         assert_eq!(s.graphics.performance_overlay, PerformanceOverlay::Off);
         assert_eq!(s.display.aspect_ratio, AspectRatio::Auto);
         assert_eq!(s.display.hud, HudPlacement::Centered16x9);
@@ -1602,6 +1627,31 @@ mod tests {
         );
         // A gamepad table holding only the dropped HOME button is all defaults.
         assert_eq!(s.input.gamepad, Settings::default().input.gamepad);
+    }
+
+    #[test]
+    fn a_texture_pack_folder_is_kept_until_it_is_cleared() {
+        let text = customized().to_toml().unwrap();
+        assert!(text.contains("texture_pack = true") && text.contains("dump_textures = true"), "{text}");
+        assert!(text.contains(r"texture_pack_folder = 'D:\Games\Packs\SB4E01'") || text.contains(r#"texture_pack_folder = "D:\\Games\\Packs\\SB4E01""#), "{text}");
+        // A file from before these settings reads as no pack and no dump.
+        let old = Settings::from_toml("[graphics]\nhd_textures = true\n").unwrap();
+        assert_eq!((old.graphics.texture_pack, old.graphics.texture_pack_folder.clone(), old.graphics.dump_textures), (false, None, false));
+        assert!(!old.to_toml().unwrap().contains("texture_pack_folder"));
+        // The game's menu turning the pack off leaves the folder the launcher chose; clearing
+        // the folder takes it out of the file.
+        let before = customized();
+        let mut after = before.clone();
+        after.graphics.texture_pack = false;
+        let mut on_disk = before.clone();
+        on_disk.apply_changes(&before, &after).unwrap();
+        assert_eq!(on_disk.graphics.texture_pack_folder, before.graphics.texture_pack_folder);
+        assert!(!on_disk.graphics.texture_pack);
+        after.graphics.texture_pack_folder = None;
+        on_disk.apply_changes(&before, &after).unwrap();
+        assert_eq!(on_disk.graphics.texture_pack_folder, None);
+        // The dump folder is beside the settings file, wherever that is.
+        assert_eq!(Settings::texture_dump_dir(Path::new(r"C:\Users\me\AppData\Roaming\sb4-recomp\settings.toml")), PathBuf::from(r"C:\Users\me\AppData\Roaming\sb4-recomp\texture-dump"));
     }
 
     #[test]
