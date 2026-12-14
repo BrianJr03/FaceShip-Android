@@ -56,8 +56,8 @@ F2 in the game (or both sticks held a moment) opens this same Settings screen ov
 the menu of pages, the open page in its window and the key hints are drawn by the same code
 (`crates/look/src/settings.rs`), from the same game files, so it looks and works as it does
 here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
-the game is played in a headset. Under Back it also has Quit Game, which asks first and then
-ends the game, back to the launcher.
+the game is played in a headset. In place of Back its menu begins with Resume, which closes it,
+and ends in Quit Game, which asks first and then ends the game, back to the launcher.
 
 It sounds the same too: the tick, select and back sounds are these same sounds of the game,
 at the same levels, played over the game's own sound at the effects volume. Only the Audio
@@ -157,7 +157,7 @@ published yet; that is not an error.
 |---|---|---|
 | `check_at_start` | on | Look for a new version when the launcher starts |
 | `install_by_itself` | on | Install what is found without being asked, and start the launcher again afterwards when nothing is going on |
-| `follow` | `releases` | `releases`, or `every_change` for the newest commit of `main` |
+| `follow` | `releases` | `releases`, or `nightly` for the newest commit of `main` (files that say `every_change`, its first name, mean the same) |
 
 **Checking** (on a thread; `git ls-remote`, then a fetch of the new release's history and notes
 that changes no file) never blocks the window. Failures are told in plain words: no network,

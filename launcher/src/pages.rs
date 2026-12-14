@@ -253,7 +253,13 @@ impl State {
                 cx.sfx(Sfx::Back);
             }
         }
-        match self.screen_menu(ui, cx, l, "home_menu", &items, nav) {
+        let picked = self.screen_menu(ui, cx, l, "home_menu", &items, nav);
+        // No page follows Home's cursor, so it goes with the bar: Back quits from the Quit that
+        // is lit, not from one the pointer has left.
+        if let Some(on) = widgets::menu_bar(ui.ctx(), Id::new("home_menu")) {
+            *self.cursor() = on;
+        }
+        match picked {
             Some(0) => self.want_play = true,
             Some(1) => self.go(Screen::Files, cx.time),
             Some(2) => self.go(Screen::Settings, cx.time),
@@ -581,7 +587,7 @@ impl State {
             nav,
             settings::Screen {
                 tabs: &Tab::ALL,
-                quit: false,
+                in_game: false,
                 tab: &mut self.tab,
                 cursor: &mut self.cursors[cursor],
                 focus: &mut self.focus,

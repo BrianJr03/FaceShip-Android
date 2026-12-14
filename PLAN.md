@@ -470,7 +470,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   something is changed.
 
 - **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
-  `follow` (`releases`, or `every_change` for the newest commit of `main`). The launcher asks
+  `follow` (`releases`, or `nightly` for the newest commit of `main`). The launcher asks
   GitHub through the git program (the repository is private and git is signed in on the player's
   PC; the launcher holds no token), and an update is the new source fast-forwarded into the
   checkout and built there with `sb4 build` from the player's own game files, since the game's
@@ -513,8 +513,10 @@ overrides.
   where the menu opens on it (see *VR theater mode*); a normal game never shows it.
 - **Working it.** Up and down choose, left and right change, A, Enter or Space selects (steps
   into a page, opens a list, asks for a binding), B, Escape or Backspace goes back: out of a
-  list, then from the page to the menu of pages, then out of the menu; the Back item and F2
-  close it too. Quit Game, under Back, in the window and in a headset, asks "Quit the game?"
+  list, then from the page to the menu of pages, then out of the menu; Resume, first in the
+  menu (the launcher has Back after the pages instead), and F2 close it too. The bar stays on
+  the item the pointer was last over, and the keys go on from there; the open page follows only
+  keys and clicks. Quit Game, last, in the window and in a headset, asks "Quit the game?"
   (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
   the game as closing its window does. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is

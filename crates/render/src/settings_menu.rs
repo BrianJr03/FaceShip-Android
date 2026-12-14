@@ -6,7 +6,8 @@
 //!
 //! In a normal game it has the launcher's Display, Graphics, Audio and Controls pages. The VR
 //! page is offered only while the game is played in a headset, where the menu opens on it.
-//! Last, under Back, is Quit Game, which asks before it ends the game.
+//! Its menu begins with Resume, which closes it, and ends in Quit Game, which asks before it
+//! ends the game.
 //!
 //! This runs the screen with egui and says what changed (see [`Effect`]); the window applies
 //! and saves it, and the renderer paints the screen's triangles (see [`crate::painter`]).
@@ -241,7 +242,7 @@ enum Look {
 /// The screen's own state, as the launcher keeps it for its settings screen.
 struct ScreenState {
     tab: Tab,
-    /// The menu's cursor: a page, one past the last for Back, or after that Quit Game.
+    /// The menu's cursor: 0 is Resume, then the pages, and last Quit Game.
     cursor: usize,
     focus: Focus,
     /// The row the keys are on, how many rows there are, and whether the row just moved (to
@@ -462,7 +463,7 @@ impl SettingsMenu {
 
     /// Development aid: the page it opens on next, whatever it would open on.
     pub fn start_on(&mut self, tab: Tab) {
-        if let Some(at) = self.tabs().iter().position(|t| *t == tab) {
+        if let Some(at) = settings::menu_place(self.tabs(), tab, true) {
             self.screen.tab = tab;
             self.screen.cursor = at;
         }
@@ -495,7 +496,7 @@ impl SettingsMenu {
             screen.focus = Focus::Menu;
             screen.row = 0;
         }
-        screen.cursor = tabs.iter().position(|t| *t == screen.tab).unwrap_or(0);
+        screen.cursor = settings::menu_place(tabs, screen.tab, true).unwrap_or(0);
         screen.row_moved = true;
         screen.popup = None;
         screen.picked = None;
@@ -732,7 +733,7 @@ impl SettingsMenu {
         if left == Some(Leave::Quit) {
             effects.push(Effect::Quit);
         }
-        // Back on the menu of pages (or its Back item) closes the menu; so does quitting.
+        // Back on the menu of pages (or Resume) closes the menu; so does quitting.
         if left.is_some() {
             self.close();
         }
@@ -833,7 +834,7 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
             screen_nav,
             settings::Screen {
                 tabs,
-                quit: true,
+                in_game: true,
                 tab: &mut screen.tab,
                 cursor: &mut screen.cursor,
                 focus: &mut screen.focus,
@@ -958,8 +959,8 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
-        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.cursor), (Tab::Display, Focus::Menu, 0));
-        // Down the menu: every page in turn, then Back and Quit Game, and round to the first; never VR.
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.cursor), (Tab::Display, Focus::Menu, 1));
+        // Down the menu: every page in turn, then Quit Game, and round to Resume and the first; never VR.
         let mut seen = vec![menu.screen.tab];
         for _ in 0..3 {
             press(&mut menu, DOWN, &mut at, &current);
@@ -967,11 +968,11 @@ mod tests {
         }
         assert_eq!(seen, [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls]);
         press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!((menu.screen.cursor, menu.screen.tab), (4, Tab::Controls), "on Back, the last page stays up");
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (5, Tab::Controls), "on Quit Game, the last page stays up");
         press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!((menu.screen.cursor, menu.screen.tab), (5, Tab::Controls), "then Quit Game");
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (0, Tab::Controls), "and on Resume");
         press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!((menu.screen.cursor, menu.screen.tab), (0, Tab::Display));
+        assert_eq!((menu.screen.cursor, menu.screen.tab), (1, Tab::Display));
         // The headset's menu has the VR page as well.
         assert_eq!(self::menu(true, "pages-vr").tabs(), Tab::ALL);
     }
@@ -1006,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn back_leaves_the_page_then_the_menu_and_the_back_item_closes_it() {
+    fn back_leaves_the_page_then_the_menu_and_resume_closes_it() {
         let mut menu = menu(false, "back");
         let current = Settings::default();
         let mut at = Instant::now();
@@ -1021,18 +1022,17 @@ mod tests {
         let update = press(&mut menu, BACK, &mut at, &current);
         assert!(!menu.is_open(), "B on the menu closes it");
         assert!(update.frame.is_some_and(|f| f.page.is_none()), "the renderer is told to hide it");
-        // The Back item closes it too; it opens again on the page it was on.
+        // Resume, above the first page, closes it too; it opens again on the page it was on.
         open(&mut menu, &mut at, &current);
         press(&mut menu, DOWN, &mut at, &current);
         press(&mut menu, UP, &mut at, &current);
         press(&mut menu, UP, &mut at, &current);
-        press(&mut menu, UP, &mut at, &current);
-        assert_eq!(menu.screen.cursor, 4, "Up from the first page wraps to Quit Game, with Back above it");
+        assert_eq!(menu.screen.cursor, 0, "Up from the first page is Resume");
         let update = press(&mut menu, ACCEPT, &mut at, &current);
         assert!(!menu.is_open() && !update.effects.contains(&Effect::Quit));
         menu.screen.tab = Tab::Audio;
         open(&mut menu, &mut at, &current);
-        assert_eq!((menu.screen.tab, menu.screen.cursor, menu.screen.focus), (Tab::Audio, 2, Focus::Menu));
+        assert_eq!((menu.screen.tab, menu.screen.cursor, menu.screen.focus), (Tab::Audio, 3, Focus::Menu));
     }
 
     /// Quit Game is last, in the window and in a headset. It asks first, on "Keep Playing", and
@@ -1296,7 +1296,7 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
-        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 4));
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 5));
         // The room a new settings file starts with is the list's last: left is the one before.
         assert_eq!(VrTheme::ALL.last(), Some(&current.vr.theme));
         let update = press(&mut menu, LEFT, &mut at, &current);
@@ -1452,10 +1452,11 @@ mod tests {
             effects.extend(menu.update(Nav::default(), at, &world(&current)).effects);
             effects
         };
-        // The menu's second item, as the launcher lays it out at 1280 x 720: Graphics.
+        // The menu's third item, after Resume and Display, as the launcher lays it out at
+        // 1280 x 720: Graphics.
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
         let row = sb4_look::ui::widgets::menu_row(sb4_look::ui::widgets::MENU_TEXT);
-        click(&mut menu, [l.menu.left() + 60.0, l.menu.top() + row * 1.5]);
+        click(&mut menu, [l.menu.left() + 60.0, l.menu.top() + row * 2.5]);
         assert_eq!(menu.screen.tab, Tab::Graphics);
         // Its VSync switch: the third row of the page (rows are 48 points apart under the
         // heading), and the On half of its Off / On control, which starts where the labels end.
@@ -1469,6 +1470,34 @@ mod tests {
             "a click on On switches VSync on: {effects:?}"
         );
         assert!(menu.settings.graphics.vsync);
+    }
+
+    /// The bar stays on the item the pointer was last over when it goes to the page or off the
+    /// menu, the page stays open, and a click on Resume closes the menu.
+    #[test]
+    fn the_bar_stays_where_the_pointer_left_it_and_resume_is_first() {
+        let mut menu = menu(false, "bar");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        open(&mut menu, &mut at, &current);
+        let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
+        let row = sb4_look::ui::widgets::menu_row(sb4_look::ui::widgets::MENU_TEXT);
+        let item = |i: usize| [l.menu.left() + 60.0, l.menu.top() + row * (i as f32 + 0.5)];
+        let mut point = |menu: &mut SettingsMenu, event: Pointer| {
+            menu.pointer(event);
+            at += Duration::from_millis(20);
+            menu.update(Nav::default(), at, &world(&current));
+        };
+        point(&mut menu, Pointer::Moved(item(1)));
+        for audio in [item(3), [item(3)[0] + 4.0, item(3)[1]], [l.panel.center().x, l.panel.top() + 8.0], [l.panel.center().x, 715.0]] {
+            point(&mut menu, Pointer::Moved(audio));
+        }
+        assert_eq!(sb4_look::ui::widgets::menu_bar(&menu.ctx, Id::new("settings_menu")), Some(3), "still on Audio");
+        assert_eq!(menu.screen.tab, Tab::Display);
+        for down in [true, false] {
+            point(&mut menu, Pointer::Button { at: item(0), button: egui::PointerButton::Primary, down });
+        }
+        assert!(!menu.is_open(), "Resume");
     }
 
     #[test]
