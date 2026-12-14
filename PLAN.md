@@ -429,8 +429,12 @@ and 25 because they were small; all of them have copies now.
   do not agree with themselves from pass to pass (each pass flags about one copy in a hundred
   the pass before let through), so "a pass with nothing flagged" is not to be had; what is
   flagged and confirmed steps down a level, and a smooth copy cannot be wrong that way. The
-  list has 160 textures (94 gentle, 63 smooth, one of the smooth ones from the game: a
-  miniature's water effect whose softness is what the effect is made of; 3 gratings left). The pack has 3,061
+  list has 166 textures (94 gentle, 69 smooth, 3 gratings left): one of the smooth ones is from the
+  game, a miniature's water effect whose softness is what the effect is made of, and six are from
+  recorded frames of every level drawn with the pack and without (see *Checking pictures against the
+  console's*), reflection maps whose soft spots of light came out as hard dots. (Recipe 6 drew 42 such
+  maps wrong, small in a picture that is faithful otherwise: the shine on the glass of Bowser Jr.'s
+  machines. Recipe 7 draws the other 36 as soft as they are.) Before those nine were listed, the pack had 3,061
   copies by the networks, 102 gentle and 103 smooth (19 of those noise, the rest listed or of a
   listed one's group).
 - **What has no copy** (the game keeps the original): a texture of one colour; a texture whose
