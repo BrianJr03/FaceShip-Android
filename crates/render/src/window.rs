@@ -377,6 +377,12 @@ impl Menu {
                         vr.session.recenter();
                     }
                 }
+                // As closing the window does, once this is done: the window is in use here.
+                Effect::Quit => {
+                    if let Some((window, _)) = WINDOW.get() {
+                        unsafe { PostMessageW(window.0, WM_CLOSE, 0, 0) };
+                    }
+                }
             }
         }
         if self.unsaved.is_some() && ((was_open && !self.menu.is_open()) || now >= self.next_save) {

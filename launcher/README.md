@@ -56,7 +56,8 @@ F2 in the game (or both sticks held a moment) opens this same Settings screen ov
 the menu of pages, the open page in its window and the key hints are drawn by the same code
 (`crates/look/src/settings.rs`), from the same game files, so it looks and works as it does
 here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
-the game is played in a headset.
+the game is played in a headset. Under Back it also has Quit Game, which asks first and then
+ends the game, back to the launcher.
 
 It sounds the same too: the tick, select and back sounds are these same sounds of the game,
 at the same levels, played over the game's own sound at the effects volume. Only the Audio

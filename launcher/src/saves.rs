@@ -27,7 +27,7 @@
 
 use crate::gamefiles::{Check, GameDir};
 use crate::state::State;
-use crate::ui::widgets::{self, Kind, Rows, SMALL, TEXT};
+use crate::ui::widgets::{self, Rows, SMALL, TEXT};
 use crate::ui::{Cx, color};
 use eframe::egui::{self, Id, Rect, Ui, pos2, vec2};
 use sb4_look::page::Popup;
@@ -1471,34 +1471,9 @@ pub fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     let Some(mut confirm) = state.saves.confirm.take() else {
         return;
     };
-    let nav = cx.nav;
-    if nav.left || nav.right || nav.up || nav.down {
-        confirm.focus = 1 - confirm.focus;
-        cx.sfx(crate::ui::Sfx::Hover);
-    }
-    let mut answer = if nav.back { Some(false) } else { None };
-    if nav.select {
-        answer = Some(confirm.focus == 0);
-    }
-    let s = cx.s;
-    // Two blank lines make room for the buttons inside the box.
-    let mut lines = confirm.lines.clone();
-    lines.extend([String::new(), String::new()]);
-    crate::app::overlay(ctx, cx, "save_confirm", 0.65, |ui| {
-        sb4_look::settings::message_box(ui, cx, &confirm.title, &lines, false);
-        let screen = ui.ctx().screen_rect();
-        let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
-        let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
-        let rect = Rect::from_center_size(screen.center(), vec2(width, height));
-        for (i, label) in [confirm.yes, confirm.no].into_iter().enumerate() {
-            let side = if i == 0 { -1.0 } else { 1.0 };
-            let button = Rect::from_center_size(pos2(rect.center().x + side * 110.0 * s, rect.bottom() - 52.0 * s), vec2(190.0 * s, 48.0 * s));
-            let kind = if confirm.focus == i { Kind::Primary } else { Kind::Normal };
-            if widgets::button(ui, cx, button, Id::new(("save_confirm_button", i)), label, kind, true) {
-                answer = Some(i == 0);
-            }
-        }
-    });
+    let below = crate::app::below_title(ctx, cx);
+    let buttons = [confirm.yes, confirm.no];
+    let answer = sb4_look::settings::question(ctx, cx, below, "save_confirm", &confirm.title, &confirm.lines, buttons, &mut confirm.focus);
     match answer {
         Some(yes) => {
             if yes {

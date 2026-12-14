@@ -377,6 +377,54 @@ pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bo
     )
 }
 
+/// A question in the same box, over everything inside `below`, with a button to do it and one
+/// not to (`buttons`, in that order). `focus` is the one the keys are on: the arrows change it,
+/// Select takes it, Back is no. Returns the answer once there is one.
+#[allow(clippy::too_many_arguments)]
+pub fn question(
+    ctx: &egui::Context,
+    cx: &Cx,
+    below: Rect,
+    name: &str,
+    title: &str,
+    lines: &[String],
+    buttons: [&str; 2],
+    focus: &mut usize,
+) -> Option<bool> {
+    let nav = cx.nav;
+    if nav.left || nav.right || nav.up || nav.down {
+        *focus = 1 - *focus;
+        cx.sfx(Sfx::Hover);
+    }
+    let mut answer = if nav.back { Some(false) } else { None };
+    if nav.select {
+        answer = Some(*focus == 0);
+    }
+    if let Some(yes) = answer {
+        cx.sfx(if yes { Sfx::Select } else { Sfx::Back });
+    }
+    let s = cx.s;
+    // Two blank lines make room for the buttons inside the box.
+    let mut lines = lines.to_vec();
+    lines.extend([String::new(), String::new()]);
+    page::overlay(ctx, cx, name, below, 0.65, |ui| {
+        message_box(ui, cx, title, &lines, false);
+        let screen = ui.ctx().screen_rect();
+        let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
+        let height = 84.0 * s + 26.0 * s * lines.len() as f32 + 30.0 * s;
+        let rect = Rect::from_center_size(screen.center(), vec2(width, height));
+        for (i, label) in buttons.into_iter().enumerate() {
+            let side = if i == 0 { -1.0 } else { 1.0 };
+            let button = Rect::from_center_size(pos2(rect.center().x + side * 110.0 * s, rect.bottom() - 52.0 * s), vec2(190.0 * s, 48.0 * s));
+            let kind = if *focus == i { Kind::Primary } else { Kind::Normal };
+            if widgets::button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, kind, true) {
+                answer = Some(i == 0);
+            }
+        }
+    });
+    answer
+}
+
 /// The "press a key or button" prompt, over everything inside `below`; a click beside it
 /// cancels a gamepad prompt.
 pub fn draw_capture(capture: &mut Option<Capture>, ctx: &egui::Context, cx: &Cx, below: Rect) {
@@ -1534,9 +1582,11 @@ impl Pages<'_> {
 pub struct Screen<'a> {
     /// The pages offered, in the menu's order.
     pub tabs: &'a [Tab],
+    /// The menu ends in Quit Game, under Back: inside the game.
+    pub quit: bool,
     /// The page that is open.
     pub tab: &'a mut Tab,
-    /// The menu's cursor: a page, or one past the last for Back.
+    /// The menu's cursor: a page, one past the last for Back, or after that Quit Game.
     pub cursor: &'a mut usize,
     pub focus: &'a mut Focus,
     /// The panel row the keyboard or gamepad is on, how many rows the panel had last frame,
@@ -1589,10 +1639,19 @@ pub struct VrHost<'a> {
     pub mode_note: Option<&'a str>,
 }
 
-/// The settings screen: the menu of `screen.tabs` (and Back) in the layout's menu column, and
-/// the open page in its window. `nav` is this frame's moves (none while a list or a prompt
-/// has the keys). Returns true when the player went back from the screen: Back was chosen,
-/// or B pressed on the menu.
+/// How the player leaves the settings screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    /// Back was chosen, or B pressed on the menu.
+    Back,
+    /// Quit Game was chosen.
+    Quit,
+}
+
+/// The settings screen: the menu of `screen.tabs` (then Back, and Quit Game if offered) in the
+/// layout's menu column, and the open page in its window. `nav` is this frame's moves (none
+/// while a list, a prompt or a question has the keys). Returns how the player left the screen,
+/// when they did.
 #[allow(clippy::too_many_arguments)]
 pub fn settings_screen(
     ui: &mut Ui,
@@ -1603,7 +1662,7 @@ pub fn settings_screen(
     mut pages: Pages,
     host: &Host,
     vr: VrHost,
-) -> bool {
+) -> Option<Leave> {
     let tabs = screen.tabs;
     let back = tabs.len();
     let mut items: Vec<MenuItem> = tabs
@@ -1611,13 +1670,16 @@ pub fn settings_screen(
         .map(|t| MenuItem::new(t.label()).current(*t == *screen.tab))
         .collect();
     items.push(MenuItem::new("Back").back());
+    if screen.quit {
+        items.push(MenuItem::new("Quit Game"));
+    }
 
     let in_panel = *screen.focus == Focus::Panel;
     let nav_menu = screen.panel_keys(nav);
     if !in_panel {
         if nav.back {
             cx.sfx(Sfx::Back);
-            return true;
+            return Some(Leave::Back);
         }
         // Only Select steps into a page. If Right did too, Left would look like the way back
         // out, and in a page it changes the row the keys are on: on the Audio page the master
@@ -1625,7 +1687,7 @@ pub fn settings_screen(
     }
     // The page shown follows the menu cursor, which only the keys and clicks move: the
     // pointer passing over the menu lights items without turning pages. With the cursor on
-    // Back, the last page stays up.
+    // Back or Quit Game, the last page stays up.
     let before = *screen.cursor;
     let picked = widgets::menu(
         ui,
@@ -1644,7 +1706,8 @@ pub fn settings_screen(
         *screen.focus = Focus::Menu;
     }
     match picked {
-        Some(i) if i == back => return true,
+        Some(i) if i == back => return Some(Leave::Back),
+        Some(i) if i > back => return Some(Leave::Quit),
         Some(i) => {
             *screen.tab = tabs[i];
             // Chosen with the keys: carry on into the page.
@@ -1708,7 +1771,7 @@ pub fn settings_screen(
     if *screen.row_count > 0 && *screen.row >= *screen.row_count {
         *screen.row = *screen.row_count - 1;
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -1725,8 +1788,8 @@ mod tests {
             assert!(l.logo.bottom() < l.menu.top(), "{w}x{h}");
             assert!(l.panel.bottom() < l.footer.top(), "{w}x{h}");
             assert!(area.contains_rect(l.panel) && area.contains_rect(l.footer));
-            // Five menu items fit above the footer.
-            assert!(l.menu.top() + 5.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
+            // The five pages, Back and Quit Game fit above the footer.
+            assert!(l.menu.top() + 7.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
         }
     }
 

@@ -581,6 +581,7 @@ impl State {
             nav,
             settings::Screen {
                 tabs: &Tab::ALL,
+                quit: false,
                 tab: &mut self.tab,
                 cursor: &mut self.cursors[cursor],
                 focus: &mut self.focus,
@@ -600,7 +601,7 @@ impl State {
             &host,
             settings::VrHost { recenter: &mut recenter, mode_note: None },
         );
-        if back {
+        if back.is_some() {
             self.go(Screen::Home, cx.time);
         }
     }

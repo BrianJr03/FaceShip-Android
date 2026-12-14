@@ -514,7 +514,9 @@ overrides.
 - **Working it.** Up and down choose, left and right change, A, Enter or Space selects (steps
   into a page, opens a list, asks for a binding), B, Escape or Backspace goes back: out of a
   list, then from the page to the menu of pages, then out of the menu; the Back item and F2
-  close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
+  close it too. Quit Game, under Back, in the window and in a headset, asks "Quit the game?"
+  (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
+  the game as closing its window does. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
   open the game hears nothing, nor does it hear the press that closed it.
   The hints at the foot show the buttons of what is played on (A and B, Cross and Circle, Enter
