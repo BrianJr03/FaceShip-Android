@@ -2903,6 +2903,7 @@ dependencies = [
 name = "sb4-input"
 version = "0.1.0"
 dependencies = [
+ "gilrs",
  "sb4-settings",
  "windows-sys 0.61.2",
 ]
@@ -2926,6 +2927,7 @@ dependencies = [
  "rfd",
  "sb4-formats",
  "sb4-hd",
+ "sb4-input",
  "sb4-look",
  "sb4-settings",
  "serde",

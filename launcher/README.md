@@ -36,7 +36,10 @@ movements never pile sounds up.
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
-/ A selects, Escape / Backspace / B goes back. On Settings, Select steps into the page;
+/ A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
+the buttons of the device touched last (A and B, Cross and Circle, or Enter and Esc), or the
+ones the Controls page's "Show buttons of" names; "Wii" shows the game's own A and B. On
+Settings, Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
 
@@ -54,13 +57,21 @@ the menu of pages, the open page in its window and the key hints are drawn by th
 here. A normal game has Display, Graphics, Audio and Controls; the VR page is there only while
 the game is played in a headset.
 
+It sounds the same too: the tick, select and back sounds are these same sounds of the game,
+at the same levels, played over the game's own sound at the effects volume. Only the Audio
+page's "Test effects" row with its "Play a Sound" button is left out there, where the game's
+own sound is the test.
+
 What the running game can change takes effect at once: the frame-rate cap, vsync, frame
 interpolation, the FPS counter, internal resolution, anisotropic and texture filtering, HUD
-placement, master volume, the output device, and every control setting and binding. Window
-mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD textures apply the
-next time the game starts, and say so under the option in the game. The music volume and
-"Launcher music" are the launcher's own and are only saved there; the effects volume also sets
-the sounds of the settings menu in the game.
+placement, the master, music and effects volume, the output device, and every control setting
+and binding. Window mode, monitor, resolution, refresh rate, aspect ratio, anti-aliasing and HD
+textures apply the next time the game starts, and say so under the option in the game.
+"Launcher music" is the launcher's own and is only saved there.
+
+In the game the music volume acts on what the game itself plays as music (its sequenced and
+streamed tracks and its jingles, and the title screen's tune) and the effects volume on every
+other sound, voices, ambience and the Wii Remote's own sounds included; each is multiplied by the master volume, as here.
 
 The game writes each change to the settings file at once, only the values changed. The
 launcher looks at the file once a second and takes in every page the game changed (unless
@@ -77,7 +88,7 @@ launcher starts, decoded in memory, and never copied or cached.
 |---|---|
 | All text | The game's message font (`LocalizeData/<language>/LayoutData/Font.arc`), mostly in one colour; the key hints along the bottom in a white gradient and the open Settings page's name in a gold one, each with an outline |
 | Arrows and music notes | The message font's own characters |
-| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive) |
+| Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive). For an Xbox pad, a PlayStation pad or the keyboard they are built in code on that font's own buttons, lettered with the message font (`crates/look/src/prompts.rs`): the one thing drawn rather than read, by decision, and still not stored anywhere |
 | Title logo | The title layout (`LayoutData/TitleLogo.arc`): each picture placed where the layout file puts it |
 | Ship beside "Starship Launcher", window and taskbar icon | The game's picture of the player's ship from its credits (`ObjectData/StaffRollDecorateFaceShip.arc`); without it the icon is the squarest solid picture of the title logo, and the title strip shows the name alone |
 | Main backdrop | The world map skies of Worlds 1 to 6 and World S (`LayoutData/ResultMapBG.arc`), enlarged smoothly with a slow pan of its own (it does not follow the pointer); every 10 s another one, picked at random, fades in |
@@ -147,6 +158,9 @@ program is looked for beside the launcher, then in a development checkout at
 --list-assets <folder> [text]  list what the launcher finds in an extracted game folder; with
                                [text], also list pictures, sound effects and waves matching it,
                                and the windows and pictures of matching layout archives
+--dump-prompts <folder> <out> [<pack folder>]
+                               write every button prompt picture on one sheet, at the game's
+                               size and, with a built HD texture pack, at the pack's
 --dump-assets <folder> <text> <out>
                                write matching pictures (PNG) and sounds (WAV) to <out>
 --write-icon <folder> <out.ico>
@@ -202,6 +216,7 @@ play = "SE_SY_TITLE_BUTTON_A"
 | `src/ui/widgets.rs` | The menu and the controls, assembled from those |
 | `src/ui/mod.rs` | Colours, sounds and keyboard / gamepad navigation shared by every screen |
 | `crates/look/src/settings.rs` (shared with the game) | The Settings screen: its menu of pages, the Display, Graphics, Audio and Controls pages, the binding prompt, the screens' layout |
+| `crates/look/src/prompts.rs` (shared with the game) | The button prompts of Xbox pads, PlayStation pads and the keyboard and mouse, built from the game's button art and font |
 | `crates/look/src/page.rs` (shared with the game) | Settings rows, drop-down lists, short messages, key hints, the VR page |
 | `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
 | `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |

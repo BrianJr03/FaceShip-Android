@@ -19,7 +19,7 @@ use sb4_look::monitors::Monitor;
 use sb4_look::page::{self, Popup};
 use sb4_look::settings::{self, Capture, Focus, Host, Pages, Tab, VrHost};
 use sb4_look::ui::theme::Theme;
-use sb4_look::ui::{Cx, NavInput, Sfx, Sounds, fade, interface_scale};
+use sb4_look::ui::{Cx, NavInput, Sounds, fade, interface_scale};
 use sb4_settings::{FramerateCap, GamepadBind, InputBind, Settings};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -191,7 +191,7 @@ pub struct World<'a> {
     /// The sound output devices by name, and the output's state: open or not, in words.
     pub audio_devices: &'a [String],
     pub audio_status: (bool, &'a str),
-    /// Where the menu's own sounds (the launcher's, from the game's files) are played.
+    /// Where the screen's interface sounds go.
     pub sounds: &'a dyn Sounds,
 }
 
@@ -280,8 +280,12 @@ struct PadView(Option<sb4_input::Pad>);
 
 impl settings::Pad for PadView {
     fn name(&self) -> Option<String> {
-        // XInput gives its gamepads no names.
-        self.0.map(|_| "Gamepad connected".to_string())
+        // The pad in use, by the name it gives; XInput's give none, and are numbered.
+        self.0.map(|_| sb4_input::pad_name().unwrap_or_else(|| "Gamepad connected".to_string()))
+    }
+
+    fn kind(&self) -> sb4_settings::PadKind {
+        sb4_input::pad_kind()
     }
 
     fn stick(&self, left: bool) -> (f32, f32) {
@@ -355,8 +359,6 @@ pub struct SettingsMenu {
     textures: egui::TexturesDelta,
     /// The renderer is showing the screen.
     showing: bool,
-    /// A sound for opening or closing the menu, played when it is next worked.
-    cue: Option<Sfx>,
 }
 
 impl SettingsMenu {
@@ -385,7 +387,6 @@ impl SettingsMenu {
             drawn: None,
             textures: egui::TexturesDelta::default(),
             showing: false,
-            cue: None,
         };
         // A first frame tells egui how big a picture may be, which the look checks its pictures
         // against.
@@ -429,7 +430,6 @@ impl SettingsMenu {
     pub fn toggle(&mut self, current: &Settings) {
         if self.open {
             self.close();
-            self.cue = Some(Sfx::Back);
         } else if self.pending_open {
             // Asked again before it could open: no longer wanted.
             self.pending_open = false;
@@ -467,7 +467,6 @@ impl SettingsMenu {
 
     fn open_on(&mut self, current: &Settings) {
         self.open = true;
-        self.cue = Some(Sfx::Select);
         self.settings = current.clone();
         let tabs = self.tabs();
         let screen = &mut self.screen;
@@ -567,12 +566,6 @@ impl SettingsMenu {
             }
         } else {
             self.chord = None;
-        }
-        if let Some(kind) = self.cue.take()
-            && let Look::Ready(theme) = &self.look
-        {
-            let cx = Cx { theme, sounds: world.sounds, s: 1.0, time: self.start.elapsed().as_secs_f64(), nav: NavInput::default(), last_hovered: None, hovered: Cell::new(None) };
-            cx.sfx(kind);
         }
         let last = std::mem::replace(&mut self.last, nav);
         // While a prompt waits for a key or button, what is pressed is for it, not the screen;
@@ -777,20 +770,15 @@ struct Scene<'a> {
 /// in the launcher's window (below where its title strip is), with the button hints at the
 /// foot. Returns true when the player went back out of it.
 fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, screen: &mut ScreenState) -> bool {
-    let Scene { theme, time, tabs, host, in_headset, recenter, .. } = scene;
+    let Scene { theme, time, tabs, host, in_headset, recenter, sounds, .. } = scene;
     let rect = ctx.screen_rect();
     let s = interface_scale(rect);
     // While a prompt waits for a key or button, nothing else hears the keys; while a list is
     // open, it has them.
     let nav = if screen.capture.is_some() { NavInput::default() } else { scene.keys };
-    let cx = Cx { theme, sounds: scene.sounds, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
-    // Every move is heard on whichever page or list it lands, and Back, as in the launcher.
-    if nav.up || nav.down || nav.left || nav.right {
-        cx.sfx(Sfx::Hover);
-    }
-    if nav.back {
-        cx.sfx(Sfx::Back);
-    }
+    // The hints show the buttons of what is played on, as the game's own prompts do.
+    theme.show_prompts(sb4_input::prompts());
+    let cx = Cx { theme, sounds: *sounds, s, time: *time, nav, last_hovered: screen.last_hovered, hovered: Cell::new(None) };
     let screen_nav = if screen.popup.is_some() { NavInput::default() } else { nav };
     let mode_note = match (settings.vr.enabled, *in_headset) {
         (true, false) => Some("VR mode comes on the next time the game starts."),
@@ -1023,6 +1011,67 @@ mod tests {
         assert_eq!(menu.settings.audio.master_volume, 0.0);
     }
 
+    /// Interface sounds as they would be played: which, and how loud.
+    #[derive(Default)]
+    struct Heard(std::cell::RefCell<Vec<(String, f32)>>);
+
+    impl Sounds for Heard {
+        fn play(&self, sound: &sb4_look::assets::Sound, level: f32) {
+            self.0.borrow_mut().push((sound.source.clone(), level));
+        }
+    }
+
+    #[test]
+    fn moving_selecting_and_going_back_make_the_launchers_sounds_at_its_levels() {
+        let mut menu = menu(false, "sounds");
+        let current = Settings::default();
+        let heard = Heard::default();
+        let mut at = Instant::now();
+        let mut press = |menu: &mut SettingsMenu, nav: Nav| {
+            for nav in [nav, NONE] {
+                menu.update(nav, at, &World { sounds: &heard, ..world(&current) });
+                at += Duration::from_millis(20);
+            }
+        };
+        menu.toggle(&current);
+        press(&mut menu, NONE);
+        assert!(heard.0.borrow().is_empty(), "opening it and drawing it make no sound");
+        // Down the menu of pages, into a page, back out of it, and out of the menu.
+        press(&mut menu, DOWN);
+        press(&mut menu, ACCEPT);
+        press(&mut menu, BACK);
+        press(&mut menu, BACK);
+        assert!(!menu.is_open());
+        let Look::Ready(theme) = &menu.look else { unreachable!() };
+        let source = |s: &Option<sb4_look::assets::Sound>| s.as_ref().expect("the test game has the four sounds").source.clone();
+        assert_eq!(
+            *heard.0.borrow(),
+            [(source(&theme.sounds.hover), 0.16), (source(&theme.sounds.select), 0.32), (source(&theme.sounds.back), 0.32)],
+            "the launcher's sound for each, at the launcher's level"
+        );
+    }
+
+    #[test]
+    fn the_audio_page_has_no_sound_test_in_the_game() {
+        let mut menu = menu(false, "audio-rows");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        menu.start_on(Tab::Audio);
+        open(&mut menu, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
+        // Master, music and effects volume, the output device, the launcher's music and the
+        // page's reset: the launcher's fourth row, "Test effects" with its "Play a Sound"
+        // button, is the launcher's alone.
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row_count), (Tab::Audio, Focus::Panel, 6));
+        // Three rows down from the master volume is the output device, where the launcher has
+        // the test: selecting it opens the list of devices.
+        for _ in 0..3 {
+            press(&mut menu, DOWN, &mut at, &current);
+        }
+        press(&mut menu, ACCEPT, &mut at, &current);
+        assert!(menu.screen.popup.is_some(), "the fourth row is the output device");
+    }
+
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {
         let mut menu = menu(false, "bind");
@@ -1031,11 +1080,11 @@ mod tests {
         menu.start_on(Tab::Controls);
         open(&mut menu, &mut at, &current);
         press(&mut menu, ACCEPT, &mut at, &current);
-        // Past the pointer and stick rows to the first binding: its keyboard column.
-        for _ in 0..5 {
+        // Past the prompt, pointer and stick rows to the first binding: its keyboard column.
+        for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
         }
-        assert_eq!(menu.screen.row, 5);
+        assert_eq!(menu.screen.row, 6);
         let action = Action::ALL[0];
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.capture.as_ref().is_some_and(|c| c.action == action), "A asks for a key");
@@ -1046,17 +1095,19 @@ mod tests {
         assert!(menu.screen.capture.is_none());
         assert_eq!(menu.settings.input.keyboard.get(action), Some(held[0]));
         assert_eq!(changes(&update).len(), 1, "saved as a change");
-        assert_eq!(menu.screen.row, 5, "the press the prompt took is not also a move");
+        assert_eq!(menu.screen.row, 6, "the press the prompt took is not also a move");
         // Still held when the prompt has gone: not a fresh press, so nothing moves.
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
         at += Duration::from_millis(600);
         menu.update(DOWN, at, &World { held: &held, ..world(&current) });
-        assert_eq!(menu.screen.row, 5);
+        assert_eq!(menu.screen.row, 6);
         press(&mut menu, Nav::default(), &mut at, &current);
 
-        // The gamepad's column: Right, then A, then a button on the pad.
+        // The gamepad's first column, past the keyboard's alternate: Right twice, then A, then
+        // a button on the pad.
         press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(menu.screen.bind_column, 1);
+        press(&mut menu, RIGHT, &mut at, &current);
+        assert_eq!(menu.screen.bind_column, 2);
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.capture.is_some());
         let mut pad = sb4_input::Pad::default();
@@ -1331,14 +1382,31 @@ mod tests {
         open(&mut menu, &mut at, &current);
         let action = Action::ALL[0];
         assert!(menu.settings.input.keyboard.get(action).is_some());
-        // The first binding's keyboard button, as the Controls page lays it out at 1280 x 720:
-        // under five option rows, two headings, the note and the column headings.
+        // The first binding's keyboard button is below the page's option rows, out of sight at
+        // 1280 x 720: the keys go down to its row, which scrolls it into view, and it is
+        // clicked where the page then draws it.
+        press(&mut menu, ACCEPT, &mut at, &current);
+        for _ in 0..6 {
+            press(&mut menu, DOWN, &mut at, &current);
+        }
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
         let content = page::panel_content(l.panel, 1.0);
-        let (left, width) = (content.left() + 26.0, content.width() - 44.0);
-        let label = width * 0.26;
-        let column = (width - label - 16.0) * 0.5;
-        let p = [left + label + column * 0.5, content.top() + 4.0 + 48.0 * 7.0 + 26.0 + 4.0 + 32.0 + 20.0];
+        let place = |menu: &SettingsMenu| menu.ctx.read_response(egui::Id::new(("bind", action, 0usize))).expect("the first binding is drawn").rect;
+        // The page eases the row into place by the clock, so this waits for it, up to three
+        // seconds: until it is in view and has come to rest.
+        let (mut button, waiting) = (place(&menu), Instant::now());
+        loop {
+            press(&mut menu, Nav::default(), &mut at, &current);
+            std::thread::sleep(Duration::from_millis(5));
+            let now = place(&menu);
+            let rests = now == button;
+            button = now;
+            if (rests && content.contains(button.center())) || waiting.elapsed() > Duration::from_secs(3) {
+                break;
+            }
+        }
+        assert!(content.contains(button.center()), "{button:?} in {content:?}");
+        let p = [button.center().x, button.center().y];
         let mut effects = Vec::new();
         for event in [Pointer::Moved(p), Pointer::Button { at: p, button: egui::PointerButton::Secondary, down: true }, Pointer::Button { at: p, button: egui::PointerButton::Secondary, down: false }] {
             menu.pointer(event);
@@ -1378,60 +1446,6 @@ mod tests {
         assert_eq!(menu.settings.vr, vr.reset());
         assert!(menu.settings.vr.enabled);
         assert_eq!(Settings { vr: vr.clone(), ..menu.settings.clone() }, current, "only the VR page's settings");
-    }
-
-    /// Every sound the menu plays: which one (by where the game keeps it) and how loud.
-    #[derive(Default)]
-    struct Heard(std::cell::RefCell<Vec<(String, f32)>>);
-
-    impl Sounds for Heard {
-        fn play(&self, sound: &sb4_look::assets::Sound, level: f32) {
-            self.0.borrow_mut().push((sound.source.clone(), level));
-        }
-    }
-
-    #[test]
-    fn opening_moving_and_closing_make_the_launchers_sounds() {
-        let mut menu = menu(false, "sounds");
-        let Look::Ready(theme) = &menu.look else { unreachable!() };
-        let source = |sound: &Option<sb4_look::assets::Sound>| sound.as_ref().expect("the test game has the sound").source.clone();
-        let (hover, select, back) = (source(&theme.sounds.hover), source(&theme.sounds.select), source(&theme.sounds.back));
-        assert!(hover != select && select != back, "the test game's sounds tell apart: {hover} {select} {back}");
-        let heard = Heard::default();
-        let current = Settings::default();
-        let world = World { sounds: &heard, ..world(&current) };
-        let last = |heard: &Heard| heard.0.borrow().last().cloned();
-        // The menu's own limit on how soon a sound plays again is in real time.
-        let wait = || std::thread::sleep(Duration::from_millis(250));
-        let mut at = Instant::now();
-        let work = |menu: &mut SettingsMenu, nav: Nav, at: &mut Instant| {
-            menu.update(nav, *at, &world);
-            *at += Duration::from_millis(20);
-            menu.update(NONE, *at, &world);
-            *at += Duration::from_millis(20);
-        };
-
-        menu.toggle(&current);
-        work(&mut menu, NONE, &mut at);
-        assert_eq!(last(&heard), Some((select.clone(), 0.32)), "opening");
-        wait();
-        work(&mut menu, DOWN, &mut at);
-        assert_eq!(last(&heard), Some((hover.clone(), 0.16)), "a move");
-        wait();
-        work(&mut menu, BACK, &mut at);
-        assert!(!menu.is_open());
-        assert_eq!(last(&heard), Some((back.clone(), 0.32)), "going back out of the menu");
-        let count = heard.0.borrow().len();
-        assert!(heard.0.borrow()[..count - 1].iter().all(|(s, _)| *s != back), "once");
-        // F2 opens and closes it too.
-        wait();
-        menu.toggle(&current);
-        work(&mut menu, NONE, &mut at);
-        assert_eq!(last(&heard), Some((select, 0.32)));
-        wait();
-        menu.toggle(&current);
-        work(&mut menu, NONE, &mut at);
-        assert_eq!(last(&heard), Some((back, 0.32)), "closing");
     }
 
     #[test]

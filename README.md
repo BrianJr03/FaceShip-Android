@@ -33,7 +33,9 @@ leaves the pack out.
 per side on your GPU by neural networks, with the game's own mipmaps rebuilt to match, and
 compressed as BC7 into `hd/pack` (about 1.2 GB). Each copy is checked against the original:
 colour the network shifted and fine grain it smoothed away are put back, and the few textures it
-redrew, and noise maps, stay as the game has them. The first build takes the better part of an hour
+redrew, noise maps, and the copies a review of the whole pack found wrong (soft glows drawn hard,
+detail invented on smooth surfaces) stay as the game has them, unless the other network's copy of a
+surface was found fair, which is then used. The first build takes the better part of an hour
 on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted run
 stopped. The model's weights are downloaded once into `hd/models` and checked against a pinned
 SHA-256. The game and the launcher both draw from the pack by default; Settings, Graphics, HD

@@ -1314,6 +1314,37 @@ fn load_fonts(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAsse
     assets.title_font = title.map(|f| f.font);
 }
 
+/// The two fonts the button prompts are built from (see [`crate::prompts`]): the game's
+/// picture font, and the font its text is lettered with.
+pub fn prompt_fonts(game: &GameDir) -> Option<(BitmapFont, BitmapFont)> {
+    let fonts = find_fonts(game);
+    let pictures = fonts.iter().find(|f| f.font.name.to_ascii_lowercase().contains("picture"))?;
+    let text = pick_font(&fonts, false)?;
+    Some((pictures.font.clone(), text.font.clone()))
+}
+
+/// Writes every button prompt picture as one sheet (see [`crate::prompts::sheet`]) under the
+/// default bindings: `prompts-1x.png` from the game's own art and, when the HD texture pack in
+/// use has copies of both fonts, `prompts-4x.png` from those.
+pub fn dump_prompts(game: &GameDir, out_dir: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(out_dir)?;
+    let Some((pictures, text)) = prompt_fonts(game) else {
+        return Ok(0);
+    };
+    let input = sb4_settings::InputSettings::default();
+    let mut written = 0;
+    for hd in [false, true] {
+        let Some(art) = crate::prompts::Art::new(&pictures, &text, hd) else { continue };
+        if hd && art.scale() == 1 {
+            continue;
+        }
+        let sheet = crate::prompts::sheet(&art, &input);
+        crate::util::write_png(&out_dir.join(format!("prompts-{}x.png", art.scale())), sheet.width, sheet.height, &sheet.rgba)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// The logo: the picture the overrides name, or the one assembled the way the game's own title
 /// layout arranges it.
 fn load_logo(game: &GameDir, overrides: &ThemeOverrides) -> Option<Logo> {
@@ -1326,9 +1357,9 @@ fn load_logo(game: &GameDir, overrides: &ThemeOverrides) -> Option<Logo> {
 }
 
 /// Only what the settings screen is drawn and heard with: the fonts, the logo, the window,
-/// button, field and picture pieces, the first world's sky (for the Display page's preview) and
-/// the interface sounds, without the launcher's backdrop and music. The game reads this for its
-/// own settings menu, which is the launcher's settings screen.
+/// button, field and picture pieces, the first world's sky (for the Display page's preview)
+/// and the interface sounds, without the launcher's backdrop and music. The game reads this
+/// for its own settings menu, which is the launcher's settings screen.
 pub fn load_menu(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
     let mut assets = ThemeAssets::default();
     load_fonts(game, overrides, &mut assets);
@@ -1339,10 +1370,10 @@ pub fn load_menu(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
     assets
 }
 
-/// The game's own menu sounds, for `assets.sounds`, with a note on each.
+/// The interface sounds: the game's own menu sound effects, played from its sound bank;
+/// without a bank, raw waves from a file whose name marks it as interface sounds. The override
+/// file's choices come first.
 fn load_sounds(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAssets) {
-    // Sounds: the game's own menu sound effects, played from its sound bank. Without a bank,
-    // fall back to raw waves from a file whose name marks it as interface sounds.
     let bank_bytes = find_sound_bank(game);
     let bank = bank_bytes.as_deref().and_then(SoundBank::parse);
     let groups = match &bank {
@@ -1483,6 +1514,7 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
         .notes
         .push(format!("Music tracks named: {}", assets.tracks.len()));
 
+    // Sounds: the game's own menu sound effects.
     load_sounds(game, overrides, &mut assets);
 
     // Music: the stream asked for, or the game's title-screen stream.
@@ -2365,7 +2397,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_menu_reads_the_same_fonts_logo_pieces_and_sounds_and_one_sky() {
+    fn the_menu_reads_the_same_fonts_logo_and_pieces_and_one_sky() {
         let root = build_test_game("menu");
         let game = GameDir::locate(&root).unwrap();
         let full = load(&game, &ThemeOverrides::default());
@@ -2380,9 +2412,13 @@ pub mod tests {
         assert_eq!(menu.worlds.len(), full.worlds.len().min(1));
         assert!(menu.backdrop.is_empty());
         assert!(menu.music.is_none() && menu.tracks.is_empty());
+        // The interface sounds are the launcher's, sample for sample.
         assert_eq!(menu.sounds.count(), 4);
-        assert_eq!(menu.sounds.count(), full.sounds.count());
-        assert_eq!(menu.sounds.back.as_ref().map(|s| s.source.clone()), full.sounds.back.as_ref().map(|s| s.source.clone()));
+        let sound = |s: &Option<Sound>| s.as_ref().map(|s| (s.source.clone(), s.rate, s.samples.to_vec()));
+        assert_eq!(sound(&menu.sounds.hover), sound(&full.sounds.hover));
+        assert_eq!(sound(&menu.sounds.select), sound(&full.sounds.select));
+        assert_eq!(sound(&menu.sounds.back), sound(&full.sounds.back));
+        assert_eq!(sound(&menu.sounds.play), sound(&full.sounds.play));
         let _ = std::fs::remove_dir_all(root);
     }
 

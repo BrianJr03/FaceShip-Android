@@ -217,6 +217,8 @@ pub struct LauncherApp {
     theme: Theme,
     audio: Audio,
     pads: Pads,
+    /// Which device is in use, for the hints' buttons.
+    device: sb4_input::device::Tracker,
     options: Options,
     last_hovered: Option<Id>,
     /// A replacement look being decoded on a worker thread.
@@ -270,6 +272,7 @@ impl LauncherApp {
             theme,
             audio,
             pads: Pads::new(),
+            device: sb4_input::device::Tracker::default(),
             options,
             last_hovered: None,
             look_job: None,
@@ -997,6 +1000,11 @@ impl eframe::App for LauncherApp {
             Vec::new()
         };
         self.state.update_capture(now, &held, &mut self.pads);
+        // The hints show the buttons of the device in use, or those the prompt setting names.
+        if focused {
+            self.device.update(now, !held.is_empty(), &self.pads.connected());
+        }
+        self.theme.show_prompts(self.state.settings.input.prompts.shown(self.device.device()));
         // While a binding prompt is open, presses belong to it.
         let nav = if self.state.capture.is_some() || !focused {
             NavInput::default()

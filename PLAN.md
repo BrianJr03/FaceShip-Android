@@ -49,7 +49,10 @@ handled in `game/app/src/removed.rs`:
   Disc`).
 - **The launcher uses only the game's own assets.** Nothing in its look or sound is created,
   generated or a stand-in: it reads the game's pictures, fonts, music and sounds from the user's
-  extracted folder at run time, so none of it is stored in the repository.
+  extracted folder at run time, so none of it is stored in the repository. The one exception
+  is the button prompts of Xbox pads, PlayStation pads and the keyboard and mouse (see *Button
+  prompts*): they are built in code on the game's own button art and lettered with its font,
+  with a few plain drawn marks. No picture file of them exists anywhere.
 
 ## Architecture
 
@@ -370,18 +373,44 @@ archives), 3,412 distinct ones, 58.3 million texels.
   copies by these measures (on a pack built before the pass, what it would do with each).
   A colour difference counts only as much as the texel is seen in both the original and the
   copy, so a thin cut-out line the network dropped does not tint what lies beside it.
+- **Review**: no measure the build takes tells a copy that invents detail finer than the original's
+  texels, or redraws a soft glow with hard edges, from a good sharper one (several were tried against
+  the review's verdicts: how smooth the original is, how much harder and busier the copy; all flagged
+  as many good copies as bad). So every copy of recipe 4 was laid out beside its original
+  (`sb4-hd-pack audit --worst 4000 --min-detail 0 --sheets`) and looked through by six Sonnet viewers,
+  each flag checked again by a second: 315 flagged, 269 confirmed. About half had detail invented on
+  smooth stone, sand, wood and noise (cells, crosshatch, fibres); a quarter were soft glows, smoke,
+  clouds and star sparkles redrawn hard-edged or spiky; the rest outlines and halos added to icons,
+  seams and ragged cut-out edges. `tools/hd-pack/src/reviewed.txt` lists them by key with what was
+  wrong and what the pack does about each (recipe 6): `leave`, the texture is left out and the game
+  keeps its original, or `other`, its copy is made by the other colour network than the one the
+  build would pick. The 116 surfaces with invented detail were made again that way and judged a
+  second time (two viewers, a third for the rows they split on): 52 of the other network's copies
+  were found fair and are kept, 63 were wrong too (weave and crosshatch for the most part, and soft
+  masks made hard) and one was refused by the build's own check, so those stay originals. Four
+  interface icons whose only fault was a soft dark edge drawn as a hard black outline were taken
+  off the list at the user's word: the copy is the sharper picture. One texture is listed from the
+  game rather than the sheets: a miniature's water effect, whose copy looked fair but whose sharper
+  lines changed the patches the game makes by laying two moving copies of it over each other. The
+  list has 266 textures: 214 left out, 52 made by the other network. A change to the list reaches a
+  finished pack with the next build.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),
   which are kept as drawn. Surfaces no larger on screen than the console drew them look as they
-  did.
+  did. Below the original's smallest level the chain goes on down to one texel (plain means for
+  the intensity formats, whose alpha is brightness; colour weighted by alpha otherwise): the game
+  never samples that far, but the VR theater's room draws its scenery much smaller than the
+  console did, and without those levels a sky's stars sparkle as the head moves.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
   the three models and their SHA-256, the detail ratio and the fidelity thresholds, and a pack
-  built with different ones starts over, except one built by recipe 2 and otherwise the same: it keeps every
-  copy but those of CMPR textures with see-through texels, which are made anew (about 230 copies, two or
-  three minutes). A refused copy leaves an empty `<key>.original` file, so a
+  built with different ones starts over, except one built by recipe 2 to 5 and otherwise the same, which is
+  brought up to date in place: a recipe 2 pack's copies of CMPR textures with see-through texels are made
+  anew (about 230 copies, two or three minutes), copies from before recipe 4 are given their levels below
+  the original's size (about a minute for the whole pack, no upscaling), and the review's list (below) is
+  applied: copies taken out, and about a hundred textures made anew or tried again (two minutes). A refused copy leaves an empty `<key>.original` file, so a
   repeated build does not upscale it again.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
@@ -411,12 +440,22 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   scale, MSAA level, anisotropic filtering, texture filtering, interpolation on/off, and the FPS counter
   (`performance_overlay`: off / on / dev, see "Performance overlay"). There is no graphics API
   choice: the PC build renders with Vulkan only.
-- **Audio**: master, music, and effects volume; output device. The game applies the master
-  volume and the device; its music and effects come out of the DSP already mixed together,
-  so the music volume applies in the launcher only, and the effects volume to the interface
-  sounds (the launcher's, and the game's settings menu's).
-- **Input**: per-action bindings for keyboard/mouse and gamepad, pointer source, motion-shake
-  binding, deadzones.
+- **Audio**: master, music, and effects volume; output device. The game applies all four: the
+  master volume and the device at its sound output, the music and the effects volume inside
+  its own sound system, where the two kinds of sound are still apart (see *Phase 6: what
+  exists (audio)*).
+- **Input**: for every action two bindings on the keyboard and mouse and two on the gamepad
+  (`name` and `name_alt` in `[input.keyboard]` and `[input.gamepad]`), the pointer's source
+  (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
+  which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `keyboard`, `wii`).
+- **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
+  (`InputSettings::from_version_1`): whatever still has version 1's default takes today's
+  (a layout never changed, the pointer on the mouse, 15% dead zones, the 50% trigger threshold);
+  everything the player changed stays, and a changed layout gains only the alternates whose
+  inputs it left free. A binding the file states always keeps its input from a default the file
+  does not mention, so no input ends up doing two things. A word a setting does not know
+  reads as `auto`. Nothing fails on an older file, and the file is only rewritten when
+  something is changed.
 
 The launcher starts the game executable with `--settings <path>` and stays out of the way.
 
@@ -443,20 +482,28 @@ overrides.
   list, then from the page to the menu of pages, then out of the menu; the Back item and F2
   close it too. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
-  open the game hears nothing, nor does it hear the press that closed it. The menu makes the
-  launcher's sounds (the game's own menu sounds, read from its sound bank with the look, at the
-  launcher's levels): a tick for each move, select and back, one for opening and closing it, and
-  Audio's "Play a Sound". They are mixed into the game's own output (`Output::play`,
-  `crates/audio/src/voices.rs`: a few one-shot voices over the game's samples once those are at
-  the device's rate, with a soft limit so the sum never clips), so they follow the master volume
-  and the output device, at the effects volume; a silent run (`--mute`, `--headless`, scripted)
-  or an output that could not be opened plays none.
+  open the game hears nothing, nor does it hear the press that closed it.
+  The hints at the foot show the buttons of what is played on (A and B, Cross and Circle, Enter
+  and Esc, or the game's own A and B), as the game's prompts do.
+- **Its sounds** are the launcher's, at the launcher's levels: the same four of the game's menu
+  sound effects, read with the look (`assets::load_menu`), asked for by the same page code
+  (`Cx::sfx`), handed to the program through `MenuHost::play_sound` and added to the game's
+  sound at its output, at the effects volume times the master volume (`crates/audio`,
+  `oneshot.rs`). A run that plays no sound plays none of these either. The Audio page's "Test
+  effects" row with its "Play a Sound" button is the launcher's alone: in the game its own
+  sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
   (the render target is made again), anisotropic and texture filtering (the samplers are made
-  again, `Renderer::set_quality`), HUD placement (the layout hooks read it every frame),
-  master volume (ramped over about 10 ms), the sound output device (opened on a thread of
-  its own while the old one plays on), every control setting and binding
+  again, `Renderer::set_quality`; forced linear filtering applies to the textures a draw shows as
+  pictures, while framebuffer copies and the textures read as data, indirect offsets and depth,
+  keep the game's own filtering, which its blurs, glows and warps are made with; a copy the game
+  reads back from memory in another format becomes an ordinary texture and is filtered like one,
+  which nothing in the game has been seen to do), HUD placement (the layout hooks read it every frame),
+  master volume (ramped over about 10 ms), music and effects volume (the game's own sound
+  system applies them to its music and to its effects, there within about 100 ms), the sound
+  output device (opened on a thread of its own while the old one plays on), every control
+  setting and binding
   (`sb4_input::configure`), and in a headset the VR settings as before.
 - **What waits for the next start**, each saying so in the launcher's orange note under the
   option while it differs from what the game started with: window mode, monitor, resolution
@@ -464,9 +511,7 @@ overrides.
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
   count), HD textures (the pack is found and its keys handed to the texture cache at start).
-  The music volume and the launcher's music switch are saved for the launcher: the game's
-  music and effects reach the PC already mixed together. The effects volume sets the menu's own
-  sounds.
+  The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
   when the menu closes or the game ends; a write that fails is tried again a second later).
@@ -491,10 +536,10 @@ overrides.
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
 | 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | In progress: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials in levels are not yet checked throughout |
-| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard, mouse or gamepad); music and effects play; saves open |
+| 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard and mouse, Xbox pads, PlayStation and other pads; prompts show the buttons of what is played on); music and effects play; saves open |
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
-| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio device and master volume settings reach the game (music and effects volumes are the launcher's own, see the launcher contract); about 560 frames a second uncapped |
+| 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
 | 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: PBRify V4 chosen, then joined by HDcube3 for drawn art and HDcube-Alpha for transparency and font letters after AI artifacts showed in Mario's eyes and on text; 3,267 textures upscaled and kept true to the originals in about 40 minutes on an RTX 5090 (1.2 GB); 43 left as the originals; game and launcher load it, and the switch turns it off for both |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
@@ -528,8 +573,9 @@ set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
 `--mute` (no sound; runs with `--headless`, scripted presses or pointing are silent anyway), `--sound`
 (sound in a scripted run too), `--dump-audio <file.wav>` (writes the game's sound to a WAV
-file as it plays, whether or not it is heard, and what it sends to the Wii Remote's speaker to
-`<file>.speaker.wav`),
+file as it plays, whether or not it is heard: with the music and effects volumes in it, and the
+settings menu's sounds, but before the master volume; and what it sends to the
+Wii Remote's speaker to `<file name>.speaker.wav`),
 `--press <button>@<seconds>` or `--press <button>@f<frame>` (presses a Wii Remote button once
 at that time or when that frame is shown, for scripted runs: `A B 1 2 + - UP DOWN LEFT RIGHT Z
 C`, and `SPIN`, a shake of the remote; give several to press buttons together),
@@ -550,7 +596,7 @@ that is not on the disc, or a scenario beyond the galaxy's own, is refused befor
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
 level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
 (prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`
-(prints every draw, its textures and render state, and every framebuffer copy in those frames;
+(prints every draw, its textures and render state, and every framebuffer copy, with its filter and gamma, in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
 pace: tracing hundreds of frames slows the game so much that parts timed in real time drift
@@ -622,7 +668,28 @@ errors.
   commands and pipe bytes.
 - **Vertices** (`vertex.rs`): every attribute type, direct or indexed, fixed-point scaling,
   normal/binormal/tangent with one or three indices, matrix indices resolved per vertex; quads,
-  strips and fans become triangle lists.
+  strips and fans become triangle lists, and so do lines and points (see below).
+- **Lines and points**: the hardware draws a line as a rectangle as wide as the line width
+  register says and a point as a square of the point size, both in sixths of a pixel (register
+  0x22), so they are not lines and points to Vulkan. The command stream makes each line segment
+  (of a list or a strip) and each point two triangles whose vertices all sit on the line or the
+  point and say which corner they are (`vertex::primitive`; a spare byte of the vertex), and the
+  vertex shader moves the corners apart on screen (`vs_line`, `vs_point` in `uber.wgsl`). A
+  line's ends are cut square to the screen, not to the line: a segment that runs more across
+  than down (in console pixels) is widened up and down, any other left and right, half its
+  width each way. To tell, the shader reads the segment's other end, which follows each corner
+  in the buffer: a line's pipeline binds the vertex buffer a second time, one vertex on. The
+  texture offset (a sixteenth, eighth, quarter, half or all of a texture, for the coordinates
+  whose scale register asks for it) is added to s on a line's right or lower side and to s and
+  t at a point's right and bottom, so a texture lies across them. A console pixel's width goes
+  by the 16:9 picture, so lines are as wide on screen in an ultrawide picture as in a 16:9 one.
+  Lines and points are never culled. All of this is as Dolphin has it from hardware tests; which
+  side of a line takes the texture offset is as its hardware backends have it (its software
+  renderer goes by the line's direction), and no test settles it. In the game: Mario's spin
+  draws its ring as two line strips, 6 and 3 pixels wide, on every spin (before, the ring was
+  disjoint Vulkan line segments). The particle library can draw points and lines with a full
+  texture offset; one effect in the game's files is such a point (`SearchBeamerAttackSign00`),
+  and it has not been seen drawn.
 - **Kept geometry** (`geometry.rs`): most draws come from display lists over arrays that never
   change, so a run of consecutive draw commands in a list (nothing but no-ops between them) is
   decoded once, sent to the renderer as an upload into device-local buffers, and drawn from
@@ -669,6 +736,15 @@ errors.
   attenuation term with a factor of zero is left out rather than multiplied: the game leaves
   garbage in the directions of lights that do not use them, and infinity times zero made those
   enemies and trees go dark now and then.
+- **Emboss** (texture coordinates of kind `GX_TG_BUMP0` to `7`): an earlier coordinate, as its
+  own generation left it, moved along the direction from the vertex to a light as the surface
+  sees it: s by that direction's share along the binormal and t by its share along the tangent,
+  both through the normal matrix and not made unit length, so their length sets how far the
+  texture moves. Drawn over the unmoved texture and subtracted, that shades a relief. The light
+  is one of the eight, by the coordinate's own field, which a specialised pipeline has among its
+  words. As Dolphin has it. Nothing in the game uses it: none of the 1,520 models in its files
+  has such a coordinate, and the game's code only ever asks for plain ones; it is checked on
+  the test card (below).
 - **Cut-outs** (leaves, grass, fences: an alpha test on an opaque draw): with MSAA the alpha
   test decides how many of a pixel's samples are covered, by how far the alpha is from the
   threshold over the pixel's width, instead of all or none (`fs_cutout`). Magnified textures are
@@ -680,10 +756,11 @@ errors.
   the shape of the work (stages, their inputs and operations, lights, coordinate generators, the
   alpha test's comparisons, fog's kind) are also Vulkan specialisation constants; what is only a
   value is not, so one pipeline serves every draw of a material. A draw asks for its material's
-  pipeline and uses the generic one until it is ready; three threads of a lower priority make
-  them, those most wanted first, each into a pipeline cache of its own so that the drawing thread
-  never waits for theirs. The generic ones for the kinds of draw the game makes
-  (`renderer.rs`, `KINDS`) are made first of all, as a draw has to wait for its own. All are kept in
+  pipeline and uses the generic one until it is ready; threads of a lower priority (half the
+  processors, 3 to 8) make them, three at once and those most wanted first, each thread into a pipeline
+  cache of its own so that the drawing thread never waits for theirs. The generic ones for the kinds of
+  draw the game makes (`renderer.rs`, `KINDS`) are made first of all and on every thread, as a draw has to
+  wait for its own; one that no thread has begun yet is made by the drawing thread itself. All are kept in
   `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
   game ends. Should the drawing thread still stand still for longer than 0.4 s, `watch.rs` writes down
   in the log what it was doing, and whether the whole program stood still with it. WGSL has no
@@ -703,11 +780,70 @@ errors.
   as intensity and the middle byte as alpha, which effects such as the sky haze behind Peach's
   letter combine into a 16-bit depth (swapped, it drew a line and bands across the sky). Copies
   from a framebuffer without alpha store alpha 255. A copy replaces earlier copies it overlaps
-  in memory. The copy is not written to memory. When the game binds
-  a texture at the copy's address, in the format and size the copy is stored as, and the memory
-  there is unchanged since the copy, the draw samples the copy. Otherwise the draw falls back to
-  memory and the copy is dropped (memory under a copy is compared once per frame, at the first
-  draw that samples it). Copies unused for 600 frames are released.
+  in memory. When the game binds a texture at the copy's address, in the format and size the
+  copy is stored as, and the memory there is unchanged since the copy, the draw samples the
+  copy. Copies unused for 600 frames are released. The game makes its copies in formats 7 (alpha,
+  for bloom), 4 (RGB565), 5 (RGB5A3, shadows), 6 (RGBA8), 1 (intensity) and, from depth, 11; it
+  reads every one back as it made it.
+- **Depth copies**: a depth copy is a copy of a pixel whose red, green and blue are the depth's
+  high, middle and low byte and whose alpha is 255, in any of the thirteen formats, as Dolphin's
+  encoder of copies into memory has it (the one it checks against hardware). So format 3 (RA8)
+  is the high byte as intensity with alpha 255, and format 6 is the 24 bits with alpha 255. The
+  SDK itself never asks for format 3 from depth: its `GX_TF_Z16` is sent as format 11. Dolphin's
+  older path that keeps copies on the GPU gives format 3 the middle byte with the high byte as
+  alpha; the two disagree and no hardware test of this one is on record. Formats 13 to 15 are
+  not formats: no copy is made of them. The game only makes format 11.
+- **Copies written to memory** (`CommandStream::write_back`): the console writes every copy
+  into memory, where it can be read as another texture than it was made as (a palette format
+  over an intensity copy, a larger texture the copy is a part of), or by the game's own code.
+  Here a copy is written to memory when a texture is bound that reads the copy's memory some
+  other way than as the copy itself (another format or size, or only overlapping it), and
+  nothing else has been written there since the copy was made (its memory is hashed when it is
+  made): the renderer hands the copy back at the console's size, each texel the average of what
+  it keeps for it (`Command::ReadCopy`, `fs_read` in `copy.wgsl`), the command stream encodes it
+  in the copy's format (`texture::encode_level`) and writes it, and the texture is then read
+  from memory like any other; the copy still stands in for the texture it was made as. This
+  costs the game a wait for the renderer: the frame so far is sent off (before anything of the
+  draw that asked is in it) and drawn first, and the frames between the game's own stop for
+  that game frame. (A frame cut short is paced like a whole one, which would tell on how the
+  pictures are spaced if frames were cut all the time.) If the renderer does not answer within
+  two seconds three times running, no more copies are asked for. If memory under the copy has changed, the copy is gone, as on the console,
+  where that would have overwritten it: in Honeyhive Galaxy the game loads small textures into
+  the memory an old full-screen copy went to, the only texture seen to overlap a copy in 51
+  galaxies. `SB4_COPIES=ram` writes every copy to memory as it is made and reads all textures
+  from there, the console's own way (slower, and at the console's resolution): for finding a
+  copy the game's code reads, and it checks the way back: on the Starship at 640×456 its picture
+  is the default's but for what moves between two runs. `SB4_COPIES=gpu` never writes one. A
+  frame cut short this way does not count as a picture: dumps, scripted presses and traces go
+  by display copies (`Frame::picture`).
+- **Copy filter**: each line of a copy is a weighted sum of the line above, itself and the line
+  below (registers 0x53 and 0x54: seven weights in 64ths, of which the first two lie over the
+  line above, the next three over the line itself and the last two over the line below), in the
+  hardware's integers, on red, green and blue (for depth: its three bytes) and not on alpha;
+  with the copy's two clamp bits the line above the first is the first again and the line below
+  the last the last, otherwise the framebuffer beyond the copy is read (`CopyFilter`,
+  `filtered_color` in `copy.wgsl`). As Dolphin has it from hardware tests. Texture copies are
+  always filtered so. (At the console's resolution this is exact; drawn finer, the lines above
+  and below are read a console line away, between the render target's own rows.) The game sets a filter of its own, half the line above and half the line
+  itself, for two things. One is a few alpha copies (bloom in Shiverburn and Sweet Mystery
+  galaxies), which the filter leaves alone, alpha not being filtered. The other is every picture
+  it shows: on the console the whole picture is blended so, one console line into the next. Drawn
+  finer than the console's 456 lines that softens the picture by a console line's height, so by
+  default a display copy's lines are not mixed: the weights of the lines above and below go to
+  the line itself, which keeps how bright the filter makes the picture and nothing else (as
+  Dolphin does by default). `SB4_COPY_FILTER=console` mixes them as the console does.
+- **Gamma**: a display copy raises each colour channel to the power 1 / gamma (bits 7 and 8 of
+  the copy command: 1.0, 1.7 or 2.2); Dolphin finds the hardware does not do this for copies to
+  textures. The game never sets one. A display copy goes through one more pass (`fs_show`) when
+  it has a gamma, when its filter makes the picture brighter or darker, or when its lines are
+  to be mixed; any other, the game's own among them, is shown as it was drawn, at no cost.
+- **Test card** (`SB4_GX_CARD=1`, `crates/gx/src/card.rs`): draws, over every picture shown, what
+  the game itself seldom or never draws: fans of lines 1, 3, 6 and 10 pixels wide, a strip,
+  blended lines, lines and points with texture offsets, points of five sizes, and an embossed
+  rectangle, with a texture it copies from the framebuffer. Its pictures are the same bit for
+  bit with generic and with specialised pipelines. `SB4_GX_CENSUS=1` prints, once each, the
+  less common things a run meets: line and point draws with their sizes and offsets, emboss and
+  colour coordinates, every kind of copy with its filter and gamma, and copies written to memory.
 - **Indirect texturing**: the four indirect lookups, the three matrices with their scales, the
   S and T dynamic matrices, biases, wrapping, adding the previous stage's offset, and the
   bump-alpha raster channels, all in the hardware's fixed point. The opening story uses it on
@@ -758,19 +894,16 @@ render thread's time a frame.
 
 ### Still open in phase 5
 
-- **Framebuffer copies read another way**: a copy read back in a different format than it was
-  stored in (including palette formats), or read by the CPU, gets the stale bytes in memory.
-  None of the screens reached so far does this. Writing copies back to memory on demand would
-  cover it.
-- **Copy filter and gamma**: the copy's vertical filter and gamma settings are ignored.
-- **Emboss** light offsets for texture coordinates.
-- **Lines and points** are drawn with Vulkan lines/points; GX widths and point sizes need
-  expanding to quads.
+- **A copy read by the game's own code** is only in memory with `SB4_COPIES=ram`: nothing tells
+  when the game's code reads memory. No such read is known. Likewise what is left of a copy
+  that a later copy covers in part is not in memory without it.
+- **The console's blend of the pictures it shows** (see the copy filter) stays off by default,
+  by the user's decision. A setting in the launcher could offer it.
+- **Not seen in the game**: points, texture offsets on lines and points, emboss, a copy read
+  another way than it was made, a gamma. They are checked on the test card and by unit tests,
+  not against a picture from the game.
 - **CPU framebuffer reads** return constants, not the rendered image (used by the game to test
   whether things like the sun are hidden behind geometry).
-- **Depth copies in format 3** (RA8 from depth, once called "Z16"): the high byte with alpha
-  255, as Dolphin does it; Dolphin marks this one as unverified on hardware. Every depth copy
-  format otherwise follows Dolphin's swizzles (RG8 = 16-bit depth, high byte as intensity).
 - **HDR displays**: output is 8-bit SDR. With Windows HDR on, Windows maps it into HDR, and
   screenshots of the window come out grey (whites near 88 %, blacks lifted). An HDR10 or scRGB
   swapchain with a paper-white setting would avoid it.
@@ -780,10 +913,39 @@ render thread's time a frame.
 One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse or a gamepad.
 
 - **Host input** (`crates/input`): the window thread reports keys, mouse buttons, cursor and
-  focus; XInput gamepads are read when the game reads its controller. Bindings come from the
-  launcher's input settings (`sb4-settings`): per-action keys and pad buttons, pointer from the
-  mouse or the right stick, shake on a button. Rumble goes to the gamepad, if the console's
-  rumble setting is on.
+  focus; gamepads are read when the game reads its controller. Each action counts by whichever
+  of its bindings is pushed furthest. Rumble goes to XInput gamepads, if the console's rumble
+  setting is on.
+- **Gamepads**: Xbox pads and whatever presents itself as one through XInput (`xinput.rs`), up
+  to four, combined. DualShock, DualSense and other controllers Windows knows as game
+  controllers but XInput does not serve are read through gilrs (`other.rs`), as the launcher
+  reads its gamepads: it names their buttons by position from its table of controllers, so
+  Cross is where A is. A pad the system itself presents with the Xbox layout is left to XInput,
+  so it is not read twice. A pad's kind (`PadKind`: Xbox or PlayStation) comes from its USB
+  vendor (Sony's) or its name. Plugging in and pulling out work while the game runs: an empty
+  XInput slot is asked again every second, gilrs reports arrivals, a pad that arrives starts
+  with the motor as the game wants it, and nothing stays held from a pad that left. When the
+  pad being played on (one that was touched, not merely connected) has been gone for a second
+  and a half with no other connected, + is pressed once, which pauses the game (it also closes
+  the pause menu if that happens to be open). A pad that fails to answer once and is back
+  within that time pauses nothing.
+- **The device in use** (`device.rs`): the one touched last, where a touch is something done
+  on purpose: a key or mouse button, a pad's button, a trigger past 30%, a stick past half way.
+  Moving the mouse is not one, nor a stick resting off centre. Another device takes over only
+  once the one in use has been left alone for three quarters of a second, so a stick held
+  while the mouse shoots does not make prompts flicker. Before anything is touched, a connected
+  gamepad is taken to be what will be played on. A PlayStation pad touched in the same moment
+  as an Xbox pad counts as the one in use: the Xbox pad moving with it is a tool (Steam Input
+  and the like) presenting that same pad as one.
+- **Pointer**: `auto` (the default) follows whichever of the mouse and the right stick moved
+  last; the stick, pushed past half way, takes the pointer over from where the cursor had it,
+  and the mouse takes it back by moving while the stick is not pushed so. A tremble of the
+  mouse (under a pixel and a half) or a stick resting off centre does neither. Played on a gamepad with the mouse
+  not over the picture, there is a pointer from the start, in the middle, since the game's
+  menus are worked by pointing. The stick moves the pointer at up to 1.2 picture widths a
+  second, by the push to the power 1.8 (a small push is slow enough to stop on a star bit),
+  as far on screen down as across, times the pointer speed setting; its click puts the
+  pointer back in the middle unless it is bound.
 - **Status records** (`crates/input/src/kpad.rs`): the game reads its controller only through
   the Wii Remote library's `KPADReadEx`, which is native (`game/app/src/remote.rs`). Each read
   returns the samples since the last read at the library's 200 Hz: buttons with press/release
@@ -795,6 +957,58 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
   part) answer for channel 0; channels 1–3 have no remote. The Bluetooth stack underneath never
   sees a remote.
+
+### The default layouts, and why
+
+Every action has a main binding and an alternate, on each device (`crates/settings/src/
+bindings.rs`). What changed from the first layouts, with the reason:
+
+| Action | Keyboard and mouse | Gamepad (Xbox / PlayStation names) |
+|---|---|---|
+| Move | W A S D; the arrow keys | Left stick |
+| Jump (A) | Space; Enter | A / Cross; RB / R1 |
+| Star bits, Yoshi's tongue (B) | Left click; Backspace | RT / R2; B / Circle |
+| Spin (shake) | Right click; E | X / Square; Y / Triangle |
+| Crouch (Z) | Left Shift; Left Ctrl | LT / L2 |
+| Camera behind Mario (C) | C; middle click | LB / L1 |
+| Camera left, right (D-pad) | Z, X | D-pad |
+| Look around, camera back (D-pad up, down) | R, F | D-pad |
+| Pause (+) | Esc | Menu / Options |
+| Minus | Tab | View / Create |
+| 1, 2 | 1, 2 | not bound |
+| Pointer | the mouse | Right stick; its click re-centres |
+
+- **Pause on Esc** (was Enter): where a PC player looks for it. F2, F3 and Alt+F4 are the
+  port's own and no default uses them.
+- **The camera on Z, X, R, F** (was the arrow keys): the right hand is on the mouse, which
+  points, so the camera has to be under the left one, beside WASD and C.
+- **The arrow keys move, Enter is A, Backspace is B** (alternates): the game's menus and the
+  walk to a level can be done from the keyboard alone, and B goes back in the game's menus as
+  Backspace does in the port's.
+- **E spins, Left Ctrl crouches** (alternates): the spin is the most used move after the jump
+  and should not hang on a mouse button alone.
+- **The gamepad after the game's own release for a gamepad**: two buttons jump and two spin,
+  the triggers crouch and shoot. Y and B were the 1 and 2 buttons before, which the game does
+  not use with one player: none of its 1,807 English messages shows either. They stay
+  bindable, and unbound on the pad.
+- **B / Circle is B**: it shoots, and it is the button the game's menus go back with. The
+  trigger is the main binding, so that is what prompts show ("RT Back" in a menu, "RT" where
+  star bits are taught); swapped in the Controls page, they show B instead.
+- **RB / R1 is A as well**: with the right thumb on the stick that points, it is the only
+  way to hold A on what the pointer is over, which Pull Stars need.
+- **Pointer `auto`** (was `mouse`): a gamepad player had no pointer until they found the
+  setting. See above.
+- **Dead zones 20%** (were 15%): a worn stick rests further out than 15% (XInput's own advice
+  is 24% and 27%), and a drifting stick walks Mario and pushes the pointer. The travel beyond
+  is rescaled, so nothing is lost at the rim.
+- **Trigger threshold 35%** (was 50%): star bits are shot by tapping the trigger.
+
+The Controls page (launcher and F2 menu) lists the actions by what they do, each with the
+game's picture of the Wii control it is, and four fields: the keyboard's two and the gamepad's
+two, named as the connected pad names them (A or Cross). An input taken for one action leaves
+the action that had it, and a message says which and whether that action has another input
+left; under the table a line names any action nothing does. Each device has its own reset.
+F2, F3 and F4 are not taken as bindings (the prompt says so and waits for another key).
 
 ## Phase 6: what exists (audio)
 
@@ -824,6 +1038,41 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   keep that queue level, so the console's clock and the device's never meet in a gap. The
   launcher's master volume and output device apply (the default device if the named one is
   missing). `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+- **Sounds over the game's** (`oneshot.rs`): the settings menu's interface sounds are short
+  mono recordings, each played once: resampled to the device's rate (4-point cubic), added to
+  both sides after the game's stream has been filled, at the sound's level times the effects
+  volume times the master volume (a new gain is reached over about 10 ms), twelve at most at
+  once. They take no part in the stream's pacing and play whether or not the game has sound
+  queued. `--dump-audio`'s file gets them too, mixed at the game's rate, at the effects volume.
+- **Music and effects volume** (`volumes.rs`, `hle_sound_mix` in `game/app/src/hooks.rs`): the
+  DSP only sees voices of samples, and sequenced music and effects both play instrument
+  samples there, so the two are told apart one level up, in the game's sound system (JAudio2).
+  It has three kinds of sound, which are also the three sections of the game's sound table:
+  sound effects (`SE_`, 5,525 of them: everything the player, enemies, objects and menus do,
+  voices and ambience included), sequences (`BGM_` and `MBGM_`, 203: tunes played from
+  instrument samples, the jingles among them) and streams (`STM_`, 94: the recorded tracks).
+  Each frame it works out every playing sound's volume in one routine (80596440: the sound's
+  own parameters, its kind's, and its fade level), called from one place for each kind. The
+  hook multiplies the fade level by the music volume for sequences and streams and by the
+  effects volume for sound effects, so the volume acts on the sound before anything is mixed,
+  reverb sends included. Four sound effects are music by the game's own names and follow the
+  music volume: the tune of the title screen and file select, which the game plays as two
+  system sound effects (`SE_SY_LV_TITLE_BGM` and `..._RHYTHM`), and the two star jingles
+  (`SE_SY_STAR_GET_JINGLE`, `SE_SY_GRAND_STAR_GET_JINGLE`). A new volume is reached in steps
+  over about 100 ms, and the DSP ramps each voice from one of its frames to the next, so
+  nothing clicks; at 100 % the hook changes nothing.
+
+Checked with `--dump-audio` on a trip from the title screen through the file select and the
+Starship into the first galaxy: every sound's number was in the section its call came from
+(effects 0, sequences 1, streams 2); at full volumes the dump is the unchanged game's sample for
+sample (over the title screen, where two runs can be lined up; later the effects fall on
+different samples of the music from run to run, with or without the hook); with the music at 0
+the title screen is silent and the effects remain, with the effects at 0 the music is the full
+run's sample for sample and the stretches with effects alone are silent; a slider moved in the
+menu moves the gain by at most 4 % from one 2.5 ms DSP frame to the next, and back at 100 % the
+sound is the full run's again, sample for sample. The menu's sounds arrive in the dump as the
+launcher's samples times the launcher's level times the effects volume, exact to a unit of the
+last place.
 - **The Wii Remote's speaker** (`game/app/src/remote.rs`, `crates/audio/src/speaker.rs`): the
   game mixes the sounds it sends only to the remote (menu clicks, star bits shot and caught,
   the pointer notice, spin hits; 41 waves of 16-bit PCM at 6000 Hz in
@@ -839,7 +1088,7 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   level the game sends, through a 64-point windowed sinc to the device's rate (the star bit
   shot and the coin are tones at 2.7 to 2.9 kHz of 3 kHz, which cubic interpolation turns to
   60 % of their level and noise); they start once 27 ms are queued (in a run the packets were up to 14 ms apart) and
-  the queue never holds more than 80 ms. The master volume applies; `--dump-audio` also keeps
+  the queue never holds more than 80 ms. The effects and the master volume apply; `--dump-audio` also keeps
   what the game sends, at 6000 Hz with silence for the pauses, in the `.speaker.wav` file.
 
 Checked against the game's own files: in a dumped run the title music (the stream
@@ -848,12 +1097,73 @@ resampling ratio the game sets (0x0FFC, 0.1 % slow, as on the console), and matc
 25–50 dB once aligned. There are no discontinuities at frame or buffer boundaries, and a
 windowed run with sound logged no playback gaps.
 
+## Button prompts
+
+The game shows its controls as pictures of the Wii Remote and Nunchuk. With the prompt setting
+(Controls page; `[input] prompts`) they become those of what is played on: `auto` (the
+default) follows the device in use and its kind, `xbox`, `playstation` and `keyboard` fix
+them, `wii` leaves the game's own. Each prompt shows the input that does the thing under the
+player's bindings: a rebound jump shows the new button, an action with only its alternate
+left shows that, an action with nothing bound a question mark.
+
+- **The pictures** (`crates/look/src/prompts.rs`) are built in code from the game's own art:
+  the round button is the game's `-` button with its sign taken off (the dark texels well
+  inside its outline, filled in from what is beside them), the key is its Z button, the
+  trigger its B button, the stick and the D-pad its own (the D-pad's left and right arms are
+  the game's lit up arm, turned). Letters come from the message font. Drawn as plain outlines:
+  the four PlayStation shapes, the three lines, two windows and three rays of the menu
+  buttons, a mouse with one button lit in the blue the game lights a D-pad arm with, and a
+  gamepad and a keyboard for "on the Nunchuk". Face buttons carry their pads' colours, toned
+  down. With the HD texture pack everything is made the same way from the pack's copies of
+  the two fonts, four times the size, so the prompts are as sharp as the glyphs beside them.
+- **In the game** (`crates/render/src/prompts.rs`): the texture cache hands every texture it
+  uploads that is one of the prompt textures to be painted over (`sb4_gx::texture::
+  Replacements`), and the HD pack's copy of it is painted as it is loaded, at each of its
+  levels down to the smallest. A prompt texture the pack has no copy of is painted at the
+  game's own size; if the pack lacks a sheet of either font, all the art is built at the
+  game's size and enlarged where a copy is painted. The textures are known by the keys the HD pack knows them by, computed from the
+  player's files at start on a thread of its own; nothing about them is in the program. When
+  the device in use, a binding or the setting changes, they are made again (a few textures,
+  in the frame they are next drawn). Covered this way:
+  - The picture font (`PictureFont.brfnt`), three of its four sheets: A, B, C, Z, 1, 2, +, -,
+    the stick, the D-pad and its lit up and down arms, the Wii Remote and the Nunchuk. This
+    is every button in the game's message text, tutorials, signboards and menus: 136 uses
+    in its 1,807 English messages.
+  - Layout pictures of one button: the A over someone to talk to and at the end of a page of
+    text (`IconAButton`, its pressed picture too), the A on the pointer and on the sight
+    (`MyPointerAButton`), the B on Yoshi's target (`MyPointerBButton`).
+  - The card of a hand shaking the remote where the spin is taught (`SpinGuidance`, three
+    pictures): the spin's button on the card's own blue.
+- **In the launcher and the F2 menu**: the hints at the foot (`page::button_hints`) show A and
+  B, Cross and Circle, or Enter and Esc. Those are what work the port's menus, whatever the
+  bindings; with `wii` they are the game's A and B.
+- **Not covered**, because a texture can only be one picture:
+  - The Wii Remote's picture stands for the spin's input, since 28 of its 45 uses are "shake
+    [remote]". The other 17 read wrongly: "point [remote] at the screen" and "aim" (8, among
+    them the notice when the pointer is off the screen, which a gamepad player does not see,
+    as the stick's pointer is always on it), Fluzzard's and the Star Ball's "tilt" and "hold"
+    (5), "another [remote]" and its batteries (4).
+  - Words: 5 messages say "Wii Remote", 3 "Nunchuk", 2 "Control Stick" (the connection and
+    battery notices and one transformation notice), and "shake" stays "shake" beside the
+    button. Changing text means changing the message files the game reads, a separate job.
+  - Pictures of hands holding the remote for Fluzzard and the Star Ball (`TiltGuidance`,
+    `BallGuidance`), and the camera notice's D-pad (`CameraInfo`, which shows the camera's
+    state rather than a button to press).
+  - French and Spanish are painted the same way (their picture fonts are found by the same
+    keys), but only English was looked at.
+- **Development aid**: `sb4-launcher --dump-prompts <game folder> <out folder> [<pack folder>]`
+  writes every prompt picture on one sheet, at the game's size and at the pack's.
+
 ### Still open in phase 6
 
 - **Tilt and twist** (Fluzzard, the Star Ball): the remote only reports rest and shake today.
+  A stick could stand in for the tilt, but only while the game is in one of those two modes
+  (at other times a quick push would read as a shake), and nothing here knows the mode yet.
 - **Distance** from the screen is fixed; the game uses it little.
-- **Gamepads other than XInput** (for example DualShock and Switch controllers without a
-  translation layer).
+- **PlayStation pads on real hardware**: read through gilrs as the launcher reads them, and
+  told from Xbox pads by Sony's vendor id; not tried with a pad in hand. They do not rumble
+  (XInput pads do), and their motion sensors and touchpad are not read.
+- **Switch controllers** are read (gilrs knows them) and shown with Xbox prompts, by position.
 - **Saves** (internal storage works; the save flow is untested).
 - **Audio gaps**: the back and Dolby surround buffers are mixed but not output (Dolphin does
   the same; the game's stereo output does not use them). The reverb blocks also feed each
@@ -891,13 +1201,40 @@ usual.
   routes its textures are stretched into streaks, its sheets of cloud and bands of stars end in
   straight cuts behind the seat, and its largest pieces (World 6's black hole, World 4's swirl) fill
   the view. The room first drew both: everything was there twice, and two shells of deep space at
-  almost one distance flickered against each other as the head moved. The room's textures get every
-  mip level down to one texel as they are uploaded, and its draws blend between them: the game shows
-  most of them at one size and stores no smaller levels, and from a seat that turns, a sky's stars
-  or clouds drawn smaller than their texels sparkled. Textures with painted mip levels are left as
-  the game samples them; an HD copy has only the levels its pack file holds, down to the original's
-  size. A new room is read on a thread of its own, one at a time, and the old one stays until it is
-  ready.
+  almost one distance flickered against each other as the head moved. See-through shapes are drawn
+  in the game's order (`sb4_j3d::feed::Picture`): the game never orders them by distance, each model
+  draws its own in its material order whatever the view (many write depth and count on the layer
+  drawn before them, and the artists name materials to set the order: `AWingMat`, `GalaxyMat`,
+  `GlowMat`), and the sky is drawn whole before everything else. The room keeps that order inside a
+  model and orders only whole models, far to near by their origins, since it is seen from every side
+  and the game's one fixed order of models suits only its map camera. Ordered shape by shape by
+  distance, as the room first had it, a model's layers swapped as the head moved: World 4's glow was
+  drawn before the swirl it lies on and cut a flat disc with a hard rim out of it, the swirl's own
+  rim turned hard, and a warp point's backing glow covered its swirl. Star gates are not placed: an
+  opened one is gone from the map (its `Open.bck` ends with nothing), and everything is shown open.
+  The streaks overhead in World 1's sky (the Starship theme's too, which is that sky) and round
+  World 6's black hole are the skies as the game has them, a texture projected through the dome
+  (texture matrix mode 8): the game's first-person view on the Starship shows the same when it
+  looks up. World 2's pale beams are its sun's rays and World S's flat green its sky's own colour.
+  A skinned model's normals are turned into model space for its pose before each picture and read
+  from the room's memory in place of the file's (`Model::posed_normals`, as J3D skins normals on the
+  CPU): the file keeps each normal in its joint's space, and a highlight mapped by the normals is
+  looked up with one matrix for a whole shape, so with the file's own the hungry Lumas and Lubba
+  broke into bands and patches wherever their joints are turned differently. For models that are not
+  skinned, the texture matrices that follow the view or the model are made from each packet's first
+  matrix, joint and all. Animations that are not motion but a list of looks of which the game shows
+  one are held at that look (`Anims::held`): the dressing room's three ring colours (played, the
+  ring flashed red and green 20 times a second) and a star bit's six colours (`StarPieceCC.bpk`, a
+  material colour animation). A hungry Luma holds the game's star bit model on the two joints its
+  model has for them, in the star bit's first two colours (which two the game picks is not in its
+  files). Lubba waits as in the game, mouth shut (`Close.bva`) and eyes open (his texture pattern,
+  `Meister.btp`; the model's eye material names the shut eye).
+  The room's textures get every mip level down to one texel as they are uploaded, and its draws
+  blend between them: the game shows most of them at one size and stores no smaller levels, and from
+  a seat that turns, a sky's stars or clouds drawn smaller than their texels sparkled. Textures with
+  painted mip levels are left as the game samples them; an HD copy brings its own levels down to one
+  texel (pack recipe 4). A new room is read on a thread of its own, one at a time, and
+  the old one stays until it is ready.
 - **Controls**: the headset's controllers are a Wii Remote (right hand, pointing at the screen)
   and Nunchuk (left hand); the keyboard, mouse and gamepad keep working beside them. The right
   controller points whenever it aims at the screen, and the mouse or right stick points otherwise
@@ -915,9 +1252,11 @@ usual.
   changes are.
 - **Development aids**: `SB4_VR_PREVIEW=<theme>` with `--dump-frames` draws the room without a
   headset every two seconds from the seat, turned 30° further each time, as `room-NNNNNN.png`;
-  `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>]]]` sets the turn
-  between pictures, the time between them, the first turn and how far the eye looks up (small
-  turns close together show what flickers as the head moves);
+  `SB4_VR_PREVIEW_STEP=<degrees>[,<milliseconds>[,<first degrees>[,<pitch degrees>[,<half view
+  degrees>]]]]` sets the turn between pictures, the time between them, the first turn, how far the
+  eye looks up and half the view's width (50 unless given; less looks closer; small turns close
+  together show what flickers as the head moves); `SB4_VR_PREVIEW_AT=<right>,<up>,<back>` puts the
+  eye that many metres from the seat, to see one thing from where the game's own camera saw it;
   `SB4_ROOM_LIST=<theme> cargo test -p sb4-render lists_a_themes_shapes -- --ignored --nocapture`
   lists a theme's sky and backdrop shape by shape, with where each lies as seen from the seat;
   `SB4_VR_TRACE=<first>-<last>` traces the room's own frames in that range; `SB4_VR_MENU=1` opens

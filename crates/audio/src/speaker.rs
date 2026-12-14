@@ -14,7 +14,6 @@
 //! brings them through whole.
 
 use crate::resample::Frame;
-use crate::voices::limit;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
@@ -38,6 +37,15 @@ const FADE: usize = 48;
 const MAX_LEAN: f64 = 0.005;
 /// Most the gain moves in one frame towards a new volume (the whole way in about 10 ms).
 const VOLUME_STEP: f32 = 1.0 / 512.0;
+
+/// Where the sum of the game's sound and the remote's is bent so that it never reaches full
+/// scale: below it nothing changes, above it the level approaches 1.0 smoothly.
+const KNEE: f32 = 0.8;
+
+fn limit(x: f32) -> f32 {
+    let over = x.abs() - KNEE;
+    if over <= 0.0 { x } else { (KNEE + (1.0 - KNEE) * (over / (1.0 - KNEE)).tanh()).copysign(x) }
+}
 
 /// Input samples the interpolation reaches on either side of the point it computes.
 const HALF: usize = 32;
@@ -144,7 +152,7 @@ impl Speaker {
     }
 
     /// Adds the speaker's sound to `out`, which holds frames at `device_rate`, times `volume`
-    /// (the master volume, 0 to 1).
+    /// (the effects volume times the master volume, 0 to 1).
     pub fn mix_into(&mut self, out: &mut [Frame], device_rate: u32, volume: f32) {
         if !self.playing {
             if self.queue.is_empty() {

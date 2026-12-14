@@ -96,7 +96,9 @@ pub fn words(bp: &[u32], xf: &[u32]) -> Words {
     let dual = xf[0x12] & 1;
     w[XMISC] = dual | (u32::from(xf[0x26] != 0) << 1);
     for i in 0..count {
-        w[TGINFO + i] = xf[0x40 + i] & 0x7FF6;
+        // An emboss coordinate also has the light it is moved by.
+        let info = xf[0x40 + i];
+        w[TGINFO + i] = info & if info >> 4 & 7 == 1 { 0x3_FFF6 } else { 0x7FF6 };
         if dual != 0 {
             w[XMISC] |= ((xf[0x50 + i] >> 8) & 1) << (8 + i);
         }
@@ -120,8 +122,14 @@ pub struct Done {
 
 struct Queue {
     jobs: Vec<Job>,
+    /// How many specialised pipelines are being made.
+    specialising: usize,
     stop: bool,
 }
+
+/// The most specialised pipelines made at once: they come in the middle of play, where the game
+/// needs the processors. Generic ones come as the game starts, and take every thread there is.
+const SPECIALISING: usize = 3;
 
 struct Shared {
     queue: Mutex<Queue>,
@@ -136,9 +144,14 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// How many threads to have: half the processors, within reason.
+    pub fn threads() -> usize {
+        std::thread::available_parallelism().map_or(SPECIALISING, |n| (n.get() / 2).clamp(SPECIALISING, 8))
+    }
+
     /// Starts a thread for each of `caches`, making pipelines with `build` into it.
     pub fn new(caches: &[vk::PipelineCache], build: impl Fn(&Job, vk::PipelineCache) -> Result<vk::Pipeline, String> + Send + Sync + 'static) -> Pool {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), stop: false }), wake: Condvar::new() });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), specialising: 0, stop: false }), wake: Condvar::new() });
         let (send, done) = std::sync::mpsc::channel();
         let build = Arc::new(build);
         let threads = caches
@@ -155,6 +168,14 @@ impl Pool {
     pub fn push(&self, job: Job) {
         self.shared.queue.lock().unwrap().jobs.push(job);
         self.shared.wake.notify_one();
+    }
+
+    /// Takes back the job for `key` if no thread has begun it. Returns whether it did.
+    pub fn take_back(&self, key: crate::renderer::PipelineKey) -> bool {
+        let mut queue = self.shared.queue.lock().unwrap();
+        let before = queue.jobs.len();
+        queue.jobs.retain(|job| job.key != key);
+        queue.jobs.len() < before
     }
 
     /// Drops the jobs not yet started and waits for those under way.
@@ -179,14 +200,23 @@ fn work(shared: &Shared, send: &Sender<Done>, build: &dyn Fn(&Job) -> Result<vk:
             return;
         }
         // The job wanted most, the oldest of those.
-        let best = queue.jobs.iter().enumerate().max_by_key(|(i, j)| (j.need.load(Ordering::Relaxed), std::cmp::Reverse(*i))).map(|(i, _)| i);
+        let full = queue.specialising >= SPECIALISING;
+        let best = queue.jobs.iter().enumerate().filter(|(_, j)| j.words.is_none() || !full).max_by_key(|(i, j)| (j.need.load(Ordering::Relaxed), std::cmp::Reverse(*i))).map(|(i, _)| i);
         if let Some(i) = best {
             let job = queue.jobs.remove(i);
+            let special = usize::from(job.words.is_some());
+            queue.specialising += special;
             drop(queue);
-            if send.send(Done { key: job.key, pipeline: build(&job) }).is_err() {
+            let sent = send.send(Done { key: job.key, pipeline: build(&job) });
+            queue = shared.queue.lock().unwrap();
+            queue.specialising -= special;
+            if sent.is_err() {
                 return;
             }
-            queue = shared.queue.lock().unwrap();
+            if special > 0 && !queue.jobs.is_empty() {
+                // A thread may be waiting for there to be room for another.
+                shared.wake.notify_one();
+            }
             continue;
         }
         queue = shared.wake.wait(queue).unwrap();
@@ -284,6 +314,24 @@ mod tests {
         assert_ne!(a, b);
         bp[0xF3] = 0x0012_0000;
         assert_eq!(b, words(&bp, &xf));
+    }
+
+    #[test]
+    fn an_emboss_coordinate_keeps_its_source_and_its_light() {
+        let bp = vec![0u32; 256];
+        let mut xf = vec![0u32; 0x58];
+        xf[0x3F] = 2;
+        // Coordinate 1 is coordinate 0 moved by light 5.
+        xf[0x41] = 1 << 4 | 5 << 15;
+        let a = words(&bp, &xf);
+        assert_eq!(a[TGINFO + 1], 1 << 4 | 5 << 15);
+        xf[0x41] = 1 << 4 | 6 << 15;
+        assert_ne!(a, words(&bp, &xf));
+        // For any other kind of coordinate those bits mean nothing.
+        xf[0x41] = 5 << 15;
+        let plain = words(&bp, &xf);
+        xf[0x41] = 6 << 15;
+        assert_eq!(plain, words(&bp, &xf));
     }
 
     #[test]

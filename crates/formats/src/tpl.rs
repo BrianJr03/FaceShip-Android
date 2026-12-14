@@ -35,6 +35,25 @@ pub fn decode(data: &[u8], name: &str) -> Vec<Image> {
     out
 }
 
+/// The key the HD texture pack knows the file's first picture by (`sb4_hd::texture_key`): the
+/// key the game's renderer computes for the same bytes when the game uploads them. `None` for
+/// a paletted picture, which has none.
+pub fn key(data: &[u8]) -> Option<u64> {
+    if !is_tpl(data) || be::u32(data, 4)? == 0 {
+        return None;
+    }
+    let header = be::u32(data, be::u32(data, 8)? as usize)? as usize;
+    let height = be::u16(data, header)? as u32;
+    let width = be::u16(data, header + 2)? as u32;
+    let format = be::u32(data, header + 4)?;
+    if gxtex::is_indexed(format) {
+        return None;
+    }
+    let pixels = data.get(be::u32(data, header + 8)? as usize..)?;
+    let base = pixels.get(..gxtex::encoded_size(format, width, height)?)?;
+    Some(sb4_hd::texture_key(format, width, height, base, None))
+}
+
 fn decode_one(data: &[u8], entry: usize) -> Option<Image> {
     let header = be::u32(data, entry)? as usize;
     let palette_header = be::u32(data, entry + 4)? as usize;

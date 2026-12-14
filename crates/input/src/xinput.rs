@@ -1,8 +1,8 @@
 //! Gamepads through XInput: Xbox controllers, and other controllers that Steam Input or similar
 //! tools present as one. Up to four are read and combined.
 
-use crate::Pad;
-use sb4_settings::{PadAxis, PadButton};
+use crate::{Connected, Pad};
+use sb4_settings::{PadAxis, PadButton, PadKind};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Input::XboxController::*;
@@ -44,10 +44,9 @@ impl Gamepads {
         }
     }
 
-    /// Every connected gamepad combined: a button counts as held on any of them, and each axis
-    /// takes the value furthest from rest.
-    pub fn read(&mut self) -> Option<Pad> {
-        let mut combined: Option<Pad> = None;
+    /// Adds every connected gamepad to `out`. XInput says nothing of what a pad is: each is
+    /// taken for an Xbox pad, which is what it looks like to a program.
+    pub fn read(&mut self, out: &mut Vec<Connected>) {
         for slot in 0..4 {
             if let Some(since) = self.empty_since[slot] {
                 if since.elapsed() < RETRY {
@@ -59,14 +58,14 @@ impl Gamepads {
                 self.empty_since[slot] = Some(Instant::now());
                 continue;
             }
+            // A pad that has just appeared starts with the motor as the game wants it.
+            if self.rumbling && self.empty_since[slot].is_some() {
+                let v = XINPUT_VIBRATION { wLeftMotorSpeed: 0x3000, wRightMotorSpeed: 0xC000 };
+                unsafe { XInputSetState(slot as u32, &v) };
+            }
             self.empty_since[slot] = None;
-            let pad = convert(&state.Gamepad);
-            combined = Some(match combined {
-                None => pad,
-                Some(c) => c.merge(&pad),
-            });
+            out.push(Connected { pad: convert(&state.Gamepad), kind: PadKind::Xbox, name: format!("Xbox controller {}", slot + 1) });
         }
-        combined
     }
 }
 

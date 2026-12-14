@@ -431,7 +431,6 @@ pub struct Gpu {
     pub timestamp_bits: u32,
     /// The device reports memory use and budget (VK_EXT_memory_budget).
     pub memory_budget: bool,
-    pub wide_lines: bool,
     /// The GPU samples BC7-compressed textures (the HD texture pack's format).
     pub bc7: bool,
     /// Swapchains can say whether the driver may take the screen for itself
@@ -580,15 +579,12 @@ impl Gpu {
         let memory_budget = has(ash::ext::memory_budget::NAME);
         let exclusive_control = caps2 && has(ash::ext::full_screen_exclusive::NAME);
 
-        let wide_lines = supported.wide_lines == vk::TRUE;
         let bc7 = supported.texture_compression_bc == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
             .logic_op(true)
             .dual_src_blend(true)
-            .sampler_anisotropy(true)
-            .wide_lines(wide_lines)
-            .large_points(supported.large_points == vk::TRUE);
+            .sampler_anisotropy(true);
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&priorities)];
@@ -636,7 +632,6 @@ impl Gpu {
             limits: props.limits,
             timestamp_bits,
             memory_budget,
-            wide_lines,
             bc7,
             exclusive_control,
             device_name,

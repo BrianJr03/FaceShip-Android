@@ -372,9 +372,9 @@ impl Stream {
                 continue;
             }
             let gaps = feeder.gaps;
-            feeder.set_volume(shared.volume());
+            shared.brief(&mut feeder);
             feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]);
-            shared.speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.volume());
+            shared.speaker.lock().unwrap().mix_into(&mut frames[..free], self.rate, shared.effects() * shared.volume());
             if feeder.gaps != gaps {
                 eprintln!("[audio] the game's sound arrived late; gap {} in playback", feeder.gaps);
             }

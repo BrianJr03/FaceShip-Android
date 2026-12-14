@@ -5,6 +5,7 @@ mod fidelity;
 mod models;
 mod nets;
 mod pack;
+mod reviewed;
 mod scan;
 mod sheet;
 mod upscale;
@@ -392,8 +393,16 @@ fn build(args: &[String]) -> Result<(), String> {
     let pack_dir = Path::new(&pack_dir);
     let mut found = scan::scan(&root);
     // A pack built before see-through texels kept their colour keeps every copy but theirs.
-    if let Some(removed @ 1..) = pack::carry_over(&found, pack_dir, &set)? {
-        eprintln!("[hd-pack] {removed} copies are made anew (their see-through texels were painted black); the rest of the pack is kept");
+    if let Some(carried) = pack::carry_over(&found, pack_dir, &set)? {
+        if carried.removed > 0 {
+            eprintln!("[hd-pack] {} textures are made anew or tried again: the recipe or the review's list changed what is made of them", carried.removed);
+        }
+        if carried.extended > 0 {
+            eprintln!("[hd-pack] {} copies kept and given their smaller levels, down to one texel", carried.extended);
+        }
+        if carried.reviewed > 0 {
+            eprintln!("[hd-pack] {} copies taken out: a review found them wrong, so the game keeps its originals for them", carried.reviewed);
+        }
     }
     keep_only(&mut found, &only);
     found.truncate(limit);
@@ -403,6 +412,8 @@ fn build(args: &[String]) -> Result<(), String> {
         if m.model == set.label()
             && stamp == pack::stamp(&set)
             && found.iter().all(|f| pack::done(pack_dir, f.key) || !needs_file(f))
+            // and no copy of a texture the review has listed since
+            && !found.iter().any(|f| reviewed::left_out(f.key) && pack::file_for(pack_dir, f.key).is_file())
         {
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
             return Ok(());
@@ -422,7 +433,7 @@ fn build(args: &[String]) -> Result<(), String> {
     let summary = pack::build(&found, &up, pack_dir, &set)?;
     eprintln!(
         "[hd-pack] done in {:.0} s: {} textures upscaled, {} kept from before, {} left as they are (too small or one colour), \
-         {} left as they are because the model redrew them or they are noise",
+         {} left as they are because the model redrew them, they are noise or a review found their copies wrong",
         started.elapsed().as_secs_f64(),
         summary.written,
         summary.kept,
