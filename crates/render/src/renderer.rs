@@ -12,7 +12,7 @@ use crate::overlay::{self, Canvas, Facts, Overlay};
 use crate::specialize::{self, Job, Pool, Words};
 use crate::watch::{self, Stage};
 use ash::vk;
-use sb4_gx::frame::{Blocks, Command, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
+use sb4_gx::frame::{Blocks, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
 use sb4_gx::hash::{FastMap, FastSet};
 use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
@@ -53,7 +53,8 @@ struct CopyParams {
     format: u32,
     /// Bit 0: intensity; bit 1: the framebuffer has no alpha; bits 2 and 3: the filter stays
     /// within the copy at its top and bottom; bits 4 and 5: a display copy's gamma; bit 6: a
-    /// display copy's lines are not mixed.
+    /// display copy's lines are not mixed; bits 8 to 11 and 12 to 15: where not 0, each texel
+    /// is the average of this many places across and down.
     flags: u32,
     /// The copy filter's three weights, a byte each.
     weights: u32,
@@ -61,7 +62,8 @@ struct CopyParams {
     line: f32,
     /// The middles of the copy's first and last line.
     rows: [f32; 2],
-    _pad: [u32; 2],
+    /// How much of the source one texel covers (read when places are averaged).
+    texel: [f32; 2],
 }
 
 impl CopyParams {
@@ -76,7 +78,7 @@ impl CopyParams {
             weights: above | at << 8 | below << 16,
             line,
             rows: [(r.y as f32 + 0.5) * line, ((r.y + r.height) as f32 - 0.5) * line],
-            _pad: [0; 2],
+            texel: [0.0; 2],
         }
     }
 
@@ -846,6 +848,17 @@ fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
     }
 }
 
+/// Development aid, `SB4_DUMP_ONLY=<from>-<to>,...`: of the frames a run dumps, only these.
+fn dump_only(number: u64) -> bool {
+    static RANGES: std::sync::OnceLock<Option<Vec<(u64, u64)>>> = std::sync::OnceLock::new();
+    let ranges = RANGES.get_or_init(|| {
+        let text = std::env::var("SB4_DUMP_ONLY").ok()?;
+        let range = |r: &str| r.split_once('-').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
+        Some(text.split(',').filter_map(range).collect())
+    });
+    ranges.as_ref().is_none_or(|ranges| ranges.iter().any(|&(from, to)| (from..=to).contains(&number)))
+}
+
 impl Renderer {
     pub fn new(
         hwnd: isize,
@@ -1378,6 +1391,7 @@ impl Renderer {
     /// Whether game frame `number` is one to write out.
     fn dumps(&self, number: u64) -> bool {
         self.settings.dump.as_ref().is_some_and(|d| number >= d.from && d.to.is_none_or(|to| number <= to) && number % d.every.max(1) == 0)
+            && dump_only(number)
     }
 
     /// Takes in the pipelines the background threads have made.
@@ -2424,9 +2438,12 @@ impl Renderer {
     fn copy_to_texture(&mut self, cmd: vk::CommandBuffer, f: usize, copy: &TextureCopy) -> Result<()> {
         let d = self.gpu.device.clone();
         let [across, down] = self.efb_scale;
-        let extent = vk::Extent2D {
-            width: ((copy.width as f32 * across).round() as u32).max(1),
-            height: ((copy.height as f32 * down).round() as u32).max(1),
+        let extent = match copy.detail {
+            CopyDetail::Internal => vk::Extent2D {
+                width: ((copy.width as f32 * across).round() as u32).max(1),
+                height: ((copy.height as f32 * down).round() as u32).max(1),
+            },
+            CopyDetail::Console { .. } => vk::Extent2D { width: copy.width.max(1), height: copy.height.max(1) },
         };
         // The game frame's first copy into this texture: the texture as it was becomes the
         // spare, for drawings of the frame again to read until they copy, and the copy goes into
@@ -2506,7 +2523,15 @@ impl Renderer {
         let r = copy.source;
         let (u, v) = (across / efb.width as f32, down / efb.height as f32);
         let region = [r.x as f32 * u, r.y as f32 * v, (r.x + r.width) as f32 * u, (r.y + r.height) as f32 * v];
-        let params = CopyParams::new(r, region, v, copy.format, copy.intensity as u32 | (!copy.alpha as u32) << 1, &copy.filter);
+        let mut params = CopyParams::new(r, region, v, copy.format, copy.intensity as u32 | (!copy.alpha as u32) << 1, &copy.filter);
+        if let CopyDetail::Console { averaged } = copy.detail {
+            // A half-size copy takes four console pixels into a texel.
+            let pixels = if copy.half { 2 } else { 1 };
+            // (The sampler averages two pixels each way on its own.)
+            let places = |scale: f32| if averaged { (pixels as f32 * scale / 2.0).ceil().clamp(pixels as f32, 15.0) as u32 } else { pixels };
+            params.flags |= places(across) << 8 | places(down) << 12;
+            params.texel = [(region[2] - region[0]) / extent.width as f32, (region[3] - region[1]) / extent.height as f32];
+        }
         let params = params.bytes();
         let image_info = [vk::DescriptorImageInfo {
             sampler: vk::Sampler::null(),
@@ -2950,7 +2975,7 @@ impl Renderer {
         let native_x = across * (16.0 / 9.0) / (self.settings.aspect as f32).max(16.0 / 9.0);
         let blocks = Blocks {
             x_scale: across.to_bits(),
-            native_lod: bound.native_lod,
+            native_lod: bound.native_lod | u32::from(draw.six_bits) << 16,
             native_x: native_x.max(1.0).to_bits(),
             native_y: down.max(1.0).to_bits(),
             samples: self.samples.as_raw(),
@@ -3094,6 +3119,7 @@ mod tests {
             state: RenderState::default(),
             textures: [TextureBinding::default(); 8],
             geometry: 0,
+            six_bits: false,
         };
         // No indirect stages: every unit shows a picture.
         assert_eq!(data_units(&draw, &draw.blocks, &consts), 0);

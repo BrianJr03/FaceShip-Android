@@ -297,10 +297,11 @@ fn parse_hold(text: &str) -> Result<Hold, String> {
 
 /// `--replay`: draws each frame recorded in `from` (see [`sb4_hw::gx::record`]) a few times over, the
 /// last time as it was: the copies of the picture it reads before it makes them are then there.
-/// Frame dumps number them: the n-th file's pictures are up to `REPLAYS` times n, and the names are
-/// printed with the numbers.
+/// Frame dumps number them: the n-th file's pictures are up to that many times n, and the names are
+/// printed with the numbers. `SB4_REPLAYS` sets how many times (4 otherwise): HD textures are
+/// loaded while a frame is drawn, and take some more.
 fn replay(from: &Path) {
-    const REPLAYS: u64 = 4;
+    let times = std::env::var("SB4_REPLAYS").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(4).max(1);
     let mut files: Vec<PathBuf> = match std::fs::read_dir(from) {
         Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "dff")).collect(),
         Err(_) => vec![from.to_path_buf()],
@@ -312,12 +313,12 @@ fn replay(from: &Path) {
             eprintln!("[replay] {} is not a recorded frame", file.display());
             continue;
         };
-        for _ in 0..REPLAYS {
+        for _ in 0..times {
             sb4_hw::play_recording(&recording);
             // No faster than they are drawn.
             std::thread::sleep(Duration::from_millis(40));
         }
-        picture += REPLAYS;
+        picture += times;
         eprintln!("[replay] {picture:06} {}", file.display());
     }
     std::thread::sleep(Duration::from_secs(2));
@@ -815,7 +816,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };

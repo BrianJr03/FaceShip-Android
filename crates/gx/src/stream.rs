@@ -10,7 +10,7 @@
 //! those are reported whether or not anything is rendered.
 
 use crate::frame::{
-    Blocks, COPY_ID, Clear, Command, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
+    Blocks, COPY_ID, Clear, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
     copy_gamma, extra, sampler,
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
@@ -86,6 +86,12 @@ const ALL_BLOCKS: u8 = 0x7F;
 /// Frames are cut here even without a display copy, so a game that never shows anything
 /// does not grow one frame without bound.
 const MAX_COMMANDS: usize = 100_000;
+
+/// The framebuffer as the game draws its picture in it.
+const PICTURE_SIZE: [i32; 2] = [640, 456];
+
+/// The transform register that tells a flat (orthographic) projection, 1, from a perspective, 0.
+const PROJECTION_TYPE: usize = 0x26;
 
 /// Bytes of the pipe's traffic kept to print when the stream is lost.
 const TAIL: usize = 512;
@@ -1265,6 +1271,7 @@ impl CommandStream {
             state,
             textures,
             geometry,
+            six_bits: false,
         }));
         if self.frame.commands.len() >= MAX_COMMANDS {
             self.finish_frame(false);
@@ -1602,21 +1609,68 @@ impl CommandStream {
             address,
             CopiedTexture { id, format: texture_format, width, height, size, hash, in_ram: false, used: frame, checked: (frame, true) },
         );
+        let depth = self.bp[bp::PE_CONTROL] & 7 == 3;
+        let detail = if depth { CopyDetail::Internal } else { self.copy_detail(source) };
         self.frame.commands.push(Command::CopyToTexture(TextureCopy {
             id,
             source,
             format,
             half,
             intensity: execute >> 15 & 1 != 0,
-            depth: self.bp[bp::PE_CONTROL] & 7 == 3,
+            depth,
             alpha: self.bp[bp::PE_CONTROL] & 7 == 1,
             width,
             height,
             filter,
+            detail,
         }));
         if self.copies_to_ram == CopiesToRam::Always {
             self.write_back(address, mem);
         }
+    }
+
+    /// How finely to make a colour copy of `source` (see [`CopyDetail`]): at the console's
+    /// resolution if it is a step of a glow. That is a copy of a part of the framebuffer where
+    /// nothing but earlier copies was drawn, flat, since the copy before it (or the same part
+    /// copied once more). Those draws are marked to keep six bits a channel where the
+    /// framebuffer does.
+    fn copy_detail(&mut self, source: Rect) -> CopyDetail {
+        if source.width >= PICTURE_SIZE[0] || source.height >= PICTURE_SIZE[1] {
+            return CopyDetail::Internal;
+        }
+        let commands = &self.frame.commands;
+        let first = commands.iter().rposition(|c| !matches!(c, Command::Draw(_))).map_or(0, |at| at + 1);
+        if first == commands.len() {
+            return match commands.last() {
+                Some(Command::CopyToTexture(last)) if last.source == source => last.detail,
+                _ => CopyDetail::Internal,
+            };
+        }
+        let flat = |d: &Draw| self.frame.consts.get(d.blocks.xf_regs as usize + PROJECTION_TYPE).is_some_and(|&kind| kind != 0);
+        let read = |d: &Draw| d.textures.iter().map(|t| t.id).filter(|&id| id != 0).collect::<Vec<_>>();
+        let mut averaged = false;
+        for command in &commands[first..] {
+            let Command::Draw(d) = command else { continue };
+            let textures = read(d);
+            if !flat(d) || textures.is_empty() || textures.iter().any(|id| id & COPY_ID == 0) {
+                return CopyDetail::Internal;
+            }
+            // Copies of frames before this one are not looked for: they count as fine ones.
+            let small = |id: &u64| {
+                let made = commands[..first].iter().rev().find_map(|c| match c {
+                    Command::CopyToTexture(copy) if copy.id == *id => Some(copy.detail),
+                    _ => None,
+                });
+                matches!(made, Some(CopyDetail::Console { .. }))
+            };
+            averaged |= !textures.iter().all(small);
+        }
+        for command in &mut self.frame.commands[first..] {
+            if let Command::Draw(d) = command {
+                d.six_bits = d.state.has_alpha;
+            }
+        }
+        CopyDetail::Console { averaged }
     }
 
     /// Sends the frame off to the renderer: `shown`, with the display copy that ends it, or
@@ -2127,6 +2181,52 @@ mod tests {
         assert_eq!(bound[1], second.id);
         assert_ne!(bound[2], second.id);
         assert_eq!(gx.frame.evictions, vec![first.id, second.id]);
+    }
+
+    #[test]
+    fn the_steps_of_a_glow_are_made_at_the_consoles_resolution() {
+        const RGB565: u32 = 4 << 4;
+        const HALF: u32 = 1 << 9;
+        let flat = |on: u32| [&[0x10, 0, 0, 0x10, 0x26][..], &on.to_be_bytes()].concat();
+        let (scene, small, again, blurred) = (0x0010_0000, 0x0020_0000, 0x0028_0000, 0x0030_0000);
+        let run = |pixel_format: u32, projection: u32, first: &[u8]| {
+            let mem = Mem::new();
+            let mut gx = CommandStream::new();
+            gx.copies_to_ram = CopiesToRam::Never;
+            let frames = collect(&mut gx);
+            let mut s = load_bp(0x43, pixel_format);
+            // The scene, and half a copy of it.
+            s.extend(flat(0));
+            s.extend(triangle());
+            s.extend(copy(scene, 640, 456, RGB565 | HALF));
+            // Drawn small, and copied twice; that drawn again, and copied.
+            s.extend(flat(projection));
+            s.extend(first);
+            s.extend(textured_triangle(scene, texture::format::RGB565, 320, 228));
+            s.extend(copy(small, 160, 114, RGB565));
+            s.extend(copy(again, 160, 114, RGB565 | HALF));
+            s.extend(textured_triangle(small, texture::format::RGB565, 160, 114));
+            s.extend(copy(blurred, 160, 114, RGB565));
+            // Over the whole picture: that is the picture again, not a step of a glow.
+            s.extend(textured_triangle(blurred, texture::format::RGB565, 160, 114));
+            s.extend(copy(scene, 640, 456, RGB565));
+            s.extend(show());
+            gx.write(&s, mem, &mut Vec::new());
+            let frames = frames.lock().unwrap();
+            let details: Vec<_> = frames[0].commands.iter().filter_map(|c| if let Command::CopyToTexture(c) = c { Some(c.detail) } else { None }).collect();
+            (details, the_draws(&frames[0]).iter().map(|d| d.six_bits).collect::<Vec<_>>())
+        };
+        use CopyDetail::{Console, Internal};
+        let (averaged, middle) = (Console { averaged: true }, Console { averaged: false });
+        assert_eq!(run(1, 1, &[]), (vec![Internal, averaged, averaged, middle, Internal], vec![false, true, true, false]));
+        // A framebuffer of eight bits a channel keeps them.
+        assert_eq!(run(0, 1, &[]), (vec![Internal, averaged, averaged, middle, Internal], vec![false; 4]));
+        // Things in space with a copy on them are no step of a glow.
+        assert_eq!(run(1, 0, &[]), (vec![Internal; 5], vec![false; 4]));
+        // Nor is a region something else was drawn in as well.
+        let mut plain = load_bp(0x28, 0);
+        plain.extend(triangle());
+        assert_eq!(run(1, 1, &plain), (vec![Internal, Internal, Internal, averaged, Internal], vec![false, false, false, true, false]));
     }
 
     const LIST: u32 = 0x8000_4000;

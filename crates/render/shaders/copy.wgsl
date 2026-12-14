@@ -18,6 +18,8 @@ struct Copy {
     // Bit 6: a display copy whose lines are not mixed: the weights of the lines above and
     // below go to the line itself, so the picture is as bright as the filter makes it and as
     // sharp as it was drawn.
+    // Bits 8-11 and 12-15: where not 0, each texel is the average of this many places across
+    // and down, spread evenly over it.
     flags: u32,
     // The copy filter: how much of the line above (bits 0-7), of the line itself (8-15) and of
     // the line below (16-23) goes into each line, in 64ths.
@@ -27,6 +29,8 @@ struct Copy {
     // The first and last line the filter may read (their middles, in the same units), where
     // it is kept to the copy.
     rows: vec2<f32>,
+    // How much of the source one texel covers, in the same units.
+    texel: vec2<f32>,
 }
 
 var<immediate> copy: Copy;
@@ -161,10 +165,30 @@ fn filtered_color(uv: vec2<f32>) -> vec4<u32> {
     return vec4<u32>(filtered(above.rgb, c.rgb, below.rgb), c.a);
 }
 
+// The average of evenly spread places in the texel around `uv`.
+fn averaged_color(uv: vec2<f32>) -> vec4<u32> {
+    let across = (copy.flags >> 8u) & 15u;
+    let down = (copy.flags >> 12u) & 15u;
+    var sum = vec4<u32>(0u);
+    for (var y = 0u; y < down; y++) {
+        for (var x = 0u; x < across; x++) {
+            let at = (vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(f32(across), f32(down)) - 0.5;
+            sum += filtered_color(uv + at * copy.texel);
+        }
+    }
+    let n = across * down;
+    return (sum + n / 2u) / n;
+}
+
 // Colour. Half-size copies sample between four pixels, which averages them.
 @fragment
 fn fs_copy_color(in: Varyings) -> @location(0) vec4<f32> {
-    var c = filtered_color(in.uv);
+    var c: vec4<u32>;
+    if ((copy.flags & 0xFF00u) != 0u) {
+        c = averaged_color(in.uv);
+    } else {
+        c = filtered_color(in.uv);
+    }
     if ((copy.flags & 2u) != 0u) {
         c.a = 255u;
     }

@@ -567,6 +567,26 @@ overrides.
   dumps of it being worked in runs where the keyboard is not read; `SB4_VR_MENU=1` opens the
   menu as a headset has it, with the VR page, without one.
 
+## Checking pictures against the console's
+
+A frame the game drew can be taken out and drawn by something else, so that the pictures show how
+each draws and nothing of what the game was doing. `SB4_RECORD=<folder>` with
+`SB4_RECORD_FRAMES=<n>,<n>,...` in the environment writes those shown frames as `<n>.dff`: the
+registers at the frame's start, its commands with the display lists in place of the calls to them,
+and the memory they read, where they read it (`crates/gx/src/record.rs`). They are Dolphin's FIFO logs,
+so Dolphin opens them; `sb4-game --replay <folder>` draws them here, each four times
+(`SB4_REPLAYS=<n>` for more: HD textures load meanwhile), and prints which dumped pictures are
+whose. Three comparisons are worth making, each finding what the others cannot:
+
+- Dolphin's hardware renderer at the same resolution, pixel by pixel, for wrong materials, textures
+  and geometry. The two agree but for hairline edges.
+- Dolphin's software renderer at the console's resolution, by large areas, for what depends on the
+  resolution (the glows, painted mip levels): Dolphin drawn larger is off in the same way.
+- The same frame here with the HD textures, anti-aliasing and filtering on and off.
+
+A frame's draws can be left out by overwriting their commands in the file with zeros (no-ops):
+drawing ever more of a frame with both finds the first draw that differs.
+
 ## Phases
 
 | # | Phase | Done when | Status |
@@ -610,7 +630,9 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
-where the one before ended, and what does not flickers), `--vk-validation` (Khronos validation layer;
+where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
+only those of the frames), `--replay <folder or .dff file>` (draws recorded frames instead of
+running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
 `--overlay <off|fps|dev>` (the performance overlay, over the settings file's; F3 steps through them in the game),
@@ -859,6 +881,17 @@ errors.
   is the default's but for what moves between two runs. `SB4_COPIES=gpu` never writes one. A
   frame cut short this way does not count as a picture: dumps, scripted presses and traces go
   by display copies (`Frame::picture`).
+- **Glows** (`CopyDetail::Console`): for the glow of bright places the game copies its picture at
+  half size, draws that small into a corner of the framebuffer, copies it, keeps what is over a
+  limit, and blurs that by drawing it over itself six and eight times shifted, copying again in
+  between. Made at the internal resolution, as everything else is, this came out stronger the
+  higher the resolution, because fine bright detail the console averages away went over the limit:
+  in Tall Trunk Galaxy the dark forest behind the tree turned white. So a copy of a part of the
+  framebuffer in which nothing but earlier copies was drawn, flat, since the last copy is made at
+  the console's resolution, and those draws are cut to six bits a channel where the framebuffer
+  keeps six (`Draw::six_bits`), as each of them loses up to 3 of 255 on the console and they add up.
+  No other copies of the game's are made that way. Compared with Dolphin's software renderer, which
+  works the console's integers out, the mean difference of the picture went from 42 of 255 to 7.
 - **Copy filter**: each line of a copy is a weighted sum of the line above, itself and the line
   below (registers 0x53 and 0x54: seven weights in 64ths, of which the first two lie over the
   line above, the next three over the line itself and the last two over the line below), in the

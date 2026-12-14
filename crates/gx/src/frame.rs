@@ -46,7 +46,8 @@ pub struct Blocks {
     pub x_scale: u32,
     /// The texture units whose mip level is picked as at the console's resolution (a bit each:
     /// the low eight for all channels, the next eight for alpha only), and render-target pixels
-    /// per console pixel across and down (`f32` bits) to do it by.
+    /// per console pixel across and down (`f32` bits) to do it by. Bit 16: the colour written is
+    /// cut to six bits a channel ([`Draw::six_bits`]).
     pub native_lod: u32,
     pub native_x: u32,
     pub native_y: u32,
@@ -165,6 +166,10 @@ pub struct Draw {
     /// this frame's own `vertices` and `indices`. For kept geometry, `first_index` counts from
     /// the start of its indices, which count from the start of its vertices.
     pub geometry: u64,
+    /// What it draws is part of a glow being worked out (see [`CopyDetail::Console`]) in a
+    /// framebuffer that keeps six bits a channel, and is cut to them as the console cuts it: a
+    /// glow adds many faint pictures up, and what each loses shows.
+    pub six_bits: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -200,6 +205,23 @@ pub struct TextureCopy {
     pub width: u32,
     pub height: u32,
     pub filter: CopyFilter,
+    pub detail: CopyDetail,
+}
+
+/// How finely a framebuffer copy is made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyDetail {
+    /// At the internal resolution, as finely as the framebuffer is drawn.
+    #[default]
+    Internal,
+    /// At the console's resolution: a step of a glow, which the game works out by drawing copies
+    /// small and copying them again. It keeps what is brighter than a limit and blurs that over
+    /// a number of texels: drawn finer, more is over the limit (a console pixel is the average
+    /// of what is in it) and the blur is narrower, so the glow would come out stronger the
+    /// higher the resolution. `averaged`: what the copy is made from was finer than the
+    /// console's, so each texel is the average of what lies in it; otherwise what lies in its
+    /// middle, which is what the console has there.
+    Console { averaged: bool },
 }
 
 /// The copy filter: what a framebuffer copy makes of each line from it and the lines above and

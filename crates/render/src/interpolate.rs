@@ -904,6 +904,7 @@ mod tests {
                 state: RenderState::default(),
                 textures: [TextureBinding::default(); 8],
                 geometry: 0,
+                six_bits: false,
             }));
         }
         f

@@ -1364,6 +1364,11 @@ fn written(color: vec4<f32>) -> vec4<f32> {
     if ((sp_calpha() & 256u) != 0u) {
         c.a = f32(bpr(0x42u) & 255u) / 255.0;
     }
+    if ((pc.native_lod & 0x10000u) != 0u) {
+        // Cut to six bits, and read back as the framebuffer gives them: the top two again below.
+        let six = vec4<u32>(round(c * 255.0)) >> vec4<u32>(2u);
+        c = vec4<f32>((six << vec4<u32>(2u)) | (six >> vec4<u32>(4u))) / 255.0;
+    }
     return c;
 }
 
