@@ -150,9 +150,10 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
     }
     finish_speaker_commands(c);
     // The console dims the picture five minutes after a remote was last used, against burn-in,
-    // and the game turns its music and voices down with it. The Wii Remote library, which sees
-    // no remote here, never says that one is used: they went down in the middle of play, and
-    // stayed down. Nothing dims here, so the remote always counts as used.
+    // and the game turns its sound down with it: music to a third, effects and voices to a
+    // quarter. The Wii Remote library, which sees no remote here, never says that one is used:
+    // the sound went down in the middle of play, and stayed down. Nothing dims here, so the
+    // remote always counts as used.
     mem.w32(REMOTE_IDLE, 0);
 
     let remote = sb4_input::sample();

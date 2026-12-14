@@ -998,9 +998,9 @@ One Wii Remote with a Nunchuk on channel 0, played with the keyboard and mouse o
   sees a remote.
 - **The remote counts as used at every read.** The console dims the picture five minutes after a
   remote was last used (`VIGetDimmingCount`, 805c5ad0, reaches 0), and the game then turns its
-  music down to a third, and its voices (800799f0). On the console the Wii Remote library resets
-  that clock (`VIResetRFIdle`, 805c5c80); here it sees no remote, so the sound went down five
-  minutes into play and stayed down.
+  sound down, the music to a third and effects and voices to a quarter (800799f0). On the
+  console the Wii Remote library resets that clock (`VIResetRFIdle`, 805c5c80); here it sees no
+  remote, so the sound went down five minutes into play and stayed down.
 
 ### The default layouts, and why
 
