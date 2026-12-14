@@ -501,18 +501,26 @@ fn texture_coordinate(frame: &Frame, d: &Draw, i: usize) -> Option<(u32, u32)> {
 /// that place a copy of the picture, in both frames.
 fn kept_rows(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> u64 {
     let copies = copy_coordinates(b, db);
-    // How far the row moves the texture between the frames.
-    let moved = |row: usize| {
-        let at = |f: &Frame, d: &Draw| block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row + 3)).map_or(0.0, |w| f32::from_bits(*w));
-        (at(b, db) - at(a, da)).abs()
+    // How far a row moves the texture between the frames, in its widths: by how much of what the
+    // row is divided by it changed. (That is the matrix's third row, for coordinates that are
+    // projected, which a sky's clouds are too; else one.)
+    let moved = |row: usize, divided_by: Option<usize>| {
+        let of = |f: &Frame, d: &Draw, row: usize| -> [f32; 4] {
+            let words = block(&f.consts, d.blocks.matrices, MATRIX_WORDS).and_then(|m| m.get(4 * row..4 * row + 4));
+            words.map_or([0.0; 4], |w| std::array::from_fn(|c| f32::from_bits(w[c])))
+        };
+        let (from, to) = (of(a, da, row), of(b, db, row));
+        let by = divided_by.map_or([0.0, 0.0, 0.0, 1.0], |row| of(b, db, row));
+        let along: f32 = (0..4).map(|c| (to[c] - from[c]) * by[c]).sum();
+        let size: f32 = by.iter().map(|v| v * v).sum();
+        if size > 0.0 { (along / size).abs() } else { 0.0 }
     };
     let (mut scrolling, mut by_surface, mut copied) = (0u64, 0u64, 0u64);
     for i in 0..8 {
         let Some((texgen, index)) = texture_coordinate(b, db, i) else { break };
         let rows = 7u64 << index;
-        // Projected ones are divided by their third row: their numbers are not texture widths.
-        let projected = texgen >> 1 & 1 != 0;
-        let wrapped = || !projected && (0..2).any(|r| moved(index as usize + r) > TEXTURE_WRAPPED);
+        let divided_by = (texgen >> 1 & 1 != 0).then_some(index as usize + 2);
+        let wrapped = || (0..2).any(|r| moved(index as usize + r, divided_by) > TEXTURE_WRAPPED);
         let same = texture_coordinate(a, da, i) == Some((texgen, index));
         if same && copies >> i & 1 != 0 {
             copied |= rows;
@@ -1117,6 +1125,36 @@ mod tests {
         Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
         let at = blocks[1].matrices as usize + 30 * 4 + 3;
         assert_eq!(f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()])), 0.4);
+    }
+
+    /// The clouds of a sky drift over it, projected, and start over after some minutes: they do
+    /// not sweep back over the whole sky in the one step where they do.
+    #[test]
+    fn clouds_that_start_over_do_not_sweep_back() {
+        let sky = |x: f32, scale: f32, by: [f32; 4]| {
+            let mut f = frame(&[(0x1000, 0.0), (0x2000, 0.0)]);
+            let Command::Draw(d) = &f.commands[1] else { unreachable!() };
+            let (matrices, regs) = (d.blocks.matrices as usize, d.blocks.xf_regs as usize);
+            // Across, the drift times what the coordinates are divided by.
+            for c in 0..4 {
+                f.consts[matrices + 30 * 4 + c] = (if c == 0 { scale } else { 0.0 } + x * by[c]).to_bits();
+                f.consts[matrices + 32 * 4 + c] = by[c].to_bits();
+            }
+            // From the position, divided by the third row.
+            f.consts[regs + TEXGENS] = 2;
+            f
+        };
+        let placed = |from: f32, to: f32, by: [f32; 4]| {
+            let (a, b) = (sky(from, 0.001, by), sky(to, 0.001, by));
+            let (mut extra, mut blocks) = (Vec::new(), Vec::new());
+            Pairing::new(&a, &b, None).blend(&a, &b, 0.5, &mut extra, &mut blocks);
+            let at = blocks[1].matrices as usize + 30 * 4 + 3;
+            f32::from_bits(b.consts.get(at).copied().unwrap_or_else(|| extra[at - b.consts.len()])) / by[3]
+        };
+        for by in [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, -1.0, 3000.0]] {
+            assert!((placed(0.20, 0.21, by) - 0.205).abs() < 1e-4, "they drift");
+            assert!((placed(0.9998, 0.0001, by) - 0.0001).abs() < 1e-4, "and start over");
+        }
     }
 
     /// A draw that puts its own texture coordinates through the matrix it stands by still moves.
