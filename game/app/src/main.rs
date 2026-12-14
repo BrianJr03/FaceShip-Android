@@ -490,9 +490,10 @@ fn find_hd_pack() -> Option<(PathBuf, std::collections::HashSet<u64>)> {
 }
 
 /// Where the finished HD texture pack is, if one has been built: in this checkout, else beside
-/// this program.
+/// this program. `SB4_HD_PACK=<folder>` names another first, for trying a pack out.
 fn hd_pack_dir() -> Option<PathBuf> {
     let places = [
+        std::env::var_os("SB4_HD_PACK").map(PathBuf::from),
         checkout_game_dir().and_then(|game| Some(sb4_hd::pack_dir_in_checkout(game.parent()?))),
         std::env::current_exe().ok().and_then(|exe| Some(sb4_hd::pack_dir_in_checkout(exe.parent()?))),
     ];

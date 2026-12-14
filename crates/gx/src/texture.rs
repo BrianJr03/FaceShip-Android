@@ -422,6 +422,43 @@ fn decode_upload(
     TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd }
 }
 
+/// With `SB4_TEX_LOG=<file>`, every texture the game binds is written there once per way it is
+/// read: the key the HD pack knows it by (or `-`), its format, size and levels, and `hd` when a
+/// draw shows it as a picture or `exact` when one reads it as data (an indirect map, a depth
+/// texture). For checking the pack builder's list of textures against the game's. With
+/// `SB4_TEX_LOG_BYTES=<folder>` as well, the bytes of each one's largest level are written there
+/// as the console stores them (`<key>.bin`), for finding where a texture the builder does not
+/// list comes from (`sb4-hd-pack find`). Both are development aids for the pack builder. The
+/// texture dump for people who make texture packs is another thing: the Dump textures setting,
+/// which writes each texture as a picture under its Dolphin name (see [`Dumper`]).
+fn log_texture(key: &TextureKey, content: Option<u64>, hd: bool, data: &[u8]) {
+    use std::io::Write;
+    type Log = Option<std::sync::Mutex<(std::fs::File, HashSet<(u64, u32, bool)>)>>;
+    static LOG: std::sync::OnceLock<Log> = std::sync::OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        let path = std::env::var_os("SB4_TEX_LOG")?;
+        Some(std::sync::Mutex::new((std::fs::File::create(path).ok()?, HashSet::new())))
+    });
+    let Some(log) = log else { return };
+    let mut log = log.lock().unwrap();
+    let named = content.unwrap_or(u64::from(key.address));
+    if log.1.insert((named, key.format << 24 | key.width << 12 | key.height, hd)) {
+        let content = content.map_or("-".to_string(), |k| format!("{k:016x}"));
+        let _ = writeln!(log.0, "{content} {} {} {} {} {}", key.format, key.width, key.height, key.levels, if hd { "hd" } else { "exact" });
+        if let Some(folder) = std::env::var_os("SB4_TEX_LOG_BYTES").filter(|folder| !folder.is_empty()) {
+            let base = data.get(..level_size(key.format, key.width, key.height) as usize).unwrap_or(data);
+            let _ = std::fs::write(std::path::Path::new(&folder).join(format!("{content}.bin")), base);
+        }
+    }
+}
+
+/// Whether textures with painted mip levels take the HD pack's copies made for them (see
+/// `sb4_hd::painted_key`): only when `SB4_PAINTED_HD` is set, while that is being worked on.
+fn painted_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_PAINTED_HD").is_some_and(|v| v != "0"))
+}
+
 /// Frames a texture may go unused before the renderer is told to drop it.
 const KEEP_FRAMES: u64 = 600;
 
@@ -496,6 +533,7 @@ impl TextureCache {
         };
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = frame;
+            log_texture(&key, e.content, hd, data);
             // A repainted texture is made again when what it should show has changed, and any
             // texture when the replacements have come to name it.
             let stale = e.generation != generation && {
@@ -528,9 +566,13 @@ impl TextureCache {
         let hash = hash_bytes(data, hash_bytes(palette, 0));
         let (mut rgba, painted_mips) = decode_levels(&key, data, palette);
         let content = self.content_key(&key, data);
+        log_texture(&key, content, hd, data);
         // Mip levels painted to change with distance are picked as the console picks them; a
         // larger copy has plain smaller copies there, so such textures keep their own, whichever
-        // pack has a copy.
+        // pack has a picture for them. (The built pack can hold another copy for them, with a
+        // copy of each level, which the renderer samples level for level: asked for only with
+        // `SB4_PAINTED_HD=1`, since one far-cloud texture still comes out thinner with it than
+        // it should.)
         let name = self.dolphin_name(&key, data, palette);
         let in_community = self.community.as_ref().zip(name.as_ref()).and_then(|(pack, name)| pack.find(name));
         let community = in_community.filter(|_| !painted_mips.any());
@@ -540,7 +582,13 @@ impl TextureCache {
             dump.texture(name, key.width, key.height, key.levels, painted_mips.any(), &rgba);
         }
         let in_pack = |k: &u64| self.hd_pack.as_ref().is_some_and(|pack| pack.contains(k));
-        let built = if painted_mips.any() { None } else { content.filter(in_pack) };
+        let built = if !painted_mips.any() {
+            content.filter(in_pack)
+        } else if painted_copies() {
+            content.map(sb4_hd::painted_key).filter(in_pack)
+        } else {
+            None
+        };
         // The player's pack comes first; what it lacks keeps the built pack's copy.
         let hd_copy = community.map(|file| HdCopy::Community { file, content }).or(built.map(HdCopy::Built));
         let repainted = content.zip(replacements.as_deref()).filter(|(k, r)| r.replaces(*k)).is_some_and(|(k, r)| {

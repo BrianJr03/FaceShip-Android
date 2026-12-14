@@ -69,17 +69,21 @@ pub const DEFAULT_DRAWN: &str = "hdcube3";
 /// The model used for transparency and font glyph sheets unless told otherwise.
 pub const DEFAULT_ALPHA: &str = "hdcube-alpha";
 
+/// A second faithful model, whose agreement finer detail needs as well unless told otherwise.
+pub const DEFAULT_AGREEING: &str = "hdcube-digital-a";
+
 /// The models a pack is built with.
 pub struct Set {
     pub surface: &'static Model,
     pub drawn: &'static Model,
     pub alpha: &'static Model,
+    pub agreeing: &'static Model,
 }
 
 impl Set {
     /// How the pack's manifest names them.
     pub fn label(&self) -> String {
-        format!("{}+{}+{}", self.surface.id, self.drawn.id, self.alpha.id)
+        format!("{}+{}+{}+{}", self.surface.id, self.drawn.id, self.alpha.id, self.agreeing.id)
     }
 }
 

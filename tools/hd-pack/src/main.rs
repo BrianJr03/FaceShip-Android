@@ -1,6 +1,7 @@
 //! `sb4-hd-pack`: builds the HD texture pack from the game's own textures.
 
 mod audit;
+mod clean;
 mod export;
 mod fidelity;
 mod models;
@@ -9,6 +10,8 @@ mod pack;
 mod reviewed;
 mod scan;
 mod sheet;
+mod stock;
+mod trial;
 mod upscale;
 mod weights;
 
@@ -22,11 +25,12 @@ sb4-hd-pack — HD texture pack builder
 
 USAGE:
   sb4-hd-pack build <game-folder> [--pack <dir>] [--models <dir>] [--model <name>] [--drawn-model <name>]
-                    [--alpha-model <name>] [--limit <n>] [--only <text,...>]
+                    [--alpha-model <name>] [--agreeing-model <name>] [--limit <n>] [--only <text,...>]
                          Build the HD texture pack (default folders: hd/pack and hd/models).
-                         --model draws the colour of material surfaces, --drawn-model that of
-                         drawn art (interface, fonts, effects, and model textures it keeps
-                         cleaner), --alpha-model transparency and font glyph sheets.
+                         --drawn-model is the faithful model that draws strong lines; finer
+                         detail is kept where it, --model (made for material surfaces) and
+                         --agreeing-model all draw it; --alpha-model draws transparency and
+                         font glyph sheets.
                          Downloads the models the first time and checks their SHA-256.
                          Resumes where an earlier build stopped; does nothing when up to date.
                          --limit and --only (file or texture names containing any of the texts)
@@ -49,6 +53,18 @@ USAGE:
   sb4-hd-pack models     List the models the pack can be built with
   sb4-hd-pack list <game-folder> [text]
                          List the distinct textures (those whose file or name contains <text>)
+  sb4-hd-pack stock <game-folder> [pack-dir]
+                         One line per distinct texture: where it is held, its format and size, what
+                         the pack holds for it (a copy, left as it is and why, nothing), and whether
+                         its mip levels are painted
+  sb4-hd-pack try <game-folder> <out-folder> [--keys <file>] [--only <text,...>] [--pack <dir>] [--rows <n>] --v <way>...
+                         Make the copies of some textures several ways and lay them out side by
+                         side after the original (and the copy in --pack). A way is
+                         label=model:turns:gate:floor:range:floor (see `clean`); model `auto` is the
+                         build's own choice, `smooth` the plain smooth enlargement
+  sb4-hd-pack find <game-folder> <bytes-file>...
+                         Say which of the game's files (inside archives too) hold the bytes of each
+                         given file: where a texture the game binds comes from
   sb4-hd-pack compare <game-folder> <out-folder> <samples.txt> [--alpha <model-file>] <model-file>...
                          Upscale sample textures with each model and lay them out side by side.
                          Each line of samples.txt is `<text in the file path>|<texture name>`.
@@ -119,6 +135,14 @@ fn run(args: &[String]) -> Result<(), String> {
             eprintln!("{} distinct textures, {:.1} M texels", found.len(), texels as f64 / 1e6);
             Ok(())
         }
+        Some("stock") => {
+            let root = scan::game_root(Path::new(arg(1)?)).ok_or("no game files (sys/main.dol and files/) there")?;
+            let pack = args.get(2).map(String::as_str).unwrap_or("hd/pack");
+            print!("{}", stock::table(&scan::scan(&root), Path::new(pack)));
+            Ok(())
+        }
+        Some("try") => try_command(args),
+        Some("find") => find(arg(1)?, &args[2..]),
         Some("compare") => compare(args),
         Some("audit") => audit_command(args),
         Some("export") => export::command(args),
@@ -129,6 +153,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     id if id == models::DEFAULT => " (default for surfaces)",
                     id if id == models::DEFAULT_DRAWN => " (default for drawn art)",
                     id if id == models::DEFAULT_ALPHA => " (default for transparency)",
+                    id if id == models::DEFAULT_AGREEING => " (default second faithful model)",
                     _ => "",
                 };
                 println!("{:<24} {}{default}", m.id, m.about);
@@ -203,12 +228,13 @@ fn compare(args: &[String]) -> Result<(), String> {
         if alpha_net.as_ref().is_some_and(|a| a.scale() != net.scale()) {
             return Err(format!("{model} and the --alpha model upscale by different amounts"));
         }
-        let up = upscale::Upscaler { net: &net, drawn_net: &net, alpha_net: alpha_net.as_ref().unwrap_or(&net), device: &device, pad: 16, tile: 256 };
+        let up = upscale::Upscaler { net: &net, drawn_net: &net, alpha_net: &net, device: &device, pad: 16, tile: 256, treatment: clean::Treatment::RAW, agreeing: Vec::new() };
+        let alpha = alpha_net.as_ref().unwrap_or(&net);
         let started = Instant::now();
         let mut column = Vec::new();
         for (img, f) in originals.iter().zip(&picked) {
             let t = &f.texture;
-            column.push(up.upscale(img, upscale::kind_of(t, &f.uses, img), (t.wrap_s, t.wrap_t)));
+            column.push(up.upscale_with(img, upscale::kind_of(t, &f.uses, img), (t.wrap_s, t.wrap_t), &[&net], &[alpha]));
         }
         eprintln!("  {} textures in {:.1} s", column.len(), started.elapsed().as_secs_f64());
         columns.push(column);
@@ -337,6 +363,7 @@ fn audit_command(args: &[String]) -> Result<(), String> {
                 if raw {
                     let kind = upscale::kind_of(t, &f.uses, &original);
                     row.push(fidelity::true_to(&original, copy.clone(), kind, wrap).unwrap_or_else(|_| big.clone()));
+                    let _ = kind;
                 }
                 let (x, y, w, h) = sheet::busiest_window(&original, 64);
                 s.push_row(row.iter().map(|i| sheet::crop(i, x * 4, y * 4, w * 4, h * 4)).collect());
@@ -349,6 +376,93 @@ fn audit_command(args: &[String]) -> Result<(), String> {
             }
             sheet::write_png(&out.join(format!("sheet-{n}.png")), &s.render())?;
         }
+    }
+    Ok(())
+}
+
+/// `try`: copies of some textures made several ways, side by side (see [`trial`]).
+fn try_command(args: &[String]) -> Result<(), String> {
+    let (mut game, mut out) = (None, None);
+    let mut pack: Option<String> = None;
+    let mut models_dir = "hd/models".to_string();
+    let mut only: Vec<String> = Vec::new();
+    let mut keys: Option<String> = None;
+    let mut variants = Vec::new();
+    let mut rows = 6usize;
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--pack" => pack = Some(value()?),
+            "--models" => models_dir = value()?,
+            "--only" => only = only_texts(&value()?),
+            "--keys" => keys = Some(value()?),
+            "--rows" => rows = value()?.parse().map_err(|_| "bad --rows")?,
+            "--v" => variants.push(trial::Variant::parse(&value()?)?),
+            other if !other.starts_with("--") && game.is_none() => game = Some(other.to_string()),
+            other if !other.starts_with("--") && out.is_none() => out = Some(other.to_string()),
+            other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
+        }
+    }
+    let root = scan::game_root(Path::new(&game.ok_or(USAGE)?)).ok_or("no game files (sys/main.dol and files/) there")?;
+    let out = out.ok_or(USAGE)?;
+    let mut found = scan::scan(&root);
+    keep_only(&mut found, &only);
+    // A file of keys, one at the start of each line, in the order to lay them out.
+    let picked: Vec<&scan::Found> = match keys {
+        Some(file) => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+            let wanted: Vec<u64> = text.lines().filter_map(|l| u64::from_str_radix(l.split_whitespace().next()?, 16).ok()).collect();
+            wanted.iter().filter_map(|k| found.iter().find(|f| f.key == *k)).collect()
+        }
+        None => found.iter().collect(),
+    };
+    eprintln!("{} textures, {} ways", picked.len(), variants.len());
+    trial::run(&picked, &variants, pack.as_deref().map(Path::new), Path::new(&models_dir), Path::new(&out), rows, &vulkan())
+}
+
+/// `find`: which of the game's files hold the bytes of each of `needles` (files of raw bytes),
+/// looking inside Yaz0 and archives.
+fn find(game: &str, needles: &[String]) -> Result<(), String> {
+    use sb4_assets::{archive::Archive, yaz0};
+    let root = scan::game_root(Path::new(game)).ok_or("no game files (sys/main.dol and files/) there")?;
+    let needles: Vec<(String, Vec<u8>)> =
+        needles.iter().map(|path| std::fs::read(path).map(|bytes| (path.clone(), bytes)).map_err(|e| format!("{path}: {e}"))).collect::<Result<_, _>>()?;
+    fn look(name: &str, bytes: Vec<u8>, depth: usize, needles: &[(String, Vec<u8>)], found: &mut Vec<String>) {
+        let Some(data) = yaz0::decode_if_needed(bytes) else { return };
+        for (needle, wanted) in needles {
+            // The first 32 bytes lead; a whole match is then checked.
+            let lead = &wanted[..wanted.len().min(32)];
+            if let Some(at) = data.windows(lead.len()).position(|w| w == lead).filter(|at| data[*at..].starts_with(wanted)) {
+                found.push(format!("{needle}: in {name} at {at:#x}"));
+            }
+        }
+        if depth < 8 && matches!(data.get(..4), Some(b"RARC") | Some([0x55, 0xAA, 0x38, 0x2D])) {
+            if let Some(archive) = Archive::open(data) {
+                for file in &archive.files {
+                    look(&format!("{name}:{}", file.path), archive.bytes(file).to_vec(), depth + 1, needles, found);
+                }
+            }
+        }
+    }
+    fn walk(dir: &Path, needles: &[(String, Vec<u8>)], found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, needles, found);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                look(&path.to_string_lossy(), bytes, 0, needles, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&root, &needles, &mut found);
+    found.sort();
+    for line in &found {
+        println!("{line}");
+    }
+    for (needle, _) in needles.iter().filter(|(needle, _)| !found.iter().any(|line| line.starts_with(&format!("{needle}:")))) {
+        println!("{needle}: in none of the game's files");
     }
     Ok(())
 }
@@ -377,6 +491,7 @@ fn build(args: &[String]) -> Result<(), String> {
     let mut model_id = models::DEFAULT.to_string();
     let mut drawn_id = models::DEFAULT_DRAWN.to_string();
     let mut alpha_id = models::DEFAULT_ALPHA.to_string();
+    let mut agreeing_id = models::DEFAULT_AGREEING.to_string();
     let mut limit = usize::MAX;
     let mut only: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
@@ -388,6 +503,7 @@ fn build(args: &[String]) -> Result<(), String> {
             "--model" => model_id = value()?,
             "--drawn-model" => drawn_id = value()?,
             "--alpha-model" => alpha_id = value()?,
+            "--agreeing-model" => agreeing_id = value()?,
             "--limit" => limit = value()?.parse().map_err(|_| "bad --limit")?,
             "--only" => only = only_texts(&value()?),
             other if !other.starts_with("--") && game.is_none() => game = Some(other.to_string()),
@@ -397,21 +513,9 @@ fn build(args: &[String]) -> Result<(), String> {
     let game = game.ok_or_else(|| USAGE.to_string())?;
     let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
     let find = |id: &str| models::find(id).ok_or_else(|| format!("unknown model {id}; `sb4-hd-pack models` lists them"));
-    let set = models::Set { surface: find(&model_id)?, drawn: find(&drawn_id)?, alpha: find(&alpha_id)? };
+    let set = models::Set { surface: find(&model_id)?, drawn: find(&drawn_id)?, alpha: find(&alpha_id)?, agreeing: find(&agreeing_id)? };
     let pack_dir = Path::new(&pack_dir);
     let mut found = scan::scan(&root);
-    // A pack built before see-through texels kept their colour keeps every copy but theirs.
-    if let Some(carried) = pack::carry_over(&found, pack_dir, &set)? {
-        if carried.removed > 0 {
-            eprintln!("[hd-pack] {} textures are made anew or tried again: the recipe or the review's list changed what is made of them", carried.removed);
-        }
-        if carried.extended > 0 {
-            eprintln!("[hd-pack] {} copies kept and given their smaller levels, down to one texel", carried.extended);
-        }
-        if carried.reviewed > 0 {
-            eprintln!("[hd-pack] {} copies taken out: a review found them wrong, so the game keeps its originals for them", carried.reviewed);
-        }
-    }
     keep_only(&mut found, &only);
     found.truncate(limit);
     // Up to date: finished for these models with every texture there.
@@ -420,8 +524,6 @@ fn build(args: &[String]) -> Result<(), String> {
         if m.model == set.label()
             && stamp == pack::stamp(&set)
             && found.iter().all(|f| pack::done(pack_dir, f.key) || !needs_file(f))
-            // and no copy of a texture the review has listed since
-            && !found.iter().any(|f| reviewed::left_out(f.key) && pack::file_for(pack_dir, f.key).is_file())
         {
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
             return Ok(());
@@ -432,26 +534,33 @@ fn build(args: &[String]) -> Result<(), String> {
         let weights = models::ensure(m, Path::new(&models_dir))?;
         load_net(&weights.to_string_lossy(), &device)
     };
-    let (net, drawn_net, alpha_net) = (load(set.surface)?, load(set.drawn)?, load(set.alpha)?);
-    if drawn_net.scale() != net.scale() || alpha_net.scale() != net.scale() {
-        return Err(format!("{} does not upscale every texture by the same amount", set.label()));
+    let (net, drawn_net, alpha_net, agreeing_net) = (load(set.surface)?, load(set.drawn)?, load(set.alpha)?, load(set.agreeing)?);
+    if [&drawn_net, &alpha_net, &agreeing_net].iter().any(|other| other.scale() != net.scale()) || net.scale() != sb4_hd::SCALE as usize {
+        return Err(format!("{} does not upscale every texture {} times", set.label(), sb4_hd::SCALE));
     }
-    let up = upscale::Upscaler { net: &net, drawn_net: &drawn_net, alpha_net: &alpha_net, device: &device, pad: 16, tile: 256 };
+    // (The same model given twice is one network.)
+    let agreeing = if set.agreeing.id == set.drawn.id || set.agreeing.id == set.surface.id { Vec::new() } else { vec![&agreeing_net] };
+    let up = upscale::Upscaler { net: &net, drawn_net: &drawn_net, alpha_net: &alpha_net, device: &device, pad: 16, tile: 256, treatment: upscale::TREATMENT, agreeing };
     let started = Instant::now();
     let summary = pack::build(&found, &up, pack_dir, &set)?;
     eprintln!(
-        "[hd-pack] done in {:.0} s: {} textures upscaled, {} kept from before, {} left as they are (too small or one colour), \
-         {} left as they are because the model redrew them, they are noise or a review found their copies wrong",
+        "[hd-pack] done in {:.0} s: {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
+         {} kept from before, {} textures of one colour, \
+         {} left as they are (their copy would show nothing new, or the game reads them as numbers)",
         started.elapsed().as_secs_f64(),
         summary.written,
+        summary.gentle,
+        summary.smooth,
+        summary.alike,
         summary.kept,
         summary.skipped,
-        summary.redrawn
+        summary.left
     );
     Ok(())
 }
 
-/// Whether a texture gets a file in the pack (the rest are too small or of one colour).
+/// Whether a texture gets a file in the pack or a marker that it is left as it is (the rest
+/// are of one colour).
 fn needs_file(f: &scan::Found) -> bool {
     pack::worth_upscaling(&f.texture, &upscale::decode_level(&f.texture, 0))
 }
