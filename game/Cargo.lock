@@ -1427,6 +1427,7 @@ dependencies = [
  "sb4-hd",
  "sb4-hw",
  "sb4-input",
+ "sb4-look",
  "sb4-render",
  "sb4-runtime",
  "sb4-settings",

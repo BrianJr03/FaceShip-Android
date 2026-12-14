@@ -10,6 +10,7 @@ pub mod assets;
 pub mod gamefiles;
 pub mod hdr;
 pub mod jukebox;
+pub mod messages;
 pub mod monitors;
 pub mod page;
 mod play_page;

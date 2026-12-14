@@ -2509,28 +2509,66 @@ left shows that, an action with nothing bound a question mark.
     (`MyPointerAButton`), the B on Yoshi's target (`MyPointerBButton`).
   - The card of a hand shaking the remote where the spin is taught (`SpinGuidance`, three
     pictures): the spin's button on the card's own blue.
+  - The cards of a hand tilting the remote in Fluzzard's and the Star Ball's lessons
+    (`TiltGuidance`, five pictures, `BallGuidance`, eight), as the stick steers both: the
+    stick where the remote is held level or upright, the stick pushed the way the hand tilts
+    (a pad's stick with the arrow a headset's has, a key, a headset's stick), and A where the
+    thumb is on it. Which picture is which was read from the guides' own animations.
+- **The game's text** (`crates/look/src/messages.rs`, `game/app/src/messages.rs`): with
+  another kind of controller than the Wii's, the messages that speak of the remote in a way
+  the others do not fit are handed to the game in a form for that controller, in English,
+  French and Spanish. The game takes every message through one routine of its message
+  library (`LMS_GetText`, 804df960, hooked in `game/sb4.cfg`); when the text it returns is one
+  of those messages, the text for the controller in use is put in memory the game never uses
+  (`sb4_hw::boot::PORT_MEMORY`, the top 256 KiB of MEM2) and handed back instead. The message
+  files are never changed. Nothing of the game's text is in the program: the messages are
+  found by archive, file and label, each checked for the number of remote pictures it
+  should have (one that does not is left as it is and logged), and what changes is said by
+  position (the n-th picture, the clause around it, the remote's name, the words for the
+  Nunchuk's stick) and filled with our own words, or the stick's or the pointer's picture.
+  Lines are kept no wider than the message's widest and a page at four lines at most. Text
+  differs by kind only (a gamepad, the keyboard and mouse, a headset), as the pictures in it
+  are painted per pad and binding:
+  - Fluzzard and the Star Ball (8 messages: a signboard, the lessons, a tip): the stick for the
+    remote, its tilt as a push forward, back or a let-go.
+  - The pointer (3, among them the notice when it is off the screen): "with the right stick", "with
+    the mouse" or "with the controller", the cursor's own picture where it is named.
+  - Another controller for a second player (3): the word "controller" for the remote.
+  - The batteries running low (2), the remote not answering (2, which also name the
+    Nunchuk's stick) and Rock Mario's notice (1): the controller, the stick, the remote's name
+    taken out (in English with the "the" before the shake's picture, which the game's other
+    "shake [remote]" do without; Spanish keeps "agita el", as its others do). The port's remote
+    never runs low or stops answering, so of these only Rock Mario's is seen.
+  `SB4_MESSAGE_DUMP=<file>` writes every message changed and what it says for each kind (it
+  holds the game's text: keep it beside the game files, never in the repository); the log
+  says how many messages have text for the controller and which were left as they are.
+  Looked at in windowed runs: Fluzzard's lesson with each kind of pad, the keyboard, VR and
+  `wii` in English, and with an Xbox pad in French and the keyboard in Spanish; the Star
+  Ball's lesson and its cards with each of them in English; the race's signboard with the
+  keyboard and an Xbox pad in English, a Switch pad in French and an Xbox pad in Spanish; the
+  off-screen pointer notice with the mouse; Rock Mario's notice with an Xbox pad, the
+  keyboard, VR and `wii` in English, a Switch pad in French and a PlayStation pad in Spanish.
+  The rest (the Starship's three Lumas, which a save this early does not have yet, the
+  castle's Toad in the opening, the second player's page) only in the message dump.
 - **In the launcher and the F2 menu**: the hints at the foot (`page::button_hints`) show A and
   B, Cross and Circle, or Enter and Esc. Those are what work the port's menus, whatever the
   bindings; with `wii` they are the game's A and B.
-- **Not covered**, because a texture can only be one picture:
+- **Not covered**:
   - The Wii Remote's picture stands for the spin's input, since 28 of its 45 uses are "shake
-    [remote]". The other 17 read wrongly: "point [remote] at the screen" and "aim" (8, among
-    them the notice when the pointer is off the screen, which a gamepad player does not see,
-    as the stick's pointer is always on it), Fluzzard's and the Star Ball's "tilt" and "hold"
-    (5), "another [remote]" and its batteries (4).
-  - Words: 5 messages say "Wii Remote", 3 "Nunchuk", 2 "Control Stick" (the connection and
-    battery notices and one transformation notice), and "shake" stays "shake" beside the
-    button. Changing text means changing the message files the game reads, a separate job.
-  - Pictures of hands holding the remote for Fluzzard and the Star Ball (`TiltGuidance`,
-    `BallGuidance`), and the camera notice's D-pad (`CameraInfo`, which shows the camera's
-    state rather than a button to press).
+    [remote]", and "shake" stays "shake" beside the button. The other 17 are rewritten (see
+    *The game's text*).
+  - The notice that the Nunchuk is not connected (`CONT_01`): the port's remote always has
+    one, and there is nothing to say in its place.
+  - The camera notice's D-pad (`CameraInfo`, which shows the camera's state rather than a
+    button to press).
+  - Text shown by a test stage of the game's own, never played.
 - **French and Spanish** are painted the same way: their picture fonts are found by the same
   keys (ten prompt textures in each language, as in English). Looked at in runs of the opening
   in each language with the Xbox pictures: the title's prompt to press A and RT, in each
   language's own words, and the A at the end of a page of Peach's letter; in Sky Station the A that
   ends the Luma's first line of dialogue, the same painted picture in all three languages (the
-  game's thinner Wii A with `wii`). Not looked at: the tutorials and signboards in those
-  languages.
+  game's thinner Wii A with `wii`). Fluzzard's lesson and the race's signboard were looked at
+  in all three languages with the rewritten text (see *The game's text*).
 - **Development aid**: `sb4-launcher --dump-prompts <game folder> <out folder> [<pack folder>]`
   writes every prompt picture on one sheet, at the game's size and at the pack's.
 
@@ -2538,8 +2576,8 @@ left shows that, an action with nothing bound a question mark.
 
 - **Tilt by a real motion sensor**: a PlayStation or Switch pad's lean tilts the remote (see
   *Tilt* above), not yet tried with a pad in hand. The turn of a hand in a headset is not
-  read. The lessons' text and pictures still speak of the Wii Remote (see *Button prompts*,
-  "Not covered").
+  read. The lessons' text and pictures show the stick (see *Button prompts*), which works
+  beside the lean.
 - **Distance** from the screen is fixed; the game uses it little.
 - **PlayStation pads on real hardware**: read through SDL when `SDL3.dll` is beside the
   program, else through gilrs as the launcher reads them, and told from Xbox pads by Sony's

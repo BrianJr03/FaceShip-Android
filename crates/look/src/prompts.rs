@@ -159,6 +159,9 @@ const DPAD: [Action; 4] = [Action::DpadUp, Action::DpadDown, Action::DpadLeft, A
 /// What to show for `wii` with these prompts and bindings: the input that does it. `None` for
 /// the game's own picture.
 pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbol> {
+    if let Some(action) = wii.action() {
+        return action_symbol(action, prompts, input);
+    }
     let group = match wii {
         Wii::Stick => Some(STICK),
         Wii::Dpad => Some(DPAD),
@@ -166,17 +169,15 @@ pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbo
     };
     Some(match prompts {
         Prompts::Wii => return None,
-        Prompts::KeyboardMouse => match (wii.action(), group) {
-            (Some(action), _) => input.keyboard.shown(action).map_or(Symbol::Unbound, Symbol::Input),
-            (None, Some(group)) => {
+        Prompts::KeyboardMouse => match group {
+            Some(group) => {
                 let keys = group.map(|a| input.keyboard.shown(a));
                 if keys.iter().all(Option::is_none) { Symbol::Unbound } else { Symbol::Cluster(keys) }
             }
-            (None, None) => Symbol::KeyboardItself,
+            None => Symbol::KeyboardItself,
         },
-        Prompts::Gamepad(kind) => match (wii.action(), group) {
-            (Some(action), _) => input.gamepad.shown(action).map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b)),
-            (None, Some(group)) => {
+        Prompts::Gamepad(kind) => match group {
+            Some(group) => {
                 let binds = group.map(|a| input.gamepad.shown(a));
                 let all = |test: fn(GamepadBind) -> bool| binds.iter().all(|b| b.is_some_and(test));
                 let left = |b| matches!(b, GamepadBind::Axis(PadAxis::LeftStickX | PadAxis::LeftStickY, _));
@@ -194,19 +195,29 @@ pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbo
                     binds.into_iter().flatten().next().map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b))
                 }
             }
-            (None, None) => Symbol::PadItself(kind),
+            None => Symbol::PadItself(kind),
         },
         // A headset's hand controllers are not bound: each input does one thing.
         Prompts::Vr(kind) => {
             let whole = |hand, pushed: Action| kind.shown(pushed).map_or(Symbol::Unbound, |_| Symbol::Vr(kind, VrInput::Stick(hand)));
-            match (wii.action(), wii) {
-                (Some(action), _) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
-                (None, Wii::Stick) => whole(Hand::Left, Action::StickUp),
-                (None, Wii::Dpad) => whole(Hand::Right, Action::DpadUp),
+            match wii {
+                Wii::Stick => whole(Hand::Left, Action::StickUp),
+                Wii::Dpad => whole(Hand::Right, Action::DpadUp),
                 // "On the Nunchuk": the left hand's controller.
-                (None, _) => Symbol::Vr(kind, VrInput::Itself(Hand::Left)),
+                _ => Symbol::Vr(kind, VrInput::Itself(Hand::Left)),
             }
         }
+    })
+}
+
+/// What to show for the input that does `action` alone (a stick pushed one way, say): under the
+/// bindings, or for a headset's controllers by their kind. `None` for the game's own pictures.
+pub fn action_symbol(action: Action, prompts: Prompts, input: &InputSettings) -> Option<Symbol> {
+    Some(match prompts {
+        Prompts::Wii => return None,
+        Prompts::KeyboardMouse => input.keyboard.shown(action).map_or(Symbol::Unbound, Symbol::Input),
+        Prompts::Gamepad(kind) => input.gamepad.shown(action).map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b)),
+        Prompts::Vr(kind) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
     })
 }
 
@@ -795,8 +806,26 @@ impl Art {
     /// `symbol` as a whole picture of `width` by `height`, filling what `covered` of it the
     /// picture it replaces filled (a layout's button picture).
     pub fn picture_with(&self, symbol: Symbol, width: u32, height: u32, covered: Bounds) -> Bitmap {
+        Self::fitted(&self.symbol(symbol), width, height, covered)
+    }
+
+    /// [`Art::picture_with`] where `symbol` stands for one push of a stick (on a card that shows
+    /// which way to push): a pad's stick, which is drawn whole, gets an arrow the way it is
+    /// pushed, as a headset's has; a key shows the way by itself.
+    pub fn picture_pushed_with(&self, symbol: Symbol, width: u32, height: u32, covered: Bounds) -> Bitmap {
+        use AxisDirection::{Negative, Positive};
+        let way = match symbol {
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickX | PadAxis::RightStickX, Negative)) => Way::Left,
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickX | PadAxis::RightStickX, Positive)) => Way::Right,
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickY | PadAxis::RightStickY, Positive)) => Way::Up,
+            Symbol::Pad(_, GamepadBind::Axis(PadAxis::LeftStickY | PadAxis::RightStickY, Negative)) => Way::Down,
+            _ => return self.picture_with(symbol, width, height, covered),
+        };
+        Self::fitted(&self.pushed(&self.symbol(symbol), way), width, height, covered)
+    }
+
+    fn fitted(picture: &Bitmap, width: u32, height: u32, covered: Bounds) -> Bitmap {
         let mut out = Bitmap::new(width, height);
-        let picture = self.symbol(symbol);
         if picture.width == 0 || picture.height == 0 {
             return out;
         }

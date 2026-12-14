@@ -2,6 +2,7 @@
 //! console layer, and runs the recompiled entry point.
 
 mod hooks;
+mod messages;
 mod remote;
 mod removed;
 mod text;
@@ -1358,6 +1359,8 @@ fn main() -> ExitCode {
                 let pack = hd_pack.as_ref().map(|(dir, _)| dir.clone());
                 if options.replay.is_none() {
                     sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(disc.join("files"), pack)));
+                    // And the text that speaks of the Wii Remote, that of the controller.
+                    messages::start(disc.join("files"));
                 }
                 if let Some((_, keys)) = hd_pack {
                     sb4_hw::set_hd_pack(Some(keys));
