@@ -11,8 +11,10 @@ pub struct Mode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Monitor {
-    /// The system's device name (`\\.\DISPLAY1`), stored in settings to find it again.
+    /// The system's device name (`\\.\DISPLAY1`) now.
     pub device: String,
+    /// What the system knows this very monitor by, stored in settings to find it again.
+    pub id: String,
     /// A name for menus.
     pub label: String,
     pub primary: bool,
@@ -64,6 +66,7 @@ const FALLBACK_RESOLUTIONS: [(u32, u32); 8] = [
 fn fallback() -> Vec<Monitor> {
     vec![Monitor {
         device: String::new(),
+        id: String::new(),
         label: "Primary monitor".into(),
         primary: true,
         current: Mode {
@@ -114,6 +117,8 @@ mod platform {
     const PRIMARY_DEVICE: u32 = 0x4;
     const MIRRORING_DRIVER: u32 = 0x8;
     const CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
+    /// Asks for the monitor's device path as its id, in place of its driver's.
+    const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
 
     fn wide_to_string(wide: &[u16]) -> String {
         let end = wide.iter().position(|c| *c == 0).unwrap_or(wide.len());
@@ -170,7 +175,7 @@ mod platform {
             let mut md: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
             md.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
             // SAFETY: `dd.DeviceName` is a NUL-terminated string written by the system.
-            let named = unsafe { EnumDisplayDevicesW(dd.DeviceName.as_ptr(), 0, &mut md, 0) } != 0;
+            let named = unsafe { EnumDisplayDevicesW(dd.DeviceName.as_ptr(), 0, &mut md, EDD_GET_DEVICE_INTERFACE_NAME) } != 0;
             let mut label = if named {
                 wide_to_string(&md.DeviceString)
             } else {
@@ -182,6 +187,7 @@ mod platform {
 
             out.push(Monitor {
                 device: wide_to_string(&dd.DeviceName),
+                id: if named { wide_to_string(&md.DeviceID) } else { String::new() },
                 label,
                 primary: dd.StateFlags & PRIMARY_DEVICE != 0,
                 current,
@@ -213,6 +219,7 @@ mod tests {
         };
         Monitor {
             device: r"\\.\DISPLAY1".into(),
+            id: "test".into(),
             label: "Test".into(),
             primary: true,
             current: m(2560, 1440, 144),
@@ -247,6 +254,7 @@ mod tests {
         let monitors = enumerate();
         assert!(!monitors.is_empty());
         assert!(monitors.iter().all(|m| !m.modes.is_empty()));
+        assert!(monitors.iter().enumerate().all(|(i, m)| m.id.is_empty() || !monitors[..i].iter().any(|other| other.id == m.id)), "{monitors:?}");
         assert!(monitors[0].primary || monitors.iter().all(|m| !m.primary));
         assert!(!fallback()[0].resolutions().is_empty());
     }

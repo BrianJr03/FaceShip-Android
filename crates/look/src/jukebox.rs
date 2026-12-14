@@ -386,7 +386,9 @@ mod tests {
         let mut boot = vec![0u8; 0x60];
         boot[..6].copy_from_slice(sb4_settings::GAME_ID.as_bytes());
         put("sys/boot.bin", boot);
-        put("sys/main.dol", b"x".to_vec());
+        for name in ["main.dol", "bi2.bin", "fst.bin"] {
+            put(&format!("sys/{name}"), b"x".to_vec());
+        }
         for folder in ["LayoutData", "ObjectData"] {
             std::fs::create_dir_all(root.join("files").join(folder)).unwrap();
         }

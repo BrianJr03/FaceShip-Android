@@ -941,6 +941,8 @@ impl Theme {
 
     /// `text` cut to fit `max_width`, with "..." in the middle when it had to be shortened.
     pub fn fit(&self, face: Face, text: &str, size: f32, max_width: f32) -> String {
+        // A room made to measure for this very text may come out a rounding error short of it.
+        let max_width = max_width + 0.05;
         if self.measure(face, text, size) <= max_width {
             return text.to_string();
         }
@@ -956,6 +958,11 @@ impl Theme {
             }
         }
         crate::util::elide_middle(text, low)
+    }
+
+    /// `text` broken into lines no wider than `width`.
+    pub fn wrap(&self, face: Face, text: &str, size: f32, width: f32) -> Vec<String> {
+        crate::util::wrap(text, |line| self.measure(face, line, size) <= width)
     }
 
     /// Draws a picture from the game's picture font (its button and item icons) centred in

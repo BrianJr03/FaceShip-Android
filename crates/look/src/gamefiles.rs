@@ -173,10 +173,14 @@ impl GameDir {
             .then(|| String::from_utf8_lossy(&id).into_owned())
     }
 
-    pub fn has_executable(&self) -> bool {
-        self.sys
-            .as_ref()
-            .is_some_and(|s| s.join("main.dol").is_file())
+    /// The first thing the game cannot start without that is not there, as after an extraction
+    /// that was broken off.
+    pub fn missing(&self) -> Option<String> {
+        let system = ["main.dol", "boot.bin", "bi2.bin", "fst.bin"]
+            .iter()
+            .find(|name| !self.sys.as_ref().is_some_and(|sys| std::fs::metadata(sys.join(name)).is_ok_and(|m| m.is_file() && m.len() > 0)))
+            .map(|name| format!("sys/{name}"));
+        system.or_else(|| KNOWN_FOLDERS.iter().find(|name| !self.files.join(name).is_dir()).map(|name| format!("files/{name}")))
     }
 
     pub fn path(&self, rel: &str) -> PathBuf {
@@ -250,15 +254,10 @@ pub fn check_extracted_dir(path: Option<&Path>) -> Check {
         }
         _ => {}
     }
-    if !game.has_executable() {
-        return Check::Warn("Game data found, but sys/main.dol is missing".into());
+    if let Some(missing) = game.missing() {
+        return Check::Warn(format!("Game data found, but {missing} is missing: extract the whole disc again"));
     }
-    match game.game_id() {
-        Some(_) => Check::Good(format!("Extracted game found: {GAME_ID}")),
-        None => Check::Good(
-            "Extracted game found (sys/boot.bin is missing, so the ID is unchecked)".into(),
-        ),
-    }
+    Check::Good(format!("Extracted game found: {GAME_ID}"))
 }
 
 /// The three checks of the game-files page, and whether together they are enough to play.
@@ -278,11 +277,10 @@ impl GameChecks {
         }
     }
 
-    /// True when the runtime has what it needs: a complete extracted folder, or a disc image
-    /// with its key.
+    /// True when the runtime has what it needs: a complete extracted folder. It cannot read a
+    /// disc image by itself yet.
     pub fn ready(&self) -> bool {
         matches!(self.extracted_dir, Check::Good(_))
-            || (self.disc_image.is_usable() && self.common_key.is_usable())
     }
 
     /// One sentence for the title screen.
@@ -293,14 +291,14 @@ impl GameChecks {
         if let Check::Bad(why) = &self.extracted_dir {
             return format!("Extracted folder: {why}");
         }
+        if let Check::Warn(why) = &self.extracted_dir {
+            return why.clone();
+        }
         if let Check::Bad(why) = &self.disc_image {
             return format!("Disc image: {why}");
         }
-        if self.disc_image.is_usable() && !self.common_key.is_usable() {
-            return "Disc image set: add its key file, or an extracted folder".into();
-        }
-        if let Check::Warn(why) = &self.extracted_dir {
-            return why.clone();
+        if self.disc_image.is_usable() {
+            return "The game cannot play a disc image by itself yet: choose its extracted folder".into();
         }
         "Choose your game files to play".into()
     }
@@ -426,11 +424,14 @@ mod tests {
             "files/AudioRes",
             "files/LayoutData",
             "files/ObjectData",
+            "files/StageData",
             "sys",
         ] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         write(&root.join("sys/boot.bin"), &[&disc_header(id, true)]);
+        write(&root.join("sys/bi2.bin"), &[&[0u8; 8]]);
+        write(&root.join("sys/fst.bin"), &[&[0u8; 8]]);
         if with_dol {
             write(&root.join("sys/main.dol"), &[&[0u8; 8]]);
         }
@@ -446,7 +447,7 @@ mod tests {
 
         let plain = GameDir::locate(&dir.join("plain")).unwrap();
         assert_eq!(plain.game_id().as_deref(), Some("SB4E01"));
-        assert!(plain.has_executable());
+        assert_eq!(plain.missing(), None);
         assert_eq!(
             GameDir::locate(&dir.join("dolphin")).unwrap().files,
             dir.join("dolphin/DATA/files")
@@ -458,7 +459,7 @@ mod tests {
         assert_eq!(plain.files_in("LayoutData"), vec!["A.arc", "b.arc"]);
         assert_eq!(
             plain.folders_in(""),
-            vec!["AudioRes", "LayoutData", "ObjectData"]
+            vec!["AudioRes", "LayoutData", "ObjectData", "StageData"]
         );
         assert_eq!(plain.read("LayoutData/b.arc").unwrap(), b"0123456789");
         assert_eq!(plain.read_range("LayoutData/b.arc", 3, 4).unwrap(), b"3456");
@@ -490,11 +491,22 @@ mod tests {
             check_extracted_dir(Some(&dir.join("nope"))),
             Check::Bad(_)
         ));
+        // An extraction that was broken off: each thing the game needs is named when it is missing.
+        for (i, gone) in ["sys/fst.bin", "sys/bi2.bin", "sys/boot.bin", "files/StageData"].into_iter().enumerate() {
+            let half = dir.join(format!("half{i}"));
+            make_extracted(&half, b"SB4E01", true);
+            let path = half.join(gone);
+            if path.is_dir() { std::fs::remove_dir(&path).unwrap() } else { File::create(&path).map(|_| ()).unwrap() }
+            match check_extracted_dir(Some(&half)) {
+                Check::Warn(why) => assert!(why.contains(gone), "{why}"),
+                other => panic!("{gone}: {other:?}"),
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn readiness_needs_a_folder_or_a_disc_with_its_key() {
+    fn readiness_needs_a_complete_folder() {
         let good = || Check::Good("ok".into());
         let mut checks = GameChecks {
             disc_image: Check::Empty,
@@ -503,11 +515,11 @@ mod tests {
         };
         assert!(!checks.ready());
         assert_eq!(checks.summary(), "Choose your game files to play");
+        // The game cannot read a disc image by itself, with or without its key.
         checks.disc_image = good();
-        assert!(!checks.ready());
-        assert!(checks.summary().contains("key file"));
         checks.common_key = good();
-        assert!(checks.ready());
+        assert!(!checks.ready());
+        assert!(checks.summary().contains("extracted folder"), "{}", checks.summary());
         let folder_only = GameChecks {
             disc_image: Check::Empty,
             common_key: Check::Empty,

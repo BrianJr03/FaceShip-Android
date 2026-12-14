@@ -358,6 +358,7 @@ pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bo
     let s = cx.s;
     let screen = ui.ctx().screen_rect();
     let width = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s);
+    let lines = message_lines(cx, screen, lines);
     let line = 26.0 * s;
     let height = 84.0 * s + line * lines.len() as f32 + if ok { 84.0 * s } else { 30.0 * s };
     let rect = Rect::from_center_size(screen.center(), vec2(width, height));
@@ -400,6 +401,27 @@ pub fn message_box(ui: &egui::Ui, cx: &Cx, title: &str, lines: &[String], ok: bo
     )
 }
 
+/// The lines of a [`message_box`], those too long for it (an error with a path in it) broken
+/// into several; at most four each, so that the box stays in the window.
+fn message_lines(cx: &Cx, screen: Rect, lines: &[String]) -> Vec<String> {
+    let (s, size) = (cx.s, TEXT * cx.s);
+    let room = (screen.width() * 0.62).clamp(420.0 * s, 820.0 * s) - 60.0 * s - size * 0.6;
+    let mut broken = Vec::new();
+    for line in lines {
+        let mut parts = cx.theme.wrap(Face::Body, line, size, room);
+        if parts.len() < 2 {
+            broken.push(line.clone());
+            continue;
+        }
+        if parts.len() > 4 {
+            parts.truncate(4);
+            parts[3].push_str("...");
+        }
+        broken.extend(parts);
+    }
+    broken
+}
+
 /// A question in the same box, over everything inside `below`, with a button to do it and one
 /// not to (`buttons`, in that order). `focus` is the one the keys are on: the arrows change it,
 /// Select takes it, Back is no. Returns the answer once there is one.
@@ -428,7 +450,7 @@ pub fn question(
     }
     let s = cx.s;
     // Two blank lines make room for the buttons inside the box.
-    let mut lines = lines.to_vec();
+    let mut lines = message_lines(cx, ctx.screen_rect(), lines);
     lines.extend([String::new(), String::new()]);
     page::overlay(ctx, cx, name, below, 0.65, |ui| {
         message_box(ui, cx, title, &lines, false);
@@ -487,17 +509,16 @@ pub fn use_desktop_resolution(display: &mut DisplaySettings, monitors: &[Monitor
     };
     display.monitor = 0;
     display.monitor_name = monitor.device.clone();
+    display.monitor_id = monitor.id.clone();
     display.width = monitor.current.width;
     display.height = monitor.current.height;
     display.refresh_rate = 0;
 }
 
-/// Index of the monitor the settings point at: by device name first, then by index.
+/// Index of the monitor the settings point at (see [`DisplaySettings::choose_monitor`]).
 pub fn monitor_index(display: &DisplaySettings, monitors: &[Monitor]) -> usize {
-    monitors
-        .iter()
-        .position(|m| !display.monitor_name.is_empty() && m.device == display.monitor_name)
-        .unwrap_or_else(|| (display.monitor as usize).min(monitors.len().saturating_sub(1)))
+    let known: Vec<(&str, &str)> = monitors.iter().map(|m| (m.id.as_str(), m.device.as_str())).collect();
+    display.choose_monitor(&known)
 }
 
 /// The settings being edited, and what the pages keep between frames: the open drop-down
@@ -622,6 +643,7 @@ impl Pages<'_> {
                 let display = &mut self.settings.display;
                 display.monitor = i as u32;
                 display.monitor_name = monitor.device.clone();
+                display.monitor_id = monitor.id.clone();
                 // Keep the resolution if the new monitor has it; otherwise use its desktop mode.
                 if !monitor
                     .resolutions()
@@ -629,6 +651,8 @@ impl Pages<'_> {
                 {
                     display.width = monitor.current.width;
                     display.height = monitor.current.height;
+                }
+                if !monitor.refresh_rates(display.width, display.height).contains(&display.refresh_rate) {
                     display.refresh_rate = 0;
                 }
             }
@@ -746,6 +770,19 @@ impl Pages<'_> {
             pos2(control.right() - half, control.top()),
             vec2(half, control.height()),
         );
+        // For the keys: Left and Right change one of the two numbers, and Select goes to the other.
+        let side_id = Id::new("aspect_side");
+        let mut on_height = ui.data(|d| d.get_temp::<bool>(side_id)).unwrap_or(false);
+        if custom && let Some(k) = keys {
+            if k.select {
+                on_height = !on_height;
+                ui.data_mut(|d| d.insert_temp(side_id, on_height));
+                cx.sfx(Sfx::Select);
+            }
+            let rect = if on_height { right } else { left };
+            cx.theme.outline(ui.painter(), rect, (2.0 * s).max(1.5), color::ACCENT);
+        }
+        let keyed = if custom { key_step(keys) } else { 0 };
         let display = &mut self.settings.display;
         let step = widgets::stepper(
             ui,
@@ -754,7 +791,7 @@ impl Pages<'_> {
             Id::new("aspect_w"),
             &format!("{:.0}", display.custom_aspect_width),
             custom,
-        ) + if custom { key_step(keys) } else { 0 };
+        ) + if on_height { 0 } else { keyed };
         display.custom_aspect_width = (display.custom_aspect_width + step as f32).clamp(1.0, 100.0);
         widgets::centered_text(
             ui,
@@ -778,7 +815,7 @@ impl Pages<'_> {
             Id::new("aspect_h"),
             &format!("{:.0}", display.custom_aspect_height),
             custom,
-        );
+        ) + if on_height { keyed } else { 0 };
         display.custom_aspect_height =
             (display.custom_aspect_height + step as f32).clamp(1.0, 100.0);
         let now = &self.settings.display;
@@ -1403,7 +1440,7 @@ impl Pages<'_> {
             percent,
             right_stick,
         );
-        page::switch_row(ui, cx, rows, "Invert stick pointer up and down", "invert_pointer", &mut input.invert_pointer);
+        page::switch_row(ui, cx, rows, "Invert stick pointer", "invert_pointer", &mut input.invert_pointer);
         page::slider_row(
             ui,
             cx,

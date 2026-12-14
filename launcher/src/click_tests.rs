@@ -603,6 +603,24 @@ fn display_page_lists_and_choices_work() {
     assert_eq!(h.state.settings.display.custom_aspect_width, 22.0);
     assert_eq!(h.state.settings.display.custom_aspect_height, 8.0);
 
+    // With the keys: Left and Right change the first number, and after Enter the second.
+    h.pointer_away();
+    h.state.enter_panel();
+    let ratio_row = if h.state.monitors.is_empty() { 2 } else { 5 };
+    h.state.row = ratio_row;
+    h.frame(vec![]);
+    h.key(Key::ArrowRight);
+    assert_eq!((h.state.settings.display.custom_aspect_width, h.state.settings.display.custom_aspect_height), (23.0, 8.0));
+    h.key(Key::Enter);
+    h.key(Key::ArrowRight);
+    h.key(Key::ArrowRight);
+    assert_eq!((h.state.settings.display.custom_aspect_width, h.state.settings.display.custom_aspect_height), (23.0, 10.0));
+    h.key(Key::Enter);
+    h.key(Key::ArrowLeft);
+    assert_eq!((h.state.settings.display.custom_aspect_width, h.state.settings.display.custom_aspect_height), (22.0, 10.0));
+    h.key(Key::Escape);
+    h.state.settings.display.custom_aspect_height = 8.0;
+
     // The resolution list holds the real monitor's modes; picking one sets width and height.
     let resolutions = h.state.monitors[0].resolutions();
     let list = Id::new("resolution");

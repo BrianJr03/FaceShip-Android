@@ -420,7 +420,7 @@ impl State {
             rows.note(
                 ui,
                 cx,
-                "An extracted game folder, or a disc image together with its key file.",
+                "The game plays from your extracted game folder. It cannot play a disc image by itself yet.",
                 color::DIM,
             );
             rows.space(8.0);
@@ -471,7 +471,7 @@ impl State {
                 Check::Good(format!("Ready: {}", state.game_exe.display()))
             } else {
                 Check::Warn(format!(
-                    "Not built yet. Expected next to the launcher: {}",
+                    "Not built yet. Expected here: {}",
                     state.game_exe.display()
                 ))
             };

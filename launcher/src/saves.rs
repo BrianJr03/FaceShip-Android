@@ -884,6 +884,44 @@ pub fn dolphin_save_in(roots: &[PathBuf]) -> Option<PathBuf> {
 /// not.
 #[cfg(windows)]
 pub fn game_process_running(exe_name: &str) -> bool {
+    !processes_named(exe_name).is_empty()
+}
+
+/// The process running this very program file, if there is one: a game left running by a launcher
+/// that was closed, which a second one would share its save with.
+#[cfg(windows)]
+pub fn process_running(exe: &Path) -> Option<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    let path_of = |pid: u32| -> Option<PathBuf> {
+        let mut text = vec![0u16; 32768];
+        let mut len = text.len() as u32;
+        // SAFETY: the process handle is checked and closed, and the length passed is the buffer's.
+        let read = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let read = QueryFullProcessImageNameW(process, 0, text.as_mut_ptr(), &mut len);
+            CloseHandle(process);
+            read
+        };
+        (read != 0).then(|| PathBuf::from(String::from_utf16_lossy(&text[..len as usize])))
+    };
+    let wanted = fs::canonicalize(exe).ok()?;
+    processes_named(&exe.file_name()?.to_string_lossy())
+        .into_iter()
+        .find(|&pid| path_of(pid).and_then(|path| fs::canonicalize(path).ok()).is_some_and(|path| path == wanted))
+}
+
+#[cfg(not(windows))]
+pub fn process_running(_exe: &Path) -> Option<u32> {
+    None
+}
+
+/// The processes on the machine whose program has this file name.
+#[cfg(windows)]
+fn processes_named(exe_name: &str) -> Vec<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -893,17 +931,16 @@ pub fn game_process_running(exe_name: &str) -> bool {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return false;
+            return Vec::new();
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = false;
+        let mut found = Vec::new();
         let mut more = Process32FirstW(snapshot, &mut entry);
         while more != 0 {
             let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
             if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(exe_name) {
-                found = true;
-                break;
+                found.push(entry.th32ProcessID);
             }
             more = Process32NextW(snapshot, &mut entry);
         }
@@ -2040,6 +2077,17 @@ mod tests {
     #[test]
     fn a_program_that_is_not_running_is_not_found() {
         assert!(!game_process_running("sb4-no-such-program.exe"));
+        // A running program is found by its own file, not by a file elsewhere of the same name.
+        #[cfg(windows)]
+        {
+            let me = std::env::current_exe().unwrap();
+            assert_eq!(process_running(&me), Some(std::process::id()));
+            let twin = Folder::new("twin");
+            let copy = twin.0.join(me.file_name().unwrap());
+            fs::write(&copy, b"x").unwrap();
+            assert_eq!(process_running(&copy), None);
+            assert_eq!(process_running(&twin.0.join("sb4-no-such-program.exe")), None);
+        }
     }
     #[test]
     fn the_picture_file_is_made_only_where_there_is_none() {
