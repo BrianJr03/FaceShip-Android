@@ -94,7 +94,9 @@ pub fn words(bp: &[u32], xf: &[u32]) -> Words {
     let dual = xf[0x12] & 1;
     w[XMISC] = dual | (u32::from(xf[0x26] != 0) << 1);
     for i in 0..count {
-        w[TGINFO + i] = xf[0x40 + i] & 0x7FF6;
+        // An emboss coordinate also has the light it is moved by.
+        let info = xf[0x40 + i];
+        w[TGINFO + i] = info & if info >> 4 & 7 == 1 { 0x3_FFF6 } else { 0x7FF6 };
         if dual != 0 {
             w[XMISC] |= ((xf[0x50 + i] >> 8) & 1) << (8 + i);
         }
@@ -307,6 +309,24 @@ mod tests {
         assert_ne!(a, b);
         bp[0xF3] = 0x0012_0000;
         assert_eq!(b, words(&bp, &xf));
+    }
+
+    #[test]
+    fn an_emboss_coordinate_keeps_its_source_and_its_light() {
+        let bp = vec![0u32; 256];
+        let mut xf = vec![0u32; 0x58];
+        xf[0x3F] = 2;
+        // Coordinate 1 is coordinate 0 moved by light 5.
+        xf[0x41] = 1 << 4 | 5 << 15;
+        let a = words(&bp, &xf);
+        assert_eq!(a[TGINFO + 1], 1 << 4 | 5 << 15);
+        xf[0x41] = 1 << 4 | 6 << 15;
+        assert_ne!(a, words(&bp, &xf));
+        // For any other kind of coordinate those bits mean nothing.
+        xf[0x41] = 5 << 15;
+        let plain = words(&bp, &xf);
+        xf[0x41] = 6 << 15;
+        assert_eq!(plain, words(&bp, &xf));
     }
 
     #[test]

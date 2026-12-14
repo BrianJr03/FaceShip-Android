@@ -28,9 +28,18 @@ pub struct Vertex {
     pub tangent: [f32; 3],
     pub color: [[u8; 4]; 2],
     pub texcoord: [[f32; 2]; 8],
-    /// Position matrix row, then texture matrix rows 0–7, then padding.
+    /// Position matrix row, then texture matrix rows 0–7, then the corner of a line or point
+    /// this vertex is (see [`primitive`]; 0 in a triangle's), then padding.
     pub matrix: [u8; 12],
 }
+
+/// Where a vertex says which corner of a line's or a point's rectangle it is.
+pub const CORNER: usize = std::mem::offset_of!(Vertex, matrix) + 9;
+
+/// Vertices a line segment becomes (see [`primitive`]).
+pub const LINE_VERTICES: u32 = 5;
+/// Vertices a point becomes.
+pub const POINT_VERTICES: u32 = 4;
 
 pub const VERTEX_SIZE: usize = std::mem::size_of::<Vertex>();
 const _: () = assert!(VERTEX_SIZE == 132);
@@ -378,15 +387,15 @@ pub fn primitive_topology(kind: u8) -> Topology {
     }
 }
 
-/// How many indices [`primitive_indices`] makes for `count` vertices of primitive `kind`.
+/// How many indices [`primitive`] makes for `count` vertices of primitive `kind`.
 pub fn index_count(kind: u8, count: u32) -> u32 {
     match kind {
         0 | 1 => count / 4 * 6,
         2 => count / 3 * 3,
         3 | 4 => count.saturating_sub(2) * 3,
-        5 => count / 2 * 2,
-        6 => count.saturating_sub(1) * 2,
-        _ => count,
+        5 => count / 2 * 6,
+        6 => count.saturating_sub(1) * 6,
+        _ => count * 6,
     }
 }
 
@@ -417,9 +426,59 @@ pub fn coordinates_within_one(vertices: &[u8]) -> u8 {
     within
 }
 
-/// Appends indices that draw `count` vertices starting at `base` as primitive `kind` (bits 3–5
-/// of the draw command), and returns the topology they use.
-pub fn primitive_indices(kind: u8, base: u32, count: u32, out: &mut Vec<u32>) -> Topology {
+/// Makes the `count` vertices just decoded, the last in `vertices` and the first of them vertex
+/// `base`, a list of triangles for primitive `kind` (bits 3–5 of the draw command): appends
+/// its indices to `out`, and returns the topology the renderer draws it as.
+///
+/// The hardware draws a line as a rectangle as wide as the line width register says and a point
+/// as a square of the point size, both set in sixths of a pixel, so neither is a line or a
+/// point to the host. Their corners are made here, as copies of the vertices, and moved apart
+/// on screen by the vertex shader, which alone knows where they land:
+///
+/// - a segment from A to B becomes the vertices A, B, A, B, A and the triangles 0 1 2 and
+///   2 1 3. The first A and B are the side the line is widened from (corner 0), the second the
+///   side it is widened to (corner 1), which takes the texture offset; every one of the four is
+///   followed by the segment's other end, which the shader reads to tell which way the line
+///   runs, and the fifth is there only to follow the fourth.
+/// - a point becomes four copies, corners 0 to 3: bit 0 is the right half, bit 1 the bottom.
+pub fn primitive(kind: u8, base: u32, count: u32, vertices: &mut Vec<u8>, out: &mut Vec<u32>) -> Topology {
+    debug_assert_eq!(vertices.len(), (base + count) as usize * VERTEX_SIZE);
+    // (primitives, vertices each is made from, how far apart they start, vertices each becomes)
+    let (primitives, step, corners, topology): (u32, u32, &[(u32, u8)], Topology) = match kind {
+        // A list takes its vertices two by two; a strip joins each to the next.
+        5 => (count / 2, 2, &[(0, 0), (1, 0), (0, 1), (1, 1), (0, 0)], Topology::Lines),
+        6 => (count.saturating_sub(1), 1, &[(0, 0), (1, 0), (0, 1), (1, 1), (0, 0)], Topology::Lines),
+        7 => (count, 1, &[(0, 0), (0, 1), (0, 2), (0, 3)], Topology::Points),
+        _ => return primitive_indices(kind, base, count, out),
+    };
+    let start = base as usize * VERTEX_SIZE;
+    let each = corners.len();
+    vertices.resize(start + primitives as usize * each * VERTEX_SIZE, 0);
+    // From the last to the first, so that none is written over before it is read: each lands
+    // at or after the vertices it is made from.
+    for n in (0..primitives as usize).rev() {
+        let from = start + n * step as usize * VERTEX_SIZE;
+        let mut ends = [[0u8; VERTEX_SIZE]; 2];
+        ends[0].copy_from_slice(&vertices[from..from + VERTEX_SIZE]);
+        if corners.iter().any(|&(end, _)| end == 1) {
+            ends[1].copy_from_slice(&vertices[from + VERTEX_SIZE..from + 2 * VERTEX_SIZE]);
+        }
+        for (i, &(end, corner)) in corners.iter().enumerate() {
+            let to = start + (n * each + i) * VERTEX_SIZE;
+            vertices[to..to + VERTEX_SIZE].copy_from_slice(&ends[end as usize]);
+            vertices[to + CORNER] = corner;
+        }
+    }
+    for n in 0..primitives {
+        let first = base + n * each as u32;
+        out.extend([first, first + 1, first + 2, first + 2, first + 1, first + 3]);
+    }
+    topology
+}
+
+/// The indices of `count` vertices starting at `base` drawn as the triangles of primitive
+/// `kind` (quads, triangles, strips and fans), appended to `out`.
+fn primitive_indices(kind: u8, base: u32, count: u32, out: &mut Vec<u32>) -> Topology {
     match kind {
         // Quads (both encodings).
         0 | 1 => {
@@ -450,20 +509,8 @@ pub fn primitive_indices(kind: u8, base: u32, count: u32, out: &mut Vec<u32>) ->
             }
             Topology::Triangles
         }
-        5 => {
-            out.extend(base..base + count / 2 * 2);
-            Topology::Lines
-        }
-        6 => {
-            for i in 0..count.saturating_sub(1) {
-                out.extend([base + i, base + i + 1]);
-            }
-            Topology::Lines
-        }
-        _ => {
-            out.extend(base..base + count);
-            Topology::Points
-        }
+        // Lines and points are [`primitive`]'s.
+        _ => Topology::Triangles,
     }
 }
 
@@ -523,10 +570,70 @@ mod tests {
         for kind in 0..8 {
             for count in 0..20 {
                 let mut out = Vec::new();
-                let topology = primitive_indices(kind, 0, count, &mut out);
+                // Two vertices before these, as a draw later in a frame has.
+                let mut vertices = vec![0u8; (2 + count as usize) * VERTEX_SIZE];
+                let topology = primitive(kind, 2, count, &mut vertices, &mut out);
                 assert_eq!((out.len() as u32, topology), (index_count(kind, count), primitive_topology(kind)), "kind {kind} count {count}");
+                assert_eq!(vertices.len() % VERTEX_SIZE, 0);
+                let made = (vertices.len() / VERTEX_SIZE) as u32;
+                assert!(out.iter().all(|&i| (2..made).contains(&i)), "kind {kind} count {count}: an index outside the draw's vertices");
             }
         }
+    }
+
+    /// `count` vertices at x = 1, 2, 3, ... with the second texture matrix index set, as a draw decodes them.
+    fn numbered(count: u32) -> Vec<u8> {
+        (1..=count)
+            .flat_map(|n| {
+                let mut v = Vertex { position: [n as f32, 0.0, 0.0], ..Vertex::default() };
+                v.matrix[8] = 7;
+                v.as_bytes().to_vec()
+            })
+            .collect()
+    }
+
+    /// (x, corner) of every vertex.
+    fn corners(bytes: &[u8]) -> Vec<(u32, u8)> {
+        vertices(bytes).iter().map(|v| (v.position[0] as u32, v.matrix[9])).collect()
+    }
+
+    #[test]
+    fn lines_become_rectangles_whose_corners_are_followed_by_the_other_end() {
+        // A list: two segments, 1–2 and 3–4 (a fifth vertex has no partner and is dropped).
+        let mut v = numbered(5);
+        let mut out = Vec::new();
+        assert_eq!(primitive(5, 0, 5, &mut v, &mut out), Topology::Lines);
+        assert_eq!(corners(&v), [(1, 0), (2, 0), (1, 1), (2, 1), (1, 0), (3, 0), (4, 0), (3, 1), (4, 1), (3, 0)]);
+        assert_eq!(out, [0, 1, 2, 2, 1, 3, 5, 6, 7, 7, 6, 8]);
+        // The rest of a vertex is carried over.
+        assert!(vertices(&v).iter().all(|v| v.matrix[8] == 7));
+        // Every corner a triangle uses is followed by the segment's other end.
+        let c = corners(&v);
+        for &i in &out {
+            let (this, next) = (c[i as usize].0, c[i as usize + 1].0);
+            assert!(this != next && (this + 1) / 2 == (next + 1) / 2, "corner {i}: {this} then {next}");
+        }
+        // A strip: three segments, each from the end of the one before; after other vertices.
+        let mut v = [numbered(1), numbered(4)].concat();
+        out.clear();
+        assert_eq!(primitive(6, 1, 4, &mut v, &mut out), Topology::Lines);
+        assert_eq!(corners(&v)[1..], [(1, 0), (2, 0), (1, 1), (2, 1), (1, 0), (2, 0), (3, 0), (2, 1), (3, 1), (2, 0), (3, 0), (4, 0), (3, 1), (4, 1), (3, 0)]);
+        assert_eq!(out[..6], [1, 2, 3, 3, 2, 4]);
+        assert_eq!(out[12..], [11, 12, 13, 13, 12, 14]);
+        // One vertex is no line.
+        let mut v = numbered(1);
+        out.clear();
+        primitive(6, 0, 1, &mut v, &mut out);
+        assert!(v.is_empty() && out.is_empty());
+    }
+
+    #[test]
+    fn points_become_squares() {
+        let mut v = numbered(2);
+        let mut out = Vec::new();
+        assert_eq!(primitive(7, 0, 2, &mut v, &mut out), Topology::Points);
+        assert_eq!(corners(&v), [(1, 0), (1, 1), (1, 2), (1, 3), (2, 0), (2, 1), (2, 2), (2, 3)]);
+        assert_eq!(out, [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
     }
 
     #[test]

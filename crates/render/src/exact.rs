@@ -95,6 +95,7 @@ mod tests {
             alpha: false,
             width: 8,
             height: 8,
+            filter: Default::default(),
         })
     }
 

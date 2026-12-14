@@ -10,12 +10,13 @@
 //! those are reported whether or not anything is rendered.
 
 use crate::frame::{
-    Blocks, Clear, Command, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology, extra, sampler,
+    Blocks, Clear, Command, CopyFilter, CopyRead, Draw, Frame, FramePool, GeometryUpload, Rect, RenderState, TextureBinding, TextureCopy, Topology,
+    copy_gamma, extra, sampler,
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
 use crate::hash::FastMap;
 use crate::texture::{self, TextureCache, TextureKey};
-use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive_indices, primitive_topology, coordinates_within_one};
+use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive, primitive_topology, coordinates_within_one};
 use sb4_runtime::Mem;
 use std::sync::Arc;
 
@@ -64,6 +65,7 @@ pub mod bp {
     pub const CLEAR_GB: usize = 0x50;
     pub const CLEAR_Z: usize = 0x51;
     pub const COPY_EXECUTE: usize = 0x52;
+    pub const COPY_FILTER: usize = 0x53;
     pub const SCISSOR_OFFSET: usize = 0x59;
     pub const TLUT_SOURCE: usize = 0x64;
     pub const TLUT_LOAD: usize = 0x65;
@@ -93,6 +95,29 @@ const COPY_ID: u64 = 1 << 63;
 /// Frames a framebuffer copy may go unused before the renderer is told to drop it.
 const COPY_KEEP_FRAMES: u64 = 600;
 
+/// How long the game waits for the renderer to hand a framebuffer copy back.
+const READBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How many times running the renderer may fail to hand a copy back (a long stall, a frame it
+/// could not draw) before no more are asked for: each costs the game the wait.
+const READBACK_TRIES: u32 = 3;
+
+/// When a framebuffer copy to a texture is written into the game's memory, as the console
+/// writes every one. It costs the game a wait for the renderer, so by default it is done only
+/// for a copy that is read some other way than as the texture it was made as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopiesToRam {
+    /// When a texture is bound that reads a copy's memory in another format or size, or only
+    /// part of it, and nothing else has been written there since the copy.
+    OnDemand,
+    /// Development aid (`SB4_COPIES=ram`): every copy, as it is made, and textures are read
+    /// from memory rather than from the renderer's copy: the console's own way, for finding a
+    /// copy the game's code reads and for checking the way back against the renderer's copies.
+    Always,
+    /// Development aid (`SB4_COPIES=gpu`): never.
+    Never,
+}
+
 /// A framebuffer copy the game made to a texture.
 struct CopiedTexture {
     id: u64,
@@ -100,9 +125,14 @@ struct CopiedTexture {
     format: u32,
     width: u32,
     height: u32,
-    /// Hash of the RAM the copy went to, as it was at the copy. The copy itself is not
-    /// written there, so while RAM still holds these bytes, nothing else has been put there.
+    /// Bytes of RAM it takes.
+    size: u32,
+    /// Hash of the RAM the copy went to, as it was at the copy. The copy itself is not written
+    /// there (but see `in_ram`), so while RAM still holds these bytes, nothing else has been
+    /// put there.
     hash: u64,
+    /// The copy has been written to RAM as well (see [`CopiesToRam`]): `hash` is of its bytes.
+    in_ram: bool,
     /// Frame the copy was last made or bound in.
     used: u64,
     /// Frame RAM was last compared in, and whether it still matched.
@@ -149,10 +179,19 @@ pub struct CommandStream {
     sink: Option<FrameSink>,
     frame: Frame,
     frame_number: u64,
+    /// Display copies so far: the pictures shown (see [`Frame::picture`]).
+    shown: u64,
     textures: TextureCache,
     /// Framebuffer copies to textures, by destination address.
     copies: FastMap<u32, CopiedTexture>,
     next_copy: u64,
+    copies_to_ram: CopiesToRam,
+    /// The renderer has not handed a copy back this many times running; after
+    /// [`READBACK_TRIES`], no more are asked for.
+    readback_failures: u32,
+    /// Development aid (`SB4_GX_CARD=1`): the test card (see [`crate::card`]) is drawn over
+    /// every picture shown.
+    card: bool,
     /// Copy ids to drop once the frame that may still use them is drawn.
     retired: Vec<u64>,
     /// Kept geometry found out of date, to drop once the frame that may still draw it is sent.
@@ -178,6 +217,9 @@ pub struct CommandStream {
     geometry_on: bool,
     /// Development aid: time spent in [`CommandStream::write`] since the last report.
     timing: Option<std::time::Duration>,
+    /// Development aid (`SB4_GX_CENSUS=1`): the less common things seen so far, each printed
+    /// the first time (see [`CommandStream::census`]).
+    census: Option<crate::hash::FastSet<(u8, u64, u64)>>,
 }
 
 /// A run of draw commands in a display list: draws, and no-ops between them, of one topology.
@@ -273,9 +315,17 @@ impl CommandStream {
             tmem: vec![0; 0x10_0000],
             sink: None,
             frame_number: 0,
+            shown: 0,
             textures: TextureCache::default(),
             copies: FastMap::default(),
             next_copy: 0,
+            copies_to_ram: match std::env::var("SB4_COPIES").as_deref() {
+                Ok("ram") => CopiesToRam::Always,
+                Ok("gpu") => CopiesToRam::Never,
+                _ => CopiesToRam::OnDemand,
+            },
+            readback_failures: 0,
+            card: std::env::var_os("SB4_GX_CARD").is_some_and(|v| v != "0"),
             retired: Vec::new(),
             retired_geometry: Vec::new(),
             dirty: ALL_BLOCKS,
@@ -290,6 +340,56 @@ impl CommandStream {
             geometry: GeometryCache::new(std::env::var_os("SB4_CHECK_GEOMETRY").is_some_and(|v| v != "0")),
             geometry_on: std::env::var_os("SB4_NO_GEOMETRY_CACHE").is_none(),
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| std::time::Duration::ZERO),
+            census: std::env::var_os("SB4_GX_CENSUS").is_some_and(|v| v != "0").then(Default::default),
+        }
+    }
+
+    /// Development aid (`SB4_GX_CENSUS=1`): prints `what` the first time `key` is seen, so that
+    /// a run through a place tells which of the less common things the game does there: line
+    /// and point draws with their widths and offsets, texture coordinates made by emboss or
+    /// from colours, every kind of framebuffer copy with its filter and gamma, and textures
+    /// that read a copy's memory another way than it was copied.
+    fn census(&mut self, key: (u8, u64, u64), what: impl FnOnce(&Self) -> String) {
+        if self.census.as_mut().is_some_and(|seen| seen.insert(key)) {
+            eprintln!("[gx-census] frame {}: {}", self.shown + 1, what(self));
+        }
+    }
+
+    /// The census of a draw: see [`Self::census`].
+    fn census_draw(&mut self, topology: Topology) {
+        let count = self.xf[0x103F].min(8) as usize;
+        for i in 0..count {
+            let info = self.xf[0x1040 + i];
+            match info >> 4 & 7 {
+                0 => {}
+                1 => self.census((1, u64::from(info & 0x3_FFF0), i as u64), |s| {
+                    format!(
+                        "emboss: coordinate {i} is coordinate {} moved by light {} (info {info:05x}), in the list at {:08x}",
+                        info >> 12 & 7,
+                        info >> 15 & 7,
+                        s.source
+                    )
+                }),
+                kind => self.census((2, u64::from(kind), 0), |s| format!("a coordinate made from colour {} (list at {:08x})", kind - 2, s.source)),
+            }
+        }
+        if topology != Topology::Triangles {
+            let size = self.bp[bp::LINE_POINT];
+            let offsets = (0..8).fold(0u64, |bits, n| bits | u64::from(self.bp[0x30 + 2 * n] >> 18 & 3) << (2 * n));
+            self.census((3, u64::from(size) | (topology as u64) << 32, offsets | (count as u64) << 16 | u64::from(self.bp[bp::BLEND_MODE] & 0xFFFF) << 24), |s| {
+                format!(
+                    "{topology:?}: line width {}/6, point size {}/6, offsets line {} point {}, aspect bit {}, offset switches (2 bits a coordinate) {offsets:04x}, {count} coordinates, {} stages, blend {:04x}, z {:02x}, list at {:08x}",
+                    size & 0xFF,
+                    size >> 8 & 0xFF,
+                    size >> 16 & 7,
+                    size >> 19 & 7,
+                    size >> 22 & 1,
+                    (s.bp[bp::GEN_MODE] >> 10 & 0xF) + 1,
+                    s.bp[bp::BLEND_MODE] & 0xFFFF,
+                    s.bp[bp::DEPTH_MODE] & 0x1F,
+                    s.source
+                )
+            });
         }
     }
 
@@ -299,7 +399,7 @@ impl CommandStream {
     }
 
     fn tracing(&self) -> bool {
-        self.tracing_frame(self.frame_number + 1)
+        self.tracing_frame(self.shown + 1)
     }
 
     fn tracing_frame(&self, frame: u64) -> bool {
@@ -768,11 +868,7 @@ impl CommandStream {
             has_alpha: self.bp[bp::PE_CONTROL] & 7 == 1,
             viewport: viewport.map(f32::to_bits),
             scissor,
-            line_width: ((self.bp[bp::LINE_POINT] & 0xFF) as f32 / 6.0).to_bits(),
-            // A Z texture reaches the depth buffer only when depth is tested after texturing.
-            depth_from_texture: self.bp[bp::ZTEX_MODE] >> 2 & 3 != 0
-                && self.bp[bp::PE_CONTROL] >> 6 & 1 == 0
-                && self.bp[bp::DEPTH_MODE] & 1 != 0,
+            depth_from_texture: self.depth_from_texture(),
             cutout: self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST]),
         }
     }
@@ -820,6 +916,11 @@ impl CommandStream {
         if let Some(id) = self.copied_texture(address, fmt, width, height, data) {
             return binding(id);
         }
+        // Not a copy as it was made: if it reads a copy's memory all the same, the copy is
+        // written there first, and the texture is read from memory like any other.
+        if self.copies_to_ram != CopiesToRam::Never {
+            self.settle_copies(address, size, (fmt, width, height, levels), mem);
+        }
 
         let (palette, tlut_key) = if texture::is_paletted(fmt) {
             let offset = ((tlut & 0x3FF) << 9) as usize;
@@ -843,7 +944,7 @@ impl CommandStream {
     fn copied_texture(&mut self, address: u32, format: u32, width: u32, height: u32, data: &[u8]) -> Option<u64> {
         let frame = self.frame_number + 1;
         let copy = self.copies.get_mut(&address)?;
-        if (copy.format, copy.width, copy.height) != (format, width, height) {
+        if (copy.format, copy.width, copy.height) != (format, width, height) || self.copies_to_ram == CopiesToRam::Always {
             return None;
         }
         if copy.checked.0 != frame {
@@ -859,6 +960,74 @@ impl CommandStream {
         Some(copy.id)
     }
 
+    /// Writes into memory the copies whose memory a texture of `size` bytes at `address` reads,
+    /// when it is not one of them as it was made (`texture`: its format, size and levels, for
+    /// the census). Call with nothing of the draw being made in the frame yet.
+    fn settle_copies(&mut self, address: u32, size: u32, texture: (u32, u32, u32, u32), mem: Mem) {
+        let end = u64::from(address) + u64::from(size);
+        // (Seldom any, so seldom anything to allocate.)
+        let found: Vec<u32> = self
+            .copies
+            .iter()
+            .filter(|&(&at, copy)| u64::from(at) < end && u64::from(address) < u64::from(at) + u64::from(copy.size) && !copy.in_ram)
+            .map(|(&at, _)| at)
+            .collect();
+        for at in found {
+            let written = self.write_back(at, mem);
+            if self.census.is_some() {
+                let (format, width, height, levels) = texture;
+                self.census((5, u64::from(at) << 32 | u64::from(address), u64::from(format) << 40 | u64::from(width) << 20 | u64::from(height) | u64::from(written) << 63), |_| {
+                    format!(
+                        "a texture at {address:08x} (format {format:x}, {width}x{height}, {levels} levels) reads the memory of the copy at {at:08x} another way: {}",
+                        if written { "the copy was written to memory" } else { "the memory was not the copy's any more (or the copy could not be had)" }
+                    )
+                });
+            }
+        }
+    }
+
+    /// Writes the copy at `address` into memory, as the console's copy does, so that it can be
+    /// read as another texture than it was made as, or by the game's own code. The renderer
+    /// hands the copy back: the frame so far is sent off for it and the game waits, so nothing
+    /// of the draw being made may be in the frame yet. Returns whether the copy is in memory.
+    ///
+    /// If something else was written there since the copy, the copy is gone, as on the console,
+    /// where that would have overwritten it: nothing is written, and the copy is dropped.
+    fn write_back(&mut self, address: u32, mem: Mem) -> bool {
+        let Some(copy) = self.copies.get(&address) else { return false };
+        if copy.in_ram {
+            return true;
+        }
+        let (id, format, width, height, size, hash) = (copy.id, copy.format, copy.width, copy.height, copy.size, copy.hash);
+        if !mem.bytes(address, size).is_some_and(|ram| texture::hash_bytes(ram, 0) == hash) {
+            self.retired.push(id);
+            self.copies.remove(&address);
+            return false;
+        }
+        if self.readback_failures >= READBACK_TRIES || self.sink.is_none() {
+            return false;
+        }
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        self.frame.commands.push(Command::ReadCopy(CopyRead { id, width, height, reply }));
+        self.finish_frame(false);
+        let bytes = answer.recv_timeout(READBACK_WAIT).ok().and_then(|rgba| texture::encode_level(format, width, height, &rgba));
+        let Some(bytes) = bytes.filter(|b| b.len() == size as usize) else {
+            self.readback_failures += 1;
+            let given_up = if self.readback_failures >= READBACK_TRIES { "; copies are no longer written to memory" } else { "" };
+            eprintln!("[gx] the renderer did not hand back the framebuffer copy at {address:08x}{given_up}");
+            return false;
+        };
+        self.readback_failures = 0;
+        mem.write_bytes(address, &bytes);
+        let frame = self.frame_number + 1;
+        if let Some(copy) = self.copies.get_mut(&address) {
+            copy.hash = texture::hash_bytes(&bytes, 0);
+            copy.in_ram = true;
+            copy.checked = (frame, true);
+        }
+        true
+    }
+
     /// The layout of vertex format `vat` for the descriptors as they are.
     fn loader(&mut self, vat: usize) -> &Loader {
         let cp = &self.cp;
@@ -872,13 +1041,18 @@ impl CommandStream {
     /// A draw the game wrote to the pipe (or one of a run that is not kept): its vertices go
     /// into the frame.
     fn draw(&mut self, opcode: u8, data: &[u8], count: usize, mem: Mem) {
+        // Too few vertices to make anything.
+        if index_count((opcode >> 3) & 7, count as u32) == 0 {
+            return;
+        }
+        self.resolve_textures(mem);
         let vat = (opcode & 7) as usize;
         self.loader(vat);
         let base = (self.frame.vertices.len() / VERTEX_SIZE) as u32;
         let loader = self.loaders[vat].as_ref().unwrap();
         loader.decode(data, count, &self.cp, mem, &mut self.frame.vertices, &mut Footprint::default());
         let first_index = self.frame.indices.len() as u32;
-        let topology = primitive_indices((opcode >> 3) & 7, base, count as u32, &mut self.frame.indices);
+        let topology = primitive((opcode >> 3) & 7, base, count as u32, &mut self.frame.vertices, &mut self.frame.indices);
         let index_count = self.frame.indices.len() as u32 - first_index;
         if index_count == 0 {
             return;
@@ -926,12 +1100,26 @@ impl CommandStream {
         }
     }
 
+    /// Whether the draws now made take their depth from a texture (see [`RenderState`]).
+    fn depth_from_texture(&self) -> bool {
+        // A Z texture reaches the depth buffer only when depth is tested after texturing.
+        self.bp[bp::ZTEX_MODE] >> 2 & 3 != 0 && self.bp[bp::PE_CONTROL] >> 6 & 1 == 0 && self.bp[bp::DEPTH_MODE] & 1 != 0
+    }
+
+    /// Finds the textures the draw about to be made samples, before anything of it goes into
+    /// the frame: binding one can end the frame (see [`Self::write_back`]). The draw itself
+    /// then finds them known.
+    fn resolve_textures(&mut self, mem: Mem) {
+        if self.sink.is_some() {
+            self.current_textures(mem, self.depth_from_texture());
+        }
+    }
+
     /// The textures the units the current setup samples are bound to, and which units those are.
     /// A draw that reads depth from a texture binds every unit to its exact texture.
     fn current_textures(&mut self, mem: Mem, depth_from_texture: bool) -> ([TextureBinding; 8], u8) {
-        let frame = self.frame_number + 1;
         if let Some((at, depth, textures, used)) = self.bound {
-            if at == frame && depth == depth_from_texture {
+            if at == self.frame_number + 1 && depth == depth_from_texture {
                 return (textures, used);
             }
         }
@@ -944,7 +1132,8 @@ impl CommandStream {
                 *binding = self.bind_texture(map, mem, exact & (1 << map) == 0);
             }
         }
-        self.bound = Some((frame, depth_from_texture, textures, used));
+        // (The frame may have ended while they were bound: they are the new frame's.)
+        self.bound = Some((self.frame_number + 1, depth_from_texture, textures, used));
         (textures, used)
     }
 
@@ -960,6 +1149,9 @@ impl CommandStream {
         }
         if geometry == 0 && self.tracing() {
             self.trace_draw(topology, index_count, used, first_vertex);
+        }
+        if self.census.is_some() {
+            self.census_draw(topology);
         }
 
         // Consecutive draws with the same state become one.
@@ -987,7 +1179,7 @@ impl CommandStream {
             geometry,
         }));
         if self.frame.commands.len() >= MAX_COMMANDS {
-            self.finish_frame();
+            self.finish_frame(false);
         }
     }
 
@@ -1060,7 +1252,7 @@ impl CommandStream {
             if index_count(kind, count) > 0 {
                 let base = (vertices.len() / VERTEX_SIZE) as u32;
                 loader.decode(data, count as usize, cp, mem, vertices, footprint);
-                primitive_indices(kind, base, count, indices);
+                primitive(kind, base, count, vertices, indices);
             }
         }
     }
@@ -1070,6 +1262,9 @@ impl CommandStream {
     /// run took.
     fn draw_run(&mut self, rest: &[u8], at: usize, mem: Mem) -> usize {
         let run = self.scan_run(rest);
+        if run.index_count != 0 {
+            self.resolve_textures(mem);
+        }
         let address = self.list.wrapping_add(at as u32);
         self.stats.primitives += run.draws as u64;
         self.stats.vertices += run.vertices as u64;
@@ -1143,6 +1338,9 @@ impl CommandStream {
     /// An embedded-framebuffer copy: to the display (ends the frame) or to a texture, with an
     /// optional clear of the copied region afterwards.
     fn copy(&mut self, execute: u32, mem: Mem) {
+        if self.card && execute >> 14 & 1 != 0 && self.sink.is_some() {
+            self.draw_card(mem);
+        }
         let (src, size) = (self.bp[bp::COPY_SOURCE], self.bp[bp::COPY_SIZE]);
         let rect = Rect {
             x: (src & 0x3FF) as i32,
@@ -1156,7 +1354,7 @@ impl CommandStream {
         }
         if self.tracing() {
             eprintln!(
-                "[gx-trace] copy {:?} to {} | exec {execute:06x} fmt {:x} half {} clear {} intensity {} | dest {:08x} stride {} | pixel format {:x}",
+                "[gx-trace] copy {:?} to {} | exec {execute:06x} fmt {:x} half {} clear {} intensity {} | dest {:08x} stride {} | pixel format {:x} | filter {:?} gamma {}",
                 rect,
                 if to_display { "display" } else { "texture" },
                 (execute >> 4 & 7) | (execute >> 3 & 1) << 3,
@@ -1166,15 +1364,43 @@ impl CommandStream {
                 (self.bp[bp::COPY_DEST] & 0xFF_FFFF) << 5,
                 self.bp[0x4D] & 0x3FF,
                 self.bp[bp::PE_CONTROL] & 7,
+                CopyFilter::from_registers(self.bp[bp::COPY_FILTER], self.bp[bp::COPY_FILTER + 1], execute).weights,
+                copy_gamma(execute),
             );
+        }
+        if self.census.is_some() {
+            let filter = [self.bp[0x53], self.bp[0x54]];
+            let pixel_format = self.bp[bp::PE_CONTROL] & 7;
+            let key = (4, u64::from(execute & !(1 << 11)) | u64::from(pixel_format) << 32 | u64::from(rect.width as u32) << 40 | u64::from(rect.height as u32) << 52, u64::from(filter[0]) | u64::from(filter[1]) << 24);
+            self.census(key, |s| {
+                let w: Vec<u32> = (0..7).map(|i| if i < 4 { filter[0] >> (6 * i) & 63 } else { filter[1] >> (6 * (i - 4)) & 63 }).collect();
+                format!(
+                    "copy of {}x{} at {},{} to {}: format {:x}, pixel format {pixel_format}, half {}, intensity bits {:x}, gamma {}, clamp {:x}, y scale {} ({}), field {}, filter {w:?}, to {:08x}",
+                    rect.width,
+                    rect.height,
+                    rect.x,
+                    rect.y,
+                    if to_display { "the display" } else { "a texture" },
+                    (execute >> 4 & 7) | (execute >> 3 & 1) << 3,
+                    execute >> 9 & 1,
+                    execute >> 15 & 3,
+                    execute >> 7 & 3,
+                    execute & 3,
+                    execute >> 10 & 1,
+                    s.bp[0x4E] & 0x1FF,
+                    execute >> 12 & 3,
+                    (s.bp[bp::COPY_DEST] & 0xFF_FFFF) << 5,
+                )
+            });
         }
         if self.sink.is_none() {
             return;
         }
+        let filter = CopyFilter::from_registers(self.bp[bp::COPY_FILTER], self.bp[bp::COPY_FILTER + 1], execute);
         if to_display {
-            self.frame.commands.push(Command::Present { source: rect });
+            self.frame.commands.push(Command::Present { source: rect, filter, gamma: copy_gamma(execute) });
         } else {
-            self.copy_to_texture(rect, execute, mem);
+            self.copy_to_texture(rect, execute, filter, mem);
         }
         if execute >> 11 & 1 != 0 {
             let (ar, gb) = (self.bp[bp::CLEAR_AR], self.bp[bp::CLEAR_GB]);
@@ -1189,13 +1415,36 @@ impl CommandStream {
             }));
         }
         if to_display {
-            self.finish_frame();
+            self.finish_frame(true);
         }
+    }
+
+    /// Draws the test card (see [`crate::card`]) into the frame, and leaves every register as
+    /// the game has it.
+    fn draw_card(&mut self, mem: Mem) {
+        let registers = (self.cp, self.bp, self.xf.clone(), self.tev_colors, self.tev_konst);
+        let counted = (self.stats, self.source);
+        // The card's texture is the renderer's copy, whatever is asked for the game's own
+        // copies, and is never written to memory: its address only names it, and it is
+        // dropped again here.
+        let copies_to_ram = std::mem::replace(&mut self.copies_to_ram, CopiesToRam::Never);
+        self.card = false;
+        self.run(&crate::card::commands(), mem, &mut Vec::new(), true);
+        self.card = true;
+        self.copies_to_ram = copies_to_ram;
+        if let Some(copy) = self.copies.remove(&crate::card::TEXTURE_ADDRESS) {
+            self.retired.push(copy.id);
+        }
+        (self.cp, self.bp, self.xf, self.tev_colors, self.tev_konst) = registers;
+        (self.stats, self.source) = counted;
+        self.dirty = ALL_BLOCKS;
+        self.bound = None;
+        self.loaders = Default::default();
     }
 
     /// A copy to a texture. The texture the game will read back is made on the GPU, at the
     /// address the copy goes to; RAM is left as it is.
-    fn copy_to_texture(&mut self, source: Rect, execute: u32, mem: Mem) {
+    fn copy_to_texture(&mut self, source: Rect, execute: u32, filter: CopyFilter, mem: Mem) {
         let format = (execute >> 4 & 7) | (execute >> 3 & 1) << 3;
         let half = execute >> 9 & 1 != 0;
         let width = (source.width as u32 >> half as u32).max(1);
@@ -1203,7 +1452,11 @@ impl CommandStream {
         let address = (self.bp[bp::COPY_DEST] & 0xFF_FFFF) << 5;
         let texture_format = texture::copy_texture_format(format);
         // On the console the copy overwrites whatever it lands on, so earlier copies there are
-        // gone, apart from the same copy again, which redraws the same texture.
+        // gone, apart from the same copy again, which redraws the same texture. (Where the new
+        // copy covers only part of an older one, the console still has the rest of the older
+        // one's bytes. Here they are not written to memory for that, which would cost a wait
+        // for the renderer each time a buffer is copied to in another size; `SB4_COPIES=ram`
+        // has them.)
         let size = texture_format.map_or(0, |f| texture::level_size(f, width, height));
         let same = |c: &CopiedTexture| Some((c.format, c.width, c.height)) == texture_format.map(|f| (f, width, height));
         let end = address as u64 + size.max(1) as u64;
@@ -1214,7 +1467,7 @@ impl CommandStream {
                 reused = Some(c.id);
                 return true;
             }
-            let overlaps = (at as u64) < end && address as u64 <= at as u64 + texture::level_size(c.format, c.width, c.height).max(1) as u64 - 1;
+            let overlaps = (at as u64) < end && address as u64 <= at as u64 + c.size.max(1) as u64 - 1;
             if overlaps {
                 retired.push(c.id);
             }
@@ -1239,7 +1492,7 @@ impl CommandStream {
         });
         self.copies.insert(
             address,
-            CopiedTexture { id, format: texture_format, width, height, hash, used: frame, checked: (frame, true) },
+            CopiedTexture { id, format: texture_format, width, height, size, hash, in_ram: false, used: frame, checked: (frame, true) },
         );
         self.frame.commands.push(Command::CopyToTexture(TextureCopy {
             id,
@@ -1251,14 +1504,21 @@ impl CommandStream {
             alpha: self.bp[bp::PE_CONTROL] & 7 == 1,
             width,
             height,
+            filter,
         }));
+        if self.copies_to_ram == CopiesToRam::Always {
+            self.write_back(address, mem);
+        }
     }
 
-    fn finish_frame(&mut self) {
+    /// Sends the frame off to the renderer: `shown`, with the display copy that ends it, or
+    /// before one, cut short.
+    fn finish_frame(&mut self, shown: bool) {
         if self.sink.is_none() {
             return;
         }
         self.frame_number += 1;
+        self.shown += u64::from(shown);
         if self.frame_number % 60 == 0 {
             self.textures.sweep(self.frame_number, &mut self.frame.evictions);
             self.geometry.sweep(&mut self.frame.geometry_evictions);
@@ -1271,14 +1531,15 @@ impl CommandStream {
                 keep
             });
         }
-        if self.tracing_frame(self.frame_number) {
-            eprintln!("[gx-trace] end of frame {}", self.frame_number);
+        if shown && self.tracing_frame(self.shown) {
+            eprintln!("[gx-trace] end of frame {}", self.shown);
         }
         let Some(sink) = self.sink.as_mut() else {
             return;
         };
         let mut frame = std::mem::replace(&mut self.frame, self.pool.take());
         frame.number = self.frame_number;
+        frame.picture = self.shown + u64::from(!shown);
         sink(frame);
         // Draws in the frame just sent may still use these.
         self.frame.evictions.append(&mut self.retired);
@@ -1445,6 +1706,28 @@ mod tests {
         frames
     }
 
+    /// A renderer that hands every framebuffer copy asked for back with `texel` in every place.
+    fn collect_answering(gx: &mut CommandStream, texel: [u8; 4]) -> Arc<Mutex<Vec<Frame>>> {
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let sink_frames = frames.clone();
+        gx.set_sink(Box::new(move |f| {
+            for command in &f.commands {
+                if let Command::ReadCopy(read) = command {
+                    read.reply.try_send(texel.repeat((read.width * read.height) as usize)).unwrap();
+                }
+            }
+            sink_frames.lock().unwrap().push(f)
+        }));
+        frames
+    }
+
+    fn bound(f: &Frame, i: usize) -> u64 {
+        match &f.commands[i] {
+            Command::Draw(d) => d.textures[0].id,
+            other => panic!("not a draw: {other:?}"),
+        }
+    }
+
     #[test]
     fn copies_to_textures_stand_in_for_ram_until_it_changes() {
         let mem = Mem::new();
@@ -1462,11 +1745,7 @@ mod tests {
         gx.write(&s, mem, &mut markers);
         // Frame 2: the same copy and read; the texture stays the same one.
         gx.write(&s, mem, &mut markers);
-        // Frame 3: read as I4, a format the copy was not made in.
-        let mut s = textured_triangle(address, texture::format::I4, 64, 32);
-        s.extend(show());
-        gx.write(&s, mem, &mut markers);
-        // Frame 4: the CPU has put something else there.
+        // Frame 3: the CPU has put something else there.
         mem.write_bytes(address, &[1u8; 32]);
         let mut s = textured_triangle(address, texture::format::I8, 64, 32);
         s.extend(show());
@@ -1476,26 +1755,231 @@ mod tests {
         let Command::CopyToTexture(c) = frames[0].commands[0] else { panic!("no copy: {:?}", frames[0].commands) };
         assert_eq!((c.format, c.width, c.height, c.half, c.depth, c.intensity), (7, 64, 32, true, false, false));
         assert_eq!(c.source, Rect { x: 0, y: 0, width: 128, height: 64 });
-        let bound = |f: &Frame, i: usize| match &f.commands[i] {
-            Command::Draw(d) => d.textures[0].id,
-            other => panic!("not a draw: {other:?}"),
-        };
+        assert_eq!(c.filter, CopyFilter { weights: [0, 0, 0], clamp_top: false, clamp_bottom: false });
         assert_eq!(bound(&frames[0], 1), c.id);
         assert!(frames[0].uploads.is_empty());
         assert!(matches!(frames[1].commands[0], Command::CopyToTexture(again) if again.id == c.id));
         assert_eq!(bound(&frames[1], 1), c.id);
         assert_ne!(bound(&frames[2], 0), c.id);
         assert_eq!(frames[2].uploads.len(), 1);
-        assert_ne!(bound(&frames[3], 0), c.id);
         // The copy is dropped once the frame that last used it is drawn.
-        assert!(frames[3].evictions.is_empty());
+        assert!(frames[2].evictions.is_empty());
         assert_eq!(gx.frame.evictions, vec![c.id]);
+        assert_eq!(frames.len(), 3);
+    }
+
+    #[test]
+    fn a_copy_read_as_another_texture_is_written_to_memory_first() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect_answering(&mut gx, [0x50, 0, 0, 0x50]);
+        let mut markers = Vec::new();
+        let address = 0x0010_0000;
+        const A8: u32 = 7 << 4;
+        const HALF: u32 = 1 << 9;
+
+        // An A8 copy at half size (stored as I8, 64×32), read as I8: nothing goes to memory.
+        let mut s = copy(address, 128, 64, A8 | HALF);
+        s.extend(textured_triangle(address, texture::format::I8, 64, 32));
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        assert!(mem.bytes(address, 2048).unwrap().iter().all(|&b| b == 0));
+        // Read as IA4, which takes each of its bytes for four bits of alpha and four of
+        // intensity: the copy is asked back and written where the console has it, the frame
+        // ending for that before anything of the draw is in it.
+        let mut s = textured_triangle(address, texture::format::IA4, 64, 32);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        assert!(mem.bytes(address, 2048).unwrap().iter().all(|&b| b == 0x50));
+        // As I8 again, and as a texture that lies in the middle of it: the copy is still the
+        // texture it was made as, and memory has it for any other.
+        let mut s = textured_triangle(address, texture::format::I8, 64, 32);
+        s.extend(textured_triangle(address + 1024, texture::format::I8, 16, 8));
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames.len(), 4);
+        // The frame cut short is no picture of its own: it leads up to the second.
+        assert_eq!(frames.iter().map(|f| (f.number, f.picture)).collect::<Vec<_>>(), [(1, 1), (2, 2), (3, 2), (4, 3)]);
+        let Command::CopyToTexture(c) = frames[0].commands[0] else { panic!("no copy: {:?}", frames[0].commands) };
+        assert!(matches!(&frames[1].commands[..], [Command::ReadCopy(read)] if (read.id, read.width, read.height) == (c.id, 64, 32)));
+        assert!(frames[1].vertices.is_empty() && frames[1].indices.is_empty());
+        // The draw, whole, in the frame after: its registers, its vertices and its texture.
+        let Command::Draw(draw) = &frames[2].commands[0] else { panic!("no draw: {:?}", frames[2].commands) };
+        assert_ne!(draw.textures[0].id, c.id);
+        assert_eq!((draw.first_index, draw.index_count, frames[2].vertices.len()), (0, 3, 3 * VERTEX_SIZE));
+        assert_eq!(draw.blocks.bp as usize + 256, draw.blocks.extra as usize);
+        assert_eq!(frames[2].uploads.len(), 1);
+        assert_eq!(frames[2].uploads[0].rgba[..4], [0, 0, 0, 0x55]);
+        assert_eq!(bound(&frames[3], 0), c.id);
+        assert_eq!(frames[3].uploads[0].rgba[..4], [0x50; 4]);
+        assert!(frames.iter().all(|f| f.evictions.is_empty()) && gx.frame.evictions.is_empty());
+    }
+
+    #[test]
+    fn memory_written_since_a_copy_is_not_the_copys_to_write() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect_answering(&mut gx, [0x50; 4]);
+        let mut markers = Vec::new();
+        let address = 0x0010_0000;
+        const A8: u32 = 7 << 4;
+
+        // A copy, and later a small texture loaded into the memory it went to (which the game
+        // has freed and handed out again): the texture is what memory holds, and the copy is gone.
+        let mut s = copy(address, 64, 32, A8);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        mem.write_bytes(address + 64, &[0x33; 64]);
+        let mut s = textured_triangle(address + 64, texture::format::I8, 8, 8);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames.len(), 2);
+        let Command::CopyToTexture(c) = frames[0].commands[0] else { panic!("no copy: {:?}", frames[0].commands) };
+        assert!(frames.iter().all(|f| f.commands.iter().all(|c| !matches!(c, Command::ReadCopy(_)))));
+        assert_eq!(frames[1].uploads[0].rgba[..4], [0x33; 4]);
+        assert_eq!(mem.bytes(address, 64).unwrap(), [0u8; 64]);
+        assert_eq!(gx.frame.evictions, vec![c.id]);
+    }
+
+    #[test]
+    fn a_renderer_that_does_not_answer_is_asked_three_times() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        // Frames are dropped as they come: the wait for a copy ends at once.
+        gx.set_sink(Box::new(drop));
+        let mut markers = Vec::new();
+        let address = 0x0010_0000;
+        const A8: u32 = 7 << 4;
+        let mut s = copy(address, 64, 32, A8);
+        s.extend(textured_triangle(address, texture::format::IA4, 64, 32));
+        s.extend(textured_triangle(address, texture::format::I4, 64, 32));
+        s.extend(show());
+        let started = std::time::Instant::now();
+        gx.write(&s, mem, &mut markers);
+        assert!(started.elapsed() < READBACK_WAIT);
+        assert_eq!(gx.readback_failures, 2);
+        assert!(mem.bytes(address, 2048).unwrap().iter().all(|&b| b == 0));
+        // The frame was ended for each of the two.
+        assert_eq!(gx.frame_number, 3);
+        // A third failure is the last: after it nothing is asked, and no frame ended for it.
+        let mut s = textured_triangle(address, texture::format::IA4, 64, 32);
+        s.extend(textured_triangle(address, texture::format::I4, 64, 32));
+        gx.write(&s, mem, &mut markers);
+        assert_eq!((gx.readback_failures, gx.frame_number), (READBACK_TRIES, 4));
+    }
+
+    #[test]
+    fn a_draw_of_nothing_asks_for_no_copy() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect_answering(&mut gx, [0x50; 4]);
+        let mut markers = Vec::new();
+        let address = 0x0010_0000;
+        const A8: u32 = 7 << 4;
+        // A copy, and a "triangle" of two vertices that would read it as another texture.
+        let mut s = copy(address, 64, 32, A8);
+        let tri = textured_triangle(address, texture::format::IA4, 64, 32);
+        s.extend(&tri[..tri.len() - 39]);
+        s.extend([0x90, 0x00, 0x02]);
+        s.extend([0u8; 24]);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].commands.iter().all(|c| !matches!(c, Command::ReadCopy(_) | Command::Draw(_))));
+        assert!(frames[0].vertices.is_empty());
+    }
+
+    #[test]
+    fn every_copy_can_be_written_to_memory_and_read_from_there() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        gx.copies_to_ram = CopiesToRam::Always;
+        let frames = collect_answering(&mut gx, [0x90, 0x90, 0x90, 0x40]);
+        let mut markers = Vec::new();
+        let address = 0x0010_0000;
+        const RA8: u32 = 3 << 4;
+        const CLEAR: u32 = 1 << 11;
+
+        let mut s = copy(address, 8, 4, RA8 | CLEAR);
+        s.extend(textured_triangle(address, texture::format::IA8, 8, 4));
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        gx.write(&s, mem, &mut markers);
+
+        // IA8: alpha, then intensity.
+        assert_eq!(mem.bytes(address, 64).unwrap(), [0x40, 0x90].repeat(32));
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames.len(), 4);
+        // The copy and its way back end a frame; the clear the copy asks for comes after.
+        let [Command::CopyToTexture(c), Command::ReadCopy(read)] = &frames[0].commands[..] else { panic!("{:?}", frames[0].commands) };
+        assert_eq!(read.id, c.id);
+        assert!(matches!(frames[1].commands[0], Command::Clear(_)));
+        // The texture is read from memory, not the renderer's copy, which is made again in place.
+        assert_ne!(bound(&frames[1], 1), c.id);
+        assert_eq!(frames[1].uploads[0].rgba[..4], [0x90, 0x90, 0x90, 0x40]);
+        assert!(matches!(&frames[2].commands[0], Command::CopyToTexture(again) if again.id == c.id));
+        assert_eq!(bound(&frames[3], 1), bound(&frames[1], 1));
+    }
+
+    #[test]
+    fn the_test_card_draws_lines_points_and_emboss_and_leaves_the_registers_alone() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        gx.card = true;
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        // The game's own state: a triangle's, and a line width of its own.
+        let mut s = load_bp(0x22, 0x12_3456);
+        s.extend(triangle());
+        gx.write(&s, mem, &mut markers);
+        let before = (gx.cp, gx.bp, gx.xf.clone());
+        gx.write(&show(), mem, &mut markers);
+        // (The display copy's own registers were written by `show`.)
+        let mut expected = before.1;
+        for register in [0x49, 0x4A, 0x4B, 0x52] {
+            expected[register] = gx.bp[register];
+        }
+        assert!(gx.cp == before.0 && gx.bp == expected && gx.xf == before.2);
+        assert!(gx.copies.is_empty());
+
+        let frames = frames.lock().unwrap();
+        let frame = &frames[0];
+        let draws: Vec<&Draw> = frame.commands.iter().filter_map(|c| if let Command::Draw(d) = c { Some(d) } else { None }).collect();
+        let count = |topology| draws.iter().filter(|d| d.topology == topology).map(|d| d.index_count).sum::<u32>();
+        // Four fans of six spokes, a zigzag of eight segments, two see-through lines, two
+        // textured ones; five plain points and three textured; all as two triangles each.
+        assert_eq!(count(Topology::Lines), 6 * (4 * 6 + 8 + 2 + 2));
+        assert_eq!(count(Topology::Points), 6 * (5 + 3));
+        // The game's triangle, the plate and four squares, and the embossed rectangle.
+        assert_eq!(count(Topology::Triangles), 3 + 6 * 5 + 6);
+        let Some(Command::CopyToTexture(copy)) = frame.commands.iter().find(|c| matches!(c, Command::CopyToTexture(_))) else { panic!("no copy") };
+        assert_eq!((copy.format, copy.width, copy.height, copy.source), (4, 32, 32, Rect { x: 48, y: 64, width: 32, height: 32 }));
+        assert!(copy.filter.is_none());
+        // The textured draws sample the copy, and the embossed one has an emboss coordinate.
+        let textured: Vec<&&Draw> = draws.iter().filter(|d| d.textures[0].id == copy.id).collect();
+        assert_eq!(textured.len(), 4);
+        let emboss = draws.last().unwrap();
+        let xf = &frame.consts[emboss.blocks.xf_regs as usize..][..0x58];
+        assert_eq!((xf[0x3F], xf[0x41] >> 4 & 7), (2, 1));
+        // Line widths and point sizes reach the renderer in the pixel-side registers.
+        let widths: Vec<u32> = draws.iter().filter(|d| d.topology == Topology::Lines).map(|d| frame.consts[d.blocks.bp as usize + 0x22] & 0xFF).collect();
+        assert_eq!(widths, [6, 18, 36, 60, 12, 30, 48]);
+        assert!(matches!(frame.commands.last(), Some(Command::Present { .. })));
+        // The card's copy goes once the frame that used it is drawn.
+        assert_eq!(gx.frame.evictions, vec![copy.id]);
     }
 
     #[test]
     fn a_copy_over_another_copy_replaces_it() {
         let mem = Mem::new();
         let mut gx = CommandStream::new();
+        // (What is left of the first copy is not written to memory: see `copy_to_texture`.)
+        gx.copies_to_ram = CopiesToRam::Never;
         let frames = collect(&mut gx);
         let mut markers = Vec::new();
         let address = 0x0010_0000;
@@ -1790,7 +2274,7 @@ mod tests {
         let f = &frames[0];
         assert_eq!(f.vertices.len(), 6 * VERTEX_SIZE);
         assert!(matches!(&f.commands[0], Command::Draw(d) if d.index_count == 6));
-        assert!(matches!(f.commands[1], Command::Present { source: Rect { width: 640, height: 480, .. } }));
+        assert!(matches!(f.commands[1], Command::Present { source: Rect { width: 640, height: 480, .. }, .. }));
         assert!(matches!(f.commands[2], Command::Clear(c) if c.clear_color && c.clear_alpha && c.depth.is_none()));
     }
 

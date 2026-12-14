@@ -3,6 +3,7 @@
 //!
 //! Nothing here talks to a host graphics API; `sb4-render` draws the frames with Vulkan.
 
+pub mod card;
 pub mod frame;
 pub mod geometry;
 pub mod hash;

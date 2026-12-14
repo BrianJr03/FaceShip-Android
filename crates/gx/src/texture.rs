@@ -194,6 +194,58 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
     }
 }
 
+/// Encodes RGBA8 texels (row-major) as one level of a texture in `fmt`, in the tiled layout
+/// [`decode_level`] reads: the bytes a framebuffer copy leaves in memory, from what reading
+/// the copy back gives. For the formats copies are stored in (I4, I8, IA4, IA8, RGB565, RGB5A3
+/// and RGBA8); `None` for any other. Each channel goes to the nearest value its bits can hold,
+/// so texels [`decode_level`] made come back as the bytes they were made from. Intensity is the
+/// red channel. An RGB5A3 texel is opaque with five bits a channel when its alpha is nearest
+/// full, and has four bits a channel and three of alpha otherwise.
+pub fn encode_level(fmt: u32, width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(fmt, format::I4 | format::I8 | format::IA4 | format::IA8 | format::RGB565 | format::RGB5A3 | format::RGBA8) {
+        return None;
+    }
+    let (w, h) = (width as usize, height as usize);
+    if rgba.len() < w * h * 4 {
+        return None;
+    }
+    let (bw, bh, bytes) = block(fmt);
+    let (bw, bh, bytes) = (bw as usize, bh as usize, bytes as usize);
+    let blocks_x = w.div_ceil(bw);
+    let mut out = vec![0u8; blocks_x * h.div_ceil(bh) * bytes];
+    // `v` (0–255) in `bits` bits, to the nearest.
+    let to = |v: u8, bits: u32| -> u16 { ((u32::from(v) * ((1 << bits) - 1) + 127) / 255) as u16 };
+    for (n, blk) in out.chunks_exact_mut(bytes).enumerate() {
+        let (x0, y0) = ((n % blocks_x) * bw, (n / blocks_x) * bh);
+        for i in 0..bw * bh {
+            let (x, y) = (x0 + i % bw, y0 + i / bw);
+            if x >= w || y >= h {
+                continue;
+            }
+            let [r, g, b, a]: [u8; 4] = rgba[(y * w + x) * 4..][..4].try_into().unwrap();
+            match fmt {
+                format::I4 => blk[i / 2] |= (to(r, 4) as u8) << if i % 2 == 0 { 4 } else { 0 },
+                format::I8 => blk[i] = r,
+                format::IA4 => blk[i] = (to(a, 4) as u8) << 4 | to(r, 4) as u8,
+                format::IA8 => blk[2 * i..2 * i + 2].copy_from_slice(&[a, r]),
+                format::RGB565 => blk[2 * i..2 * i + 2].copy_from_slice(&(to(r, 5) << 11 | to(g, 6) << 5 | to(b, 5)).to_be_bytes()),
+                format::RGB5A3 => {
+                    let v = match to(a, 3) {
+                        7 => 0x8000 | to(r, 5) << 10 | to(g, 5) << 5 | to(b, 5),
+                        alpha => alpha << 12 | to(r, 4) << 8 | to(g, 4) << 4 | to(b, 4),
+                    };
+                    blk[2 * i..2 * i + 2].copy_from_slice(&v.to_be_bytes());
+                }
+                _ => {
+                    blk[2 * i..2 * i + 2].copy_from_slice(&[a, r]);
+                    blk[32 + 2 * i..32 + 2 * i + 2].copy_from_slice(&[g, b]);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// How far a mip level's average colour or alpha (0–255) may be from the largest level's and the
 /// level still count as a smaller copy of it. Shrinking keeps the average, whatever the filter: of
 /// the game's textures, plain ones stay within 8 and painted ones go past 12.
@@ -407,6 +459,45 @@ mod tests {
         decode_level(format::I8, 16, 4, &src, &[], 0, &mut out);
         assert_eq!(out[0], 10);
         assert_eq!(out[(16 + 9) * 4], 20);
+    }
+
+    #[test]
+    fn copies_written_to_memory_read_back_as_they_were() {
+        use crate::frame::copy_format as c;
+        // An odd size, so that the last blocks of every layout are part empty.
+        let (w, h) = (13u32, 6u32);
+        for copy in [c::R4, c::R8, c::RA4, c::RA8, c::RGB565, c::RGB5A3, c::RGBA8, c::A8, c::G8, c::RG8, c::GB8] {
+            let fmt = copy_texture_format(copy).unwrap();
+            // Bytes of every kind, as some texture in memory has them...
+            let size = level_size(fmt, w, h) as usize;
+            let mut stored: Vec<u8> = (0..size).map(|i| (i * 37 + 11) as u8).collect();
+            if fmt == format::RGB5A3 {
+                // But for RGB5A3 with three bits of alpha all set, which reads as opaque: a copy
+                // stores an opaque pixel in the form that has five bits a channel.
+                stored.chunks_exact_mut(2).filter(|texel| texel[0] & 0xF0 == 0x70).for_each(|texel| texel[0] |= 0x80);
+            }
+            // ...read as a texture, and that written back: the same texels again.
+            let mut texels = Vec::new();
+            decode_level(fmt, w, h, &stored, &[], 0, &mut texels);
+            let written = encode_level(fmt, w, h, &texels).unwrap();
+            assert_eq!(written.len(), size, "format {fmt:x}");
+            let mut again = Vec::new();
+            decode_level(fmt, w, h, &written, &[], 0, &mut again);
+            assert_eq!(again, texels, "format {fmt:x}");
+        }
+        // Where every byte is a texel, the bytes themselves come back.
+        let stored: Vec<u8> = (0..64).map(|i| i * 4 + 1).collect();
+        let mut texels = Vec::new();
+        decode_level(format::IA8, 8, 4, &stored, &[], 0, &mut texels);
+        assert_eq!(encode_level(format::IA8, 8, 4, &texels).unwrap(), stored);
+        // A value between two a format can hold goes to the nearer: 0x7F is nearer 0x77 than 0x88.
+        assert_eq!(encode_level(format::I4, 2, 1, &[0x7F, 0, 0, 0, 0x80, 0, 0, 0]).unwrap()[0], 0x78);
+        // RGB5A3 keeps full alpha in its opaque form, with five bits a channel.
+        assert_eq!(encode_level(format::RGB5A3, 1, 1, &[255, 0, 132, 250]).unwrap()[..2], [0xFC, 0x10]);
+        assert_eq!(encode_level(format::RGB5A3, 1, 1, &[255, 0, 136, 109]).unwrap()[..2], [0x3F, 0x08]);
+        // Not what a copy is stored in.
+        assert!(encode_level(format::CMPR, 8, 8, &[0; 256]).is_none());
+        assert!(encode_level(format::I8, 8, 8, &[0; 16]).is_none());
     }
 
     #[test]
