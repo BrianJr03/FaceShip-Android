@@ -186,7 +186,10 @@ port widens the game by changing that one number rather than every projection:
   - The camera's movement between the two frames comes first: each draw that is alone of its
     kind in both frames gives the movement that would take it from one to the other if it stood
     still in the world, and the one shared by the most things (each matrix counted once,
-    however many draws use it) is the camera's.
+    however many draws use it) is the camera's. Where little stands still, more things may drift
+    side by side; a sky, which is drawn around the camera wherever it goes, shows just how the
+    camera turned, and what turned exactly so is asked first (`View::shown_by_the_sky`). Without
+    that, things that came into view started far off and swept across the picture for a frame.
   - Draws are matched by source (display list, or for immediate draws their index count), state,
     primitive type and first texture; several instances of one source pair with their mutual
     nearest neighbour by position once the camera's movement is taken out. So what stands still

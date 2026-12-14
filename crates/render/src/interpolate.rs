@@ -84,6 +84,11 @@ const REACH: f32 = 50.0;
 const CAMERA_SAMPLES: usize = 512;
 const CAMERA_MIN_AGREEING: usize = 3;
 
+/// How near the camera's own place (in game units) a sky is drawn that goes wherever it goes, and
+/// how near its turn (in each number of the rotation) the camera's is taken to be.
+const SKY_REACH: f32 = 1.0;
+const SKY_TURN: f64 = 5e-5;
+
 /// Other movements kept beside the camera's, those most of the scene's things share.
 const OTHER_MOTIONS: usize = 4;
 
@@ -567,6 +572,10 @@ struct View {
     after: [u32; 7],
 }
 
+/// A draw alone of its kind in both frames: how it moved, the projection in each, and its position
+/// matrix in each, as bits.
+type Sample = (Motion, [u32; 7], [u32; 7], [[[u32; 4]; 3]; 2]);
+
 impl View {
     /// Works the movement out from draws that are alone of their kind in both frames (so there
     /// is no doubt which is which): the movement most of the things seen agree on is the
@@ -610,10 +619,48 @@ impl View {
         }
         // (A stable sort: of as many votes, the first.)
         found.sort_by_key(|(votes, _)| std::cmp::Reverse(*votes));
-        let &((_, draws), &(motion, before, after, _)) = found.first()?;
-        let others = found[1..].iter().filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after));
+        let &((_, draws), most) = found.first()?;
+        // Where little stands still, in space above all, more things may drift side by side than
+        // stand still. The sky tells the two apart.
+        let shown = Self::shown_by_the_sky(&samples);
+        if shown.is_none() && draws < CAMERA_MIN_AGREEING {
+            return None;
+        }
+        let &(motion, before, after, _) = shown.unwrap_or(most);
+        let others = found.iter().filter(|(votes, s)| votes.1 >= CAMERA_MIN_AGREEING && (s.1, s.2) == (before, after) && !s.0.agrees(&motion));
         let others = others.map(|(_, s)| s.0).take(OTHER_MOTIONS).collect();
-        (draws >= CAMERA_MIN_AGREEING).then_some(View { motion, others, before, after })
+        Some(View { motion, others, before, after })
+    }
+
+    /// The camera's movement as the sky gives it away. A sky is drawn around the camera, wherever
+    /// that goes, so all it shows is how the camera turned, but that exactly: what turned just
+    /// so, and is not around the camera itself, stands still in the world. (A sky may also turn
+    /// by itself: then nothing turns with it, and this finds nothing.)
+    fn shown_by_the_sky(samples: &[Sample]) -> Option<&Sample> {
+        let around_camera = |s: &Sample| s.3.iter().all(|m| m.iter().all(|row| f32::from_bits(row[3]).abs() < SKY_REACH));
+        let same_turn = |a: &Motion, b: &Motion| (0..3).all(|r| (0..3).all(|c| (a.0[r][c] - b.0[r][c]).abs() < SKY_TURN));
+        let mut skies: Vec<&Sample> = samples.iter().filter(|s| around_camera(s)).collect();
+        // Things held before the camera (a wipe, a glare) are around it too and never turn: they
+        // say nothing while a sky does.
+        if skies.iter().any(|s| !same_turn(&s.0, &Motion::STILL)) {
+            skies.retain(|s| !same_turn(&s.0, &Motion::STILL));
+        }
+        let still: Vec<&Sample> = samples.iter().filter(|s| !around_camera(s) && skies.iter().any(|sky| sky.2 == s.2 && same_turn(&sky.0, &s.0))).collect();
+        // What turns so may still slide along. The world is many things, of a few parts each:
+        // neither one thing of many parts (a character) nor some of one part (coins) is.
+        let votes = |s: &Sample| {
+            let agreeing = still.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
+            let things = agreeing.clone().map(|t| t.3).collect::<HashSet<_>>().len();
+            things + agreeing.count().min(3 * things)
+        };
+        let mut best: Option<(usize, &Sample)> = None;
+        for s in &still {
+            let votes = votes(s);
+            if best.is_none_or(|(most, _)| votes > most) {
+                best = Some((votes, s));
+            }
+        }
+        best.map(|(_, s)| s)
     }
 }
 
@@ -1293,6 +1340,51 @@ mod tests {
         // Half way, the camera is at 60, so the spark is 40 to the side and not 100 - 120.
         let spark = *places_at(&p, &a, &b, 0.5).last().unwrap();
         assert!(near(spark, [40.0, 0.0, -300.0]), "{spark:?}");
+    }
+
+    #[test]
+    fn the_sky_tells_the_camera_from_things_that_drift() {
+        // One rock of one part stands still, two ships of three parts each drift side by side:
+        // more things and more draws go the ships' way. The sky is where the camera is.
+        let scene = |camera_at: [f32; 2], turn: f32, drift: f32, rail: bool| {
+            let view = camera(camera_at[0], camera_at[1], turn);
+            let mut things = vec![(0x1000, 1, camera_at), (0x2000, 1, [500.0, -900.0])];
+            things.extend((0..3).map(|part| (0x3000 + part, 1, [drift, -2000.0])));
+            things.extend((0..3).map(|part| (0x4000 + part, 1, [drift + 700.0, -2500.0])));
+            if rail {
+                things.push((0x5000, 1, [-300.0, -1500.0]));
+            }
+            seen(&view, &things)
+        };
+        // The ships turn a little on their way.
+        let spun = |mut f: Frame, by: f32| {
+            let (s, c) = by.sin_cos();
+            for command in f.commands.iter().skip(2).take(6) {
+                let Command::Draw(d) = command else { unreachable!() };
+                let at = d.blocks.matrices as usize;
+                for r in 0..3 {
+                    let m: [f32; 3] = std::array::from_fn(|k| f32::from_bits(f.consts[at + r * 4 + k]));
+                    let turned = [m[0] * c + m[2] * s, m[1], m[2] * c - m[0] * s];
+                    for (k, v) in turned.iter().enumerate() {
+                        f.consts[at + r * 4 + k] = v.to_bits();
+                    }
+                }
+            }
+            f
+        };
+        let a = scene([0.0, 0.0], 0.0, 0.0, false);
+        let b = spun(scene([200.0, -60.0], 0.05, 900.0, true), 0.02);
+        let p = Pairing::new(&a, &b, None);
+        let expected = Motion::between(&camera(0.0, 0.0, 0.0), &camera(200.0, -60.0, 0.05)).unwrap();
+        assert!(p.camera.unwrap().agrees(&expected), "{:?}", p.camera);
+        // So the rail that comes into view starts where it would have been seen, at its place.
+        let rail = *places_at(&p, &a, &b, 0.0).last().unwrap();
+        assert!(near(rail, [-300.0, 0.0, -1500.0]), "{rail:?}");
+        // With the camera turning about its own place, the sky and the world move as one.
+        let b = spun(scene([0.0, 0.0], 0.05, 900.0, false), 0.02);
+        let p = Pairing::new(&a, &b, None);
+        let expected = Motion::between(&camera(0.0, 0.0, 0.0), &camera(0.0, 0.0, 0.05)).unwrap();
+        assert!(p.camera.unwrap().agrees(&expected), "{:?}", p.camera);
     }
 
     #[test]
