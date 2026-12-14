@@ -167,7 +167,7 @@ impl State {
         pair(ui, cx, rows, "Follow", settings.follow.label(), color::TEXT);
         let follow = match settings.follow {
             UpdateFollow::Releases => "Only numbered releases are offered.",
-            UpdateFollow::EveryChange => "Every change to the project's main branch is offered, as soon as it lands.",
+            UpdateFollow::Nightly => "The newest work is offered as soon as it lands, before it is in a release.",
         };
         wrapped(ui, cx, rows, follow, color::DIM);
         wrapped(ui, cx, rows, "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist.", color::FAINT);

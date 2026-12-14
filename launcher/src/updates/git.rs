@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(git_in(&f.clone, &["rev-parse", "HEAD"]), head, "looking changes nothing");
         assert_eq!(std::fs::read_to_string(f.clone.join("file.txt")).unwrap().replace("\r\n", "\n"), "one\n");
         // Following every change finds the newest commit and the words of those after this copy's.
-        match check(&f.git(), Follow::EveryChange).unwrap().found {
+        match check(&f.git(), Follow::Nightly).unwrap().found {
             Found::Change { subjects, more, .. } => assert_eq!((subjects, more), (vec!["third".to_string(), "second".to_string()], 0)),
             other => panic!("{other:?}"),
         }
@@ -655,12 +655,12 @@ mod tests {
         f.push();
         git_in(&f.clone, &["pull", "--quiet", "--ff-only"]);
         assert_eq!(check(&f.git(), Follow::Releases).unwrap().found, Found::UpToDate);
-        assert_eq!(check(&f.git(), Follow::EveryChange).unwrap().found, Found::UpToDate);
+        assert_eq!(check(&f.git(), Follow::Nightly).unwrap().found, Found::UpToDate);
         // A change after the release: still up to date by releases, behind by every change.
         f.commit("later", "x\n");
         f.push();
         assert_eq!(check(&f.git(), Follow::Releases).unwrap().found, Found::UpToDate);
-        assert!(matches!(check(&f.git(), Follow::EveryChange).unwrap().found, Found::Change { .. }));
+        assert!(matches!(check(&f.git(), Follow::Nightly).unwrap().found, Found::Change { .. }));
     }
 
     #[test]
@@ -670,7 +670,7 @@ mod tests {
             f.commit(&format!("change {n}"), &format!("{n}\n"));
         }
         f.push();
-        match check(&f.git(), Follow::EveryChange).unwrap().found {
+        match check(&f.git(), Follow::Nightly).unwrap().found {
             Found::Change { subjects, more, .. } => assert_eq!((subjects.len(), more), (8, 3)),
             other => panic!("{other:?}"),
         }

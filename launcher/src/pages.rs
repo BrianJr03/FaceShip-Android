@@ -253,7 +253,13 @@ impl State {
                 cx.sfx(Sfx::Back);
             }
         }
-        match self.screen_menu(ui, cx, l, "home_menu", &items, nav) {
+        let picked = self.screen_menu(ui, cx, l, "home_menu", &items, nav);
+        // No page follows Home's cursor, so it goes with the bar: Back does not quit from a Quit
+        // the pointer has left. Nor from one it only rests on: Back goes there first.
+        if let Some(on) = widgets::menu_bar(ui.ctx(), Id::new("home_menu")).filter(|&on| on != QUIT) {
+            *self.cursor() = on;
+        }
+        match picked {
             Some(0) => self.want_play = true,
             Some(1) => self.go(Screen::Files, cx.time),
             Some(2) => self.go(Screen::Settings, cx.time),
@@ -390,8 +396,11 @@ impl State {
             Some(BACK) => self.go(Screen::Home, cx.time),
             _ => {}
         }
-        let lit = targets.get(*self.cursor()).copied();
-        // On the save's own menu items the save comes first in the window.
+        // The path of the item the bar is on is marked in the window.
+        let bar = widgets::menu_bar(ui.ctx(), Id::new("files_menu"));
+        let lit = targets.get(bar.unwrap_or(*self.cursor())).copied();
+        // On the save's own menu items the save comes first in the window: once they are chosen,
+        // or the keys are on them, not as the pointer passes over them on its way there.
         let save_first = matches!(*self.cursor(), IMPORT | OPTIONS);
 
         let s = cx.s;
@@ -581,7 +590,7 @@ impl State {
             nav,
             settings::Screen {
                 tabs: &Tab::ALL,
-                quit: false,
+                in_game: false,
                 tab: &mut self.tab,
                 cursor: &mut self.cursors[cursor],
                 focus: &mut self.focus,
