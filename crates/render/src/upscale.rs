@@ -21,7 +21,7 @@
 //! NVIDIA Streamline ([`kits::dlss`]). Besides the kits, the development aid [`Backend::Stretch`]
 //! (`SB4_UPSCALER=stretch`) only stretches the picture, to try the rest of the way without one.
 
-use crate::gpu::{Allocator, Gpu, Image, barrier};
+use crate::gpu::{Allocator, Gpu, Image, barrier, barriers};
 use crate::kits::{self, dlss, ffx, xess};
 use ash::vk;
 use std::path::Path;
@@ -89,6 +89,13 @@ impl Backend {
         if let Backend::Dlss(dlss) = self {
             dlss.shut_down();
         }
+    }
+
+    /// The kit's work keeps the card busy for longer than the render thread takes for a picture
+    /// (500 to 650 µs at 1920×1080, against 170 to 260): see the wait for the frame before in
+    /// `Renderer::render_pass_now`.
+    pub(crate) fn holds_the_card(&self) -> bool {
+        matches!(self, Backend::Xess(_) | Backend::Dlss(_))
     }
 
     /// The kit is given an exposure (1): FSR says each picture it has none, and DLSS would
@@ -479,15 +486,20 @@ impl Upscale {
             vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
         );
         let [in_color, in_depth, in_motion, in_reactive] = inputs;
-        // The render target's images, to be copied from.
-        barrier(d, cmd, depth.image, depth_aspect, depth_attachment, src_read);
-        for image in motion.images() {
-            barrier(d, cmd, image.image, color, attachment, src_read);
-        }
-        for image in [in_color, in_motion, in_reactive] {
-            barrier(d, cmd, image.image, color, none, dst_write);
-        }
-        barrier(d, cmd, in_depth.image, depth_aspect, none, dst_write);
+        // The render target's images, to be copied from, and the inputs, to be copied into.
+        barriers(
+            d,
+            cmd,
+            &[
+                (depth.image, depth_aspect, depth_attachment, src_read),
+                (motion.motion.image, color, attachment, src_read),
+                (motion.reactive.image, color, attachment, src_read),
+                (in_color.image, color, none, dst_write),
+                (in_motion.image, color, none, dst_write),
+                (in_reactive.image, color, none, dst_write),
+                (in_depth.image, depth_aspect, none, dst_write),
+            ],
+        );
         let region = |aspect| {
             let layers = vk::ImageSubresourceLayers::default().aspect_mask(aspect).layer_count(1);
             vk::ImageCopy::default()
@@ -516,10 +528,15 @@ impl Upscale {
         unsafe { d.cmd_copy_image(cmd, depth.image, src_read.0, in_depth.image, dst_write.0, &[region(depth_aspect)]) };
         copy(motion.motion.image, MOTION_FORMAT, in_motion);
         copy(motion.reactive.image, REACTIVE_FORMAT, in_reactive);
-        barrier(d, cmd, depth.image, depth_aspect, src_read, depth_attachment);
-        for image in motion.images() {
-            barrier(d, cmd, image.image, color, src_read, attachment);
-        }
+        barriers(
+            d,
+            cmd,
+            &[
+                (depth.image, depth_aspect, src_read, depth_attachment),
+                (motion.motion.image, color, src_read, attachment),
+                (motion.reactive.image, color, src_read, attachment),
+            ],
+        );
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(color).layer_count(1);
         let corner = |e: vk::Extent2D| vk::Offset3D { x: e.width as i32, y: e.height as i32, z: 1 };
         let stretch = |from: &Image, from_size: vk::Extent2D, filter: vk::Filter| {
@@ -535,15 +552,20 @@ impl Upscale {
         let ran = if self.uses_kit() { self.run_kit(d, cmd, inputs, output, job, dst_write, shown) } else { Err(String::new()) };
         match ran {
             Ok(()) => {
-                for image in [in_motion, in_reactive] {
-                    barrier(d, cmd, image.image, color, Self::KIT_READ, src_read);
-                }
+                // (The motion inputs ready to be copied from, for `motion_inputs`.)
+                let made = self.kit_output.as_ref().unwrap_or(output);
+                barriers(
+                    d,
+                    cmd,
+                    &[
+                        (in_motion.image, color, Self::KIT_READ, src_read),
+                        (in_reactive.image, color, Self::KIT_READ, src_read),
+                        (made.image, color, Self::KIT_WRITE, src_read),
+                    ],
+                );
                 if let Some(kit_output) = &self.kit_output {
                     // Into the output's format, at its size.
-                    barrier(d, cmd, kit_output.image, color, Self::KIT_WRITE, src_read);
                     stretch(kit_output, job.output, vk::Filter::NEAREST);
-                } else {
-                    barrier(d, cmd, output.image, color, Self::KIT_WRITE, src_read);
                 }
             }
             Err(e) => {
@@ -591,11 +613,17 @@ impl Upscale {
         let color = vk::ImageAspectFlags::COLOR;
         let [in_color, in_depth, in_motion, in_reactive] = inputs;
         let target = self.kit_output.as_ref().unwrap_or(output);
-        for image in [in_color, in_motion, in_reactive] {
-            barrier(d, cmd, image.image, color, dst_write, Self::KIT_READ);
-        }
-        barrier(d, cmd, in_depth.image, vk::ImageAspectFlags::DEPTH, dst_write, Self::KIT_READ);
-        barrier(d, cmd, target.image, color, shown, Self::KIT_WRITE);
+        barriers(
+            d,
+            cmd,
+            &[
+                (in_color.image, color, dst_write, Self::KIT_READ),
+                (in_motion.image, color, dst_write, Self::KIT_READ),
+                (in_reactive.image, color, dst_write, Self::KIT_READ),
+                (in_depth.image, vk::ImageAspectFlags::DEPTH, dst_write, Self::KIT_READ),
+                (target.image, color, shown, Self::KIT_WRITE),
+            ],
+        );
         // The exposure, 1, set once.
         if let (Some(exposure), false) = (&self.exposure, self.exposure_set.get()) {
             let undefined = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);

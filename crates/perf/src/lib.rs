@@ -50,9 +50,10 @@ pub fn logging() -> bool {
     LOGGING.load(Ordering::Relaxed)
 }
 
-/// Whether what the game thread measures is used by anything: the overlay or the frame log.
+/// Whether what the game thread measures is used by anything: the full overlay (the frame
+/// counter alone shows only the frames drawn) or the frame log.
 pub fn measuring() -> bool {
-    enabled() || logging()
+    mode() == DEV || logging()
 }
 
 /// One hand-over of a frame by the game thread, for the frame log.

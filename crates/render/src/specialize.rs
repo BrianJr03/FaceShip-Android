@@ -19,9 +19,13 @@
 //! pipeline (the shader as it is, which needs no constants) until its own is ready; a few
 //! background threads compile them, those wanted most first, and the pipeline cache is kept on
 //! disk between runs. While the game runs those threads share nothing with the one that draws
-//! but the device: each compiles into a pipeline cache of its own, and the caches are put
-//! together and written out only as the game ends, because a driver may hold a cache for as long
-//! as a compilation or a copy of its data takes, and whoever else needs it then stands still. The generic ones take longest of all, and a draw cannot do without its
+//! but the device: they compile into a pipeline cache of their own, which is put together with
+//! the drawing thread's and written out only as the game ends, because a driver may hold a cache
+//! for as long as a compilation or a copy of its data takes, and whoever else needs it then
+//! stands still. They share theirs: every cache is given all that was saved, and one for each
+//! thread took that many times the file's size in memory, and as long to read (with a file of
+//! 124 MB, 1.3 GB and 0.18 s; shared, compiling with nothing in the driver's cache went no slower
+//! on NVIDIA's, measured). The generic ones take longest of all, and a draw cannot do without its
 //! own, so those for the kinds of draw the game makes are made ahead of time
 //! (`renderer::KINDS`).
 
@@ -149,15 +153,13 @@ impl Pool {
         std::thread::available_parallelism().map_or(SPECIALISING, |n| (n.get() / 2).clamp(SPECIALISING, 8))
     }
 
-    /// Starts a thread for each of `caches`, making pipelines with `build` into it.
-    pub fn new(caches: &[vk::PipelineCache], build: impl Fn(&Job, vk::PipelineCache) -> Result<vk::Pipeline, String> + Send + Sync + 'static) -> Pool {
+    /// Starts `threads` threads, making pipelines with `build` into `cache`, which they share.
+    pub fn new(threads: usize, cache: vk::PipelineCache, build: impl Fn(&Job, vk::PipelineCache) -> Result<vk::Pipeline, String> + Send + Sync + 'static) -> Pool {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), specialising: 0, stop: false }), wake: Condvar::new() });
         let (send, done) = std::sync::mpsc::channel();
         let build = Arc::new(build);
-        let threads = caches
-            .iter()
-            .enumerate()
-            .filter_map(|(n, &cache)| {
+        let threads = (0..threads)
+            .filter_map(|n| {
                 let (shared, send, build) = (shared.clone(), send.clone(), build.clone());
                 std::thread::Builder::new().name(format!("pipelines {n}")).spawn(move || work(&shared, &send, &|job| build(job, cache))).ok()
             })
@@ -243,53 +245,107 @@ impl Drop for Pool {
     }
 }
 
-/// FNV-1a over bytes: identifies the shader a cache was made for, and guards its contents.
+/// FNV-1a over bytes: identifies the shader a cache was made for (and guarded a version 1 file's
+/// contents).
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3))
 }
 
+/// Guards a version 2 file's contents: four independent lanes, 32 bytes a step, which checks a
+/// cache of a hundred megabytes in milliseconds (FNV-1a, a byte at a time, took a tenth of a
+/// second at each start and again at each exit). Its own, so that no other change moves it.
+fn guard(bytes: &[u8]) -> u64 {
+    const M: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut lanes = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0, 0x082E_FA98_EC4E_6C89];
+    let mut blocks = bytes.chunks_exact(32);
+    for b in &mut blocks {
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            let v = u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap());
+            *lane = (*lane ^ v).wrapping_mul(M).rotate_left(29);
+        }
+    }
+    let mut h = (bytes.len() as u64).wrapping_mul(M);
+    for lane in lanes {
+        h = (h.rotate_left(17) ^ lane).wrapping_mul(M);
+    }
+    for &b in blocks.remainder() {
+        h = (h.rotate_left(8) ^ u64::from(b)).wrapping_mul(M);
+    }
+    h ^ (h >> 31)
+}
+
 const CACHE_MAGIC: &[u8; 4] = b"SB4P";
-const CACHE_VERSION: u32 = 1;
+/// 1: contents guarded by FNV-1a (still read); 2: by `guard`.
+const CACHE_VERSION: u32 = 2;
 /// Magic, version, shader hash, data hash, data length.
 const CACHE_HEADER: usize = 4 + 4 + 8 + 8 + 8;
 
+/// A pipeline cache as saved: the file's bytes, of which the data follow the header.
+#[derive(Default)]
+pub struct Saved {
+    bytes: Vec<u8>,
+    /// The data's length and `guard`, when it is a version 2 file: data the same as this need
+    /// not be written again.
+    pub guarded: Option<(usize, u64)>,
+}
+
+impl Saved {
+    /// The data for the driver: empty when there was none, or none fit to use.
+    pub fn data(&self) -> &[u8] {
+        self.bytes.get(CACHE_HEADER..).unwrap_or_default()
+    }
+}
+
+/// Whether `data` is what a file read with `guarded` (see [`Saved::guarded`]) held, so that
+/// writing it again would change nothing.
+pub fn unchanged(guarded: Option<(usize, u64)>, data: &[u8]) -> bool {
+    guarded.is_some_and(|(len, hash)| data.len() == len && guard(data) == hash)
+}
+
 /// The pipeline cache saved at `path` for this device (`id`: see `Gpu::cache_id`) and this shader,
 /// or nothing when there is none, it is for another device or shader, or it is damaged.
-pub fn load_cache(path: &Path, id: &[u8; 24], shader: &[u8]) -> Vec<u8> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+pub fn load_cache(path: &Path, id: &[u8; 24], shader: &[u8]) -> Saved {
+    let Ok(bytes) = std::fs::read(path) else { return Saved::default() };
     let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-    let valid = bytes.len() >= CACHE_HEADER
-        && &bytes[..4] == CACHE_MAGIC
-        && bytes[4..8] == CACHE_VERSION.to_le_bytes()
-        && word(8) == fnv(shader)
-        && word(24) == (bytes.len() - CACHE_HEADER) as u64
-        && word(16) == fnv(&bytes[CACHE_HEADER..]);
+    let header = bytes.len() >= CACHE_HEADER && &bytes[..4] == CACHE_MAGIC && word(8) == fnv(shader) && word(24) == (bytes.len() - CACHE_HEADER) as u64;
+    let version = if header { u32::from_le_bytes(bytes[4..8].try_into().unwrap()) } else { 0 };
     let data = &bytes[CACHE_HEADER.min(bytes.len())..];
     // The Vulkan header: its length, version 1, then the vendor, device and cache identifiers.
     let device = data.len() >= 32
         && u32::from_le_bytes(data[..4].try_into().unwrap()) >= 32
         && data[4..8] == 1u32.to_le_bytes()
         && data[8..32] == id[..];
-    if valid && device { data.to_vec() } else { Vec::new() }
+    if !device {
+        return Saved::default();
+    }
+    let guarded = match version {
+        1 if word(16) == fnv(data) => None,
+        2 if word(16) == guard(data) => Some((data.len(), word(16))),
+        _ => return Saved::default(),
+    };
+    Saved { bytes, guarded }
 }
 
 /// Writes the pipeline cache `data` to `path` in one piece: a damaged file never replaces a good one.
 pub fn save_cache(path: &Path, shader: &[u8], data: &[u8]) -> std::io::Result<()> {
-    let mut bytes = Vec::with_capacity(CACHE_HEADER + data.len());
-    bytes.extend_from_slice(CACHE_MAGIC);
-    bytes.extend_from_slice(&CACHE_VERSION.to_le_bytes());
-    bytes.extend_from_slice(&fnv(shader).to_le_bytes());
-    bytes.extend_from_slice(&fnv(data).to_le_bytes());
-    bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(data);
+    use std::io::Write;
+    let mut header = Vec::with_capacity(CACHE_HEADER);
+    header.extend_from_slice(CACHE_MAGIC);
+    header.extend_from_slice(&CACHE_VERSION.to_le_bytes());
+    header.extend_from_slice(&fnv(shader).to_le_bytes());
+    header.extend_from_slice(&guard(data).to_le_bytes());
+    header.extend_from_slice(&(data.len() as u64).to_le_bytes());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     // Another run may be writing its own at the same time: each has a file of its own to write first.
     let mut temporary: PathBuf = path.into();
     temporary.set_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temporary, &bytes)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
+    let written = std::fs::File::create(&temporary).and_then(|mut file| {
+        file.write_all(&header)?;
+        file.write_all(data)
+    });
+    written.and_then(|()| std::fs::rename(&temporary, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })
 }
@@ -382,18 +438,55 @@ mod tests {
         data[4..8].copy_from_slice(&1u32.to_le_bytes());
         data[8..32].copy_from_slice(&id);
         save_cache(&path, b"shader", &data).unwrap();
-        assert_eq!(load_cache(&path, &id, b"shader"), data);
-        assert!(load_cache(&path, &id, b"another shader").is_empty());
+        let saved = load_cache(&path, &id, b"shader");
+        assert_eq!(saved.data(), data);
+        // The same data again need not be written; other data must.
+        assert!(unchanged(saved.guarded, &data));
+        let mut more = data.clone();
+        more[40] ^= 1;
+        assert!(!unchanged(saved.guarded, &more));
+        assert!(!unchanged(saved.guarded, &data[..63]));
+        assert!(load_cache(&path, &id, b"another shader").data().is_empty());
         let mut other = id;
         other[20] = 0;
-        assert!(load_cache(&path, &other, b"shader").is_empty());
+        assert!(load_cache(&path, &other, b"shader").data().is_empty());
         let mut bytes = std::fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         std::fs::write(&path, &bytes).unwrap();
-        assert!(load_cache(&path, &id, b"shader").is_empty());
+        assert!(load_cache(&path, &id, b"shader").data().is_empty());
         std::fs::write(&path, b"junk").unwrap();
-        assert!(load_cache(&path, &id, b"shader").is_empty());
-        assert!(load_cache(&dir.join("missing.bin"), &id, b"shader").is_empty());
+        assert!(load_cache(&path, &id, b"shader").data().is_empty());
+        assert!(load_cache(&dir.join("missing.bin"), &id, b"shader").data().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file written before the faster guard (version 1, FNV-1a) is still read, and is written
+    /// again (as version 2) however little changed.
+    #[test]
+    fn a_version_1_cache_is_still_read() {
+        let dir = std::env::temp_dir().join(format!("sb4-cache-v1-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pipelines.bin");
+        let id = [3u8; 24];
+        let mut data = vec![5u8; 80];
+        data[..4].copy_from_slice(&32u32.to_le_bytes());
+        data[4..8].copy_from_slice(&1u32.to_le_bytes());
+        data[8..32].copy_from_slice(&id);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(CACHE_MAGIC);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&fnv(b"shader").to_le_bytes());
+        bytes.extend_from_slice(&fnv(&data).to_le_bytes());
+        bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&data);
+        std::fs::write(&path, &bytes).unwrap();
+        let saved = load_cache(&path, &id, b"shader");
+        assert_eq!(saved.data(), data);
+        assert!(!unchanged(saved.guarded, &data));
+        // Version 1's guard does not pass for version 2, nor the other way round.
+        bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(load_cache(&path, &id, b"shader").data().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

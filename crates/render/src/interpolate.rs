@@ -922,6 +922,21 @@ impl Pairing {
         }
     }
 
+    /// As [`Pairing::fill`], for the picture shown before, whose blocks only its motion vectors
+    /// read: of those, the position matrices and the projection (`clip_position_before` in the
+    /// shader). Its normal and light blocks are not worked out, and their words are left as
+    /// they were.
+    pub fn fill_for_motion(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
+        let mut rest = out;
+        for job in &self.jobs {
+            let (here, after) = rest.split_at_mut(job.len());
+            if matches!(job.kind, Kind::Matrices | Kind::XfRegs) {
+                job.fill(a, b, &self.undone, t, here);
+            }
+            rest = after;
+        }
+    }
+
     /// How many matched draws are, in view, too far from where they were to have moved there.
     fn far_moves(&self, a: &Frame, b: &Frame, match_of: &[Option<usize>]) -> usize {
         match_of
@@ -962,7 +977,8 @@ impl Pairing {
 /// share `t` of the way from `before` (`None`: as the game made it), and with motion vectors, a
 /// share `shown` of the way, where the picture shown before it was. The blended blocks are
 /// written straight into the GPU's memory: the picture's own first, then those of the picture
-/// shown before (whose blocks [`Between::shown_blocks`] gives).
+/// shown before (whose blocks [`Between::shown_blocks`] gives; of those only the ones its
+/// motion vectors read, see [`Pairing::fill_for_motion`]).
 pub struct Between<'a> {
     pub pairing: &'a Pairing,
     pub before: &'a Frame,
@@ -990,7 +1006,7 @@ impl crate::renderer::Blend for Between<'_> {
             self.pairing.fill(self.before, self.current, t, now);
         }
         if let Some(t) = self.shown {
-            self.pairing.fill(self.before, self.current, t, shown);
+            self.pairing.fill_for_motion(self.before, self.current, t, shown);
         }
     }
 
@@ -1077,16 +1093,11 @@ impl Job {
             }
         };
         match self.kind {
-            // Whole rows at a time: thousands of matrices are blended for every picture shown.
-            // The rows kept are the later frame's.
+            // Thousands of matrices are blended for every picture shown: the whole block at once
+            // (see `blend_matrices`). The rows kept are the later frame's.
             Kind::Matrices => {
-                for r in 0..MATRIX_WORDS / 4 {
-                    let words = 4 * r..4 * r + 4;
-                    if self.keep_rows >> r & 1 == 0 {
-                        mix_words(out, words);
-                    } else {
-                        out[words.clone()].copy_from_slice(&y[words]);
-                    }
+                if let (Ok(out), Ok(x), Ok(y)) = (out.try_into(), x.try_into(), y.try_into()) {
+                    blend_matrices(out, x, y, self.keep_rows, t);
                 }
             }
             Kind::Normals => mix_words(out, 0..NORMAL_WORDS),
@@ -1112,6 +1123,23 @@ fn undo(back: &Motion, matrices: &[u32], out: &mut Vec<u32>) {
             }
         }
     }
+}
+
+/// A matrix block blended by `t`, the rows set in `keep` taken from `y` as they are: the whole
+/// block worked out in a buffer of its own, several words at a time (the same arithmetic as
+/// [`mix`], word for word), then written out once, in order.
+fn blend_matrices(out: &mut [u32; MATRIX_WORDS], x: &[u32; MATRIX_WORDS], y: &[u32; MATRIX_WORDS], keep: u64, t: f32) {
+    let mut mixed = [0u32; MATRIX_WORDS];
+    for ((m, &x), &y) in mixed.iter_mut().zip(x).zip(y) {
+        *m = mix(x, y, t);
+    }
+    let mut rows = keep;
+    while rows != 0 {
+        let r = rows.trailing_zeros() as usize;
+        mixed[4 * r..4 * r + 4].copy_from_slice(&y[4 * r..4 * r + 4]);
+        rows &= rows - 1;
+    }
+    *out = mixed;
 }
 
 /// `a` to `b` (f32 bits) by `t`; the later value where either is not a number.
@@ -1236,6 +1264,40 @@ pub(crate) mod tests {
         assert_eq!(x(&before), vec![-2.0, 10.0]);
         // As it would be alone.
         assert_eq!(blended_x(&p, &a, &b, -0.5).iter().map(|v| v.0).collect::<Vec<_>>(), x(&before));
+    }
+
+    /// The picture shown before is worked out only as far as its motion vectors read: its
+    /// matrices and transform registers as in full, its normals and lights left as they were.
+    #[test]
+    fn the_picture_before_is_worked_out_for_its_motion_alone() {
+        let a = frame(&[(0x100, 0.0), (0x200, 10.0)]);
+        let mut b = frame(&[(0x100, 4.0), (0x200, 10.0)]);
+        // The normals turn, a light moves, and the camera zooms.
+        b.consts[0] = 0.5f32.to_bits();
+        b.consts[NORMAL_WORDS + LIGHT_PLACEMENT.start] = 3.0f32.to_bits();
+        for c in &b.commands {
+            let Command::Draw(d) = c else { unreachable!() };
+            b.consts[d.blocks.xf_regs as usize + PROJECTION.start] = 1.25f32.to_bits();
+        }
+        let p = Pairing::new(&a, &b, None);
+        for kind in [Kind::Matrices, Kind::Normals, Kind::Lights, Kind::XfRegs] {
+            assert!(p.jobs.iter().any(|j| j.kind == kind));
+        }
+        let mut full = vec![0u32; p.words()];
+        p.fill(&a, &b, -0.5, &mut full);
+        let mut motion = vec![0xDEAD_BEEF; p.words()];
+        p.fill_for_motion(&a, &b, -0.5, &mut motion);
+        let mut at = 0;
+        for job in &p.jobs {
+            let words = at..at + job.len();
+            if matches!(job.kind, Kind::Matrices | Kind::XfRegs) {
+                assert_eq!(motion[words.clone()], full[words]);
+            } else {
+                assert!(motion[words].iter().all(|&w| w == 0xDEAD_BEEF));
+            }
+            at += job.len();
+        }
+        assert_eq!(at, p.words());
     }
 
     /// The renderer works out a frame's materials once and keeps them for the pictures between
@@ -1777,5 +1839,108 @@ pub(crate) mod tests {
         let b = seen(&camera(0.0, 0.0, 0.0), &[(0x100, 8, [10.0, -300.0])]);
         let p = Pairing::new(&a, &b, None);
         assert_eq!((p.matched, p.unmatched), (1, 0));
+    }
+
+    /// The matrix blocks of the old row-by-row loop (what `Job::fill` did) and of
+    /// [`blend_matrices`] alike, word for word, also where values are not numbers.
+    #[test]
+    fn matrices_are_blended_as_row_by_row_did() {
+        let (xs, ys, keeps) = matrix_blocks(64);
+        for t in [0.0, 0.25, 0.5, 0.999, 1.0] {
+            for ((x, y), &keep) in xs.iter().zip(&ys).zip(&keeps) {
+                let (mut old, mut new) = ([0u32; MATRIX_WORDS], [0u32; MATRIX_WORDS]);
+                blend_rows(&mut old, x, y, keep, t);
+                blend_matrices(&mut new, x, y, keep, t);
+                assert_eq!(old, new, "keep {keep:#x}, t {t}");
+            }
+        }
+    }
+
+    /// The old loop of `Job::fill` for matrices, kept to compare with.
+    fn blend_rows(out: &mut [u32], x: &[u32], y: &[u32], keep: u64, t: f32) {
+        for r in 0..MATRIX_WORDS / 4 {
+            let words = 4 * r..4 * r + 4;
+            if keep >> r & 1 == 0 {
+                for ((out, &x), &y) in out[words.clone()].iter_mut().zip(&x[words.clone()]).zip(&y[words]) {
+                    *out = mix(x, y, t);
+                }
+            } else {
+                out[words.clone()].copy_from_slice(&y[words]);
+            }
+        }
+    }
+
+    /// `n` pairs of matrix blocks of varied values (some not numbers) and rows kept.
+    fn matrix_blocks(n: usize) -> (Vec<[u32; MATRIX_WORDS]>, Vec<[u32; MATRIX_WORDS]>, Vec<u64>) {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let value = |next: &mut dyn FnMut() -> u64| match next() % 50 {
+            0 => f32::NAN.to_bits(),
+            1 => f32::INFINITY.to_bits(),
+            2 => (next() as u32) | 0x7F80_0000,
+            _ => ((next() % 20_001) as f32 / 10.0 - 1000.0).to_bits(),
+        };
+        let mut xs = vec![[0u32; MATRIX_WORDS]; n];
+        let mut ys = vec![[0u32; MATRIX_WORDS]; n];
+        let mut keeps = Vec::with_capacity(n);
+        for i in 0..n {
+            for w in 0..MATRIX_WORDS {
+                xs[i][w] = value(&mut next);
+                ys[i][w] = value(&mut next);
+            }
+            keeps.push(match i % 4 {
+                0 => 0,
+                1 => u64::MAX,
+                2 => 0xFFFF_0000_0000_0000,
+                _ => next(),
+            });
+        }
+        (xs, ys, keeps)
+    }
+
+    /// Development aid (`cargo test --release -p sb4-render matrix_blend_speed -- --ignored
+    /// --nocapture`): the time to blend the level's 660 matrix blocks a picture, old loop and
+    /// new, beside a plain copy of the same words.
+    #[test]
+    #[ignore]
+    fn matrix_blend_speed() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let (xs, ys, _) = matrix_blocks(660);
+        // Mostly blended, as in the level (a few blocks keep their texture matrices' rows).
+        let keeps: Vec<u64> = (0..660).map(|i| if i % 8 == 0 { 0xFFFF_0000_0000_0000 } else { 0 }).collect();
+        let mut out = vec![0u32; 660 * MATRIX_WORDS];
+        let mut time = |name: &str, f: &mut dyn FnMut(&mut [u32])| {
+            let mut runs: Vec<f64> = (0..400)
+                .map(|_| {
+                    let start = Instant::now();
+                    f(black_box(out.as_mut_slice()));
+                    start.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            runs.sort_by(f64::total_cmp);
+            eprintln!("{name}: median {:.1} us, best {:.1} us", runs[runs.len() / 2], runs[0]);
+        };
+        let t = black_box(0.37f32);
+        time("row by row", &mut |out| {
+            for (i, chunk) in out.chunks_exact_mut(MATRIX_WORDS).enumerate() {
+                blend_rows(chunk, &xs[i], &ys[i], keeps[i], t);
+            }
+        });
+        time("whole block", &mut |out| {
+            for (i, chunk) in out.chunks_exact_mut(MATRIX_WORDS).enumerate() {
+                blend_matrices(chunk.try_into().unwrap(), &xs[i], &ys[i], keeps[i], t);
+            }
+        });
+        time("copy", &mut |out| {
+            for (i, chunk) in out.chunks_exact_mut(MATRIX_WORDS).enumerate() {
+                chunk.copy_from_slice(&ys[i]);
+            }
+        });
     }
 }

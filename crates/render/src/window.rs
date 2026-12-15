@@ -1091,7 +1091,7 @@ impl App {
             let mut between = Between { pairing, before, current, t: Some(t), shown: None };
             if moving {
                 let reset = motion_from(&mut between, shown_at, &mut pace.motion_blocks);
-                self.renderer.set_motion(Some(&pace.motion_blocks), reset);
+                self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
             }
             self.renderer.log_blend(t);
             self.renderer.render_blended(current, Some(&between), true)
@@ -1102,12 +1102,12 @@ impl App {
                 (Some(before), Some(pairing)) => {
                     let mut between = Between { pairing, before, current, t: None, shown: None };
                     let reset = motion_from(&mut between, shown_at, &mut pace.motion_blocks);
-                    self.renderer.set_motion(Some(&pace.motion_blocks), reset);
+                    self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
                     self.renderer.render_blended(current, Some(&between), true)
                 }
                 _ => {
                     own_blocks(current, &mut pace.motion_blocks);
-                    self.renderer.set_motion(Some(&pace.motion_blocks), true);
+                    self.renderer.set_motion(Some(&mut pace.motion_blocks), true);
                     self.renderer.render(current)
                 }
             }
@@ -1185,12 +1185,12 @@ impl App {
                 (Some(before), Some(pairing)) => {
                     let mut between = Between { pairing, before, current: &frame, t: None, shown: None };
                     let reset = motion_from(&mut between, Some(0.0), &mut pace.motion_blocks);
-                    self.renderer.set_motion(Some(&pace.motion_blocks), reset);
+                    self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
                     self.renderer.render_blended(&frame, Some(&between), show)
                 }
                 _ => {
                     own_blocks(&frame, &mut pace.motion_blocks);
-                    self.renderer.set_motion(Some(&pace.motion_blocks), true);
+                    self.renderer.set_motion(Some(&mut pace.motion_blocks), true);
                     self.renderer.render_blended(&frame, None, show)
                 }
             };
@@ -1225,7 +1225,7 @@ impl App {
         {
             // The picture shown last, drawn again: nothing in it has moved, so an upscaler
             // gathers it up over the pictures before instead of forgetting them each time.
-            self.renderer.set_motion(Some(&[]), false);
+            self.renderer.set_motion(Some(&mut Vec::new()), false);
             self.draw(&frame, true);
             self.pace.shown_frame = Some(frame);
         }

@@ -34,6 +34,12 @@ pub struct Counters {
     pub hd_uploads: u32,
     pub hd_bytes: u64,
     pub recreate_us: u32,
+    /// The render thread's time recording the upscaler's work (the kit's included).
+    pub upscale_cpu_us: u32,
+    /// Multisampled render targets resolved, and how many of those resolved again an area
+    /// already resolved with nothing drawn or cleared since (what keeping it would save).
+    pub resolves: u32,
+    pub resolves_again: u32,
 }
 
 struct Row {
@@ -44,6 +50,12 @@ struct Row {
     present_us: u32,
     blend_us: u32,
     gpu_us: Option<u32>,
+    /// The graphics card's wait for the swapchain image (between the two parts `gpu_us` adds):
+    /// what holds a frame back that its own work does not show.
+    image_wait_us: Option<u32>,
+    /// The graphics card's time in the upscaler (its copies and the kit's passes), with one on
+    /// and `SB4_UPSCALE_TIMER` set.
+    upscale_us: Option<u32>,
     game_frame: u64,
     /// 0 drawn as the game made it, 1 blended between game frames.
     blended: bool,
@@ -176,6 +188,8 @@ impl FrameLog {
             present_us: us(present),
             blend_us: std::mem::take(&mut self.blend_us),
             gpu_us: None,
+            image_wait_us: None,
+            upscale_us: None,
             game_frame,
             blended,
             t: self.t.take(),
@@ -185,9 +199,16 @@ impl FrameLog {
         self.rows.len() - 1
     }
 
-    pub fn gpu_time(&mut self, row: usize, gpu_us: u32) {
+    pub fn gpu_time(&mut self, row: usize, gpu_us: u32, image_wait_us: u32) {
         if let Some(r) = self.rows.get_mut(row) {
             r.gpu_us = Some(gpu_us);
+            r.image_wait_us = Some(image_wait_us);
+        }
+    }
+
+    pub fn upscale_time(&mut self, row: usize, upscale_us: u32) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.upscale_us = Some(upscale_us);
         }
     }
 
@@ -222,13 +243,13 @@ impl FrameLog {
         let mut f = std::io::BufWriter::new(std::fs::File::create(&self.path)?);
         writeln!(
             f,
-            "start_us,end_us,cpu_us,wait_us,present_us,blend_us,gpu_us,game_frame,blended,shown,draws,pipelines_made,pipeline_us,samplers_made,uploads,upload_bytes,hd_uploads,hd_bytes,recreate_us,t"
+            "start_us,end_us,cpu_us,wait_us,present_us,blend_us,gpu_us,game_frame,blended,shown,draws,pipelines_made,pipeline_us,samplers_made,uploads,upload_bytes,hd_uploads,hd_bytes,recreate_us,t,upscale_us,upscale_cpu_us,resolves,resolves_again,image_wait_us"
         )?;
         for r in &self.rows {
             let c = &r.counters;
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 r.start_us,
                 r.end_us,
                 r.cpu_us,
@@ -248,7 +269,12 @@ impl FrameLog {
                 c.hd_uploads,
                 c.hd_bytes,
                 c.recreate_us,
-                r.t.map_or(String::new(), |t| t.to_string())
+                r.t.map_or(String::new(), |t| t.to_string()),
+                r.upscale_us.map_or(String::new(), |u| u.to_string()),
+                c.upscale_cpu_us,
+                c.resolves,
+                c.resolves_again,
+                r.image_wait_us.map_or(String::new(), |w| w.to_string())
             )?;
         }
         f.flush()?;
