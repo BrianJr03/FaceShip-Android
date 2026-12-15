@@ -43,12 +43,12 @@ const MAX_NEW_BYTES_PER_FRAME: usize = 24 << 20;
 struct Chunk {
     hash: u64,
     /// Time (see [`GeometryCache::begin_list`]) the hash was last taken at (0: never).
-    checked: u32,
+    checked: u64,
     /// Frame the hash was last seen to differ in.
     changed: u32,
     /// Time the hash was last seen to differ at: finer than the frame, since memory may be
     /// rewritten between two display list calls of the same frame.
-    changed_at: u32,
+    changed_at: u64,
     /// How many times in a row the hash differed less than [`REPEAT_WITHIN`] frames after the
     /// time before (the first sighting counts): memory rewritten often has more than one.
     changes: u8,
@@ -82,7 +82,7 @@ struct Entry {
     /// Chunks the run was made from, as inclusive ranges.
     deps: Box<[(u32, u32)]>,
     /// Time (see [`GeometryCache::begin_list`]) the run was kept at.
-    built: u32,
+    built: u64,
     used: u32,
     bytes: usize,
     /// With checking on: what the run decoded to, to compare with a fresh decode.
@@ -112,8 +112,9 @@ pub struct GeometryCache {
     next_id: u64,
     frame: u32,
     /// Counts the display list calls: the game's own code runs between them, and may write
-    /// memory, so what a chunk held is looked at again for each.
-    time: u32,
+    /// memory, so what a chunk held is looked at again for each. (There are thousands in a
+    /// frame: 32 bits would run out within a day's play.)
+    time: u64,
     kept_bytes: usize,
     new_bytes: usize,
     scratch: Vec<u32>,

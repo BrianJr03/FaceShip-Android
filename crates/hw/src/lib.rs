@@ -1,6 +1,9 @@
 //! The console behind the recompiled code: guest threads, interrupts, timers, hardware
 //! registers, and the system-software services the game's SDK calls.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 pub mod boot;
 mod bus;
 pub mod crash;
@@ -21,12 +24,12 @@ pub use bus::AudioSink;
 use bus::Bus;
 use irq::Irq;
 use sb4_runtime::clock;
-use sb4_runtime::cpu::{install_idle_hook, install_poll_hook, install_spr_hook};
+use sb4_runtime::cpu::{TIMEBASE_HZ, install_idle_hook, install_poll_hook, install_spr_hook};
 use sb4_runtime::{Cpu, Mem};
 use sched::Sched;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use timers::{Event, Timers};
 
 /// Addresses of the guest OS routines the runtime calls into.
@@ -169,14 +172,13 @@ fn raise_timer_resolution() {}
 
 /// Reads the running title's identity from the extracted disc and prepares internal storage.
 fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
-    let tmd = std::fs::read(paths.disc.join("tmd.bin"))?;
-    let ticket = std::fs::read(paths.disc.join("ticket.bin"))?;
-    let boot = std::fs::read(paths.disc.join("sys").join("boot.bin"))?;
-    let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
-    let id = tmd.get(0x18C..0x194).ok_or_else(|| invalid("tmd.bin is too short"))?;
-    let id = u64::from_be_bytes(id.try_into().unwrap());
-    let maker = boot.get(4..6).ok_or_else(|| invalid("boot.bin is too short"))?;
-    nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/'))?;
+    let tmd = boot::read_file(&paths.disc.join("tmd.bin"), 0x194)?;
+    let ticket = boot::read_file(&paths.disc.join("ticket.bin"), 0)?;
+    let boot = boot::read_file(&paths.disc.join("sys").join("boot.bin"), 0x20)?;
+    let id = u64::from_be_bytes(tmd[0x18C..0x194].try_into().unwrap());
+    let maker = &boot[4..6];
+    let saves = std::fs::create_dir_all(&paths.nand).and_then(|()| nand::take(&paths.nand)).and_then(|()| nand::prepare(&paths.nand, ios::es::Title::dir(id).trim_start_matches('/')));
+    saves.map_err(|e| std::io::Error::new(e.kind(), format!("{e} (the folder of the saves, {})", paths.nand.display())))?;
     if let Some(language) = paths.language {
         match nand::set_language(&paths.nand, language) {
             Ok(Some(before)) => eprintln!("the console's language is now {language} (it was {before})"),
@@ -197,6 +199,9 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
             .map(|(dir, file)| std::sync::Arc::new(saves::SaveBackups::new(dir.clone(), &format!("{}/data/{file}", ios::es::Title::dir(id))))),
     })
 }
+
+/// How the program is ended with an exit code, when not simply by the thread that wants to.
+pub static EXIT: OnceLock<fn(i32) -> !> = OnceLock::new();
 
 /// Sets up the machine around `mem`. Call once, before running guest code.
 pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::io::Result<()> {
@@ -235,9 +240,19 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
         });
         // Kept as a file too (see `crash`), with the lines above in it.
         crash::report_panic(info);
+        // On the window's thread where there is one: ended from another while that is in the
+        // graphics driver, the process may never be gone. Not waited for longer than a little.
+        if let Some(exit) = EXIT.get() {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+                std::process::exit(101);
+            });
+            exit(101);
+        }
         std::process::exit(101);
     }));
 
+    set_clock();
     raise_timer_resolution();
     clock::on_change(|| self::machine().timers.clock_changed());
     let first = clock::now() + bus::FIELD_NANOS;
@@ -264,10 +279,30 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
     Ok(())
 }
 
+/// Sets the console's clock to the player's own, as the console's menu does before it starts a
+/// game. Call before guest code runs.
+pub fn set_clock() {
+    sb4_runtime::cpu::set_time_base(u64::from(exi::console_seconds()) * TIMEBASE_HZ);
+}
+
 /// Asks the running guest thread to print its state at its next poll point, then calls the
 /// `on_attention` callback given to [`install`].
 pub fn request_state_dump() {
     machine().irq.request_attention();
+}
+
+/// Waits until the game has finished a save it is in the middle of, a few seconds at most: ended
+/// there, it would leave half a save behind.
+pub fn finish_saving() {
+    if !ios::fs::saving() {
+        return;
+    }
+    // Held still (the settings menu is open), the game would never finish it.
+    clock::set_held(false);
+    let since = Instant::now();
+    while ios::fs::saving() && since.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Sends every frame the game finishes to `sink` (a renderer). Without a sink, draws are

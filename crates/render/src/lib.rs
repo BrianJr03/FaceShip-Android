@@ -3,6 +3,9 @@
 //! The guest thread hands finished frames to a [`FrameSink`]; the window's message loop, on the
 //! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 mod exact;
 mod gpu;
 mod hd;
@@ -86,6 +89,8 @@ pub trait MenuHost: Send + Sync {
     fn audio_devices(&self) -> Vec<String>;
     /// The sound output: whether it is open, and what to say about it.
     fn audio_status(&self) -> (bool, String);
+    /// The game is about to be ended: waits for what must not be cut off (a save being written).
+    fn before_exit(&self);
     /// Fades the game's own sound out, or back in: it is held still, or muted in the
     /// background. The menu's sounds ([`MenuHost::play_sound`]) are heard all the while.
     fn hush(&self, _hushed: bool) {}

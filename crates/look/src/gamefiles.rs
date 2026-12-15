@@ -267,7 +267,7 @@ pub fn check_extracted_dir(path: Option<&Path>) -> Check {
     }
     // What the game reads before anything else: without one of these it cannot start.
     let missing: Vec<&str> = match game.root() {
-        Some(root) => STARTING_FILES.iter().copied().filter(|name| !root.join(name).is_file()).collect(),
+        Some(root) => STARTING_FILES.iter().copied().filter(|name| !std::fs::metadata(root.join(name)).is_ok_and(|m| m.is_file() && m.len() > 0)).collect(),
         None => STARTING_FILES.to_vec(),
     };
     if !missing.is_empty() {
@@ -282,7 +282,7 @@ pub fn check_extracted_dir(path: Option<&Path>) -> Check {
 /// The files beside `files` the game reads as it starts, as Dolphin's "Extract Entire Disc" and
 /// the launcher's own extraction lay them out: the disc's header and file list, and the
 /// partition's title metadata and ticket (which say which title it is).
-const STARTING_FILES: [&str; 4] = ["sys/boot.bin", "sys/fst.bin", "tmd.bin", "ticket.bin"];
+const STARTING_FILES: [&str; 5] = ["sys/boot.bin", "sys/bi2.bin", "sys/fst.bin", "tmd.bin", "ticket.bin"];
 
 /// What a game folder lacks of the files its disc lists (`sys/fst.bin`): one sentence naming
 /// how many are missing or of another size, and the first of them, or `None` when every file is
@@ -507,6 +507,7 @@ mod tests {
         if with_dol {
             write(&root.join("sys/main.dol"), &[&[0u8; 8]]);
         }
+        write(&root.join("sys/bi2.bin"), &[&[0u8; 8]]);
         write(&root.join("sys/fst.bin"), &[&file_list()]);
         write(&root.join("tmd.bin"), &[&[0u8; 0x208]]);
         write(&root.join("ticket.bin"), &[&[0u8; 0x2A4]]);

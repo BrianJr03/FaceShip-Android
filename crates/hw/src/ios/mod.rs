@@ -6,7 +6,7 @@
 //! against a [`Device`], and writes the reply back.
 
 mod bluetooth;
-mod di;
+pub mod di;
 pub mod es;
 pub mod fs;
 mod net;

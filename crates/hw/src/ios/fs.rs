@@ -27,7 +27,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the copy a file is written through is called: the file's own name and this.
 pub const WRITING_SUFFIX: &str = ".writing";
@@ -52,6 +52,20 @@ static OPEN_FOR_WRITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn open_for_writing() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
     OPEN_FOR_WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// When the storage was last changed.
+static CHANGED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn note_change() {
+    *CHANGED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+}
+
+/// Whether the game is in the middle of saving: it has a file open for writing, or has changed
+/// the storage a moment ago (a save is several files, written one after another).
+pub fn saving() -> bool {
+    let changed = *CHANGED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    !open_for_writing().is_empty() || changed.is_some_and(|at| at.elapsed() < Duration::from_millis(250))
 }
 
 /// Whether `host`, or a file in it if it is a folder, is open for writing.
@@ -257,6 +271,7 @@ impl Device for FileSystem {
                     if host.parent().is_some_and(|p| !p.is_dir()) {
                         return Err(fs_err::ENOENT);
                     }
+                    note_change();
                     let created =
                         if request == ioctl::CREATE_DIR { fs::create_dir(&host) } else { File::create(&host).map(drop) };
                     created.map(|_| err::OK).map_err(|_| fs_err::EINVAL)
@@ -280,6 +295,7 @@ impl Device for FileSystem {
                         eprintln!("[fs] {path} is open for writing and is not deleted");
                         return Err(fs_err::EBUSY);
                     }
+                    note_change();
                     let removed = if host.is_dir() { fs::remove_dir_all(&host) } else { fs::remove_file(&host) };
                     removed.map(|_| err::OK).map_err(|_| fs_err::ENOENT)
                 }
@@ -294,6 +310,7 @@ impl Device for FileSystem {
                         eprintln!("[fs] {from} or {to} is open for writing; nothing is moved");
                         return Err(fs_err::EBUSY);
                     }
+                    note_change();
                     // A folder onto a file: the file goes first, as it always did (no one step
                     // does this).
                     if host_from.is_dir() && host_to.is_file() {
@@ -420,6 +437,7 @@ impl Writing {
 
 impl Drop for Writing {
     fn drop(&mut self) {
+        note_change();
         let mut open = open_for_writing();
         if let Some(at) = open.iter().position(|path| *path == self.host) {
             open.swap_remove(at);
@@ -626,6 +644,19 @@ mod tests {
     fn write(file: &mut StorageFile, mem: Mem, bytes: &[u8]) {
         mem.write_bytes(AT, bytes);
         assert!(matches!(file.write(mem, Buf { addr: AT, len: bytes.len() as u32 }), Reply::Now(n) if n == bytes.len() as i32));
+    }
+
+    #[test]
+    fn the_game_is_saving_while_a_file_is_open_for_writing_and_a_moment_after() {
+        let root = storage("saving");
+        fs::write(root.join("data").join("a"), b"x").unwrap();
+        drop(StorageFile::open(&root, "/data/a", 1, None).unwrap());
+        assert!(!in_use(&root), "reading is not saving");
+        let file = StorageFile::open(&root, "/data/a", 2, None).unwrap();
+        assert!(in_use(&root) && saving());
+        drop(file);
+        assert!(!in_use(&root) && saving(), "another file of the save may follow");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

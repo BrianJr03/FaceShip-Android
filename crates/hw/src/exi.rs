@@ -22,6 +22,40 @@ const SRAM_SIZE: u32 = 64;
 /// Seconds between the Unix epoch and the console clock's epoch (2000-01-01).
 const CLOCK_EPOCH: u64 = 946_684_800;
 
+/// Seconds the player's own clock is ahead of UTC now, daylight saving time included.
+#[cfg(windows)]
+fn local_offset() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION};
+    // Windows.h: the half of the year GetTimeZoneInformation says it is.
+    const STANDARD: u32 = 1;
+    const DAYLIGHT: u32 = 2;
+    // SAFETY: the structure is plain data the call fills in.
+    let (zone, season) = unsafe {
+        let mut zone: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let season = GetTimeZoneInformation(&mut zone);
+        (zone, season)
+    };
+    let bias = match season {
+        TIME_ZONE_ID_INVALID => return 0,
+        STANDARD => zone.Bias + zone.StandardBias,
+        DAYLIGHT => zone.Bias + zone.DaylightBias,
+        _ => zone.Bias,
+    };
+    -i64::from(bias) * 60
+}
+
+#[cfg(not(windows))]
+fn local_offset() -> i64 {
+    0
+}
+
+/// The time where the player is, in seconds since the console's clock began (2000-01-01): the
+/// date and time the game gives a save, and shows on its file select.
+pub(crate) fn console_seconds() -> u32 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(CLOCK_EPOCH);
+    now.saturating_add_signed(local_offset()).saturating_sub(CLOCK_EPOCH) as u32
+}
+
 struct ClockDevice {
     command: Vec<u8>,
     cursor: u32,
@@ -41,16 +75,11 @@ impl ClockDevice {
         self.command.clear();
     }
 
-    fn rtc_seconds() -> u32 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(CLOCK_EPOCH);
-        now.saturating_sub(CLOCK_EPOCH) as u32
-    }
-
     fn read_byte(&mut self) -> u8 {
         let addr = self.cursor;
         self.cursor += 1;
         match addr {
-            a if (RTC_BASE..RTC_BASE + 4).contains(&a) => ClockDevice::rtc_seconds().to_be_bytes()[(a - RTC_BASE) as usize],
+            a if (RTC_BASE..RTC_BASE + 4).contains(&a) => console_seconds().to_be_bytes()[(a - RTC_BASE) as usize],
             a if (SRAM_BASE..SRAM_BASE + SRAM_SIZE).contains(&a) => self.sram[(a - SRAM_BASE) as usize],
             _ => 0,
         }
@@ -184,6 +213,20 @@ impl Exi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sb4_runtime::cpu::TIMEBASE_HZ;
+
+    #[test]
+    fn the_clock_is_the_players_own() {
+        let offset = local_offset();
+        assert!((-12 * 3600..=14 * 3600).contains(&offset) && offset % 900 == 0, "{offset}");
+        let utc = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let shown = i64::from(console_seconds()) + CLOCK_EPOCH as i64;
+        assert!((shown - utc - offset).abs() <= 1);
+        // To the game the time base is the date: it counts on from there.
+        crate::set_clock();
+        let seconds = sb4_runtime::cpu::time_base() / TIMEBASE_HZ;
+        assert!(seconds.abs_diff(u64::from(console_seconds())) <= 1, "{seconds}");
+    }
 
     #[test]
     fn absent_device_reads_all_ones_and_completes() {

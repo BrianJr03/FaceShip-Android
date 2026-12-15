@@ -15,6 +15,7 @@
 use crate::community::write_png;
 use crate::dolphin::TextureName;
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -144,7 +145,8 @@ impl Dumper {
             }
             if self.shared.queued.load(Ordering::Relaxed) >= self.limits.files {
                 if !self.shared.full.swap(true, Ordering::Relaxed) {
-                    eprintln!(
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "[textures] the texture dump has written {} files in this run and stops here: the game keeps making new textures (one it redraws every frame is a new file each time). Start the game again to go on.",
                         self.limits.files
                     );
@@ -154,7 +156,7 @@ impl Dumper {
             // Too much waiting for the disk: this one is left out unless it is decoded anew.
             if self.shared.waiting_bytes.load(Ordering::Relaxed) + size > self.limits.waiting_bytes {
                 if self.shared.left_out.fetch_add(1, Ordering::Relaxed) == 0 {
-                    eprintln!("[textures] textures come faster than they can be written: some are left out of the dump (a texture is offered again only once the game reads it anew)");
+                    let _ = writeln!(std::io::stderr(), "[textures] textures come faster than they can be written: some are left out of the dump (a texture is offered again only once the game reads it anew)");
                 }
                 continue;
             }
@@ -184,14 +186,15 @@ fn write_jobs(queue: &Mutex<Receiver<Job>>, folder: &Path, shared: &Shared) {
             Err(e) => {
                 shared.failed.fetch_add(1, Ordering::Relaxed);
                 if !shared.broken.swap(true, Ordering::Relaxed) {
-                    eprintln!("[textures] the texture dump stops: {} could not be written ({e})", folder.join(&job.file).display());
+                    let _ = writeln!(std::io::stderr(), "[textures] the texture dump stops: {} could not be written ({e})", folder.join(&job.file).display());
                 }
             }
         }
     }
 }
 
-/// The names of the PNG files in a folder and the folders inside it.
+/// The names of the PNG files in a folder and the folders inside it, in small letters as the dump
+/// names them: a paint program may have saved one as `.PNG`, which is the same file to Windows.
 fn list(dir: &Path, depth: usize, out: &mut HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -200,8 +203,8 @@ fn list(dir: &Path, depth: usize, out: &mut HashSet<String>) {
             if depth < 16 {
                 list(&entry.path(), depth + 1, out);
             }
-        } else if let Some(name) = entry.file_name().to_str().filter(|name| name.to_ascii_lowercase().ends_with(".png")) {
-            out.insert(name.to_string());
+        } else if let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase).filter(|name| name.ends_with(".png")) {
+            out.insert(name);
         }
     }
 }
@@ -232,6 +235,21 @@ mod tests {
 
     fn name(texture: u64) -> TextureName {
         TextureName { width: 2, height: 2, mipmapped: true, texture, tlut: None, format: 6 }
+    }
+
+    #[test]
+    fn a_picture_the_player_saved_in_capitals_is_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("sb4-dump-capitals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join("tex1_2x2_m_0000000000001234_6.PNG");
+        std::fs::write(&mine, "painted over").unwrap();
+        let name = TextureName { width: 2, height: 2, mipmapped: true, texture: 0x1234, tlut: None, format: 6 };
+        let dumper = Dumper::start(&dir).unwrap();
+        dumper.texture(&name, 2, 2, 1, false, &[7; 16]);
+        dumper.texture(&TextureName { texture: 0x5678, ..name }, 2, 2, 1, false, &[7; 16]);
+        settle(&dumper);
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "painted over");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

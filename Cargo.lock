@@ -3129,6 +3129,7 @@ dependencies = [
  "sb4-hd",
  "sb4-perf",
  "sb4-runtime",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

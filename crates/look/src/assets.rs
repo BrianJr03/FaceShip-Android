@@ -2262,6 +2262,7 @@ pub mod tests {
         boot[..6].copy_from_slice(sb4_settings::GAME_ID.as_bytes());
         put("sys/boot.bin", boot);
         put("sys/main.dol", b"x".to_vec());
+        put("sys/bi2.bin", b"x".to_vec());
         // What else the game reads as it starts: a file list of the root alone (these test
         // files are not on it), the title metadata and the ticket.
         put("sys/fst.bin", [&[1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1][..], &[0]].concat());

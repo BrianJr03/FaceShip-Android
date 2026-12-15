@@ -385,6 +385,8 @@ pub struct SettingsMenu {
     keys: NavInput,
     events: Vec<egui::Event>,
     drawn: Option<Instant>,
+    /// The last try to write the settings file failed (see [`SettingsMenu::set_unsaved`]).
+    unsaved: bool,
     /// Pictures egui made or let go of, not yet handed to the renderer.
     textures: egui::TexturesDelta,
     /// The renderer is showing the screen.
@@ -416,6 +418,7 @@ impl SettingsMenu {
             keys: NavInput::default(),
             events: Vec::new(),
             drawn: None,
+            unsaved: false,
             textures: egui::TexturesDelta::default(),
             showing: false,
         };
@@ -731,6 +734,19 @@ impl SettingsMenu {
         run_egui(&self.ctx, events, &mut self.textures, self.start.elapsed().as_secs_f64(), self.max_texture_side, shape, ui)
     }
 
+    /// Whether what was changed could not be written to the settings file (it is tried again
+    /// every second): the screen says so in place of "Saved", for as long as it is so.
+    pub fn set_unsaved(&mut self, unsaved: bool) {
+        self.unsaved = unsaved;
+        if unsaved {
+            self.screen.saved_at = None;
+            let time = self.start.elapsed().as_secs_f64();
+            sb4_look::page::show_toast(&mut self.screen.toast, "Couldn't save your settings. Trying again...", time);
+            // Drawn at the next step, whatever is or is not pressed.
+            self.drawn = None;
+        }
+    }
+
     /// Draws the screen with the presses noted since it was last drawn.
     fn draw(&mut self, now: Instant, world: &World, effects: &mut Vec<Effect>) -> MenuFrame {
         let keys = std::mem::take(&mut self.keys);
@@ -786,7 +802,7 @@ impl SettingsMenu {
         };
         self.drawn = Some(now);
         if self.settings != before {
-            self.screen.saved_at = Some(time);
+            self.screen.saved_at = (!self.unsaved).then_some(time);
             effects.push(Effect::Changed { before: Box::new(before), after: Box::new(self.settings.clone()) });
         }
         if recenter.get() {
@@ -976,6 +992,7 @@ mod tests {
         let m = |width, height, refresh| Mode { width, height, refresh };
         Monitor {
             device: r"\\.\DISPLAY1".into(),
+            id: "test".into(),
             label: "1: Test (2560x1440, primary)".into(),
             primary: true,
             current: m(2560, 1440, 144),
@@ -1878,6 +1895,7 @@ mod tests {
         let m = |width, height, refresh| Mode { width, height, refresh };
         menu.monitors = vec![
             Monitor {
+                id: "test".into(),
                 device: r"\\.\DISPLAY1".into(),
                 label: "1: Generic PnP Monitor (2560x1440, primary)".into(),
                 primary: true,
@@ -1885,6 +1903,7 @@ mod tests {
                 modes: vec![m(1280, 720, 60), m(1920, 1080, 60), m(2560, 1440, 60), m(2560, 1440, 144)],
             },
             Monitor {
+                id: "test".into(),
                 device: r"\\.\DISPLAY2".into(),
                 label: "2: DELL U2723QE (3840x2160)".into(),
                 primary: false,

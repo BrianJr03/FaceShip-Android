@@ -467,15 +467,37 @@ fn message_width(cx: &Cx, screen: Rect) -> f32 {
     (screen.width() * 0.62).clamp(420.0 * cx.s, 820.0 * cx.s)
 }
 
-/// `lines` as a [`message_box`] on `screen` shows them: each broken into as many as it takes.
+/// `lines` as a [`message_box`] on `screen` shows them: each broken into as many as it takes, or,
+/// where the box would then be taller than the screen (an error with a long path in it), into
+/// four at most, of which the last shows how the rest goes on and how it ends.
 pub fn message_lines(cx: &Cx, screen: Rect, lines: &[String]) -> Vec<String> {
     let s = cx.s;
     // The room `widgets::centered_text` gives a line.
     let room = message_width(cx, screen) - 60.0 * s - TEXT * s * 0.6;
-    lines
+    let broken: Vec<Vec<String>> = lines
         .iter()
-        .flat_map(|line| if line.is_empty() { vec![String::new()] } else { cx.theme.wrap(Face::Body, line, TEXT * s, room) })
-        .collect()
+        .map(|line| if line.is_empty() { vec![String::new()] } else { cx.theme.wrap(Face::Body, line, TEXT * s, room) })
+        .collect();
+    // (What [`message_rect`] puts round the lines, its button included, and a little air.)
+    let most = ((screen.height() - 190.0 * s) / (26.0 * s)) as usize;
+    if broken.iter().map(Vec::len).sum::<usize>() <= most {
+        return broken.concat();
+    }
+    let shorten = |(line, mut parts): (&String, Vec<String>)| {
+        if parts.len() > 4 {
+            parts.truncate(3);
+            // (Taken from the text itself: a long word was broken where there is no space.)
+            let mut shown = parts.iter().flat_map(|part| part.chars()).filter(|c| !c.is_whitespace()).count();
+            let rest = line.trim_start_matches(|c: char| {
+                let before = c.is_whitespace() || shown > 0;
+                shown -= usize::from(shown > 0 && !c.is_whitespace());
+                before
+            });
+            parts.push(cx.theme.fit_unknown(Face::Body, rest, TEXT * s, room));
+        }
+        parts
+    };
+    lines.iter().zip(broken).flat_map(shorten).collect()
 }
 
 /// Where a [`message_box`] of `lines` on `screen` is drawn, for the buttons put on it.
@@ -565,7 +587,7 @@ pub fn question(
     }
     let s = cx.s;
     // Two blank lines make room for the buttons inside the box.
-    let mut lines = lines.to_vec();
+    let mut lines = message_lines(cx, ctx.screen_rect(), lines);
     lines.extend([String::new(), String::new()]);
     page::overlay(ctx, cx, name, below, 0.65, |ui| {
         message_box(ui, cx, title, &lines, false);
@@ -618,6 +640,10 @@ pub fn draw_capture(capture: &mut Option<Capture>, ctx: &egui::Context, cx: &Cx,
 // The pages
 // ---------------------------------------------------------------------------------------------
 
+/// The widest and highest picture today's graphics cards draw: a larger internal resolution is
+/// drawn at this.
+const LARGEST_PICTURE: f32 = 16384.0;
+
 /// Points `display` at the primary monitor and its desktop resolution.
 pub fn use_desktop_resolution(display: &mut DisplaySettings, monitors: &[Monitor]) {
     let Some(monitor) = monitors.first() else {
@@ -625,17 +651,27 @@ pub fn use_desktop_resolution(display: &mut DisplaySettings, monitors: &[Monitor
     };
     display.monitor = 0;
     display.monitor_name = monitor.device.clone();
+    display.monitor_id = monitor.id.clone();
     display.width = monitor.current.width;
     display.height = monitor.current.height;
     display.refresh_rate = 0;
 }
 
-/// Index of the monitor the settings point at: by device name first, then by index.
+/// Gives settings from before the monitor's own id was kept the id of the monitor they mean, so
+/// that it is found again whatever its name is then. Not while it is not there: what the
+/// settings say of it is all there is to know it by when it is back.
+pub fn adopt_monitor(display: &mut DisplaySettings, monitors: &[Monitor]) {
+    let Some(monitor) = monitors.get(monitor_index(display, monitors)) else { return };
+    if display.monitor_id.is_empty() && (display.monitor == 0 || monitor.device == display.monitor_name) {
+        display.monitor_id = monitor.id.clone();
+        display.monitor_name = monitor.device.clone();
+    }
+}
+
+/// Index of the monitor the settings point at (see [`DisplaySettings::choose_monitor`]).
 pub fn monitor_index(display: &DisplaySettings, monitors: &[Monitor]) -> usize {
-    monitors
-        .iter()
-        .position(|m| !display.monitor_name.is_empty() && m.device == display.monitor_name)
-        .unwrap_or_else(|| (display.monitor as usize).min(monitors.len().saturating_sub(1)))
+    let known: Vec<(&str, &str)> = monitors.iter().map(|m| (m.id.as_str(), m.device.as_str())).collect();
+    display.choose_monitor(&known)
 }
 
 /// The settings being edited, and what the pages keep between frames: the open drop-down
@@ -784,6 +820,7 @@ impl Pages<'_> {
                 let display = &mut self.settings.display;
                 display.monitor = i as u32;
                 display.monitor_name = monitor.device.clone();
+                display.monitor_id = monitor.id.clone();
                 // Keep the resolution if the new monitor has it; otherwise use its desktop mode.
                 if !monitor
                     .resolutions()
@@ -791,6 +828,8 @@ impl Pages<'_> {
                 {
                     display.width = monitor.current.width;
                     display.height = monitor.current.height;
+                }
+                if !monitor.refresh_rates(display.width, display.height).contains(&display.refresh_rate) {
                     display.refresh_rate = 0;
                 }
             }
@@ -919,6 +958,19 @@ impl Pages<'_> {
             pos2(control.right() - half, control.top()),
             vec2(half, control.height()),
         );
+        // For the keys: Left and Right change one of the two numbers, and Select goes to the other.
+        let side_id = Id::new("aspect_side");
+        let mut on_height = ui.data(|d| d.get_temp::<bool>(side_id)).unwrap_or(false);
+        if custom && let Some(k) = keys {
+            if k.select {
+                on_height = !on_height;
+                ui.data_mut(|d| d.insert_temp(side_id, on_height));
+                cx.sfx(Sfx::Select);
+            }
+            let rect = if on_height { right } else { left };
+            cx.theme.outline(ui.painter(), rect, (2.0 * s).max(1.5), color::ACCENT);
+        }
+        let keyed = if custom { key_step(keys) } else { 0 };
         let display = &mut self.settings.display;
         let step = widgets::stepper(
             ui,
@@ -927,7 +979,7 @@ impl Pages<'_> {
             Id::new("aspect_w"),
             &format!("{:.0}", display.custom_aspect_width),
             custom,
-        ) + if custom { key_step(keys) } else { 0 };
+        ) + if on_height { 0 } else { keyed };
         display.custom_aspect_width = (display.custom_aspect_width + step as f32).clamp(1.0, 100.0);
         widgets::centered_text(
             ui,
@@ -951,7 +1003,7 @@ impl Pages<'_> {
             Id::new("aspect_h"),
             &format!("{:.0}", display.custom_aspect_height),
             custom,
-        );
+        ) + if on_height { keyed } else { 0 };
         display.custom_aspect_height =
             (display.custom_aspect_height + step as f32).clamp(1.0, 100.0);
         let now = &self.settings.display;
@@ -1344,8 +1396,8 @@ impl Pages<'_> {
             |v| {
                 format!(
                     "{v:.2}x  ({} x {})",
-                    (width as f32 * v).round() as u32,
-                    (height as f32 * v).round() as u32
+                    (width as f32 * v).min(LARGEST_PICTURE).round() as u32,
+                    (height as f32 * v).min(LARGEST_PICTURE).round() as u32
                 )
             },
             graphics.internal_resolution == InternalResolution::Scale && !upscaling,
@@ -2541,6 +2593,28 @@ mod tests {
             // the launcher's six pages and Back.
             assert!(l.menu.top() + 8.0 * MENU_TEXT * s * 1.55 < l.footer.top(), "{w}x{h}");
         }
+    }
+
+    #[test]
+    fn an_older_files_monitor_is_known_by_its_id_once_it_is_seen() {
+        let monitor = |device: &str, id: &str| {
+            let current = crate::monitors::Mode { width: 1920, height: 1080, refresh: 60 };
+            Monitor { device: device.into(), id: id.into(), label: id.into(), primary: id == "wide", current, modes: vec![current] }
+        };
+        let both = [monitor("D2", "wide"), monitor("D1", "upright")];
+        let older = |place, name: &str| DisplaySettings { monitor: place, monitor_name: name.into(), ..Default::default() };
+        let adopted = |mut display: DisplaySettings, monitors: &[Monitor]| {
+            adopt_monitor(&mut display, monitors);
+            (display.monitor_id, display.monitor_name)
+        };
+        // The primary one was chosen, by a name that is another's now.
+        assert_eq!(adopted(older(0, "D1"), &both), ("wide".into(), "D2".into()));
+        assert_eq!(adopted(older(1, "D1"), &both), ("upright".into(), "D1".into()));
+        // The second one, which is not connected today: kept as it is for when it is back.
+        assert_eq!(adopted(older(1, "D1"), &both[..1]), (String::new(), "D1".into()));
+        // One already known is left alone.
+        let known = DisplaySettings { monitor_id: "upright".into(), ..older(0, "old") };
+        assert_eq!(adopted(known, &both), ("upright".into(), "old".into()));
     }
 
     #[test]

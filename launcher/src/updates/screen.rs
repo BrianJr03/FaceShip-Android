@@ -53,7 +53,7 @@ impl State {
     fn updates_menu(&self) -> (Vec<Act>, Vec<MenuItem<'static>>) {
         let u = &self.updates;
         let can = u.can_update();
-        let mut entries: Vec<(Act, MenuItem<'static>)> = vec![(Act::Check, MenuItem::new("Check Now").enabled(can && !u.busy()))];
+        let mut entries: Vec<(Act, MenuItem<'static>)> = vec![(Act::Check, MenuItem::new("Check Now").enabled(can && !u.busy() && !matches!(u.status, Status::Interrupted(_) | Status::Done(_))))];
         entries.push(match &u.status {
             Status::Done(_) => (Act::Restart, MenuItem::new("Restart the Launcher")),
             Status::Interrupted(_) => (Act::Install, MenuItem::new("Continue Update").enabled(can && !u.busy())),
@@ -131,6 +131,7 @@ impl State {
             Status::Done(done) => format!("{} installed", done.label),
             Status::Failed(_) => "The update did not work".into(),
             Status::Interrupted(_) => "An update was broken off".into(),
+            Status::GoingBack => "Going back...".into(),
         }
     }
 
@@ -146,7 +147,8 @@ impl State {
                 };
                 (version, format!("{}, made {}", i.short, i.date))
             }
-            None if u.can_update() => ("Reading...".to_string(), "Reading...".to_string()),
+            None if u.can_update() && u.unread.is_none() => ("Reading...".to_string(), "Reading...".to_string()),
+            None if u.can_update() => ("Not known".to_string(), "Not known".to_string()),
             None => (format!("v{}", env!("CARGO_PKG_VERSION")), "Not known: not in a checkout".to_string()),
         };
         pair(ui, cx, rows, "Version", &version, color::TEXT);
@@ -187,7 +189,13 @@ impl State {
         let u = &self.updates;
         let log = format!("Log: {}", u.files.log.display());
         match &u.status {
-            Status::Idle => wrapped(ui, cx, rows, "Not checked yet. Choose Check Now.", color::DIM),
+            Status::Idle => {
+                if let Some(error) = &u.unread {
+                    wrapped(ui, cx, rows, &error.plain(), color::BAD);
+                }
+                wrapped(ui, cx, rows, "Not checked yet. Choose Check Now.", color::DIM);
+            }
+            Status::GoingBack => wrapped(ui, cx, rows, "Putting the version from before back...", color::ACCENT),
             Status::Checking => wrapped(ui, cx, rows, "Asking GitHub which versions there are...", color::ACCENT),
             Status::Checked(c) => {
                 let ago = SystemTime::now().duration_since(c.when).unwrap_or(Duration::ZERO).as_secs();
@@ -267,6 +275,9 @@ impl State {
                         wrapped(ui, cx, rows, &format!("Restarting in {left} s."), color::ACCENT);
                     }
                     None => wrapped(ui, cx, rows, "Restart the launcher to use the new version.", color::TEXT),
+                }
+                if let Some(note) = &done.note {
+                    wrapped(ui, cx, rows, note, color::ORANGE_DEEP);
                 }
             }
             Status::Failed(failure) => {
@@ -405,34 +416,7 @@ fn pair(ui: &Ui, cx: &Cx, rows: &mut Rows, label: &str, value: &str, ink: Color3
 
 /// Text broken into lines that fit the window, each in the small note size.
 fn wrapped(ui: &Ui, cx: &Cx, rows: &mut Rows, text: &str, ink: Color32) {
-    let size = SMALL * cx.s;
-    let width = rows.width();
-    let mut line = String::new();
-    let mut words: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        // A word wider than the window (a folder path) is broken where it no longer fits.
-        let mut rest = word.to_string();
-        while cx.theme.measure(sb4_look::ui::theme::Face::Body, &rest, size) > width && rest.chars().count() > 1 {
-            let mut cut = rest.chars().count() - 1;
-            while cut > 1 && cx.theme.measure(sb4_look::ui::theme::Face::Body, &rest.chars().take(cut).collect::<String>(), size) > width {
-                cut -= 1;
-            }
-            words.push(rest.chars().take(cut).collect());
-            rest = rest.chars().skip(cut).collect();
-        }
-        words.push(rest);
-    }
-    for word in words {
-        let word = word.as_str();
-        let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if !line.is_empty() && cx.theme.measure(sb4_look::ui::theme::Face::Body, &longer, size) > width {
-            rows.note(ui, cx, &line, ink);
-            line = word.to_string();
-        } else {
-            line = longer;
-        }
-    }
-    if !line.is_empty() {
+    for line in cx.theme.wrap(sb4_look::ui::theme::Face::Body, text, SMALL * cx.s, rows.width()) {
         rows.note(ui, cx, &line, ink);
     }
 }

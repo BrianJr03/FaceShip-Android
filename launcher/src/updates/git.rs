@@ -106,6 +106,17 @@ pub fn classify_failure(message: &str) -> UpdateError {
     }
 }
 
+/// What a failed git command that only works on this PC said went wrong. (The words
+/// [`classify_failure`] looks for mean something else here: a file that may not be written is no
+/// failed sign-in.)
+fn local_failure(output: &Output) -> UpdateError {
+    let said: Vec<&str> = output.err.lines().chain(output.out.lines()).map(str::trim).filter(|l| !l.is_empty()).collect();
+    // From the first line that says what is wrong: the names of the files follow it.
+    let first = said.iter().position(|l| l.starts_with("error: ") || l.starts_with("fatal: ")).unwrap_or(0);
+    let told = said[first..].iter().take(3).map(|l| l.trim_start_matches("fatal: ").trim_start_matches("error: ")).collect::<Vec<_>>().join(" ");
+    UpdateError::Other(format!("Git said: {}", if told.is_empty() { "git failed" } else { &told }))
+}
+
 /// Where `name` is: on the PATH, else in the places it is usually installed.
 pub fn find_program(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
@@ -143,10 +154,16 @@ pub struct Output {
     pub err: String,
 }
 
-/// Seconds a command that only works on this PC may take.
+/// How long a command that only reads this copy may take.
 const LOCAL_LIMIT: Duration = Duration::from_secs(30);
-/// Seconds a command that talks to GitHub may take.
+/// How long one that writes the copy's files may take: ended half way, it would leave them half
+/// changed.
+const MOVE_LIMIT: Duration = Duration::from_secs(600);
+/// How long asking GitHub a question may take.
 const NETWORK_LIMIT: Duration = Duration::from_secs(45);
+/// How long getting the new version's history may take, on a slow connection. (One that has
+/// stopped is given up on sooner, by git itself.)
+const FETCH_LIMIT: Duration = Duration::from_secs(900);
 
 /// Runs a program to the end, giving up (and ending it) after `limit`. No console window opens
 /// and nothing is read from the keyboard.
@@ -220,7 +237,11 @@ impl Git {
             .env("GCM_INTERACTIVE", "never")
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("LC_ALL", "C")
-            .env("LANGUAGE", "C");
+            .env("LANGUAGE", "C")
+            // Git for Windows stops at 260 characters unless told otherwise, and its own files in
+            // a deep checkout pass that. Its housekeeping would run within the command, and the
+            // time it takes would count as the command's.
+            .args(["-c", "core.longpaths=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
         if network {
             // A connection that has gone quiet is given up on, rather than waited for.
             command.args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=25"]);
@@ -229,39 +250,39 @@ impl Git {
         command
     }
 
-    fn run_with(&self, args: &[&str], network: bool) -> Result<Output, UpdateError> {
-        let limit = if network { NETWORK_LIMIT } else { LOCAL_LIMIT };
+    fn run_with(&self, args: &[&str], network: bool, limit: Duration) -> Result<Output, UpdateError> {
         let output = run_quiet(self.command(args, network), limit).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => UpdateError::GitMissing,
             _ => UpdateError::Other(format!("Could not start git: {e}")),
         })?;
         if output.err.ends_with("sb4-timeout") {
-            return Err(UpdateError::TimedOut);
+            let local = UpdateError::Other("Git took too long on this PC. Try again in a moment.".into());
+            return Err(if network { UpdateError::TimedOut } else { local });
         }
         Ok(output)
     }
 
     /// Runs a command that works on this PC; the answer is whatever it came to.
     pub fn run(&self, args: &[&str]) -> Result<Output, UpdateError> {
-        self.run_with(args, false)
+        self.run_with(args, false, LOCAL_LIMIT)
+    }
+
+    /// Runs one that writes this copy's files.
+    fn run_moving(&self, args: &[&str]) -> Result<Output, UpdateError> {
+        self.run_with(args, false, MOVE_LIMIT)
     }
 
     /// Runs one that must succeed, and gives its output.
     pub fn ok(&self, args: &[&str]) -> Result<String, UpdateError> {
-        self.require(self.run_with(args, false)?)
+        let output = self.run(args)?;
+        if output.code == 0 { Ok(output.out) } else { Err(local_failure(&output)) }
     }
 
     /// Runs one that talks to GitHub and must succeed.
     pub fn ok_network(&self, args: &[&str]) -> Result<String, UpdateError> {
-        self.require(self.run_with(args, true)?)
-    }
-
-    fn require(&self, output: Output) -> Result<String, UpdateError> {
-        if output.code == 0 {
-            Ok(output.out)
-        } else {
-            Err(classify_failure(&format!("{}\n{}", output.err, output.out)))
-        }
+        let limit = if args.first() == Some(&"fetch") { FETCH_LIMIT } else { NETWORK_LIMIT };
+        let output = self.run_with(args, true, limit)?;
+        if output.code == 0 { Ok(output.out) } else { Err(classify_failure(&format!("{}\n{}", output.err, output.out))) }
     }
 
     /// Whether the commit `sha` is already part of this copy's version.
@@ -301,17 +322,21 @@ impl Installed {
 }
 
 pub fn installed(git: &Git) -> Result<Installed, UpdateError> {
-    git.ok(&["remote", "get-url", "origin"]).map_err(|e| match e {
-        UpdateError::Other(_) => UpdateError::NoOrigin,
-        other => other,
-    })?;
+    let origin = git.run(&["remote", "get-url", "origin"])?;
+    match origin.code {
+        0 => {}
+        // Git's own answer for a remote it does not have; anything else is another trouble (a
+        // copy that belongs to another user, which git then says how to allow).
+        2 => return Err(UpdateError::NoOrigin),
+        _ => return Err(local_failure(&origin)),
+    }
     let log = git.ok(&["log", "-1", "--format=%H%n%h%n%cs", "HEAD"])?;
     let mut lines = log.lines().map(|l| l.trim().to_string());
     let (commit, short, date) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
     if commit.is_empty() {
         return Err(UpdateError::Other("This copy of the project has no commits.".into()));
     }
-    let described = git.run(&["describe", "--tags", "--long", "--match", "v[0-9]*"])?;
+    let described = git.run(&["describe", "--tags", "--long", "--match", "v[0-9]*", "--exclude", "v*-*"])?;
     let (tag, after) = match (described.code, logic::parse_describe(&described.out)) {
         (0, Some((tag, after))) => (Some(tag), after),
         _ => (None, 0),
@@ -358,10 +383,11 @@ pub fn check(git: &Git, follow: Follow) -> Result<Checked, UpdateError> {
         Decision::NoRelease => Found::NoRelease,
         Decision::NoMain => return Err(UpdateError::Other("GitHub has no main branch for this project.".into())),
         Decision::Release(release) => {
-            // The release's own history and its tag, which carries the notes.
-            let tag_ref = format!("refs/tags/{0}:refs/tags/{0}", release.tag);
+            // The release's own history and its tag, which carries the notes. (The plus takes
+            // them as GitHub has them now, also where they were made anew there.)
+            let tag_ref = format!("+refs/tags/{0}:refs/tags/{0}", release.tag);
             let mut fetch = vec!["fetch", "--quiet", "origin"];
-            let main_ref = "refs/heads/main:refs/remotes/origin/main";
+            let main_ref = "+refs/heads/main:refs/remotes/origin/main";
             if remote.main.is_some() {
                 fetch.push(main_ref);
             }
@@ -371,7 +397,7 @@ pub fn check(git: &Git, follow: Follow) -> Result<Checked, UpdateError> {
             Found::Release { notes: notes_lines(&message), release }
         }
         Decision::Change(commit) => {
-            git.ok_network(&["fetch", "--quiet", "origin", "refs/heads/main:refs/remotes/origin/main"])?;
+            git.ok_network(&["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"])?;
             let range = format!("HEAD..{commit}");
             let subjects = git.ok(&["log", "--format=%s", "-n", "8", &range])?;
             let count = git.ok(&["rev-list", "--count", &range])?.trim().parse::<u32>().unwrap_or(0);
@@ -433,15 +459,15 @@ pub fn move_to(git: &Git, target: &str) -> Result<(), UpdateError> {
         return Err(UpdateError::Refused("The new version does not continue from this copy's version, so it cannot be put on top without losing something. Nothing was changed.".into()));
     }
     let moved = if branch.out.trim().is_empty() {
-        git.run(&["checkout", "--quiet", "--detach", target])?
+        git.run_moving(&["checkout", "--quiet", "--detach", target])?
     } else {
-        git.run(&["merge", "--quiet", "--ff-only", target])?
+        git.run_moving(&["merge", "--quiet", "--ff-only", target])?
     };
     if moved.code == 0 {
         Ok(())
     } else {
-        let why = moved.err.lines().chain(moved.out.lines()).map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("git said no");
-        Err(UpdateError::Refused(format!("Git could not move to the new version: {why}. Nothing was changed.")))
+        let why = local_failure(&moved).plain();
+        Err(UpdateError::Refused(format!("The copy could not be moved to the new version, and nothing was changed. {why}")))
     }
 }
 
@@ -452,7 +478,8 @@ pub fn go_back_to(git: &Git, commit: &str) -> Result<(), UpdateError> {
     if head.trim() == commit {
         return Ok(());
     }
-    git.ok(&["reset", "--quiet", "--keep", commit]).map(|_| ())
+    let back = git.run_moving(&["reset", "--quiet", "--keep", commit])?;
+    if back.code == 0 { Ok(()) } else { Err(local_failure(&back)) }
 }
 
 #[cfg(test)]
@@ -596,6 +623,70 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_git_will_not_open_is_not_one_without_an_address() {
+        let f = Fixture::new("owner");
+        // As git answers in a copy that belongs to another user.
+        let output = Output { code: 128, out: String::new(), err: "fatal: detected dubious ownership in repository at 'C:/x'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory C:/x\n".into() };
+        let told = local_failure(&output).plain();
+        assert!(told.contains("dubious ownership") && told.contains("safe.directory"), "{told}");
+        // Nor is a folder that is no repository at all said to have no address.
+        let git = Git::new(&f.root);
+        let error = installed(&git).unwrap_err();
+        assert!(!error.is_permanent(), "{error:?}");
+        // A file that may not be written is no failed sign-in.
+        let output = Output { code: 128, out: String::new(), err: "fatal: Unable to create 'C:/x/.git/index.lock': Permission denied".into() };
+        assert!(local_failure(&output).plain().contains("index.lock"));
+    }
+
+    #[test]
+    fn a_file_in_the_way_of_the_new_version_is_named() {
+        let f = Fixture::new("intheway");
+        std::fs::write(f.work.join("new.txt"), "theirs").unwrap();
+        git_in(&f.work, &["add", "new.txt"]);
+        git_in(&f.work, &["commit", "--quiet", "-m", "adds a file"]);
+        let second = git_in(&f.work, &["rev-parse", "HEAD"]);
+        f.push();
+        let git = f.git();
+        git.ok_network(&["fetch", "--quiet", "origin"]).unwrap();
+        std::fs::write(f.clone.join("new.txt"), "mine").unwrap();
+        let told = move_to(&git, &second).unwrap_err().plain();
+        assert!(told.contains("new.txt") && told.contains("nothing was changed"), "{told}");
+        assert_eq!(std::fs::read_to_string(f.clone.join("new.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_main_branch_and_a_release_made_anew_are_still_found() {
+        let f = Fixture::new("anew");
+        f.tag("v1.0.0", "First");
+        f.commit("second", "two\n");
+        f.tag("v1.1.0", "Second");
+        f.push();
+        assert!(matches!(check(&f.git(), Follow::Releases).unwrap().found, Found::Release { .. }));
+        // The second change and its release are made again, differently.
+        git_in(&f.work, &["reset", "--quiet", "--hard", "HEAD~1"]);
+        let second = f.commit("second, better", "two!\n");
+        git_in(&f.work, &["tag", "-f", "-a", "v1.1.0", "-m", "Second, better"]);
+        git_in(&f.work, &["push", "--quiet", "--force", "origin", "main", "--tags"]);
+        match check(&f.git(), Follow::Releases).unwrap().found {
+            Found::Release { release, notes } => assert_eq!((release.commit, notes), (second.clone(), vec!["Second, better".to_string()])),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(check(&f.git(), Follow::Nightly).unwrap().found, Found::Change { commit, .. } if commit == second));
+    }
+
+    #[test]
+    fn a_release_still_being_tried_out_is_not_the_one_installed() {
+        let f = Fixture::new("candidate");
+        f.tag("v1.0.0", "First");
+        f.commit("second", "two\n");
+        f.tag("v1.1.0-rc1", "Nearly");
+        f.push();
+        git_in(&f.clone, &["pull", "--quiet", "--ff-only", "--tags"]);
+        let now = installed(&f.git()).unwrap();
+        assert_eq!((now.tag.as_deref(), now.after), (Some("v1.0.0"), 1));
+    }
+
+    #[test]
     fn notes_are_the_tag_message_without_blank_ends() {
         assert_eq!(notes_lines("\n\nBetter water\n\n- one\n- two\n\n\n"), vec!["Better water", "", "- one", "- two"]);
         assert!(notes_lines("").is_empty());
@@ -661,6 +752,27 @@ mod tests {
         f.push();
         assert_eq!(check(&f.git(), Follow::Releases).unwrap().found, Found::UpToDate);
         assert!(matches!(check(&f.git(), Follow::Nightly).unwrap().found, Found::Change { .. }));
+    }
+
+    #[test]
+    fn a_checkout_in_a_deep_folder_is_updated_too() {
+        let f = Fixture::new("deep");
+        // As deep as git can still be started in, its own object files passing 260 characters.
+        let mut deep = f.root.clone();
+        while deep.as_os_str().len() < 215 {
+            deep = deep.join("a-folder-of-some-depth".chars().take(215usize.saturating_sub(deep.as_os_str().len()).clamp(1, 22)).collect::<String>());
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        git_in(&deep, &["-c", "core.longpaths=true", "clone", "--quiet", &f.origin.to_string_lossy(), "."]);
+        let second = f.commit("second", "two\n");
+        f.push();
+        let git = Git::new(&deep);
+        match check(&git, Follow::Nightly).unwrap().found {
+            Found::Change { commit, .. } => assert_eq!(commit, second),
+            other => panic!("{other:?}"),
+        }
+        move_to(&git, &second).unwrap();
+        assert_eq!(std::fs::read_to_string(deep.join("file.txt")).unwrap().replace("\r\n", "\n"), "two\n");
     }
 
     #[test]

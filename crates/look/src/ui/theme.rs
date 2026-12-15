@@ -1136,6 +1136,8 @@ impl Theme {
     #[track_caller]
     fn fit_noting(&self, kind: CutKind, face: Face, text: &str, size: f32, max_width: f32) -> String {
         let width = self.measure(face, text, size);
+        // A room made to measure for this very text may come out a rounding error short of it.
+        let max_width = max_width + 0.05;
         if width <= max_width {
             return text.to_string();
         }

@@ -423,10 +423,110 @@ pub fn done(pack: &Path, key: u64) -> bool {
     file_for(pack, key).is_file() || left_out_marker(pack, key).is_file()
 }
 
+/// Takes the lock for building the pack at `pack`, so that two builds do not write over each
+/// other's files. It is a file beside the pack folder (`pack.lock`), not in it: a folder with a
+/// file open in it cannot be renamed, and the finished pack is renamed into place (see [`place`]).
+/// The file stays there; a lock lasts as long as the program that holds it, so a build that is
+/// killed leaves none behind. Fails at once, saying so, when another build holds it. The lock
+/// goes when the file is dropped.
+pub fn lock(pack: &Path) -> Result<std::fs::File, String> {
+    let path = sb4_hd::sibling(pack, "lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(format!("another build of the HD texture pack is at work in {}; wait until it is done, or stop it, and try again", pack.display()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Where the pack is to be built. A finished pack is left as it is while a pack built another
+/// way (other recipe, layout, models or fidelity) is made beside it, in `<pack>.next`; one built
+/// the same way is added to in place. With no finished pack the build is in `pack`.
+pub fn place(pack: &Path, stamp: &str) -> PathBuf {
+    let built = std::fs::read_to_string(pack.join(STAMP)).unwrap_or_default();
+    if sb4_hd::is_complete(pack) && built != stamp { sb4_hd::sibling(pack, "next") } else { pack.to_path_buf() }
+}
+
+/// Where the finished pack is moved to while the new one takes its place.
+fn old_dir(pack: &Path) -> PathBuf {
+    sb4_hd::sibling(pack, "old")
+}
+
+/// Puts a finished `<pack>.next` in the place of `pack`, and finishes or repairs what a build
+/// that was killed in the middle of that left. Returns what is in the way when the new pack must
+/// wait: a running game or launcher with a file of the old one open refuses the rename, and the
+/// next build tries again before anything else, without making anything again.
+/// The steps are: `pack` becomes `<pack>.old`, `<pack>.next` becomes `pack`, `<pack>.old` is
+/// deleted. Cut off after the first, `pack` is missing and the old pack and the finished new one
+/// are both there: this puts the new one in place. Cut off after the second, `pack` is the new
+/// one and the old one is deleted. The old pack is not deleted before the new one is in place.
+pub fn settle(pack: &Path) -> Result<Option<String>, String> {
+    settle_with(pack, &|from, to| std::fs::rename(from, to))
+}
+
+fn settle_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Option<String>, String> {
+    let (next, old) = (sb4_hd::sibling(pack, "next"), old_dir(pack));
+    let next_done = sb4_hd::is_complete(&next);
+    if !pack.exists() && old.exists() && !next_done {
+        rename(&old, pack).map_err(|e| format!("{}: {e}", old.display()))?;
+    }
+    if next_done {
+        return swap_with(pack, rename);
+    }
+    if pack.exists() && old.exists() {
+        // What is left of the old pack after a swap.
+        if let Err(e) = std::fs::remove_dir_all(&old) {
+            eprintln!("[hd-pack] could not delete {}: {e}; the next build will", old.display());
+        }
+    }
+    Ok(None)
+}
+
+fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Option<String>, String> {
+    let (next, old) = (sb4_hd::sibling(pack, "next"), old_dir(pack));
+    let waiting = |why: &dyn std::fmt::Display| {
+        Ok(Some(format!(
+            "the new HD texture pack is finished in {} but cannot take the place of {} yet ({why}); close the game and the launcher and build again, \
+             which puts it in place without making anything again",
+            next.display(),
+            pack.display()
+        )))
+    };
+    if pack.exists() {
+        // Whatever is at `.old` while `pack` is there is left over from before.
+        if old.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&old) {
+                return waiting(&e);
+            }
+        }
+        if let Err(e) = rename(pack, &old) {
+            return waiting(&e);
+        }
+    }
+    if let Err(e) = rename(&next, pack) {
+        // The old one back; if that fails too, the next build finds it at `.old` and puts the new one in place.
+        let _ = rename(&old, pack);
+        return waiting(&e);
+    }
+    if old.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&old) {
+            eprintln!("[hd-pack] could not delete {}: {e}; the next build will", old.display());
+        }
+    }
+    Ok(None)
+}
+
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("dds.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    // On a full disk, say: what was written of it would only take up more of it.
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Clears a pack folder that was built with another model, layout or fidelity pass, and stamps it
@@ -516,8 +616,9 @@ pub fn built_version(pack: &Path) -> Option<u32> {
 /// Builds the pack in `pack` for every texture in `found`.
 pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Result<Summary, String> {
     let stamp = stamp(models);
+    // (A folder built the same way keeps its manifest while more is made in it: one broken off
+    // is shown all the same.)
     prepare(pack, &stamp)?;
-    let _ = std::fs::remove_file(pack.join(sb4_hd::MANIFEST));
 
     // How many of the textures are in each group (see `group_of`).
     let mut groups: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
@@ -849,6 +950,134 @@ mod tests {
         assert_eq!((made[&1], made[&0xff]), ((Made::Smooth, Some(Asked::Network)), (Made::Gentle, Some(Asked::Gentle))));
         assert!(Made::Network < Made::Gentle && Made::Gentle < Made::Smooth);
         let _ = std::fs::remove_dir_all(&pack);
+    }
+
+    #[test]
+    fn two_builds_in_one_folder_take_turns() {
+        let pack = std::env::temp_dir().join(format!("sb4-hd-pack-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pack);
+        let first = lock(&pack).unwrap();
+        let said = lock(&pack).unwrap_err();
+        assert!(said.contains("another build") && said.contains("at work"), "{said}");
+        drop(first);
+        assert!(lock(&pack).is_ok(), "the lock is let go with the file");
+        // The file is beside the pack folder, which can be renamed while it is held.
+        let held = lock(&pack).unwrap();
+        std::fs::create_dir_all(&pack).unwrap();
+        let moved = sb4_hd::sibling(&pack, "old");
+        std::fs::rename(&pack, &moved).unwrap();
+        assert!(sb4_hd::sibling(&pack, "lock").is_file() && !moved.join("pack.lock").exists());
+        drop(held);
+        let _ = std::fs::remove_dir_all(&moved);
+        let _ = std::fs::remove_file(sb4_hd::sibling(&pack, "lock"));
+    }
+
+    /// A pack folder: built as `stamp` says, finished or not, with one copy in it.
+    fn pack_of(dir: &Path, stamp: &str, finished: bool) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(STAMP), stamp).unwrap();
+        std::fs::write(dir.join("0000000000000001.dds"), stamp).unwrap();
+        if finished {
+            std::fs::write(dir.join(sb4_hd::MANIFEST), sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: stamp.into(), textures: 1 }.to_text()).unwrap();
+        }
+    }
+
+    /// Which pack is in `dir`: the stamp it was built with, if it is.
+    fn is(dir: &Path) -> Option<String> {
+        std::fs::read_to_string(dir.join(STAMP)).ok()
+    }
+
+    fn hd_folder(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("sb4-hd-pack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pack = root.join("pack");
+        (root, pack)
+    }
+
+    #[test]
+    fn a_pack_built_another_way_is_made_beside_the_finished_one() {
+        let (root, pack) = hd_folder("place");
+        assert_eq!(place(&pack, "A"), pack, "a first build is in the pack's own folder");
+        pack_of(&pack, "A", false);
+        assert_eq!(place(&pack, "B"), pack, "one broken off is finished in place");
+        pack_of(&pack, "A", true);
+        assert_eq!(place(&pack, "A"), pack, "built the same way: added to in place");
+        assert_eq!(place(&pack, "B"), root.join("pack.next"));
+        // In place, nothing is taken away: not the manifest either. Beside, a stamp that fits
+        // is picked up and one that does not is cleared.
+        prepare(&pack, "A").unwrap();
+        assert!(sb4_hd::is_complete(&pack) && pack.join("0000000000000001.dds").exists());
+        let next = root.join("pack.next");
+        pack_of(&next, "B", false);
+        prepare(&next, "B").unwrap();
+        assert!(next.join("0000000000000001.dds").exists());
+        prepare(&next, "C").unwrap();
+        assert!(!next.join("0000000000000001.dds").exists() && is(&next).as_deref() == Some("C"));
+        assert!(is(&pack).as_deref() == Some("A") && sb4_hd::is_complete(&pack), "the finished pack is not touched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_finished_pack_takes_the_place_of_the_old_one() {
+        let (root, pack) = hd_folder("swap");
+        let (next, old) = (root.join("pack.next"), root.join("pack.old"));
+        pack_of(&pack, "A", true);
+        pack_of(&next, "B", false);
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert_eq!((is(&pack).as_deref(), is(&next)), (Some("A"), Some("B".into())), "not finished: nothing happens");
+        pack_of(&next, "B", true);
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert!(is(&pack).as_deref() == Some("B") && sb4_hd::is_complete(&pack) && !next.exists() && !old.exists());
+        assert_eq!(settle(&pack).unwrap(), None, "nothing left to do");
+
+        // A rename refused (a game has a file of the old pack open): both stay, the new one finished.
+        pack_of(&next, "C", true);
+        let said = settle_with(&pack, &|from, to| if to.ends_with("pack.old") { Err(std::io::ErrorKind::PermissionDenied.into()) } else { std::fs::rename(from, to) }).unwrap().unwrap();
+        assert!(said.contains("pack.next") && said.contains("without making anything again"), "{said}");
+        assert!(is(&pack).as_deref() == Some("B") && sb4_hd::is_complete(&pack) && sb4_hd::is_complete(&next) && !old.exists());
+        // The second rename refused after the first: the old pack goes back.
+        let said = settle_with(&pack, &|from, to| if from.ends_with("pack.next") { Err(std::io::ErrorKind::PermissionDenied.into()) } else { std::fs::rename(from, to) }).unwrap();
+        assert!(said.is_some() && is(&pack).as_deref() == Some("B") && sb4_hd::is_complete(&next) && !old.exists());
+        // The next build does it first thing.
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert!(is(&pack).as_deref() == Some("C") && !next.exists() && !old.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_swap_cut_off_anywhere_is_put_right_by_the_next_build() {
+        // After the first rename: no pack, the old one at `.old`, the finished new one at `.next`.
+        let (root, pack) = hd_folder("killed1");
+        pack_of(&root.join("pack.old"), "A", true);
+        pack_of(&root.join("pack.next"), "B", true);
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert!(is(&pack).as_deref() == Some("B") && sb4_hd::is_complete(&pack) && !root.join("pack.old").exists() && !root.join("pack.next").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        // After the second: the new pack in place, the old one still to delete (also half-deleted).
+        let (root, pack) = hd_folder("killed2");
+        pack_of(&pack, "B", true);
+        pack_of(&root.join("pack.old"), "A", false);
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert!(is(&pack).as_deref() == Some("B") && !root.join("pack.old").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        // Cut off deleting the old one before the second rename was done cannot happen; but a
+        // `.old` left beside a pack and a finished `.next` is cleared first.
+        let (root, pack) = hd_folder("killed3");
+        pack_of(&pack, "A", true);
+        pack_of(&root.join("pack.old"), "Z", true);
+        pack_of(&root.join("pack.next"), "B", true);
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert!(is(&pack).as_deref() == Some("B") && !root.join("pack.old").exists() && !root.join("pack.next").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        // No pack, the old one at `.old` and no finished new one: the old one goes back.
+        let (root, pack) = hd_folder("killed4");
+        pack_of(&root.join("pack.old"), "A", true);
+        pack_of(&root.join("pack.next"), "B", false);
+        assert_eq!(settle(&pack).unwrap(), None);
+        assert!(is(&pack).as_deref() == Some("A") && sb4_hd::is_complete(&pack) && !root.join("pack.old").exists());
+        assert!(is(&root.join("pack.next")).as_deref() == Some("B"), "the build in progress is kept");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

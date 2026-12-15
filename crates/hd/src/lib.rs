@@ -70,7 +70,8 @@ pub fn file_name(key: u64) -> String {
 pub const MANIFEST: &str = "pack.toml";
 
 /// The file in which the pack builder notes how a pack was built (the layout, recipe, models
-/// and settings), to tell whether a pack is up to date.
+/// and settings), to tell whether a pack is up to date. A folder with it is a pack finished or
+/// begun.
 pub const BUILD_NOTE: &str = "build.txt";
 
 /// The line [`BUILD_NOTE`] has when the pack was built with copies for painted mip levels
@@ -157,9 +158,55 @@ pub fn is_complete(pack: &Path) -> bool {
     read_manifest(pack).is_some()
 }
 
+/// A folder beside the pack's, named like it with `.<suffix>` added: `next` is where a pack that
+/// is to replace a finished one is built, so the finished one stays in use meanwhile.
+pub fn sibling(pack: &Path, suffix: &str) -> PathBuf {
+    let mut name = pack.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(suffix);
+    pack.with_file_name(name)
+}
+
+/// Whether a pack has been finished or begun in this checkout: a finished `hd/pack`, or the
+/// builder's `build.txt` in it or in the `hd/pack.next` a replacement is built in. The
+/// launcher's updater asks this, so that a pack whose building broke off is finished by the next
+/// update instead of being left out for ever.
+pub fn is_wanted(checkout: &Path) -> bool {
+    let pack = pack_dir_in_checkout(checkout);
+    is_complete(&pack) || [pack.clone(), sibling(&pack, "next")].iter().any(|dir| dir.join(BUILD_NOTE).is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_begun_or_finished_is_wanted() {
+        let checkout = std::env::temp_dir().join(format!("sb4-hd-wanted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&checkout);
+        let pack = pack_dir_in_checkout(&checkout);
+        assert!(!is_wanted(&checkout), "no pack at all");
+        assert_eq!(sibling(&pack, "next"), checkout.join("hd").join("pack.next"));
+        // A folder with something else in it is not a pack.
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("notes.txt"), b"x").unwrap();
+        assert!(!is_wanted(&checkout));
+        // Begun in `hd/pack`, or in `hd/pack.next`.
+        std::fs::write(pack.join(BUILD_NOTE), b"x").unwrap();
+        assert!(is_wanted(&checkout));
+        std::fs::remove_file(pack.join(BUILD_NOTE)).unwrap();
+        let next = sibling(&pack, "next");
+        std::fs::create_dir_all(&next).unwrap();
+        std::fs::write(next.join(BUILD_NOTE), b"x").unwrap();
+        assert!(is_wanted(&checkout));
+        std::fs::remove_file(next.join(BUILD_NOTE)).unwrap();
+        assert!(!is_wanted(&checkout));
+        // Finished: its manifest, of this layout.
+        let manifest = Manifest { version: PACK_VERSION, model: "m".into(), textures: 1 };
+        std::fs::write(pack.join(MANIFEST), manifest.to_text()).unwrap();
+        assert!(is_wanted(&checkout));
+        let _ = std::fs::remove_dir_all(&checkout);
+    }
 
     #[test]
     fn key_depends_on_every_part() {

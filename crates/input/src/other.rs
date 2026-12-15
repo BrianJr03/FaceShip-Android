@@ -5,6 +5,7 @@
 use crate::{Connected, Pad};
 use gilrs::{Axis, Button, Gilrs, MappingSource};
 use sb4_settings::{PadAxis, PadButton, PadKind};
+use std::io::Write;
 
 pub struct Others {
     gilrs: Option<Gilrs>,
@@ -39,7 +40,7 @@ impl Others {
             Ok(g) => Some(g),
             Err(gilrs::Error::NotImplemented(g)) => Some(g),
             Err(e) => {
-                eprintln!("[input] gamepads other than Xbox pads are not read: {e}");
+                let _ = writeln!(std::io::stderr(), "[input] gamepads other than Xbox pads are not read: {e}");
                 None
             }
         };

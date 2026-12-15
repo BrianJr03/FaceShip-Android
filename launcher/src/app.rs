@@ -241,12 +241,46 @@ fn vulkan_only() -> eframe::egui_wgpu::WgpuConfiguration {
     }
 }
 
+/// The window's size at the start and the smallest it can be made, in points, on a desktop with
+/// this much room (without the taskbar): both fit on it, also on a small or much enlarged screen.
+fn start_size(room: Option<(f32, f32)>) -> ((f32, f32), (f32, f32)) {
+    let (w, h) = room.unwrap_or((f32::INFINITY, f32::INFINITY));
+    ((1280f32.min(w), 800f32.min(h)), (960f32.min(w), 600f32.min(h)))
+}
+
+/// The room on the primary monitor without the taskbar, in points.
+#[cfg(windows)]
+fn desktop_size() -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let (mut dpi, mut dpi_y) = (96, 96);
+    // SAFETY: each call fills in what it is given. The monitor is asked for its scaling: the
+    // system's own is the one it had when the player signed in.
+    let ok = unsafe {
+        GetDpiForMonitor(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0)
+    };
+    let points = |pixels: i32| pixels as f32 * 96.0 / dpi.max(96) as f32;
+    let size = (points(area.right - area.left), points(area.bottom - area.top));
+    (ok != 0 && size.0 >= 320.0 && size.1 >= 240.0).then_some(size)
+}
+
+#[cfg(not(windows))]
+fn desktop_size() -> Option<(f32, f32)> {
+    None
+}
+
 /// Starts the launcher and runs it until it closes.
 pub fn run(options: Options) -> Result<(), String> {
     let settings_path = options
         .settings_path
         .clone()
         .unwrap_or_else(Settings::default_path);
+    // The game is started in another folder and is given this path.
+    let settings_path = std::path::absolute(&settings_path).unwrap_or(settings_path);
     let first_run = !settings_path.exists();
     let mut state = State::new(settings_path);
     if options.screenshot.is_none()
@@ -266,7 +300,8 @@ pub fn run(options: Options) -> Result<(), String> {
         return Ok(());
     };
 
-    let (width, height) = options.size.unwrap_or((1280.0, 800.0));
+    let (size, smallest) = start_size(desktop_size());
+    let (width, height) = options.size.unwrap_or(size);
     // The window's icon is the game's picture of the player's ship (failing that, a picture
     // from its logo); with none, the system's default.
     let icon = match look.icon() {
@@ -281,13 +316,15 @@ pub fn run(options: Options) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
             .with_inner_size([width, height])
-            .with_min_inner_size([960.0, 600.0])
+            .with_min_inner_size([smallest.0, smallest.1])
             // The title strip and edges are the launcher's own, drawn from the game's pieces.
             .with_decorations(false)
             .with_icon(Arc::new(icon)),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: vulkan_only(),
         vsync: true,
+        // Where Windows would put it, its lower edge can be off a small screen.
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
@@ -320,8 +357,11 @@ pub struct LauncherApp {
     look_job: Option<Receiver<ThemeAssets>>,
     /// A music track being decoded on a worker thread.
     music_job: Option<Receiver<Option<Music>>>,
-    /// Length of the music playing, in seconds, for shuffling.
+    /// Length of the music playing, in seconds, for shuffling; and when another may be picked
+    /// after one that could not be read, and how many could not in a row.
     music_seconds: f32,
+    next_shuffle: f64,
+    shuffle_failed: u32,
     /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
     /// When the game that is running (or last ran) was started: a crash report written since
@@ -395,6 +435,8 @@ impl LauncherApp {
             look_job: None,
             music_job: None,
             music_seconds,
+            next_shuffle: 0.0,
+            shuffle_failed: 0,
             child: None,
             game_started: std::time::SystemTime::now(),
             frame: 0,
@@ -507,6 +549,8 @@ impl LauncherApp {
             && self.music_job.is_none()
             && self.state.want_track.is_none()
             && self.music_seconds > 0.0
+            && now >= self.next_shuffle
+            && self.shuffle_failed < 3
             && self.audio.music_seconds_played() >= self.music_seconds as f64
         {
             self.state.want_track = self.shuffle_pick();
@@ -520,8 +564,13 @@ impl LauncherApp {
                     self.music_job = None;
                     if let Some(music) = music {
                         self.music_seconds = music.seconds();
+                        self.shuffle_failed = 0;
                         self.audio.set_music(Some(music));
                     } else {
+                        // Shuffling, another is picked, but not at once, and not for ever: they may
+                        // all be like it.
+                        self.next_shuffle = now + 10.0;
+                        self.shuffle_failed += 1;
                         self.state
                             .show_toast("That music could not be read from your game files", now);
                     }
@@ -531,6 +580,9 @@ impl LauncherApp {
             }
         }
         self.state.poll_dialog();
+        if self.options.screenshot.is_none() {
+            self.state.refresh_devices(now, Audio::output_devices);
+        }
         let busy = ctx.input(|i| i.pointer.any_down());
         self.state.tick_updates(now, self.options.screenshot.is_some() || self.options.pretend_update.is_some(), busy);
 
@@ -594,6 +646,16 @@ impl LauncherApp {
         let Some(exe) = self.state.prepare_play(now) else {
             return;
         };
+        // Nor a second one beside a game that an earlier launcher started: both would write the
+        // same save.
+        if let Some(pid) = crate::saves::process_running(&exe) {
+            let shown = raise_window_of(pid);
+            self.state.show_toast(
+                if shown { "The game is already running." } else { "The game is already running, but its window isn't open yet." },
+                now,
+            );
+            return;
+        }
         let mut command = Command::new(&exe);
         // Whole, since the game starts in its own folder: it finds the same settings file, and
         // the same dump folder beside it, as the launcher shows.
@@ -653,6 +715,7 @@ impl LauncherApp {
         // What is being changed is kept for the next one.
         let _ = self.state.save();
         let exe = self.state.updates.exe.clone();
+        // In the same working folder, which a path among the arguments may start from.
         let mut command = Command::new(&exe);
         command.args(whole_paths(std::env::args_os().skip(1)));
         if let Some(dir) = exe.parent() {
@@ -1064,6 +1127,8 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Opti
     }
     shown.truncate(4);
     match status.code() {
+        // One of Windows' own (a crash, a missing DLL), which is known by its hexadecimal form.
+        Some(code) if code < 0 => shown.push(format!("Exit code {:#010X}", code as u32)),
         Some(code) => shown.push(format!("Exit code {code}")),
         None => shown.push("The game was stopped".into()),
     }
@@ -1218,6 +1283,13 @@ impl eframe::App for LauncherApp {
         [0.0, 0.0, 0.0, 1.0]
     }
 
+    /// However the launcher is closed, a change made just before is written.
+    fn on_exit(&mut self) {
+        if self.options.screenshot.is_none() {
+            self.state.save_before_closing();
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // The sky and the prompts animate, so draw continuously. Minimised, nothing shows; behind
         // the running game, nobody is looking and the game wants the graphics card: then only
@@ -1244,6 +1316,8 @@ impl eframe::App for LauncherApp {
         } else {
             Vec::new()
         };
+        // The press that answers a binding prompt is the binding, and nothing else.
+        let binding = self.state.capture.is_some();
         self.state.update_capture(now, &held, &mut self.pads);
         // The hints show the buttons of the device in use, or those the prompt setting names.
         if focused {
@@ -1251,7 +1325,7 @@ impl eframe::App for LauncherApp {
         }
         self.theme.show_prompts(self.state.settings.input.prompts.shown(self.device.device()));
         // While a binding prompt is open, presses belong to it.
-        let nav = if self.state.capture.is_some() || !focused {
+        let nav = if binding || self.state.capture.is_some() || !focused {
             NavInput::default()
         } else {
             NavInput::read(ctx, &pad_nav)
@@ -1261,6 +1335,7 @@ impl eframe::App for LauncherApp {
         let audio = &self.state.settings.audio;
         let quiet = self.state.settings.launcher.mute_music || self.child.is_some();
         self.audio.set_device(&audio.output_device);
+        self.audio.keep_playing(now);
         self.audio.set_levels(
             if quiet { 0.0 } else { audio.music_gain() },
             audio.effects_gain(),
@@ -1350,6 +1425,26 @@ mod tests {
         assert_eq!(at(1180.0, 1440.0), 1.0);
         assert_eq!(at(400.0, 300.0), 0.7);
         assert_eq!(at(9000.0, 9000.0), 2.5);
+    }
+
+    #[test]
+    fn the_window_fits_the_desktop_it_opens_on() {
+        assert_eq!(start_size(Some((3440.0, 1392.0))), ((1280.0, 800.0), (960.0, 600.0)));
+        assert_eq!(start_size(None), ((1280.0, 800.0), (960.0, 600.0)));
+        // 1920x1080 at 150 %, less the taskbar; and a small laptop's screen enlarged.
+        assert_eq!(start_size(Some((1280.0, 672.0))), ((1280.0, 672.0), (960.0, 600.0)));
+        assert_eq!(start_size(Some((910.0, 464.0))), ((910.0, 464.0), (910.0, 464.0)));
+    }
+
+    #[test]
+    fn a_crash_is_told_by_the_code_windows_is_known_for() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            let lines = |code: u32| game_failure_lines(Path::new("no-such.log"), std::process::ExitStatus::from_raw(code), None).join(" ");
+            assert!(lines(0xC000_0135).contains("Exit code 0xC0000135"), "{}", lines(0xC000_0135));
+            assert!(lines(1).contains("Exit code 1 "), "{}", lines(1));
+        }
     }
 
     #[test]

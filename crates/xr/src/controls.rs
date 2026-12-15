@@ -19,6 +19,7 @@ use crate::screen::Screen;
 use openxr as xr;
 use sb4_input::{Nav, Remote, button};
 use sb4_settings::VrPad;
+use std::io::Write;
 
 /// Trigger and grip pulls count as pressed past the first and let go below the second.
 const PRESS: (f32, f32) = (0.55, 0.35);
@@ -244,7 +245,7 @@ impl Unattached {
             }
             let suggested = instance.string_to_path(profile).and_then(|p| instance.suggest_interaction_profile_bindings(p, &bindings));
             if let Err(e) = suggested {
-                eprintln!("[vr] the runtime turned down the bindings for {profile}: {e}");
+                let _ = writeln!(std::io::stderr(), "[vr] the runtime turned down the bindings for {profile}: {e}");
             }
         }
     }

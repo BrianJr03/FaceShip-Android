@@ -493,7 +493,7 @@ impl State {
                 Check::Good(format!("Ready: {}", state.game_exe.display()))
             } else {
                 Check::Warn(format!(
-                    "Not built yet. Expected next to the launcher: {}",
+                    "Not built yet. Expected here: {}",
                     state.game_exe.display()
                 ))
             };

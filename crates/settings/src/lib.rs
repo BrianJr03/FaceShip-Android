@@ -185,9 +185,17 @@ impl Settings {
     }
 
     /// Parses TOML text, brings a file of an older version up to this one, and clamps every
-    /// value into its valid range.
+    /// value into its valid range. A value this version cannot use (a word only a newer version
+    /// knows, a number written as text) reads as its default, and costs none of the others.
     pub fn from_toml(text: &str) -> Result<Self, SettingsError> {
-        let mut settings: Settings = toml::from_str(text).map_err(SettingsError::Parse)?;
+        let mut settings: Settings = match toml::from_str(text) {
+            Ok(settings) => settings,
+            Err(_) => {
+                let table: toml::Table = toml::from_str(text).map_err(SettingsError::Parse)?;
+                let usable = usable_part(&table, &|part| part);
+                toml::Value::Table(usable).try_into().map_err(SettingsError::Parse)?
+            }
+        };
         if settings.version < 2 {
             settings.input.from_version_1();
         }
@@ -207,6 +215,16 @@ impl Settings {
         Ok(path)
     }
 
+    /// Keeps a copy of a settings file that cannot be read at all, beside it, before something
+    /// writes a new one over it. Returns the copy's path, `None` when there is no such file.
+    pub fn keep_unreadable(path: &Path) -> Option<PathBuf> {
+        if !path.is_file() || Self::load_from(path).is_ok() {
+            return None;
+        }
+        let copy = path.with_extension("unreadable.toml");
+        std::fs::copy(path, &copy).ok().map(|_| copy)
+    }
+
     /// Writes `path` through a temporary file, so a crash never leaves half a file behind.
     pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         let text = self.to_toml()?;
@@ -215,11 +233,17 @@ impl Settings {
                 std::fs::create_dir_all(dir)?;
             }
         }
+        // Its own for each program: the launcher and the game may be writing at the same moment.
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
+        tmp.push(format!(".{}.tmp", std::process::id()));
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, text)?;
-        match std::fs::rename(&tmp, path) {
+        // On the disk before it takes the old file's place: a power cut right after the rename
+        // would otherwise leave an empty file under the settings' name.
+        let written = std::fs::File::create(&tmp).and_then(|mut file| {
+            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            file.sync_all()
+        });
+        match written.and_then(|()| std::fs::rename(&tmp, path)) {
             Ok(()) => Ok(()),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
@@ -252,6 +276,21 @@ impl Settings {
         self.vr.sanitize();
         self.play.sanitize();
     }
+}
+
+/// The values of `table` that settings can be read from, each tried by itself (every one has a
+/// default, so none needs another); `whole` puts a part of the table back in its place in the file.
+fn usable_part(table: &toml::Table, whole: &dyn Fn(toml::Table) -> toml::Table) -> toml::Table {
+    let mut usable = toml::Table::new();
+    for (key, value) in table {
+        let with = |value: toml::Value| whole(toml::Table::from_iter([(key.clone(), value)]));
+        if toml::Value::Table(with(value.clone())).try_into::<Settings>().is_ok() {
+            usable.insert(key.clone(), value.clone());
+        } else if let toml::Value::Table(inner) = value {
+            usable.insert(key.clone(), toml::Value::Table(usable_part(inner, &|part| with(toml::Value::Table(part)))));
+        }
+    }
+    usable
 }
 
 /// Puts into `target` every value of `after` that differs from `before`'s, table by table; a
@@ -493,10 +532,13 @@ pub struct DisplaySettings {
     pub refresh_rate: u32,
     /// Index into the system's monitor list; 0 is the primary monitor.
     pub monitor: u32,
-    /// The monitor's system device name (`\\.\DISPLAY2` on Windows), which is what winit's
-    /// `MonitorHandle::name` returns. When it matches a connected monitor it wins over `monitor`,
-    /// because the index can change when monitors are plugged in. Empty means "use the index".
+    /// The monitor's system device name (`\\.\DISPLAY2` on Windows). Only for files without a
+    /// `monitor_id`: Windows gives the names out anew as monitors come and go.
     pub monitor_name: String,
+    /// What the system knows the monitor itself by (on Windows its device path, which goes with
+    /// the monitor and the socket it is in): the one that counts (see
+    /// [`DisplaySettings::choose_monitor`]). Empty in files from before it was kept.
+    pub monitor_id: String,
     pub aspect_ratio: AspectRatio,
     /// Used when `aspect_ratio` is `custom`.
     pub custom_aspect_width: f32,
@@ -527,6 +569,7 @@ impl Default for DisplaySettings {
             refresh_rate: 0,
             monitor: 0,
             monitor_name: String::new(),
+            monitor_id: String::new(),
             aspect_ratio: AspectRatio::Auto,
             custom_aspect_width: 21.0,
             custom_aspect_height: 9.0,
@@ -542,6 +585,22 @@ impl Default for DisplaySettings {
 }
 
 impl DisplaySettings {
+    /// Which of the connected monitors these settings mean, as a place in `monitors`: each one's
+    /// id and device name, the primary one first. The very monitor that was chosen, or the
+    /// primary one while that is not connected. A file that does not say which it was has its
+    /// place in the list and a name that may be another monitor's by now: the first place was
+    /// the primary one, and still is; for another place the name is the better guess.
+    pub fn choose_monitor(&self, monitors: &[(&str, &str)]) -> usize {
+        if !self.monitor_id.is_empty() {
+            return monitors.iter().position(|(id, _)| *id == self.monitor_id).unwrap_or(0);
+        }
+        if self.monitor == 0 {
+            return 0;
+        }
+        let named = monitors.iter().position(|(_, name)| !self.monitor_name.is_empty() && *name == self.monitor_name);
+        named.unwrap_or(self.monitor as usize).min(monitors.len().saturating_sub(1))
+    }
+
     /// Width divided by height of the picture, for an output surface of the given size: never
     /// narrower than 4:3 ([`NARROWEST_ASPECT`]).
     pub fn aspect(&self, surface_width: u32, surface_height: u32) -> f32 {
@@ -2238,6 +2297,41 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_cannot_be_used_costs_none_of_the_others() {
+        let mut mine = customized();
+        mine.game.extracted_dir = Some(PathBuf::from("D:/My Games/extracted"));
+        let text = mine.to_toml().unwrap();
+        // A word from a newer version, a number as text, a table that is none, and a key that is not a key.
+        let mut table: toml::Table = toml::from_str(&text).unwrap();
+        table["display"].as_table_mut().unwrap().insert("window_mode".into(), "holographic".into());
+        table["graphics"].as_table_mut().unwrap().insert("msaa".into(), "four".into());
+        table["vr"] = toml::Value::Integer(7);
+        let read = Settings::from_toml(&toml::to_string(&table).unwrap()).unwrap();
+        mine.display.window_mode = DisplaySettings::default().window_mode;
+        mine.graphics.msaa = GraphicsSettings::default().msaa;
+        mine.vr = VrSettings::default();
+        mine.sanitize();
+        assert_eq!(read, mine);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_kept_as_a_copy() {
+        let path = temp_file("unreadable");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(Settings::keep_unreadable(&path), None, "no file, nothing to keep");
+        customized().save_to(&path).unwrap();
+        assert_eq!(Settings::keep_unreadable(&path), None, "a good file needs no copy");
+        // Cut off in the middle of a line, and filled with zeros as after a power cut.
+        for broken in ["[display]\nwindow_mode = \"bor", "\0\0\0\0"] {
+            std::fs::write(&path, broken).unwrap();
+            let copy = Settings::keep_unreadable(&path).expect("a copy");
+            assert_ne!(copy, path);
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), broken);
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
     fn partial_file_fills_in_defaults() {
         let s = Settings::from_toml(
             r#"
@@ -2605,6 +2699,28 @@ mod tests {
         );
         g.extracted_dir = Some("extracted".into());
         assert_eq!(g.source(), Some(GameSource::Extracted("extracted".into())));
+    }
+
+    #[test]
+    fn the_monitor_that_was_chosen_is_found_whatever_windows_calls_it_now() {
+        // As one desk had them one evening, and the next morning: the names have changed places.
+        let evening = [("wide", r"\\.\DISPLAY1"), ("upright", r"\\.\DISPLAY2")];
+        let morning = [("wide", r"\\.\DISPLAY2"), ("upright", r"\\.\DISPLAY1")];
+        let chosen = |monitor, name: &str, id: &str| DisplaySettings { monitor, monitor_name: name.into(), monitor_id: id.into(), ..Default::default() };
+        for now in [&evening, &morning] {
+            assert_eq!(chosen(0, r"\\.\DISPLAY1", "wide").choose_monitor(now), 0);
+            assert_eq!(chosen(1, r"\\.\DISPLAY2", "upright").choose_monitor(now), 1);
+            // A file from before the id was kept: the primary one was chosen, and is meant.
+            assert_eq!(chosen(0, r"\\.\DISPLAY1", "").choose_monitor(now), 0);
+        }
+        // Another one than the primary, by the name it had.
+        assert_eq!(chosen(1, r"\\.\DISPLAY2", "").choose_monitor(&evening), 1);
+        // The other one is the primary one now: the monitor counts, not its place.
+        assert_eq!(chosen(0, "", "wide").choose_monitor(&[("upright", "a"), ("wide", "b")]), 1);
+        // Not connected, or no monitor known at all.
+        assert_eq!(chosen(1, r"\\.\DISPLAY2", "gone").choose_monitor(&morning), 0);
+        assert_eq!(chosen(5, "", "").choose_monitor(&morning), 1);
+        assert_eq!(chosen(5, "", "").choose_monitor(&[]), 0);
     }
 
     #[test]

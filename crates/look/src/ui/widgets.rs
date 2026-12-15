@@ -961,12 +961,13 @@ pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) 
             fade(mix(color::CHOSEN, Color32::WHITE, hot), alpha),
             sign > 0,
         );
-        if response.clicked() {
+        // Holding the arrow repeats after a short pause; letting go of it then is no step more.
+        let repeat_id = cell_id.with("repeat");
+        let repeated = ui.ctx().data(|d| d.get_temp::<bool>(repeat_id)).unwrap_or(false);
+        if response.clicked() && !repeated {
             delta += sign;
             cx.sfx(Sfx::Select);
         }
-        // Holding the arrow repeats after a short pause.
-        let repeat_id = cell_id.with("repeat");
         if pressed {
             let next: f64 = ui
                 .ctx()
@@ -974,12 +975,18 @@ pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) 
                 .unwrap_or(now + 0.45);
             if now >= next {
                 delta += sign;
-                ui.ctx().data_mut(|d| d.insert_temp(repeat_id, now + 0.06));
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(repeat_id, now + 0.06);
+                    d.insert_temp(repeat_id, true);
+                });
             } else {
                 ui.ctx().data_mut(|d| d.insert_temp(repeat_id, next));
             }
         } else {
-            ui.ctx().data_mut(|d| d.remove::<f64>(repeat_id));
+            ui.ctx().data_mut(|d| {
+                d.remove::<f64>(repeat_id);
+                d.remove::<bool>(repeat_id);
+            });
         }
     }
     let response = ui.interact(middle, id.with("value"), Sense::hover());

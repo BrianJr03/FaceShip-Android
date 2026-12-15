@@ -27,7 +27,7 @@ use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
 use sb4_input::Nav;
 use sb4_look::settings::Tab;
-use sb4_settings::{Settings, WindowMode};
+use sb4_settings::{DisplaySettings, Settings, SettingsError, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
@@ -51,6 +52,9 @@ const WM_FRAMES: u32 = WM_APP + 1;
 const WM_EXIT: u32 = WM_APP + 2;
 /// Posted by [`focus_changed`] when the app was in use: settle what the game is held for.
 const WM_SETTLE: u32 = WM_APP + 3;
+
+/// The program around the window, for [`shutdown`], which may be called while the app is in use.
+static HOST: OnceLock<std::sync::Arc<dyn crate::MenuHost>> = OnceLock::new();
 
 struct App {
     renderer: Renderer,
@@ -72,6 +76,9 @@ struct App {
     preview: Option<Preview>,
     /// The settings menu inside the game.
     menu: Menu,
+    /// The window covers a monitor without a frame or a display mode of its own (borderless):
+    /// the settings that chose the monitor, to cover it again when the desktop changes.
+    covers: Option<DisplaySettings>,
 }
 
 impl Drop for App {
@@ -199,6 +206,9 @@ struct Menu {
     next_status: Instant,
     /// What the frame-rate cap is worked out from, and whether frame dumps set the pace.
     refresh_rate: Option<u32>,
+    /// The frame-rate cap (and the custom one) and vsync in effect, which the command line may
+    /// have set.
+    paced: (sb4_settings::FramerateCap, u32, sb4_settings::Vsync),
     in_vr: bool,
     dumping: bool,
     /// A change not yet written to the file: the settings before it and after it. Changes
@@ -317,6 +327,7 @@ impl Menu {
             audio_status: (false, String::new()),
             next_status: now,
             refresh_rate,
+            paced: (options.settings.frame_cap, options.settings.frame_cap_custom, options.settings.vsync),
             in_vr,
             dumping: options.settings.dump.is_some(),
             unsaved: None,
@@ -616,6 +627,7 @@ impl Menu {
             renderer.set_shape(aspect, now.vsync);
         }
         if (now.framerate_cap, now.framerate_custom, now.vsync) != (was.framerate_cap, was.framerate_custom, was.vsync) {
+            self.paced = (now.framerate_cap, now.framerate_custom, now.vsync);
             pace.min_interval = frame_interval(now.framerate_cap, now.framerate_custom, now.vsync, self.refresh_rate, VSYNC_MARGIN);
         }
         // Dumped frames are the game's own, whatever the settings say.
@@ -638,6 +650,11 @@ impl Menu {
         let written = match Settings::load_from(file) {
             Ok(settings) => Ok(settings),
             Err(_) if !file.exists() => Ok(Settings::default()),
+            // Damaged: reading it again will not mend it. What it held is kept beside it.
+            Err(SettingsError::Parse(_)) => {
+                Settings::keep_unreadable(file);
+                Ok(before.clone())
+            }
             Err(e) => Err(format!("the settings file could not be read: {e}")),
         }
         .and_then(|mut settings| {
@@ -647,6 +664,7 @@ impl Menu {
         match written {
             Ok(settings) => {
                 self.save_failed = false;
+                self.menu.set_unsaved(false);
                 // Where the file now says of VR what is in effect, there is nothing in it for
                 // the headset to follow. (If the launcher wrote other VR settings meanwhile,
                 // they are in the file still, and the headset takes them in as it would have.)
@@ -660,6 +678,7 @@ impl Menu {
                 if !std::mem::replace(&mut self.save_failed, true) {
                     eprintln!("[menu] the settings were not saved (trying again): {e}");
                 }
+                self.menu.set_unsaved(true);
                 self.unsaved = Some((before, after));
                 self.next_save = Instant::now() + MENU_SAVE_AGAIN;
             }
@@ -902,12 +921,29 @@ pub fn exit(code: i32) -> ! {
 /// On the window thread: release the renderer, then exit; for Restart Game, with the game
 /// started again once the window and the renderer are gone.
 fn shutdown(code: i32) -> ! {
+    // After a crash the thread that crashed may hold any lock there is: nothing is waited for but a
+    // save being written. (101 is what a Rust program that panics ends with.)
+    if code == 101 {
+        // (A gamepad read through SDL would go on shaking.)
+        sb4_input::stop_rumble_now();
+        if let Some(host) = HOST.get() {
+            host.before_exit();
+        }
+        std::process::exit(code);
+    }
     sb4_input::stop_rumble();
     placement::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));
-    let restart = if RESTART.with(|r| r.get()) { app.as_ref().and_then(|app| app.menu.host.clone()) } else { None };
+    let restart = RESTART.with(|r| r.get());
+    // With it goes the end the game sends its frames to, so the game does not wait for a frame
+    // to be taken while it finishes what must not be cut off. (Where drawing failed, the app is
+    // in use further up and stays.)
     drop(app);
-    std::process::exit(restart.map_or(code, |host| host.restart()));
+    let host = HOST.get();
+    if let Some(host) = host {
+        host.before_exit();
+    }
+    std::process::exit(host.filter(|_| restart).map_or(code, |host| host.restart()));
 }
 
 pub struct Display {
@@ -923,6 +959,9 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn fail(message: String) -> ! {
+    if message.contains("device has been lost") {
+        eprintln!("error: the graphics card was reset, or its driver was replaced, while the game ran: start the game again");
+    }
     eprintln!("error: {message}");
     crate::failing(&message);
     exit(1);
@@ -939,6 +978,15 @@ fn shows(frame: &Frame) -> bool {
 }
 
 impl App {
+    /// Ends the game because drawing failed. The app is in use here, so what its end would do is
+    /// done first: a setting not yet written is, and the game is let go of where it waits for a
+    /// frame to be taken, so that it can finish a save.
+    fn fail(&mut self, message: String) -> ! {
+        self.menu.save(None);
+        self.frames = sync_channel(1).1;
+        fail(message)
+    }
+
     /// Draws every frame the game has queued whose turn has come, at least once each, in order, and shows it if
     /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
@@ -1070,7 +1118,7 @@ impl App {
         if !show {
             pace.exact = true;
             if let Err(e) = self.renderer.render_blended(current, None, false) {
-                fail(format!("rendering: {e}"));
+                self.fail(format!("rendering: {e}"));
             }
             return;
         }
@@ -1118,7 +1166,7 @@ impl App {
         // (Only once a picture is shown: an early return above draws none.)
         pace.shown_at = Some(t);
         if let Err(e) = result {
-            fail(format!("rendering: {e}"));
+            self.fail(format!("rendering: {e}"));
         }
         self.menu.stale = false;
         self.count_shown();
@@ -1132,7 +1180,7 @@ impl App {
                 self.renderer.dump_as = Some(format!("-{step:.2}"));
                 let t = if pairing.cut { 1.0 } else { step.clamp(0.0, 1.0) };
                 if let Err(e) = self.renderer.render_blended(current, Some(&Between { pairing, before, current, t: Some(t), shown: None }), true) {
-                    fail(format!("rendering: {e}"));
+                    self.fail(format!("rendering: {e}"));
                 }
                 self.renderer.dump_as = None;
             }
@@ -1142,7 +1190,7 @@ impl App {
     /// Draws a game frame as it is, and shows it if `show`.
     fn draw(&mut self, frame: &Frame, show: bool) {
         if let Err(e) = self.renderer.render_blended(frame, None, show) {
-            fail(format!("rendering: {e}"));
+            self.fail(format!("rendering: {e}"));
         }
         if show && shows(frame) {
             self.menu.stale = false;
@@ -1195,7 +1243,7 @@ impl App {
                 }
             };
             if let Err(e) = result {
-                fail(format!("rendering: {e}"));
+                self.fail(format!("rendering: {e}"));
             }
             self.count_shown();
             self.pace.shown_now();
@@ -1404,6 +1452,24 @@ impl App {
             sb4_perf::slow("window title set", setting);
             self.shown = 0;
             self.since = Instant::now();
+            self.follow_monitor();
+        }
+    }
+
+    /// Takes up the refresh rate of the monitor the window is on now: it may have been moved to
+    /// another, or the monitor's own mode changed.
+    fn follow_monitor(&mut self) {
+        let refresh_rate = placement::monitor_of(self.hwnd).as_ref().and_then(placement::refresh_rate);
+        if refresh_rate.is_none() || refresh_rate == self.menu.refresh_rate {
+            return;
+        }
+        let was = std::mem::replace(&mut self.menu.refresh_rate, refresh_rate);
+        self.renderer.set_refresh_rate(refresh_rate);
+        // (In a headset there is none: its runtime sets the pace.)
+        let (cap, custom, vsync) = self.menu.paced;
+        let interval = |rate| frame_interval(cap, custom, vsync, rate, VSYNC_MARGIN);
+        if self.pace.min_interval == interval(was) {
+            self.pace.min_interval = interval(refresh_rate);
         }
     }
 }
@@ -1470,6 +1536,31 @@ fn inside(p: [f32; 2]) -> bool {
     p.iter().all(|v| (-1.0..=1.0).contains(v))
 }
 
+/// Whether the message being handled, for the left Ctrl key, is one Windows makes up: on a
+/// keyboard with an AltGr key, it sends that for each press and release of AltGr, right before
+/// AltGr's own (the right Alt) and at the same time. Nobody has touched Ctrl.
+fn alt_gr_follows(hwnd: HWND) -> bool {
+    let mut next: MSG = unsafe { std::mem::zeroed() };
+    // SAFETY: only looks at the next key message, which stays in the queue.
+    unsafe {
+        // Before looking: that makes the next message's time the one given here.
+        let time = GetMessageTime() as u32;
+        PeekMessageW(&mut next, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) != 0
+            && matches!(next.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
+            && (next.lParam >> 16) & 0xFF == 0x38
+            && (next.lParam >> 24) & 1 != 0
+            && next.time == time
+    }
+}
+
+/// Keeps the screen on and the PC awake while the game is played (its window has the focus):
+/// Windows counts the keyboard and the mouse as someone being there, but not a gamepad.
+fn keep_awake(playing: bool) {
+    let needs = if playing { ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { 0 };
+    // SAFETY: no preconditions; it holds for this thread, the window's, until the next call.
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | needs) };
+}
+
 /// Keyboard, mouse and focus messages: passed to the input layer. `None` for other messages.
 fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     use sb4_settings::MouseButton;
@@ -1495,6 +1586,9 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
             let code = ((lparam >> 16) & 0xFF) as u8;
             let extended = (lparam >> 24) & 1 != 0;
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if code == 0x1D && !extended && alt_gr_follows(hwnd) {
+                return Some(0);
+            }
             let key = sb4_input::scancode::key(code, extended);
             if let Some(key) = key {
                 sb4_input::key(key, down);
@@ -1584,11 +1678,13 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         }
         WM_SETFOCUS => {
             sb4_input::focus(true);
+            keep_awake(true);
             focus_changed(true);
             Some(0)
         }
         WM_KILLFOCUS => {
             sb4_input::focus(false);
+            keep_awake(false);
             MOUSE_HELD.with(|m| m.set(0));
             menu_pointer(Pointer::Lost);
             focus_changed(false);
@@ -1665,6 +1761,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             0
         }
+        // The desktop has another shape, or a monitor came or went: a window that covers one
+        // covers it as it is now (or the primary one, if it has gone).
+        WM_DISPLAYCHANGE => {
+            let covers = with_app(|app| app.covers.clone()).flatten();
+            if let Some(monitor) = covers.as_ref().and_then(placement::chosen_monitor) {
+                let r = monitor.area;
+                unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+            }
+            0
+        }
+        // Windows is shutting down or the player signing out, and ends the program after this: a
+        // save being written is finished first.
+        WM_ENDSESSION if wparam != 0 => shutdown(0),
         WM_SETTLE => {
             settle_now();
             0
@@ -1805,7 +1914,19 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         } else {
             ShowWindow(hwnd, SW_SHOW);
+            // Started from a shortcut that says "minimised", it opens so: but the picture takes its
+            // shape from the window.
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
         }
+        // Windows tells a window when it gets the focus and loses it, not that it opened without:
+        // the player may be working in another program by now.
+        let focused = GetForegroundWindow() == hwnd;
+        sb4_input::focus(focused);
+        keep_awake(focused);
+        // (What holds the game still in the background, as the player chose, goes by it too.)
+        FOCUSED.with(|f| f.set(focused));
         let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
 
         let size = client_size(surface);
@@ -1872,6 +1993,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             renderer.set_shape(aspect, sb4_settings::Vsync::Off);
         }
         let _ = PICTURE_ASPECT.set(aspect);
+        sb4_input::picture_shape(aspect as f32);
         let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
         let mut menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate, renderer.hdr(), renderer.gpu_names().to_vec());
         let upscalers = crate::kits::offered(options.settings.kits.as_deref());
@@ -1899,10 +2021,14 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 in_vr,
                 preview,
                 menu,
+                covers: (!framed && !placement::is_fullscreen()).then(|| options.display.clone()),
             })
         });
 
         let _ = WINDOW.set((PostTarget(hwnd), std::thread::current().id()));
+        if let Some(host) = &options.menu_host {
+            let _ = HOST.set(host.0.clone());
+        }
         let target = PostTarget(hwnd);
         let mut handover = sb4_perf::Handover::default();
         let sink: FrameSink = Box::new(move |frame| {

@@ -415,7 +415,7 @@ const STICK_POINTER_SPEED: f32 = 2.4;
 const STICK_POINTER_CURVE: f32 = 1.8;
 /// The pointer's units are the picture's half width across and its half height down, so the
 /// same push moves it as far on screen either way only when down is scaled by the picture's
-/// shape. The game's own 16:9 is close enough for a wider picture too.
+/// shape: this one, the game's own, until [`picture_shape`] says otherwise.
 const POINTER_ASPECT: f32 = 16.0 / 9.0;
 /// The cursor has moved, not merely trembled, when it is this far (in pointer units) from where
 /// it was: about a pixel and a half in a 1280-wide picture.
@@ -434,8 +434,9 @@ pub const POINTER_KEYS: [Key; 4] = [Key::KeyI, Key::KeyK, Key::KeyJ, Key::KeyL];
 /// once is not taken for one pulled out.
 const PAD_GONE: f64 = 1.5;
 
-/// The right stick's push as pointer movement a second at sensitivity 1 (x right, y down).
-fn stick_pointer_speed(stick: [f32; 2], zone: f32) -> [f32; 2] {
+/// The right stick's push as pointer movement a second at sensitivity 1 (x right, y down), in a
+/// picture `aspect` times as wide as it is high.
+fn stick_pointer_speed(stick: [f32; 2], zone: f32, aspect: f32) -> [f32; 2] {
     let v = deadzone(stick, zone);
     let len = (v[0] * v[0] + v[1] * v[1]).sqrt();
     if len == 0.0 {
@@ -443,7 +444,7 @@ fn stick_pointer_speed(stick: [f32; 2], zone: f32) -> [f32; 2] {
     }
     let speed = len.powf(STICK_POINTER_CURVE) * STICK_POINTER_SPEED / len;
     // Stick up moves the pointer up the screen.
-    [v[0] * speed, -v[1] * speed * POINTER_ASPECT]
+    [v[0] * speed, -v[1] * speed * aspect]
 }
 
 /// The second player's remote from the mouse: the cursor points, the left button is A, the
@@ -481,6 +482,9 @@ struct Second {
     /// (with whether another gamepad had the same name then): that gamepad stays the second
     /// player's while the first player's is pulled out and put back.
     pad: Option<Pad>,
+    /// When that gamepad was last there: one that fails to answer for a moment is not a second
+    /// player who has left (see [`PAD_GONE`]).
+    pad_seen: Option<f64>,
     pad_name: Option<(String, bool)>,
     /// The name of the gamepad that was the first player's while it was the only one: a
     /// gamepad that joins it is the second player's, wherever it comes in the list.
@@ -512,6 +516,8 @@ struct Host {
     /// Buttons held by [`hold`] until it says otherwise.
     held: u32,
     focused: bool,
+    /// The picture's width over its height (see [`picture_shape`]).
+    aspect: f32,
     /// Only scripted presses count (a scripted run that should not depend on the mouse).
     scripted_only: bool,
     /// Where a scripted run points the remote, set by [`point`].
@@ -562,6 +568,7 @@ impl Host {
             tapped_shake: false,
             held: 0,
             focused: true,
+            aspect: POINTER_ASPECT,
             scripted_only: false,
             scripted_pointer: None,
             scripted_stick: [0.0, 0.0],
@@ -601,7 +608,8 @@ impl Host {
                 Others::Gilrs(_) => None,
             };
             if let Some(why) = failed {
-                eprintln!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration");
+                // (Lost where the log cannot be written, which is not to end the game.)
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration\n"));
                 pads.others = Others::Gilrs(Box::new(other::Others::new()));
             }
             let mut out = Vec::new();
@@ -648,6 +656,11 @@ impl Host {
         }
         self.update_rumble();
         let now = self.now();
+        if self.second.pad.is_some() {
+            self.second.pad_seen = Some(now);
+        } else if self.second.pad_seen.is_some_and(|seen| now - seen >= PAD_GONE) {
+            self.second.pad_seen = None;
+        }
         let played_on = self.tracker.on_gamepad();
         self.tracker.update(now, self.desk.in_use(self.settings.co_star != CoStar::Mouse), &pads);
         if !pads.is_empty() {
@@ -676,7 +689,7 @@ impl Host {
     fn take_second_pad(&mut self, pads: &mut Vec<Connected>) -> Option<Pad> {
         self.second.motion = None;
         if self.settings.co_star != CoStar::Gamepad {
-            (self.second.pad_name, self.second.first_name) = (None, None);
+            (self.second.pad_name, self.second.first_name, self.second.pad_seen) = (None, None, None);
             return None;
         }
         let named = |name: &str| pads.iter().filter(|c| c.name == name).count();
@@ -781,8 +794,8 @@ impl Host {
         let mouse = self.desk.cursor.filter(|c| !mouse_is_second && c.iter().all(|v| (-1.0..=1.0).contains(v)));
         let keys = if mouse_is_second { self.pointer_keys() } else { [0.0, 0.0] };
         let speed = match pad.map(|p| p.stick(false)) {
-            Some(stick) if keys == [0.0, 0.0] => stick_pointer_speed(stick, self.settings.pointer_deadzone),
-            _ => stick_pointer_speed(keys, 0.0),
+            Some(stick) if keys == [0.0, 0.0] => stick_pointer_speed(stick, self.settings.pointer_deadzone, self.aspect),
+            _ => stick_pointer_speed(keys, 0.0, self.aspect),
         };
         let speed = if self.settings.invert_pointer { [speed[0], -speed[1]] } else { speed };
         let pushed = pad.is_some_and(|p| {
@@ -882,17 +895,18 @@ impl Host {
                 Some(remote)
             }
             CoStar::Gamepad => {
-                let pad = self.second.pad?;
+                let still = Remote { pointer: Some(self.second.stick_pointer), ..Remote::default() };
+                let Some(pad) = self.second.pad else { return self.second.pad_seen.map(|_| still) };
                 if quiet {
                     self.second.feel.forget();
-                    return Some(Remote { pointer: Some(self.second.stick_pointer), ..Remote::default() });
+                    return Some(still);
                 }
                 let felt = self.second.feel.read(self.second.motion.as_ref(), dt);
                 let (by, _) = self.moved_by_pad(felt);
                 // Either stick points: the one pushed further.
                 let (left, right) = (pad.stick(true), pad.stick(false));
                 let len = |v: [f32; 2]| v[0] * v[0] + v[1] * v[1];
-                let speed = stick_pointer_speed(if len(left) >= len(right) { left } else { right }, self.settings.pointer_deadzone);
+                let speed = stick_pointer_speed(if len(left) >= len(right) { left } else { right }, self.settings.pointer_deadzone, self.aspect);
                 let speed = if self.settings.invert_pointer { [speed[0], -speed[1]] } else { speed };
                 let s = self.settings.pointer_sensitivity * dt;
                 let at = &mut self.second.stick_pointer;
@@ -1038,7 +1052,7 @@ impl Pads {
         let others = match sdl::Sdl::new() {
             Ok(sdl) => Others::Sdl(sdl),
             Err(why) => {
-                eprintln!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration");
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration\n"));
                 Others::Gilrs(Box::new(other::Others::new()))
             }
         };
@@ -1175,6 +1189,20 @@ pub fn stop_rumble() {
         }
     });
 }
+/// [`stop_rumble`] for the end after a crash, where the thread that crashed may hold the input
+/// in use: then nothing is done, rather than waiting for ever.
+pub fn stop_rumble_now() {
+    let Ok(mut host) = HOST.try_lock() else { return };
+    if let Some(h) = host.as_mut() {
+        (h.rumbling, h.rumbling_second) = (false, false);
+        h.update_rumble();
+        #[cfg(all(windows, not(test)))]
+        if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
+            sdl.wait_for_orders();
+        }
+    }
+}
+
 /// The game wants the remote's motor on (for the VR controller to rumble).
 ///
 /// Whatever window has the focus: the player is in the headset, not at the desk. Not while the
@@ -1191,9 +1219,18 @@ pub fn vr(hands: Option<(Remote, VrPad)>) {
 }
 
 /// True when the mouse can drive the pointer, so the window should hide its own cursor over
-/// the picture (the game draws one).
+/// the picture (the game draws one). Not while another window is in front: then the game draws
+/// none, and the player would not see where the mouse is.
 pub fn mouse_points() -> bool {
-    with_host(|h| h.settings.pointer_source != PointerSource::RightStick || h.settings.co_star == CoStar::Mouse)
+    with_host(|h| h.focused && (h.settings.pointer_source != PointerSource::RightStick || h.settings.co_star == CoStar::Mouse))
+}
+
+/// The game's picture is `aspect` times as wide as it is high: the stick moves the pointer as
+/// fast down as across.
+pub fn picture_shape(aspect: f32) {
+    if aspect.is_finite() && aspect > 0.0 {
+        with_host(|h| h.aspect = aspect);
+    }
 }
 
 /// The device the player is using: the one touched last, a gamepad at the start if one is
@@ -1433,7 +1470,14 @@ mod tests {
 
     #[test]
     fn the_stick_points_slowly_near_rest_and_evenly_across_the_screen() {
+        let stick_pointer_speed = |stick, zone| super::stick_pointer_speed(stick, zone, POINTER_ASPECT);
         assert_eq!(stick_pointer_speed([0.1, 0.1], 0.2), [0.0, 0.0]);
+        // As fast on screen down as across, however wide the picture: its units down are a half
+        // of its height, across a half of its width.
+        for aspect in [4.0 / 3.0, 16.0 / 9.0, 32.0 / 9.0] {
+            let (across, down) = (super::stick_pointer_speed([1.0, 0.0], 0.2, aspect)[0], super::stick_pointer_speed([0.0, -1.0], 0.2, aspect)[1]);
+            assert!((across * aspect - down).abs() < 1e-4, "{aspect}: {across} {down}");
+        }
         let full = stick_pointer_speed([1.0, 0.0], 0.2);
         assert!((full[0] - STICK_POINTER_SPEED).abs() < 1e-5 && full[1] == 0.0, "{full:?}");
         // Half way out of the dead zone is well under half speed.
@@ -1773,8 +1817,15 @@ mod tests {
         h.test_pads[1] = plugged(PadKind::PlayStation, two);
         h.sample();
         assert_eq!(h.sample_second().unwrap().pointer, Some([0.0, 0.0]));
-        // Pulled out, the second player is gone; the first gamepad stays the first player's.
+        // Away for a moment (a wireless pad that failed to answer once), the second player is still
+        // there and does nothing; pulled out, gone. The first gamepad stays the first player's.
+        h.test_now = Some(10.0);
+        h.sample();
         h.test_pads.pop();
+        h.test_now = Some(10.5);
+        assert!(h.sample().shake);
+        assert_eq!(h.sample_second(), Some(Remote { pointer: Some([0.0, 0.0]), ..Remote::default() }));
+        h.test_now = Some(10.0 + PAD_GONE);
         assert!(h.sample().shake);
         assert_eq!(h.sample_second(), None);
         // Put back, it is the second player's again. With the first player's pulled out

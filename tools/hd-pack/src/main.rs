@@ -578,10 +578,19 @@ fn build(args: &[String]) -> Result<(), String> {
     let find = |id: &str| models::find(id).ok_or_else(|| format!("unknown model {id}; `sb4-hd-pack models` lists them"));
     let set = models::Set { surface: find(&model_id)?, drawn: find(&drawn_id)?, alpha: find(&alpha_id)?, agreeing: find(&agreeing_id)? };
     let pack_dir = Path::new(&pack_dir);
+    // One build at a time in a pack folder (it also covers the model downloads, which are
+    // written to files of their own name): the lock is let go when this function ends.
+    let _lock = pack::lock(pack_dir)?;
+    // A new pack finished by an earlier build, or cut off in being put in place, is put in place first.
+    // (A pack that has to wait is an error: the build and the update say the pack is not finished.)
+    if let Some(waiting) = pack::settle(pack_dir)? {
+        return Err(waiting);
+    }
     let mut found = scan::scan(&root);
     keep_only(&mut found, &only);
     found.truncate(limit);
-    // Up to date: finished for these models with every texture there.
+    // Up to date: finished for these models with every texture there, each made the way the
+    // review's list says.
     if let Some(m) = sb4_hd::read_manifest(pack_dir) {
         let stamp = std::fs::read_to_string(pack_dir.join("build.txt")).unwrap_or_default();
         if m.model == set.label()
@@ -607,7 +616,13 @@ fn build(args: &[String]) -> Result<(), String> {
     let agreeing = if set.agreeing.id == set.drawn.id || set.agreeing.id == set.surface.id { Vec::new() } else { vec![&agreeing_net] };
     let up = upscale::Upscaler { net: &net, drawn_net: &drawn_net, alpha_net: &alpha_net, device: &device, pad: 16, tile: 256, treatment: upscale::TREATMENT, agreeing };
     let started = Instant::now();
-    let summary = pack::build(&found, &up, pack_dir, &set)?;
+    // A pack built another way than the finished one is made beside it (`<pack>.next`), which
+    // stays in use until the new one is done.
+    let work = pack::place(pack_dir, &pack::stamp(&set));
+    if work != pack_dir {
+        eprintln!("[hd-pack] building the new pack in {}; {} stays in use until it is finished", work.display(), pack_dir.display());
+    }
+    let summary = pack::build(&found, &up, &work, &set)?;
     eprintln!(
         "[hd-pack] done in {:.0} s: {} textures made again because the review's list changed for them; \
          {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
@@ -623,6 +638,12 @@ fn build(args: &[String]) -> Result<(), String> {
         summary.skipped,
         summary.left
     );
+    if work != pack_dir {
+        match pack::settle(pack_dir)? {
+            Some(waiting) => return Err(waiting),
+            None => eprintln!("[hd-pack] the new pack is in place in {}", pack_dir.display()),
+        }
+    }
     Ok(())
 }
 

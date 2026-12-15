@@ -45,6 +45,10 @@ impl Screen {
 /// Seconds after the last change before settings are written by themselves.
 pub const AUTOSAVE_SECONDS: f64 = 0.6;
 
+/// Seconds between two looks at which monitors and sound devices there are, while the settings
+/// are up.
+const DEVICES_SECONDS: f64 = 3.0;
+
 /// Seconds each world's sky stays behind the screens, and how long one takes to blend into the
 /// next.
 pub const SKY_SECONDS: f64 = 10.0;
@@ -125,6 +129,9 @@ pub struct State {
     pub checks: GameChecks,
     pub monitors: Vec<Monitor>,
     pub audio_devices: Vec<String>,
+    /// Both lists being read again on a thread, and when that was last begun.
+    devices_job: Option<Receiver<(Vec<Monitor>, Vec<String>)>>,
+    devices_checked: f64,
     /// The graphics cards the game could draw with, by name (those Vulkan lists).
     pub gpus: Vec<String>,
     pub popup: Option<Popup>,
@@ -233,10 +240,14 @@ pub fn find_game_exe(launcher_dir: &std::path::Path) -> PathBuf {
                 .join(game_exe_name()),
         );
     }
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or(beside)
+    if let Some(built) = candidates.iter().find(|p| p.is_file()) {
+        return built.clone();
+    }
+    // Not built yet: in a checkout it will be in the game's own workspace, and its save beside it.
+    match checkout {
+        Some(root) if root.join("game").join("Cargo.toml").is_file() => candidates.swap_remove(1),
+        _ => beside,
+    }
 }
 
 /// The finished HD texture pack: `hd/pack` beside the launcher, else in the development checkout
@@ -279,12 +290,19 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
 
 impl State {
     pub fn new(settings_path: PathBuf) -> State {
+        // A file that cannot be read at all gives the defaults, which are soon written over it: what
+        // it held is kept beside it, and the player is told.
+        let unreadable = Settings::keep_unreadable(&settings_path);
         let settings = Settings::load_or_default_from(&settings_path);
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let game_exe = find_game_exe(&exe_dir);
+        let monitors = crate::monitors::enumerate();
+        // Written with the next change, or as the game is started.
+        let mut settings = settings;
+        sb4_look::settings::adopt_monitor(&mut settings.display, &monitors);
         let disk_modified = modified(&settings_path);
         let updates = crate::updates::Updates::new(&settings_path);
         let texture_dump = Settings::texture_dump_dir(&settings_path);
@@ -313,12 +331,20 @@ impl State {
             disk_checked: f64::NEG_INFINITY,
             disk_modified,
             want_track: None,
-            monitors: crate::monitors::enumerate(),
+            monitors,
             audio_devices: Vec::new(),
+            devices_job: None,
+            devices_checked: f64::NEG_INFINITY,
             gpus: Vec::new(),
             popup: None,
             popup_result: None,
-            modal: None,
+            modal: unreadable.map(|copy| Modal {
+                title: "Settings file damaged".into(),
+                lines: vec![
+                    "Your settings file could not be read, so the launcher started with the standard settings.".into(),
+                    format!("The damaged file was kept: {}", copy.display()),
+                ],
+            }),
             toast: None,
             capture: None,
             dialog: None,
@@ -417,6 +443,14 @@ impl State {
         }
     }
 
+    /// Writes a change that [`State::autosave`] was still waiting to write, as the launcher closes.
+    pub fn save_before_closing(&mut self) {
+        if self.dirty() {
+            self.take_in_disk();
+            let _ = self.save();
+        }
+    }
+
     /// Takes in settings changed in the settings file by the game's own settings menu (looked
     /// for once a second), page by page, unless that page has changes of its own not yet
     /// written: else the launcher's next save would put the old ones back. Returns true when
@@ -436,10 +470,11 @@ impl State {
         if modified == self.disk_modified {
             return false;
         }
-        self.disk_modified = modified;
+        // One that cannot be read just now (something else has it open) is looked at again.
         let Ok(on_disk) = Settings::load_from(&self.settings_path) else {
             return false;
         };
+        self.disk_modified = modified;
         let mut took = false;
         macro_rules! follow {
             ($($part:ident).+) => {
@@ -748,6 +783,42 @@ impl State {
         }
     }
 
+    /// Looks again which monitors and sound devices there are, on a thread, while the settings are
+    /// up: one may have been plugged in or taken out since the launcher opened. `devices` lists
+    /// the sound devices.
+    pub fn refresh_devices(&mut self, now: f64, devices: fn() -> Vec<String>) {
+        if let Some(job) = &self.devices_job {
+            // An open list keeps what it shows: a pick from it is a place in these lists.
+            if self.popup.is_some() || self.popup_result.is_some() {
+                return;
+            }
+            match job.try_recv() {
+                Ok((monitors, audio_devices)) => {
+                    self.monitors = monitors;
+                    self.audio_devices = audio_devices;
+                    self.devices_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.devices_job = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        if self.screen != Screen::Settings {
+            // Looked for at once when the settings are opened.
+            self.devices_checked = f64::NEG_INFINITY;
+            return;
+        }
+        if now - self.devices_checked < DEVICES_SECONDS {
+            return;
+        }
+        self.devices_checked = now;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((crate::monitors::enumerate(), devices()));
+        });
+        self.devices_job = Some(rx);
+    }
+
     /// Advances a "press a key or button" prompt. `held` is what the keyboard and mouse are
     /// holding this frame.
     pub fn update_capture(&mut self, now: f64, held: &[InputBind], pads: &mut Pads) {
@@ -841,6 +912,34 @@ mod tests {
     }
 
     #[test]
+    fn a_device_plugged_in_later_is_listed_once_the_settings_are_open() {
+        let mut s = state("devices");
+        let found = || vec!["New headset".to_string()];
+        let wait = |s: &mut State, now: f64| {
+            for _ in 0..500 {
+                s.refresh_devices(now, found);
+                if s.devices_job.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait(&mut s, 1.0);
+        assert!(s.audio_devices.is_empty(), "not looked for on other screens");
+        s.go(Screen::Settings, 2.0);
+        s.refresh_devices(2.0, found);
+        // A list that is open keeps what it shows until it is closed.
+        s.popup = Some(Popup { id: Id::new("list"), anchor: eframe::egui::Rect::NOTHING, items: vec![], selected: None, cursor: 0, opened_at: 2.0 });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        s.refresh_devices(2.1, found);
+        assert!(s.audio_devices.is_empty());
+        s.popup = None;
+        wait(&mut s, 2.2);
+        assert_eq!(s.audio_devices, ["New headset"]);
+        assert!(!s.monitors.is_empty());
+    }
+
+    #[test]
     fn capture_times_out() {
         let mut s = state("timeout");
         let mut pads = Pads::new();
@@ -890,9 +989,14 @@ mod tests {
         // Nothing built yet: the expected place is beside the launcher.
         assert_eq!(find_game_exe(&launcher_dir), beside);
 
-        // A development checkout builds the game in its own workspace.
+        // A development checkout builds the game in its own workspace, and it is expected there
+        // before it has been built: the save the launcher imports goes where that game looks.
         let checkout = root.join("game").join("target").join("release");
         std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(root.join("game").join("app")).unwrap();
+        std::fs::write(root.join("game").join("Cargo.toml"), b"").unwrap();
+        assert_eq!(find_game_exe(&launcher_dir), checkout.join(game_exe_name()));
+        assert_eq!(crate::saves::find_nand(&find_game_exe(&launcher_dir)), root.join("game").join("nand"));
         std::fs::write(checkout.join(game_exe_name()), b"x").unwrap();
         assert_eq!(find_game_exe(&launcher_dir), checkout.join(game_exe_name()));
 
@@ -972,6 +1076,43 @@ mod tests {
     }
 
     #[test]
+    fn a_change_just_made_is_written_as_the_launcher_closes() {
+        let mut s = state("closing");
+        s.save().unwrap();
+        s.settings.graphics.msaa = 8;
+        assert!(!s.autosave(1.0, false), "still waiting for another change");
+        // The game changed another page meanwhile: that is kept.
+        let mut theirs = Settings::load_from(&s.settings_path).unwrap();
+        theirs.audio.master_volume = 0.3;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        theirs.save_to(&s.settings_path).unwrap();
+        s.save_before_closing();
+        let written = Settings::load_from(&s.settings_path).unwrap();
+        assert_eq!((written.graphics.msaa, written.audio.master_volume), (8, 0.3));
+        // Nothing to write: the file is left as it is.
+        let before = modified(&s.settings_path);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.save_before_closing();
+        assert_eq!(modified(&s.settings_path), before);
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_damaged_settings_file_is_kept_and_said() {
+        let s = state("damaged");
+        assert!(s.modal.is_none(), "no file yet is not a damaged one");
+        std::fs::create_dir_all(s.settings_path.parent().unwrap()).unwrap();
+        std::fs::write(&s.settings_path, "[display\nwidth = ").unwrap();
+        let mut s = State::new(s.settings_path.clone());
+        let said = s.modal.take().expect("a message").lines.join(" ");
+        assert!(said.contains("settings.unreadable.toml"), "{said}");
+        s.save().unwrap();
+        assert!(State::new(s.settings_path.clone()).modal.is_none(), "said once");
+        assert_eq!(std::fs::read_to_string(s.settings_path.with_file_name("settings.unreadable.toml")).unwrap(), "[display\nwidth = ");
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
     fn settings_the_game_changed_are_taken_in_and_kept() {
         let mut s = state("follow");
         s.save().unwrap();
@@ -1008,6 +1149,29 @@ mod tests {
         assert_eq!(s.settings.vr.screen_width, 6.5);
         assert_eq!(s.settings.display.hud, sb4_settings::HudPlacement::Edges);
         let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_looked_at_again() {
+        let mut s = state("follow-retry");
+        s.save().unwrap();
+        let mut theirs = Settings::load_from(&s.settings_path).unwrap();
+        assert!(!s.follow_disk(1.0));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        theirs.audio.master_volume = 0.3;
+        theirs.save_to(&s.settings_path).unwrap();
+        let (good, written) = (std::fs::read(&s.settings_path).unwrap(), modified(&s.settings_path).unwrap());
+        let path = s.settings_path.clone();
+        let put = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(written).unwrap();
+        };
+        put(b"[display\nwidth = ");
+        assert!(!s.follow_disk(3.0), "not readable just now");
+        put(&good);
+        assert!(s.follow_disk(5.0));
+        assert_eq!(s.settings.audio.master_volume, 0.3);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

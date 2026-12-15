@@ -93,13 +93,11 @@ pub fn hle_os_init_context(c: &mut Cpu) {
 #[unsafe(no_mangle)]
 pub fn hle_os_report(c: &mut Cpu) {
     let text = report::format(c.mem, c.r[3], &mut GuestArgs::new(c, 4));
+    let text = text.strip_suffix('\n').unwrap_or(&text);
     if sb4_hw::diag::verbosity() >= 2 {
-        eprint!("[game @{:08x}] {text}", c.lr);
+        eprintln!("[game @{:08x}] {text}", c.lr);
     } else {
-        eprint!("[game] {text}");
-    }
-    if !text.ends_with('\n') {
-        eprintln!();
+        eprintln!("[game] {text}");
     }
 }
 

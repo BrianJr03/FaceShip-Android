@@ -60,16 +60,17 @@ Options for scripted screenshots:
 /// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
 const GAME_ICON: &str = "ObjectData/SaveIconBanner.arc:SaveIcon00.bti";
 
-/// Lets a release build (which has no console) print to the terminal it was started from.
-fn attach_console() {
+/// Lets a release build (which has no console) print to the terminal it was started from. False
+/// when it was not started from one: nobody sees what is printed then.
+fn attach_console() -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         // SAFETY: AttachConsole has no preconditions; failure (no parent console) is harmless.
-        unsafe {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 }
     }
+    #[cfg(not(windows))]
+    true
 }
 
 fn game_dir(folder: &str) -> Result<GameDir, String> {
@@ -203,11 +204,33 @@ fn run() -> Result<(), String> {
     }
     if options.screenshot.is_some() {
         attach_console();
+        return app::run(options);
     }
-    app::run(options)
+    // Started from a shortcut, the launcher has only its window to say anything in, and there is
+    // none when it cannot open (no graphics driver it can use): the system's own box says why.
+    app::run(options).inspect_err(|why| {
+        if !attach_console() {
+            rfd::MessageDialog::new().set_title(app::WINDOW_TITLE).set_level(rfd::MessageLevel::Error).set_description(why).show();
+        }
+    })
+}
+
+/// Tells Windows that this program draws at each screen's own scaling, before anything is asked
+/// about the screens: until then their sizes are given as if nothing were enlarged.
+fn handle_scaling() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+        // SAFETY: no preconditions; where it is refused (before Windows 10) the window library
+        // does what that Windows allows.
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
 }
 
 fn main() {
+    handle_scaling();
     if let Err(message) = run() {
         attach_console();
         eprintln!("{message}");

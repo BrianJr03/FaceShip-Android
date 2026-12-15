@@ -45,11 +45,12 @@ Settings, Select steps into the page;
 in a page, Left/Right change the focused row, Select flips switches and opens lists. On Home,
 Back moves to Quit, and Back again quits.
 
-Settings save themselves 0.6 s after the last change; "Saved" and the game's check mark fade
+Settings save themselves 0.6 s after the last change, and as the launcher closes; "Saved" and the game's check mark fade
 in at the right of the page's title band.
 
 The renderer is wgpu with **Vulkan only** (no Direct3D, OpenGL or fallback), as is the game.
-If no Vulkan driver is present the launcher says so and exits.
+If no Vulkan driver is present the launcher says so, in a message box of the system's when it was
+not started from a terminal, and exits.
 
 ## The same settings inside the game
 
@@ -173,7 +174,7 @@ checkout.
    discarded, forced, reset hard or cleaned.
 2. It moves forward only (`merge --ff-only`) to the release, or to `origin/main`.
 3. It builds: `cargo build --release --locked -p sb4`, then `sb4 build <the extracted game
-   folder of the settings>` (with `--no-hd` when no HD pack is built), at a lower priority so
+   folder of the settings>` (with `--no-hd` when no HD pack has been built or begun), at a lower priority so
    that the PC stays usable, every line of output going to `update.log` beside the settings
    file. The window shows the step (`==> [n/N]` headings of `sb4 build`), the latest line
    (`[hd-pack]` progress, Cargo's `Compiling`), a bar and the time taken. Cargo is found on the
@@ -182,7 +183,8 @@ checkout.
    links, the running launcher's program (and the copy Cargo keeps in `deps`), the game's and
    `sb4`'s, when they run, are renamed aside (`.old`), each leaving a copy of itself in its place
    (so a build that is broken off never leaves the launcher without a program), and put back if
-   the build fails; leftovers are deleted at the next start. The game that runs keeps running, and Play keeps starting the
+   the build fails; leftovers are deleted at the next start. A game started while the update
+   builds is moved aside the same way. The game that runs keeps running, and Play keeps starting the
    old game program until the new one replaces it.
 5. If the build fails, `git reset --keep` returns to the commit from before (it refuses rather
    than lose a change), the old programs come back, and the window says that the old version is
@@ -194,8 +196,8 @@ checkout.
    the settings nothing is installed by itself: the window says to choose it first.
 
 Only one update runs at a time, also across two launchers: `update.lock` beside the settings is
-made with "create new" and kept fresh by a thread of the running update (a lock not refreshed for 45 s is a
-dead launcher's and is taken over). Closing the launcher during an update asks first (Keep
+made with "create new" and kept fresh by a thread of the running update (a lock not refreshed for 45 s, or
+of a process that is gone, is a dead launcher's and is taken over). Closing the launcher during an update asks first (Keep
 Updating by default; left and right choose Close Anyway on keys and gamepad), and closing for
 real removes the lock; the build
 is ended with it (Windows job object), and `update-state.toml` records what it was going from
@@ -257,7 +259,8 @@ set CARGO_BUILD_BUILD_DIR=C:\b\sb4
 On a first run from a development checkout the launcher starts with `<checkout>/extracted` as
 the game folder when it holds a valid game.
 
-Play saves the settings and starts `sb4-game --settings <path to settings.toml>`. The game
+Play saves the settings and starts `sb4-game --settings <path to settings.toml>`, or brings the
+game to the front when it already runs, also one that an earlier launcher started. The game
 program is looked for beside the launcher, then in a development checkout at
 `game/target/<profile>/`. If it is not there, the launcher says so and still saves.
 

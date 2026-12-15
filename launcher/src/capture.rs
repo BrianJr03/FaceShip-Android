@@ -11,9 +11,9 @@ use sb4_settings::{AxisDirection, GamepadBind, InputBind, PadAxis, PadButton};
 #[cfg(windows)]
 mod keys {
     use sb4_settings::{InputBind, Key, MouseButton};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
 
-    /// Virtual-key code for every bindable key and mouse button.
+    /// Virtual-key code for every bindable key and mouse button, on a US keyboard.
     const TABLE: &[(i32, InputBind)] = {
         use InputBind::{Key as K, Mouse as M};
         &[
@@ -121,6 +121,40 @@ mod keys {
         ]
     };
 
+    /// Keys whose virtual-key code goes with what they type, which another keyboard layout puts
+    /// elsewhere: letters, digits and the punctuation between them.
+    fn types(key: Key) -> bool {
+        use Key::*;
+        matches!(
+            key,
+            KeyA | KeyB | KeyC | KeyD | KeyE | KeyF | KeyG | KeyH | KeyI | KeyJ | KeyK | KeyL | KeyM | KeyN | KeyO | KeyP | KeyQ
+                | KeyR | KeyS | KeyT | KeyU | KeyV | KeyW | KeyX | KeyY | KeyZ | Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5
+                | Digit6 | Digit7 | Digit8 | Digit9 | Minus | Equal | BracketLeft | BracketRight | Backslash | Semicolon | Quote
+                | Comma | Period | Slash | Backquote
+        )
+    }
+
+    /// The virtual-key code of `bind`, `us` being the one it has on a US keyboard. The settings
+    /// name a key by its place, as the game reads it, so for one that types something this is the
+    /// code the player's own layout gives that place.
+    pub(super) fn code_of(us: i32, bind: InputBind) -> i32 {
+        let InputBind::Key(key) = bind else { return us };
+        if !types(key) {
+            return us;
+        }
+        let Some(place) = (0..0x60u8).find(|&code| sb4_input::scancode::key(code, false) == Some(key)) else { return us };
+        // SAFETY: MapVirtualKeyW only looks the code up; it has no preconditions.
+        match unsafe { MapVirtualKeyW(u32::from(place), MAPVK_VSC_TO_VK_EX) } {
+            0 => us,
+            vk => vk as i32,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn table() -> &'static [(i32, InputBind)] {
+        TABLE
+    }
+
     fn is_down(vk: i32) -> bool {
         // SAFETY: GetAsyncKeyState takes any virtual-key code and has no other preconditions.
         (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0
@@ -131,7 +165,7 @@ mod keys {
     pub fn held(_ctx: &eframe::egui::Context) -> Vec<InputBind> {
         TABLE
             .iter()
-            .filter(|(vk, _)| is_down(*vk))
+            .filter(|(vk, bind)| is_down(code_of(*vk, *bind)))
             .map(|(_, bind)| *bind)
             .collect()
     }
@@ -578,6 +612,24 @@ impl Pads {
 mod tests {
     use super::*;
     use sb4_settings::{Key, MouseButton};
+
+    #[cfg(windows)]
+    #[test]
+    fn keys_are_told_by_their_place_whatever_they_type() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
+        let mut codes = Vec::new();
+        for &(us, bind) in keys::table() {
+            let code = keys::code_of(us, bind);
+            assert!(!codes.contains(&code), "{bind:?} shares its code with another key");
+            codes.push(code);
+            // The code leads back to the key's own place on the keyboard.
+            if let InputBind::Key(key @ (Key::KeyZ | Key::KeyQ | Key::Semicolon | Key::Digit1)) = bind {
+                // SAFETY: only looks the code up.
+                let place = unsafe { MapVirtualKeyW(code as u32, MAPVK_VK_TO_VSC) };
+                assert_eq!(sb4_input::scancode::key(place as u8, false), Some(key));
+            }
+        }
+    }
 
     #[test]
     fn every_button_and_axis_maps_both_ways() {

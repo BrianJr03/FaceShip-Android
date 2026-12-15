@@ -534,6 +534,9 @@ pub struct Gpu {
     pub instance: ash::Instance,
     pub surface_fn: ash::khr::surface::Instance,
     pub surface: vk::SurfaceKHR,
+    /// What the surface was made with and for (see [`Gpu::remake_surface`]).
+    win32: ash::khr::win32_surface::Instance,
+    window: (isize, isize),
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
     pub queue: vk::Queue,
@@ -992,6 +995,8 @@ impl Gpu {
             instance,
             surface_fn,
             surface,
+            win32,
+            window: (hwnd, hinstance),
             physical,
             device,
             queue,
@@ -1013,6 +1018,20 @@ impl Gpu {
             device_names,
             cache_id,
         })
+    }
+
+    /// Makes the window's surface again after it was lost (the monitor went away, a driver came
+    /// anew). Call with the GPU idle and the swapchain on it destroyed.
+    pub fn remake_surface(&mut self) -> Result<()> {
+        unsafe { self.surface_fn.destroy_surface(self.surface, None) };
+        self.surface = vk::SurfaceKHR::null();
+        let info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(self.window.0).hinstance(self.window.1);
+        self.surface = unsafe { self.win32.create_win32_surface(&info, None) }.map_err(vk_err("create window surface"))?;
+        match unsafe { self.surface_fn.get_physical_device_surface_support(self.physical, self.queue_family, self.surface) } {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("the GPU can no longer draw to this window".into()),
+            Err(e) => Err(vk_err("read surface support")(e).into()),
+        }
     }
 
     /// The device-local memory this process uses and its budget, as the driver counts them.
@@ -1070,6 +1089,7 @@ impl Gpu {
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
     /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it.
     /// `reflex`: with Reflex Low Latency, and if so whether with its boost (where the GPU has it).
+    /// `None` while the window has no size to draw to (it is minimised).
     #[allow(clippy::too_many_arguments)]
     pub fn create_swapchain(
         &self,
@@ -1080,7 +1100,7 @@ impl Gpu {
         wanted: Wanted,
         reflex: Option<bool>,
         old: vk::SwapchainKHR,
-    ) -> Result<Swapchain> {
+    ) -> Result<Option<Swapchain>> {
         let caps = unsafe { self.surface_fn.get_physical_device_surface_capabilities(self.physical, self.surface) }
             .map_err(vk_err("read surface capabilities"))?;
         let formats = unsafe { self.surface_fn.get_physical_device_surface_formats(self.physical, self.surface) }
@@ -1106,6 +1126,9 @@ impl Gpu {
                 height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
             }
         };
+        if extent.width == 0 || extent.height == 0 {
+            return Ok(None);
+        }
         let readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
         let read = if readable { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
         let mut count = caps.min_image_count + 1;
@@ -1172,7 +1195,7 @@ impl Gpu {
             })
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(vk_err("create swapchain image view"))?;
-        Ok(Swapchain { handle, images, views, format: format.format, signal, readable, extent, mode, rendered, presented: 0, low_latency: reflex_on })
+        Ok(Some(Swapchain { handle, images, views, format: format.format, signal, readable, extent, mode, rendered, presented: 0, low_latency: reflex_on }))
     }
 
     pub fn destroy_swapchain(&self, s: &Swapchain) {

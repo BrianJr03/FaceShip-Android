@@ -17,6 +17,9 @@
 //! The program's behaviour follows Dolphin's high-level implementation of the same program
 //! (`Source/Core/Core/HW/DSPHLE/UCodes/Zelda.cpp`, GPL-2.0-or-later), ported to Rust.
 
+#[macro_use(eprintln)]
+extern crate sb4_runtime;
+
 mod compress;
 pub mod dac;
 pub mod oneshot;

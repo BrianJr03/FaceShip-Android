@@ -8,7 +8,7 @@ use crate::mem::Mem;
 use crate::ps::{self, Ps};
 use crate::table::lookup_function;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Condition-register field bits.
 pub const CR_LT: u8 = 8;
@@ -71,10 +71,20 @@ pub struct Registers {
     reserve: Option<u32>,
 }
 
+/// What the time base stood at when the guest's clock began.
+static CLOCK_START: AtomicU64 = AtomicU64::new(0);
+
 /// Current value of the 64-bit time base: the guest's clock (see [`crate::clock`]), which stands
-/// still while the game is held and runs faster while it is fast-forwarded.
+/// still while the game is held and runs faster while it is fast-forwarded, counted on from what
+/// [`set_time_base`] made it.
 pub fn time_base() -> u64 {
-    crate::clock::time_base()
+    CLOCK_START.load(Ordering::Relaxed).wrapping_add(crate::clock::time_base())
+}
+
+/// Sets the time base to `ticks` now. To be called before guest code runs: to a game the time
+/// base is the date, and it counts on from what the console's menu left in it.
+pub fn set_time_base(ticks: u64) {
+    CLOCK_START.store(ticks.wrapping_sub(crate::clock::time_base()), Ordering::Relaxed);
 }
 
 #[repr(C)]

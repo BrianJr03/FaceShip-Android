@@ -16,6 +16,7 @@
 //! XInput's own gamepads stay XInput's (`xinput.rs`): SDL lists them too, as Xbox pads, and
 //! those are left out here so that none is read twice.
 
+use std::io::Write as _;
 use crate::{Connected, Motion, Pad};
 use sb4_settings::{PadAxis, PadButton, PadKind};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -291,7 +292,7 @@ impl Sdl {
                 match Reader::start(api) {
                     Ok(mut reader) => {
                         let v = reader.api.version;
-                        eprintln!("[input] SDL {}.{}.{} reads the gamepads XInput does not", v / 1_000_000, v / 1000 % 1000, v % 1000);
+                        let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads the gamepads XInput does not", v / 1_000_000, v / 1000 % 1000, v % 1000);
                         loop {
                             reader.poll(&theirs);
                             std::thread::sleep(POLL);

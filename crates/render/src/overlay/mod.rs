@@ -301,7 +301,13 @@ impl Overlay {
         }
     }
 
+    /// The window is on a monitor with this refresh rate now.
+    pub fn set_refresh_rate(&mut self, hz: Option<u32>) {
+        self.refresh_ms = hz.filter(|hz| *hz > 0).map(|hz| 1000.0 / hz as f32);
+    }
+
     /// Fills `info` with what is measured now.
+
     fn refresh(&mut self, gpu: &Gpu, facts: &Facts) {
         let now = sb4_perf::now_us();
         let summary = self.stats.summary(now);

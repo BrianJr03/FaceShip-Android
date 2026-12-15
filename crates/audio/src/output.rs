@@ -243,6 +243,8 @@ pub(crate) struct Shared {
     pub effects: AtomicU32,
     /// Sounds asked for and not yet taken by the audio thread.
     pub sounds: Mutex<Vec<OneShot>>,
+    /// The name of the device playing now.
+    pub device: Mutex<String>,
     /// The game's sound is hushed (see [`Output::hush`]).
     pub hushed: AtomicBool,
     /// The game is fast-forwarded (see [`Output::set_speed`]).
@@ -285,7 +287,6 @@ fn gain(volume: f32) -> f32 {
 pub struct Output {
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
-    device: String,
 }
 
 impl Output {
@@ -298,6 +299,7 @@ impl Output {
             volume: AtomicU32::new(gain(settings.volume).to_bits()),
             effects: AtomicU32::new(gain(settings.effects).to_bits()),
             sounds: Mutex::new(Vec::new()),
+            device: Mutex::new(String::new()),
             hushed: AtomicBool::new(false),
             fast: AtomicBool::new(false),
         });
@@ -309,7 +311,7 @@ impl Output {
             .spawn(move || backend::run(thread_shared, settings, ready_tx))
             .map_err(|e| format!("could not start the audio thread: {e}"))?;
         match ready_rx.recv() {
-            Ok(Ok(device)) => Ok(Output { shared, thread: Some(thread), device }),
+            Ok(Ok(_)) => Ok(Output { shared, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -318,9 +320,10 @@ impl Output {
         }
     }
 
-    /// The device's name.
-    pub fn device(&self) -> &str {
-        &self.device
+    /// The name of the device it plays on now: another one's when the sound has moved (the
+    /// system's default changed, say).
+    pub fn device(&self) -> String {
+        self.shared.device.lock().unwrap().clone()
     }
 
     /// Changes the gain (0 to 1) while it plays.

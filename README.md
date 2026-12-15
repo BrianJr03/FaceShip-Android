@@ -27,7 +27,9 @@ target/release/sb4 build                          # everything, from extracted/
 launcher (`target/release/sb4-launcher.exe`) and the game (`game/target/release/sb4-game.exe`),
 and gives each its icon from your game's files: the launcher the game's picture of the ship, the
 game its save file's icon. Each step skips what is already up to date. `sb4 build --no-hd`
-leaves the pack out.
+leaves the pack out; if the pack cannot be made, the build says so and goes on, and `sb4 hd-pack`
+tries it again. A pack that has to be made again is built in `hd/pack.next` while the old one
+stays in use, and takes its place when finished.
 
 **Gamepads.** Last, `sb4 build` puts `SDL3.dll` beside the game. It is from
 [SDL](https://github.com/libsdl-org/SDL) 3.4.22, the official Windows release, downloaded once

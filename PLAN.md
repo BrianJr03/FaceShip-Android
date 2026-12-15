@@ -1101,9 +1101,20 @@ and 25 because they were small; all of them have copies now.
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
   the four models and their SHA-256, the treatment and the fidelity thresholds, and a pack
-  built with different ones starts over in the same folder (every copy of recipe 7 differs from
+  built with different ones starts over (every copy of recipe 7 differs from
   recipe 6's). A texture left without a copy leaves an empty `<key>.original` file, so a
-  repeated build does not make it again.
+  repeated build does not make it again. A build that only adds to a pack, or makes some of it
+  again (*A change to the list*, below), works in its folder and keeps its manifest meanwhile. A pack
+  that has to start over (another recipe, layout or models) is built beside a finished one, in
+  `hd/pack.next`, so the old one stays in use for the hour or more it takes and after a build that
+  breaks off; a build cut off there is picked up when its stamp fits, else cleared. When it is
+  finished `hd/pack` is renamed to `hd/pack.old`, `pack.next` to `pack`, and the old one deleted.
+  A rename refused (a running game has a file open) leaves the finished `pack.next`, and the next
+  build puts it in place first thing, making nothing again; a build killed between the renames is
+  put right the same way. One build at a time works on a pack (`hd/pack.lock`, beside the folder so
+  that renaming it is not blocked; held by the running program, so a build that is killed leaves
+  none). The launcher's updater builds the pack when `sb4_hd::is_wanted` (one finished, or begun
+  in `hd/pack` or `hd/pack.next`), so a pack broken off is finished by the next update.
 - **In the game**: the texture cache keeps the original and the HD copy as separate GPU images.
   Copies are read and decoded on four background threads and swapped in, about 6 MB (and 16
   copies) a game frame, less in one that has textures and models of its own to put in place, so
@@ -1302,7 +1313,10 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Display**: window mode (windowed / borderless / fullscreen), resolution, monitor, aspect ratio
   (auto / 4:3 / 16:10 / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges), HDR
   (`hdr`, `hdr_paper_white`, `hdr_peak`, `hdr_black_level`, `hdr_glow`) and the colour depth
-  without it (`color_depth`: `"8"` or `"10"`); see *HDR*.
+  without it (`color_depth`: `"8"` or `"10"`); see *HDR*. The monitor is known by its own device
+  path (`monitor_id`), not by `\\.\DISPLAY1`: Windows gives those names out anew as monitors come
+  and go, and a game set to the wide monitor opened on the upright one beside it
+  (`DisplaySettings::choose_monitor`).
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync (`off` / `on` /
   `half`; a file from when it was a switch says `true` or `false`, which read as on and off),
   internal resolution (`internal_resolution`: `auto`, `480p` to `4320p`, or `scale` with the
@@ -1336,7 +1350,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   inputs it left free. A binding the file states always keeps its input from a default the file
   does not mention, so no input ends up doing two things. A word a setting does not know
   reads as `auto`. Nothing fails on an older file, and the file is only rewritten when
-  something is changed.
+  something is changed. A value that cannot be used at all (a word of a newer version, a number
+  written as text) reads as its default and costs none of the others; a file that is no TOML any
+  more is kept as `settings.unreadable.toml` before a new one takes its place.
 
 - **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
   `follow` (`releases`, or `nightly` for the newest commit of `main`). The launcher asks
@@ -1373,8 +1389,8 @@ launcher is refused until it ends. A `.partial` folder left all the same (a cras
 a clearing that outlasted those 10 s) is removed by the next extraction when it has the marker
 or is empty; one that has anything else is the user's, and is left. When an extraction ends, its
 folder becomes the game folder unless another was chosen meanwhile (`launcher/src/extract.rs`).
-A folder counts as ready only when it has `sys/boot.bin`, `sys/fst.bin`, `tmd.bin` and
-`ticket.bin`, and every file the disc's list names is there, no shorter than the list says
+A folder counts as ready only when it has `sys/main.dol`, `sys/boot.bin`, `sys/bi2.bin`,
+`sys/fst.bin`, `tmd.bin` and `ticket.bin`, none of them empty, and every file the disc's list names is there, no shorter than the list says
 (a longer one is read up to that size, as a changed file may be); otherwise Game Files
 says which file and to extract again (`crates/look/src/gamefiles.rs`, `missing_files`). The
 game says the same in its log (`[disc] … missing or cut short …`), since it reads zeros for a
@@ -1741,9 +1757,16 @@ game does not start without them.
   full command framing (vertex sizes from the descriptors), pixel-engine finish/token interrupts.
 - **System software** (`ipc.rs`, `ios/`): the IPC request/acknowledge/reply handshake, with
   services for internal storage (host folder `game/nand`, default system configuration generated
-  on first run), title services, the disc drive (reads served from `extracted/`), the state
+  on first run; one game at a time, which holds `.in-use` in it open; quitting waits until a save
+  being written is whole, `finish_saving`), title services, the disc drive (reads served from `extracted/`), the state
   manager, idle network services, and a Bluetooth adapter that answers setup and reports no
   remotes (the controller is injected above it, see phase 6).
+- **The clock**: the CPU's time base is the date to a game (ticks since 2000-01-01), and the
+  console's menu sets it before it starts one. It starts at the player's own local time
+  (`set_clock`), so a save has the date and time it was made, on the game's file select and in
+  the launcher. It then runs with the guest clock: the time the settings menu holds the game is
+  missing from it, and fast-forwarding moves it on faster, so after those a save's time is that
+  much off (the date and time of the next start are right again).
 - **Boot state** (`boot.rs`): the low-memory globals IOS 56 leaves for the game, including its
   MEM2 layout (arena to 0x935E0000, IPC buffer up to 0x93600000). The game sizes its largest
   resident heap from the free MEM2, so a smaller arena makes it run out of memory as soon as it
@@ -2359,12 +2382,13 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
   keep that queue level, so the console's clock and the device's never meet in a gap. The
   launcher's master volume and output device apply (the default device if the named one is
-  missing). Playing on the default device, the thread asks Windows once a second which device
-  that is, and moves the sound to the new one when it is changed, and to the device the
-  settings name when that one comes (plugged in after the game started). A named device that
-  is there but will not open (in use on its own by another program, say) leaves the sound on
-  the default device, and is tried again 30 s later (`NAMED_RETRY`). None of this has been
-  tried during a game yet. `--headless`, scripted runs and `--mute` play nothing; `--dump-audio` writes a WAV.
+  missing or does not take the sound). Every two seconds it looks, on a thread of its own, whether the
+  sound belongs on another device, because another was made the system's default or the named one is
+  back, and moves there; the old stream goes only once the new one plays. A device that is there but
+  does not take the sound (in use on its own by another program, say) is let be for 30 s
+  (`REFUSED_FOR`). With no device at all when the game starts, one is looked for until there is one.
+  None of this has been tried with a device in hand yet. `--headless`, scripted runs and `--mute` play
+  nothing; `--dump-audio` writes a WAV.
 - **Sounds over the game's** (`oneshot.rs`): the settings menu's interface sounds are short
   mono recordings, each played once: resampled to the device's rate (4-point cubic), added to
   both sides after the game's stream has been filled, at the sound's level times the effects

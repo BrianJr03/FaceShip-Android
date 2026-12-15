@@ -23,7 +23,7 @@ pub mod update;
 
 use crate::state::State;
 use git::{Checked, Found, Git, Installed, UpdateError};
-use logic::Progress;
+use logic::{Follow, Progress};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
@@ -46,12 +46,15 @@ pub enum Status {
     Failed(Failure),
     /// An update was broken off at the last close and can go on or go back.
     Interrupted(Saved),
+    /// Going back from one that was broken off.
+    GoingBack,
 }
 
 /// A message from a thread to the window.
 enum Message {
     Installed(Result<Installed, UpdateError>),
-    Checked(Result<Checked, UpdateError>),
+    /// With which versions were asked about.
+    Checked(Follow, Result<Checked, UpdateError>),
     Progress(Progress),
     Updated(Result<Done, Failure>),
     Undone(Result<(), UpdateError>),
@@ -64,6 +67,8 @@ pub struct Updates {
     pub files: Files,
     pub status: Status,
     pub installed: Option<Installed>,
+    /// Why it could not be told what is installed.
+    pub unread: Option<UpdateError>,
     /// The launcher's program as it was when it started, to start it again after an update.
     pub exe: PathBuf,
     channel: Option<Receiver<Message>>,
@@ -99,6 +104,7 @@ impl Updates {
             files,
             status,
             installed: None,
+            unread: None,
             exe,
             channel: None,
             want_check: false,
@@ -121,7 +127,7 @@ impl Updates {
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.status, Status::Checking | Status::Updating { .. })
+        matches!(self.status, Status::Checking | Status::Updating { .. } | Status::GoingBack)
     }
 
     pub fn updating(&self) -> bool {
@@ -190,15 +196,26 @@ impl Updates {
         let follow = settings.updates.follow;
         self.status = Status::Checking;
         self.spawn(move |tx| {
-            let _ = tx.send(Message::Checked(git::check(&Git::new(&dir), follow)));
+            let git = Git::new(&dir);
+            // First what is installed, which is worth showing also when GitHub cannot be reached.
+            let _ = tx.send(Message::Installed(git::installed(&git)));
+            let _ = tx.send(Message::Checked(follow, git::check(&git, follow)));
         });
     }
 
-    /// What the player's own game folder is, for the build: it is made from their files.
+    /// What the player's own game folder is, for the build: it is made from their files. The one
+    /// that holds `files` and `sys`, whichever of the folders around it was chosen.
     fn extracted(settings: &sb4_settings::Settings) -> Result<PathBuf, UpdateError> {
-        match settings.game.extracted_dir.as_deref() {
-            Some(dir) if crate::gamefiles::GameDir::locate(dir).is_some() => Ok(dir.to_path_buf()),
-            _ => Err(UpdateError::Refused("The update is built from your own game files, so choose your extracted game folder on the Game Files screen first.".into())),
+        let refuse = |why: String| Err(UpdateError::Refused(why));
+        let chosen = settings.game.extracted_dir.as_deref();
+        let Some(game) = chosen.and_then(crate::gamefiles::GameDir::locate) else {
+            return refuse("The update is built from your own game files, so choose your extracted game folder on the Game Files screen first.".into());
+        };
+        use crate::gamefiles::{Check, check_extracted_dir};
+        match (check_extracted_dir(chosen), game.root()) {
+            (Check::Bad(why) | Check::Warn(why), _) => refuse(format!("The update is built from your own game files. {why}")),
+            (_, Some(dir)) => Ok(dir.to_path_buf()),
+            (_, None) => refuse("The update is built from your own game files, and the chosen folder has no 'sys' folder. Extract the game again.".into()),
         }
     }
 
@@ -238,28 +255,47 @@ impl Updates {
 
     fn start_undo(&mut self, settings_path: &Path) {
         let (Ok(dir), Status::Interrupted(saved)) = (self.checkout.clone(), self.status.clone()) else { return };
-        let plan = Plan { checkout: dir.clone(), follow: sb4_settings::UpdateFollow::Releases, files: Files::beside(settings_path), no_hd: true, commands: vec![], programs: vec![], in_use: logic::is_running, resume: None };
+        let plan = Plan {
+            checkout: dir.clone(),
+            follow: Follow::Releases,
+            files: Files::beside(settings_path),
+            no_hd: true,
+            commands: vec![],
+            programs: vec![],
+            in_use: logic::is_running,
+            game: PathBuf::new(),
+            running: |_| false,
+            resume: None,
+        };
+        self.status = Status::GoingBack;
         self.spawn(move |tx| {
             let _ = tx.send(Message::Undone(update::go_back_interrupted(&plan, &saved)));
         });
     }
 
-    /// Takes in what the threads have said.
-    fn take_messages(&mut self) {
+    /// Takes in what the threads have said; `follow` is which versions the player wants now.
+    fn take_messages(&mut self, follow: Follow) {
         let Some(rx) = &self.channel else { return };
         loop {
             match rx.try_recv() {
-                Ok(Message::Installed(Ok(installed))) => self.installed = Some(installed),
+                Ok(Message::Installed(Ok(installed))) => (self.installed, self.unread) = (Some(installed), None),
                 Ok(Message::Installed(Err(error))) => {
                     if error.is_permanent() {
-                        self.checkout = Err(error);
+                        self.checkout = Err(error.clone());
                     }
+                    self.unread = Some(error);
                 }
-                Ok(Message::Checked(Ok(checked))) => {
-                    self.installed = Some(checked.installed.clone());
+                // The player has chosen to follow the other kind of version meanwhile: the answer
+                // is not to the question they have now.
+                Ok(Message::Checked(asked, _)) if asked != follow => {
+                    self.status = Status::Idle;
+                    self.want_check = true;
+                }
+                Ok(Message::Checked(_, Ok(checked))) => {
+                    (self.installed, self.unread) = (Some(checked.installed.clone()), None);
                     self.status = Status::Checked(checked);
                 }
-                Ok(Message::Checked(Err(error))) => {
+                Ok(Message::Checked(_, Err(error))) => {
                     if error.is_permanent() {
                         self.checkout = Err(error.clone());
                     }
@@ -272,7 +308,15 @@ impl Updates {
                 }
                 Ok(Message::Updated(Ok(done))) => self.status = Status::Done(done),
                 Ok(Message::Updated(Err(failure))) => self.status = Status::Failed(failure),
-                Ok(Message::Undone(Ok(()))) => self.status = Status::Idle,
+                Ok(Message::Undone(Ok(()))) => {
+                    self.status = Status::Idle;
+                    // What is installed is another version again: read anew, once this thread is
+                    // done with.
+                    self.installed = None;
+                    self.channel = None;
+                    self.read_installed();
+                    return;
+                }
                 Ok(Message::Undone(Err(error))) => self.status = Status::Failed(Failure { error, back: Back::NotNeeded }),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -282,6 +326,8 @@ impl Updates {
                         self.status = Status::Failed(Failure { error: UpdateError::Other("The update stopped unexpectedly. See the log.".into()), back: Back::NotNeeded });
                     } else if matches!(self.status, Status::Checking) {
                         self.status = Status::CheckFailed(UpdateError::Other("The check stopped unexpectedly.".into()));
+                    } else if matches!(self.status, Status::GoingBack) {
+                        self.status = Status::Failed(Failure { error: UpdateError::Other("Going back stopped unexpectedly. See the log.".into()), back: Back::NotNeeded });
                     }
                     self.channel = None;
                     return;
@@ -313,9 +359,8 @@ impl State {
     pub fn tick_updates(&mut self, now: f64, scripted: bool, busy_input: bool) {
         let settings = self.settings.clone();
         let settings_path = self.settings_path.clone();
-        let hd_pack = self.hd_pack.is_some();
         let u = &mut self.updates;
-        u.take_messages();
+        u.take_messages(settings.updates.follow);
         if !u.started && !scripted {
             u.started = true;
             u.read_installed();
@@ -323,7 +368,10 @@ impl State {
                 u.want_check = true;
             }
         }
-        if std::mem::take(&mut u.want_check) && u.idle() && u.can_update() {
+        // An update that was broken off, or waits for its restart, is settled first: what a check
+        // found would take its place.
+        let settled = !matches!(u.status, Status::Interrupted(_) | Status::Done(_));
+        if std::mem::take(&mut u.want_check) && u.idle() && u.can_update() && settled {
             u.start_check(&settings);
         }
         // Found something, and allowed to install it by itself.
@@ -335,6 +383,7 @@ impl State {
                 Status::Interrupted(saved) => Some(saved.clone()),
                 _ => None,
             };
+            let hd_pack = u.checkout.as_deref().is_ok_and(sb4_hd::is_wanted);
             u.start_install(&settings, hd_pack, resume, &settings_path);
         }
         if std::mem::take(&mut u.want_undo) && u.idle() {
@@ -409,14 +458,14 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
             progress.steps = 10;
             Status::Updating { progress, started: Instant::now() - Duration::from_secs(437) }
         }
-        "done" => Status::Done(Done { from: "1a2b3c4".into(), to: "f".repeat(40), label: "v1.1.0".into(), seconds: 742 }),
+        "done" => Status::Done(Done { from: "1a2b3c4".into(), to: "f".repeat(40), label: "v1.1.0".into(), seconds: 742, note: None }),
         "failed" => Status::Failed(Failure {
             error: UpdateError::Build { step: "Building the game".into(), last: "could not compile `sb4-game` (bin \"sb4-game\") due to 2 previous errors".into() },
             back: Back::Done,
         }),
         "offline" => Status::CheckFailed(UpdateError::NoNetwork),
         "signin" => Status::CheckFailed(UpdateError::NotSignedIn),
-        "interrupted" => Status::Interrupted(Saved { from: "a".repeat(40), to: "f".repeat(40), tag: "v1.1.0".into() }),
+        "interrupted" => Status::Interrupted(Saved { from: "a".repeat(40), to: "f".repeat(40), tag: "v1.1.0".into(), asides: None }),
         "notcheckout" => {
             updates.checkout = Err(UpdateError::NotCheckout);
             Status::Idle
@@ -473,7 +522,7 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     if !install {
         return 0;
     }
-    let hd_pack = exe.parent().and_then(crate::state::find_hd_pack).is_some();
+    let hd_pack = sb4_hd::is_wanted(&checkout);
     let plan = Updates::extracted(&settings).and_then(|extracted| Plan::for_checkout(&checkout, settings.updates.follow, settings_path, &extracted, !hd_pack));
     let plan = match plan {
         Ok(plan) => plan,
@@ -496,6 +545,7 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     match result {
         Ok(done) => {
             println!("Updated to {} in {}. Restart the launcher.", done.label, logic::duration_words(done.seconds));
+            done.note.iter().for_each(|note| println!("{note}"));
             0
         }
         Err(failure) => {
@@ -557,14 +607,107 @@ mod tests {
     /// The game-shaped folder the update's build is made from.
     fn game_folder(f: &Fixture) -> PathBuf {
         let root = f.root.join("extracted");
-        for folder in ["files/AudioRes", "files/LayoutData", "files/ObjectData", "sys"] {
+        for folder in ["files/AudioRes", "files/LayoutData", "files/ObjectData", "files/StageData", "sys"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         let mut boot = vec![0u8; 0x60];
         boot[..6].copy_from_slice(b"SB4E01");
         std::fs::write(root.join("sys/boot.bin"), boot).unwrap();
-        std::fs::write(root.join("sys/main.dol"), b"x").unwrap();
+        for name in ["main.dol", "bi2.bin", "fst.bin"] {
+            std::fs::write(root.join("sys").join(name), b"x").unwrap();
+        }
+        for name in ["tmd.bin", "ticket.bin"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
         root
+    }
+
+    #[test]
+    fn the_build_is_given_the_folder_that_holds_the_game_whichever_was_chosen() {
+        let f = Fixture::new("extracted");
+        let game = game_folder(&f);
+        let mut settings = sb4_settings::Settings::default();
+        assert!(Updates::extracted(&settings).unwrap_err().plain().contains("choose your extracted game folder"));
+        for chosen in [game.clone(), game.join("files")] {
+            settings.game.extracted_dir = Some(chosen);
+            assert_eq!(Updates::extracted(&settings).unwrap(), game);
+        }
+        std::fs::remove_file(game.join("sys/fst.bin")).unwrap();
+        assert!(Updates::extracted(&settings).unwrap_err().plain().contains("sys/fst.bin missing"));
+    }
+
+    #[test]
+    fn a_broken_off_update_is_gone_back_from_once_and_checks_wait_for_it() {
+        let f = Fixture::new("tick-back");
+        f.tag("v1.0.0", "First");
+        let first = git_in(&f.work, &["rev-parse", "HEAD"]);
+        let second = f.commit("second", "two\n");
+        f.tag("v1.1.0", "Second");
+        f.push();
+        git_in(&f.clone, &["pull", "--quiet", "--ff-only", "--tags"]);
+        let mut state = state_for(&f);
+        std::fs::write(&state.updates.files.state, format!("from = \"{first}\"\nto = \"{second}\"\ntag = \"v1.1.0\"\n")).unwrap();
+        state.updates = updates_for(&f);
+        assert!(matches!(state.updates.status, Status::Interrupted(_)));
+        // Asking for a check does not make the way back go away.
+        state.updates.want_check = true;
+        state.tick_updates(0.0, true, false);
+        assert!(matches!(state.updates.status, Status::Interrupted(_)));
+        state.updates.want_undo = true;
+        state.tick_updates(0.1, true, false);
+        assert!(matches!(state.updates.status, Status::GoingBack) && state.updates.busy());
+        // Pressed again: the first one goes on.
+        state.updates.want_undo = true;
+        state.updates.want_install = true;
+        let mut now = 0.1;
+        for _ in 0..2000 {
+            now += 0.05;
+            state.tick_updates(now, true, false);
+            if state.updates.installed.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(state.updates.status, Status::Idle), "{:?}", state.updates.status);
+        assert_eq!(git_in(&f.clone, &["rev-parse", "HEAD"]), first);
+        assert_eq!(state.updates.installed.as_ref().unwrap().commit, first, "what is installed is read anew");
+    }
+
+    #[test]
+    fn an_answer_about_the_other_kind_of_version_is_asked_for_again() {
+        let f = Fixture::new("tick-follow");
+        f.commit("second", "two\n");
+        f.push();
+        let mut state = state_for(&f);
+        state.settings.updates.install_by_itself = false;
+        state.settings.updates.follow = Follow::Releases;
+        state.updates.want_check = true;
+        let mut now = 0.0;
+        state.tick_updates(now, true, false);
+        assert!(matches!(state.updates.status, Status::Checking));
+        // Changed while the check is under way.
+        state.settings.updates.follow = Follow::Nightly;
+        for _ in 0..2000 {
+            now += 0.05;
+            state.tick_updates(now, true, false);
+            if matches!(state.updates.status, Status::Checked(_)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(&state.updates.status, Status::Checked(c) if matches!(c.found, Found::Change { .. })), "{:?}", state.updates.status);
+    }
+
+    #[test]
+    fn what_is_installed_is_shown_also_when_github_cannot_be_reached() {
+        let f = Fixture::new("tick-offline");
+        std::fs::remove_dir_all(&f.origin).unwrap();
+        let mut state = state_for(&f);
+        state.updates.want_check = true;
+        let mut now = 0.0;
+        settle(&mut state, &mut now);
+        assert!(matches!(state.updates.status, Status::CheckFailed(_)), "{:?}", state.updates.status);
+        assert!(state.updates.installed.is_some());
     }
 
     #[test]
