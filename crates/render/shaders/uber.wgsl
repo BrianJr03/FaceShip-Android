@@ -1471,6 +1471,8 @@ struct MotionOut {
 // (what is drawn through, added on or multiplied in moves with what it is drawn over).
 // The interface's mask goes up to 0.9, not 1: FSR's guide finds values near 1 rarely look good
 // and asks for about 0.9 at most (XeSS holds its own at 0.8; DLSS takes 1 as no history).
+// So does that of a solid surface that was not where its motion says (bit 4: it is new, or has
+// jumped, as Mario does in a spin).
 const INTERFACE_REACTIVE: f32 = 0.9;
 fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     var out: MotionOut;
@@ -1482,7 +1484,7 @@ fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     let a = clamp(alpha, 0.0, 1.0);
     if (mode == 1u) {
         out.motion = vec4<f32>(moved, 0.0, 1.0);
-        out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        out.reactive = vec4<f32>(select(0.0, INTERFACE_REACTIVE, (pc.motion & 16u) != 0u), 0.0, 0.0, 1.0);
     } else if (mode == 2u) {
         out.motion = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);

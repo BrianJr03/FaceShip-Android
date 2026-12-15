@@ -12,6 +12,7 @@ mod hd;
 mod hold;
 pub mod hdr;
 mod interpolate;
+mod moved;
 mod overlay;
 mod painter;
 #[cfg(windows)]

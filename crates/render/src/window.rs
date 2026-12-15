@@ -872,6 +872,10 @@ impl Pace {
 const MIN_PERIOD: f64 = 1.0 / 120.0;
 const MAX_PERIOD: f64 = 1.0 / 20.0;
 
+/// How often a graphics device lost as the game starts is asked for again, and what Vulkan says then.
+const DEVICE_TRIES: usize = 4;
+const DEVICE_LOST: &str = "device has been lost";
+
 /// With vsync, frames are capped this much above the refresh rate.
 const VSYNC_MARGIN: f64 = 1.02;
 
@@ -1131,8 +1135,9 @@ impl App {
         // A fixed share draws the frame once.
         pace.settled = pace.fixed.is_some();
         pace.exact = t >= 1.0;
-        // Motion vectors for an upscaler: from the picture shown last.
+        // Motion vectors for an upscaler: from the picture it made last.
         let moving = self.renderer.wants_motion();
+        self.renderer.allow_between();
         let shown_at = pace.shown_at;
         let result = if t < 1.0 {
             let (Some(before), Some(pairing)) = (&pace.before, &pace.pairing) else { return };
@@ -1163,8 +1168,11 @@ impl App {
             pace.settled = true;
             self.renderer.render(current)
         };
-        // (Only once a picture is shown: an early return above draws none.)
-        pace.shown_at = Some(t);
+        // (Only once a picture is shown: an early return above draws none. With an upscaler, one
+        // it made: the pictures between are made from that, and so is its own next one.)
+        if self.renderer.upscaled_last() {
+            pace.shown_at = Some(t);
+        }
         if let Err(e) = result {
             self.fail(format!("rendering: {e}"));
         }
@@ -1179,10 +1187,21 @@ impl App {
                 let (Some(current), Some(before), Some(pairing)) = (pace.current.as_ref(), &pace.before, &pace.pairing) else { return };
                 self.renderer.dump_as = Some(format!("-{step:.2}"));
                 let t = if pairing.cut { 1.0 } else { step.clamp(0.0, 1.0) };
-                if let Err(e) = self.renderer.render_blended(current, Some(&Between { pairing, before, current, t: Some(t), shown: None }), true) {
+                let mut between = Between { pairing, before, current, t: Some(t), shown: None };
+                // (With an upscaler, each from the one before, as when they are shown.)
+                if moving {
+                    let reset = motion_from(&mut between, pace.shown_at, &mut pace.motion_blocks);
+                    self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
+                    self.renderer.allow_between();
+                }
+                let result = self.renderer.render_blended(current, Some(&between), true);
+                self.renderer.dump_as = None;
+                if self.renderer.upscaled_last() {
+                    self.pace.shown_at = Some(t);
+                }
+                if let Err(e) = result {
                     self.fail(format!("rendering: {e}"));
                 }
-                self.renderer.dump_as = None;
             }
         }
     }
@@ -1966,6 +1985,22 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
             let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
             Renderer::new(surface as isize, instance as isize, size, options.validation, settings.clone(), overlay, host)
+        };
+        // The graphics driver may lose its device just as the game starts (a driver being replaced or
+        // set up again, or other programs coming and going on the card): a new one is asked for
+        // before the game gives up.
+        let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
+            let mut made = new_renderer(host);
+            for _ in 0..DEVICE_TRIES {
+                let Err(e) = &made else { break };
+                if !e.contains(DEVICE_LOST) {
+                    break;
+                }
+                eprintln!("[render] {e}: trying again");
+                std::thread::sleep(Duration::from_millis(500));
+                made = new_renderer(host);
+            }
+            made
         };
         let mut renderer = match xr.as_ref().map(|x| new_renderer(Some(x as &dyn crate::gpu::VulkanHost))) {
             Some(Ok(renderer)) => renderer,
