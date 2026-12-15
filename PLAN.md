@@ -505,8 +505,8 @@ Measured and left alone:
   resolve a frame to save, so it was left.
 - **The texture cache's hashing** on the game thread: every bound texture is hashed once per game
   frame; it was not timed apart, the game thread taking 3.4 of its 16.7 ms in the level.
-- **`pipelines.bin`** (28 MB, read and checked at start, written every 20 s while new pipelines
-  come): no use with this driver, kept for those whose own cache does less. It only grows while
+- **`pipelines.bin`** (28 MB, read and checked at start, written as the game ends when new
+  pipelines came): no use with this driver, kept for those whose own cache does less. It only grows while
   the shaders stay the same: the play copy's reached 124 MB, which takes 0.16 s more to start
   with than none (after the third pass's changes to it; 0.35 s before).
 - **The settings menu's look** is read at start whether or not the menu is opened, and stays in
@@ -1935,8 +1935,8 @@ errors.
   alpha test's comparisons, fog's kind) are also Vulkan specialisation constants; what is only a
   value is not, so one pipeline serves every draw of a material. A draw asks for its material's
   pipeline and uses the generic one until it is ready; threads of a lower priority (half the
-  processors, 3 to 8) make them, three at once and those most wanted first, each thread into a pipeline
-  cache of its own so that the drawing thread never waits for theirs. The generic ones for the kinds of
+  processors, 3 to 8) make them, three at once and those most wanted first, into a pipeline cache
+  they share, apart from the drawing thread's so that it never waits for theirs. The generic ones for the kinds of
   draw the game makes (`renderer.rs`, `KINDS`) are made first of all and on every thread, as a draw has to
   wait for its own; one that no thread has begun yet is made by the drawing thread itself. All are kept in
   `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
