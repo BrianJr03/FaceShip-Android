@@ -326,6 +326,13 @@ fn cs_scene(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
 
 struct Surface {
     position: vec3<f32>,
+    // Where the rays that leave it start (see `surface`): the place the game's normals make it
+    // out to be, on a rounded model a little above its flat triangle.
+    lifted: vec3<f32>,
+    // How far from there the backs of its own model's triangles are passed (0 where it is not
+    // lifted): see `shoot_off`. And the triangle's longest side.
+    near: f32,
+    size: f32,
     // The normal the game gives (unit length, on the side the ray came from), and the triangle's.
     normal: vec3<f32>,
     face: vec3<f32>,
@@ -367,15 +374,21 @@ fn surface(r: u32, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f32, with_
     let known = (rec.flags & 4u) != 0u;
     for (var j = 0u; j < 3u; j++) {
         let v = corner_vertex(prim * 3u + j);
-        let o = transform(v);
         let pm = v.mtx0.x;
-        pos[j] = v_eye;
+        // (The game's vertex work, its texture coordinates above all, only where the colour is
+        // wanted: a path's surfaces past its first are met for their light alone.)
+        if (with_color) {
+            let o = transform(v);
+            pos[j] = v_eye;
+            col0[j] = o.color0;
+            col1[j] = o.color1;
+            coords[j] = gen;
+        } else {
+            pos[j] = eye_position(v.position, pm);
+        }
         nrm[j] = vec3<f32>(dot(nrow(pm, 0u), v.normal), dot(nrow(pm, 1u), v.normal), dot(nrow(pm, 2u), v.normal));
-        col0[j] = o.color0;
-        col1[j] = o.color1;
         raw0[j] = v.color0;
         raw1[j] = v.color1;
-        coords[j] = gen;
         if (known) {
             before[j] = clip_position_before(v.position, pm).xyw;
         }
@@ -398,6 +411,37 @@ fn surface(r: u32, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f32, with_
     s.normal = select(s.face, normalize(n), dot(n, n) > 1e-12);
     if (dot(s.normal, s.face) < 0.0) {
         s.normal = -s.normal;
+    }
+    // Rays leave from where the normals at the triangle's corners make the surface out to be (J.
+    // Hanika, "Hacking the Shadow Terminator", Ray Tracing Gems II): the place is moved up onto
+    // the plane each corner's normal stands on, where it is below it, by each corner's share. A
+    // rounded model of few triangles is drawn smooth by those normals, but the rays from its flat
+    // triangles met the triangles next to them where it turns from the light: its triangles came
+    // out in dark blocks there (Mario's face on the title screen). It moves no more than a third
+    // of the triangle's longest side, and not by a corner whose normal faces away from it.
+    s.lifted = s.position;
+    s.size = sqrt(max(dot(e1, e1), max(dot(e2, e2), dot(e2 - e1, e2 - e1))));
+    s.near = 0.0;
+    if (dot(n, n) > 1e-12) {
+        let side = select(1.0, -1.0, dot(n, s.face) < 0.0);
+        for (var j = 0u; j < 3u; j++) {
+            let len = length(nrm[j]);
+            if (len > 0.0) {
+                let nj = nrm[j] * (side / len);
+                if (dot(nj, s.face) > 0.0) {
+                    s.lifted -= w[j] * min(dot(s.position - pos[j], nj), 0.0) * nj;
+                }
+            }
+        }
+        let most = s.size / 3.0;
+        let lift = s.lifted - s.position;
+        let far = length(lift);
+        if (far > most) {
+            s.lifted = s.position + lift * (most / far);
+        }
+        if (far > 0.0) {
+            s.near = 2.0 * s.size;
+        }
     }
 
     let ctrl0 = sp_chan(0u);
@@ -502,8 +546,31 @@ var<private> shadow_reach: f32 = 1e30;
 // ones are tested where the ray meets them, and those seen through hide what is behind them
 // where their alpha is `see_through_alpha` or more.
 fn shoot(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, flags: u32, mask: u32, width: f32) -> Hit {
+    return shoot_between(origin, dir, 0.0, t_max, flags, mask, width);
+}
+
+// A ray that leaves a surface lifted off its flat triangle (`Surface::near` above 0) passes the
+// backs of the triangles within `near` of it: lifted onto the rounded surface the game's normals
+// make, it stands behind the triangles next to its own, and the rays that left it at a slant met
+// their backs, as if inside the model (Mario's face on the title screen, in dark specks and
+// blocks). Further on, a ray meets whatever it meets. (A one-sided solid seen from outside shows
+// a ray its front first; a two-sided surface is met from either side.) It is shot once, and again
+// only where it met a back that near: shot in two parts each time, the light took a third longer.
+fn shoot_off(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, flags: u32, mask: u32, width: f32, near: f32) -> Hit {
+    let h = shoot_between(origin, dir, 0.0, t_max, flags, mask, width);
+    if (!(near > 0.0) || !h.found || h.front || h.t >= near) {
+        return h;
+    }
+    let first = shoot_between(origin, dir, 0.0, min(near, t_max), flags | RAY_FLAG_CULL_BACK_FACING, mask, width);
+    if (first.found || near >= t_max) {
+        return first;
+    }
+    return shoot_between(origin, dir, near, t_max, flags, mask, width);
+}
+
+fn shoot_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, flags: u32, mask: u32, width: f32) -> Hit {
     var q: ray_query;
-    rayQueryInitialize(&q, scene, RayDesc(flags, mask, 0.0, t_max, origin, dir));
+    rayQueryInitialize(&q, scene, RayDesc(flags, mask, t_min, t_max, origin, dir));
     while (rayQueryProceed(&q)) {
         let c = rayQueryGetCandidateIntersection(&q);
         if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
@@ -555,11 +622,32 @@ const GLOWS_MET: u32 = 4u;
 // what is seen through, as much as what is behind it shows through it, as the console blends it:
 // what its alpha leaves, and its colour in the rest (a dark grass card casts a shadow, a pale
 // bubble of water lets most of the light through: taken for a whole shadow where its alpha was
-// half or more, the bubble put a sea level's fish in its shadow).
-fn light_through(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> vec3<f32> {
+// half or more, the bubble put a sea level's fish in its shadow). From `t_min` on, with `flags` on top.
+// (From a lifted surface, past the backs of its model's triangles near it: see `shoot_off`.)
+fn light_through(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32, near: f32) -> vec3<f32> {
+    let through = light_between(origin, dir, 0.0, t_max, mask, RAY_FLAG_NONE);
+    if (!(near > 0.0) || !blocked || blocked_front || blocked_t >= near) {
+        return through;
+    }
+    let first = light_between(origin, dir, 0.0, min(near, t_max), mask, RAY_FLAG_CULL_BACK_FACING);
+    if (near >= t_max || all(first <= vec3<f32>(0.0))) {
+        return first;
+    }
+    return first * light_between(origin, dir, near, t_max, mask, RAY_FLAG_NONE);
+}
+
+// What the last shadow ray met, if anything (any of what is in the way, not the nearest).
+var<private> blocked: bool;
+var<private> blocked_front: bool;
+var<private> blocked_t: f32;
+// The shadow rays' own flags, on top: past a path's first surface, what is cut out (alpha tested)
+// is passed, its shading not paid for.
+var<private> shadow_flags: u32 = RAY_FLAG_NONE;
+
+fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, flags: u32) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     var q: ray_query;
-    rayQueryInitialize(&q, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, 0.0, t_max, origin, dir));
+    rayQueryInitialize(&q, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | flags | shadow_flags, mask, t_min, t_max, origin, dir));
     while (rayQueryProceed(&q)) {
         let c = rayQueryGetCandidateIntersection(&q);
         if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
@@ -575,7 +663,11 @@ fn light_through(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> ve
             }
         }
     }
-    if (rayQueryGetCommittedIntersection(&q).kind != RAY_QUERY_INTERSECTION_NONE) {
+    let c = rayQueryGetCommittedIntersection(&q);
+    blocked = c.kind != RAY_QUERY_INTERSECTION_NONE;
+    if (blocked) {
+        blocked_front = c.front_face;
+        blocked_t = c.t;
         return vec3<f32>(0.0);
     }
     return through;
@@ -629,7 +721,7 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     let mask = ((ctrl >> 2u) & 15u) | (((ctrl >> 11u) & 15u) << 4u);
     let diffuse = (ctrl >> 7u) & 3u;
     let attn_fn = (ctrl >> 9u) & 3u;
-    let origin = s.position + s.face * ray_offset(s.position);
+    let origin = s.lifted + s.face * ray_offset(s.position);
     // Of the lights from afar, only the brightest casts shadows: the others are the game's fill
     // lights (one from below, another from the side), which stand for light from around. (Shadowed
     // by the ground they stand on, walls came out darker than the game draws them.) Lights
@@ -674,16 +766,31 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         // through, lets the light behind it through, and is not shaded by others: a column of
         // smoke shaded itself grey, where the game draws it white.)
         let reach = dist - LIGHT_RADIUS;
+        // A light behind the triangle that the game's normal faces (where a rounded model turns
+        // from the light) is lit as the game's normal says, but for what else is in the way past
+        // the model's own triangles near it, which the ray goes into. (Taken for in shadow, or
+        // shaded by the model itself, every triangle turned from the light came out in a dark
+        // block where the game draws it lit: on Mario's face, on the title screen.)
         var from_here = origin;
+        var start = 0.0;
         if (dot(dir, s.face) <= 0.0) {
-            if (!s.thin) {
+            if (s.thin) {
+                from_here = s.position - s.face * ray_offset(s.position);
+            } else if (dot(dir, s.normal) > 0.0) {
+                start = max(s.near, 2.0 * s.size);
+            } else {
                 continue;
             }
-            from_here = s.position - s.face * ray_offset(s.position);
         }
         var through = vec3<f32>(1.0);
-        if ((!afar || i == key) && min(reach, shadow_reach) > 0.0) {
-            through = light_through(from_here, dir, min(reach, shadow_reach), select(shadow_mask, MASK_SOLIDS, s.thin));
+        let end = min(reach, shadow_reach);
+        let mask = select(shadow_mask, MASK_SOLIDS, s.thin);
+        if ((!afar || i == key) && end > start) {
+            if (start > 0.0) {
+                through = light_between(from_here, dir, start, end, mask, RAY_FLAG_NONE);
+            } else {
+                through = light_through(from_here, dir, end, mask, s.near);
+            }
         }
         pc = own;
         out.diffuse += color * f * through;
@@ -868,7 +975,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let guides = (trace.flags & 32u) != 0u;
     // (In front of the sky too.)
     var layer = vec4<f32>(0.0);
-    if ((skip & 1u) == 0u) {
+    if ((skip & 1u) == 0u && (trace.flags & 64u) != 0u) {
         layer = see_through_light(dir, select(1e30, hit.t, hit.found));
     }
     textureStore(out_see_through, id.xy, layer);
@@ -922,7 +1029,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     // (Highlights of the game's lights are the console's own, from its specular channels: only
     // reflections are traced.)
     var specular = vec3<f32>(0.0);
-    let origin = s.position + s.face * ray_offset(s.position);
+    let origin = s.lifted + s.face * ray_offset(s.position);
 
     // The light from around: a path bouncing off diffuse surfaces. Where it leaves into the open,
     // the light is the game's ambient light (all of it: the light from around, in a closed room
@@ -934,16 +1041,19 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var diffuse = here.direct;
     var weight = here.around;
     var from_here = origin;
+    var near = s.near;
     var n = s.normal;
     var face = s.face;
     var spread = width;
     // The light of the game's glows near it (see `glow_along`) and of the surfaces that glow (see
     // below): a light of its own, on top of the game's, which its colour multiplies.
     var glow = vec3<f32>(0.0);
-    // (The light the path has found where it would go on by chance, with what an end there would
-    // add, and that chance: see below.)
+    // (The ends the path could have taken where it went on by chance, and how much more what it
+    // finds past them counts for, those chances: see below.)
     var settled = vec3<f32>(0.0);
     var keep = 1.0;
+    // (Past the first surface's own shadow rays, what is cut out does not shade the light.)
+    shadow_flags = RAY_FLAG_CULL_NO_OPAQUE;
     // (And how the last surface met is lit, as a part of the open light.)
     var lit_there = vec3<f32>(1.0);
     for (var bounce = 0u; bounce < trace.bounces; bounce++) {
@@ -954,21 +1064,26 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         // the others carrying all of it), so there is little noise and little for `MOST_RATIO` to
         // cut. In a closed room, where it matters, a path always goes on. (The second bounce took
         // a sixth of the frame.)
-        if (bounce == 1u && (skip & 256u) == 0u) {
+        // (Past each surface after the first, as the light it carries grows less: a path of four
+        // bounces went on through all of them.) `settled` and `keep` add up the ends taken and
+        // the chances: an end here gives `settled + keep * (diffuse + weight)`.
+        if (bounce >= 1u && (skip & 256u) == 0u) {
             let p = clamp(luminance(weight * abs(vec3<f32>(1.0) - lit_there)) * ROULETTE, ROULETTE_LEAST, 1.0);
-            if (rand() >= p) {
-                break;
+            if (p < 1.0) {
+                if (rand() >= p) {
+                    break;
+                }
+                settled += keep * (diffuse + weight) * (1.0 - 1.0 / p);
+                keep /= p;
             }
-            settled = diffuse + weight;
-            keep = p;
         }
         var d = cosine_dir(n);
         if (dot(d, face) <= 0.0) {
             d = d - 2.0 * dot(d, face) * face;
         }
         // (Through what is seen through: grass cards and smoke hide no light from around.)
-        let h = shoot(from_here, d, OPEN_DISTANCE, RAY_FLAG_NONE, select(MASK_SOLIDS, MASK_SOLID, (skip & 32u) != 0u), spread);
-        if (bounce == 0u && (skip & 2u) == 0u) {
+        let h = shoot_off(from_here, d, OPEN_DISTANCE, select(RAY_FLAG_NONE, RAY_FLAG_CULL_NO_OPAQUE, bounce > 0u), select(MASK_SOLIDS, MASK_SOLID, (skip & 32u) != 0u), spread, near);
+        if (bounce == 0u && (skip & 2u) == 0u && (trace.flags & 128u) != 0u) {
             glow = glow_along(from_here, d, select(OPEN_DISTANCE, h.t, h.found), spread);
         }
         if (!h.found) {
@@ -977,9 +1092,13 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         weight *= mix(NEAR_KEEP, 1.0, smoothstep(0.0, NEAR_DISTANCE, h.t));
         // A diffuse bounce spreads the cone wide: the textures there are seen blurred.
         spread = spread + h.t * 0.5;
-        let t = surface(h.record, h.prim, h.bary, d, spread, true);
+        // (Its colour, which tints the light a little, only for the first surface met: past it, the
+        // game's texture stages for each took a fifth of the frame.)
+        let t = surface(h.record, h.prim, h.bary, d, spread, bounce == 0u);
         let c = to_linear(t.color.rgb);
-        weight *= tint(c);
+        if (bounce == 0u) {
+            weight *= tint(c);
+        }
         let there = shares(t, -d, h.record);
         // A surface the game does not light that is brighter than all the light that reaches it
         // (lava, a lit window) glows: what it shows past that light is its own, and lights what
@@ -992,13 +1111,15 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         diffuse += weight * there.direct;
         weight *= there.around;
         lit_there = there.direct + there.around;
-        from_here = t.position + t.face * ray_offset(t.position);
+        from_here = t.lifted + t.face * ray_offset(t.position);
+        near = t.near;
         n = t.normal;
         face = t.face;
     }
     // (Past the path's last surface, the light from around is as in the open.)
     diffuse += weight;
-    diffuse = settled + (diffuse - settled) / keep;
+    diffuse = settled + keep * diffuse;
+    shadow_flags = RAY_FLAG_NONE;
     diffuse = min(max(diffuse, vec3<f32>(0.0)), vec3<f32>(MOST_RATIO));
     // (Light that is added, as reflections are: a surface the game draws dark is lit by it too.)
     if (any(glow > vec3<f32>(0.0))) {
@@ -1011,7 +1132,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let r = reflect(dir, s.normal);
         let d = cone_dir(r, GLOSS_ANGLE);
         if (dot(d, s.face) > 0.0) {
-            let h = shoot(origin, d, 1e30, RAY_FLAG_NONE, MASK_SCENE, width);
+            let h = shoot_off(origin, d, 1e30, RAY_FLAG_NONE, MASK_SCENE, width, s.near);
             specular += fresnel(dot(s.normal, view)) * s.shine * at_most(light_along(h, d, width + h.t * trace.pixel_angle, ambient), MOST_LIGHT);
         }
     }

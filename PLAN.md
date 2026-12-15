@@ -666,6 +666,83 @@ through for faults; what looked wrong was drawn by Dolphin from a recording of t
 HomeCenter, the triangles in Flipsville's sky) but one: the sun's glare shining through planets (see
 *Framebuffer reads by the CPU*). That one also had the pointer pick up Star Bits through the ground.
 
+### Fifth pass (15 December 2026, night): path tracing on an RTX 5090
+
+Measured on an RTX 5090 with its player's settings: 5120x2160 windowed, DLSS Performance with Ray
+Reconstruction, four bounces, HDR10 (1500 nits, paper white 480), Reflex, interpolation on, along
+the route from the title into the Starship (`bench/run.sh`, seconds 40 to 70, the driver's shader
+cache warm). Game frames a second, and the card's median time for a picture:
+
+| | Game fps | Card (ms) |
+|---|---|---|
+| Before | 35.4 | 27.9 |
+| Path tracing pass | 58.6 | 16.9 |
+| And DLSS's | 58.2 | 17.1 |
+
+`SB4_TRACE_TIMER=1` (new) prints the card's medians for each of the tracer's passes every 240
+frames: the trace itself is 13.4 ms of the 17, the bottom-level structures 0.55, the top-level
+0.03, Ray Reconstruction 2.35 (`SB4_UPSCALE_TIMER`), the tracer's own denoiser nothing (RR does
+it). One bounce is 15.7 ms and two 16.9: the bounces after the first are cheap, the first hit and
+its light are what cost.
+
+- **The trace** (`pathtrace.wgsl`): a hit's corners are put through the draw's vertex code only
+  where its colour is needed (`transform` skipped for a shadow or occlusion test); paths end by
+  Russian roulette from the first bounce on (the survivors weighed up by the chance they had);
+  a bounce's shadow rays skip what is not opaque (`RAY_FLAG_CULL_NO_OPAQUE`: no texture stages
+  run for alpha-tested leaves and fences under a bounce's dim light); the glow ray only where a
+  picture has glowing draws (flag 128) and the see-through test only where it has see-through
+  ones (flag 64).
+- **The blocky shadows** a player saw on 15 Dec (square steps along every shadow's edge on the
+  ground): the shadow ray left a lifted surface into the back faces of its own model near it.
+  Back faces within the lift of the ray's start are passed (`shoot_off`, with the triangle's
+  size), see-through surfaces let their share of light through (`light_through`), and the lift
+  is held to the surface's own size.
+- **DLSS** (`upscale.rs`): it ran on every picture even where the others run on one and a half a
+  refresh, with the last moved for those between, and every picture copied the render target, its
+  depth and its motion into images of its own. DLSS now keeps the others' interval, is given the
+  render target, depth and motion as they are (tagged, `TARGET_USAGE`), and only its 16-bit mask
+  is a copy. Without path tracing, at the same settings: 508 pictures a second shown before, 735
+  after (no upscaler: 1173); the card's median 1.72 ms to 0.43; the same picture (mean
+  difference 0.02 of 255, interpolation off). With Ray Reconstruction it no longer runs as
+  upscaler and then again as denoiser while the tracer starts: the picture is stretched once
+  until the tracer's guides are there. The card is no longer waited on for the frame before while
+  path tracing (`card_bound`).
+- **Hitches loading levels**: with the driver's cache cold (a new name for the program), turning
+  path tracing on had the render thread make four traced pipelines, up to 443 ms each, in one
+  1.3 s stop. `make_ahead` now makes the traced copies of the pipelines it makes ahead (and, with
+  HDR, the ceiling pass's for draws that add light) on the pipeline thread, and runs again when
+  path tracing is turned on. Warm runs had no game frame over 40 ms.
+- **The game waits for the drawing, not for the hand-over** (`sb4_hw::set_field_gate`,
+  `sb4_render::frames_full`): where drawing fell behind the game (path tracing at 20 frames a
+  second), the guest's video field came on time and the game thread then blocked handing its
+  frame over, inside a field, while the sound it had queued for that field ran out: the sound
+  cut out, or a track played only its start (title to the Starship). Now the video field
+  interrupt itself waits, 1 ms at a time and at most 1 s, while the renderer holds as many of
+  the game's frames as it takes (`QUEUE`), so the game's time and its sound slow down together.
+  At 20 frames a second: 740 buffers the game had not queued in time and 314 silent 20 ms
+  windows in a 60 s recording before, 1 and 0 after; at 58 frames a second nothing changes.
+  `SB4_FIELD_GATE=off` hands over as before. A buffer the DSP starts that the game did not queue
+  (`Dsp::queued`) is played as silence, not as what was left in memory, and the log says how
+  many in a row (`[audio] the game queued no sound for ...`).
+- **Frame generation**: it starts over (no frame made between a picture and one from long
+  before) after a gap of more than 250 ms and when the menu closes, makes no frames while the
+  menu is open, and presents without waiting for the screen with FSR's as with DLSS's. While it
+  makes none (it failed) the frames between the game's are Starship's again, and its again once
+  it does; a minimised window, which has no swapchain, changes neither (it had turned Starship's
+  back on for good, so both ran after it was restored). Along the route with path tracing (70 s,
+  the window behind others): DLSS's made no picture at all before (2632 shown, all the game's,
+  29 game frames a second) and 1583 now (5087 shown for 3504, 49.5 a second); FSR's 3054 (6780 for
+  3726, 52.5 a second). Why DLSS's makes one for under half of the game's frames is not known: it
+  says nothing keeps it from them (its state's status is clear).
+- **The count of frames waiting** (`WAITING` in `window.rs`, read by the field gate) never goes
+  below none: it is set to none when drawing fails, while a frame may still be on its way, and a
+  count wrapped round would have held every video field for the gate's second.
+- **Watching for a hang**: a stop that no guest thread answers names what the drawing thread
+  was doing and for how long (`watch::drawing_now`). An early boot hang (the guest blocked in host
+  code at 0x804be108, 13 to 85 frames in) was seen with and without these changes and with the
+  build from before them, under the validation layer with path tracing; not seen again in six
+  later runs.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -694,8 +771,9 @@ in the settings. This applies to the game and the launcher.
   `post_aa` loads, the word left out), besides an upscaler's own. *Sharpening* (0 to 100) is
   contrast-adaptive sharpening after AMD's CAS, in the present pass, so on the picture shown
   only. It does not touch the framebuffer, so what the game copies back from it is as it was.
-  *Internal resolution*: the window's own size, a named size (480p to 4320p: that many lines,
-  the width by the picture's shape) or a multiple of the window's. *Preset*: Performance,
+  *Internal resolution*: Native (the window's own size), a named size (480p to 4320p: that many
+  lines, the width by the picture's shape, which the list shows beside it) or Custom, a multiple
+  of the window's set by the Resolution multiple slider under it (the Ultra preset's 2x). *Preset*: Performance,
   Balanced, Quality (what a new settings file has) and Ultra set the internal resolution, MSAA
   (off for Performance, which had FXAA until it was taken out), anisotropic filtering and HD
   textures together; nothing is stored for a preset, the settings that match one show it.
@@ -744,12 +822,22 @@ it, the world and the interface each in its own way (`hdr::Tone`):
 
 - **The world** (the 3D scene, its sky and its effects) is shown by a midpoint: at 1.00 its
   white is HDR's reference white, 203 nits (ITU-R BT.2408), and its middle grey 37; everything
-  scales with it. Its colours are the console's: what is darker than half of white is shown as
+  scales with it. Automatic (0, the default since settings version 4) puts the world's white at
+  paper white, as the picture is without HDR: at 1.00 under a 480-nit Windows white the world
+  had looked dimmer than its own HUD and than SDR, which is why a player set 2.00 by hand (a
+  version 3 file's 1.00 was everyone's default and becomes automatic; any other value stays).
+  Its colours are the console's: what is darker than half of white is shown as
   it is, nit for nit. From there up the highlights setting raises luminance smoothly (white by
   a quarter of its strength, so to 1.4 times at the default 40 % and to twice at 100 %) and the
   light the game adds over white goes on up from there, all three channels by the same factor,
   so hue and saturation stay; a screen with little room over the world's white is raised less,
-  or not at all. Then the brightest channel is eased into max brightness, the others in
+  or not at all. How bright a colour counts as is the larger of its luminance and three
+  quarters of its brightest channel (`highlight_key`): by luminance alone a pure red is a fifth
+  of white and a pure blue a fourteenth, so lava, fire, magic and blue sparkles were never
+  raised and coloured scenes looked as flat as SDR. The shadows setting (`hdr_black_level`, -50
+  to 50) bends the world's darks below a tenth of white's light by a power of how deep they
+  are (`Tone::toe`): black stays black, the curve meets the rest at the same slope, and 0 is
+  the console's. Then the brightest channel is eased into max brightness, the others in
   proportion: nothing is ever brighter than that, by the output code itself.
 - **The interface** (the game's HUD, menus, text and fades, and the port's own) is shown as an
   SDR screen shows it, with white at paper white, and never raised.
@@ -830,9 +918,17 @@ the highlights setting says how much.
   decodes SDR programs with is what makes their blacks grey in HDR), so black is no light at
   all; the saturation setting, which moves colours away from grey at the same luminance as far
   as no channel goes below 0; then the world's and the interface's light as above, mixed by the
-  coverage; then BT.2020 and PQ (HDR10), dithered to 10 bits (not black, and not past the peak's
-  code), or divided by 80 (scRGB). The metadata the screen is given says the peak as both its
-  mastering and content maximum, which is true, and the primaries of the signal sent.
+  coverage; then BT.2020 and PQ (HDR10), dithered to 10 bits (a step either way, less within
+  half a step of black so it adds no light there on average; not past the peak's code), or
+  divided by 80 (scRGB, held to the peak too). The metadata the screen is given says the peak as
+  both its mastering and content maximum, which is true, the primaries of the signal sent, and
+  as the frame average (MaxFALL) the brighter whites, at most what the screen says it sustains
+  over the whole picture (DXGI's full-frame luminance, not below 203): told of more, a screen
+  that tone-maps dims everything to make room. New brightness settings reach the present pass
+  at once but the screen only once they have stayed the same for 250 ms (`METADATA_SETTLE`), and
+  kept scenes are recorded again only for a new glow, the one setting recorded into them: a
+  slider dragged in the calibration had sent the metadata, and recorded every kept scene again,
+  at each step.
 - **The interface** (the settings menu, the FPS counter and panel) is drawn into an 8-bit layer
   of its own, as the SDR picture it always was, and laid over the game in the signal's own
   units before the light is worked out: it looks as it does without HDR, dims the game under
@@ -844,24 +940,40 @@ the highlights setting says how much.
   automatic, is what the screen says it shows, from DXGI, where its EDID or Windows' HDR
   Calibration app says so; else 200 to 4000 nits); `hdr_paper_white` (0: automatic, as bright
   as Windows shows its own windows on that screen; else 80 to 500 nits); `hdr_midpoint` (10 to
-  300 hundredths); `hdr_highlights` and `hdr_saturation` (0 to 100 %); `hdr_glow`. HDR and the
+  300 hundredths, 0 automatic); `hdr_highlights` and `hdr_saturation` (0 to 100 %); `hdr_glow`;
+  `hdr_black_level` (the shadows, -50 to 50 hundredths). HDR and the
   signal change at the next start (the render target and every pipeline are made for one
   format); the rest changes at once, HDR on or not, and while the game runs, automatic values
   follow Windows and the screen the window is on (asked once a second on a thread of its own).
-  `hdr_black_level` is kept but no longer used: black is black. A version 2 file's peak of 1000
-  was written for everyone, never chosen, and becomes automatic.
+  A version 2 file's peak of 1000 was written for everyone, never chosen, and becomes automatic.
+  What Windows says (peak, full-frame, SDR white) is in the log with what it came to.
 - **Calibration** (Display, Calibrate HDR; `settings::draw_calibration`), always there to open,
-  its settings always there to change: three rows each beside a test picture made of the game's
-  star, then highlights and saturation, which are seen on the game's own picture. Max
-  brightness: a box at the top of the HDR signal (10,000 nits, brighter than any screen) with a
-  star as bright as the setting, which cannot be seen while the setting is above what the
-  screen shows. Paper white: a box of the interface's white. Midpoint: a box of the world's
-  black with a star at a twentieth of the signal, shown as the world is (0.28 nits at 1.00).
-  The test pictures are patches of the page whose brightness the output pass replaces with the
-  levels asked for. Where the picture is not in HDR they mean nothing, and the page says why
+  its settings always there to change: a panel down the left in four steps, with the game's own
+  picture beside it (the settings page is not drawn under it, and nothing dims the picture).
+  Each step has Back (Close on the first; the B button too), Reset (that step's settings to
+  their defaults) and Next (Done on the last). 1, max brightness: a box at the top of the HDR
+  signal (10,000 nits, brighter than any screen) with a star as bright as the setting, which
+  cannot be seen while the setting is above what the screen shows, and what Windows says of the
+  screen. 2, paper white: a box of the interface's white beside one of Windows' own. 3, shadows:
+  five of the game's stars on the world's black, at 0.02 to 0.11 of the signal shown as the world
+  is (all seen on a screen that shows the console's darks, the first only just). 4, the world:
+  midpoint, highlights, saturation, glow and Compare, which shows the left half of the picture
+  as without HDR (all of it as the interface is: white at paper white, nothing over it) beside
+  the right half in HDR. The test pictures are patches of the page whose brightness the output
+  pass replaces with the levels asked for; Compare is mode bit 14 with patch 1's rectangle, and
+  the shadows setting rides in mode bits 16-23, so the push constants stay at 128 bytes, what
+  every Vulkan device takes. Where the picture is not in HDR they mean nothing, and the page says why
   instead of what to do with them. In the game the F2 menu opens it over the
   picture; the launcher, whose own window is not HDR, starts the game with `--hdr-calibration`,
-  which opens the window on the calibration alone and ends when it is closed.
+  which runs the game silent and deaf under it, not held, so the title screen (sky, clouds, the
+  logo, a passing planet; reached by frame 450 with no press) is what it is seen on, and ends
+  the program when it is closed. `SB4_CALIBRATION_STEP=<1-4>[c]` opens it on a step (`c`:
+  compared).
+- **Not done, from the 15 December review** (hypotheses, untested): the upscalers get the HDR
+  target as it is, the signal over 8 (DLSS SR told it is not HDR, so it sees white at 0.125;
+  Ray Reconstruction told it is, but given a gamma-encoded signal, not light); and frame
+  generation is given the finished picture with the HUD in it, no HUD-less or interface buffer.
+  Both want a comparison of dumped pictures before anything is changed.
 - **10-bit colour without HDR** (`color_depth = "10"`): the render target is the 16-bit one
   with nothing divided, so nothing is rounded to 8 bits between one blend and the next, shown
   through a 10-bit swapchain where the surface offers one (dithered to 8 bits where it does
@@ -1035,7 +1147,8 @@ With no upscaler the default picture is drawn as before.
   - With HDR the picture the kits are given is the signal over the headroom, not linear light:
     they take it as a perceptual picture within 0 to 1, as without HDR.
 - **Menus**: *Upscaler* (Off and each fetched kit's) and *Upscaler quality* (a list: Native,
-  Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra performance 3x) on the Graphics page,
+  Quality, Balanced, Performance, Ultra performance: the game drawn 1, 1.5, 1.7, 2 and 3 times
+  smaller across and down; the list says only the names, at the player's asking) on the Graphics page,
   in the launcher and the F2 menu (`crates/look/src/settings.rs`, `Kits`); while one is on,
   Internal resolution and MSAA are greyed, as the upscaler sets both. In the game a change of
   quality takes effect at once (the render target is made again at its new size, and the
@@ -1261,6 +1374,24 @@ those of the path-tracing build (0.06 of 255 apart on average); DLSS with Ray Re
 DLSS frame generation together, 6,288 shown for 3,144 drawn, the validation layer reporting only
 Streamline's (above); FSR with FSR frame generation in HDR10, 6,470 for 3,240, only AMD's 13;
 path tracing alone and FSR without it, nothing reported.
+
+**When drawing falls behind (15 Dec):** the first play of the joined build (5120x2160 borderless,
+DLSS Performance with Ray Reconstruction, 4 bounces, HDR10, frame interpolation on) was closed by
+Windows as hung (exit code 0xCFFFFFFF, an Application Hang event) in the Starship hub: with frame
+interpolation each game frame was drawn twice (as the game made it, unshown, then one between
+shown), each taking some 20 ms of the card, so the game came down to 22 frames a second and the
+window's `draw_pending` always found the next game frame waiting and never went back to its
+messages. Now the window looks at its messages, input first, at least every 50 ms
+(`MESSAGES_EVERY`), and frame interpolation gives way where it cannot keep up (`Pace::keep_up`,
+from `Renderer::picture_cost`: the card's time for a picture, timed while path tracing, or the
+drawing thread's for one shown where longer): where two pictures take more than 85% of the time
+between game frames for 10 game frames, the game's frames are drawn as they come; frames between
+come back where three fit, after 2 s, twice as long each time they fall behind again soon after.
+A picture between two game frames costs the thread far more than one drawn as it came while path
+tracing (8.7 ms against 1.8 ms at 1280x720: its scene is found and laid out again), which slowed
+the game to 49 frames a second at 1920x1080, DLSS Quality, 2 bounces, before. Checked with the
+user's save in the hub: their settings 48 game frames a second (was 22) with the window answering
+throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 bounces 60 (was 49).
 
 **The main choices, and why** (made while the user was away; each is described further below):
 

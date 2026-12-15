@@ -77,6 +77,41 @@ static MACHINE: OnceLock<Machine> = OnceLock::new();
 /// outside the locks, for the frame sink to read.
 static NEXT_FIELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Whether the display is to hold its next field back (see [`set_field_gate`]), and since when
+/// it has (guest time, 0 while it has not).
+static FIELD_GATE: OnceLock<fn() -> bool> = OnceLock::new();
+static HELD_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often a held field looks again, and the longest it is held, in guest nanoseconds.
+const GATE_LOOK: u64 = 1_000_000;
+const GATE_MOST: u64 = 1_000_000_000;
+
+/// Has the display hold its next field back while `gate` says so (the renderer has no room for
+/// another frame): the game, which waits for the field before it starts its next frame, waits
+/// there, where its interrupts are taken, and not as it hands that frame over, where they are
+/// not (in a store to the graphics registers). Its sound goes on meanwhile: held up as it
+/// handed frames over, it missed queueing its sound buffers, and the music stuttered or broke
+/// off while the renderer fell behind, as in a level's first moments. (A second at most: then
+/// the field comes, and the frame is waited for as it is handed over.)
+pub fn set_field_gate(gate: fn() -> bool) {
+    let _ = FIELD_GATE.set(gate);
+}
+
+/// Whether the field due now is held back (see [`set_field_gate`]).
+fn field_held(now: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(gate) = FIELD_GATE.get() else { return false };
+    let since = HELD_SINCE.load(Relaxed);
+    if gate() && (since == 0 || now.saturating_sub(since) < GATE_MOST) {
+        if since == 0 {
+            HELD_SINCE.store(now.max(1), Relaxed);
+        }
+        return true;
+    }
+    HELD_SINCE.store(0, Relaxed);
+    false
+}
+
 fn set_next_field(at: u64) {
     NEXT_FIELD.store(at.max(1), std::sync::atomic::Ordering::Relaxed);
 }
@@ -275,9 +310,13 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
             m.timers.run(|event, due| match event {
                 Event::Decrementer => m.irq.fire_decrementer(),
                 Event::VideoField => {
+                    let now = clock::now();
+                    if field_held(now) {
+                        m.timers.schedule(Event::VideoField, now + GATE_LOOK);
+                        return;
+                    }
                     // Keep a steady cadence, but do not try to catch up after a long stall.
                     let next = due + bus::FIELD_NANOS;
-                    let now = clock::now();
                     let next = if next > now { next } else { now + bus::FIELD_NANOS };
                     set_next_field(next);
                     m.video_field();

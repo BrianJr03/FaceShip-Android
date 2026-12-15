@@ -5,7 +5,8 @@
 
 use std::cell::Cell;
 use std::sync::Once;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// What the drawing thread does.
@@ -34,6 +35,19 @@ pub enum Stage {
 }
 
 impl Stage {
+    const ALL: [Stage; 10] = [
+        Stage::Waiting,
+        Stage::Card,
+        Stage::Pipeline,
+        Stage::PipelineWait,
+        Stage::Textures,
+        Stage::Recording,
+        Stage::Swapchain,
+        Stage::Image,
+        Stage::Submitting,
+        Stage::Presenting,
+    ];
+
     fn words(self) -> &'static str {
         match self {
             Stage::Waiting => "waiting for a frame from the game",
@@ -68,6 +82,26 @@ const LATE: Duration = Duration::from_millis(300);
 /// The longest the heartbeat has been late since this was last read, in milliseconds.
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
+/// What the drawing thread is doing (its place in [`Stage::ALL`], or none yet) and since when (in
+/// milliseconds from [`start`]), for [`drawing_now`].
+static STAGE: AtomicU8 = AtomicU8::new(u8::MAX);
+static SINCE: AtomicU64 = AtomicU64::new(0);
+
+fn start() -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+
+/// What the drawing thread is doing and for how long it has, in words: for a log that says the
+/// game stopped (a stage it never leaves is never written down by [`at`]).
+pub fn drawing_now() -> String {
+    let Some(&stage) = Stage::ALL.get(usize::from(STAGE.load(Ordering::Relaxed))) else {
+        return "the drawing thread has not begun".into();
+    };
+    let since = Duration::from_millis(SINCE.load(Ordering::Relaxed));
+    format!("the drawing thread has been {} for {:.2} s", stage.words(), start().elapsed().saturating_sub(since).as_secs_f64())
+}
+
 thread_local! {
     /// What this thread is doing, and since when.
     static NOW: Cell<Option<(Stage, Instant)>> = const { Cell::new(None) };
@@ -94,6 +128,10 @@ fn heartbeat() {
 /// threads have still to make, if that is asked for the log.
 pub fn at(stage: Stage, compiling: impl FnOnce() -> usize) {
     let now = Instant::now();
+    if let Some(n) = Stage::ALL.iter().position(|&s| s == stage) {
+        SINCE.store(now.saturating_duration_since(start()).as_millis() as u64, Ordering::Relaxed);
+        STAGE.store(n as u8, Ordering::Relaxed);
+    }
     let before = NOW.replace(Some((stage, now)));
     let Some((was, since)) = before else {
         heartbeat();

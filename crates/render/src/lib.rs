@@ -33,6 +33,7 @@ pub mod upscale;
 #[cfg(windows)]
 mod vr;
 mod watch;
+pub use watch::drawing_now;
 #[cfg(windows)]
 mod window;
 
@@ -138,32 +139,19 @@ impl std::fmt::Debug for MenuHostRef {
     }
 }
 
-/// Sends `sink` a black picture sixty times a second, from a thread of its own: for a window
-/// opened to show the settings menu and nothing else (the HDR calibration), which is drawn over
-/// the pictures shown.
-pub fn show_black(mut sink: FrameSink) {
-    use sb4_gx::frame::{Clear, Command, CopyFilter, Frame, Rect};
-    let frames = move || {
-        for number in 1.. {
-            let whole = Rect { x: 0, y: 0, width: 640, height: 528 };
-            let picture = Rect { x: 0, y: 0, width: 640, height: 456 };
-            let commands = vec![
-                Command::Clear(Clear { rect: whole, color: [0, 0, 0, 255], clear_color: true, clear_alpha: true, depth: Some(1.0) }),
-                Command::Present { source: picture, filter: CopyFilter::NONE, gamma: 1.0 },
-            ];
-            let mut frame = Frame::default();
-            (frame.commands, frame.number, frame.picture) = (commands, number, number);
-            sink(frame);
-            std::thread::sleep(std::time::Duration::from_micros(16_667));
-        }
-    };
-    if let Err(e) = std::thread::Builder::new().name("black-frames".into()).spawn(frames) {
-        eprintln!("[render] could not start showing pictures: {e}");
-    }
-}
-
 /// Frames the game may run ahead of the screen before it waits.
 const QUEUE: usize = 2;
+
+/// Whether the renderer has as many of the game's frames waiting as it takes: the game is to wait
+/// for it before it makes another (see `sb4_hw::set_field_gate`).
+#[cfg(windows)]
+pub fn frames_full() -> bool {
+    window::waiting() >= QUEUE
+}
+#[cfg(not(windows))]
+pub fn frames_full() -> bool {
+    false
+}
 
 /// The game's own picture shape, which it keeps in a VR headset.
 pub const NATIVE_ASPECT: f64 = 16.0 / 9.0;

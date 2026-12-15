@@ -35,8 +35,8 @@ pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
 /// Current value of [`Settings::version`]. Version 2 brought alternate bindings, new default
 /// layouts, the automatic pointer and the button prompt setting; version 3 HDR's automatic max
-/// brightness (see [`Settings::from_toml`]).
-pub const SCHEMA_VERSION: u32 = 3;
+/// brightness, version 4 its automatic midpoint (see [`Settings::from_toml`]).
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
@@ -202,6 +202,9 @@ impl Settings {
         }
         if settings.version < 3 {
             settings.display.from_version_2();
+        }
+        if settings.version < 4 {
+            settings.display.from_version_3();
         }
         settings.sanitize();
         Ok(settings)
@@ -596,7 +599,8 @@ pub struct DisplaySettings {
     /// eased into it. 0 is what the screen says it can show.
     pub hdr_peak: u32,
     /// How bright the world (the 3D scene) is in HDR, in hundredths: at 100 its white is HDR's
-    /// reference white ([`HDR_REFERENCE_WHITE`]) and its middle grey 37 nits.
+    /// reference white ([`HDR_REFERENCE_WHITE`]) and its middle grey 37 nits. 0 is automatic:
+    /// its white as bright as the interface's, paper white, as the picture is without HDR.
     pub hdr_midpoint: u32,
     /// How much the world's brightest colours (from half of white up) are raised in HDR, in
     /// percent; 0 shows the console's picture as it is, 100 white surfaces at twice the world's
@@ -605,7 +609,8 @@ pub struct DisplaySettings {
     /// More colour in the world in HDR, in percent: 0 is the console's colours, 100 half as
     /// much colour again.
     pub hdr_saturation: u32,
-    /// No longer used (black is shown as no light at all); kept for the files that have it.
+    /// How much is seen in the world's shadows in HDR, in hundredths: -50 darker, 50 more; 0 is
+    /// the console's (black always stays black). For screens that hide what is near black.
     pub hdr_black_level: i32,
     /// How bright the light the game adds in its 3D scenes is in HDR (glows, sparkles, flames),
     /// in percent of what the game itself draws: 100 to 400.
@@ -632,7 +637,7 @@ impl Default for DisplaySettings {
             hdr_signal: HdrSignal::Hdr10,
             hdr_paper_white: 0,
             hdr_peak: 0,
-            hdr_midpoint: 100,
+            hdr_midpoint: 0,
             hdr_highlights: 40,
             hdr_saturation: 0,
             hdr_black_level: 0,
@@ -697,7 +702,9 @@ impl DisplaySettings {
         if self.hdr_peak != 0 {
             self.hdr_peak = self.hdr_peak.clamp(HDR_PEAK.0, HDR_PEAK.1);
         }
-        self.hdr_midpoint = self.hdr_midpoint.clamp(HDR_MIDPOINT.0, HDR_MIDPOINT.1);
+        if self.hdr_midpoint != 0 {
+            self.hdr_midpoint = self.hdr_midpoint.clamp(HDR_MIDPOINT.0, HDR_MIDPOINT.1);
+        }
         self.hdr_highlights = self.hdr_highlights.clamp(HDR_HIGHLIGHTS.0, HDR_HIGHLIGHTS.1);
         self.hdr_saturation = self.hdr_saturation.clamp(HDR_SATURATION.0, HDR_SATURATION.1);
         self.hdr_black_level = self.hdr_black_level.clamp(HDR_BLACK_LEVEL.0, HDR_BLACK_LEVEL.1);
@@ -709,6 +716,15 @@ impl DisplaySettings {
     fn from_version_2(&mut self) {
         if self.hdr_peak == 1000 {
             self.hdr_peak = 0;
+        }
+    }
+
+    /// Brings a version 3 file's HDR settings up to date: its midpoint of 1.00 was written for
+    /// every file (and put the world's white at 203 nits however bright the interface was, so
+    /// the 3D scene looked dimmer than without HDR), and becomes automatic.
+    fn from_version_3(&mut self) {
+        if self.hdr_midpoint == 100 {
+            self.hdr_midpoint = 0;
         }
     }
 
@@ -730,9 +746,20 @@ impl DisplaySettings {
         }
     }
 
-    /// The midpoint, highlights and saturation as the renderer takes them: 1 = 100.
-    pub fn hdr_tone(&self) -> (f32, f32, f32) {
-        (self.hdr_midpoint as f32 / 100.0, self.hdr_highlights as f32 / 100.0, self.hdr_saturation as f32 / 100.0)
+    /// The midpoint, highlights and saturation as the renderer takes them: 1 = 100. An automatic
+    /// midpoint puts the world's white at `paper` white (nits).
+    pub fn hdr_tone(&self, paper: f32) -> (f32, f32, f32) {
+        (self.midpoint(paper), self.hdr_highlights as f32 / 100.0, self.hdr_saturation as f32 / 100.0)
+    }
+
+    /// The midpoint, 1 = 100: the setting, or with 0 what puts the world's white at `paper`
+    /// white (nits).
+    pub fn midpoint(&self, paper: f32) -> f32 {
+        match self.hdr_midpoint {
+            0 if paper.is_finite() && paper > 0.0 => paper / HDR_REFERENCE_WHITE,
+            0 => 1.0,
+            m => m as f32 / 100.0,
+        }
     }
 }
 
@@ -997,10 +1024,10 @@ impl UpscaleQuality {
     pub fn label(self) -> &'static str {
         match self {
             Self::Native => "Native",
-            Self::Quality => "Quality (1.5x smaller)",
-            Self::Balanced => "Balanced (1.7x smaller)",
-            Self::Performance => "Performance (2x smaller)",
-            Self::UltraPerformance => "Ultra performance (3x smaller)",
+            Self::Quality => "Quality",
+            Self::Balanced => "Balanced",
+            Self::Performance => "Performance",
+            Self::UltraPerformance => "Ultra performance",
         }
     }
 
@@ -1099,7 +1126,7 @@ impl InternalResolution {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Same as the window",
+            Self::Auto => "Native",
             Self::P480 => "480p, as on the console",
             Self::P720 => "720p",
             Self::P1080 => "1080p",
@@ -1107,7 +1134,8 @@ impl InternalResolution {
             Self::P2160 => "2160p",
             Self::P2880 => "2880p",
             Self::P4320 => "4320p",
-            Self::Scale => "A multiple of the window's",
+            // (The multiple is the slider under it.)
+            Self::Scale => "Custom",
         }
     }
 
@@ -2135,7 +2163,12 @@ mod tests {
         assert_eq!(auto.max_brightness(None), HDR_PEAK_UNKNOWN);
         assert_eq!(auto.max_brightness(Some(f32::INFINITY)), HDR_PEAK_UNKNOWN);
         assert_eq!(auto.max_brightness(Some(50_000.0)), HDR_PEAK.1 as f32);
-        assert_eq!(auto.hdr_tone(), (1.0, 0.4, 0.0));
+        assert_eq!(auto.hdr_tone(HDR_REFERENCE_WHITE), (1.0, 0.4, 0.0));
+        // The automatic midpoint puts the world's white at paper white.
+        assert_eq!(auto.hdr_midpoint, 0);
+        assert_eq!(auto.midpoint(480.0) * HDR_REFERENCE_WHITE, 480.0);
+        assert_eq!(auto.midpoint(f32::NAN), 1.0);
+        assert_eq!(DisplaySettings { hdr_midpoint: 200, ..DisplaySettings::default() }.midpoint(480.0), 2.0);
         let set = DisplaySettings { hdr_paper_white: 250, hdr_peak: 600, ..DisplaySettings::default() };
         assert_eq!((set.paper_white(Some(480.0)), set.max_brightness(Some(1000.0))), (250.0, 600.0));
         // A word for the signal this version does not know is HDR10.
@@ -2155,7 +2188,21 @@ mod tests {
         assert_eq!(d.hdr_peak, 1000);
         // A file without HDR settings gets the new ones' defaults.
         let d = Settings::from_toml("version = 2\n[display]\nwidth = 1280\n").unwrap().display;
-        assert_eq!((d.hdr_peak, d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation), (0, 100, 40, 0));
+        assert_eq!((d.hdr_peak, d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation), (0, 0, 40, 0));
+    }
+
+    #[test]
+    fn a_version_3_files_midpoint_of_1_becomes_automatic() {
+        // Version 3 wrote 100 for everyone; another number was chosen, and stays.
+        let d = Settings::from_toml("version = 3\n[display]\nhdr_midpoint = 100\n").unwrap().display;
+        assert_eq!(d.hdr_midpoint, 0);
+        let d = Settings::from_toml("version = 3\n[display]\nhdr_midpoint = 200\n").unwrap().display;
+        assert_eq!(d.hdr_midpoint, 200);
+        // From this version on, 100 is a choice, and 0 stays automatic.
+        let d = Settings::from_toml("version = 4\n[display]\nhdr_midpoint = 100\n").unwrap().display;
+        assert_eq!(d.hdr_midpoint, 100);
+        let d = Settings::from_toml("version = 4\n[display]\nhdr_midpoint = 0\n").unwrap().display;
+        assert_eq!(d.hdr_midpoint, 0);
     }
 
     #[test]
@@ -2824,7 +2871,7 @@ mod tests {
         // Written back, it is a file of this version that reads the same.
         let again = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
         assert_eq!(again, s);
-        assert!(s.to_toml().unwrap().contains("version = 3"));
+        assert!(s.to_toml().unwrap().contains("version = 4"));
     }
 
     #[test]

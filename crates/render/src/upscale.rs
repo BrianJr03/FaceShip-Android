@@ -132,6 +132,9 @@ const INPUT_USAGE: vk::ImageUsageFlags =
     vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::TRANSFER_DST.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
 const KIT_OUTPUT_USAGE: vk::ImageUsageFlags =
     vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::STORAGE.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
+/// How the render target's single-sample images and the motion targets are made, as well as for
+/// drawing into (see `create_efb` and [`MotionTargets::new`]).
+const TARGET_USAGE: vk::ImageUsageFlags = INPUT_USAGE;
 const GUIDE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::STORAGE.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
 const EXPOSURE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::SAMPLED.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw());
 
@@ -345,6 +348,8 @@ pub(crate) struct Upscale {
     /// not asked again.
     denoising: bool,
     denoise_failed: bool,
+    /// The light is traced to be denoised by the kit where it can (the renderer's to say).
+    pub(crate) wants_denoise: bool,
     /// Pictures upscaled so far, which picks the jitter.
     pub index: u32,
     /// Forget the pictures before at the next one (a cut, a new size, a first picture).
@@ -381,6 +386,7 @@ impl Upscale {
             kit_input: vk::Extent2D::default(),
             denoising: false,
             denoise_failed: false,
+            wants_denoise: false,
             index: 0,
             reset: true,
             last: None,
@@ -405,10 +411,11 @@ impl Upscale {
         self.active && !self.failed
     }
 
-    /// A kit is at work that keeps the card busier than the render thread (see
-    /// [`Backend::holds_the_card`]); not while its picture is only stretched.
+    /// A kit is at work on this picture that keeps the card busier than the render thread (see
+    /// [`Backend::holds_the_card`]); not while its picture is only stretched, nor for one moved
+    /// between two of the kit's, which costs the card next to nothing.
     pub(crate) fn holds_the_card(&self) -> bool {
-        self.uses_kit() && self.backend.holds_the_card()
+        self.uses_kit() && self.whole && self.backend.holds_the_card()
     }
 
     /// Decides, as a picture's drawing starts, whether it goes through the kit. A kit's work takes
@@ -418,13 +425,13 @@ impl Upscale {
     /// makes one and a half for each of the screen's `refresh_rate`, and the others are the last of
     /// those moved to where things are now (`crate::moved`). `may`: not where a picture has to go
     /// through the kit (the window has not asked for this, or the pictures before are to be
-    /// forgotten). DLSS makes every one: this has not been tried with it.
+    /// forgotten). DLSS too: making every one, with Ray Reconstruction above all, it cost more
+    /// than the game drawn at the window's own size.
     pub(crate) fn plan(&mut self, may: bool, refresh_rate: Option<u32>) {
         self.planned = self.planned.wrapping_add(1);
         self.whole = match self.every {
             _ if !may || self.reset || !self.uses_kit() || self.engine_sizes.is_none() => true,
             Some(every) => self.planned % every == 0,
-            None if matches!(self.backend, Backend::Dlss(_)) => true,
             None => self.last.is_none_or(|last| last.elapsed() >= kit_interval(refresh_rate)),
         };
     }
@@ -508,15 +515,17 @@ impl Upscale {
     }
 
     /// Which of the inputs (colour, depth, motion vectors, mask) are copied out of the render
-    /// target: none to be stretched, and for FSR and XeSS none either, as they read the render
+    /// target: none to be stretched, and for the kits none either, as they read the render
     /// target's own images, where the picture starts at their corner, as the game's does, and
-    /// take the size drawn within them. A colour format that is not the kit's is converted,
-    /// which is a copy. DLSS's are always copies, as it was tried with; so are what the
-    /// development aids take.
+    /// take the size drawn within them. A format that is not the kit's is converted, which is a
+    /// copy: a colour format, and DLSS's mask (see [`Backend::mask_format`]). The development
+    /// aids take copies. (DLSS had copies of all four, a full set of copies and barriers a
+    /// picture that FSR and XeSS had done without.)
     fn copied(&self, color_format: vk::Format, src: vk::Rect2D) -> [bool; 4] {
         let kit = self.uses_kit();
-        let all = self.dumps_motion || kit && (matches!(self.backend, Backend::Dlss(_)) || src.offset != vk::Offset2D::default());
-        [all || kit && kit_format(color_format) != color_format, all, all, all]
+        let all = self.dumps_motion || kit && src.offset != vk::Offset2D::default();
+        let mask = all || kit && self.backend.mask_format() != REACTIVE_FORMAT;
+        [all || kit && kit_format(color_format) != color_format, all, all, mask]
     }
 
     /// A picture was stretched as the window's size was too new for a kit to be made for it: the
@@ -630,7 +639,11 @@ impl Upscale {
             self.exposure = Some(gpu.create_image(alloc, vk::Format::R32_SFLOAT, one, 1, usage, vk::ImageAspectFlags::COLOR)?);
             self.exposure_set.set(false);
         }
-        let denoise = job.guides.is_some() && !self.denoise_failed;
+        // (Ray Reconstruction where it is wanted, also for a first picture at a new size that
+        // was traced for the game's own denoiser, as the kit was not yet at work for it: that one
+        // is stretched, and the kit is not made twice, as DLSS's upscaler and then again.)
+        let reconstructs = matches!(&self.backend, Backend::Dlss(dlss) if dlss.has_ray_reconstruction());
+        let denoise = (job.guides.is_some() || self.wants_denoise && reconstructs) && !self.denoise_failed;
         if kit && (remade || self.engine.is_none() || denoise != self.denoising) {
             let mut started = self.start_engine(gpu, self.kit_input, job.output, denoise);
             if let (true, Err(e)) = (denoise, &started) {
@@ -819,7 +832,8 @@ impl Upscale {
             unsafe { d.cmd_blit_image(cmd, from.image, src_read.0, output.image, dst_write.0, &[blit], filter) };
             barrier(d, cmd, output.image, color, dst_write, src_read);
         };
-        let ran = if self.uses_kit() { self.run_kit(d, cmd, &given, output, job, shown) } else { Err(String::new()) };
+        let ready = self.uses_kit() && !(self.denoising && job.guides.is_none());
+        let ran = if ready { self.run_kit(d, cmd, &given, output, job, shown) } else { Err(String::new()) };
         match ran {
             Ok(()) => {
                 // Frame generation reads what the kit read, as the kit left it.
@@ -939,6 +953,8 @@ impl Upscale {
             }
             (Backend::Dlss(dlss), Engine::Dlss(context)) => {
                 let image = |i: &Image, usage| dlss::Image { image: i.image, view: i.view, format: i.format, extent: i.extent, usage };
+                // (A copy's usage, or the render target's own.)
+                let usage = |n: usize, own: vk::ImageUsageFlags| if self.inputs[n].is_some() { INPUT_USAGE } else { own };
                 let out_usage = if self.kit_output.is_some() { KIT_OUTPUT_USAGE } else { INPUT_USAGE | vk::ImageUsageFlags::STORAGE };
                 let guide = |g: &Guide| dlss::Image { image: g.image, view: g.view, format: g.format, extent: g.extent, usage: GUIDE_USAGE };
                 let guides = job.guides.filter(|_| self.denoising).map(|[albedo, specular_albedo, normal_roughness]| dlss::Guides {
@@ -948,10 +964,10 @@ impl Upscale {
                     at: job.src.offset,
                 });
                 let frame = dlss::Frame {
-                    color: image(in_color, INPUT_USAGE),
-                    depth: image(in_depth, INPUT_USAGE),
-                    motion: image(in_motion, INPUT_USAGE),
-                    reactive: image(in_reactive, INPUT_USAGE),
+                    color: image(in_color, usage(0, TARGET_USAGE | vk::ImageUsageFlags::COLOR_ATTACHMENT)),
+                    depth: image(in_depth, usage(1, TARGET_USAGE | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)),
+                    motion: image(in_motion, usage(2, TARGET_USAGE | vk::ImageUsageFlags::COLOR_ATTACHMENT)),
+                    reactive: image(in_reactive, usage(3, TARGET_USAGE | vk::ImageUsageFlags::COLOR_ATTACHMENT)),
                     exposure: self.exposure.as_ref().map(|e| image(e, EXPOSURE_USAGE)),
                     output: image(target, out_usage),
                     jitter: job.jitter,

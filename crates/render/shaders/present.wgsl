@@ -28,7 +28,8 @@ struct Present {
     // channel (0: none). Bits 8 and 9: test patches 0 and 1 are shown; bits 10 and 11: a patch's
     // levels are signal values (1 = white) shown as the world is, not nits. Bit 12: the whole
     // picture is the game's interface (it drew no world). Bit 13 (`SB4_HDR_DEBUG=hud`): the
-    // interface is tinted magenta, as much as it covers.
+    // interface is tinted magenta, as much as it covers. Bit 14: patch 1's rectangle shows the
+    // picture as without HDR instead. Bits 16-23: the shadows setting in hundredths, plus 64.
     mode: u32,
     // The settings, worked out (see `hdr::Tone`): the peak, paper white and the world's white in
     // nits, the highlights' strength, where the easing into the peak begins (nits), and the
@@ -88,6 +89,8 @@ const GAMMA: f32 = 2.2;
 const HEADROOM: f32 = 8.0;
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const HIGHLIGHTS_FROM: f32 = 0.5;
+const HIGHLIGHT_CHANNEL: f32 = 0.75;
+const SHADOWS_TO: f32 = 0.1;
 
 fn texel() -> vec2<f32> {
     return 1.0 / vec2<f32>(textureDimensions(picture));
@@ -155,6 +158,18 @@ fn ease(n: f32) -> f32 {
     return min(knee + room * (1.0 - exp(-(n - knee) / room)), present.peak);
 }
 
+// The shadows setting, -0.5 to 0.5 (mode bits 16-23: hundredths, 64 for none).
+fn shadows() -> f32 {
+    return f32(i32((present.mode >> 16u) & 0xFFu) - 64) / 100.0;
+}
+
+// The world's luminance with the shadows setting (`Tone::toe`).
+fn toe(y: f32, s: f32) -> f32 {
+    let x = y / SHADOWS_TO;
+    let w = (1.0 - x) * (1.0 - x);
+    return y * (1.0 + w * (pow(x, -s) - 1.0));
+}
+
 // The world's light for a signal, in nits a channel (BT.709 primaries) (`Tone::world`).
 fn world_nits(signal: vec3<f32>) -> vec3<f32> {
     var c = pow(min(sane(signal), vec3<f32>(HEADROOM)), vec3<f32>(GAMMA));
@@ -167,7 +182,15 @@ fn world_nits(signal: vec3<f32>) -> vec3<f32> {
         }
         c = max(vec3<f32>(y) + f * (c - vec3<f32>(y)), vec3<f32>(0.0));
     }
-    let y = dot(c, LUMA);
+    let s = shadows();
+    if (s != 0.0) {
+        let y = dot(c, LUMA);
+        if (y > 0.0 && y < SHADOWS_TO) {
+            c = c * (toe(y, s) / y);
+        }
+    }
+    // (`highlight_key`: deep colours are raised by their brightest channel.)
+    let y = max(dot(c, LUMA), HIGHLIGHT_CHANNEL * max(c.r, max(c.g, c.b)));
     var gain = 1.0;
     if (y > 1e-6) {
         gain = expand(y) / y;
@@ -286,7 +309,12 @@ fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
         var nits = vec3<f32>(0.0);
         if (shown) {
             // (Most of a picture is all world, or all interface: only what is shown is worked out.)
-            let c = cover_at(p);
+            var c = cover_at(p);
+            // Bit 14: inside patch 1's rectangle the picture is shown as without HDR (all of it
+            // as the interface is: white at paper white), to compare.
+            if ((present.mode & 0x4000u) != 0u && inside(p, rect(present.patch1))) {
+                c = 1.0;
+            }
             if (c < 1.0) {
                 nits = world_nits(signal);
             }
@@ -320,14 +348,19 @@ fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
         }
         if (kind == 1u) {
             out = pq(bt2020(nits));
-        } else {
+        } else if (patched) {
             out = nits / 80.0;
+        } else {
+            out = min(nits, vec3<f32>(present.peak)) / 80.0;
         }
     }
-    // Dithered (black, the bars beside the picture among it, stays black).
+    // Dithered: noise of a step either way, less where a channel is nearer black than half a
+    // step, so it never goes below black and so adds no light on average there (black, the bars
+    // beside the picture among it, stays black).
     let bits = (present.mode >> 4u) & 15u;
-    if (bits != 0u && any(out > vec3<f32>(0.0))) {
-        out = max(out + (noise(p) - 0.5) / f32((1u << bits) - 1u), vec3<f32>(0.0));
+    if (bits != 0u) {
+        let lsb = 1.0 / f32((1u << bits) - 1u);
+        out = out + (noise(p) - 0.5) * lsb * min(out * (2.0 / lsb), vec3<f32>(1.0));
     }
     // Nothing past the peak, not even by the dither (but a patch that is to be).
     if (kind == 1u && !patched) {

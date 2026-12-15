@@ -42,6 +42,9 @@ pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 /// luminance (a grey signal of 0.73). Everything darker is shown exactly as the console's.
 pub const HIGHLIGHTS_FROM: f32 = 0.5;
 
+/// Where the shadows setting stops acting: a tenth of white's light (a signal of about 0.35).
+pub const SHADOWS_TO: f32 = 0.1;
+
 /// How the signal becomes light: the settings, made safe ([`Tone::new`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tone {
@@ -56,6 +59,12 @@ pub struct Tone {
     pub highlights: f32,
     /// More colour in the world, 0 (the console's colours) to 1 (half as much again).
     pub saturation: f32,
+    /// The world's shadows, -0.5 (darker) to 0.5 (more of what is in them seen); 0 is the
+    /// console's (see [`Tone::toe`]).
+    pub shadows: f32,
+    /// The most light a whole picture can have on the screen for long (its full-frame
+    /// brightness), in nits; 0 where it is not known. Said in the HDR metadata (MaxFALL).
+    pub sustained: f32,
 }
 
 impl Default for Tone {
@@ -72,7 +81,30 @@ impl Tone {
         let paper = if paper.is_finite() { paper.clamp(1.0, peak) } else { REFERENCE_WHITE.min(peak) };
         let midpoint = if midpoint.is_finite() { midpoint.clamp(0.05, 5.0) } else { 1.0 };
         let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-        Tone { peak, paper, midpoint, highlights: unit(highlights), saturation: unit(saturation) }
+        Tone { peak, paper, midpoint, highlights: unit(highlights), saturation: unit(saturation), shadows: 0.0, sustained: 0.0 }
+    }
+
+    /// With the shadows setting `shadows`, kept from -0.5 to 0.5.
+    pub fn with_shadows(self, shadows: f32) -> Tone {
+        Tone { shadows: if shadows.is_finite() { shadows.clamp(-0.5, 0.5) } else { 0.0 }, ..self }
+    }
+
+    /// With the screen's full-frame brightness `nits` (where it is known).
+    pub fn with_sustained(self, nits: Option<f32>) -> Tone {
+        Tone { sustained: nits.filter(|n| n.is_finite() && *n > 0.0).unwrap_or(0.0), ..self }
+    }
+
+    /// The world's luminance `y` (1 = white) with the shadows setting: as it is from
+    /// [`SHADOWS_TO`] up, and below raised (or lowered) the more the darker, by a power of how
+    /// far into the shadows it is. Black stays black; the curve only ever rises, and meets the
+    /// rest with the same slope.
+    pub fn toe(&self, y: f32) -> f32 {
+        if self.shadows == 0.0 || y <= 0.0 || y >= SHADOWS_TO {
+            return y;
+        }
+        let x = y / SHADOWS_TO;
+        let w = (1.0 - x) * (1.0 - x);
+        y * (1.0 + w * (x.powf(-self.shadows) - 1.0))
     }
 
     /// The world's white, in nits, before its highlights are raised.
@@ -138,8 +170,17 @@ impl Tone {
             }
             c = c.map(|v| (y + f * (v - y)).max(0.0));
         }
-        // The highlights: all three channels by the same factor, so the colour stays the same.
-        let y = luma(c);
+        // The shadows, by luminance, so the colour stays the same.
+        if self.shadows != 0.0 {
+            let y = luma(c);
+            if y > 0.0 && y < SHADOWS_TO {
+                let gain = self.toe(y) / y;
+                c = c.map(|v| v * gain);
+            }
+        }
+        // The highlights: all three channels by the same factor, so the colour stays the same;
+        // by how bright the colour is (see `highlight_key`).
+        let y = highlight_key(c);
         let gain = if y > 1e-6 { self.expand(y) / y } else { 1.0 };
         let white = self.world_white();
         let n = c.map(|v| v * gain * white);
@@ -169,9 +210,12 @@ impl Tone {
     }
 
     /// A frame's average light as the HDR metadata says it (MaxFALL), in nits: the brighter of
-    /// the interface's white and the world's raised white, at most the peak.
+    /// the interface's white and the world's raised white, at most the peak, and at most what the
+    /// screen sustains over a whole picture where it says (a screen told of more than it can show
+    /// dims everything to make room).
     pub fn average(&self) -> f32 {
-        self.paper.max(self.world_white() * self.expand(1.0)).min(self.peak)
+        let most = if self.sustained > 0.0 { self.peak.min(self.sustained.max(REFERENCE_WHITE.min(self.peak))) } else { self.peak };
+        self.paper.max(self.world_white() * self.expand(1.0)).min(most)
     }
 }
 
@@ -179,6 +223,18 @@ impl Tone {
 fn sane(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.max(0.0) }
 }
+
+/// How bright a colour of the world counts as for its highlights (1 = white): its luminance, or
+/// three quarters of its brightest channel where that is more. By luminance alone a deep colour
+/// was never raised, however bright (the red of lava is a fifth of white's luminance, a blue
+/// sparkle's a fourteenth), and fire, lava and magic stayed as flat as without HDR; a grey is
+/// as it was.
+pub fn highlight_key(c: [f32; 3]) -> f32 {
+    luma(c).max(HIGHLIGHT_CHANNEL * c[0].max(c[1]).max(c[2]))
+}
+
+/// The share of the brightest channel a colour's highlights are keyed on (see [`highlight_key`]).
+pub const HIGHLIGHT_CHANNEL: f32 = 0.75;
 
 /// The luminance of BT.709 linear light.
 pub fn luma(c: [f32; 3]) -> f32 {
@@ -362,11 +418,61 @@ mod tests {
                 }
             }
         }
-        // A pure red is too dark to be raised: it is the console's red at the world's white.
-        assert_eq!(tone.world([1.0, 0.0, 0.0]), [203.0, 0.0, 0.0]);
+        // A deep colour is raised by its brightest channel: a pure red as bright as white's
+        // channel as a grey of three quarters of white is, and a dim one not at all.
+        let raised = tone.expand(HIGHLIGHT_CHANNEL) / HIGHLIGHT_CHANNEL;
+        assert!(raised > 1.1);
+        let red = tone.world([1.0, 0.0, 0.0]);
+        assert!(close(red[0], 203.0 * raised, 0.01) && red[1] == 0.0 && red[2] == 0.0, "{red:?}");
+        assert!(close(tone.world([0.5, 0.0, 0.0])[0], 203.0 * 0.5f32.powf(GAMMA), 0.01));
+        // A grey is keyed on its luminance, as it was.
+        assert_eq!(highlight_key([0.4; 3]), luma([0.4; 3]));
         // Without highlights, the world is the console's picture with white at the reference.
         let plain = Tone::new(1000.0, 240.0, 1.0, 0.0, 0.0);
         assert!(close(plain.world([1.0; 3])[0], 203.0, 1e-3));
+    }
+
+    #[test]
+    fn the_shadows_keep_black_and_the_rest() {
+        let plain = Tone::default();
+        for shadows in [-0.5, -0.2, 0.2, 0.5] {
+            let tone = plain.with_shadows(shadows);
+            assert_eq!(tone.world([0.0; 3]), [0.0; 3]);
+            // Untouched from the shadows' end up.
+            for v in [0.5, 1.0, 2.0] {
+                assert_eq!(tone.world([v; 3]), plain.world([v; 3]));
+            }
+            // Raised, or lowered, below it; always rising, with no kink where it ends.
+            let dark = tone.world([0.1; 3])[0] / plain.world([0.1; 3])[0];
+            assert!(if shadows > 0.0 { dark > 1.05 } else { dark < 0.95 }, "{shadows}: {dark}");
+            let mut last = 0.0;
+            for step in 1..=2000 {
+                let y = step as f32 * SHADOWS_TO / 1000.0;
+                let t = tone.toe(y);
+                assert!(t > last, "{shadows} at {y}: {t} after {last}");
+                last = t;
+            }
+            let h = 1e-3 * SHADOWS_TO;
+            let left = (tone.toe(SHADOWS_TO) - tone.toe(SHADOWS_TO - h)) / h;
+            assert!(close(left, 1.0, 0.01), "{shadows}: slope {left}");
+            // The colour stays.
+            let c = tone.world([0.2, 0.1, 0.05]);
+            let p = plain.world([0.2, 0.1, 0.05]);
+            assert!(close(c[0] / c[1], p[0] / p[1], 1e-3), "{c:?} {p:?}");
+        }
+        assert_eq!(plain.with_shadows(f32::NAN).shadows, 0.0);
+        assert_eq!(plain.with_shadows(3.0).shadows, 0.5);
+    }
+
+    #[test]
+    fn the_average_said_is_what_the_screen_sustains() {
+        let tone = Tone::new(1500.0, 480.0, 480.0 / REFERENCE_WHITE, 0.4, 0.0);
+        let unknown = tone.average();
+        assert!(unknown > 480.0 && unknown <= 1500.0);
+        assert_eq!(tone.with_sustained(Some(300.0)).average(), 300.0);
+        assert_eq!(Tone::new(1000.0, 100.0, 0.5, 0.0, 0.0).with_sustained(Some(150.0)).average(), 101.5);
+        assert_eq!(tone.with_sustained(Some(f32::NAN)).average(), unknown);
+        assert_eq!(tone.with_sustained(None).average(), unknown);
     }
 
     #[test]

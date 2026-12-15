@@ -54,7 +54,8 @@ struct Options {
     /// Development aid: open the window behind the others, without taking the focus.
     background: bool,
     /// `--hdr-calibration`: open the window only to show the HDR calibration (the launcher
-    /// starts the game so from its Display page); the game itself does not run.
+    /// starts the game so from its Display page); the game runs under it, silent and hearing
+    /// nothing, for its title screen to be seen beside it.
     hdr_calibration: bool,
     /// The launcher's settings file; the default location when not given.
     settings: Option<PathBuf>,
@@ -1034,7 +1035,7 @@ impl sb4_render::MenuHost for MenuHost {
 /// volume; the file gets them as well, like the game's sound without the master volume.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<Arc<Sound>, String> {
     let scripted = options.scripted() && !options.sound;
-    let silent = options.mute || options.headless || scripted;
+    let silent = options.mute || options.headless || scripted || options.hdr_calibration;
     hooks::VOLUMES.start(audio.music_volume, audio.effects_volume);
     let wanted = sb4_audio::output::Settings {
         volume: audio.master_volume,
@@ -1291,7 +1292,7 @@ fn main() -> ExitCode {
             sb4_hw::request_state_dump();
             // If no guest thread reaches a poll point, give up anyway.
             std::thread::sleep(Duration::from_secs(3));
-            eprintln!("no guest thread responded to the stop request");
+            eprintln!("no guest thread responded to the stop request; {}", sb4_render::drawing_now());
             sb4_render::exit(3);
         });
     }
@@ -1430,12 +1431,9 @@ fn main() -> ExitCode {
             hdr_calibration: options.hdr_calibration,
         };
         match sb4_render::create(render_options) {
-            // Only the HDR calibration: a black picture sixty times a second for the settings
-            // menu to be drawn over, until the calibration is closed, which ends the program.
-            Ok((display, sink)) if options.hdr_calibration => {
-                sb4_render::show_black(sink);
-                display.run();
-            }
+            // (Only the HDR calibration: the game runs, silent and hearing nothing, so that its
+            // title screen is seen beside the calibration, until that is closed, which ends the
+            // program.)
             Ok((display, mut sink)) => {
                 // The game's button pictures become those of the controller in use.
                 let pack = hd_pack.as_ref().map(|(dir, _)| dir.clone());
@@ -1454,6 +1452,11 @@ fn main() -> ExitCode {
                     frame.due = sb4_hw::next_field();
                     sink(frame)
                 }));
+                // (`SB4_FIELD_GATE=off`: development aid, the frames waited for as they are handed
+                // over instead.)
+                if std::env::var_os("SB4_FIELD_GATE").is_none_or(|v| v != "off") {
+                    sb4_hw::set_field_gate(sb4_render::frames_full);
+                }
                 if let Some(frames) = options.trace_gx.clone() {
                     sb4_hw::trace_frames(frames);
                 }

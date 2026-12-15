@@ -36,11 +36,14 @@ pub struct Page {
 /// A test patch of the HDR calibration: inside `rect` (left, top, right, bottom) the page's
 /// own brightness there, from black to white, picks a level between the two `levels`, which
 /// are nits, or with `signal` values of the game's signal (1 = white) shown as the picture is.
+/// With `compare` the picture inside `rect` is shown as without HDR instead (see
+/// `sb4_look::settings::HdrPatch`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Patch {
     pub rect: [f32; 4],
     pub levels: [f32; 2],
     pub signal: bool,
+    pub compare: bool,
 }
 
 /// What the renderer is given after each egui frame: the page to show (`None` to show none),

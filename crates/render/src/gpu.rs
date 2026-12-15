@@ -1459,10 +1459,12 @@ impl Gpu {
         let scrgb_first = scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
         let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
         // (DLSS frame generation's pacer takes a mailbox for vsync, which it does not have on
-        // Vulkan: at once, as its guide has it.)
+        // Vulkan: at once, as its guide has it. So does FSR's, which presents from a thread of its
+        // own at its own times: a mailbox put either picture of a pair over the other where both
+        // came within one refresh, and the screen showed them unevenly.)
         let mode = if vsync {
             vk::PresentModeKHR::FIFO
-        } else if self.kit_presents && modes.contains(&vk::PresentModeKHR::IMMEDIATE) {
+        } else if (self.kit_presents || through_fsr) && modes.contains(&vk::PresentModeKHR::IMMEDIATE) {
             vk::PresentModeKHR::IMMEDIATE
         } else if modes.contains(&vk::PresentModeKHR::MAILBOX) {
             vk::PresentModeKHR::MAILBOX

@@ -75,6 +75,10 @@ pub struct Dsp {
     audio_buffer: Option<AudioBuffer>,
     /// The last audio DMA setup logged: blocks and rate.
     logged_dma: (u32, u32),
+    /// The game has set the audio DMA up (written its address or length) since a buffer last
+    /// started; and how many buffers in a row have started without, each one played before.
+    queued: bool,
+    missed: u32,
     /// What the program makes of the back buffers (see [`Surround`]), and with
     /// [`Surround::Rear`], its back channels waiting for the audio interface.
     surround: Surround,
@@ -97,6 +101,8 @@ impl Dsp {
             audio_dma_enabled: false,
             audio_buffer: None,
             logged_dma: (0, 0),
+            queued: false,
+            missed: 0,
             surround: Surround::Off,
             rear: RearMatch::default(),
             rear_loudest: 0,
@@ -227,8 +233,12 @@ impl Dsp {
 
     /// The audio DMA moves on to the buffer in its start-address and length registers (at the
     /// guest time `started`, playing at `rate` samples a second) and raises its interrupt so
-    /// the game can queue the next one. Returns the buffer's address and length in 32-byte blocks.
-    pub fn start_audio_buffer(&mut self, started: u64, rate: u32) -> (u32, u32) {
+    /// the game can queue the next one. Returns the buffer's address and length in 32-byte
+    /// blocks, and whether the game queued it: a console plays the last buffer again where the
+    /// game was too late to say the next, but the game here is late only where the port held
+    /// it up (waiting for the renderer, or for a disc read), for many buffers at once, and what
+    /// was heard was a stutter of a few notes again and again.
+    pub fn start_audio_buffer(&mut self, started: u64, rate: u32) -> (u32, u32, bool) {
         let address = ((self.regs[0x30 / 2] as u32) << 16 | self.regs[0x32 / 2] as u32) & !0x1F;
         let blocks = self.regs[0x36 / 2] as u32 & 0x7FFF;
         if (blocks, rate) != self.logged_dma {
@@ -237,7 +247,15 @@ impl Dsp {
         }
         self.audio_buffer = Some(AudioBuffer { started, blocks, rate });
         self.control |= CSR_AID_INT;
-        (address, blocks)
+        let queued = std::mem::replace(&mut self.queued, false);
+        if !queued {
+            self.missed += 1;
+        } else if self.missed > 0 {
+            let ms = u64::from(self.missed) * u64::from(blocks) * 8 * 1000 / u64::from(rate.max(1));
+            eprintln!("[audio] the game queued no sound for {} buffers in a row ({ms} ms): silence in their place", self.missed);
+            self.missed = 0;
+        }
+        (address, blocks, queued)
     }
 
     /// Blocks left in the playing buffer, counting from zero as the hardware does.
@@ -304,6 +322,9 @@ impl Dsp {
             _ => {
                 if let Some(reg) = self.regs.get_mut((offset / 2) as usize) {
                     *reg = value;
+                }
+                if matches!(offset, 0x30 | 0x32 | 0x36) {
+                    self.queued = true;
                 }
                 match offset {
                     0x2A => self.aram_dma(mem),
@@ -440,7 +461,7 @@ mod tests {
         assert!(dsp.write16(0x36, 0x8000 | 70, mem), "enabling is reported");
         assert!(!dsp.write16(0x36, 0x8000 | 70, mem), "staying enabled is not");
         let now = clock::now();
-        assert_eq!(dsp.start_audio_buffer(now, 32_000), (0x008B_4FE0, 70));
+        assert_eq!(dsp.start_audio_buffer(now, 32_000), (0x008B_4FE0, 70, true));
         assert!(dsp.read16(0x0A) & CSR_AID_INT != 0, "the game is told it can queue the next buffer");
         let left = u128::from(dsp.read16(0x3A));
         // As many blocks of eight frames as have been played since, on a PC that may be busy.
@@ -453,5 +474,26 @@ mod tests {
         assert_eq!(dsp.read16(0x3A), 0);
         assert!(dsp.write16(0x36, 70, mem), "disabling is reported");
         assert_eq!(dsp.read16(0x3A), 0);
+    }
+
+    #[test]
+    fn a_buffer_the_game_did_not_queue_is_told_apart() {
+        let mem = Mem::new();
+        let mut dsp = Dsp::new();
+        dsp.write16(0x30, 0x008B, mem);
+        dsp.write16(0x32, 0x4FE0, mem);
+        dsp.write16(0x36, 0x8000 | 70, mem);
+        let now = clock::now();
+        assert!(dsp.start_audio_buffer(now, 32_000).2, "the first is queued");
+        // The game was held up: the same buffer comes round again, twice.
+        assert!(!dsp.start_audio_buffer(now, 32_000).2);
+        assert!(!dsp.start_audio_buffer(now, 32_000).2);
+        assert_eq!(dsp.missed, 2);
+        // Its next is queued again, by its address alone or by its length alone.
+        dsp.write16(0x32, 0x5000, mem);
+        assert_eq!(dsp.start_audio_buffer(now, 32_000), (0x008B_5000, 70, true));
+        assert_eq!(dsp.missed, 0);
+        dsp.write16(0x36, 0x8000 | 70, mem);
+        assert!(dsp.start_audio_buffer(now, 32_000).2);
     }
 }

@@ -374,6 +374,62 @@ pub struct Tracer {
     jitter_before: [f32; 2],
     /// A small buffer in the place of geometry buffers there are none of.
     stand_in: Buffer,
+    /// Development aid (`SB4_TRACE_TIMER`): the card's time for each of the passes.
+    timer: Option<Timer>,
+}
+
+/// The card's time for the tracer's passes, said in the log every few seconds (medians): with
+/// `SB4_TRACE_TIMER` set.
+struct Timer {
+    pool: vk::QueryPool,
+    period: f64,
+    /// Each frame slot's timestamps were written.
+    written: [bool; FRAMES_IN_FLIGHT],
+    /// The times taken, in microseconds, for each pass.
+    taken: Vec<[f64; TIMER_MARKS - 1]>,
+}
+
+/// Where the timestamps are taken: the start, after the corners, the parts' structures, the
+/// scene's, the sky, the trace and the denoiser.
+const TIMER_MARKS: usize = 7;
+const TIMER_NAMES: [&str; TIMER_MARKS - 1] = ["corners", "parts", "scene", "sky", "trace", "denoise"];
+
+impl Timer {
+    fn new(gpu: &Gpu) -> Option<Timer> {
+        std::env::var_os("SB4_TRACE_TIMER")?;
+        let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count((TIMER_MARKS * FRAMES_IN_FLIGHT) as u32);
+        let pool = unsafe { gpu.device.create_query_pool(&info, None) }.ok()?;
+        Some(Timer { pool, period: f64::from(gpu.limits.timestamp_period), written: [false; FRAMES_IN_FLIGHT], taken: Vec::new() })
+    }
+
+    /// Reads frame slot `f`'s times from when it was last used (done by now), and readies it.
+    fn begin(&mut self, d: &ash::Device, cmd: vk::CommandBuffer, f: usize) {
+        let first = (f * TIMER_MARKS) as u32;
+        if std::mem::take(&mut self.written[f]) {
+            let mut data = [0u64; TIMER_MARKS];
+            if unsafe { d.get_query_pool_results(self.pool, first, &mut data, vk::QueryResultFlags::TYPE_64) }.is_ok() {
+                self.taken.push(std::array::from_fn(|i| data[i + 1].wrapping_sub(data[i]) as f64 * self.period / 1e3));
+            }
+            if self.taken.len() >= 240 {
+                let mut said = String::new();
+                for (i, name) in TIMER_NAMES.iter().enumerate() {
+                    let mut v: Vec<f64> = self.taken.iter().map(|t| t[i]).collect();
+                    v.sort_by(f64::total_cmp);
+                    said += &format!(" {name} {:.2}", v[v.len() / 2] / 1e3);
+                }
+                eprintln!("[trace] card's time (ms, medians):{said}");
+                self.taken.clear();
+            }
+        }
+        unsafe { d.cmd_reset_query_pool(cmd, self.pool, first, TIMER_MARKS as u32) };
+    }
+
+    fn mark(&mut self, d: &ash::Device, cmd: vk::CommandBuffer, f: usize, n: usize) {
+        unsafe { d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, self.pool, (f * TIMER_MARKS + n) as u32) };
+        if n == TIMER_MARKS - 1 {
+            self.written[f] = true;
+        }
+    }
 }
 
 /// Passes of the denoiser that read their own descriptor set: the temporal one and the
@@ -518,6 +574,7 @@ impl Tracer {
             shown: None,
             jitter_before: [0.0; 2],
             stand_in,
+            timer: Timer::new(gpu),
         })
     }
 
@@ -947,6 +1004,13 @@ impl Tracer {
         if options.guides {
             flags |= 32;
         }
+        // (What is not in the scene is not looked for: a ray for each costs, even into nothing.)
+        if scene.parts[SEE_THROUGH] > 0 {
+            flags |= 64;
+        }
+        if scene.parts[GLOWS] > 0 {
+            flags |= 128;
+        }
         let constants = Constants {
             view: scene.view,
             projection: scene.projection,
@@ -989,6 +1053,16 @@ impl Tracer {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
         let memory_barrier = |b: vk::MemoryBarrier2| unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[b])) };
 
+        let mut timer = self.timer.take();
+        let mut mark = |n: usize| {
+            if let Some(t) = timer.as_mut() {
+                if n == 0 {
+                    t.begin(d, cmd, f);
+                }
+                t.mark(d, cmd, f, n);
+            }
+        };
+        mark(0);
         unsafe {
             // The scene's corners.
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[set], &[]);
@@ -1000,6 +1074,7 @@ impl Tracer {
                 d.cmd_dispatch(cmd, across, groups.div_ceil(across), 1);
             }
             memory_barrier(compute_to_build);
+            mark(1);
 
             // The structures: the parts', then the scene's of them.
             let mut infos = Vec::new();
@@ -1024,6 +1099,7 @@ impl Tracer {
                 rt.accel.cmd_build_acceleration_structures(cmd, &infos, &part_ranges);
             }
             memory_barrier(build_to_build);
+            mark(2);
             let tlas = self.tlas.as_ref().ok_or("no top-level structure")?;
             let tlas_info = tlas_info
                 .dst_acceleration_structure(tlas.handle)
@@ -1031,18 +1107,26 @@ impl Tracer {
             let tlas_range = [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(instances.len() as u32)];
             rt.accel.cmd_build_acceleration_structures(cmd, &[tlas_info], &[&tlas_range]);
             memory_barrier(build_to_compute);
+            mark(3);
 
             // The sky, then each pixel's light.
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.sky_pipeline);
             d.cmd_dispatch(cmd, SKY_SIZE / 8, SKY_SIZE / 8, 1);
             memory_barrier(compute_to_compute);
+            mark(4);
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.trace_pipeline);
             d.cmd_dispatch(cmd, extent.width.div_ceil(8), extent.height.div_ceil(8), 1);
             memory_barrier(compute_to_compute);
+            mark(5);
         }
 
         // Denoised over time and space (or shown as traced).
-        self.denoise(gpu, cmd, f, scene, extent, options)?;
+        let denoised = self.denoise(gpu, cmd, f, scene, extent, options);
+        if let Some(t) = timer.as_mut() {
+            t.mark(d, cmd, f, 6);
+        }
+        self.timer = timer;
+        denoised?;
         // (Read by the raster pass, and by DLSS Ray Reconstruction's compute shaders after it.)
         let done = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
@@ -1171,17 +1255,20 @@ impl Tracer {
             d.cmd_dispatch(cmd, groups.0, groups.1, 1);
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
         };
-        run(self.temporal_pipeline, self.denoise_sets[f][0], base);
         // Shown: the filter's last pictures (its steps go back and forth, an even number of
-        // them ending where they began), or the light as traced.
-        self.shown = Some((targets.light[this][0].view, targets.light[this][1].view));
-        if options.denoise {
-            run(self.variance_pipeline, self.denoise_sets[f][1], base);
-            for step in 0..FILTER_STEPS {
-                run(self.filter_pipeline, self.denoise_sets[f][2 + step], DenoiseConstants { step: step as u32, ..base });
-            }
-            self.shown = Some((targets.filter[0][0].view, targets.filter[0][1].view));
+        // them ending where they began), or the light as traced (for DLSS Ray Reconstruction,
+        // which denoises it: no copy of it, and no history kept).
+        if !options.denoise {
+            self.shown = Some((targets.diffuse.view, targets.specular.view));
+            self.last = false;
+            return Ok(());
         }
+        run(self.temporal_pipeline, self.denoise_sets[f][0], base);
+        run(self.variance_pipeline, self.denoise_sets[f][1], base);
+        for step in 0..FILTER_STEPS {
+            run(self.filter_pipeline, self.denoise_sets[f][2 + step], DenoiseConstants { step: step as u32, ..base });
+        }
+        self.shown = Some((targets.filter[0][0].view, targets.filter[0][1].view));
         Ok(())
     }
 
@@ -1202,6 +1289,9 @@ impl Tracer {
             d.destroy_descriptor_set_layout(self.set_layout, None);
             d.destroy_descriptor_set_layout(self.denoise_set_layout, None);
             d.destroy_sampler(self.sampler, None);
+            if let Some(t) = self.timer.take() {
+                d.destroy_query_pool(t.pool, None);
+            }
         }
         for mut b in self.records.iter_mut().filter_map(Option::take) {
             gpu.destroy_host_buffer(&mut b);

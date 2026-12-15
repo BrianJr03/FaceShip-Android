@@ -2126,7 +2126,7 @@ fn every_text_shows_in_full_at_every_window_size() {
     // The sweep reached the states it sets up: a few of their texts, one per kind of state.
     for text in [
         "NVIDIA DLSS",
-        "Ultra performance (3x smaller)",
+        "Ultra performance",
         "1440 x 1600  (Valve Index, HTC Vive Pro)",
         "R Stick Click",
         "Gamepad (PlayStation)",

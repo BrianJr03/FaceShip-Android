@@ -31,6 +31,7 @@ use sb4_look::settings::Tab;
 use sb4_settings::{DisplaySettings, Settings, SettingsError, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
@@ -321,17 +322,21 @@ fn toggle_times(text: &str, start: Instant) -> Vec<Instant> {
 /// `screen` (how bright Windows shows SDR white there, and the brightest the screen says it
 /// shows: the automatic paper white and max brightness).
 fn tone_of(display: &sb4_settings::DisplaySettings, screen: Option<sb4_look::hdr::Screen>) -> (crate::hdr::Tone, f32) {
-    let (midpoint, highlights, saturation) = display.hdr_tone();
     let peak = display.max_brightness(screen.and_then(|s| s.peak));
     let paper = display.paper_white(screen.and_then(|s| s.sdr_white));
-    let tone = crate::hdr::Tone::new(peak, paper, midpoint, highlights, saturation);
+    // (The automatic midpoint puts the world's white at paper white as shown: never past the
+    // peak, as the interface's is not.)
+    let (midpoint, highlights, saturation) = display.hdr_tone(paper.min(peak));
+    let tone = crate::hdr::Tone::new(peak, paper, midpoint, highlights, saturation)
+        .with_shadows(display.hdr_black_level as f32 / 100.0)
+        .with_sustained(screen.and_then(|s| s.full_frame));
     // The glow strength is a share of light: the signal it multiplies is gamma encoded.
     (tone, (display.hdr_glow as f32 / 100.0).powf(1.0 / crate::hdr::GAMMA))
 }
 
 /// The HDR settings that change how the picture is turned into light, for telling a change.
-fn tone_settings(d: &sb4_settings::DisplaySettings) -> (u32, u32, u32, u32, u32, u32) {
-    (d.hdr_paper_white, d.hdr_peak, d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation, d.hdr_glow)
+fn tone_settings(d: &sb4_settings::DisplaySettings) -> (u32, u32, u32, u32, u32, u32, i32) {
+    (d.hdr_paper_white, d.hdr_peak, d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation, d.hdr_glow, d.hdr_black_level)
 }
 
 /// How often the settings menu reads the controls.
@@ -480,7 +485,9 @@ impl Menu {
     /// game is there to draw the menu over; until one is, the menu does not hold the game
     /// (it could not be seen, and nothing would ever come to show it on).
     fn settle(&mut self, picture: bool) {
-        self.hold.menu = (self.menu.is_open() && picture) || self.leaving;
+        // (A game started only for the HDR calibration goes on under it: its picture is what
+        // the calibration is seen on.)
+        self.hold.menu = (self.menu.is_open() && picture && !self.only_calibration) || self.leaving;
         self.hold.focused = FOCUSED.with(|f| f.get());
         self.hold.in_background = self.settings.play.in_background;
         if let Some(held) = self.hold.settle() {
@@ -729,6 +736,7 @@ impl Menu {
         // generation, the swapchain makes the pictures between.
         if now.frame_interpolation != was.frame_interpolation && !self.dumping {
             pace.interpolate = now.frame_interpolation && !renderer.generates_frames();
+            pace.left_to_generation = now.frame_interpolation && renderer.generates_frames();
         }
         if let Some(host) = &self.host {
             host.apply(before, after);
@@ -805,6 +813,8 @@ enum VrStep {
 struct Pace {
     /// Draw frames between the game's own.
     interpolate: bool,
+    /// They were wanted, and left to frame generation: drawn again should it stop.
+    left_to_generation: bool,
     /// The least time between two frames drawn between the game's own (the frame-rate cap).
     min_interval: Option<Duration>,
     /// The game frame before the one being shown, the one being shown, and how their draws pair.
@@ -860,6 +870,16 @@ struct Pace {
     /// settings menu, `whole` being empty then (see [`App::draw_again`]).
     shown_whole: bool,
     motion_blocks: Vec<Blocks>,
+    /// Drawing does not keep up with the game for frames between its own (see [`Pace::keep_up`]):
+    /// its frames are drawn as they come, as without frame interpolation; how many game frames
+    /// in a row have said otherwise, and how many there have been since it last changed; and how
+    /// many in a row bring frames between back.
+    behind: bool,
+    turning: u32,
+    since_turn: u32,
+    again_after: u32,
+    /// Behind, when the console would have shown the last game frame drawn as it came.
+    behind_due: Option<Instant>,
 }
 
 /// How the camera moved between the two game frames `pairing` is of, which carries over to the next
@@ -894,6 +914,7 @@ impl Pace {
     fn new(interpolate: bool, min_interval: Option<Duration>, fixed: Option<f32>) -> Pace {
         Pace {
             interpolate,
+            left_to_generation: false,
             min_interval,
             before: None,
             current: None,
@@ -918,7 +939,58 @@ impl Pace {
             shown_frame: None,
             shown_whole: false,
             motion_blocks: Vec::new(),
+            behind: false,
+            turning: 0,
+            since_turn: u32::MAX,
+            again_after: KEEPS_UP_AGAIN_AFTER,
+            behind_due: None,
         }
+    }
+
+    /// A whole game frame drawn as it came for falling behind, which the console would show at
+    /// `due`: the time between game frames is still the console's (as when frames between are
+    /// drawn, see `draw_pending`), for [`Pace::keep_up`] to bring them back by.
+    fn came_behind(&mut self, due: Option<Instant>) {
+        let last = std::mem::replace(&mut self.behind_due, due);
+        if let (Some(due), Some(last)) = (due, last)
+            && let Some(gap) = due.checked_duration_since(last).map(|d| d.as_secs_f64())
+            && gap > 0.0
+            && gap < MAX_PERIOD
+        {
+            self.period = gap.max(MIN_PERIOD);
+        }
+    }
+
+    /// Whether drawing keeps up with the game for frames between its own, from what a picture
+    /// has cost lately (`cost`, in milliseconds, see [`Renderer::picture_cost`]; `None` where it
+    /// is not measured, as without path tracing). A game frame that comes while a picture
+    /// between is drawn waits for it; then the one before is drawn as the game made it (for the
+    /// copies of its picture the next may read) and one between is shown: where three pictures
+    /// take near the whole time between game frames, the game waits for its frames to be taken,
+    /// and slows down (to 49 frames a second with path tracing at 1920x1080, a picture taking
+    /// 6.2 ms of the card). Its frames are then drawn as they come, once each, until four
+    /// pictures fit; some game frames in a row decide either way, and each time frames between
+    /// do not keep up soon after coming back (a picture drawn as it came costs less than one
+    /// between two), they wait twice as long to come back, up to a minute. Says when it changes.
+    fn keep_up(&mut self, cost: Option<f32>) -> Option<bool> {
+        let Some(cost) = cost.filter(|_| self.interpolate && self.fixed.is_none()) else {
+            self.turning = 0;
+            return std::mem::take(&mut self.behind).then_some(false);
+        };
+        self.since_turn = self.since_turn.saturating_add(1);
+        let share = f64::from(cost) / 1000.0 / self.period;
+        let turn = if self.behind { 4.0 * share < KEEPS_UP } else { 3.0 * share > KEEPS_UP };
+        self.turning = if turn { self.turning + 1 } else { 0 };
+        if self.turning < if self.behind { self.again_after } else { FALLS_BEHIND_AFTER } {
+            return None;
+        }
+        if !self.behind {
+            self.again_after =
+                if self.since_turn < 2 * KEEPS_UP_AGAIN_AFTER { (2 * self.again_after).min(KEEPS_UP_AGAIN_MOST) } else { KEEPS_UP_AGAIN_AFTER };
+        }
+        (self.turning, self.since_turn) = (0, 0);
+        self.behind = !self.behind;
+        Some(self.behind)
     }
 
     /// A game frame drawn as it came (not blended between two) is kept: to draw again under the
@@ -990,6 +1062,19 @@ const FAST_SHOW: Duration = Duration::from_millis(15);
 
 /// The time between game frames to start from: the console's 60 a second.
 const GAME_PERIOD: f64 = 1.0 / 60.0;
+
+/// Frame interpolation is left (see [`Pace::keep_up`]) where three pictures take more than this
+/// share of the time between game frames for this many game frames in a row, and taken up again
+/// where four take less for this many.
+const KEEPS_UP: f64 = 0.85;
+const FALLS_BEHIND_AFTER: u32 = 10;
+const KEEPS_UP_AGAIN_AFTER: u32 = 120;
+const KEEPS_UP_AGAIN_MOST: u32 = 3600;
+
+/// The window's messages are looked at, input first, at least this often: game frames that come
+/// as fast as they are drawn would otherwise keep it from them (and Windows, after five seconds,
+/// takes the game for hung and closes it), and from the settings menu's steps between them.
+const MESSAGES_EVERY: Duration = Duration::from_millis(50);
 
 /// Game frames start this share of the latest ones later than they came (see
 /// [`Pace::start_time`]), counting this many.
@@ -1082,6 +1167,25 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
 }
 
+/// The game's frames handed over and not yet taken by the window (see `crate::frames_full`).
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn waiting() -> usize {
+    WAITING.load(Ordering::Relaxed)
+}
+
+/// A frame counted in [`WAITING`] was taken (or never went): one fewer, never below none (the
+/// count is set to none when drawing fails, while a frame may still be on its way).
+fn took_one() {
+    let mut n = WAITING.load(Ordering::Relaxed);
+    while n > 0 {
+        match WAITING.compare_exchange_weak(n, n - 1, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(now) => n = now,
+        }
+    }
+}
+
 fn shows(frame: &Frame) -> bool {
     frame.commands.iter().any(|c| matches!(c, Command::Present { .. }))
 }
@@ -1093,17 +1197,38 @@ impl App {
     fn fail(&mut self, message: String) -> ! {
         self.menu.save(None);
         self.frames = sync_channel(1).1;
+        WAITING.store(0, Ordering::Relaxed);
         fail(message)
     }
 
     /// Draws every frame the game has queued whose turn has come, at least once each, in order, and shows it if
     /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
+        let began = Instant::now();
+        // Pictures between the game's frames were left to frame generation: while it makes none
+        // (it failed, and says why) they are Starship's own again, and its again once it does (a
+        // swapchain made again). A minimised window, which has no swapchain, says nothing.
+        if self.pace.left_to_generation
+            && let Some(generating) = self.renderer.frames_generated_now()
+            && generating == self.pace.interpolate
+        {
+            self.pace.interpolate = !generating;
+            match generating {
+                true => eprintln!("[pace] frame generation makes the pictures between the game's again"),
+                false => eprintln!("[pace] frame generation has stopped: frames are drawn between the game's again"),
+            }
+        }
         loop {
+            // Those left wait for their own messages (each game frame posts one), after the
+            // window's others (see `MESSAGES_EVERY`).
+            if began.elapsed() >= MESSAGES_EVERY {
+                break;
+            }
             let (frame, start, received) = match self.pace.held.take() {
                 Some(held) => held,
                 None => match self.frames.try_recv() {
                     Ok(frame) => {
+                        took_one();
                         let received = Instant::now();
                         let start = self.pace.start_time(&frame, received);
                         (Arc::new(frame), start, received)
@@ -1131,12 +1256,28 @@ impl App {
             if !self.pace.exact && needed() {
                 self.draw_current(false);
             }
+            if shows(&frame) && !self.pace.split && !self.pace.fast && !self.in_vr {
+                let cost = self.renderer.picture_cost();
+                match self.pace.keep_up(cost) {
+                    Some(true) => eprintln!(
+                        "[pace] drawing falls behind the game ({:.1} ms a picture): its frames are shown as they come, with none between them",
+                        cost.unwrap_or(0.0)
+                    ),
+                    Some(false) => eprintln!("[pace] drawing keeps up with the game again: frames are drawn between its own"),
+                    None => {}
+                }
+            }
             let pace = &mut self.pace;
-            if !pace.interpolate || !shows(&frame) || pace.split || pace.fast {
+            if !pace.interpolate || !shows(&frame) || pace.split || pace.fast || pace.behind {
                 self.renderer.log_arrival(&frame, received, Duration::ZERO);
                 let pace = &mut self.pace;
                 // A whole game frame: it shows, and follows no part of itself.
                 let whole = shows(&frame) && !pace.split;
+                if pace.behind && whole {
+                    pace.came_behind(frame.due);
+                } else {
+                    pace.behind_due = None;
+                }
                 pace.split = !shows(&frame) && !frame.commands.is_empty();
                 (pace.before, pace.current, pace.pairing) = (None, None, None);
                 pace.current_due = None;
@@ -1628,12 +1769,14 @@ impl App {
         let (tone, glow) = tone_of(&self.menu.settings.display, Some(screen));
         self.renderer.set_tone(tone, glow);
         eprintln!(
-            "[render] HDR: the screen says HDR {}, SDR white {}, peak {}: max brightness {:.0} nits, paper white {:.0} nits",
+            "[render] HDR: the screen says HDR {}, SDR white {}, peak {}, full-frame {}: max brightness {:.0} nits, paper white {:.0} nits, the world's white {:.0} nits",
             if screen.on { "on" } else { "off" },
             screen.sdr_white.map_or("unknown".into(), |n| format!("{n:.0} nits")),
             screen.peak.map_or("unknown".into(), |n| format!("{n:.0} nits")),
+            screen.full_frame.map_or("unknown".into(), |n| format!("{n:.0} nits")),
             tone.peak,
-            tone.paper
+            tone.paper,
+            tone.world_white()
         );
         if was.is_some_and(|w| w.on != screen.on) {
             self.renderer.screen_changed();
@@ -2266,6 +2409,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         // Starship's own interpolation too.
         let mut pace = pace;
         if renderer.generates_frames() {
+            pace.left_to_generation = pace.interpolate;
             pace.interpolate = false;
         }
         let mut menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate, renderer.hdr(), renderer.gpu_names().to_vec());
@@ -2321,7 +2465,15 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             ahead.want(crate::renderer::staging_bytes(&frame));
             let shown = sb4_perf::measuring() && shows(&frame);
             handover.begin();
-            if tx.send(frame).is_ok() {
+            let waiting = sb4_perf::timing();
+            WAITING.fetch_add(1, Ordering::Relaxed);
+            let sent = tx.send(frame).is_ok();
+            if !sent {
+                took_one();
+            }
+            // (While it waits, the game cannot queue its sound: see `Dsp::start_audio_buffer`.)
+            sb4_perf::slow("game thread waited for the renderer", waiting);
+            if sent {
                 let posting = sb4_perf::timing();
                 PostMessageW(target.0, WM_FRAMES, 0, 0);
                 sb4_perf::slow("game thread's frame message posted", posting);
@@ -2353,13 +2505,21 @@ impl Display {
         }
         loop {
             let pumping = sb4_perf::timing();
-            while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            let began = Instant::now();
+            // Input first: the game's frames come as posted messages, which Windows hands out
+            // before input; and the tick has its turn at least every `MESSAGES_EVERY`.
+            let mut cut = false;
+            while unsafe { next_message(&mut msg) } {
                 if msg.message == WM_QUIT {
                     shutdown(0);
                 }
                 unsafe {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if began.elapsed() >= MESSAGES_EVERY {
+                    cut = true;
+                    break;
                 }
             }
             // With the frames drawn from messages (`WM_FRAMES`) in it: long means a frame with
@@ -2368,6 +2528,10 @@ impl Display {
             let ticking = sb4_perf::timing();
             let wait = with_app(App::tick).flatten();
             sb4_perf::slow_over("window tick", ticking, Duration::from_millis(50));
+            // Messages left waiting: not waited for (they are not new to `WaitMessage`).
+            if cut {
+                continue;
+            }
             match wait {
                 // Nothing to draw until the game's next frame, which comes as a message.
                 None => unsafe {
@@ -2382,6 +2546,13 @@ impl Display {
                 Some(_) => {}
             }
         }
+    }
+}
+
+/// Takes the window thread's next message, input before the rest; false where there is none.
+unsafe fn next_message(msg: &mut MSG) -> bool {
+    unsafe {
+        PeekMessageW(msg, std::ptr::null_mut(), 0, 0, PM_REMOVE | PM_QS_INPUT) != 0 || PeekMessageW(msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0
     }
 }
 
@@ -2439,6 +2610,93 @@ fn accent(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frame interpolation is left where two pictures do not fit between game frames, some game
+    /// frames in a row, and taken up again where three do for longer; at once where nothing is
+    /// measured any more, and never without it.
+    #[test]
+    fn drawing_that_falls_behind_shows_the_game_frames_as_they_come() {
+        // 60 game frames a second: 16.7 ms between them.
+        let mut pace = Pace::new(true, None, None);
+        for _ in 1..FALLS_BEHIND_AFTER {
+            assert_eq!(pace.keep_up(Some(9.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(9.0)), Some(true));
+        assert!(pace.behind);
+        // Pictures of which three do not fit between game frames do not bring it back.
+        for _ in 0..200 {
+            assert_eq!(pace.keep_up(Some(6.0)), None);
+        }
+        for _ in 1..KEEPS_UP_AGAIN_AFTER {
+            assert_eq!(pace.keep_up(Some(3.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(3.0)), Some(false));
+        // A slow picture now and then does not leave it.
+        for _ in 0..20 {
+            assert_eq!(pace.keep_up(Some(20.0)), None);
+            assert_eq!(pace.keep_up(Some(3.0)), None);
+        }
+        assert!(!pace.behind);
+        // Behind again soon after coming back: twice as long before the next try, each time.
+        for _ in 0..FALLS_BEHIND_AFTER {
+            pace.keep_up(Some(20.0));
+        }
+        assert!(pace.behind);
+        assert_eq!(pace.again_after, 2 * KEEPS_UP_AGAIN_AFTER);
+        for _ in 0..3 {
+            for _ in 1..pace.again_after {
+                assert_eq!(pace.keep_up(Some(3.0)), None);
+            }
+            assert_eq!(pace.keep_up(Some(3.0)), Some(false));
+            for _ in 1..FALLS_BEHIND_AFTER {
+                assert_eq!(pace.keep_up(Some(9.0)), None);
+            }
+            assert_eq!(pace.keep_up(Some(9.0)), Some(true));
+        }
+        assert_eq!(pace.again_after, 16 * KEEPS_UP_AGAIN_AFTER);
+        // Keeping up for a while puts the wait back as it was.
+        for _ in 0..pace.again_after {
+            pace.keep_up(Some(3.0));
+        }
+        assert!(!pace.behind);
+        for _ in 0..2 * KEEPS_UP_AGAIN_AFTER {
+            assert_eq!(pace.keep_up(Some(3.0)), None);
+        }
+        for _ in 0..FALLS_BEHIND_AFTER {
+            pace.keep_up(Some(9.0));
+        }
+        assert!(pace.behind && pace.again_after == KEEPS_UP_AGAIN_AFTER);
+        // Behind, the time between game frames goes on being the console's: at 30 a second, four
+        // pictures of 6 ms fit, and frames between come back.
+        let start = Instant::now();
+        for n in 0..4u32 {
+            pace.came_behind(Some(start + Duration::from_millis(100) * n / 3));
+        }
+        assert!((pace.period - 1.0 / 30.0).abs() < 0.001);
+        for _ in 1..pace.again_after {
+            assert_eq!(pace.keep_up(Some(6.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(6.0)), Some(false));
+        // (Not from a stall, nor going back.)
+        pace.came_behind(Some(start + Duration::from_secs(5)));
+        pace.came_behind(Some(start + Duration::from_secs(4)));
+        assert!((pace.period - 1.0 / 30.0).abs() < 0.001);
+        pace.period = GAME_PERIOD;
+        for _ in 0..FALLS_BEHIND_AFTER {
+            pace.keep_up(Some(9.0));
+        }
+        assert!(pace.behind);
+        // Nothing measured any more (path tracing turned off): frames between at once.
+        assert_eq!(pace.keep_up(None), Some(false));
+        assert_eq!(pace.keep_up(None), None);
+        // Without frame interpolation, or at a fixed share, never behind.
+        for mut pace in [Pace::new(false, None, None), Pace::new(true, None, Some(0.5))] {
+            for _ in 0..50 {
+                assert_eq!(pace.keep_up(Some(30.0)), None);
+            }
+            assert!(!pace.behind);
+        }
+    }
 
     /// The game frame last drawn as it came is kept once, where the settings menu finds it to
     /// draw again while the game is held still, with an upscaler as without.

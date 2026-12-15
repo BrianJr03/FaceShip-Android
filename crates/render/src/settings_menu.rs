@@ -521,6 +521,13 @@ impl SettingsMenu {
     pub fn start_calibration(&mut self) {
         self.start_on(Tab::Display);
         sb4_look::settings::open_calibration(&self.ctx, true);
+        // Development aid, `SB4_CALIBRATION_STEP=<1-4>[c]`: on that step (`c`: compared).
+        if let Ok(text) = std::env::var("SB4_CALIBRATION_STEP") {
+            let compare = text.ends_with('c');
+            if let Ok(step) = text.trim_end_matches('c').parse::<usize>() {
+                sb4_look::settings::calibration_at(&self.ctx, step.saturating_sub(1), compare);
+            }
+        }
     }
 
     /// Development aid: the page it opens on next, whatever it would open on.
@@ -840,7 +847,7 @@ impl SettingsMenu {
         // The HDR calibration's test patches, for the renderer to show at their true brightness.
         let patches = settings::take_patches(&self.ctx)
             .into_iter()
-            .map(|p| crate::painter::Patch { rect: [p.rect.left(), p.rect.top(), p.rect.right(), p.rect.bottom()], levels: p.levels, signal: p.signal })
+            .map(|p| crate::painter::Patch { rect: [p.rect.left(), p.rect.top(), p.rect.right(), p.rect.bottom()], levels: p.levels, signal: p.signal, compare: p.compare })
             .collect();
         let page = self.open.then(|| Page { primitives: Arc::new(primitives), size: world.shape.size(), patches });
         MenuFrame { page, textures }
@@ -918,7 +925,11 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
         _ => None,
     };
     let mut left = None;
+    // (Not under the calibration, which is seen beside the game's own picture.)
     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+        if calibrating {
+            return;
+        }
         theme.fill(ui.painter(), rect, fade(Color32::from_rgb(2, 4, 18), DIM));
         settings::column_shade(ui.painter(), &cx, rect);
         let area = Rect::from_min_max(pos2(rect.left(), rect.top() + settings::TITLE_STRIP * s), rect.max);
@@ -1076,38 +1087,56 @@ mod tests {
         open(&mut menu, &mut at, &current);
         sb4_look::settings::open_calibration(&menu.ctx, false);
         press(&mut menu, NONE, &mut at, &current);
-        let mut now = current.display.clone();
         let mut step = |menu: &mut SettingsMenu, nav: Nav| -> Option<(Settings, Settings)> { changes(&press(menu, nav, &mut at, &current)).pop() };
-        // Max brightness and paper white: from automatic to what automatic was, then on by steps.
+        // Step 1, max brightness: from automatic to what automatic was, then on by steps.
         let (_, after) = step(&mut menu, RIGHT).expect("max brightness moves");
         assert!((200..=4000).contains(&after.display.hdr_peak), "{}", after.display.hdr_peak);
         // (The first step lands on the next of the slider's own.)
         let (_, again) = step(&mut menu, RIGHT).expect("and again");
         let (was, is) = (after.display.hdr_peak, again.display.hdr_peak);
         assert!(is > was && is - was <= 50 && is % 50 == 0, "{was} to {is}");
-        now.hdr_peak = again.display.hdr_peak;
+        // Down to the buttons, which start on Next: on to step 2.
         step(&mut menu, DOWN);
+        assert!(step(&mut menu, ACCEPT).is_none());
+        // Step 2, paper white, and back to automatic at the bottom.
         let (_, after) = step(&mut menu, RIGHT).expect("paper white moves");
-        assert!((80..=500).contains(&after.display.hdr_paper_white), "{}", after.display.hdr_paper_white);
-        now.hdr_paper_white = after.display.hdr_paper_white;
-        // Back to automatic at the bottom.
+        let paper = after.display.hdr_paper_white;
+        assert!((80..=500).contains(&paper), "{paper}");
         for _ in 0..60 {
             step(&mut menu, LEFT);
         }
         let (_, after) = step(&mut menu, RIGHT).expect("up from automatic");
-        assert_eq!(after.display.hdr_paper_white, now.hdr_paper_white);
-        // The midpoint, highlights and saturation, by steps of 5.
-        for (field, was) in [("midpoint", 100), ("highlights", 40), ("saturation", 0)] {
+        assert_eq!(after.display.hdr_paper_white, paper);
+        // Reset (left of Next) puts the step's setting back to automatic; then Next.
+        step(&mut menu, DOWN);
+        step(&mut menu, LEFT);
+        let (_, after) = step(&mut menu, ACCEPT).expect("reset");
+        assert_eq!(after.display.hdr_paper_white, 0);
+        step(&mut menu, RIGHT);
+        assert!(step(&mut menu, ACCEPT).is_none());
+        // Step 3, the shadows, by steps of 5.
+        let (_, after) = step(&mut menu, RIGHT).expect("shadows");
+        assert_eq!(after.display.hdr_black_level, 5);
+        step(&mut menu, DOWN);
+        step(&mut menu, ACCEPT);
+        // Step 4: the midpoint from automatic to what automatic was (the world's white at paper
+        // white, here the reference white), then highlights, saturation and glow by steps.
+        let (_, after) = step(&mut menu, RIGHT).expect("midpoint");
+        assert_eq!(after.display.hdr_midpoint, 100);
+        for (field, was, by) in [("highlights", 40, 5), ("saturation", 0, 5), ("glow", 100, 10)] {
             step(&mut menu, DOWN);
             let (_, after) = step(&mut menu, RIGHT).expect(field);
             let d = &after.display;
             let value = match field {
-                "midpoint" => d.hdr_midpoint,
                 "highlights" => d.hdr_highlights,
-                _ => d.hdr_saturation,
+                "saturation" => d.hdr_saturation,
+                _ => d.hdr_glow,
             };
-            assert_eq!(value, was + 5, "{field}");
+            assert_eq!(value, was + by, "{field}");
         }
+        // Compare changes no setting.
+        step(&mut menu, DOWN);
+        assert!(step(&mut menu, RIGHT).is_none());
         // Done closes it, and the menu has its keys back.
         step(&mut menu, DOWN);
         step(&mut menu, ACCEPT);
@@ -2104,7 +2133,7 @@ mod tests {
         // The sweep reached the states it sets up: a few of their texts.
         for text in [
             "NVIDIA DLSS",
-            "Ultra performance (3x smaller)",
+            "Ultra performance",
             "HDR Calibration",
             "Always these, whatever you play on.",
             "R Stick Click",
@@ -2184,8 +2213,12 @@ mod tests {
                 menu.running.hdr_active = active;
                 menu.start_on(Tab::Display);
                 sb4_look::settings::open_calibration(&menu.ctx, false);
-                for aspect in ASPECTS {
-                    found.extend(watched(&mut menu, aspect, &format!("{name}, HDR calibration, HDR {active}"), &mut seen));
+                // Each step, the last with the picture compared too.
+                for (step, compare) in [(0, false), (1, false), (2, false), (3, false), (3, true)] {
+                    sb4_look::settings::calibration_at(&menu.ctx, step, compare);
+                    for aspect in ASPECTS {
+                        found.extend(watched(&mut menu, aspect, &format!("{name}, HDR calibration step {}{}, HDR {active}", step + 1, if compare { " compared" } else { "" }), &mut seen));
+                    }
                 }
             }
 

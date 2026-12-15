@@ -17,7 +17,7 @@ use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use crate::prompts::Wii;
 use sb4_settings::{
-    Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_GLOW,
+    Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL, HDR_GLOW,
     HDR_HIGHLIGHTS, HDR_MIDPOINT, HDR_PAPER_WHITE, HDR_PEAK, HDR_SATURATION, HdrSignal, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
     NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, Settings, Slot,
     TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode, FrameGeneration, Speakers,
@@ -1109,22 +1109,10 @@ impl Pages<'_> {
         if let Some(over) = over_the_peak(display, screen) {
             rows.note(ui, cx, over, color::WARN);
         }
-        let mut glow = display.hdr_glow as f32;
-        page::slider_row(
-            ui,
-            cx,
-            rows,
-            "Glow strength",
-            "hdr_glow",
-            &mut glow,
-            (HDR_GLOW.0 as f32, HDR_GLOW.1 as f32, 10.0, 10.0),
-            |v| format!("{v:.0}%"),
-            true,
-        );
-        if glow != display.hdr_glow as f32 {
-            display.hdr_glow = glow.round() as u32;
-        }
+        glow_row(ui, cx, rows, "hdr_glow", display);
         rows.note(ui, cx, "The light glows, sparkles and flames add in the 3D scenes: 100% is as the game draws them.", color::FAINT);
+        shadows_row(ui, cx, rows, "hdr", display, true);
+        rows.note(ui, cx, "How much is seen in the world's darkest places: raise it on a screen that hides them. The calibration has a test for it.", color::FAINT);
 
         // The test pictures are shown by the game, in its own HDR picture: the running game
         // opens them here, and the launcher has the game show them on the screen chosen above.
@@ -1549,7 +1537,6 @@ impl Pages<'_> {
             |r| hd && !r.graphics.hd_textures,
             "HD textures come on the next time the game starts.",
         );
-        self.texture_pack_rows(ui, cx, rows, host);
         // The graphics card: the fastest kind by itself, or one chosen by name.
         if !host.gpus.is_empty() {
             let control = rows.labeled(ui, cx, "Graphics card", true);
@@ -1571,11 +1558,16 @@ impl Pages<'_> {
             "The game draws with Vulkan on PC.",
             color::FAINT,
         );
+        self.lighting_rows(ui, cx, rows, host);
+        self.texture_pack_rows(ui, cx, rows, host);
     }
 
-    /// The Graphics page's rows for the player's own texture pack and for dumping textures.
+    /// The Graphics page's last rows, under their own heading: the player's own texture pack and
+    /// dumping textures.
     fn texture_pack_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         let s = cx.s;
+        rows.space(8.0);
+        rows.heading(ui, cx, "Textures");
         let graphics = &mut self.settings.graphics;
         page::switch_row(ui, cx, rows, "Texture pack", "texture_pack", &mut graphics.texture_pack);
         let folder = graphics.texture_pack_folder.as_ref().map(|f| f.display().to_string());
@@ -1618,9 +1610,13 @@ impl Pages<'_> {
             "Writes the game's textures to files, for making a texture pack.".to_string()
         };
         rows.note(ui, cx, &dump_note, color::FAINT);
+    }
 
-        // Path tracing, where the graphics card traces rays (see PLAN.md, "Path tracing").
+    /// The Graphics page's Lighting rows: path tracing, where the graphics card traces rays (see
+    /// PLAN.md, "Path tracing"). Above the texture pack and dumping rows, which are for few.
+    fn lighting_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         if host.kits.ray_tracing {
+            rows.space(8.0);
             rows.heading(ui, cx, "Lighting");
             let graphics = &mut self.settings.graphics;
             page::switch_row(ui, cx, rows, "Path tracing", "path_tracing", &mut graphics.path_tracing);
@@ -2304,7 +2300,25 @@ fn hdr_sliders(ui: &Ui, cx: &Cx, rows: &mut Rows, id: &str, display: &mut Displa
         }
     };
     if which[2] {
-        plain(rows, "Midpoint", "midpoint", &mut display.hdr_midpoint, HDR_MIDPOINT, 5.0, &|v| format!("{:.2}", v / 100.0));
+        // "Automatic" one step under the lowest too: the world's white as bright as paper white.
+        let paper = display.paper_white(screen.and_then(|s| s.sdr_white)).min(display.max_brightness(screen.and_then(|s| s.peak)));
+        let auto = display.midpoint(paper) * 100.0;
+        let (lowest, highest, step) = (HDR_MIDPOINT.0 as f32, HDR_MIDPOINT.1 as f32, 5.0);
+        let stored = &mut display.hdr_midpoint;
+        let was = if *stored == 0 { lowest - step } else { *stored as f32 };
+        let mut v = was;
+        let text = |v: f32| if v < lowest { format!("Automatic ({:.2})", auto / 100.0) } else { format!("{:.2}", v / 100.0) };
+        page::slider_row(ui, cx, rows, "Midpoint", &format!("{id}_midpoint"), &mut v, (lowest - step, highest, step, step), text, enabled);
+        if v != was {
+            *stored = if v < lowest - step / 2.0 {
+                0
+            } else if keyed && *stored == 0 && v == lowest {
+                // One step up from automatic with the keys: what automatic was.
+                ((auto / step).round() * step).clamp(lowest, highest) as u32
+            } else {
+                ((v / step).round() * step).clamp(lowest, highest) as u32
+            };
+        }
     }
     if which[3] {
         plain(rows, "Highlights", "highlights", &mut display.hdr_highlights, HDR_HIGHLIGHTS, 5.0, &|v| {
@@ -2327,11 +2341,30 @@ const CALIBRATION_PATCHES: &str = "hdr_calibration_patches";
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Calibration {
     open: bool,
-    /// The row the keys are on: the three settings, then Done.
+    /// The step shown (see [`STEPS`]).
+    step: usize,
+    /// The row the keys are on: the step's settings, then its buttons.
     row: usize,
+    /// On the buttons' row, the button the keys are on: Back, Reset, Next (or Done).
+    button: usize,
+    /// The last step shows the picture as without HDR beside it.
+    compare: bool,
     /// The game was started to show it and nothing else.
     alone: bool,
 }
+
+/// The calibration's steps: their headings, and how many settings rows each has.
+const STEPS: [(&str, usize); 4] = [
+    ("Step 1 of 4: Max Brightness", 1),
+    ("Step 2 of 4: Paper White", 1),
+    ("Step 3 of 4: Shadows", 1),
+    ("Step 4 of 4: The World", 5),
+];
+
+/// The buttons under each step, by the keys' order.
+const BACK: usize = 0;
+const RESET: usize = 1;
+const NEXT: usize = 2;
 
 fn calibration(ctx: &egui::Context) -> Calibration {
     ctx.data(|d| d.get_temp(Id::new(CALIBRATION))).unwrap_or_default()
@@ -2345,7 +2378,17 @@ pub fn calibrating(ctx: &egui::Context) -> bool {
 /// Opens the HDR calibration over the settings screen; `alone` when the game was started to
 /// show it and nothing else.
 pub fn open_calibration(ctx: &egui::Context, alone: bool) {
-    ctx.data_mut(|d| d.insert_temp(Id::new(CALIBRATION), Calibration { open: true, row: 0, alone }));
+    ctx.data_mut(|d| d.insert_temp(Id::new(CALIBRATION), Calibration { open: true, button: NEXT, alone, ..Calibration::default() }));
+}
+
+/// Puts the open HDR calibration on step `step` (from 0), with the picture as without HDR
+/// beside it or not: for what goes through every screen (the tests).
+pub fn calibration_at(ctx: &egui::Context, step: usize, compare: bool) {
+    let state = calibration(ctx);
+    if state.open {
+        let step = step.min(STEPS.len() - 1);
+        ctx.data_mut(|d| d.insert_temp(Id::new(CALIBRATION), Calibration { step, row: 0, button: NEXT, compare, ..state }));
+    }
 }
 
 /// Closes the HDR calibration, if it is open: for when the screen it is on is closed.
@@ -2365,12 +2408,15 @@ pub fn take_calibration_request(ctx: &egui::Context) -> bool {
 /// A test patch of the HDR calibration, for the program that shows the page in HDR: inside
 /// `rect` (in the page's points) the page's own brightness, from black to white, stands for a
 /// level between the two `levels`: nits, or with `signal` values of the game's own signal
-/// (1 = white) shown as the game's picture is.
+/// (1 = white) shown as the game's picture is. With `compare`, the levels mean nothing: inside
+/// `rect` the game's picture is shown as it is without HDR (all of it as its interface is, white
+/// at paper white), beside the rest in HDR.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HdrPatch {
     pub rect: Rect,
     pub levels: [f32; 2],
     pub signal: bool,
+    pub compare: bool,
 }
 
 /// The test patches the calibration drew this frame (none while it is closed).
@@ -2378,20 +2424,77 @@ pub fn take_patches(ctx: &egui::Context) -> Vec<HdrPatch> {
     ctx.data_mut(|d| d.remove_temp::<Vec<HdrPatch>>(Id::new(CALIBRATION_PATCHES))).unwrap_or_default()
 }
 
-/// The midpoint test's star, as a signal value (1 = white): about a seven-hundredth of white's
-/// brightness, shown as the world is (so the midpoint moves it).
-const DARK_STAR: f32 = 0.05;
+/// The shadows test's stars, as signal values (1 = white), shown as the world is: from a
+/// thirteen-thousandth of white's light to a hundred-and-thirtieth. On a screen that shows the
+/// console's darks, all can be seen against black, the first only just.
+const SHADOW_STARS: [f32; 5] = [0.02, 0.035, 0.05, 0.075, 0.11];
+/// The shadows patch's level for the page's white: the brightest star's, and a little over.
+const SHADOW_TOP: f32 = 0.12;
 
-/// The HDR calibration, when open, over everything inside `below`: HDR's settings, the first
-/// three each beside a test picture made of the game's star. The keys are its own while it is
-/// open (`cx.nav`). Returns, when it is closed, whether the game was started for it alone.
+/// The Shadows row (HDR's `hdr_black_level`), its id starting with `id`.
+fn shadows_row(ui: &Ui, cx: &Cx, rows: &mut Rows, id: &str, display: &mut DisplaySettings, enabled: bool) {
+    let (lowest, highest) = HDR_BLACK_LEVEL;
+    let mut v = display.hdr_black_level as f32;
+    let text = |v: f32| if v.abs() < 0.5 { "As the game".to_string() } else { format!("{v:+.0}") };
+    page::slider_row(ui, cx, rows, "Shadows", &format!("{id}_shadows"), &mut v, (lowest as f32, highest as f32, 5.0, 5.0), text, enabled);
+    if v != display.hdr_black_level as f32 {
+        display.hdr_black_level = ((v / 5.0).round() * 5.0).clamp(lowest as f32, highest as f32) as i32;
+    }
+}
+
+/// The Glow strength row, its id starting with `id`.
+fn glow_row(ui: &Ui, cx: &Cx, rows: &mut Rows, id: &str, display: &mut DisplaySettings) {
+    let mut glow = display.hdr_glow as f32;
+    page::slider_row(ui, cx, rows, "Glow strength", id, &mut glow, (HDR_GLOW.0 as f32, HDR_GLOW.1 as f32, 10.0, 10.0), |v| format!("{v:.0}%"), true);
+    if glow != display.hdr_glow as f32 {
+        display.hdr_glow = glow.round() as u32;
+    }
+}
+
+/// What Windows says of the screen, for the calibration: the numbers the automatic settings
+/// come from.
+fn screen_says(screen: Option<crate::hdr::Screen>) -> String {
+    let nits = |n: Option<f32>| n.map_or("?".to_string(), |n| format!("{n:.0} nits"));
+    let Some(screen) = screen else {
+        return "Windows did not say what this screen can show.".into();
+    };
+    format!(
+        "Windows says: brightest {}, over the whole screen {}, its own windows' white {}.",
+        nits(screen.peak),
+        nits(screen.full_frame),
+        nits(screen.sdr_white)
+    )
+}
+
+/// Puts the settings of calibration step `step` back to their defaults.
+fn reset_step(display: &mut DisplaySettings, step: usize) {
+    let d = DisplaySettings::default();
+    match step {
+        0 => display.hdr_peak = d.hdr_peak,
+        1 => display.hdr_paper_white = d.hdr_paper_white,
+        2 => display.hdr_black_level = d.hdr_black_level,
+        _ => {
+            display.hdr_midpoint = d.hdr_midpoint;
+            display.hdr_highlights = d.hdr_highlights;
+            display.hdr_saturation = d.hdr_saturation;
+            display.hdr_glow = d.hdr_glow;
+        }
+    }
+}
+
+/// The HDR calibration, when open: a panel down the left of `below`, beside the game's own
+/// picture, in four steps, each with its settings and a test picture made of the game's star.
+/// The keys are its own while it is open (`cx.nav`): up and down through the rows, Back to the
+/// step before. Returns, when it is closed, whether the game was started for it alone.
 ///
-/// - Max brightness: a box as bright as an HDR signal can say (brighter than any screen goes)
-///   with a star as bright as the setting. While the setting is above what the screen can
-///   show, box and star are the same brightest white and the star cannot be seen.
-/// - Paper white: a box of the interface's white.
-/// - Midpoint: a box of the world's black with a star of a very dark grey, shown as the world.
-/// - Highlights and saturation, which are seen on the game's own picture.
+/// 1. Max brightness: a box as bright as an HDR signal can say (brighter than any screen goes)
+///    with a star as bright as the setting. While the setting is above what the screen can
+///    show, box and star are the same brightest white and the star cannot be seen. Beside it,
+///    what Windows says the screen shows.
+/// 2. Paper white: a box of the interface's white, beside one of Windows' own white.
+/// 3. Shadows: stars from very dark to dark grey on the world's black, shown as the world is.
+/// 4. The world: midpoint, highlights, saturation and glow, seen on the game's picture, with
+///    the picture as without HDR beside it to compare.
 ///
 /// `active` says the picture is being shown in HDR; where it is not, the test pictures mean
 /// nothing, and the screen says why instead of what to do with them. `host`'s screen and
@@ -2401,95 +2504,168 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
     if !state.open {
         return None;
     }
-    const DONE: usize = 5;
     let nav = cx.nav;
+    let count = STEPS[state.step].1;
+    // The buttons' row is the last; up and down go through the rows, left and right through
+    // the buttons there.
     if nav.up && state.row > 0 {
         state.row -= 1;
         cx.sfx(Sfx::Hover);
     }
-    if nav.down && state.row < DONE {
+    if nav.down && state.row < count {
         state.row += 1;
+        state.button = NEXT;
         cx.sfx(Sfx::Hover);
     }
-    let mut close = nav.back || (nav.select && state.row == DONE);
+    let on_buttons = state.row == count;
+    if on_buttons && nav.left && state.button > BACK {
+        state.button -= 1;
+        cx.sfx(Sfx::Hover);
+    }
+    if on_buttons && nav.right && state.button < NEXT {
+        state.button += 1;
+        cx.sfx(Sfx::Hover);
+    }
+    let mut pressed = (on_buttons && nav.select).then_some(state.button);
+    if nav.back {
+        pressed = Some(BACK);
+    }
     let screen = hdr_screen(host.screen, display, host.monitors);
     let not_shown = crate::hdr::why_not(screen).unwrap_or("The picture is not being shown in HDR: the test pictures are not at their true brightness.");
     let s = cx.s;
     let mut patches: Vec<HdrPatch> = Vec::new();
-    page::overlay(ctx, cx, CALIBRATION, below, 0.96, |ui| {
-        let size = vec2((below.width() * 0.86).min(1080.0 * s), (below.height() * 0.94).min(780.0 * s));
-        let rect = Rect::from_center_size(below.center(), size);
+    let step = state.step;
+    let last = step + 1 == STEPS.len();
+    page::overlay(ctx, cx, CALIBRATION, below, 0.0, |ui| {
+        // Down the left, so the game's picture is seen beside it.
+        let margin = 24.0 * s;
+        let width = (below.width() * 0.42).clamp(540.0 * s, 760.0 * s).min(below.width() - 2.0 * margin);
+        let rect = Rect::from_min_max(pos2(below.left() + margin, below.top() + margin), pos2(below.left() + margin + width, below.bottom() - margin));
         // The settings pages' own window, so the rows in it look as they do there.
         widgets::panel(ui, cx, rect);
         widgets::panel_title(ui, cx, rect, "HDR Calibration");
-        let inner = rect.shrink2(vec2(40.0 * s, 0.0));
-        let top = rect.top() + 78.0 * s;
-        // Three blocks with a test picture, then one of two rows, which takes a block and a half.
-        let block = ((rect.height() - 78.0 * s - 122.0 * s) / 4.5).max(96.0 * s);
-        let patch_width = (inner.width() * 0.3).min(block * 2.2);
-        let notes = [
-            "Raise it until the star in the bright box cannot be seen, then lower it until it just can.",
-            "How bright the HUD, menus and text are: this box. Automatic is as bright as Windows shows its own windows.",
-            "How bright the world is: set it so that the star in the dark box can only just be seen.",
-        ];
-        // A block's rows, with the keys on them where they are on one of `first`'s.
-        let rows_in = |area: Rect, first: usize, count: usize| {
-            let focus = (first..first + count).contains(&state.row).then(|| state.row - first);
-            let mut rows = Rows::new(area, s).with_focus(focus, nav);
-            rows.label_share = 0.34;
-            rows
-        };
-        for (i, note) in notes.iter().enumerate() {
-            let y = top + block * i as f32;
-            let area = Rect::from_min_max(pos2(inner.left(), y + 10.0 * s), pos2(inner.right() - patch_width - 28.0 * s, y + block));
-            let patch = Rect::from_min_max(pos2(inner.right() - patch_width, y + 6.0 * s), pos2(inner.right(), y + block - 10.0 * s));
-            let mut rows = rows_in(area, i, 1);
-            rows.fit_labels(cx, &["Max brightness", "Paper white", "Midpoint"]);
-            let mut which = [false; 5];
-            which[i] = true;
-            hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, which);
-            let (note, shade) = match over_the_peak(display, screen) {
-                Some(over) if active && i == 1 => (over, color::WARN),
-                _ if active => (*note, color::DIM),
-                _ => (not_shown, color::WARN),
-            };
-            rows.note(ui, cx, note, shade);
-            // The box, and the star in it: black on white, white on white, and white on black.
-            let painter = ui.painter();
-            cx.theme.outline(painter, patch.expand(2.0 * s), (2.0 * s).max(1.0), color::CHOSEN);
-            let (field, tint) = match i {
-                0 => (Color32::WHITE, Color32::BLACK),
-                1 => (Color32::WHITE, Color32::WHITE),
-                _ => (Color32::BLACK, Color32::WHITE),
-            };
-            cx.theme.fill(painter, patch, field);
-            let star = Rect::from_center_size(patch.center(), vec2(patch.height() * 0.72, patch.height() * 0.72));
-            if cx.theme.pic(painter, Pic::PowerStar, star, tint, false).is_none() {
-                cx.theme.pic(painter, Pic::Sparkle, star, tint, false);
+        let inner = rect.shrink2(vec2(32.0 * s, 0.0));
+        let buttons_top = rect.bottom() - 84.0 * s;
+        let area = Rect::from_min_max(pos2(inner.left(), rect.top() + 78.0 * s), pos2(inner.right(), buttons_top - 12.0 * s));
+        let mut rows = Rows::new(area, s).with_focus((state.row < count).then_some(state.row), nav);
+        rows.fit_labels(cx, &["Max brightness", "Paper white", "Glow strength", "Compare"]);
+        rows.heading(ui, cx, STEPS[step].0);
+        if !active {
+            rows.note(ui, cx, not_shown, color::WARN);
+        }
+        match step {
+            0 => {
+                hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [true, false, false, false, false]);
+                rows.note(ui, cx, "Raise it until the star in the bright box cannot be seen, then lower it until it just can.", color::DIM);
+                rows.note(ui, cx, &screen_says(screen), color::FAINT);
             }
-            match i {
+            1 => {
+                hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, true, false, false, false]);
+                match over_the_peak(display, screen) {
+                    Some(over) => rows.note(ui, cx, over, color::WARN),
+                    None => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
+                }
+            }
+            2 => {
+                shadows_row(ui, cx, &mut rows, "calibration", display, true);
+                rows.note(ui, cx, "All five stars should be seen against the black, the first only just. Raise the shadows if some cannot be seen; lower them if the first is plain to see.", color::DIM);
+            }
+            _ => {
+                hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, false, true, true, true]);
+                glow_row(ui, cx, &mut rows, "calibration_glow", display);
+                page::switch_row(ui, cx, &mut rows, "Compare", "calibration_compare", &mut state.compare);
+                rows.note(ui, cx, "Seen on the game's own picture. The midpoint is how bright the world is (automatic: its white at paper white); highlights raise its brightest colours past white; saturation gives it more colour; glow is the light it adds. Compare shows the picture as without HDR on the left.", color::DIM);
+            }
+        }
+        // The test picture, under the rows: the box, and the star (or stars) in it.
+        let room = Rect::from_min_max(pos2(inner.left(), rows.y + 12.0 * s), pos2(inner.right(), area.bottom()));
+        let painter = ui.painter();
+        let star = |painter: &egui::Painter, at: Rect, tint: Color32| {
+            if cx.theme.pic(painter, Pic::PowerStar, at, tint, false).is_none() {
+                cx.theme.pic(painter, Pic::Sparkle, at, tint, false);
+            }
+        };
+        if step < 3 && room.height() > 60.0 * s {
+            let height = room.height().min(room.width() * 0.55);
+            let patch = Rect::from_min_size(room.min, vec2(room.width(), height));
+            cx.theme.outline(painter, patch.expand(2.0 * s), (2.0 * s).max(1.0), color::CHOSEN);
+            let size = vec2(height * 0.6, height * 0.6);
+            match step {
                 // The box at the top of the signal, the star (black on the page) at the setting.
                 0 => {
+                    cx.theme.fill(painter, patch, Color32::WHITE);
+                    star(painter, Rect::from_center_size(patch.center(), size), Color32::BLACK);
                     let peak = display.max_brightness(screen.and_then(|s| s.peak));
-                    patches.push(HdrPatch { rect: patch, levels: [peak, 10_000.0], signal: false });
+                    patches.push(HdrPatch { rect: patch, levels: [peak, 10_000.0], signal: false, compare: false });
                 }
-                2 => patches.push(HdrPatch { rect: patch, levels: [0.0, DARK_STAR], signal: true }),
-                _ => {}
+                // The interface's white, and beside it Windows' own (where it says).
+                1 => {
+                    cx.theme.fill(painter, patch, Color32::WHITE);
+                    if let Some(white) = screen.and_then(|s| s.sdr_white) {
+                        let right = Rect::from_min_max(pos2(patch.center().x, patch.top()), patch.max);
+                        patches.push(HdrPatch { rect: right, levels: [0.0, white], signal: false, compare: false });
+                        painter.line_segment([pos2(right.left(), right.top()), pos2(right.left(), right.bottom())], egui::Stroke::new((2.0 * s).max(1.0), color::CHOSEN));
+                    }
+                }
+                // Black, with the stars from the darkest up, each at its level of the patch's.
+                _ => {
+                    cx.theme.fill(painter, patch, Color32::BLACK);
+                    let each = patch.width() / SHADOW_STARS.len() as f32;
+                    let side = (each * 0.8).min(height * 0.6);
+                    for (i, level) in SHADOW_STARS.iter().enumerate() {
+                        let at = pos2(patch.left() + each * (i as f32 + 0.5), patch.center().y);
+                        let grey = (level / SHADOW_TOP * 255.0).round() as u8;
+                        star(painter, Rect::from_center_size(at, vec2(side, side)), Color32::from_gray(grey));
+                    }
+                    patches.push(HdrPatch { rect: patch, levels: [0.0, SHADOW_TOP], signal: true, compare: false });
+                }
             }
         }
-        // Highlights and saturation: seen on the game's own picture.
-        let y = top + block * 3.0;
-        let area = Rect::from_min_max(pos2(inner.left(), y + 10.0 * s), pos2(inner.right(), y + block * 1.5));
-        let mut rows = rows_in(area, 3, 2);
-        rows.label_share = 0.24;
-        hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, false, false, true, true]);
-        rows.note(ui, cx, "Highlights raise the world's brightest colours past white; saturation gives it more colour. At 0 both are the console's picture.", color::DIM);
-        let done = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 84.0 * s), vec2(200.0 * s, 46.0 * s));
-        let kind = if state.row == DONE { Kind::Primary } else { Kind::Normal };
-        if widgets::button(ui, cx, done, Id::new("hdr_calibration_done"), "Done", kind, true) {
-            close = true;
+        // To compare: the left half of the picture beside the panel as without HDR, the right
+        // as it is, each named at the top.
+        if step == 3 && state.compare {
+            let view = Rect::from_min_max(pos2(rect.right() + margin, below.top()), below.max);
+            if view.width() > 120.0 * s {
+                let left = Rect::from_min_max(view.min, pos2(view.center().x, view.bottom()));
+                patches.push(HdrPatch { rect: left, levels: [0.0, 0.0], signal: false, compare: true });
+                painter.line_segment([pos2(view.center().x, view.top()), pos2(view.center().x, view.bottom())], egui::Stroke::new((2.0 * s).max(1.0), Color32::WHITE));
+                for (text, x) in [("Without HDR", left.center().x), ("HDR", view.center().x + view.width() / 4.0)] {
+                    let tag = Rect::from_center_size(pos2(x, view.top() + 40.0 * s), vec2(cx.theme.measure(Face::Body, text, TEXT * s) + 32.0 * s, 36.0 * s));
+                    cx.theme.fill(painter, tag, fade(Color32::from_rgb(2, 4, 18), 0.75));
+                    widgets::centered_text(ui, cx, tag, text, TEXT * s, Color32::WHITE);
+                }
+            }
+        }
+        // Back (Close on the first step), Reset, Next (Done on the last).
+        let labels = [if step == 0 { "Close" } else { "Back" }, "Reset", if last { "Done" } else { "Next" }];
+        let size = vec2(((inner.width() - 24.0 * s) / 3.0).min(190.0 * s), 46.0 * s);
+        let total = size.x * 3.0 + 24.0 * s;
+        for (i, label) in labels.iter().enumerate() {
+            let at = pos2(rect.center().x - total / 2.0 + (size.x + 12.0 * s) * i as f32, buttons_top + 10.0 * s);
+            let kind = if on_buttons && state.button == i { Kind::Primary } else { Kind::Normal };
+            if widgets::button(ui, cx, Rect::from_min_size(at, size), Id::new(("hdr_calibration_button", i)), label, kind, true) {
+                pressed = Some(i);
+            }
         }
     });
+    let mut close = false;
+    match pressed {
+        Some(BACK) if step == 0 => close = true,
+        Some(BACK) => {
+            cx.sfx(Sfx::Back);
+            state = Calibration { step: step - 1, row: 0, button: NEXT, ..state };
+        }
+        Some(RESET) => {
+            cx.sfx(Sfx::Select);
+            reset_step(display, step);
+        }
+        Some(_) if last => close = true,
+        Some(_) => {
+            cx.sfx(Sfx::Select);
+            state = Calibration { step: step + 1, row: 0, button: NEXT, ..state };
+        }
+        None => {}
+    }
     if close {
         cx.sfx(Sfx::Back);
         state.open = false;

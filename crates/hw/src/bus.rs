@@ -361,7 +361,7 @@ impl Machine {
     /// sample rate.
     fn start_audio_buffer(&self, dsp: &mut Dsp, at: u64) {
         let rate = self.bus.ai.lock().unwrap().dsp_sample_rate();
-        let (address, blocks) = dsp.start_audio_buffer(at, rate);
+        let (address, blocks, queued) = dsp.start_audio_buffer(at, rate);
         self.irq.set(cause::DSP, dsp.interrupt_line());
         let frames = blocks * 8;
         let period = frames.max(8) as u64 * 1_000_000_000 / rate as u64;
@@ -370,7 +370,8 @@ impl Machine {
         self.timers.schedule(Event::AudioFrame, if next > now { next } else { now + period });
         if let Some(sink) = self.bus.audio_sink.lock().unwrap().as_mut() {
             // Big-endian stereo samples, right channel first.
-            let samples: Vec<[i16; 2]> = match self.mem.bytes(address, frames * 4) {
+            // (Silence for a buffer the game did not queue: see `Dsp::start_audio_buffer`.)
+            let samples: Vec<[i16; 2]> = match self.mem.bytes(address, frames * 4).filter(|_| queued) {
                 Some(bytes) => bytes
                     .chunks_exact(4)
                     .map(|s| [i16::from_be_bytes([s[2], s[3]]), i16::from_be_bytes([s[0], s[1]])])

@@ -592,6 +592,8 @@ struct PerFrame {
     timed_at: Option<u64>,
     /// The last two queries were written: the frame went through the upscaler.
     upscale_timed: bool,
+    /// The queries were written for a game picture (see [`Renderer::gpu_time`]).
+    timed: bool,
     /// Its commands were handed over since its fence was last reset (the fence will be signalled).
     submitted: bool,
     /// Pixels read back for the game's own code, and which: the frame that asked, its pixels and
@@ -1120,6 +1122,9 @@ fn buffer_barrier(d: &ash::Device, cmd: vk::CommandBuffer, buffer: vk::Buffer, b
     unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&barriers)) };
 }
 
+/// How long HDR's brightness settings stay the same before the screen is told of them.
+const METADATA_SETTLE: Duration = Duration::from_millis(250);
+
 /// Push constants of the present shader (see `shaders/present.wgsl`).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -1338,7 +1343,17 @@ pub struct Renderer {
     /// This frame's light was traced for DLSS Ray Reconstruction to denoise: the upscaler is
     /// given the tracer's guides.
     traced_for_reconstruction: bool,
+    /// The last picture upscaled had the settings menu over it: frame generation made nothing
+    /// from it (see `upscale_picture`).
+    generation_paused: bool,
+    /// HDR: when the screen is to be told of new brightness settings (see
+    /// [`Renderer::set_tone`]).
+    metadata_due: Option<Instant>,
     trace_cut: bool,
+    /// The graphics card's time for a game picture lately, and the drawing thread's for one
+    /// shown, in milliseconds, where they are measured (see [`Renderer::picture_cost`]).
+    gpu_ms: Option<f32>,
+    picture_ms: Option<f32>,
     camera: Option<Camera>,
     camera_at: Option<u32>,
     /// The projection words `camera` was last worked out from in this frame.
@@ -2143,6 +2158,7 @@ impl Renderer {
                 },
                 timed_at: None,
                 upscale_timed: false,
+                timed: false,
                 submitted: false,
                 peeked: HostBuffer::null(),
                 peeks: None,
@@ -2302,8 +2318,9 @@ impl Renderer {
             swapchain.as_ref().map(|sc| sc.mode),
         );
         if let (Some(sc), true) = (&swapchain, color != Color::Eight) {
-            let Tone { paper, peak, midpoint, highlights, saturation } = settings.tone;
-            let how = format!("max brightness {peak:.0} nits, paper white {paper:.0} nits, midpoint {midpoint:.2}, highlights {highlights:.2}, saturation {saturation:.2}");
+            let Tone { paper, peak, midpoint, highlights, saturation, shadows, sustained } = settings.tone;
+            let full = if sustained > 0.0 { format!(", full-frame {sustained:.0} nits") } else { String::new() };
+            let how = format!("max brightness {peak:.0} nits{full}, paper white {paper:.0} nits, midpoint {midpoint:.2}, highlights {highlights:.2}, saturation {saturation:.2}, shadows {shadows:+.2}");
             match (color, sc.signal) {
                 (Color::Hdr, Signal::Hdr10) => eprintln!("[render] HDR: HDR10 ({:?}), {how}", sc.format),
                 (Color::Hdr, _) => eprintln!("[render] HDR: scRGB ({:?}), {how}", sc.format),
@@ -2357,7 +2374,11 @@ impl Renderer {
             trace_broken: false,
             traced_views: None,
             traced_for_reconstruction: false,
+            generation_paused: false,
+            metadata_due: None,
             trace_cut: true,
+            gpu_ms: None,
+            picture_ms: None,
             camera: None,
             camera_at: None,
             camera_words: None,
@@ -2484,13 +2505,30 @@ impl Renderer {
         self.color == Color::Hdr
     }
 
-    /// HDR: new brightness settings, from the next frame.
+    /// HDR: new brightness settings, from the next frame. Only the glow is in what is recorded
+    /// for a picture (the rest is the present pass's), so only it has kept pictures recorded
+    /// again. The screen is told of a new peak or average once they have stayed the same for
+    /// [`METADATA_SETTLE`]: a slider dragged in the calibration does not have every step sent
+    /// (which some screens answer by blanking).
     pub fn set_tone(&mut self, tone: Tone, glow: f32) {
+        let (was, glowed) = (self.settings.tone, self.settings.glow);
         self.settings.tone = tone;
         self.settings.glow = glow;
-        self.epoch += 1;
-        if let Some(sc) = &self.swapchain {
-            self.gpu.set_hdr_metadata(sc, &tone);
+        if glow != glowed {
+            self.epoch += 1;
+        }
+        if (was.peak - tone.peak).abs() >= 0.5 || (was.average() - tone.average()).abs() >= 0.5 {
+            self.metadata_due = Some(Instant::now() + METADATA_SETTLE);
+        }
+    }
+
+    /// Tells the screen of the brightness settings, where they changed and have since settled.
+    fn send_metadata(&mut self) {
+        if self.metadata_due.is_some_and(|at| Instant::now() >= at) {
+            self.metadata_due = None;
+            if let Some(sc) = &self.swapchain {
+                self.gpu.set_hdr_metadata(sc, &self.settings.tone);
+            }
         }
     }
 
@@ -2943,9 +2981,16 @@ impl Renderer {
         watch::at(stage, || self.wanted.keys().filter(|key| !self.pipelines.contains_key(key) && !self.failed.contains(key)).count());
     }
 
-    /// Has the generic pipelines for the kinds of draw the game makes made in the background.
+    /// Has the generic pipelines for the kinds of draw the game makes made in the background
+    /// (those not made or asked for yet: again as path tracing is turned on).
     fn make_ahead(&mut self) {
         let Some(compiler) = &self.compiler else { return };
+        // Path tracing: the pipelines of the surfaces drawn lit by the light traced, made from
+        // the start, while the tracer is made (up to a minute on a cold driver cache). Made as
+        // the first traced picture asked for them, four held it up 1.3 s.
+        let traced = self.settings.path_tracing.on && self.gpu.ray_tracing.is_some() && self.picture_size.is_none();
+        // HDR: those that hold a flat draw's light under white (see `draw`).
+        let hdr = self.color == Color::Hdr;
         for &(blend, has_alpha, topology, depth_from_texture, cutout) in KINDS {
             if cutout && self.samples == vk::SampleCountFlags::TYPE_1 {
                 continue;
@@ -2962,7 +3007,13 @@ impl Renderer {
             let more = [(over, MOTION_PASS), (solid, MOTION_SOLID)].map(|(made, motion)| made.then_some(PipelineKey { motion, ..key }));
             // HDR: the game's interface's draws take a pass that marks what they cover (`hud_kinds`).
             let flat = self.cover_wanted() && !depth_from_texture && hud_kind(blend) != 0;
-            for key in [Some(key), more[0], more[1], flat.then_some(PipelineKey { cover: true, ..key })].into_iter().flatten() {
+            let lit = [Some(key), more[0], more[1]].map(|k| k.filter(|_| traced).map(|k| PipelineKey { traced: true, ..k }));
+            let ceiling = [Some(key), more[1]].map(|k| k.filter(|_| hdr && adds_light(blend)).map(|k| PipelineKey { ceiling: true, ..k }));
+            let cover = flat.then_some(PipelineKey { cover: true, ..key });
+            for key in [Some(key), more[0], more[1], cover].into_iter().chain(lit).chain(ceiling).flatten() {
+                if self.pipelines.contains_key(&key) || self.wanted.contains_key(&key) {
+                    continue;
+                }
                 // Before any specialised one.
                 let need = Arc::new(AtomicU32::new(1 << 24));
                 self.wanted.insert(key, need.clone());
@@ -3545,6 +3596,7 @@ impl Renderer {
     /// A frame's new textures are made the first time it is drawn; it must be drawn once, shown
     /// or not, before the next frame, whose draws may use its copies.
     pub fn render_blended(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool) -> Result<()> {
+        self.send_metadata();
         self.render_pass(frame, blended, show, Pass::Game)
     }
 
@@ -3565,6 +3617,16 @@ impl Renderer {
         self.settings.path_tracing.on && self.gpu.ray_tracing.is_some() && self.picture_size.is_none() && !self.trace_broken
     }
 
+    /// What a game picture has cost lately, in milliseconds (an average over the last ten or
+    /// so): the graphics card's time for one, or the drawing thread's for one shown, waits for
+    /// the card included, where that is longer (as for a picture between game frames, whose
+    /// traced scene is found and laid out anew). Where the card's time is measured: while the
+    /// scene is path traced, the overlay times the card or the frame log is written; `None`
+    /// otherwise.
+    pub fn picture_cost(&self) -> Option<f32> {
+        self.gpu_ms.map(|gpu| gpu.max(self.picture_ms.unwrap_or(0.0)))
+    }
+
     /// Whether the graphics card traces rays, so the game's scenes can be path traced.
     pub fn has_ray_tracing(&self) -> bool {
         self.gpu.ray_tracing.is_some()
@@ -3581,6 +3643,9 @@ impl Renderer {
                 self.trace_cut = true;
             }
             self.settings.path_tracing = tracing;
+            if tracing.on {
+                self.make_ahead();
+            }
         }
     }
 
@@ -3668,14 +3733,21 @@ impl Renderer {
     /// `picture` (ready to be copied from) and the pictures before, ready to be copied from, and
     /// its region. Called outside a render pass.
     fn upscale_picture(&mut self, cmd: vk::CommandBuffer, f: usize, picture: vk::Image, src: vk::Rect2D, output: vk::Extent2D) -> Result<Option<(vk::Image, vk::Rect2D)>> {
+        // (Traced for DLSS Ray Reconstruction, with neutral guides till the tracer is ready: see
+        // `trace_frame`.)
+        let wants_denoise = self.settings.path_tracing.ray_reconstruction && self.tracing_wanted();
         let (Some(upscale), Some(motion), true) = (&mut self.upscale, &self.motion, self.motion_on) else { return Ok(None) };
         if output.width == 0 || output.height == 0 {
             return Ok(None);
         }
         let now = Instant::now();
-        let frame_time = upscale.last.map_or(1000.0 / 60.0, |t| now.duration_since(t).as_secs_f32() * 1000.0);
+        // (No more than a tenth of a second: after a menu, a load or a window moved, frame
+        // generation would pace its pictures by the gap.)
+        let since = upscale.last.map(|t| now.duration_since(t).as_secs_f32() * 1000.0);
+        let frame_time = since.map_or(1000.0 / 60.0, |ms| ms.min(100.0));
         let guides = if self.traced_for_reconstruction { self.tracer.as_ref().and_then(trace::Tracer::guides) } else { None };
         let mut job = upscale::Job { src, output, jitter: upscale.jitter(), reset: false, frame_time, camera: self.camera, guides };
+        upscale.wants_denoise = wants_denoise;
         let mut garbage = Vec::new();
         let fitted = upscale.fit(&self.gpu, &mut self.alloc, self.color.format(), &job, &mut garbage);
         self.frames[f].garbage.extend(garbage);
@@ -3684,8 +3756,14 @@ impl Renderer {
             eprintln!("[render] upscaler: {e}");
             return Ok(None);
         }
-        // (After `fit`, which forgets the pictures before when it makes the images again.)
-        job.reset = upscale.reset || self.motion_reset;
+        // (After `fit`, which forgets the pictures before when it makes the images again.) With
+        // frame generation, also after a gap or the settings menu, where it made nothing: from
+        // pictures long gone, it made one that was neither.
+        let menu = self.overlay.menu_ready();
+        let generating = self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()));
+        let paused = std::mem::replace(&mut self.generation_paused, menu);
+        let gap = since.is_some_and(|ms| ms > 250.0) || paused;
+        job.reset = upscale.reset || self.motion_reset || generating && gap;
         let drawn = [Some(&self.efb_color), self.filtered.as_ref()].into_iter().flatten().find(|image| image.image == picture).unwrap_or(&self.efb_color);
         if !job.reset && src.offset == vk::Offset2D::default() && upscale.goes_between() {
             let mut garbage = Vec::new();
@@ -3706,8 +3784,11 @@ impl Renderer {
         // Frame generation takes what the upscaler was given, where the picture is on the window.
         let (gpu, framegen, swapchain) = (&self.gpu, &mut self.framegen, &self.swapchain);
         let camera = self.camera.unwrap_or(upscale::SOME_CAMERA);
+        // (Nor while the settings menu is drawn over the picture: each time it is drawn again it is
+        // a picture of its own, with the menu over pictures between them warped by the world's
+        // motion under it.)
         let mut then = |depth, motion, render| {
-            if let (Some(framegen), Some(sc)) = (framegen.as_mut(), swapchain) {
+            if let (Some(framegen), Some(sc), false) = (framegen.as_mut(), swapchain, menu) {
                 let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
                 framegen.prepare(gpu, sc, cmd, depth, motion, render, &job, camera, (x0, y0, x1 - x0, y1 - y0));
             }
@@ -3925,7 +4006,12 @@ impl Renderer {
                 .map_err(vk_err("begin command buffer"))?;
         }
         // The overlay times the game's frames; the frame log the theater room's as well.
-        let queries = if game && self.overlay.timing_gpu() || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
+        // (Timed while path tracing too: the window draws no frames between the game's where
+        // they cannot be drawn in time, see `Renderer::picture_cost`.)
+        let queries = if game && (self.overlay.timing_gpu() || self.tracing_wanted()) || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
+        if game && queries == vk::QueryPool::null() {
+            self.gpu_ms = None;
+        }
         let dump_this = (first_time || self.dump_as.is_some())
             && match pass {
                 Pass::Game => self.dumps(frame.picture),
@@ -3976,6 +4062,7 @@ impl Renderer {
             unsafe { d.cmd_reset_query_pool(cmd, queries, 0, QUERIES) };
             Self::timestamp(&d, cmd, queries, 0);
         }
+        self.frames[f].timed = game && queries != vk::QueryPool::null() && !again;
         let (mut draws, mut triangles) = (0u32, 0u64);
         let mut written = false;
         if first_time {
@@ -3999,24 +4086,31 @@ impl Renderer {
 
         // A swapchain image to show the display copy on.
         let mut target = None;
+        // The waits for the screen before it (Reflex's sleep, the image): not what the picture
+        // costs (see `picture_cost`).
+        let mut paced = Duration::ZERO;
         if game && show && frame.commands.iter().any(|c| matches!(c, Command::Present { .. })) {
             // Reflex: the frame starts when the driver says, just in time for the graphics
             // card to take it, so none waits in a queue.
-            let waiting = measuring.then(Instant::now);
+            let sleeping = Instant::now();
             self.reflex_sleep();
-            if let Some(waiting) = waiting {
-                waited += waiting.elapsed();
+            let slept = sleeping.elapsed();
+            paced += slept;
+            if measuring {
+                waited += slept;
             }
             self.reflex_mark(vk::LatencyMarkerNV::SIMULATION_START);
             self.reflex_mark(vk::LatencyMarkerNV::SIMULATION_END);
             self.reflex_mark(vk::LatencyMarkerNV::RENDERSUBMIT_START);
             if let Some(sc) = &self.swapchain {
-                let waiting = measuring.then(Instant::now);
+                let waiting = Instant::now();
                 self.turn_to(Stage::Image);
                 let acquired = self.gpu.acquire(sc, self.frames[f].acquired);
                 self.turn_to(Stage::Recording);
-                if let Some(waiting) = waiting {
-                    waited += waiting.elapsed();
+                let image_wait = waiting.elapsed();
+                paced += image_wait;
+                if measuring {
+                    waited += image_wait;
                 }
                 match acquired {
                     Ok((index, suboptimal)) => {
@@ -4540,7 +4634,9 @@ impl Renderer {
         let unsynced = self.swapchain.as_ref().is_some_and(|sc| matches!(sc.mode, vk::PresentModeKHR::MAILBOX | vk::PresentModeKHR::IMMEDIATE));
         // (At a picture size of its own, as for the headset, the upscaler is not used. And it is
         // NVIDIA's presenting that holds the thread up: on a Radeon RX 7900 XT the wait only costs.)
-        let card_bound = self.gpu.nvidia && self.picture_size.is_none() && self.upscale.as_ref().is_some_and(Upscale::holds_the_card);
+        // (Nor where the light is traced: the card then takes many times as long as this thread, and
+        // the wait only left it idle between pictures.)
+        let card_bound = self.gpu.nvidia && self.picture_size.is_none() && !self.tracing_wanted() && self.upscale.as_ref().is_some_and(Upscale::holds_the_card);
         if target.is_some() && unsynced && card_bound && self.frames[before].submitted {
             self.turn_to(Stage::Card);
             unsafe { d.wait_for_fences(&[self.frames[before].fence], true, u64::MAX) }.map_err(vk_err("wait for the frame before"))?;
@@ -4645,6 +4741,14 @@ impl Renderer {
             }
         }
         let presented_in = if target.is_some() { presenting.elapsed() } else { Duration::ZERO };
+        if game && target.is_some() {
+            // What the picture took the drawing thread, waits for the card included, but not the
+            // waits for the screen: for its turn, Reflex's sleep, the swapchain image and
+            // presenting (see `picture_cost`; where the card holds it up, Reflex's sleep stands
+            // for the wait for the card, whose time is measured apart).
+            let ms = entered.elapsed().saturating_sub(waited_before + paced + presented_in).as_secs_f32() * 1000.0;
+            self.picture_ms = Some(self.picture_ms.map_or(ms, |was| 0.9 * was + 0.1 * ms));
+        }
         mark("presented");
         if let Some(marks) = marks.filter(|m| m.last().is_some_and(|(_, at)| at.duration_since(entered) > Duration::from_millis(50))) {
             let steps: Vec<String> =
@@ -4961,6 +5065,12 @@ impl Renderer {
     /// (Starship's own interpolation stays off then).
     pub fn generates_frames(&self) -> bool {
         self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()))
+    }
+
+    /// Whether frame generation makes pictures now, where the window has a swapchain to show
+    /// them on (none while it is minimised: nothing is known then).
+    pub fn frames_generated_now(&self) -> Option<bool> {
+        self.swapchain.as_ref().map(|_| self.generates_frames())
     }
 
     /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's).
@@ -5529,8 +5639,9 @@ impl Renderer {
             (Signal::Sdr, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM, _) => 8,
             (Signal::Sdr, _, _) => 10,
         };
-        let mut mode = kind | u32::from(layer.is_some()) << 2 | dither << 4;
         let tone = &self.settings.tone;
+        let shadows = ((tone.shadows * 100.0).round() as i32 + 64).clamp(0, 255) as u32;
+        let mut mode = kind | u32::from(layer.is_some()) << 2 | dither << 4 | shadows << 16;
         let mut params = PresentParams {
             src: [src.offset.x as f32 / w, src.offset.y as f32 / h, (src.offset.x + src.extent.width as i32) as f32 / w, (src.offset.y + src.extent.height as i32) as f32 / h],
             dst: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
@@ -5573,10 +5684,15 @@ impl Renderer {
         // The patches are read from the interface's layer.
         for (i, patch) in patches.iter().take(if layer.is_some() { 2 } else { 0 }).enumerate() {
             let [x0, y0, x1, y1] = patch.rect.map(|v| v.round().clamp(0.0, 65535.0) as u32);
+            // (The picture as without HDR, to compare, is in the second's rectangle.)
+            let i = if patch.compare { 1 } else { i };
             params.patches[i] = [x0 | y0 << 16, x1 | y1 << 16];
             params.levels[2 * i] = patch.levels[0];
             params.levels[2 * i + 1] = patch.levels[1];
-            mode |= 0x100 << i | u32::from(patch.signal) << (10 + i);
+            mode |= match patch.compare {
+                true => 0x4000,
+                false => 0x100 << i | u32::from(patch.signal) << (10 + i),
+            };
         }
         params.mode = mode;
         let bytes = unsafe { std::slice::from_raw_parts((&params as *const PresentParams).cast::<u8>(), std::mem::size_of::<PresentParams>()) };
@@ -5673,7 +5789,8 @@ impl Renderer {
         let at = self.frames[f].timed_at.take();
         let row = self.query_rows[f].take();
         let upscale_timed = std::mem::take(&mut self.frames[f].upscale_timed);
-        if at.is_none() && row.is_none() {
+        let timed = std::mem::take(&mut self.frames[f].timed);
+        if at.is_none() && row.is_none() && !timed {
             return;
         }
         let mut data = [0u64; 4];
@@ -5686,6 +5803,9 @@ impl Renderer {
         let span = |a: u64, b: u64| (b & mask).wrapping_sub(a & mask) & mask;
         let ticks = span(data[0], data[1]) + span(data[2], data[3]);
         let ms = ticks as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e6;
+        if timed {
+            self.gpu_ms = Some(self.gpu_ms.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
+        }
         if let Some(at) = at {
             self.overlay.gpu_time(at, ms as f32);
         }
