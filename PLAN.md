@@ -1712,6 +1712,7 @@ the scenario's star would; the level loads, its intro camera plays and Mario can
 Galaxy names are the folders of `StageData`, as `IslandFleetGalaxy` (Sky Station) or `YosshiHomeGalaxy` (Yoshi Star);
 it needs a save that has reached the Starship hub (the scenario need not be open in it); a galaxy
 that is not on the disc, or a scenario beyond the galaxy's own, is refused before the game starts;
+the world maps, `WorldMap01Galaxy` to `WorldMap08Galaxy`, are gone to as the game goes to them, without a select;
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
 level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
 (prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`

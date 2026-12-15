@@ -33,6 +33,9 @@ unsafe extern "Rust" {
     safe fn fn_8004f180(c: &mut Cpu);
     /// `GameSequenceFunction::requestChangeScenarioSelect(stageName)`: what the world map does when a galaxy is chosen.
     safe fn fn_804d68d0(c: &mut Cpu);
+    /// Which world the Starship is in, `(world)`, from 1; and the request for that world's map.
+    safe fn fn_804d3f10(c: &mut Cpu);
+    safe fn fn_804d6460(c: &mut Cpu);
 }
 
 /// What `--stage` asked for.
@@ -217,9 +220,20 @@ fn request_step(c: &mut Cpu, state: &mut State) {
                 let name = c.r[1] + 64;
                 c.mem.write_bytes(name, stage.as_bytes());
                 c.mem.w8(name + stage.len() as u32, 0);
-                call(c, fn_804d68d0, name, 0);
+                // (The world maps have no scenario select.)
+                let world = stage.strip_prefix("WorldMap").and_then(|rest| rest.get(..2)).and_then(|n| n.parse().ok());
+                state.step = match world {
+                    Some(world) => {
+                        call(c, fn_804d3f10, world, 0);
+                        call(c, fn_804d6460, 0, 0);
+                        Step::Done
+                    }
+                    None => {
+                        call(c, fn_804d68d0, name, 0);
+                        Step::WaitForSelect
+                    }
+                };
                 eprintln!("[warp] asked for {stage} at frame {}", state.frames);
-                state.step = Step::WaitForSelect;
             }
         }
         Step::WaitForSelect => {
