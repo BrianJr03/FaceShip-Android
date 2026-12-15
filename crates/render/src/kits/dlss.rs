@@ -1,6 +1,8 @@
-//! NVIDIA DLSS super resolution through NVIDIA Streamline 2.14.16 on Vulkan (`sl.h`,
+//! NVIDIA DLSS super resolution, and its frame generation (DLSS-G, with the Reflex and PC
+//! latency markers it needs), through NVIDIA Streamline 2.14.16 on Vulkan (`sl.h`,
 //! `sl_struct.h`, `sl_consts.h`, `sl_core_types.h`, `sl_core_api.h`, `sl_dlss.h`,
-//! `sl_helpers_vk.h`), declared as those headers lay it out (x64).
+//! `sl_dlss_g.h`, `sl_reflex.h`, `sl_pcl.h`, `sl_helpers_vk.h`), declared as those headers lay
+//! it out (x64).
 //!
 //! Streamline is used the way its guide calls manual hooking: the game keeps its own Vulkan
 //! loader and makes its own instance and device, with what Streamline asks of them (see
@@ -15,11 +17,22 @@
 //! `pluginManager.cpp`, `ota.cpp`): its release build starts the NVIDIA driver's own updater
 //! at `slInit`, and where the NVIDIA app's DLSS override is on it loads NVIDIA's signed copies
 //! of its plugins from the driver's folder in place of these (see PLAN.md).
+//!
+//! Frame generation, where it is asked for at the start (`sl.dlss_g.dll`, which loads
+//! `nvngx_dlssg.dll`, with `sl.reflex.dll` and `sl.pcl.dll`): DLSS-G hooks the swapchain's
+//! functions (taken through Streamline already) and presents a picture of its own before each of
+//! the game's, made from the depth and motion vectors DLSS is given. It asks for queues of its own
+//! (a graphics and a compute queue, and the card's optical-flow queue, alone in its family), which
+//! the game makes with its device ([`crate::gpu::KitQueues`]); without the optical-flow queue it
+//! runs its optical flow another way (its guide's interop mode). Its Reflex is Streamline's: the
+//! game's own (`VK_NV_low_latency2`) is not set up then, and each frame is told to Streamline
+//! (its token, Reflex's wait, the PC latency markers) for DLSS-G to match what it presents.
 
 use super::Library;
+use crate::gpu::{KitQueuePlaces, KitQueues};
 use ash::vk;
 use ash::vk::Handle;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, UnsafeCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::ManuallyDrop;
 use std::path::Path;
@@ -30,9 +43,29 @@ pub(crate) const PROGRAM: &str = "sl.interposer.dll";
 /// `sl::kSDKVersion` of the headers these declarations follow (2.14.16).
 const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
 
-/// `sl::kFeatureDLSS`.
+/// `sl::kFeatureDLSS`, `sl::kFeatureReflex`, `sl::kFeaturePCL`, `sl::kFeatureDLSS_G`.
 const FEATURE_DLSS: u32 = 0;
+const FEATURE_REFLEX: u32 = 3;
+const FEATURE_PCL: u32 = 4;
+const FEATURE_DLSS_G: u32 = 1000;
 static FEATURES: [u32; 1] = [FEATURE_DLSS];
+/// With frame generation: DLSS-G, and Reflex and PCL, whose markers it needs.
+static FEATURES_GENERATING: [u32; 4] = [FEATURE_DLSS, FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
+/// What frame generation needs beside DLSS.
+const GENERATION: [u32; 3] = [FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
+
+fn feature_name(feature: u32) -> &'static str {
+    match feature {
+        FEATURE_DLSS => "DLSS",
+        FEATURE_DLSS_G => "DLSS frame generation",
+        FEATURE_REFLEX => "Streamline's Reflex",
+        FEATURE_PCL => "Streamline's PC latency markers",
+        _ => "a Streamline feature",
+    }
+}
+
+/// `VK_NV_optical_flow` (not in this `ash`'s extension modules).
+const OPTICAL_FLOW: &CStr = c"VK_NV_optical_flow";
 
 /// Without an application id from NVIDIA, Streamline asks for the engine and a project id: the
 /// engine is "custom" (Starship's own renderer), and this the project's id.
@@ -103,6 +136,8 @@ const RENDER_VULKAN: u32 = 2;
 const VULKAN_SUPPORTED: u32 = 1 << 2;
 // `sl::ResourceType::eTex2d`, `sl::ResourceLifecycle::eValidUntilPresent`.
 const TEX2D: u8 = 0;
+/// `sl::ResourceLifecycle`.
+const ONLY_VALID_NOW: u32 = 0;
 const VALID_UNTIL_PRESENT: u32 = 1;
 // Buffer types.
 const DEPTH: u32 = 0;
@@ -111,9 +146,12 @@ const SCALING_INPUT_COLOR: u32 = 3;
 const SCALING_OUTPUT_COLOR: u32 = 4;
 const EXPOSURE: u32 = 13;
 const BIAS_CURRENT_COLOR_HINT: u32 = 29;
+/// The swapchain's picture, tagged (with no image) for the part of it DLSS-G works on.
+const BACKBUFFER: u32 = 53;
 // `sl::Boolean`.
 const FALSE: u8 = 0;
 const TRUE: u8 = 1;
+const INVALID: u8 = 2;
 const INVALID_FLOAT: f32 = f32::MAX;
 
 // `sl::DLSSMode`.
@@ -122,6 +160,28 @@ const BALANCED: u32 = 2;
 const MAX_QUALITY: u32 = 3;
 const ULTRA_PERFORMANCE: u32 = 4;
 const DLAA: u32 = 6;
+
+/// `sl::DLSSGMode`, and of `sl::DLSSGFlags` the one used: what DLSS-G made is kept while it is
+/// off, so it comes back on without a stall.
+const DLSSG_OFF: u32 = 0;
+const DLSSG_ON: u32 = 1;
+const RETAIN_RESOURCES_WHEN_OFF: u32 = 1 << 3;
+
+/// `sl::ReflexMode`.
+const REFLEX_LOW_LATENCY: u32 = 1;
+const REFLEX_LOW_LATENCY_WITH_BOOST: u32 = 2;
+
+/// `sl::PCLMarker`s the game sets, each for the frame of [`Dlss::begin_frame`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Marker {
+    SimulationStart = 0,
+    SimulationEnd = 1,
+    RenderSubmitStart = 2,
+    RenderSubmitEnd = 3,
+    PresentStart = 4,
+    PresentEnd = 5,
+}
 
 /// `sl::StructType`: a GUID.
 #[repr(C)]
@@ -148,6 +208,9 @@ const CONSTANTS: StructType = guid(0xdcd35ad7, 0x4e4a, 0x4bad, [0xa9, 0x0c, 0xe0
 const VULKAN_INFO: StructType = guid(0x0eed6fd5, 0x82cd, 0x43a9, [0xbd, 0xb5, 0x47, 0xa5, 0xba, 0x2f, 0x45, 0xd6]);
 const DLSS_OPTIONS: StructType = guid(0x6ac826e4, 0x4c61, 0x4101, [0xa9, 0x2d, 0x63, 0x8d, 0x42, 0x10, 0x57, 0xb8]);
 const DLSS_OPTIMAL_SETTINGS: StructType = guid(0xef1d0957, 0xfd58, 0x4df7, [0xb5, 0x04, 0x8b, 0x69, 0xd8, 0xaa, 0x6b, 0x76]);
+const DLSSG_OPTIONS: StructType = guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]);
+const DLSSG_STATE: StructType = guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]);
+const REFLEX_OPTIONS: StructType = guid(0xf03af81a, 0x6d0b, 0x4902, [0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34]);
 
 /// `sl::BaseStructure`, which every structure begins with.
 #[repr(C)]
@@ -426,6 +489,119 @@ struct DlssOptimalSettingsOut {
     settings: DlssOptimalSettings,
 }
 
+/// `sl::DLSSGOptions` (version 5).
+#[repr(C)]
+struct DlssgOptions {
+    base: Base,
+    mode: u32,
+    num_frames_to_generate: u32,
+    flags: u32,
+    dynamic_res_width: u32,
+    dynamic_res_height: u32,
+    num_back_buffers: u32,
+    mvec_depth_width: u32,
+    mvec_depth_height: u32,
+    color_width: u32,
+    color_height: u32,
+    color_buffer_format: u32,
+    mvec_buffer_format: u32,
+    depth_buffer_format: u32,
+    hud_less_buffer_format: u32,
+    ui_buffer_format: u32,
+    on_error_callback: *const c_void,
+    reserved15: u8,
+    queue_parallelism_mode: u32,
+    enable_user_interface_recomposition: u8,
+    dynamic_target_frame_rate: f32,
+}
+
+impl DlssgOptions {
+    /// `mode`, one picture generated before each of the game's, the rest as the header has it.
+    fn new(mode: u32) -> DlssgOptions {
+        DlssgOptions {
+            base: Base::new(DLSSG_OPTIONS, 5),
+            mode,
+            num_frames_to_generate: 1,
+            flags: RETAIN_RESOURCES_WHEN_OFF,
+            dynamic_res_width: 0,
+            dynamic_res_height: 0,
+            num_back_buffers: 0,
+            mvec_depth_width: 0,
+            mvec_depth_height: 0,
+            color_width: 0,
+            color_height: 0,
+            color_buffer_format: 0,
+            mvec_buffer_format: 0,
+            depth_buffer_format: 0,
+            hud_less_buffer_format: 0,
+            ui_buffer_format: 0,
+            on_error_callback: std::ptr::null(),
+            reserved15: INVALID,
+            queue_parallelism_mode: 0,
+            enable_user_interface_recomposition: FALSE,
+            dynamic_target_frame_rate: 0.0,
+        }
+    }
+}
+
+/// `sl::DLSSGState` (version 4).
+#[repr(C)]
+struct DlssgState {
+    base: Base,
+    estimated_vram_usage_in_bytes: u64,
+    status: u32,
+    min_width_or_height: u32,
+    num_frames_actually_presented: u32,
+    num_frames_to_generate_max: u32,
+    reserved4: u8,
+    is_vsync_support_available: u8,
+    inputs_processing_completion_fence: *mut c_void,
+    last_present_inputs_processing_completion_fence_value: u64,
+    is_dynamic_mfg_supported: u8,
+}
+
+/// Why DLSS-G cannot generate pictures, from the bits of its `sl::DLSSGStatus`.
+/// DLSS-G's status bits that last (the HDR picture's kind, the swapchain's picture not asked
+/// for); the others pass (the window too small, Reflex not seen yet, one frame's camera values).
+const LASTING: u32 = (1 << 2) | (1 << 4);
+
+/// What DLSS-G did with a frame (see [`Dlss::generation_state`]).
+pub(crate) struct Generated {
+    /// Pictures presented for it.
+    pub pictures: u32,
+    /// Why it made none, where that passes.
+    pub passing: Option<String>,
+}
+
+fn status_text(status: u32, min_size: u32) -> String {
+    let reasons: Vec<String> = [
+        (1 << 0, format!("the window is too small for it (at least {min_size} pixels each way)")),
+        (1 << 1, "it found no Reflex at work".into()),
+        (1 << 2, "it takes no HDR pictures of this kind".into()),
+        (1 << 3, "the camera's values it was given are not valid".into()),
+        (1 << 4, "the swapchain's picture was not asked for".into()),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| status & bit != 0)
+    .map(|(_, reason)| reason)
+    .collect();
+    match reasons.is_empty() {
+        true => format!("status {status:#x}"),
+        false => reasons.join(", "),
+    }
+}
+
+/// `sl::ReflexOptions` (version 1).
+#[repr(C)]
+struct ReflexOptions {
+    base: Base,
+    mode: u32,
+    frame_limit_us: u32,
+    use_markers_to_optimize: bool,
+    virtual_key: u16,
+    id_thread: u32,
+}
+
 type Init = unsafe extern "C" fn(preferences: *const Preferences, sdk_version: u64) -> i32;
 type Shutdown = unsafe extern "C" fn() -> i32;
 type IsFeatureSupported = unsafe extern "C" fn(feature: u32, adapter: *const AdapterInfo) -> i32;
@@ -441,6 +617,12 @@ type EvaluateFeature = unsafe extern "C" fn(feature: u32, frame: *const c_void, 
 type FreeResources = unsafe extern "C" fn(feature: u32, viewport: *const ViewportHandle) -> i32;
 type DlssGetOptimalSettings = unsafe extern "C" fn(options: *const DlssOptions, settings: *mut DlssOptimalSettingsOut) -> i32;
 type DlssSetOptions = unsafe extern "C" fn(viewport: *const ViewportHandle, options: *const DlssOptions) -> i32;
+type SetFeatureLoaded = unsafe extern "C" fn(feature: u32, loaded: bool) -> i32;
+type DlssgSetOptions = unsafe extern "C" fn(viewport: *const ViewportHandle, options: *const DlssgOptions) -> i32;
+type DlssgGetState = unsafe extern "C" fn(viewport: *const ViewportHandle, state: *mut DlssgState, options: *const DlssgOptions) -> i32;
+type ReflexSleep = unsafe extern "C" fn(frame: *const c_void) -> i32;
+type ReflexSetOptions = unsafe extern "C" fn(options: *const ReflexOptions) -> i32;
+type PclSetMarker = unsafe extern "C" fn(marker: u32, frame: *const c_void) -> i32;
 
 unsafe extern "C" fn log(kind: u32, message: *const c_char) {
     // Its information goes to its own log only; warnings and errors are said.
@@ -458,6 +640,29 @@ struct DlssFunctions {
     set_options: DlssSetOptions,
 }
 
+/// Frame generation's functions (DLSS-G's, Reflex's and PCL's), given once Streamline has the
+/// device.
+struct GenerationFunctions {
+    set_options: DlssgSetOptions,
+    get_state: DlssgGetState,
+    reflex_sleep: ReflexSleep,
+    reflex_options: ReflexSetOptions,
+    marker: PclSetMarker,
+}
+
+/// What became of frame generation, before the device is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Generation {
+    /// Not asked for at the start.
+    NotAsked,
+    /// Asked for, not yet looked into.
+    Asked,
+    /// Asked for, but not to be had here (said why): its plugins let go.
+    Unavailable,
+    /// To be had: its optical flow on the card's own queue of that family, or not (interop).
+    Wanted { optical_flow: Option<u32> },
+}
+
 /// Streamline, loaded and started (`slInit`), with DLSS asked for.
 pub(crate) struct Dlss {
     shutdown: Shutdown,
@@ -472,7 +677,22 @@ pub(crate) struct Dlss {
     evaluate: EvaluateFeature,
     free_resources: FreeResources,
     get_device_proc_addr: vk::PFN_vkGetDeviceProcAddr,
+    get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+    set_feature_loaded: Option<SetFeatureLoaded>,
+    /// Frame generation was given up before Streamline had the device: its plugins are let go
+    /// of once it has.
+    unload_pending: Cell<bool>,
     dlss: OnceCell<DlssFunctions>,
+    /// Frame generation: what became of it before the device was made, and its functions once
+    /// Streamline has the device.
+    generation: Cell<Generation>,
+    generating: OnceCell<GenerationFunctions>,
+    /// The frame's token from [`Dlss::begin_frame`] until it is presented (null between).
+    frame: Cell<*mut c_void>,
+    /// DLSS-G's mode as last set.
+    mode: Cell<u32>,
+    /// The card's optical flow, turned on in the device's features where DLSS-G has its queue.
+    optical_flow: Box<UnsafeCell<vk::PhysicalDeviceOpticalFlowFeaturesNV<'static>>>,
     /// Started and not yet shut down.
     running: Cell<bool>,
     /// What `slInit` was given to look for its plugins in (kept, should it keep the pointers).
@@ -484,8 +704,9 @@ pub(crate) struct Dlss {
 
 impl Dlss {
     /// Loads Streamline from `path` (its signature checked first) and starts it, with DLSS asked
-    /// for: before the Vulkan instance and device are made, as it must be.
-    pub(crate) fn load(path: &Path) -> Result<Dlss, String> {
+    /// for, and its frame generation with `generation`: before the Vulkan instance and device are
+    /// made, as it must be.
+    pub(crate) fn load(path: &Path, generation: bool) -> Result<Dlss, String> {
         verify_signature(path)?;
         let library = Library::open(path)?;
         let init: Init = unsafe { library.function(c"slInit")? };
@@ -505,7 +726,15 @@ impl Dlss {
                 evaluate: library.function(c"slEvaluateFeature")?,
                 free_resources: library.function(c"slFreeResources")?,
                 get_device_proc_addr: library.function(c"vkGetDeviceProcAddr")?,
+                get_instance_proc_addr: library.function(c"vkGetInstanceProcAddr")?,
+                set_feature_loaded: library.function(c"slSetFeatureLoaded").ok(),
+                unload_pending: Cell::new(false),
                 dlss: OnceCell::new(),
+                generation: Cell::new(if generation { Generation::Asked } else { Generation::NotAsked }),
+                generating: OnceCell::new(),
+                frame: Cell::new(std::ptr::null_mut()),
+                mode: Cell::new(DLSSG_OFF),
+                optical_flow: Box::new(UnsafeCell::new(vk::PhysicalDeviceOpticalFlowFeaturesNV::default())),
                 running: Cell::new(false),
                 _plugins: plugins,
                 _plugin_list: plugin_list,
@@ -526,8 +755,8 @@ impl Dlss {
             // Neither optional updates nor downloaded plugins (`eAllowOTA`,
             // `eLoadDownloadedPlugins` left out); the driver's updater runs whatever the flags.
             flags: DISABLE_CL_STATE_TRACKING | USE_MANUAL_HOOKING | USE_FRAME_BASED_RESOURCE_TAGGING,
-            features_to_load: FEATURES.as_ptr(),
-            num_features_to_load: FEATURES.len() as u32,
+            features_to_load: if generation { FEATURES_GENERATING.as_ptr() } else { FEATURES.as_ptr() },
+            num_features_to_load: if generation { FEATURES_GENERATING.len() } else { FEATURES.len() } as u32,
             application_id: 0,
             engine: ENGINE_CUSTOM,
             engine_version: ENGINE_VERSION.as_ptr(),
@@ -546,22 +775,140 @@ impl Dlss {
 
     /// What DLSS needs of Vulkan, as Streamline says.
     fn requirements(&self) -> Result<FeatureRequirements, String> {
+        self.requirements_of(FEATURE_DLSS)
+    }
+
+    /// What `feature` needs of Vulkan, as Streamline says.
+    fn requirements_of(&self, feature: u32) -> Result<FeatureRequirements, String> {
         let mut r: FeatureRequirements = unsafe { std::mem::zeroed() };
         r.base = Base::new(FEATURE_REQUIREMENTS, 2);
-        let code = unsafe { (self.requirements)(FEATURE_DLSS, &mut r) };
+        let code = unsafe { (self.requirements)(feature, &mut r) };
         if code != OK {
-            return Err(format!("DLSS did not load: {}", said(code)));
+            return Err(format!("{} did not load: {}", feature_name(feature), said(code)));
         }
         if r.flags & VULKAN_SUPPORTED == 0 {
-            return Err("this DLSS has no Vulkan path".into());
+            return Err(format!("this {} has no Vulkan path", feature_name(feature)));
         }
         Ok(r)
     }
 
-    /// The instance extensions DLSS needs, and the least Vulkan version.
+    /// Frame generation cannot be had, for `reason` (said): its plugins are let go of, so that
+    /// they hook nothing, once Streamline has the device (which it wants for that first).
+    fn give_up_generation(&self, reason: &str) {
+        eprintln!("[render] DLSS frame generation: {reason}: shown without it");
+        self.generation.set(Generation::Unavailable);
+        self.unload_pending.set(true);
+        if self.dlss.get().is_some() {
+            self.unload_given_up();
+        }
+    }
+
+    /// Lets go of frame generation's plugins, given up before, with the device Streamline's.
+    fn unload_given_up(&self) {
+        if !self.unload_pending.replace(false) {
+            return;
+        }
+        let Some(set_loaded) = self.set_feature_loaded else { return };
+        for feature in GENERATION {
+            let code = unsafe { set_loaded(feature, false) };
+            if code != OK {
+                eprintln!("[render] Streamline did not let go of {}: {}", feature_name(feature), said(code));
+            }
+        }
+    }
+
+    /// The instance extensions DLSS needs (and frame generation, where asked for), and the least
+    /// Vulkan version.
     pub(crate) fn instance_needs(&self) -> Result<(Vec<*const c_char>, u32), String> {
         let r = self.requirements()?;
-        Ok((unsafe { names_of(r.vk_instance_extensions, r.vk_num_instance_extensions) }, vk::API_VERSION_1_3))
+        let mut names = unsafe { names_of(r.vk_instance_extensions, r.vk_num_instance_extensions) };
+        if self.generation.get() == Generation::Asked {
+            match GENERATION.iter().map(|&f| self.requirements_of(f)).collect::<Result<Vec<_>, _>>() {
+                Ok(all) => {
+                    for r in all {
+                        names.extend(unsafe { names_of(r.vk_instance_extensions, r.vk_num_instance_extensions) });
+                    }
+                }
+                Err(e) => self.give_up_generation(&e),
+            }
+        }
+        Ok((names, vk::API_VERSION_1_3))
+    }
+
+    /// The queues frame generation asks for beside the game's, where it was asked for and can
+    /// be had on `physical` (whose queue families are `families`): looked into here, before the
+    /// device is made, with all it needs of the card (its extensions and features); where it
+    /// cannot, it is let go of (said why) and none are asked for.
+    pub(crate) fn queues_wanted(&self, instance: &ash::Instance, physical: vk::PhysicalDevice, families: &[vk::QueueFamilyProperties]) -> KitQueues {
+        if self.generation.get() != Generation::Asked {
+            return KitQueues::default();
+        }
+        match self.look_into_generation(instance, physical, families) {
+            Ok(queues) => queues,
+            Err(reason) => {
+                self.give_up_generation(&reason);
+                KitQueues::default()
+            }
+        }
+    }
+
+    fn look_into_generation(&self, instance: &ash::Instance, physical: vk::PhysicalDevice, families: &[vk::QueueFamilyProperties]) -> Result<KitQueues, String> {
+        let adapter = AdapterInfo {
+            base: Base::new(ADAPTER_INFO, 1),
+            device_luid: std::ptr::null_mut(),
+            device_luid_size: 0,
+            vk_physical_device: physical.as_raw() as *mut c_void,
+        };
+        let mut queues = KitQueues::default();
+        let mut optical_flow_queues = 0;
+        let exts = unsafe { instance.enumerate_device_extension_properties(physical) }.map_err(|e| format!("the card's extensions could not be listed ({e})"))?;
+        let has = |name: &CStr| exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name);
+        let mut has12 = vk::PhysicalDeviceVulkan12Features::default();
+        let mut has13 = vk::PhysicalDeviceVulkan13Features::default();
+        let mut has_flow = vk::PhysicalDeviceOpticalFlowFeaturesNV::default();
+        let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut has12).push_next(&mut has13);
+        if has(OPTICAL_FLOW) {
+            query = query.push_next(&mut has_flow);
+        }
+        unsafe { instance.get_physical_device_features2(physical, &mut query) };
+        for feature in GENERATION {
+            let code = unsafe { (self.is_supported)(feature, &adapter) };
+            if code != OK {
+                return Err(format!("{} cannot run on this graphics card: {}", feature_name(feature), said(code)));
+            }
+            let r = self.requirements_of(feature)?;
+            for name in unsafe { names_of(r.vk_device_extensions, r.vk_num_device_extensions) } {
+                let name = unsafe { CStr::from_ptr(name) };
+                if !has(name) {
+                    return Err(format!("{} needs the Vulkan extension {}, which this graphics card lacks", feature_name(feature), name.to_string_lossy()));
+                }
+            }
+            let lacking = |name: &String| feature12(&mut has12.clone(), name).is_none_or(|on| *on != vk::TRUE);
+            if let Some(name) = unsafe { texts_of(r.vk_features12, r.vk_num_features12) }.iter().find(|n| lacking(n)) {
+                return Err(format!("{} needs the Vulkan feature {name}, which this graphics card lacks", feature_name(feature)));
+            }
+            let lacking = |name: &String| feature13(&mut has13.clone(), name).is_none_or(|on| *on != vk::TRUE);
+            if let Some(name) = unsafe { texts_of(r.vk_features13, r.vk_num_features13) }.iter().find(|n| lacking(n)) {
+                return Err(format!("{} needs the Vulkan feature {name}, which this graphics card lacks", feature_name(feature)));
+            }
+            queues.graphics += r.vk_num_graphics_queues_required;
+            queues.compute += r.vk_num_compute_queues_required;
+            optical_flow_queues += r.vk_num_optical_flow_queues_required;
+        }
+        // The card's own optical flow, on the first queue of the first family that has it.
+        let flow_family = families.iter().position(|f| f.queue_flags.contains(vk::QueueFlags::OPTICAL_FLOW_NV));
+        let native = has_flow.optical_flow == vk::TRUE && has13.synchronization2 == vk::TRUE;
+        queues.optical_flow = match (flow_family, native, optical_flow_queues) {
+            (Some(f), true, 1..) => Some((f as u32, optical_flow_queues)),
+            _ => None,
+        };
+        self.generation.set(Generation::Wanted { optical_flow: queues.optical_flow.map(|(f, _)| f) });
+        Ok(queues)
+    }
+
+    /// Frame generation is to be had: its Reflex is Streamline's, in place of the game's own.
+    pub(crate) fn does_latency(&self) -> bool {
+        matches!(self.generation.get(), Generation::Wanted { .. })
     }
 
     /// The device extensions DLSS needs, if it runs on `physical`; `features` (a chain of feature
@@ -617,29 +964,68 @@ impl Dlss {
         }
         // DLSS makes private data slots without saying so.
         on13.private_data |= has13.private_data;
+        let mut names = unsafe { names_of(r.vk_device_extensions, r.vk_num_device_extensions) };
+        // Frame generation's, all of which the card has (looked into in `queues_wanted`).
+        if let Generation::Wanted { optical_flow } = self.generation.get() {
+            for feature in GENERATION {
+                let r = self.requirements_of(feature)?;
+                names.extend(unsafe { names_of(r.vk_device_extensions, r.vk_num_device_extensions) });
+                for name in unsafe { texts_of(r.vk_features12, r.vk_num_features12) } {
+                    if let Some(on) = feature12(on12, &name) {
+                        *on = vk::TRUE;
+                    }
+                }
+                for name in unsafe { texts_of(r.vk_features13, r.vk_num_features13) } {
+                    if let Some(on) = feature13(on13, &name) {
+                        *on = vk::TRUE;
+                    }
+                }
+            }
+            if optical_flow.is_some() {
+                // The card's optical flow, put in front of the chain (kept here, which the
+                // device outlives no use of: it is read as the device is made).
+                let flow = self.optical_flow.get();
+                unsafe {
+                    (*flow).optical_flow = vk::TRUE;
+                    (*flow).p_next = *features;
+                }
+                *features = flow.cast();
+                names.push(OPTICAL_FLOW.as_ptr());
+                on13.synchronization2 = vk::TRUE;
+            }
+        }
         // NGX lists both buffer device address extensions, which a device may not have together;
         // Vulkan 1.2's own feature (asked for above) stands for both.
-        let names = unsafe { names_of(r.vk_device_extensions, r.vk_num_device_extensions) };
         Ok(names.into_iter().filter(|&n| unsafe { CStr::from_ptr(n) } != c"VK_EXT_buffer_device_address").collect())
     }
 
-    /// Tells Streamline of the device made with what DLSS needs (its one queue, of `family`), and
-    /// takes DLSS's own functions, which it has from then on.
-    pub(crate) fn device_made(&self, instance: vk::Instance, physical: vk::PhysicalDevice, device: vk::Device, family: u32) -> Result<(), String> {
+    /// Tells Streamline of the device made with what DLSS needs (the game's one queue is of
+    /// `family`; frame generation's are at `places`, None where they could not be made), and
+    /// takes DLSS's own functions, and frame generation's, which it has from then on.
+    pub(crate) fn device_made(&self, instance: vk::Instance, physical: vk::PhysicalDevice, device: vk::Device, family: u32, places: Option<&KitQueuePlaces>) -> Result<(), String> {
+        if places.is_none() && self.does_latency() {
+            // (Its Reflex stays Streamline's: the device has none of the game's.)
+            self.give_up_generation("the graphics card has too few queues for it");
+        }
+        // Where queues of Streamline's own begin: after the game's (DLSS asks for none, checked
+        // in `device_needs`).
+        let places = places.copied().unwrap_or(KitQueuePlaces { graphics: (family, 1), compute: (family, 1), optical_flow: None });
+        let optical_flow = match self.generation.get() {
+            Generation::Wanted { optical_flow: Some(f) } if places.optical_flow == Some(f) => Some(f),
+            _ => None,
+        };
         let info = VulkanInfo {
             base: Base::new(VULKAN_INFO, 3),
             device,
             instance,
             physical_device: physical,
-            // Where queues of Streamline's own would begin: after the game's one. DLSS asks for
-            // none (checked in `device_needs`).
-            compute_queue_index: 1,
-            compute_queue_family: family,
-            graphics_queue_index: 1,
-            graphics_queue_family: family,
+            compute_queue_index: places.compute.1,
+            compute_queue_family: places.compute.0,
+            graphics_queue_index: places.graphics.1,
+            graphics_queue_family: places.graphics.0,
             optical_flow_queue_index: 0,
-            optical_flow_queue_family: 0,
-            use_native_optical_flow_mode: false,
+            optical_flow_queue_family: optical_flow.unwrap_or(0),
+            use_native_optical_flow_mode: optical_flow.is_some(),
             compute_queue_create_flags: 0,
             graphics_queue_create_flags: 0,
             optical_flow_queue_create_flags: 0,
@@ -665,6 +1051,167 @@ impl Dlss {
             }
         };
         let _ = self.dlss.set(functions);
+        self.unload_given_up();
+        if let Generation::Wanted { .. } = self.generation.get() {
+            match self.generation_functions() {
+                Ok(functions) => {
+                    let _ = self.generating.set(functions);
+                    let how = if optical_flow.is_some() { "the card's optical flow" } else { "optical flow in interop mode" };
+                    eprintln!("[render] DLSS frame generation is ready ({how})");
+                }
+                Err(e) => self.give_up_generation(&e),
+            }
+        }
+        Ok(())
+    }
+
+    /// DLSS-G's, Reflex's and PCL's functions, from Streamline once it has the device.
+    fn generation_functions(&self) -> Result<GenerationFunctions, String> {
+        let function = |feature: u32, name: &CStr| -> Result<*mut c_void, String> {
+            let mut f = std::ptr::null_mut();
+            let code = unsafe { (self.get_function)(feature, name.as_ptr(), &mut f) };
+            if code != OK || f.is_null() {
+                return Err(format!("{} has no {}: {}", feature_name(feature), name.to_string_lossy(), said(code)));
+            }
+            Ok(f)
+        };
+        let set_options = function(FEATURE_DLSS_G, c"slDLSSGSetOptions")?;
+        let get_state = function(FEATURE_DLSS_G, c"slDLSSGGetState")?;
+        let reflex_sleep = function(FEATURE_REFLEX, c"slReflexSleep")?;
+        let reflex_options = function(FEATURE_REFLEX, c"slReflexSetOptions")?;
+        let marker = function(FEATURE_PCL, c"slPCLSetMarker")?;
+        Ok(unsafe {
+            GenerationFunctions {
+                set_options: std::mem::transmute::<*mut c_void, DlssgSetOptions>(set_options),
+                get_state: std::mem::transmute::<*mut c_void, DlssgGetState>(get_state),
+                reflex_sleep: std::mem::transmute::<*mut c_void, ReflexSleep>(reflex_sleep),
+                reflex_options: std::mem::transmute::<*mut c_void, ReflexSetOptions>(reflex_options),
+                marker: std::mem::transmute::<*mut c_void, PclSetMarker>(marker),
+            }
+        })
+    }
+
+    /// Frame generation is at hand, with Streamline's Reflex (its functions were given).
+    pub(crate) fn generating(&self) -> bool {
+        self.generating.get().is_some()
+    }
+
+    /// Streamline's `vkGetInstanceProcAddr`, with frame generation at hand: the window's surface
+    /// is made through it, so that DLSS-G knows the window.
+    pub(crate) fn surface_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
+        self.generating().then_some(self.get_instance_proc_addr)
+    }
+
+    /// Lets go of DLSS-G for good (its swapchain could not be made): the next swapchain is made
+    /// without its hooks. Streamline's Reflex stays.
+    pub(crate) fn unload_generation(&self) {
+        if let Some(set_loaded) = self.set_feature_loaded {
+            let code = unsafe { set_loaded(FEATURE_DLSS_G, false) };
+            if code != OK {
+                eprintln!("[render] Streamline did not let go of DLSS frame generation: {}", said(code));
+            }
+        }
+    }
+
+    /// Starts a frame to be presented, with frame generation: its token from Streamline (which
+    /// what is said of the frame is said with, up to its present) and Reflex's wait until it
+    /// should start, so that none waits in a queue. Nothing without frame generation.
+    pub(crate) fn begin_frame(&self) {
+        let Some(f) = self.generating.get() else { return };
+        let mut token = std::ptr::null_mut();
+        // Streamline counts the frames itself.
+        if unsafe { (self.new_frame)(&mut token, std::ptr::null()) } != OK {
+            token = std::ptr::null_mut();
+        }
+        self.frame.set(token);
+        if !token.is_null() {
+            unsafe { (f.reflex_sleep)(token) };
+        }
+    }
+
+    /// Tells Reflex where in the frame of [`Dlss::begin_frame`] the game is; at its present's
+    /// end, that frame is over.
+    pub(crate) fn mark(&self, marker: Marker) {
+        let (Some(f), token) = (self.generating.get(), self.frame.get()) else { return };
+        if !token.is_null() {
+            unsafe { (f.marker)(marker as u32, token) };
+        }
+        if marker == Marker::PresentEnd {
+            self.frame.set(std::ptr::null_mut());
+        }
+    }
+
+    /// Reflex Low Latency, `boost`ed or not: always on with frame generation, which needs it.
+    pub(crate) fn set_reflex(&self, boost: bool) {
+        let Some(f) = self.generating.get() else { return };
+        let options = ReflexOptions {
+            base: Base::new(REFLEX_OPTIONS, 1),
+            mode: if boost { REFLEX_LOW_LATENCY_WITH_BOOST } else { REFLEX_LOW_LATENCY },
+            frame_limit_us: 0,
+            use_markers_to_optimize: false,
+            virtual_key: 0,
+            id_thread: 0,
+        };
+        let code = unsafe { (f.reflex_options)(&options) };
+        if code != OK {
+            eprintln!("[render] Streamline's Reflex could not be set: {}", said(code));
+        }
+    }
+
+    /// Sets DLSS-G to generate a picture before the one about to be presented (`on`) or not,
+    /// from that present on, where it was not set so already.
+    pub(crate) fn set_generation(&self, on: bool) -> Result<(), String> {
+        let Some(f) = self.generating.get() else { return Ok(()) };
+        let mode = if on { DLSSG_ON } else { DLSSG_OFF };
+        if self.mode.get() == mode {
+            return Ok(());
+        }
+        let code = unsafe { (f.set_options)(&ViewportHandle::new(0), &DlssgOptions::new(mode)) };
+        if code != OK {
+            return Err(format!("DLSS frame generation could not be turned {}: {}", if on { "on" } else { "off" }, said(code)));
+        }
+        self.mode.set(mode);
+        Ok(())
+    }
+
+    /// The pictures DLSS-G presented since it was last asked (two a frame where it made one
+    /// before each), and why it made none where that passes (see [`Generated`]); or why it
+    /// cannot generate them at all (its state unknown, the HDR picture's kind, the swapchain).
+    pub(crate) fn generation_state(&self) -> Result<Generated, String> {
+        let Some(f) = self.generating.get() else { return Ok(Generated { pictures: 1, passing: None }) };
+        let mut state: DlssgState = unsafe { std::mem::zeroed() };
+        state.base = Base::new(DLSSG_STATE, 4);
+        let code = unsafe { (f.get_state)(&ViewportHandle::new(0), &mut state, std::ptr::null()) };
+        if code != OK {
+            return Err(format!("DLSS frame generation's state is unknown: {}", said(code)));
+        }
+        if state.status & LASTING != 0 {
+            return Err(status_text(state.status, state.min_width_or_height));
+        }
+        let passing = (state.status != 0).then(|| status_text(state.status, state.min_width_or_height));
+        Ok(Generated { pictures: state.num_frames_actually_presented, passing })
+    }
+
+    /// Tags the part of the swapchain's picture the game's picture is shown at (`rect`: left,
+    /// top, width, height) for the frame of [`Dlss::begin_frame`], recorded into `cmd`: DLSS-G
+    /// generates only there, from the depth and motion vectors DLSS was given for it.
+    pub(crate) fn tag_shown(&self, cmd: vk::CommandBuffer, rect: (i32, i32, i32, i32)) -> Result<(), String> {
+        let token = self.frame.get();
+        if token.is_null() {
+            return Err("no frame begun for DLSS frame generation".into());
+        }
+        let (left, top, width, height) = rect;
+        let tag = ResourceTag {
+            base: Base::new(RESOURCE_TAG, 1),
+            resource: std::ptr::null(),
+            kind: BACKBUFFER,
+            lifecycle: ONLY_VALID_NOW,
+            extent: Extent { top: top.max(0) as u32, left: left.max(0) as u32, width: width.max(0) as u32, height: height.max(0) as u32 },
+        };
+        let code = unsafe { (self.set_tags)(token, &ViewportHandle::new(0), &tag, 1, cmd.as_raw() as *mut c_void) };
+        if code != OK {
+            return Err(format!("Streamline did not take where the picture is shown: {}", said(code)));
+        }
         Ok(())
     }
 
@@ -740,11 +1287,14 @@ impl Dlss {
     /// the output in `GENERAL`, and left so (Streamline moves them to what DLSS wants and back).
     pub(crate) fn evaluate(&self, context: &Context, cmd: vk::CommandBuffer, frame: &Frame) -> Result<(), String> {
         let Some((input, output)) = context.ready else { return Err("DLSS is not readied".into()) };
-        let mut token = std::ptr::null_mut();
-        // Streamline counts the frames itself.
-        let code = unsafe { (self.new_frame)(&mut token, std::ptr::null()) };
-        if code != OK || token.is_null() {
-            return Err(format!("no frame from Streamline: {}", said(code)));
+        // The frame begun for frame generation's present, or one of its own (Streamline counts
+        // the frames itself).
+        let mut token = self.frame.get();
+        if token.is_null() {
+            let code = unsafe { (self.new_frame)(&mut token, std::ptr::null()) };
+            if code != OK || token.is_null() {
+                return Err(format!("no frame from Streamline: {}", said(code)));
+            }
         }
         let viewport = ViewportHandle::new(context.viewport);
         let constants = constants(frame, input);
@@ -763,13 +1313,20 @@ impl Dlss {
         if let Some(exposure) = &frame.exposure {
             resources.push((exposure.resource(read), EXPOSURE, Extent::of(vk::Extent2D { width: 1, height: 1 })));
         }
+        // With frame generation, DLSS-G reads the depth and motion vectors again as the picture
+        // is presented, when they are no longer as tagged (moved on to be copied from, and drawn
+        // over by a later frame): Streamline copies them now.
+        let lifecycle = |kind: u32| match (self.generating(), kind) {
+            (true, DEPTH | MOTION_VECTORS) => ONLY_VALID_NOW,
+            _ => VALID_UNTIL_PRESENT,
+        };
         let tags: Vec<ResourceTag> = resources
             .iter()
             .map(|(resource, kind, extent)| ResourceTag {
                 base: Base::new(RESOURCE_TAG, 1),
                 resource,
                 kind: *kind,
-                lifecycle: VALID_UNTIL_PRESENT,
+                lifecycle: lifecycle(*kind),
                 extent: *extent,
             })
             .collect();
@@ -1421,6 +1978,31 @@ mod tests {
         assert_eq!(offset_of!(DlssOptions, use_auto_exposure), 84);
         assert_eq!(size_of::<DlssOptions>(), 88);
         assert_eq!(size_of::<DlssOptimalSettingsOut>(), 64);
+        assert_eq!(offset_of!(DlssgOptions, mode), 32);
+        assert_eq!(offset_of!(DlssgOptions, ui_buffer_format), 88);
+        assert_eq!(offset_of!(DlssgOptions, on_error_callback), 96);
+        assert_eq!(offset_of!(DlssgOptions, reserved15), 104);
+        assert_eq!(offset_of!(DlssgOptions, queue_parallelism_mode), 108);
+        assert_eq!(offset_of!(DlssgOptions, enable_user_interface_recomposition), 112);
+        assert_eq!(offset_of!(DlssgOptions, dynamic_target_frame_rate), 116);
+        assert_eq!(size_of::<DlssgOptions>(), 120);
+        assert_eq!(offset_of!(DlssgState, status), 40);
+        assert_eq!(offset_of!(DlssgState, num_frames_actually_presented), 48);
+        assert_eq!(offset_of!(DlssgState, is_vsync_support_available), 57);
+        assert_eq!(offset_of!(DlssgState, inputs_processing_completion_fence), 64);
+        assert_eq!(offset_of!(DlssgState, is_dynamic_mfg_supported), 80);
+        assert_eq!(size_of::<DlssgState>(), 88);
+        assert_eq!(offset_of!(ReflexOptions, use_markers_to_optimize), 40);
+        assert_eq!(offset_of!(ReflexOptions, virtual_key), 42);
+        assert_eq!(offset_of!(ReflexOptions, id_thread), 44);
+        assert_eq!(size_of::<ReflexOptions>(), 48);
+    }
+
+    #[test]
+    fn frame_generations_status_is_said_bit_by_bit() {
+        assert_eq!(status_text(1, 480), "the window is too small for it (at least 480 pixels each way)");
+        assert_eq!(status_text(2 | 8, 0), "it found no Reflex at work, the camera's values it was given are not valid");
+        assert_eq!(status_text(1 << 5, 0), "status 0x20");
     }
 
     #[test]

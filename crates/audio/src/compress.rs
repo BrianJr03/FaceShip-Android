@@ -11,27 +11,27 @@
 //! fast-forward makes no click either (the first grain carries straight on from what was
 //! playing, and what follows the last one is faded in over its end).
 
-use crate::resample::Frame;
 
 /// A grain's length and the length of the fade between two grains, in seconds.
 const GRAIN_SECONDS: f64 = 0.040;
 const FADE_SECONDS: f64 = 0.008;
 
+/// Over frames of `N` channels (two by default).
 #[derive(Default)]
-pub(crate) struct Compress {
+pub(crate) struct Compress<const N: usize = 2> {
     /// How many times its own speed the game runs at: 1 (or 0) passes everything through.
     speed: u32,
     /// Where in the present stretch the next input frame is.
     at: usize,
     /// The end of the last grain, not played yet: it fades out under what is played next.
-    tail: Vec<Frame>,
+    tail: Vec<[f32; N]>,
     /// How much of `tail` has been played.
     faded: usize,
     /// The end of the grain being taken in.
-    next_tail: Vec<Frame>,
+    next_tail: Vec<[f32; N]>,
 }
 
-impl Compress {
+impl<const N: usize> Compress<N> {
     /// The grain and the fade, in frames at `rate`.
     fn lengths(rate: u32) -> (usize, usize) {
         let fade = ((rate as f64 * FADE_SECONDS) as usize).max(1);
@@ -45,7 +45,7 @@ impl Compress {
     /// Fast-forwarded, what is played comes in bursts of this many frames (a grain less its
     /// fade), with as long again until the next.
     pub fn burst(rate: u32) -> usize {
-        let (grain, fade) = Compress::lengths(rate);
+        let (grain, fade) = Self::lengths(rate);
         grain - fade
     }
 
@@ -74,12 +74,12 @@ impl Compress {
     }
 
     /// Takes `input`, at `rate` frames a second, and gives what of it is played to `out`.
-    pub fn process(&mut self, input: impl Iterator<Item = Frame>, rate: u32, out: &mut impl Extend<Frame>) {
+    pub fn process(&mut self, input: impl Iterator<Item = [f32; N]>, rate: u32, out: &mut impl Extend<[f32; N]>) {
         if self.speed <= 1 && self.faded >= self.tail.len() {
             out.extend(input);
             return;
         }
-        let (grain, fade) = Compress::lengths(rate);
+        let (grain, fade) = Self::lengths(rate);
         let body = grain - fade;
         for frame in input {
             if self.speed <= 1 {
@@ -104,7 +104,7 @@ impl Compress {
     }
 
     /// `frame` as it is played: with the last grain's end fading out under it, while there is some.
-    fn play(&mut self, frame: Frame) -> Frame {
+    fn play(&mut self, frame: [f32; N]) -> [f32; N] {
         let Some(&old) = self.tail.get(self.faded) else { return frame };
         self.faded += 1;
         let w = self.faded as f32 / (self.tail.len() + 1) as f32;
@@ -112,13 +112,14 @@ impl Compress {
             self.tail.clear();
             self.faded = 0;
         }
-        [old[0] * (1.0 - w) + frame[0] * w, old[1] * (1.0 - w) + frame[1] * w]
+        std::array::from_fn(|ch| old[ch] * (1.0 - w) + frame[ch] * w)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resample::Frame;
 
     const RATE: u32 = 32_000;
 
@@ -150,7 +151,7 @@ mod tests {
 
     #[test]
     fn fast_forwarded_as_much_comes_out_as_the_time_that_passes() {
-        let (grain, fade) = Compress::lengths(RATE);
+        let (grain, fade) = <Compress>::lengths(RATE);
         assert_eq!((grain, fade), (1280, 256));
         for speed in [2u32, 3, 4, 8] {
             let mut compress = Compress::default();

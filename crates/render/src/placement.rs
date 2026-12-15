@@ -191,6 +191,18 @@ pub fn enter_fullscreen(monitor: &Monitor, display: &DisplaySettings) -> Option<
     area_now(monitor)
 }
 
+/// For a game started fullscreen, its monitor or mode changed in the settings menu: switches
+/// `monitor` to the settings' mode, the desktop's mode going back first on the monitor left
+/// (see [`enter_fullscreen`]). `None` if the monitor would not take the mode; on the same
+/// monitor, the mode before stays then.
+pub fn switch_fullscreen(monitor: &Monitor, display: &DisplaySettings) -> Option<RECT> {
+    let moved = FULLSCREEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(on, ..)| name(&on.device) != name(&monitor.device));
+    if moved {
+        leave_fullscreen();
+    }
+    enter_fullscreen(monitor, display)
+}
+
 /// While fullscreen: the desktop's mode back when the game goes to the background (`false`),
 /// fullscreen's mode again when it returns (`true`). Returns the monitor's area when fullscreen
 /// is back in effect, for the window to cover.

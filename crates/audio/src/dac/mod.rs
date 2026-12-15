@@ -14,12 +14,15 @@
 //!   answers with "continue".
 
 mod decode;
+mod prologic;
+mod rear;
 mod renderer;
 mod vpb;
 
 pub use decode::{decode_afc, pcm8, pcm16};
 use renderer::Renderer;
-pub use renderer::{FRAME, Notice};
+pub use rear::RearMatch;
+pub use renderer::{FRAME, Notice, RearSample, Surround};
 use sb4_runtime::Mem;
 
 /// Mails from the program to the game.
@@ -125,6 +128,17 @@ impl Dac {
     pub fn start(&mut self, out: &mut Vec<Mail>) {
         out.push((DSP_INIT, true));
         out.push((0xF355_1111, false));
+    }
+
+    /// What becomes of the back buffers the game mixes into with the console set to surround.
+    pub fn set_surround(&mut self, surround: Surround) {
+        self.renderer.set_surround(surround);
+    }
+
+    /// With [`Surround::Rear`]: the samples rendered since the last call (front left and right as
+    /// written to the outputs, back left and right), oldest first.
+    pub fn take_rear(&mut self) -> Vec<RearSample> {
+        self.renderer.take_rear()
     }
 
     /// Notable events since the last call, each worded for a log line.

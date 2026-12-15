@@ -196,17 +196,22 @@ mod tests {
         let settings = Settings::from_toml("version = 2\n").unwrap();
         assert_eq!(settings.play.fast_forward_speed, 4);
         assert_eq!(settings.input.fast_forward_key, Bound(Some(crate::InputBind::Key(crate::Key::Backquote))));
-        assert_eq!(settings.input.fast_forward_button, Bound(None));
-        // The default key is no action's, in either keyboard column.
+        let left_stick = crate::GamepadBind::Button(crate::PadButton::LeftThumb);
+        assert_eq!(settings.input.fast_forward_button, Bound(Some(left_stick)));
+        // The default key and button are no action's, in either column.
         assert_eq!(settings.input.keyboard.user_of(crate::InputBind::Key(crate::Key::Backquote)), None);
+        assert_eq!(settings.input.gamepad.user_of(left_stick), None);
         // Written as bindings are: a name, or nothing.
         let text = settings.to_toml().unwrap();
-        assert!(text.contains("fast_forward_key = \"Backquote\"") && text.contains("fast_forward_button = \"\""), "{text}");
-        let changed = text.replace("fast_forward_key = \"Backquote\"", "fast_forward_key = \"Mouse:Extra1\"").replace("fast_forward_button = \"\"", "fast_forward_button = \"Button:Mode\"");
+        assert!(text.contains("fast_forward_key = \"Backquote\"") && text.contains("fast_forward_button = \"Button:LeftThumb\""), "{text}");
+        let changed = text.replace("fast_forward_key = \"Backquote\"", "fast_forward_key = \"Mouse:Extra1\"").replace("fast_forward_button = \"Button:LeftThumb\"", "fast_forward_button = \"Button:Mode\"");
         let read = Settings::from_toml(&changed).unwrap();
         assert_eq!(read.input.fast_forward_key, Bound(Some(crate::InputBind::Mouse(crate::MouseButton::Extra1))));
         assert_eq!(read.input.fast_forward_button, Bound(Some(crate::GamepadBind::Button(crate::PadButton::Mode))));
         assert_eq!(Settings::from_toml(&read.to_toml().unwrap()).unwrap(), read);
+        // A file from when the gamepad had none keeps it unbound: a cleared button is written so.
+        let before = Settings::from_toml("version = 2\n[input]\nfast_forward_button = \"\"\n").unwrap();
+        assert_eq!(before.input.fast_forward_button, Bound(None));
         // A file from before fast-forward whose player had the default key do something:
         // the action keeps it, and fast-forward starts unbound.
         let taken = Settings::from_toml("version = 2\n[input.keyboard]\nc = \"Backquote\"\n").unwrap();

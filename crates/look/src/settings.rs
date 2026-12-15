@@ -20,7 +20,7 @@ use sb4_settings::{
     Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_GLOW,
     HDR_HIGHLIGHTS, HDR_MIDPOINT, HDR_PAPER_WHITE, HDR_PEAK, HDR_SATURATION, HdrSignal, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
     NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, Settings, Slot,
-    TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode,
+    TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode, FrameGeneration, Speakers,
 };
 
 /// Height of the launcher window's title strip at scale 1. The game's settings menu leaves
@@ -255,6 +255,10 @@ pub struct Kits {
     pub xess: bool,
     /// NVIDIA DLSS's kit (NVIDIA Streamline) was fetched, and there is an NVIDIA card to run it.
     pub dlss: bool,
+    /// AMD FSR 3 frame generation's program came with its kit.
+    pub fsr_frame_generation: bool,
+    /// NVIDIA DLSS frame generation's came with its kit, and there is an NVIDIA card to run it.
+    pub dlss_frame_generation: bool,
 }
 
 /// Under the Upscaler row while DLSS is chosen and can run: what NVIDIA Streamline does that
@@ -268,6 +272,15 @@ impl Kits {
         (upscaler == Upscaler::Dlss && self.offers(upscaler)).then_some(DLSS_UPDATER_NOTE)
     }
 
+    /// Whether `generation` can be offered (Off always can).
+    pub fn offers_frame_generation(&self, generation: FrameGeneration) -> bool {
+        match generation {
+            FrameGeneration::Off => true,
+            FrameGeneration::Fsr => self.fsr_frame_generation,
+            FrameGeneration::Dlss => self.dlss_frame_generation,
+        }
+    }
+
     /// Whether `upscaler` can be offered (Off always can).
     pub fn offers(&self, upscaler: Upscaler) -> bool {
         match upscaler {
@@ -276,6 +289,31 @@ impl Kits {
             Upscaler::Xess => self.xess,
             Upscaler::Dlss => self.dlss,
         }
+    }
+}
+
+/// The note under the Frame generation row: why it is not at work, or what it does.
+pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &Kits) -> &'static str {
+    let generation = graphics.frame_generation;
+    if generation != FrameGeneration::Off && !kits.offers_frame_generation(generation) {
+        match generation {
+            // (The kit is offered only where there is an NVIDIA card too.)
+            FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build` fetches it) and an NVIDIA RTX card: shown without it.",
+            _ => "Its kit was not fetched (`sb4 build` fetches it): shown without it.",
+        }
+    } else if generation != FrameGeneration::Off && !kits.offers(graphics.upscaler) {
+        "The upscaler's kit is not there, so neither is frame generation: shown without it."
+    } else if graphics.upscaler == Upscaler::Off {
+        "Needs an upscaler: it makes its pictures from what the upscaler is given."
+    } else if !generation.works_with(graphics.upscaler) {
+        match generation {
+            FrameGeneration::Dlss => "DLSS frame generation works with the DLSS upscaler: shown without it.",
+            _ => "FSR frame generation works with the FSR or XeSS upscaler: shown without it.",
+        }
+    } else if generation == FrameGeneration::Dlss {
+        "Makes a picture between each two the game draws, so the screen shows twice as many (NVIDIA RTX 40 cards and newer). Frame interpolation is off with it, and Reflex on."
+    } else {
+        "Makes a picture between each two the game draws, so the screen shows twice as many. Frame interpolation is off with it."
     }
 }
 
@@ -782,6 +820,8 @@ impl Pages<'_> {
             rows.right = full_right - preview_width - 26.0 * s;
         }
         rows.label_share = 0.34;
+        let fitted = rows.fitted;
+        rows.fit_width(fitted);
         let top = rows.y;
 
         rows.heading(ui, cx, "Window");
@@ -837,14 +877,8 @@ impl Pages<'_> {
                     display.refresh_rate = 0;
                 }
             }
+            // (In the game the monitor, the resolution and the refresh rate change at once.)
             let chosen = self::monitor_index(&self.settings.display, host.monitors);
-            host.next_start(
-                ui,
-                cx,
-                rows,
-                |r| self::monitor_index(&r.display, host.monitors) != chosen,
-                "The monitor changes the next time the game starts.",
-            );
 
             let monitor = host.monitors[chosen].clone();
             let resolutions = monitor.resolutions();
@@ -852,12 +886,11 @@ impl Pages<'_> {
             let control = rows.labeled(ui, cx, "Resolution", true);
             let keys = rows.keys();
             let name = |w: u32, h: u32| -> String {
-                let desktop = if (w, h) == (monitor.current.width, monitor.current.height) {
-                    "  (desktop)"
+                if (w, h) == (monitor.current.width, monitor.current.height) {
+                    format!("{w} x {h}  (desktop)")
                 } else {
-                    ""
-                };
-                format!("{w} x {h}{desktop}")
+                    format!("{w} x {h}")
+                }
             };
             let items: Vec<String> = resolutions.iter().map(|&(w, h)| name(w, h)).collect();
             let selected = resolutions.iter().position(|r| *r == (width, height));
@@ -879,14 +912,6 @@ impl Pages<'_> {
                     display.refresh_rate = 0;
                 }
             }
-            let now = &self.settings.display;
-            host.next_start(
-                ui,
-                cx,
-                rows,
-                |r| (r.display.width, r.display.height) != (now.width, now.height),
-                "The resolution changes the next time the game starts.",
-            );
 
             // A window can be any size: the list above has the screen's own modes.
             let windowed = self.settings.display.window_mode == WindowMode::Windowed;
@@ -930,14 +955,6 @@ impl Pages<'_> {
             ) {
                 self.settings.display.refresh_rate = if i == 0 { 0 } else { rates[i - 1] };
             }
-            let now = &self.settings.display;
-            host.next_start(
-                ui,
-                cx,
-                rows,
-                |r| r.display.refresh_rate != now.refresh_rate,
-                "The refresh rate changes the next time the game starts.",
-            );
         }
 
         rows.space(4.0);
@@ -1390,6 +1407,22 @@ impl Pages<'_> {
             // Its quality changes at once in the game; the upscaler itself, at the next start.
             let upscaler = graphics.upscaler;
             host.next_start(ui, cx, rows, |r| r.graphics.upscaler != upscaler, "The upscaler changes the next time the game starts.");
+
+            // Frame generation, where a kit came with it (and the one chosen, to put it back
+            // to Off): with an upscaler it goes with, as it uses what the upscaler is given.
+            let generations: Vec<FrameGeneration> =
+                FrameGeneration::ALL.into_iter().filter(|g| host.kits.offers_frame_generation(*g) || *g == graphics.frame_generation).collect();
+            if generations.len() > 1 {
+                let graphics = &mut self.settings.graphics;
+                let labels: Vec<&str> = generations.iter().map(|g| g.label()).collect();
+                let current = generations.iter().position(|g| *g == graphics.frame_generation);
+                if let Some(i) = page::choice_row(ui, cx, rows, "Frame generation", "frame_generation", &labels, current, upscaling) {
+                    graphics.frame_generation = generations[i];
+                }
+                rows.note(ui, cx, frame_generation_note(graphics, &host.kits), color::FAINT);
+                let generation = graphics.frame_generation;
+                host.next_start(ui, cx, rows, |r| r.graphics.frame_generation != generation, "Frame generation changes the next time the game starts.");
+            }
         }
         let graphics = &self.settings.graphics;
         let upscaling = upscaling && host.kits.offers(graphics.upscaler);
@@ -1504,13 +1537,15 @@ impl Pages<'_> {
             (true, false) => "The game's own textures, as the console shows them.",
         };
         rows.note(ui, cx, hd_note, color::FAINT);
+        // A game started with them switches them off and on again at once; one started
+        // without them reads the pack the next time it starts.
         let hd = graphics.hd_textures;
         host.next_start(
             ui,
             cx,
             rows,
-            |r| r.graphics.hd_textures != hd,
-            "HD textures change the next time the game starts.",
+            |r| hd && !r.graphics.hd_textures,
+            "HD textures come on the next time the game starts.",
         );
         self.texture_pack_rows(ui, cx, rows, host);
         // The graphics card: the fastest kind by itself, or one chosen by name.
@@ -1699,6 +1734,17 @@ impl Pages<'_> {
             &status,
         );
 
+        // The console's sound setting, which the game reads as it starts.
+        let choices = Speakers::ALL;
+        let labels: Vec<&str> = choices.iter().map(|c| c.label()).collect();
+        let current = choices.iter().position(|c| *c == self.settings.audio.speakers);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Speakers", "speakers", &labels, current, true) {
+            self.settings.audio.speakers = choices[i];
+        }
+        rows.note(ui, cx, self.settings.audio.speakers.note(), color::FAINT);
+        let now = &self.settings.audio;
+        host.next_start(ui, cx, rows, |r| r.audio.speakers != now.speakers, "The speakers change the next time the game starts.");
+
         rows.space(8.0);
         rows.heading(ui, cx, "Launcher");
         let mut on = !self.settings.launcher.mute_music;
@@ -1782,6 +1828,7 @@ impl Pages<'_> {
             CoStar::Off => "A second player points at the screen and helps Mario: holds enemies still, grabs coins, shoots Star Bits.",
             CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick, or with I, J, K and L.",
             CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
+            CoStar::Headset => "The second player wears the headset: the right controller points, its lower button holds and grabs, its trigger shoots, its upper button or a swing spins. Player 1 plays on the computer's screen.",
         };
         rows.note(ui, cx, note, color::DIM);
         rows.space(8.0);
@@ -1877,7 +1924,7 @@ impl Pages<'_> {
         rows.note(
             ui,
             cx,
-            "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts.",
+            "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
             color::DIM,
         );
 
@@ -2024,6 +2071,7 @@ impl Pages<'_> {
             ("gamepad", missing(&|a| input.gamepad.shown(a).is_none())),
         ] {
             if !names.is_empty() {
+                let names: Vec<_> = names.iter().map(|name| cx.theme.say(name)).collect();
                 rows.note(ui, cx, &format!("Nothing on the {device} does: {}", names.join(", ")), color::WARN);
             }
         }
@@ -2363,6 +2411,7 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
             let area = Rect::from_min_max(pos2(inner.left(), y + 10.0 * s), pos2(inner.right() - patch_width - 28.0 * s, y + block));
             let patch = Rect::from_min_max(pos2(inner.right() - patch_width, y + 6.0 * s), pos2(inner.right(), y + block - 10.0 * s));
             let mut rows = rows_in(area, i, 1);
+            rows.fit_labels(cx, &["Max brightness", "Paper white", "Midpoint"]);
             let mut which = [false; 5];
             which[i] = true;
             hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, which);
@@ -2664,6 +2713,30 @@ mod tests {
         assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
     }
 
+    /// The Frame generation row says why it is not at work, and what it does when it is.
+    #[test]
+    fn the_frame_generation_note_says_why_it_is_not_at_work() {
+        let kits = Kits { fsr: true, xess: true, dlss: true, fsr_frame_generation: true, ..Kits::default() };
+        let mut graphics = sb4_settings::GraphicsSettings { frame_generation: FrameGeneration::Fsr, ..Default::default() };
+        assert!(frame_generation_note(&graphics, &kits).starts_with("Needs an upscaler"));
+        for upscaler in [Upscaler::Fsr, Upscaler::Xess] {
+            graphics.upscaler = upscaler;
+            assert!(frame_generation_note(&graphics, &kits).starts_with("Makes a picture"), "{upscaler:?}");
+        }
+        // The upscaler's own kit missing: no upscaler, so no frame generation either.
+        let no_xess = Kits { xess: false, ..kits };
+        assert!(frame_generation_note(&graphics, &no_xess).starts_with("The upscaler's kit is not there"));
+        graphics.upscaler = Upscaler::Dlss;
+        assert!(frame_generation_note(&graphics, &kits).starts_with("FSR frame generation works with"));
+        // DLSS's kit is offered only with an NVIDIA card: the note does not blame the kit alone.
+        graphics.frame_generation = FrameGeneration::Dlss;
+        assert!(frame_generation_note(&graphics, &kits).starts_with("Needs NVIDIA's kit"));
+        assert!(kits.offers_frame_generation(FrameGeneration::Off) && !kits.offers_frame_generation(FrameGeneration::Dlss));
+        graphics.frame_generation = FrameGeneration::Fsr;
+        let no_fsr = Kits { fsr_frame_generation: false, ..kits };
+        assert!(frame_generation_note(&graphics, &no_fsr).starts_with("Its kit was not fetched"));
+    }
+
     #[test]
     fn layout_keeps_menu_left_of_panel_at_every_size() {
         for (w, h) in [(960.0, 562.0), (1280.0, 762.0), (3440.0, 1402.0)] {
@@ -2828,11 +2901,13 @@ mod tests {
         // The gamepad's: a button an action has is refused, a free one taken.
         let south = GamepadBind::Button(PadButton::South);
         let free = PadButton::ALL.iter().copied().map(GamepadBind::Button).find(|b| input.gamepad.user_of(*b).is_none()).expect("a button no action has");
+        let left_stick = Some(GamepadBind::Button(PadButton::LeftThumb));
+        assert_eq!(input.fast_forward_button.0, left_stick, "the left stick's click to start with");
         let mut capture = fast(CaptureKind::Gamepad, 1.0);
         update_capture(&mut capture, &mut input, &mut toast, 1.1, &[], &mut pads);
         pads.0 = Some(south);
         update_capture(&mut capture, &mut input, &mut toast, 1.2, &[], &mut pads);
-        assert!(capture.is_some() && input.fast_forward_button.0.is_none());
+        assert!(capture.is_some() && input.fast_forward_button.0 == left_stick, "refused: the button stays as it was");
         pads.0 = Some(free);
         update_capture(&mut capture, &mut input, &mut toast, 1.3, &[], &mut pads);
         assert!(capture.is_none());

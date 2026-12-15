@@ -150,6 +150,7 @@ fn parse_options() -> Result<Options, String> {
             reflex: sb4_settings::Reflex::Off,
             upscaler: sb4_settings::Upscaler::Off,
             upscale_quality: sb4_settings::UpscaleQuality::Quality,
+            frame_generation: sb4_settings::FrameGeneration::Off,
             kits: None,
             // HDR, 10-bit colour and their settings are the display settings': the window
             // takes them from there once it knows its screen.
@@ -851,6 +852,10 @@ struct MenuHost {
     from_launcher: Option<u32>,
     /// Where dumped textures go (see `Settings::texture_dump_dir`).
     dump_folder: PathBuf,
+    /// The HD pack's keys, when the game started with the pack: it is switched off and on
+    /// again at once. (Started without it, the renderer has no reader for its copies, and the
+    /// pack comes on at the next start.)
+    hd_keys: Option<Arc<std::collections::HashSet<u64>>>,
 }
 
 /// The last texture pack asked for while the game runs: a pack read after a later one was
@@ -934,6 +939,13 @@ impl sb4_render::MenuHost for MenuHost {
         let pack = |s: &sb4_settings::Settings| (s.graphics.texture_pack, s.graphics.texture_pack_folder.clone());
         if pack(after) != pack(before) {
             load_texture_pack(&after.graphics);
+        }
+        // HD textures off or on again, in a game that started with them: from the next frame.
+        if after.graphics.hd_textures != before.graphics.hd_textures
+            && let Some(keys) = &self.hd_keys
+        {
+            eprintln!("HD texture pack: {}", if after.graphics.hd_textures { "on again" } else { "off" });
+            sb4_hw::switch_hd_pack(after.graphics.hd_textures.then(|| keys.clone()));
         }
         // Dumping started or stopped: at once. Started, every texture in use is decoded again
         // at the next frame, so the ones on screen are written too.
@@ -1023,7 +1035,12 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
     let scripted = options.scripted() && !options.sound;
     let silent = options.mute || options.headless || scripted;
     hooks::VOLUMES.start(audio.music_volume, audio.effects_volume);
-    let wanted = sb4_audio::output::Settings { volume: audio.master_volume, effects: audio.effects_volume, device: audio.output_device.clone() };
+    let wanted = sb4_audio::output::Settings {
+        volume: audio.master_volume,
+        effects: audio.effects_volume,
+        device: audio.output_device.clone(),
+        rear: audio.speakers == sb4_settings::Speakers::Surround,
+    };
     let (output, status) = if silent {
         (None, (false, "This run plays no sound".to_string()))
     } else {
@@ -1072,11 +1089,18 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
     let playing = sound.clone();
     // The menu's sounds being written to the file.
     let mut over = OneShots::default();
-    sb4_hw::set_audio_sink(Box::new(move |samples, rate| {
+    sb4_hw::set_audio_sink(Box::new(move |samples, rear, rate| {
         if let Some(output) = &*playing.output.lock().unwrap() {
-            output.push(samples, rate);
+            match rear.is_empty() {
+                true => output.push(samples, rate),
+                false => output.push_with_rear(samples, rear, rate),
+            }
         }
         let Some(file) = wav.as_mut() else { return };
+        // The file is stereo: the console's sounds behind are folded into it, as for a device
+        // without rear speakers.
+        let folded: Option<Vec<[i16; 2]>> = (!rear.is_empty()).then(|| sb4_audio::output::fold_rear(samples, rear));
+        let samples = folded.as_deref().unwrap_or(samples);
         if let Some(recorded) = &playing.recorded {
             recorded.lock().unwrap().drain(..).for_each(|sound| over.start(sound));
         }
@@ -1238,6 +1262,12 @@ fn main() -> ExitCode {
         save_backups: Some((settings_file.with_file_name("saves"), "GameData.bin".into())),
         // The language chosen on the Game page: the game reads it once, as it starts.
         language: Some(settings.play.language.console_code()),
+        // So is the console's sound setting, from the Audio page's speakers.
+        surround: match settings.audio.speakers {
+            sb4_settings::Speakers::Stereo => sb4_hw::Surround::Off,
+            sb4_settings::Speakers::Surround => sb4_hw::Surround::Rear,
+            sb4_settings::Speakers::ProLogic => sb4_hw::Surround::ProLogic,
+        },
     };
     if let Err(e) = sb4_hw::install(mem, GUEST_OS, paths, on_attention) {
         return fail(e.to_string());
@@ -1277,16 +1307,16 @@ fn main() -> ExitCode {
     match &hd_pack {
         Some((dir, keys)) => {
             eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display());
-            // The copies for painted mip levels are asked for with SB4_PAINTED_HD and made with
-            // it: said once when the game and the pack were not of one mind about them.
+            // The copies for painted mip levels (unless SB4_PAINTED_HD=0): said once when the
+            // game and the pack are not of one mind about them.
             match (sb4_hd::painted_switch(), sb4_hd::has_painted_copies(dir)) {
                 (true, false) => eprintln!(
-                    "HD texture pack: SB4_PAINTED_HD is set, but this pack was built without copies for painted mip levels \
-                     (build it with SB4_PAINTED_HD set as well); textures with painted levels keep the game's own"
+                    "HD texture pack: this pack was built without copies for painted mip levels (`sb4 build` adds them); \
+                     textures with painted levels keep the game's own"
                 ),
                 (false, true) => eprintln!(
-                    "HD texture pack: this pack has copies for painted mip levels, which are shown only with SB4_PAINTED_HD set; \
-                     without it textures with painted levels keep the game's own"
+                    "HD texture pack: SB4_PAINTED_HD=0: the pack's copies for painted mip levels are not shown, \
+                     and textures with painted levels keep the game's own"
                 ),
                 _ => {}
             }
@@ -1352,6 +1382,7 @@ fn main() -> ExitCode {
                 reflex: settings.graphics.reflex,
                 upscaler: settings.graphics.upscaler,
                 upscale_quality: settings.graphics.upscale_quality,
+                frame_generation: settings.graphics.frame_generation,
                 kits: kits_dir(),
                 anisotropy: settings.graphics.anisotropy,
                 texture_filter: settings.graphics.texture_filter,
@@ -1392,6 +1423,7 @@ fn main() -> ExitCode {
                 sound,
                 from_launcher: options.from_launcher,
                 dump_folder: sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
+                hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
             }))),
             hdr_calibration: options.hdr_calibration,
         };

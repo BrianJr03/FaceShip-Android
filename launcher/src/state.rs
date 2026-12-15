@@ -737,6 +737,8 @@ impl State {
             })
             .filter(|d| d.is_dir());
         let (tx, rx) = std::sync::mpsc::channel();
+        let language = self.settings.play.language;
+        let say = move |text: &str| sb4_look::words::say_in(language, text);
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new();
             if let Some(dir) = start {
@@ -744,20 +746,20 @@ impl State {
             }
             let picked = match target {
                 PathTarget::ExtractedDir => dialog
-                    .set_title("Choose your extracted game folder")
+                    .set_title(&say("Choose your extracted game folder"))
                     .pick_folder(),
                 PathTarget::DiscImage => dialog
-                    .set_title("Choose your disc image")
-                    .add_filter("Disc images", &["wbfs", "iso", "rvz", "wia", "ciso"])
-                    .add_filter("All files", &["*"])
+                    .set_title(&say("Choose your disc image"))
+                    .add_filter(&say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
+                    .add_filter(&say("All files"), &["*"])
                     .pick_file(),
                 PathTarget::CommonKey => dialog
-                    .set_title("Choose your common key file")
-                    .add_filter("Key files", &["bin", "key"])
-                    .add_filter("All files", &["*"])
+                    .set_title(&say("Choose your common key file"))
+                    .add_filter(&say("Key files"), &["bin", "key"])
+                    .add_filter(&say("All files"), &["*"])
                     .pick_file(),
                 PathTarget::TexturePack => dialog
-                    .set_title("Choose the texture pack's folder")
+                    .set_title(&say("Choose the texture pack's folder"))
                     .pick_folder(),
             };
             let _ = tx.send(picked);

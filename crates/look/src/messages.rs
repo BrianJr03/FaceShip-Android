@@ -8,6 +8,13 @@
 //! and mouse, or a headset's controllers: the stick's picture where the stick steers, words for
 //! what moves the pointer, a word for the controller where the remote itself was meant.
 //!
+//! The messages that speak to the second player (the Co-Star Luma's: the pause menu's pages on
+//! it, the guide shown as that player joins, a Luma on the Starship) show that player's buttons
+//! with the first player's pictures. While there is a second player, they are handed to the game
+//! with three other pictures in place of A, B and the remote's own (the shake), which the button
+//! prompts paint with what that player plays on (`prompts::Wii::SECOND`), and in the words for
+//! that player's kind of controller.
+//!
 //! Nothing of the game's text is in the program. The messages are found by their files and
 //! labels, each checked for the number of remote pictures it should have; what changes in one
 //! is given by where it is in the message (the n-th picture, the clause around it, the
@@ -152,7 +159,25 @@ impl Target {
     fn change(&self, language: Language) -> Change {
         self.changes[language as usize]
     }
+
+    /// Whether it speaks to the second player, whose buttons it shows.
+    fn for_second(&self) -> bool {
+        SECOND_PLAYER.contains(&(self.file, self.label))
+    }
 }
+
+/// The messages that tell the second player what to press, by file and label: the pause menu's
+/// pages on that player, the guide shown as that player joins, and the Starship Luma's word on
+/// what a friend can do ("stop enemies with A, then shake").
+const SECOND_PLAYER: [(&str, &str); 7] = [
+    ("Layout_P2Manual.msbt", "2PGuidance001"),
+    ("Layout_P2Manual.msbt", "2PGuidance002"),
+    ("Layout_P2Manual.msbt", "2PGuidance003"),
+    ("Layout_P2Manual.msbt", "2PGuidance004"),
+    ("Layout_P2Manual.msbt", "2PGuidance005"),
+    ("Layout_SupportPlayGuidance.msbt", "SupportPlayGuidance_Text"),
+    ("MarioFaceShipZone.msbt", "Tico061"),
+];
 
 const fn change(pictures: usize, edits: &'static [Edit]) -> Change {
     Change { pictures, edits }
@@ -284,8 +309,9 @@ const TARGETS: &[Target] = &[
             change(1, &[PictureAndWordBefore(1, "{pointer}")]),
         ],
     },
-    // A second player: the pause menu's page on it, a Luma on the Starship, the Starship's
-    // captain.
+    // A second player: the pause menu's pages on it, a Luma on the Starship, the Starship's
+    // captain. Those of them that speak to that player show that player's buttons (see
+    // `SECOND_PLAYER`); the others only change, when at all, for the shake's picture.
     Target {
         archive: "LayoutMessage.arc",
         file: "Layout_P2Manual.msbt",
@@ -295,6 +321,18 @@ const TARGETS: &[Target] = &[
             change(0, &[Name(1, "manettes")]),
             change(2, &[Picture(1, "controles"), Picture(2, "control")]),
         ],
+    },
+    Target { archive: "LayoutMessage.arc", file: "Layout_P2Manual.msbt", label: "2PGuidance002", changes: [change(0, &[]); 3] },
+    Target { archive: "LayoutMessage.arc", file: "Layout_P2Manual.msbt", label: "2PGuidance003", changes: [change(0, &[]); 3] },
+    // The remote's picture is the shake's.
+    Target { archive: "LayoutMessage.arc", file: "Layout_P2Manual.msbt", label: "2PGuidance004", changes: [change(1, &[]); 3] },
+    Target { archive: "LayoutMessage.arc", file: "Layout_P2Manual.msbt", label: "2PGuidance005", changes: [change(0, &[]); 3] },
+    // The guide shown as the second player joins; the remote's picture is the shake's.
+    Target {
+        archive: "LayoutMessage.arc",
+        file: "Layout_SupportPlayGuidance.msbt",
+        label: "SupportPlayGuidance_Text",
+        changes: [change(1, &[]); 3],
     },
     Target {
         archive: "MarioFaceShipZone.arc",
@@ -578,6 +616,25 @@ fn template(put: &str, language: Language, class: Class, before: Option<u16>) ->
     out
 }
 
+/// The game's pictures of the first player's A and B, which the second player's messages use
+/// too.
+const A_PICTURE: u16 = 0;
+const B_PICTURE: u16 = 1;
+
+/// A text for the second player: its A, B and the remote's own picture (the shake) in the
+/// pictures the prompts paint with that player's buttons.
+fn for_second(text: Vec<Piece>) -> Vec<Piece> {
+    use crate::prompts::Wii;
+    text.into_iter()
+        .map(|piece| match piece.code() {
+            Some((PICTURES, A_PICTURE)) => Piece::picture(Wii::SecondA.number()),
+            Some((PICTURES, B_PICTURE)) => Piece::picture(Wii::SecondB.number()),
+            _ if piece.is_remote() => Piece::picture(Wii::SecondShake.number()),
+            _ => piece,
+        })
+        .collect()
+}
+
 /// The text `original` says for `class` in `language` after `change`; None if the message is
 /// not as the change expects.
 fn rewrite(original: &[Piece], change: Change, language: Language, class: Class) -> Result<Vec<Piece>, &'static str> {
@@ -743,12 +800,14 @@ fn wrap_lines(original: &[Piece], mut changed: Vec<Piece>) -> Vec<Piece> {
 // ---------------------------------------------------------------------------------------------
 
 /// One message that changes: what the game has, and what it says for each kind of controller
-/// (None where that is the same).
+/// (None where that is the same); for one that speaks to the second player, also what it says
+/// to that player on each kind.
 struct Rewritten {
     language: String,
     place: String,
     original: Vec<u16>,
     variants: [Option<Vec<u16>>; 3],
+    second: Option<[Option<Vec<u16>>; 3]>,
 }
 
 /// The messages that change, read from the player's files: what the game has, to know them by
@@ -787,21 +846,28 @@ impl Rewrites {
                     out.skipped.push(format!("{place}: not found"));
                     continue;
                 };
-                out.add(&folder, place, original, target.change(language), language);
+                out.add(&folder, place, original, target.change(language), language, target.for_second());
             }
         }
         out
     }
 
-    fn add(&mut self, language_folder: &str, place: String, original: Vec<u16>, change: Change, language: Language) {
+    fn add(&mut self, language_folder: &str, place: String, original: Vec<u16>, change: Change, language: Language, second: bool) {
         let Some(pieces) = pieces(&original) else {
             self.skipped.push(format!("{place}: its codes are cut short"));
             return;
         };
         let mut variants: [Option<Vec<u16>>; 3] = [None, None, None];
+        let mut seconds: [Option<Vec<u16>>; 3] = [None, None, None];
         for class in Class::ALL {
             match rewrite(&pieces, change, language, class) {
                 Ok(changed) => {
+                    if second {
+                        let theirs = units(&for_second(changed.clone()));
+                        if theirs != original {
+                            seconds[class.index()] = Some(theirs);
+                        }
+                    }
                     let changed = units(&changed);
                     if changed != original {
                         variants[class.index()] = Some(changed);
@@ -813,13 +879,14 @@ impl Rewrites {
                 }
             }
         }
-        if variants.iter().all(Option::is_none) {
+        if variants.iter().chain(&seconds).all(Option::is_none) {
             return;
         }
         let index = self.texts.len();
         self.by_hash.entry(hash(&original)).or_default().push(index);
         self.longest = self.longest.max(original.len());
-        self.texts.push(Rewritten { language: language_folder.to_string(), place, original, variants });
+        let second = second.then_some(seconds);
+        self.texts.push(Rewritten { language: language_folder.to_string(), place, original, variants, second });
     }
 
     /// How many messages change.
@@ -851,6 +918,18 @@ impl Rewrites {
         self.texts.get(index)?.variants[class.index()].as_deref()
     }
 
+    /// Whether message `index` speaks to the second player: while there is one, it is that
+    /// player's text ([`Rewrites::second_variant`]) that is shown.
+    pub fn for_second(&self, index: usize) -> bool {
+        self.texts.get(index).is_some_and(|t| t.second.is_some())
+    }
+
+    /// What message `index`, which speaks to the second player, says to that player on `class`
+    /// (with that player's pictures): None where that is what the game has.
+    pub fn second_variant(&self, index: usize, class: Class) -> Option<&[u16]> {
+        self.texts.get(index)?.second.as_ref()?[class.index()].as_deref()
+    }
+
     /// Every message that changes, as the game has it and for each kind of controller, with its
     /// codes written out (a development aid; it holds the game's text).
     pub fn dump(&self) -> String {
@@ -871,6 +950,11 @@ impl Rewrites {
             for class in Class::ALL {
                 let shown = text.variants[class.index()].as_deref().map_or_else(|| "(the same)".to_string(), show);
                 out += &format!("  {:<5} {}\n", format!("{}:", class.name()), shown);
+            }
+            for class in Class::ALL.into_iter().filter(|_| text.second.is_some()) {
+                let theirs = text.second.as_ref().and_then(|s| s[class.index()].as_deref());
+                let shown = theirs.map_or_else(|| "(the same)".to_string(), show);
+                out += &format!("  {:<12} {}\n", format!("2P {}:", class.name()), shown);
             }
         }
         for skipped in &self.skipped {
@@ -922,6 +1006,51 @@ mod tests {
 
     fn apply(s: &str, change: Change, class: Class) -> Result<String, &'static str> {
         rewrite(&text(s), change, Language::English, class).map(|p| show(&p))
+    }
+
+    #[test]
+    fn the_second_players_messages_show_that_players_pictures() {
+        use crate::prompts::Wii;
+        // "Press A, shoot with B, shake the remote", and a remote by name before it all.
+        let mut pieces = text("With another @, press ");
+        pieces.push(Piece::picture(A_PICTURE));
+        pieces.extend(text(", shoot with "));
+        pieces.push(Piece::picture(B_PICTURE));
+        pieces.extend(text(", shake @."));
+        let original = units(&pieces);
+        let edits: &'static [Edit] = &[Picture(1, "controller")];
+        let mut rewrites = Rewrites::default();
+        rewrites.add("UsEnglish", "for two".into(), original.clone(), change(2, edits), Language::English, true);
+        rewrites.add("UsEnglish", "for one".into(), original.clone(), change(2, edits), Language::English, false);
+        assert_eq!(rewrites.len(), 2);
+        let second = rewrites.find(&original).unwrap();
+        assert!(rewrites.for_second(second) && !rewrites.for_second(1));
+        let picture = |n: u16| Piece::picture(n);
+        for class in Class::ALL {
+            let theirs = pieces_of(rewrites.second_variant(second, class).unwrap());
+            // The edit made, then A, B and the shake in the second player's pictures.
+            assert!(show(&theirs).starts_with("With another controller, press "), "{}", show(&theirs));
+            assert!(theirs.contains(&picture(Wii::SecondA.number())));
+            assert!(theirs.contains(&picture(Wii::SecondB.number())));
+            assert!(theirs.contains(&picture(Wii::SecondShake.number())));
+            assert!(!theirs.iter().any(|p| p.is_remote() || *p == picture(A_PICTURE) || *p == picture(B_PICTURE)));
+            // For the first player (no second player there): the first player's pictures.
+            let first = pieces_of(rewrites.variant(second, class).unwrap());
+            assert!(first.contains(&picture(A_PICTURE)) && first.iter().filter(|p| p.is_remote()).count() == 1);
+            assert_eq!(rewrites.second_variant(1, class), None);
+        }
+        // One with nothing to change for the first player still changes for the second.
+        let mut only_buttons = text("Press ");
+        only_buttons.push(Piece::picture(A_PICTURE));
+        let mut rewrites = Rewrites::default();
+        rewrites.add("UsEnglish", "button".into(), units(&only_buttons), change(0, &[]), Language::English, true);
+        assert_eq!(rewrites.len(), 1);
+        assert_eq!(rewrites.variant(0, Class::Pad), None);
+        assert_eq!(pieces_of(rewrites.second_variant(0, Class::Pad).unwrap()).last(), Some(&picture(Wii::SecondA.number())));
+    }
+
+    fn pieces_of(units: &[u16]) -> Vec<Piece> {
+        pieces(units).unwrap()
     }
 
     #[test]
@@ -1022,11 +1151,19 @@ mod tests {
     }
 
     #[test]
+    fn the_second_players_messages_are_all_targets() {
+        for (file, label) in SECOND_PLAYER {
+            assert!(TARGETS.iter().any(|t| t.file == file && t.label == label), "{file} {label}");
+        }
+    }
+
+    #[test]
     fn every_target_has_a_change_that_makes_sense_in_each_language() {
         for target in TARGETS {
             for language in [Language::English, Language::French, Language::Spanish] {
                 let change = target.change(language);
-                assert!(!change.edits.is_empty(), "{} {:?}", target.label, language);
+                // One with no edits changes only for the second player, and so speaks to that player.
+                assert!(!change.edits.is_empty() || target.for_second(), "{} {:?}", target.label, language);
                 for edit in change.edits {
                     let picture = match *edit {
                         Picture(n, _) | PictureAndWordBefore(n, _) | WordBeforePicture(n, _) | Clause { picture: n, .. } => Some(n),

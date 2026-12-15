@@ -78,8 +78,9 @@ var<immediate> pc: Blocks;
 // HDR: how much of the render target the game's interface covers (see `fs_cover`), a word for
 // each 2 by 2 pixels, a row of `pc.hdr_units >> 16` words at a time: the picture it was marked
 // for in the upper 24 bits (`pc.prev_matrices` in that pass, which has no motion vectors), 0 to
-// 255 in the lower 8. A mark of an earlier picture counts for nothing, so the buffer is never
-// emptied.
+// 255 in the lower 8. A mark of an earlier picture counts for nothing, so the buffer is emptied
+// only when it is made, when the numbers run out, and before a scene kept for pictures alike
+// (which marks by the number it was recorded with) is drawn again.
 @group(0) @binding(17) var<storage, read_write> hud_cover: array<atomic<u32>>;
 
 fn word(i: u32) -> u32 {

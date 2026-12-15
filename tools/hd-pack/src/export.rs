@@ -241,7 +241,7 @@ mod tests {
             data,
             palette: None,
         };
-        Found { key: scan::key_of(&texture), texture, uses: vec!["somewhere".into()] }
+        Found { key: scan::key_of(&texture), texture, uses: vec!["somewhere".into()], others: Vec::new() }
     }
 
     #[test]

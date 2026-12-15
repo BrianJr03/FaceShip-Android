@@ -52,6 +52,15 @@ pub enum Wii {
     Remote,
     /// The Nunchuk itself ("press C on the Nunchuk").
     Nunchuk,
+    /// The second player's A, B and shake (the Co-Star Luma's). The game shows the first
+    /// player's pictures for them too; the messages that speak to the second player are handed
+    /// to the game with these in their place (`messages`), so they can show what that player
+    /// plays on. They are glyphs of the picture font that none of the game's text uses: no
+    /// message in any of its languages, no layout, nothing in the program (a blank cell, the
+    /// Home button and a party hat).
+    SecondA,
+    SecondB,
+    SecondShake,
 }
 
 impl Wii {
@@ -72,6 +81,19 @@ impl Wii {
         Wii::Nunchuk,
     ];
 
+    /// The second player's pictures.
+    pub const SECOND: [Wii; 3] = [Wii::SecondA, Wii::SecondB, Wii::SecondShake];
+
+    /// Whether it is one of the second player's pictures.
+    pub fn is_second(self) -> bool {
+        Wii::SECOND.contains(&self)
+    }
+
+    /// The number the game's message text names the picture by.
+    pub fn number(self) -> u16 {
+        self.glyph() as u16 - '0' as u16
+    }
+
     /// The character the picture has in the game's picture font: `'0'` plus the number the
     /// game's message text names it by.
     pub fn glyph(self) -> char {
@@ -90,6 +112,9 @@ impl Wii {
             Wii::Z => 'I',
             Wii::DpadUp => 'y',
             Wii::DpadDown => 'z',
+            Wii::SecondA => 'R',
+            Wii::SecondB => 'F',
+            Wii::SecondShake => 'D',
         }
     }
 
@@ -126,7 +151,17 @@ impl Wii {
             Wii::DpadUp => Action::DpadUp,
             Wii::DpadDown => Action::DpadDown,
             Wii::Remote => Action::Shake,
-            Wii::Stick | Wii::Dpad | Wii::Nunchuk => return None,
+            Wii::Stick | Wii::Dpad | Wii::Nunchuk | Wii::SecondA | Wii::SecondB | Wii::SecondShake => return None,
+        })
+    }
+
+    /// What the second player's picture stands for.
+    fn second_action(self) -> Option<Action> {
+        Some(match self {
+            Wii::SecondA => Action::A,
+            Wii::SecondB => Action::B,
+            Wii::SecondShake => Action::Shake,
+            _ => return None,
         })
     }
 }
@@ -157,8 +192,11 @@ const STICK: [Action; 4] = [Action::StickUp, Action::StickDown, Action::StickLef
 const DPAD: [Action; 4] = [Action::DpadUp, Action::DpadDown, Action::DpadLeft, Action::DpadRight];
 
 /// What to show for `wii` with these prompts and bindings: the input that does it. `None` for
-/// the game's own picture.
+/// the game's own picture (and for the second player's pictures: see [`second_symbol`]).
 pub fn symbol(wii: Wii, prompts: Prompts, input: &InputSettings) -> Option<Symbol> {
+    if wii.is_second() {
+        return None;
+    }
     if let Some(action) = wii.action() {
         return action_symbol(action, prompts, input);
     }
@@ -217,6 +255,32 @@ pub fn action_symbol(action: Action, prompts: Prompts, input: &InputSettings) ->
         Prompts::Wii => return None,
         Prompts::KeyboardMouse => input.keyboard.shown(action).map_or(Symbol::Unbound, Symbol::Input),
         Prompts::Gamepad(kind) => input.gamepad.shown(action).map_or(Symbol::Unbound, |b| Symbol::Pad(kind, b)),
+        Prompts::Vr(kind) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
+    })
+}
+
+/// What to show for one of the second player's pictures with that player's prompts
+/// (`sb4_input::second_prompts`). That player's inputs are fixed, not bound, as
+/// `sb4_input` reads them: the mouse's left, right and middle buttons; a gamepad's A (Cross),
+/// B (Circle) and X (Square), the first of each that does it; a headset's controllers as they
+/// are for the first player. `None` for the game's own picture, and for any other picture.
+pub fn second_symbol(wii: Wii, second: Prompts) -> Option<Symbol> {
+    let action = wii.second_action()?;
+    Some(match second {
+        Prompts::Wii => return None,
+        Prompts::KeyboardMouse => Symbol::Input(InputBind::Mouse(match action {
+            Action::A => MouseButton::Left,
+            Action::B => MouseButton::Right,
+            _ => MouseButton::Middle,
+        })),
+        Prompts::Gamepad(kind) => Symbol::Pad(
+            kind,
+            GamepadBind::Button(match action {
+                Action::A => PadButton::South,
+                Action::B => PadButton::East,
+                _ => PadButton::West,
+            }),
+        ),
         Prompts::Vr(kind) => kind.shown(action).map_or(Symbol::Unbound, |input| Symbol::Vr(kind, input)),
     })
 }
@@ -723,8 +787,7 @@ impl Art {
         let all_hd = |font: &BitmapFont| font.sheets.iter().all(|s| s.hd.is_some());
         let scale = if hd && all_hd(pictures) && all_hd(text) { sb4_hd::SCALE } else { 1 };
         let cell_size = (pictures.cell_width * scale, pictures.cell_height * scale);
-        let mut cells = HashMap::new();
-        for wii in Wii::ALL {
+        let cell_of = |wii: Wii| -> Option<Cell> {
             let glyph = pictures.glyphs.get(&wii.glyph())?;
             let sheet = pictures.sheets.get(glyph.sheet as usize)?;
             let (pixels, stride) = match (&sheet.hd, scale) {
@@ -732,7 +795,17 @@ impl Art {
                 _ => (sheet.rgba.as_slice(), sheet.width),
             };
             let picture = Bitmap::cut(pixels, stride, glyph.x * scale, glyph.y * scale, cell_size.0, cell_size.1)?;
-            cells.insert(wii, Cell { picture, glyph_width: glyph.width * scale });
+            Some(Cell { picture, glyph_width: glyph.width * scale })
+        };
+        let mut cells = HashMap::new();
+        for wii in Wii::ALL {
+            cells.insert(wii, cell_of(wii)?);
+        }
+        // The second player's, where the font has them.
+        for wii in Wii::SECOND {
+            if let Some(cell) = cell_of(wii) {
+                cells.insert(wii, cell);
+            }
         }
         let blank = |wii: Wii, fill: Fill| blank(&cells[&wii].picture, scale, fill);
         let (round, _) = blank(Wii::Minus, Fill::Down)?;
@@ -762,6 +835,11 @@ impl Art {
     /// The size of a picture font cell at this scale.
     pub fn cell(&self) -> (u32, u32) {
         self.cell
+    }
+
+    /// Whether the picture font has a cell for `wii` (the second player's may be missing).
+    pub fn has(&self, wii: Wii) -> bool {
+        self.cells.contains_key(&wii)
     }
 
     /// The game's own picture of `wii`, cropped to its art.
@@ -804,7 +882,9 @@ impl Art {
             let k = (room.0 as f32 / picture.width as f32).min(room.1 as f32 / picture.height as f32);
             picture = picture.resized(((picture.width as f32 * k) as u32).max(1), ((picture.height as f32 * k) as u32).max(1));
         }
-        let center = cell.picture.bounds().map_or((room.0 as f32 * 0.5, room.1 as f32 * 0.5), Bounds::center);
+        // The second player's are centred where the A is: their cells hold other art.
+        let placed = if wii.is_second() { self.cells.get(&Wii::A).unwrap_or(cell) } else { cell };
+        let center = placed.picture.bounds().map_or((room.0 as f32 * 0.5, room.1 as f32 * 0.5), Bounds::center);
         let x = (center.0 - picture.width as f32 * 0.5).round().clamp(0.0, (room.0 - picture.width) as f32);
         let y = (center.1 - picture.height as f32 * 0.5).round().clamp(0.0, (room.1 - picture.height) as f32);
         out.lay(&picture, x as i32, y as i32);
@@ -1287,6 +1367,15 @@ pub fn sheet(art: &Art, input: &InputSettings) -> Bitmap {
             });
         }
     }
+    // The second player's, as each of those plays that player.
+    for wii in Wii::SECOND.into_iter().filter(|&wii| art.has(wii)) {
+        for &prompts in &styles {
+            cells.push(match second_symbol(wii, prompts) {
+                Some(symbol) => art.cell_with(wii, symbol),
+                None => art.cells[&wii].picture.clone(),
+            });
+        }
+    }
     let mut extra: Vec<Symbol> = Vec::new();
     for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
         extra.extend(PadButton::ALL.iter().map(|&b| Symbol::Pad(kind, GamepadBind::Button(b))));
@@ -1492,7 +1581,7 @@ pub mod testing {
                 fallback: None,
             }
         }
-        let wii: Vec<char> = Wii::ALL.iter().map(|w| w.glyph()).collect();
+        let wii: Vec<char> = Wii::ALL.iter().chain(&Wii::SECOND).map(|w| w.glyph()).collect();
         let pictures = font(
             (36, 35),
             &wii,
@@ -1817,5 +1906,40 @@ mod tests {
         assert_eq!(menu_symbol(true, Prompts::Gamepad(PadKind::PlayStation)), Some(Symbol::Pad(PadKind::PlayStation, south)));
         assert_eq!(menu_symbol(false, Prompts::KeyboardMouse), Some(Symbol::Input(InputBind::Key(Key::Escape))));
         assert_eq!(menu_symbol(true, Prompts::Wii), None);
+    }
+
+    #[test]
+    fn the_second_players_pictures_show_that_players_fixed_inputs() {
+        let input = InputSettings::default();
+        let mouse = |b| Some(Symbol::Input(InputBind::Mouse(b)));
+        assert_eq!(second_symbol(Wii::SecondA, Prompts::KeyboardMouse), mouse(MouseButton::Left));
+        assert_eq!(second_symbol(Wii::SecondB, Prompts::KeyboardMouse), mouse(MouseButton::Right));
+        assert_eq!(second_symbol(Wii::SecondShake, Prompts::KeyboardMouse), mouse(MouseButton::Middle));
+        let ps = |b| Some(Symbol::Pad(PadKind::PlayStation, GamepadBind::Button(b)));
+        let playstation = Prompts::Gamepad(PadKind::PlayStation);
+        assert_eq!(second_symbol(Wii::SecondA, playstation), ps(PadButton::South));
+        assert_eq!(second_symbol(Wii::SecondB, playstation), ps(PadButton::East));
+        assert_eq!(second_symbol(Wii::SecondShake, playstation), ps(PadButton::West));
+        // A headset's controllers show what they show for the first player.
+        let touch = Prompts::Vr(VrPad::Touch);
+        for (second, first) in [(Wii::SecondA, Wii::A), (Wii::SecondB, Wii::B), (Wii::SecondShake, Wii::Remote)] {
+            assert_eq!(second_symbol(second, touch), symbol(first, touch, &input));
+            // Never the first player's bindings, and nothing of the second player's for the first.
+            assert_eq!(symbol(second, Prompts::Gamepad(PadKind::Xbox), &input), None);
+            assert_eq!(second_symbol(first, touch), None);
+            assert_eq!(second_symbol(second, Prompts::Wii), None);
+        }
+        // The game's message text names them by number: three of its picture font's glyphs no
+        // text uses, none of them a first player's picture.
+        assert_eq!(Wii::SECOND.map(Wii::number), [34, 22, 20]);
+        for wii in Wii::SECOND {
+            assert!(Wii::ALL.iter().all(|first| first.glyph() != wii.glyph()));
+        }
+        // Painted in their cells as the other pictures are.
+        let art = test_art(false);
+        assert!(Wii::SECOND.into_iter().all(|wii| art.has(wii)));
+        let painted = art.cell_with(Wii::SecondA, second_symbol(Wii::SecondA, Prompts::KeyboardMouse).unwrap());
+        assert_eq!((painted.width, painted.height), art.cell());
+        assert!(painted.bounds().is_some());
     }
 }

@@ -341,6 +341,9 @@ pub struct Settings {
     /// anti-aliasing: `msaa` is not used.
     pub upscaler: sb4_settings::Upscaler,
     pub upscale_quality: sb4_settings::UpscaleQuality,
+    /// Frame generation, where its kit is there and it goes with the upscaler (see
+    /// [`crate::framegen`]).
+    pub frame_generation: sb4_settings::FrameGeneration,
     /// Where the upscaler kits were fetched to (`hd/kits`), if anywhere.
     pub kits: Option<std::path::PathBuf>,
     /// Show the picture in HDR, where the window's screen offers an HDR picture format (not in
@@ -1140,6 +1143,8 @@ struct Shown {
     signal: Signal,
     mode: vk::PresentModeKHR,
     readable: bool,
+    /// The layout the image is handed back to the swapchain in.
+    handed_over: vk::ImageLayout,
 }
 
 /// How the pixels of a picture read back for a frame dump are stored.
@@ -1206,6 +1211,8 @@ pub struct Renderer {
     /// was last asked to signal it with.
     reflex_start: vk::Semaphore,
     reflex_frames: u64,
+    /// Streamline, where its Reflex is used in place of the game's (with DLSS frame generation).
+    streamline: Option<std::rc::Rc<crate::kits::dlss::Dlss>>,
     /// Vsync at half rate: when the next frame may be handed to the screen.
     half_rate_hold: Option<Instant>,
     /// An upscaler that works over time, if one is on (see [`upscale`]); the render target's
@@ -1216,6 +1223,8 @@ pub struct Renderer {
     /// A kit made with the device but not used (the card cannot blend motion vectors beside the
     /// picture): kept, as the swapchain's functions may be its own, and shut down with the rest.
     unused_kit: Option<upscale::Backend>,
+    /// FSR 3 frame generation, if it is on: the swapchain is its own then.
+    framegen: Option<crate::framegen::FrameGen>,
     motion: Option<MotionTargets>,
     /// The frame being drawn has the motion vectors beside the render target (the game's, on
     /// the window).
@@ -1328,13 +1337,16 @@ pub struct Renderer {
     /// pixels (see [`Renderer::hud_kinds`] and `hud_cover` in the shader), made for the render
     /// target's size as a frame needs it and let go of with the render target; never where pixel shaders
     /// cannot write memory. The picture being marked, 1 to 0xFFFFFF: marks of another count for
-    /// nothing, so it is emptied only when the numbers run out (every 16 million pictures) and
-    /// when it is made. One for each frame in flight, so that no frame's marks wait for the
-    /// frame before to be done reading its own; none where there was no room (`cover_failed`).
-    /// Whether anything was marked for this picture.
+    /// nothing, so it is emptied only when the numbers run out (every 16 million pictures), when
+    /// it is made, and each time a kept scene is drawn (its marks are by the number it was
+    /// recorded with, under those of the pictures since: see `KeptScene::cover_tag`). One for
+    /// each frame in flight, so that no frame's marks wait for the frame before to be done
+    /// reading its own; none where there was no room (`cover_failed`).
     cover: Vec<Arena>,
     cover_failed: bool,
+    /// The number the picture being drawn marks by.
     cover_tag: u32,
+    /// Whether anything was marked for this picture.
     cover_dirty: bool,
     /// What the shaders are given in its place where there is none.
     no_cover: Arena,
@@ -1878,10 +1890,51 @@ impl Renderer {
         overlay: Overlay,
         host: Option<&dyn crate::gpu::VulkanHost>,
     ) -> Result<Renderer> {
+        // Frame generation, where it goes with the upscaler (not in VR).
+        use sb4_settings::FrameGeneration as Generation;
+        let generation = match host {
+            None if settings.frame_generation.works_with(settings.upscaler) => settings.frame_generation,
+            _ => Generation::Off,
+        };
+        // DLSS's is Streamline's, started with the upscaler where its programs were fetched.
+        let dlss_generation = generation == Generation::Dlss
+            && match settings.kits.as_deref() {
+                Some(kits) if sb4_hd::frame_generation_fetched(kits, "dlss") => true,
+                _ => {
+                    eprintln!("[render] DLSS frame generation's programs were not fetched (sb4 build fetches them): shown without frame generation");
+                    false
+                }
+            };
         // An upscaler kit is loaded first: XeSS needs more of the instance and device.
-        let backend = if host.is_some() { None } else { upscale::Backend::find(settings.upscaler, settings.kits.as_deref()) };
-        let gpu = Gpu::new(hwnd, hinstance, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs))?;
+        let backend = if host.is_some() { None } else { upscale::Backend::find(settings.upscaler, settings.kits.as_deref(), dlss_generation) };
+        // FSR's presents from queues of its own, asked for with the device.
+        let mut framegen = match backend.as_ref() {
+            Some(b) if generation == Generation::Fsr && !matches!(b, upscale::Backend::Stretch) => {
+                crate::framegen::wanted(generation, settings.kits.as_deref(), validation)
+            }
+            _ => None,
+        };
+        let gpu = Gpu::new(hwnd, hinstance, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
+        if framegen.is_some() && (gpu.fg_queues.is_none() || backend.is_none() || !gpu.independent_blend) {
+            framegen = None;
+        }
+        // Streamline's Reflex, where DLSS's frame generation was readied with the device (the
+        // game's own is not used then), and the frame generation.
+        let streamline = match &backend {
+            Some(upscale::Backend::Dlss(dlss)) if dlss.generating() => Some(dlss.clone()),
+            _ => None,
+        };
+        if let Some(dlss) = &streamline {
+            dlss.set_reflex(settings.reflex == sb4_settings::Reflex::Boost);
+            if gpu.independent_blend {
+                framegen = Some(crate::framegen::FrameGen::dlss(dlss.clone()));
+            } else {
+                // Its swapchain would be Streamline's to no end.
+                eprintln!("[render] DLSS frame generation needs independent blending, which the graphics card lacks: shown without it");
+                dlss.unload_generation();
+            }
+        }
         let d = gpu.device.clone();
         let mut alloc = Allocator::new();
         let color = Self::color_for(&gpu, &settings, host.is_some());
@@ -1890,7 +1943,29 @@ impl Renderer {
             Color::Ten => Wanted::Sdr10,
             Color::Hdr => Wanted::Hdr,
         };
-        let swapchain = gpu.create_swapchain(size.0, size.1, settings.vsync.on(), settings.covers_monitor, signal_wanted, settings.scrgb, reflex_of(&settings), vk::SwapchainKHR::null())?;
+        let made = gpu.create_swapchain(
+            size.0,
+            size.1,
+            settings.vsync.on(),
+            settings.covers_monitor,
+            signal_wanted,
+            settings.scrgb,
+            reflex_of(&settings),
+            None,
+            framegen.as_ref().and_then(crate::framegen::FrameGen::ffx),
+        );
+        // Frame generation's swapchain could not be made: Vulkan's own, without frame generation.
+        let swapchain = match made {
+            Err(e) if framegen.is_some() => {
+                eprintln!("[render] {e}: shown without frame generation");
+                if let Some(dlss) = &streamline {
+                    dlss.unload_generation();
+                }
+                framegen = None;
+                gpu.create_swapchain(size.0, size.1, settings.vsync.on(), settings.covers_monitor, signal_wanted, settings.scrgb, reflex_of(&settings), None, None)?
+            }
+            made => made?,
+        };
         if let Some(swapchain) = &swapchain {
             gpu.set_hdr_metadata(swapchain, &settings.tone);
         }
@@ -2057,7 +2132,7 @@ impl Renderer {
             None => vk::Semaphore::null(),
         };
         // (Where it does, the swapchain says so as Reflex comes on.)
-        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() {
+        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() && streamline.is_none() {
             eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it");
         }
 
@@ -2123,9 +2198,11 @@ impl Renderer {
             dump_screen: std::env::var_os("SB4_DUMP_SCREEN").is_some(),
             reflex_start,
             reflex_frames: 0,
+            streamline,
             half_rate_hold: None,
             upscale,
             unused_kit,
+            framegen,
             motion: None,
             motion_on: false,
             motion_before: None,
@@ -2420,6 +2497,23 @@ impl Renderer {
         self.color == Color::Hdr && self.gpu.fragment_atomics && !off
     }
 
+    /// HDR: the interface's draws in `frame` (see [`Self::hud_kinds`]), or those worked out for an
+    /// earlier drawing of it; none where they are not `wanted`.
+    fn hud_for(&mut self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>, wanted: bool) -> Vec<u8> {
+        if !wanted {
+            Vec::new()
+        } else if frame.number != 0 && self.hud_kept.0 == frame.number && self.hud_kept.1.len() == frame.commands.len() {
+            std::mem::take(&mut self.hud_kept.1)
+        } else {
+            self.hud_kinds(frame, blocks, blended)
+        }
+    }
+
+    /// The last of `frame`'s draws `hud` marks as the interface's, if any.
+    fn last_mark(hud: &[u8], frame: &Frame) -> Option<usize> {
+        hud.iter().zip(&frame.commands).rposition(|(&kind, c)| kind != 0 && matches!(c, Command::Draw(_)))
+    }
+
     /// HDR: which of a frame's commands draw the game's interface, and how ([`hud_kind`], and
     /// [`PANE`]); and for each picture shown, 1 where the game drew no world for it (all of it is interface).
     ///
@@ -2594,11 +2688,17 @@ impl Renderer {
 
     fn recreate_swapchain_now(&mut self) -> Result<()> {
         self.recreate = false;
-        unsafe { self.gpu.device.device_wait_idle() }.map_err(vk_err("wait for GPU"))?;
+        // Frame generation's context is made again for the new swapchain's size, with the old
+        // one's presents done: first, as FSR's threads present on queues of their own, which
+        // the wait for the whole GPU must not overlap.
+        if let Some(framegen) = &mut self.framegen {
+            framegen.release(&self.gpu, self.swapchain.as_ref());
+        }
+        self.gpu.wait_idle().map_err(vk_err("wait for GPU"))?;
         let mut old = self.swapchain.take();
         if self.surface_lost {
             if let Some(old) = old.take() {
-                self.gpu.destroy_swapchain(&old);
+                self.gpu.destroy_swapchain(old);
             }
             self.gpu.remake_surface()?;
             self.surface_lost = false;
@@ -2614,11 +2714,12 @@ impl Renderer {
                 self.signal_wanted,
                 self.settings.scrgb,
                 reflex_of(&self.settings),
-                old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle),
+                old.as_mut(),
+                self.framegen.as_ref().and_then(crate::framegen::FrameGen::ffx),
             )
         };
         if let Some(old) = old {
-            self.gpu.destroy_swapchain(&old);
+            self.gpu.destroy_swapchain(old);
         }
         if let Ok(Some(new)) = &new {
             self.gpu.set_hdr_metadata(new, &self.settings.tone);
@@ -3426,7 +3527,16 @@ impl Renderer {
         self.motion_reset = false;
         upscale.last = Some(now);
         self.upscaled_last = true;
-        upscale.record(&self.gpu.device, cmd, drawn, &self.efb_depth, motion, &job);
+        // Frame generation takes what the upscaler was given, where the picture is on the window.
+        let (gpu, framegen, swapchain) = (&self.gpu, &mut self.framegen, &self.swapchain);
+        let camera = self.camera.unwrap_or(upscale::SOME_CAMERA);
+        let mut then = |depth, motion, render| {
+            if let (Some(framegen), Some(sc)) = (framegen.as_mut(), swapchain) {
+                let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
+                framegen.prepare(gpu, sc, cmd, depth, motion, render, &job, camera, (x0, y0, x1 - x0, y1 - y0));
+            }
+        };
+        upscale.record(&self.gpu.device, cmd, drawn, &self.efb_depth, motion, &job, &mut then);
         Ok(upscale.output().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })))
     }
 
@@ -3586,7 +3696,8 @@ impl Renderer {
         }
         let one_of_many = game && show && std::mem::take(&mut self.between_allowed);
         if game && show {
-            let allowed = one_of_many && self.motion_on && !self.motion_reset;
+            // (Frame generation makes its pictures from what the kit is given: each goes through it.)
+            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
             let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
             self.upscaled_last = self.upscale.is_none();
             if let Some(upscale) = &mut self.upscale {
@@ -3646,15 +3757,12 @@ impl Renderer {
                 Pass::Eye { .. } => false,
             };
         // HDR: the game's interface's draws, kept apart from its world (where the picture is
-        // shown or written out: nothing else reads it).
-        let hud = if !(game && (show || dump_this)) {
-            Vec::new()
-        } else if frame.number != 0 && self.hud_kept.0 == frame.number && self.hud_kept.1.len() == frame.commands.len() {
-            std::mem::take(&mut self.hud_kept.1)
-        } else {
-            self.hud_kinds(frame, blocks, blended)
-        };
-        let last_mark = hud.iter().zip(&frame.commands).rposition(|(&kind, c)| kind != 0 && matches!(c, Command::Draw(_)));
+        // shown or written out: nothing else reads it). For a frame's first drawing, once its
+        // textures are in (they change which are framebuffer copies, which the kinds go by);
+        // that keeps no scene.
+        let wants_hud = game && (show || dump_this);
+        let mut hud = if first_time { Vec::new() } else { self.hud_for(frame, blocks, blended, wants_hud) };
+        let mut last_mark = Self::last_mark(&hud, frame);
         // (A scene is kept only where all the interface marks is marked before it is shown: a
         // mark made after, by a later number, would outweigh the scene's own when it is handed
         // over again.)
@@ -3702,6 +3810,8 @@ impl Renderer {
             self.upload_geometry(frame, f, textures)?;
             mark("geometry");
             self.turn_to(Stage::Recording);
+            hud = self.hud_for(frame, blocks, blended, wants_hud);
+            last_mark = Self::last_mark(&hud, frame);
             if game {
                 self.prepared = frame.number;
             } else {
@@ -3725,7 +3835,7 @@ impl Renderer {
             if let Some(sc) = &self.swapchain {
                 let waiting = measuring.then(Instant::now);
                 self.turn_to(Stage::Image);
-                let acquired = unsafe { self.gpu.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, self.frames[f].acquired, vk::Fence::null()) };
+                let acquired = self.gpu.acquire(sc, self.frames[f].acquired);
                 self.turn_to(Stage::Recording);
                 if let Some(waiting) = waiting {
                     waited += waiting.elapsed();
@@ -3811,7 +3921,7 @@ impl Renderer {
         (self.camera, self.camera_at) = (None, None);
         self.camera_words = None;
         self.resolved_since = [None; 2];
-        // HDR: the interface's coverage (`hud`, worked out above, before the scene's key).
+        // HDR: the interface's coverage (`hud`, worked out above).
         if !hud.is_empty() {
             self.ensure_cover(cmd);
             // (Not before a scene handed over again: nothing of this picture is marked before it,
@@ -4048,6 +4158,7 @@ impl Renderer {
                             signal: sc.signal,
                             mode: sc.mode,
                             readable: sc.readable,
+                            handed_over: sc.handed_over(),
                         }),
                         _ => None,
                     };
@@ -4117,7 +4228,7 @@ impl Renderer {
                         let screen = dump_this && dumped.is_none() && (drawn || self.color != Color::Eight || self.dump_screen) && sc.readable && pixels.is_some();
                         let state = if as_attachment { Self::swapchain_drawn() } else { Self::swapchain_written() };
                         let image = sc.image;
-                        let present = (vk::ImageLayout::PRESENT_SRC_KHR, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+                        let present = (sc.handed_over, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
                         if let (true, Some(pixels)) = (screen, pixels) {
                             let read = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                             barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, state, read);
@@ -4274,23 +4385,31 @@ impl Renderer {
             let ids = [sc.presented];
             let mut present_ids = vk::PresentIdKHR::default().present_ids(&ids);
             let mut info = vk::PresentInfoKHR::default().wait_semaphores(&wait).swapchains(&swapchains).image_indices(&indices);
-            if self.gpu.present_wait.is_some() {
+            // (FSR's swapchain paces what it shows itself, and is not Vulkan's to wait on; DLSS
+            // frame generation's pacer presents through Streamline, which takes no ids.)
+            // (DLSS-G's swapchain is Streamline's, which paces itself from a thread of its own.)
+            let paced_here = sc.fsr.is_none() && !matches!(self.framegen, Some(crate::framegen::FrameGen::Dlss(_)));
+            if self.gpu.present_wait.is_some() && paced_here {
                 info = info.push_next(&mut present_ids);
             }
             let waiting = measuring.then(Instant::now);
             // A frame for every second refresh: not handed over before the refresh after the
             // one the last frame came up at has passed, so it comes up at the one after that.
-            if let Some(until) = self.half_rate_hold.take()
+            if let Some(until) = self.half_rate_hold.take().filter(|_| paced_here)
                 && let Some(wait) = until.checked_duration_since(Instant::now())
             {
                 std::thread::sleep(wait.min(Duration::from_millis(100)));
             }
             // (After the hold: Reflex counts the time from here to the present as presenting.)
+            if let Some(streamline) = &self.streamline {
+                streamline.mark(crate::kits::dlss::Marker::PresentStart);
+            }
             if sc.low_latency && let Some(low_latency) = &self.gpu.low_latency {
                 let marker = vk::SetLatencyMarkerInfoNV::default().present_id(sc.presented).marker(vk::LatencyMarkerNV::PRESENT_START);
                 unsafe { low_latency.set_latency_marker(sc.handle, &marker) };
             }
-            let queued = unsafe { self.gpu.swapchain_fn.queue_present(self.gpu.queue, &info) };
+            let generated = self.framegen.as_mut().is_some_and(|framegen| framegen.presenting(sc));
+            let queued = self.gpu.present(sc, &info);
             if let Some(waiting) = waiting {
                 waited += waiting.elapsed();
             }
@@ -4310,6 +4429,10 @@ impl Renderer {
             };
             // (The image is counted as presented by now: the marker is for the frame before
             // the next.)
+            if let Some(streamline) = &self.streamline {
+                streamline.mark(crate::kits::dlss::Marker::PresentEnd);
+            }
+            let pictures = self.framegen.as_mut().map_or(1, |framegen| framegen.presented(generated));
             if sc.low_latency && let Some(low_latency) = &self.gpu.low_latency {
                 let info = vk::SetLatencyMarkerInfoNV::default().present_id(sc.presented).marker(vk::LatencyMarkerNV::PRESENT_END);
                 unsafe { low_latency.set_latency_marker(sc.handle, &info) };
@@ -4320,7 +4443,9 @@ impl Renderer {
             // next refresh will have passed.
             let refreshes = self.settings.vsync.refreshes();
             // (Not for an image the swapchain did not take: it would never come up.)
-            if let (Some(every), Some(waiter), 2.., true) = (refreshes, &self.gpu.present_wait, sc.presented, handed_over || refreshes != Some(2)) {
+            if let (Some(every), Some(waiter), 2.., true, true) =
+                (refreshes, &self.gpu.present_wait, sc.presented, handed_over || refreshes != Some(2), paced_here)
+            {
                 let waiting = measuring.then(Instant::now);
                 let half = every == 2 && self.settings.refresh_rate.is_some_and(|hz| hz > 0);
                 let id = if half { sc.presented } else { sc.presented - 1 };
@@ -4334,7 +4459,7 @@ impl Renderer {
             }
             if let Some(started) = started {
                 let total = started.elapsed();
-                self.overlay.presented(total.saturating_sub(waited).as_secs_f32() * 1000.0, waited.as_secs_f32() * 1000.0, draws, triangles);
+                self.overlay.presented(total.saturating_sub(waited).as_secs_f32() * 1000.0, waited.as_secs_f32() * 1000.0, draws, triangles, pictures);
                 self.frames[f].timed_at = (queries != vk::QueryPool::null()).then(sb4_perf::now_us);
             }
         }
@@ -4484,7 +4609,7 @@ impl Renderer {
 
     /// Waits until the GPU has done everything sent to it.
     pub fn wait_idle(&self) -> Result<()> {
-        unsafe { self.gpu.device.device_wait_idle() }.map_err(vk_err("wait for GPU"))
+        self.gpu.wait_idle().map_err(vk_err("wait for GPU"))
     }
 
     /// VR: the picture's shape and whether the window waits for the monitor, from the next
@@ -4595,8 +4720,13 @@ impl Renderer {
     }
 
     /// Reflex: waits until the driver says the next frame should start. Nothing where Reflex
-    /// is off or the swapchain was made without it.
+    /// is off or the swapchain was made without it. Streamline's, with DLSS frame generation,
+    /// begins the frame its markers are for.
     fn reflex_sleep(&mut self) {
+        if let Some(streamline) = &self.streamline {
+            streamline.begin_frame();
+            return;
+        }
         let (Some(low_latency), Some(sc)) = (&self.gpu.low_latency, &self.swapchain) else { return };
         if !sc.low_latency {
             return;
@@ -4612,8 +4742,20 @@ impl Renderer {
         let _ = unsafe { self.gpu.device.wait_semaphores(&wait, 100_000_000) };
     }
 
-    /// Reflex: tells the driver where in the frame about to be presented the program is.
+    /// Reflex: tells the driver (or Streamline) where in the frame about to be presented the
+    /// program is, before its present (whose markers are set there).
     fn reflex_mark(&self, marker: vk::LatencyMarkerNV) {
+        if let Some(streamline) = &self.streamline {
+            let marker = match marker {
+                vk::LatencyMarkerNV::SIMULATION_START => crate::kits::dlss::Marker::SimulationStart,
+                vk::LatencyMarkerNV::SIMULATION_END => crate::kits::dlss::Marker::SimulationEnd,
+                vk::LatencyMarkerNV::RENDERSUBMIT_START => crate::kits::dlss::Marker::RenderSubmitStart,
+                vk::LatencyMarkerNV::RENDERSUBMIT_END => crate::kits::dlss::Marker::RenderSubmitEnd,
+                _ => return,
+            };
+            streamline.mark(marker);
+            return;
+        }
         let (Some(low_latency), Some(sc)) = (&self.gpu.low_latency, &self.swapchain) else { return };
         if sc.low_latency {
             let info = vk::SetLatencyMarkerInfoNV::default().present_id(sc.presented + 1).marker(marker);
@@ -4622,16 +4764,27 @@ impl Renderer {
     }
 
     /// The settings menu: Reflex Low Latency, from the next frame (the swapchain is made again).
+    /// Streamline's, with DLSS frame generation, stays on (it needs it), boosted or not.
     pub fn set_reflex(&mut self, reflex: sb4_settings::Reflex) {
         if self.settings.reflex != reflex {
             self.settings.reflex = reflex;
-            self.recreate = true;
+            match &self.streamline {
+                // Streamline's Reflex takes it at once; the swapchain has none of the game's.
+                Some(streamline) => streamline.set_reflex(reflex == sb4_settings::Reflex::Boost),
+                None => self.recreate = true,
+            }
         }
     }
 
-    /// Whether the graphics card has Reflex Low Latency.
+    /// Frame generation is at work: a picture is made between each two the game draws
+    /// (Starship's own interpolation stays off then).
+    pub fn generates_frames(&self) -> bool {
+        self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()))
+    }
+
+    /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's).
     pub fn has_reflex(&self) -> bool {
-        self.gpu.low_latency.is_some()
+        self.gpu.low_latency.is_some() || self.streamline.is_some()
     }
 
     /// The settings menu: sharpening (0 to 1), from the next frame.
@@ -5761,9 +5914,11 @@ impl Drop for Renderer {
             eprintln!("[render] could not put the pipeline caches together: {e}");
         }
         save_pipeline_cache(&d, self.cache, self.cache_path.as_deref(), self.cache_read);
-        unsafe {
-            let _ = d.device_wait_idle();
+        // Frame generation's presents done first (FSR's threads present on queues of their own).
+        if let Some(framegen) = &mut self.framegen {
+            framegen.release(&self.gpu, self.swapchain.as_ref());
         }
+        let _ = self.gpu.wait_idle();
         for f in 0..FRAMES_IN_FLIGHT {
             self.read_gpu_time(f);
         }
@@ -5831,15 +5986,21 @@ impl Drop for Renderer {
         for (_, image) in self.read_targets.drain() {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
+        // Frame generation's context before its swapchain (AMD's order).
+        if let Some(framegen) = &mut self.framegen {
+            framegen.release(&self.gpu, self.swapchain.as_ref());
+        }
         if let Some(sc) = self.swapchain.take() {
-            self.gpu.destroy_swapchain(&sc);
+            self.gpu.destroy_swapchain(sc);
         }
         // With the swapchain gone, and before the device goes (Streamline's order).
         if let Some(upscale) = &self.upscale {
             upscale.shut_down();
+            self.gpu.kit_shut_down();
         }
         if let Some(kit) = &self.unused_kit {
             kit.shut_down();
+            self.gpu.kit_shut_down();
         }
         unsafe {
             for &cache in self.compiler_caches.iter().chain([&self.cache]) {

@@ -67,6 +67,18 @@ pub fn fast_forward_held(input: &sb4_settings::InputSettings, held: &[sb4_settin
     input.fast_forward_key.0.is_some_and(|key| held.contains(&key)) || input.fast_forward_button.0.is_some_and(pad_held)
 }
 
+/// The other stick's click, where `button` is one: both pressed together open the settings
+/// menu, so a stick's click as the fast-forward button counts only held on its own
+/// (`sb4_input::StickAlone`).
+pub fn other_stick(button: sb4_settings::GamepadBind) -> Option<sb4_settings::PadButton> {
+    use sb4_settings::{GamepadBind, PadButton};
+    match button {
+        GamepadBind::Button(PadButton::LeftThumb) => Some(PadButton::RightThumb),
+        GamepadBind::Button(PadButton::RightThumb) => Some(PadButton::LeftThumb),
+        _ => None,
+    }
+}
+
 /// Development aid, `SB4_FAST=<from>-<to>,...`: the game is fast-forwarded between those
 /// times, in seconds after the window opened, as if the input were held.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,7 +116,9 @@ mod tests {
         let key = InputBind::Key(Key::Backquote);
         let other = InputBind::Key(Key::Space);
         assert_eq!(input.fast_forward_key, Bound(Some(key)));
+        assert_eq!(input.fast_forward_button, Bound(Some(GamepadBind::Button(PadButton::LeftThumb))));
         assert!(fast_forward_held(&input, &[other, key], |_| false));
+        input.fast_forward_button = Bound(None);
         assert!(!fast_forward_held(&input, &[other], |_| true), "no button is bound, whatever is held on the gamepad");
         let button = GamepadBind::Button(PadButton::Mode);
         input.fast_forward_button = Bound(Some(button));
@@ -112,6 +126,33 @@ mod tests {
         assert!(!fast_forward_held(&input, &[], |_| false));
         input.fast_forward_key = Bound(None);
         assert!(!fast_forward_held(&input, &[key], |_| false), "unbound");
+    }
+
+    #[test]
+    fn a_stick_click_is_held_on_its_own_or_not_at_all() {
+        use sb4_input::{STICK_ALONE_AFTER as AFTER, StickAlone};
+        use sb4_settings::{GamepadBind, PadButton};
+        assert_eq!(other_stick(GamepadBind::Button(PadButton::LeftThumb)), Some(PadButton::RightThumb));
+        assert_eq!(other_stick(GamepadBind::Button(PadButton::RightThumb)), Some(PadButton::LeftThumb));
+        assert_eq!(other_stick(GamepadBind::Button(PadButton::Mode)), None);
+        // Alone: counts once held long enough, and until let go.
+        let mut alone = StickAlone::default();
+        assert!(!alone.read(true, false, 0));
+        assert!(!alone.read(true, false, AFTER - 1));
+        assert!(alone.read(true, false, AFTER));
+        assert!(!alone.read(false, false, AFTER + 1));
+        // The other joins before it counts (opening the menu): not at all until let go.
+        assert!(!alone.read(true, false, 10 * AFTER));
+        assert!(!alone.read(true, true, 10 * AFTER + AFTER / 2));
+        assert!(!alone.read(true, false, 20 * AFTER), "the other let go first: still not");
+        assert!(!alone.read(false, false, 20 * AFTER + 1));
+        // The other already held when it is pressed.
+        assert!(!alone.read(true, true, 30 * AFTER));
+        assert!(!alone.read(true, true, 40 * AFTER));
+        // Held alone again afterwards.
+        assert!(!alone.read(false, false, 41 * AFTER));
+        assert!(!alone.read(true, false, 42 * AFTER));
+        assert!(alone.read(true, false, 43 * AFTER));
     }
 
     #[test]

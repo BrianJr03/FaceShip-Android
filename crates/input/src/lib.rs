@@ -21,7 +21,7 @@ pub use motion::Motion;
 use motion::{Feel, Felt};
 use sb4_settings::{
     Action, CoStar, Device, GamepadBind, InputBind, InputSettings, Key, MouseButton, PadAxis, PadButton, PadKind,
-    PointerSource, Prompts, VrPad,
+    PointerSource, PromptStyle, Prompts, VrPad,
 };
 use std::sync::Mutex;
 use std::time::Instant;
@@ -60,6 +60,34 @@ pub struct Remote {
     /// How far a gamepad that feels which way is up is leant (rolled right, tipped forwards, in
     /// radians: [`motion::lean`]), while the settings let it tilt the remote.
     pub lean: Option<[f32; 2]>,
+}
+
+/// How long one stick's press has to be held without the other before it counts on its own
+/// ([`StickAlone`]), in nanoseconds: longer than it takes to press both.
+pub const STICK_ALONE_AFTER: i64 = 150_000_000;
+
+/// One stick's press where both pressed together open the settings menu (a gamepad's, a
+/// headset's controllers'): it counts on its own only once held [`STICK_ALONE_AFTER`] without
+/// the other, and not at all, until let go, once the other has been pressed with it. So the
+/// press of both is never also the press of one, whichever goes down first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StickAlone {
+    /// When it was pressed (nanoseconds), and whether the other has been pressed since.
+    since: Option<(i64, bool)>,
+}
+
+impl StickAlone {
+    /// Takes whether this stick and the other are pressed at `now` (nanoseconds, from any
+    /// start); gives whether this one counts as pressed alone.
+    pub fn read(&mut self, this: bool, other: bool, now: i64) -> bool {
+        if !this {
+            self.since = None;
+            return false;
+        }
+        let (from, both) = self.since.get_or_insert((now, false));
+        *both |= other;
+        !*both && now - *from >= STICK_ALONE_AFTER
+    }
 }
 
 /// A menu of the PC port's own being worked, as held now: the four directions, choosing and
@@ -482,6 +510,11 @@ struct Second {
     /// (with whether another gamepad had the same name then): that gamepad stays the second
     /// player's while the first player's is pulled out and put back.
     pad: Option<Pad>,
+    /// That gamepad's kind, for the prompts that show the second player's buttons.
+    kind: Option<PadKind>,
+    /// A headset's hand controllers as last read, while they are the second player's
+    /// ([`CoStar::Headset`]).
+    hands: Option<(Remote, VrPad)>,
     /// When that gamepad was last there: one that fails to answer for a moment is not a second
     /// player who has left (see [`PAD_GONE`]).
     pad_seen: Option<f64>,
@@ -716,10 +749,16 @@ impl Host {
         let twins = pads.iter().any(|c| c.name == taken.name);
         self.second.pad_name = Some((taken.name, twins));
         self.second.motion = taken.motion;
+        self.second.kind = Some(taken.kind);
         Some(taken.pad)
     }
 
     fn hands(&mut self, hands: Option<(Remote, VrPad)>) {
+        // The second player's, when the setting gives them to that player: then the first
+        // player plays on the computer's screen and the device in use is never the headset.
+        let (first, second) = if self.settings.co_star == CoStar::Headset { (None, hands) } else { (hands, None) };
+        self.second.hands = second;
+        let hands = first;
         self.vr = hands.map(|(remote, _)| remote);
         let now = self.now();
         // Touched on purpose: a button or trigger, the stick pushed half way, a swing.
@@ -741,8 +780,10 @@ impl Host {
         let dt = self.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
         self.last_sample = Some(now);
         // The headset's controllers count whatever window has the focus: the player is in the
-        // headset, not at the desk.
-        let vr = self.vr.filter(|_| !self.scripted_only);
+        // headset, not at the desk. The turn of the hand tilts the remote as a gamepad's lean
+        // does, while the settings let it.
+        let tilt = self.settings.motion_tilt;
+        let vr = self.vr.filter(|_| !self.scripted_only).map(|vr| Remote { lean: vr.lean.filter(|_| tilt), ..vr });
         if self.menu_open && !self.scripted_only {
             // What is pressed works the menu, not the game; taps made for the menu stay there.
             self.tapped = 0;
@@ -894,6 +935,15 @@ impl Host {
                 self.desk.tapped_mouse = [false; 5];
                 Some(remote)
             }
+            // A headset's controllers count whatever window has the focus, as they do for the
+            // first player: the second player is in the headset, not at the desk.
+            CoStar::Headset => {
+                let (hands, _) = self.second.hands?;
+                if self.menu_open {
+                    return Some(Remote::default());
+                }
+                Some(Remote { buttons: hands.buttons & (button::A | button::B), pointer: hands.pointer, shake: hands.shake, ..Remote::default() })
+            }
             CoStar::Gamepad => {
                 let still = Remote { pointer: Some(self.second.stick_pointer), ..Remote::default() };
                 let Some(pad) = self.second.pad else { return self.second.pad_seen.map(|_| still) };
@@ -1021,6 +1071,23 @@ impl Host {
         self.settings.prompts.shown(self.tracker.device())
     }
 
+    /// The buttons the prompts show for the second player, `None` while there is none (see
+    /// [`second_prompts`]).
+    fn second_prompts(&self) -> Option<Prompts> {
+        let style = self.settings.prompts;
+        Some(match self.settings.co_star {
+            CoStar::Off => return None,
+            _ if style == PromptStyle::Wii => Prompts::Wii,
+            CoStar::Mouse => Prompts::KeyboardMouse,
+            CoStar::Gamepad => match style {
+                // The setting names the make of pad whose pictures are shown.
+                PromptStyle::Xbox | PromptStyle::PlayStation | PromptStyle::Switch => style.shown(Device::Gamepad(PadKind::Xbox)),
+                _ => Prompts::Gamepad(self.second.kind.unwrap_or_else(|| self.tracker.pad_kind())),
+            },
+            CoStar::Headset => Prompts::Vr(self.second.hands.map_or_else(VrPad::default, |(_, kind)| kind)),
+        })
+    }
+
     /// Every key and mouse button held now (or tapped since the game last read them).
     fn held(&self) -> Vec<InputBind> {
         if !self.focused || self.scripted_only {
@@ -1069,7 +1136,9 @@ fn join(desk: Remote, vr: Remote) -> Remote {
         stick: further(desk.stick, vr.stick),
         pointer: vr.pointer.or(desk.pointer),
         shake: desk.shake || vr.shake,
-        lean: desk.lean,
+        // The hand's, played in a headset: a gamepad left lying beside it leans the same way
+        // all the while.
+        lean: vr.lean.or(desk.lean),
     }
 }
 
@@ -1247,6 +1316,14 @@ pub fn prompts() -> Prompts {
 /// The name of the gamepad in use, or of the one used last; `None` with none connected.
 pub fn pad_name() -> Option<String> {
     with_host(|h| h.tracker.pad_name().map(str::to_string))
+}
+
+/// The buttons prompts should show for the second player (the Co-Star Luma's), by the prompt
+/// setting and what plays that player: the mouse's, the second gamepad's (or the make the
+/// setting names), a headset's controllers'. `None` while there is no second player; the Wii's
+/// own with the `wii` setting.
+pub fn second_prompts() -> Option<Prompts> {
+    with_host(|h| h.second_prompts())
 }
 
 /// The kind of the gamepad in use, or of the one used last.
@@ -1723,6 +1800,74 @@ mod tests {
         h.second.scripted_pointer = Some([0.25, -0.5]);
         h.second.held = button::A;
         assert_eq!(h.sample_second(), Some(Remote { buttons: button::A, pointer: Some([0.25, -0.5]), ..Remote::default() }));
+    }
+
+    #[test]
+    fn a_headsets_controllers_can_be_the_second_players() {
+        let mut h = Host::new();
+        h.focused = true;
+        h.settings.co_star = CoStar::Headset;
+        let hands = Remote {
+            buttons: button::A | button::B | button::Z | button::PLUS,
+            stick: [0.0, 1.0],
+            pointer: Some([0.25, 0.5]),
+            shake: true,
+            lean: Some([0.2, 0.0]),
+        };
+        // No headset: no second player.
+        h.sample();
+        assert_eq!(h.sample_second(), None);
+        h.hands(Some((hands, VrPad::Index)));
+        // The first player plays on without them: the device in use is not the headset, and
+        // nothing of theirs reaches the first remote.
+        let first = h.sample();
+        assert_eq!((first.buttons, first.shake, first.stick), (0, false, [0.0, 0.0]));
+        assert!(!matches!(h.tracker.device(), Device::Vr(_)));
+        // The second remote: pointer, A, B and the shake, nothing a second remote has not.
+        let second = h.sample_second().unwrap();
+        assert_eq!((second.buttons, second.pointer, second.shake), (button::A | button::B, Some([0.25, 0.5]), true));
+        assert_eq!((second.stick, second.lean), ([0.0, 0.0], None));
+        // With another window in front too (the player is in the headset), not with a menu open.
+        h.focused = false;
+        assert_eq!(h.sample_second().unwrap().buttons, button::A | button::B);
+        h.menu_open = true;
+        assert_eq!(h.sample_second(), Some(Remote::default()));
+        // The prompts show that player's controllers.
+        assert_eq!(h.second_prompts(), Some(Prompts::Vr(VrPad::Index)));
+        // As the first player's again.
+        h.menu_open = false;
+        h.settings.co_star = CoStar::Off;
+        h.hands(Some((hands, VrPad::Index)));
+        assert_eq!(h.sample_second(), None);
+        let first = h.sample();
+        assert_eq!(first.buttons & button::A, button::A);
+        assert_eq!(first.lean, Some([0.2, 0.0]), "the hand's turn tilts the remote");
+        h.settings.motion_tilt = false;
+        assert_eq!(h.sample().lean, None);
+    }
+
+    #[test]
+    fn the_second_players_prompts_follow_what_plays_that_player() {
+        let mut h = Host::new();
+        assert_eq!(h.second_prompts(), None);
+        h.settings.co_star = CoStar::Mouse;
+        assert_eq!(h.second_prompts(), Some(Prompts::KeyboardMouse));
+        // The second gamepad's own kind, or the make the setting names.
+        h.settings.co_star = CoStar::Gamepad;
+        h.second.kind = Some(PadKind::PlayStation);
+        assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::PlayStation)));
+        h.settings.prompts = PromptStyle::Switch;
+        assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::Switch)));
+        // The keyboard's pictures for the first player are no reason to show them for a pad.
+        h.settings.prompts = PromptStyle::Keyboard;
+        assert_eq!(h.second_prompts(), Some(Prompts::Gamepad(PadKind::PlayStation)));
+        // The Wii's own pictures for both.
+        h.settings.prompts = PromptStyle::Wii;
+        assert_eq!(h.second_prompts(), Some(Prompts::Wii));
+        h.settings.co_star = CoStar::Headset;
+        assert_eq!(h.second_prompts(), Some(Prompts::Wii));
+        h.settings.prompts = PromptStyle::Auto;
+        assert_eq!(h.second_prompts(), Some(Prompts::Vr(VrPad::default())), "a headset not yet seen");
     }
 
     #[test]

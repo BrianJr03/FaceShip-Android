@@ -1713,10 +1713,16 @@ fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
     found
 }
 
+thread_local! {
+    /// The language the sweeps look at the launcher in: [`reset`] keeps it.
+    static LANGUAGE: Cell<sb4_settings::Language> = Cell::new(sb4_settings::Language::English);
+}
+
 /// Back to the default settings, with nothing open and no update going on, and the game built
 /// (whatever this PC has beside the test program).
 fn reset(h: &mut Harness) {
     h.state.settings = Settings::default();
+    h.state.settings.play.language = LANGUAGE.with(Cell::get);
     h.state.refresh_checks();
     h.state.modal = None;
     h.state.toast = None;
@@ -1836,7 +1842,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.settings.input.prompts = prompts;
         found.extend(look_at(h, &format!("Prompts {prompts:?}"), controls));
     }
-    for co_star in [CoStar::Mouse, CoStar::Gamepad] {
+    for co_star in [CoStar::Mouse, CoStar::Gamepad, CoStar::Headset] {
         reset(h);
         h.state.settings.input.co_star = co_star;
         found.extend(look_at(h, &format!("Second player {co_star:?}"), controls));
@@ -2044,13 +2050,15 @@ fn report(found: &[Short]) -> String {
     out
 }
 
-#[test]
-fn every_text_shows_in_full_at_every_window_size() {
+/// Every screen, page, list and state the sweeps reach, in `language`, at every window size:
+/// what was not shown in full. `None` without the game's files to measure its font with.
+fn sweep_in(language: sb4_settings::Language, folder: &str) -> Option<Vec<Short>> {
     let Some(game_files) = extracted_game() else {
         eprintln!("skipped: no extracted game in the checkout to measure the game's font with");
-        return;
+        return None;
     };
-    let game = crate::assets::tests::build_test_game("fit");
+    LANGUAGE.with(|l| l.set(language));
+    let game = crate::assets::tests::build_test_game(folder);
     let look = load(&game_files, &ThemeOverrides::default());
     let mut h = Harness::with_look(game, look, false);
     test_devices(&mut h.state);
@@ -2061,6 +2069,30 @@ fn every_text_shows_in_full_at_every_window_size() {
     h.state.saves.own_game_only = true;
     let mut found = sweep_launcher(&mut h);
     found.extend(sweep_states(&mut h));
+    Some(found)
+}
+
+/// The launcher in French and Spanish: their words are longer than English's, and each must
+/// still get its room.
+#[test]
+fn every_text_shows_in_full_in_french_and_spanish() {
+    let mut failing = Vec::new();
+    for (language, folder) in [(sb4_settings::Language::French, "fit-fr"), (sb4_settings::Language::Spanish, "fit-es")] {
+        let Some(found) = sweep_in(language, folder) else { return };
+        // The sweep drew the launcher's own words in the language, not in English.
+        let said = |text: &str| sb4_look::words::say_in(language, text);
+        for text in ["Update installed", "Close during an update?", "Keep Extracting", "Binding: Fast-forward"] {
+            assert!(SEEN.with(|seen| seen.borrow().contains(&said(text))), "{language:?}: the sweep never drew {:?}", said(text));
+        }
+        println!("{language:?}:\n{}", report(&found));
+        failing.extend(found.into_iter().filter(|f| !f.allowed).map(|f| Short { place: format!("{language:?}, {}", f.place), ..f }));
+    }
+    assert!(failing.is_empty(), "text not shown in full:\n{}", report(&failing));
+}
+
+#[test]
+fn every_text_shows_in_full_at_every_window_size() {
+    let Some(found) = sweep_in(sb4_settings::Language::English, "fit") else { return };
     // The sweep reached the states it sets up: a few of their texts, one per kind of state.
     for text in [
         "NVIDIA DLSS",

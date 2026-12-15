@@ -41,7 +41,7 @@ fn build_sysconf(widescreen: bool) -> Vec<u8> {
         ("IPL.PGS", Item::Byte(1)), // progressive scan
         ("IPL.SSV", Item::Byte(1)),
         ("IPL.SADR", Item::Big(0x1008)),
-        ("IPL.SND", Item::Byte(1)), // stereo
+        (SOUND, Item::Byte(SOUND_STEREO)), // as the player's choice has it at each start
         ("IPL.UPT", Item::Byte(2)),
         ("IPL.TID", Item::LongLong(0)),
         ("NET.CNF", Item::Byte(0)),
@@ -150,19 +150,36 @@ fn byte_item(data: &[u8], name: &str) -> Option<usize> {
     })
 }
 
+/// The console's sound setting: 0 mono, 1 stereo, 2 surround (Dolby Pro Logic II). With
+/// surround, the game mixes each sound by where it is around the player, behind too.
+const SOUND: &str = "IPL.SND";
+pub const SOUND_STEREO: u8 = 1;
+pub const SOUND_SURROUND: u8 = 2;
+
 /// Sets the console's language in the system configuration file under `root` to the console's
 /// number for it, if it is not that already. Returns the number it was before, when it changed.
 pub fn set_language(root: &Path, language: u8) -> io::Result<Option<u8>> {
+    set_byte(root, LANGUAGE, "language", language)
+}
+
+/// Sets the console's sound setting ([`SOUND_STEREO`] or [`SOUND_SURROUND`]) the same way.
+pub fn set_sound(root: &Path, sound: u8) -> io::Result<Option<u8>> {
+    set_byte(root, SOUND, "sound", sound)
+}
+
+/// Sets the one-byte item `name` (the `what` setting) in the system configuration file under
+/// `root`, if it is not `value` already. Returns the value it was before, when it changed.
+fn set_byte(root: &Path, name: &str, what: &str, value: u8) -> io::Result<Option<u8>> {
     let path = root.join("shared2/sys/SYSCONF");
     let mut data = fs::read(&path)?;
-    let Some(at) = byte_item(&data, LANGUAGE) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "the system configuration file has no language setting"));
+    let Some(at) = byte_item(&data, name) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the system configuration file has no {what} setting")));
     };
     let before = data[at];
-    if before == language {
+    if before == value {
         return Ok(None);
     }
-    data[at] = language;
+    data[at] = value;
     // Whole or not at all: beside, then renamed over.
     let beside = path.with_extension("new");
     fs::write(&beside, &data)?;
@@ -317,6 +334,25 @@ mod tests {
         assert!(set_language(&root, 1).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"not a configuration");
         assert_eq!(byte_item(b"SCv0\x00\x09", LANGUAGE), None, "cut short");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_sound_setting_is_made_stereo_and_set_to_surround_and_back() {
+        let root = std::env::temp_dir().join(format!("sb4-hw-nand-sound-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        prepare(&root, "title/00010000/53423445").unwrap();
+        let path = root.join("shared2/sys/SYSCONF");
+        let made = fs::read(&path).unwrap();
+        let at = byte_item(&made, SOUND).unwrap();
+        assert_eq!(made[at], SOUND_STEREO);
+        assert_eq!(set_sound(&root, SOUND_STEREO).unwrap(), None);
+        assert_eq!(set_sound(&root, SOUND_SURROUND).unwrap(), Some(SOUND_STEREO));
+        let surround = fs::read(&path).unwrap();
+        let differing: Vec<usize> = (0..made.len()).filter(|&i| made[i] != surround[i]).collect();
+        assert_eq!(differing, [at]);
+        assert_eq!(set_sound(&root, SOUND_STEREO).unwrap(), Some(SOUND_SURROUND));
+        assert_eq!(fs::read(&path).unwrap(), made);
         let _ = fs::remove_dir_all(&root);
     }
 

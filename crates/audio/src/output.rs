@@ -18,7 +18,7 @@
 
 use crate::compress::Compress;
 use crate::oneshot::{MAX_VOICES, OneShot, OneShots};
-use crate::resample::{Frame, Resampler};
+use crate::resample::{Frame, GameFrame, Resampler};
 use crate::speaker::Speaker;
 
 /// The Wii Remotes whose speakers are played: the first player's and the second player's.
@@ -36,17 +36,21 @@ pub struct Settings {
     pub effects: f32,
     /// The output device's name as the launcher lists it; empty for the system default.
     pub device: String,
+    /// The game's back channels (the console's surround, see [`Output::push_with_rear`]) are to
+    /// go to the device's rear speakers, where it has them; else they are folded into the front.
+    pub rear: bool,
 }
 
-/// Samples waiting for the device, at the console's rate.
+/// Samples waiting for the device, at the console's rate: front and back channels (see
+/// [`GameFrame`]).
 #[derive(Default)]
 pub(crate) struct Queue {
-    pub frames: VecDeque<Frame>,
+    pub frames: VecDeque<GameFrame>,
     pub rate: u32,
     /// Size of the last block pushed, in frames.
     pub block: usize,
     /// While the game is fast-forwarded: what of its sound is played (see [`crate::compress`]).
-    compress: Compress,
+    compress: Compress<4>,
 }
 
 impl Queue {
@@ -56,6 +60,11 @@ impl Queue {
     }
 
     pub fn push(&mut self, samples: &[[i16; 2]], rate: u32) {
+        self.push_with_rear(samples, &[], rate);
+    }
+
+    /// Queues `samples` with the back channels `rear` beside them (silent where it is shorter).
+    pub fn push_with_rear(&mut self, samples: &[[i16; 2]], rear: &[[i16; 2]], rate: u32) {
         if rate != self.rate {
             self.frames.clear();
             self.compress.reset();
@@ -63,8 +72,9 @@ impl Queue {
         }
         // Fast-forwarded, what is played comes a grain at a time: that is the block to keep
         // half of in hand, so that the queue never runs down to nothing between two grains.
-        self.block = if self.compress.speed() > 1 { Compress::burst(rate) } else { samples.len() };
-        let frames = samples.iter().map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]);
+        self.block = if self.compress.speed() > 1 { Compress::<4>::burst(rate) } else { samples.len() };
+        let back = rear.iter().copied().chain(std::iter::repeat([0, 0]));
+        let frames = samples.iter().zip(back).map(|(s, b)| [s[0], s[1], b[0], b[1]].map(|v| v as f32 / 32768.0));
         self.compress.process(frames, rate, &mut self.frames);
         let excess = self.frames.len().saturating_sub(self.limit());
         self.frames.drain(..excess);
@@ -84,7 +94,9 @@ impl Queue {
 
 /// Turns the queue into a steady stream at the device's rate.
 pub(crate) struct Feeder {
-    resampler: Resampler,
+    resampler: Resampler<4>,
+    /// The game's sound for the device, before it is split for the device's channels.
+    game: Vec<GameFrame>,
     device_rate: u32,
     /// The gain now, and the one it is on its way to (see [`Feeder::set_volume`]).
     volume: f32,
@@ -94,9 +106,9 @@ pub(crate) struct Feeder {
     /// Queue length, smoothed over about half a second.
     average: f64,
     /// Frames of fade-out left after a gap, and the level they fade from.
-    fade: (usize, Frame),
+    fade: (usize, GameFrame),
     /// The last frame of the game's sound handed to the device.
-    last: Frame,
+    last: GameFrame,
     /// Times the input ran dry while playing.
     pub gaps: usize,
     /// The sounds playing over the game's, and their gain before the volume.
@@ -110,6 +122,20 @@ pub(crate) struct Feeder {
 
 /// Frames over which the sound fades out when the input runs dry.
 const FADE: usize = 64;
+/// How much of each back channel goes into the front one on its side, for a device without
+/// rear speakers: half the power, so that a sound behind is heard, from a little further off.
+const FOLD: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// The front samples with the back ones beside them folded in as [`Output`] folds them for a
+/// stereo device (for a stereo file of the sound, say), held at the ends of the range.
+pub fn fold_rear(front: &[[i16; 2]], rear: &[[i16; 2]]) -> Vec<[i16; 2]> {
+    let back = rear.iter().copied().chain(std::iter::repeat([0, 0]));
+    front
+        .iter()
+        .zip(back)
+        .map(|(f, b)| std::array::from_fn(|ch| (f[ch] as f32 + FOLD * b[ch] as f32).round().clamp(-32768.0, 32767.0) as i16))
+        .collect()
+}
 /// Most the playback speed leans to follow the queue.
 const MAX_LEAN: f64 = 0.005;
 /// Most the gain moves in one frame towards a new volume: the whole way in about 10 ms, so a
@@ -124,13 +150,14 @@ impl Feeder {
     pub fn new(device_rate: u32, volume: f32) -> Feeder {
         Feeder {
             resampler: Resampler::default(),
+            game: Vec::new(),
             device_rate,
             volume,
             wanted_volume: volume,
             playing: false,
             average: 0.0,
-            fade: (0, [0.0; 2]),
-            last: [0.0; 2],
+            fade: (0, [0.0; 4]),
+            last: [0.0; 4],
             gaps: 0,
             one_shots: OneShots::default(),
             effects: 1.0,
@@ -159,14 +186,35 @@ impl Feeder {
         self.one_shots.start(sound);
     }
 
-    /// Fills `out` for the device: the game's sound from `queue`, then the sounds played over
-    /// it, at the effects volume times the volume wanted.
+    /// Fills `out` for a stereo device: the game's sound from `queue`, its back channels folded
+    /// into the front (where it has any), then the sounds played over it, at the effects volume
+    /// times the volume wanted.
     pub fn fill(&mut self, queue: &mut Queue, out: &mut [Frame]) {
-        self.fill_game(queue, out);
+        let mut game = std::mem::take(&mut self.game);
+        game.resize(out.len(), [0.0; 4]);
+        self.fill_game(queue, &mut game);
+        for (o, g) in out.iter_mut().zip(&game) {
+            *o = [g[0] + FOLD * g[2], g[1] + FOLD * g[3]];
+        }
+        self.game = game;
         self.one_shots.mix(out, self.device_rate, self.effects * self.wanted_volume);
     }
 
-    fn fill_game(&mut self, queue: &mut Queue, out: &mut [Frame]) {
+    /// Fills `out` and `rear` for a device with rear speakers: the game's front channels and,
+    /// beside them, its back ones; the sounds played over it go to the front.
+    pub fn fill_with_rear(&mut self, queue: &mut Queue, out: &mut [Frame], rear: &mut [Frame]) {
+        let mut game = std::mem::take(&mut self.game);
+        game.resize(out.len(), [0.0; 4]);
+        self.fill_game(queue, &mut game);
+        for ((o, r), g) in out.iter_mut().zip(rear.iter_mut()).zip(&game) {
+            *o = [g[0], g[1]];
+            *r = [g[2], g[3]];
+        }
+        self.game = game;
+        self.one_shots.mix(out, self.device_rate, self.effects * self.wanted_volume);
+    }
+
+    fn fill_game(&mut self, queue: &mut Queue, out: &mut [GameFrame]) {
         let target = queue.target();
         let queued = queue.frames.len() as f64;
         if queue.rate == 0 || (!self.playing && queued < target) {
@@ -199,7 +247,7 @@ impl Feeder {
                 self.heard += (heard_wanted - self.heard).clamp(-hush_step, hush_step);
             }
             let gain = self.volume * self.heard;
-            *frame = [frame[0] * gain, frame[1] * gain];
+            *frame = frame.map(|v| v * gain);
         }
         if written < out.len() {
             self.playing = false;
@@ -217,15 +265,15 @@ impl Feeder {
         self.last = out.last().copied().unwrap_or(self.last);
     }
 
-    fn fade_out(&mut self, out: &mut [Frame]) {
+    fn fade_out(&mut self, out: &mut [GameFrame]) {
         for frame in out.iter_mut() {
             let (left, from) = self.fade;
             if left == 0 {
-                *frame = [0.0; 2];
+                *frame = [0.0; 4];
                 continue;
             }
             let gain = (left - 1) as f32 / FADE as f32;
-            *frame = [from[0] * gain, from[1] * gain];
+            *frame = from.map(|v| v * gain);
             self.fade.0 -= 1;
         }
     }
@@ -365,6 +413,12 @@ impl Output {
     /// Queues stereo samples (left, right) at `rate` frames per second.
     pub fn push(&self, samples: &[[i16; 2]], rate: u32) {
         self.shared.queue.lock().unwrap().push(samples, rate);
+    }
+
+    /// Queues stereo samples with the back channels (left, right) beside them, the console's
+    /// surround: for the device's rear speakers, or folded into the front where it has none.
+    pub fn push_with_rear(&self, samples: &[[i16; 2]], rear: &[[i16; 2]], rate: u32) {
+        self.shared.queue.lock().unwrap().push_with_rear(samples, rear, rate);
     }
 
     /// Queues what the game sends to the speaker of Wii Remote `remote` (0 the first player's,
@@ -568,6 +622,45 @@ mod tests {
     }
 
     #[test]
+    fn a_stereo_file_has_the_back_folded_in_and_held_at_the_ends() {
+        let folded = fold_rear(&[[1000, -1000], [32000, -32000], [5, 5]], &[[1000, 0], [10000, -10000]]);
+        assert_eq!(folded, [[1707, -1000], [32767, -32768], [5, 5]]);
+    }
+
+    /// The console's surround: its back channels go to the rear speakers where the device has
+    /// them, and into the front where it has not, at half the power on their own side.
+    #[test]
+    fn the_back_channels_go_behind_or_into_the_front() {
+        let fill = |rear_speakers: bool| {
+            let mut queue = Queue::default();
+            let mut feeder = Feeder::new(RATE, 1.0);
+            for _ in 0..3 {
+                queue.push_with_rear(&block(8192), &vec![[16384, 0]; BLOCK], RATE);
+            }
+            let (mut out, mut rear) = (vec![[0.0f32; 2]; 100], vec![[0.0f32; 2]; 100]);
+            match rear_speakers {
+                true => feeder.fill_with_rear(&mut queue, &mut out, &mut rear),
+                false => feeder.fill(&mut queue, &mut out),
+            }
+            (out[50], rear[50])
+        };
+        let (front, rear) = fill(true);
+        assert!((front[0] - 0.25).abs() < 1e-6 && (front[1] + 0.25).abs() < 1e-6, "{front:?}");
+        assert!((rear[0] - 0.5).abs() < 1e-6 && rear[1].abs() < 1e-6, "{rear:?}");
+        let (front, _) = fill(false);
+        assert!((front[0] - (0.25 + 0.5 * FOLD)).abs() < 1e-6 && (front[1] + 0.25).abs() < 1e-6, "{front:?}");
+        // Without back channels, the front is as it was.
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(RATE, 1.0);
+        for _ in 0..3 {
+            queue.push(&block(8192), RATE);
+        }
+        let mut out = vec![[0.0f32; 2]; 100];
+        feeder.fill(&mut queue, &mut out);
+        assert!((out[50][0] - 0.25).abs() < 1e-6, "{:?}", out[50]);
+    }
+
+    #[test]
     fn devices_are_listed_once_each() {
         let names = devices();
         for (i, name) in names.iter().enumerate() {
@@ -580,7 +673,7 @@ mod tests {
     #[test]
     #[ignore = "opens the sound device"]
     fn an_open_output_takes_a_new_volume_and_gives_way_to_another() {
-        let settings = Settings { volume: 0.5, effects: 0.5, device: String::new() };
+        let settings = Settings { volume: 0.5, effects: 0.5, device: String::new(), rear: false };
         let Ok(first) = Output::open(&settings) else { return };
         first.set_volume(0.1);
         assert_eq!(first.shared.volume(), 0.1);
@@ -595,7 +688,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         // Another is opened (on a device by name, when there is one) before the first stops.
         assert!(first.shared.sounds.lock().unwrap().is_empty(), "the audio thread took the sound");
-        let named = Settings { volume: 0.2, effects: 1.0, device: devices().into_iter().next().unwrap_or_default() };
+        let named = Settings { volume: 0.2, effects: 1.0, device: devices().into_iter().next().unwrap_or_default(), rear: false };
         let second = Output::open(&named).expect("a second stream opens beside the first");
         assert!(named.device.is_empty() || second.device() == named.device);
         drop(first);
@@ -818,6 +911,6 @@ mod tests {
             queue.push(&block(i), RATE);
         }
         assert_eq!(queue.frames.len(), RATE as usize);
-        assert_eq!(queue.frames.back(), Some(&[99.0 / 32768.0, -99.0 / 32768.0]));
+        assert_eq!(queue.frames.back(), Some(&[99.0 / 32768.0, -99.0 / 32768.0, 0.0, 0.0]));
     }
 }

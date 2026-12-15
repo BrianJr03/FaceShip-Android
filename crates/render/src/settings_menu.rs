@@ -430,8 +430,14 @@ impl SettingsMenu {
         if let Some(look) = look {
             sb4_look::ui::theme::show_hd(look.hd_pack.is_some());
             let (tx, rx) = channel();
+            // The menu's words are in the language the game is in: one chosen here shows at the
+            // next start, the game's text and the menu's together.
+            let language = menu.running.settings.play.language;
             let spawned = std::thread::Builder::new().name("settings-menu-look".into()).spawn(move || {
                 let theme = read_look(&ctx, &look);
+                if let Some(theme) = &theme {
+                    theme.set_language(language);
+                }
                 let _ = tx.send(theme.map(|theme| Read { theme, monitors: sb4_look::monitors::enumerate() }));
             });
             menu.look = match spawned {
@@ -1413,10 +1419,10 @@ mod tests {
         menu.start_on(Tab::Audio);
         open(&mut menu, &mut at, &current);
         press(&mut menu, ACCEPT, &mut at, &current);
-        // Master, music and effects volume, the output device, the launcher's music and the
-        // page's reset: the launcher's fourth row, "Test effects" with its "Play a Sound"
-        // button, is the launcher's alone.
-        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row_count), (Tab::Audio, Focus::Panel, 6));
+        // Master, music and effects volume, the output device, the speakers, the launcher's music
+        // and the page's reset: the launcher's fourth row, "Test effects" with its "Play a
+        // Sound" button, is the launcher's alone.
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row_count), (Tab::Audio, Focus::Panel, 7));
         // Three rows down from the master volume is the output device, where the launcher has
         // the test: selecting it opens the list of devices.
         for _ in 0..3 {
@@ -1960,11 +1966,14 @@ mod tests {
     const TEST_DEVICES: [&str; 2] = ["Speakers (Realtek(R) Audio)", "Headphones (Quest 3 Audio)"];
 
     /// A menu with the game's own look, devices with names of a usual length, every upscaler
-    /// kit and a texture pack and dump folder of a usual length.
-    fn real_menu(headset: bool, files: &std::path::Path) -> SettingsMenu {
+    /// kit and a texture pack and dump folder of a usual length, in a game started in
+    /// `language`.
+    fn real_menu_in(headset: bool, files: &std::path::Path, language: sb4_settings::Language) -> SettingsMenu {
         let look = LookFiles { files: files.to_path_buf(), hd_pack: None, overrides: ThemeOverrides::default() };
+        let mut started = Settings::default();
+        started.play.language = language;
         let running = Running {
-            settings: Settings::default(),
+            settings: started,
             vr_page: headset,
             in_headset: headset,
             hd_pack: true,
@@ -1973,7 +1982,7 @@ mod tests {
             hdr_active: true,
             screen: Some(sb4_look::hdr::Screen { capable: true, on: true, sdr_white: Some(240.0), peak: Some(1000.0), full_frame: Some(400.0) }),
             gpus: vec!["NVIDIA GeForce RTX 4070 Ti SUPER".into(), "AMD Radeon(TM) Graphics".into()],
-            kits: settings::Kits { reflex: true, fsr: true, xess: true, dlss: true },
+            kits: settings::Kits { reflex: true, fsr: true, xess: true, dlss: true, fsr_frame_generation: true, dlss_frame_generation: true },
         };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
@@ -2091,18 +2100,57 @@ mod tests {
 
     #[test]
     fn every_text_shows_in_full_at_every_shape() {
+        let Some((found, seen)) = sweep_everything(sb4_settings::Language::English) else { return };
+        // The sweep reached the states it sets up: a few of their texts.
+        for text in [
+            "NVIDIA DLSS",
+            "Ultra performance (3x smaller)",
+            "HDR Calibration",
+            "Always these, whatever you play on.",
+            "R Stick Click",
+            "Binding: Shoot, Tongue",
+            "Binding: Fast-forward",
+            "Restart the game?",
+            "1440 x 1600  (Valve Index, HTC Vive Pro)",
+            "VR mode goes off the next time the game starts.",
+        ] {
+            assert!(seen.contains(text), "the sweep never drew {text:?}");
+        }
+        assert!(found.is_empty(), "text not shown in full:\n{}", found.join("\n"));
+    }
+
+    /// The menu in a game started in French and in Spanish: its words are in that language, and
+    /// each gets its room.
+    #[test]
+    fn every_text_shows_in_full_in_french_and_spanish() {
+        let mut failing = Vec::new();
+        for language in [sb4_settings::Language::French, sb4_settings::Language::Spanish] {
+            let Some((found, seen)) = sweep_everything(language) else { return };
+            for text in ["HDR Calibration", "Restart the game?", "Binding: Fast-forward"] {
+                let said = sb4_look::words::say_in(language, text);
+                assert!(seen.contains(&said), "{language:?}: the sweep never drew {said:?}");
+            }
+            failing.extend(found.into_iter().map(|f| format!("{language:?}: {f}")));
+        }
+        assert!(failing.is_empty(), "text not shown in full:\n{}", failing.join("\n"));
+    }
+
+    /// Every page, list, state, question and prompt of the menu in a game started in
+    /// `language`: what was not shown in full, and every text drawn. `None` without the game's
+    /// files to measure its font with.
+    fn sweep_everything(language: sb4_settings::Language) -> Option<(Vec<String>, std::collections::HashSet<String>)> {
         use sb4_settings::{
             AspectRatio, AxisDirection, Bindings, Bound, CoStar, ColorDepth, EyeResolution, MouseButton, PadAxis, PromptStyle, Slot, Upscaler,
             VR_SCREEN_DISTANCE,
         };
         let Some(files) = extracted_files() else {
             eprintln!("skipped: no extracted game in the checkout to measure the game's font with");
-            return;
+            return None;
         };
         let mut seen = std::collections::HashSet::new();
         let mut found = Vec::new();
         for headset in [false, true] {
-            let mut menu = real_menu(headset, &files);
+            let mut menu = real_menu_in(headset, &files, language);
             let name = if headset { "Headset" } else { "Game" };
             found.extend(sweep(&mut menu, name, &mut seen));
 
@@ -2152,7 +2200,7 @@ mod tests {
                     found.extend(watched(&mut menu, aspect, &format!("{name}, prompts {prompts:?}"), &mut seen));
                 }
             }
-            for co_star in [CoStar::Mouse, CoStar::Gamepad] {
+            for co_star in [CoStar::Mouse, CoStar::Gamepad, CoStar::Headset] {
                 reset(&mut menu);
                 menu.settings.input.co_star = co_star;
                 menu.start_on(Tab::Controls);
@@ -2231,23 +2279,8 @@ mod tests {
                 }
             }
         }
-        // The sweep reached the states it sets up: a few of their texts.
-        for text in [
-            "NVIDIA DLSS",
-            "Ultra performance (3x smaller)",
-            "HDR Calibration",
-            "Always these, whatever you play on.",
-            "R Stick Click",
-            "Binding: Shoot, Tongue",
-            "Binding: Fast-forward",
-            "Restart the game?",
-            "1440 x 1600  (Valve Index, HTC Vive Pro)",
-            "VR mode goes off the next time the game starts.",
-        ] {
-            assert!(seen.contains(text), "the sweep never drew {text:?}");
-        }
         found.sort();
         found.dedup();
-        assert!(found.is_empty(), "text not shown in full:\n{}", found.join("\n"));
+        Some((found, seen))
     }
 }

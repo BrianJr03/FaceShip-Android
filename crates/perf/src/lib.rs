@@ -216,7 +216,12 @@ impl Default for Handover {
 impl Handover {
     /// Call as a frame is handed to the renderer, before it may have to wait for room.
     pub fn begin(&mut self) {
-        self.began = measuring().then(Instant::now);
+        // (The time base the log is stamped with started by then: a hand-over the base began
+        // inside of would be stamped as beginning with it.)
+        self.began = measuring().then(|| {
+            now_us();
+            Instant::now()
+        });
     }
 
     /// Call once the renderer has the frame. `shown`: the frame shows a picture (some game
@@ -315,8 +320,7 @@ mod tests {
         set_logging(false);
         let (handovers, slow) = take_log();
         assert_eq!(handovers.iter().map(|r| r.shown).collect::<Vec<_>>(), [false, true]);
-        // (A sleep may end a little early by the clock this is timed with.)
-        assert!(handovers.iter().all(|r| r.end_us >= r.begin_us + 1000));
+        assert!(handovers.iter().all(|r| r.end_us >= r.begin_us + 2000));
         assert!(handovers[1].begin_us >= handovers[0].end_us);
         assert_eq!(slow.iter().map(|s| s.what).collect::<Vec<_>>(), ["long", "late"]);
         assert_eq!(slow[1].took_us, 30_000);

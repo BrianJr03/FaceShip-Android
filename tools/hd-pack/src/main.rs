@@ -626,7 +626,7 @@ fn build(args: &[String]) -> Result<(), String> {
     eprintln!(
         "[hd-pack] done in {:.0} s: {} textures made again because the review's list changed for them; \
          {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
-         {} kept from before, {} textures of one colour, \
+         {} copies for painted mip levels, {} kept from before, {} textures of one colour, \
          {} left as they are (their copy would show nothing new, or the game reads them as numbers)",
         started.elapsed().as_secs_f64(),
         summary.changed,
@@ -634,6 +634,7 @@ fn build(args: &[String]) -> Result<(), String> {
         summary.gentle,
         summary.smooth,
         summary.alike,
+        summary.painted,
         summary.kept,
         summary.skipped,
         summary.left

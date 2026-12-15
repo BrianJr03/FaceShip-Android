@@ -641,6 +641,11 @@ thread_local! {
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
 }
 
+/// Whether the window on this thread has the bar (the game drawn in the window under it).
+pub fn has_bar() -> bool {
+    BAR.with(|bar| bar.try_borrow().map_or(true, |bar| bar.is_some()))
+}
+
 /// Runs `f` on the bar unless there is none or it is in use further up the stack.
 fn with_bar<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
     BAR.with(|bar| bar.try_borrow_mut().ok().and_then(|mut bar| bar.as_mut().map(f)))

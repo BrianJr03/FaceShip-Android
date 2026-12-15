@@ -307,7 +307,7 @@ impl Si {
 pub struct Bus {
     vi: Mutex<Vi>,
     exi: Mutex<Exi>,
-    dsp: Mutex<Dsp>,
+    pub(crate) dsp: Mutex<Dsp>,
     ai: Mutex<Ai>,
     si: Mutex<Si>,
     pub graphics: Mutex<Graphics>,
@@ -318,9 +318,10 @@ pub struct Bus {
     pub audio_sink: Mutex<Option<AudioSink>>,
 }
 
-/// Receives the audio interface's samples as each buffer starts: (left, right) pairs and the
-/// rate they play at.
-pub type AudioSink = Box<dyn FnMut(&[[i16; 2]], u32) + Send>;
+/// Receives the audio interface's samples as each buffer starts: (left, right) pairs, the back
+/// channels beside them (left, right) where the console's surround is played on rear speakers
+/// (empty otherwise), and the rate they play at.
+pub type AudioSink = Box<dyn FnMut(&[[i16; 2]], &[[i16; 2]], u32) + Send>;
 
 impl Default for Bus {
     fn default() -> Self {
@@ -376,7 +377,8 @@ impl Machine {
                     .collect(),
                 None => vec![[0; 2]; frames as usize],
             };
-            sink(&samples, rate);
+            let rear = dsp.rear_for(&samples);
+            sink(&samples, rear.as_deref().unwrap_or(&[]), rate);
         }
     }
 

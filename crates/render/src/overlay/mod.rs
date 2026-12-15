@@ -226,11 +226,18 @@ impl Overlay {
     }
 
     /// Records that a frame was presented, having taken `cpu_ms` of the render thread's work and
-    /// `wait_ms` of its waiting, and drew `draws` draws of `triangles` triangles.
-    pub fn presented(&mut self, cpu_ms: f32, wait_ms: f32, draws: u32, triangles: u64) {
+    /// `wait_ms` of its waiting, and drew `draws` draws of `triangles` triangles. `pictures`: the
+    /// pictures the screen gets for it, 2 with frame generation (one made between this frame and
+    /// the one before), counted each with its share of the time since.
+    pub fn presented(&mut self, cpu_ms: f32, wait_ms: f32, draws: u32, triangles: u64, pictures: u32) {
         let now = sb4_perf::now_us();
         if let Some(before) = self.last_present_us {
-            self.stats.push(Frame { at_us: now, interval_ms: (now - before) as f32 / 1000.0, cpu_ms, wait_ms });
+            let pictures = pictures.max(1);
+            let interval_ms = (now - before) as f32 / 1000.0 / pictures as f32;
+            for n in (0..pictures).rev() {
+                let at_us = now - (f64::from(n) * f64::from(interval_ms) * 1000.0) as u64;
+                self.stats.push(Frame { at_us, interval_ms, cpu_ms, wait_ms });
+            }
         }
         self.last_present_us = Some(now);
         self.counts = (draws, triangles);
@@ -282,8 +289,7 @@ impl Overlay {
             eprintln!("[render] the settings menu cannot be shown: {e}");
             if let Some(painter) = self.painter.take() {
                 // Frames still being drawn may use what it holds.
-                // SAFETY: the device is live; waiting has no other effect.
-                if let Err(e) = unsafe { gpu.device.device_wait_idle() } {
+                if let Err(e) = gpu.wait_idle() {
                     eprintln!("[render] waiting for the GPU: {e}");
                 }
                 painter.destroy(gpu, alloc);

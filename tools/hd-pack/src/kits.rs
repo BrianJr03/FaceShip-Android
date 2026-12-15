@@ -8,14 +8,18 @@
 //! kits --all` fetches every one, to write bindings against.
 //!
 //! NVIDIA DLSS comes through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
-//! in it; only its super resolution is used. The kit is fetched on the user's yes, and kept apart
-//! from the game: a separate, optional folder, never in the repository or linked into the game.
+//! in it: its super resolution, and its frame generation with the Reflex and PC latency plugins
+//! that needs. The kit is fetched on the user's yes, and kept apart from the game: a separate,
+//! optional folder, never in the repository or linked into the game.
 //!
-//! Not here, and why (see PLAN.md, "Upscalers"): AMD's frame generation (its program,
-//! `amd_fidelityfx_framegeneration_vk.dll`, git blob `ed7b4c7552821bed77b2839129a8c19514781835`,
-//! comes back with its bindings: it replaces the game's swapchain); DLSS frame generation and
-//! Reflex through Streamline (Reflex is used through Vulkan's `VK_NV_low_latency2` instead, with
-//! no kit); Intel's frame generation and XeLL, which have no Vulkan path.
+//! Frame generation comes with the kits: AMD's FSR 3 with FidelityFX (its program replaces the
+//! game's swapchain while it is on), NVIDIA's with Streamline (its plugin hooks the swapchain's
+//! functions); see `crates/render/src/framegen.rs`. Streamline's Reflex is used only with DLSS
+//! frame generation, which needs it; otherwise Reflex is Vulkan's `VK_NV_low_latency2`, with no
+//! kit.
+//!
+//! Not here, and why (see PLAN.md, "Upscalers"): Intel's frame generation and XeLL, which have
+//! no Vulkan path.
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -68,7 +72,7 @@ macro_rules! ffx {
 pub const KITS: &[Kit] = &[
     Kit {
         id: "fsr",
-        about: "AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling, Vulkan), AMD's signed programs under its MIT licence",
+        about: "AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling and FSR 3 frame generation, Vulkan), AMD's signed programs under its MIT licence",
         source: Source::Files(&[
             File {
                 name: "amd_fidelityfx_loader_vk.dll",
@@ -81,6 +85,12 @@ pub const KITS: &[Kit] = &[
                 url: ffx!("/signedbin/amd_fidelityfx_upscaler_vk.dll"),
                 size: 36135696,
                 check: Check::GitBlob("9e2fade37c51fc2fd6323218bf3d736969e9dd2a"),
+            },
+            File {
+                name: "amd_fidelityfx_framegeneration_vk.dll",
+                url: ffx!("/signedbin/amd_fidelityfx_framegeneration_vk.dll"),
+                size: 36806928,
+                check: Check::GitBlob("ed7b4c7552821bed77b2839129a8c19514781835"),
             },
             File {
                 name: "license.md",
@@ -108,7 +118,7 @@ pub const KITS: &[Kit] = &[
     },
     Kit {
         id: "dlss",
-        about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, Vulkan), NVIDIA's signed programs under their licences",
+        about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, and frame generation with Reflex, Vulkan), NVIDIA's signed programs under their licences",
         source: Source::Archive {
             archive: File {
                 name: "streamline-sdk-v2.14.16.zip",
@@ -116,14 +126,21 @@ pub const KITS: &[Kit] = &[
                 size: 276016170,
                 check: Check::Sha256("32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
             },
-            // Streamline (its interposer and common plugin), its DLSS plugin, DLSS itself, and
-            // their licences: the release programs, not the development ones beside them.
+            // Streamline (its interposer and common plugin), its DLSS plugin, DLSS itself, its
+            // frame generation plugin and DLSS-G itself, the Reflex and PC latency plugins it
+            // needs, and their licences: the release programs, not the development ones beside
+            // them.
             take: &[
                 "bin/x64/sl.interposer.dll",
                 "bin/x64/sl.common.dll",
                 "bin/x64/sl.dlss.dll",
                 "bin/x64/nvngx_dlss.dll",
                 "bin/x64/nvngx_dlss.license.txt",
+                "bin/x64/sl.dlss_g.dll",
+                "bin/x64/nvngx_dlssg.dll",
+                "bin/x64/sl.reflex.dll",
+                "bin/x64/sl.pcl.dll",
+                "bin/x64/reflex.license.txt",
                 "license.txt",
                 "3rd-party-licenses.md",
             ],
@@ -319,6 +336,20 @@ mod tests {
         assert_eq!(find("bin/x64/libxess.dll"), Vec::<usize>::new());
         assert_eq!(saved_as("bin/x64/sl.dlss.dll"), "sl.dlss.dll");
         assert_eq!(saved_as("license.txt"), "license.txt");
+    }
+
+    /// The frame generation programs the game looks for are the ones its kits fetch.
+    #[test]
+    fn the_kits_fetch_the_frame_generation_the_game_looks_for() {
+        let Some(Kit { source: Source::Files(files), .. }) = find("fsr") else { panic!("FSR's kit is fetched file by file") };
+        let program = sb4_hd::frame_generation_program("fsr").unwrap();
+        assert!(files.iter().any(|f| f.name == program), "{program}");
+        let Some(Kit { source: Source::Archive { take, .. }, .. }) = find("dlss") else { panic!("DLSS's kit is taken from an archive") };
+        let program = sb4_hd::frame_generation_program("dlss").unwrap();
+        // DLSS-G's plugin, and what it loads: DLSS-G itself, Reflex and PCL.
+        for name in [program, "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll"] {
+            assert!(take.iter().any(|t| *t == format!("bin/x64/{name}")), "{name}");
+        }
     }
 
     #[test]

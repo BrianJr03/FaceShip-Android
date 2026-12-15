@@ -142,7 +142,8 @@ impl State {
             Some(i) => {
                 let version = match (&i.tag, i.after) {
                     (Some(tag), 0) => tag.clone(),
-                    (Some(tag), n) => format!("{tag}, with {n} later {}", if n == 1 { "change" } else { "changes" }),
+                    (Some(tag), 1) => format!("{tag}, with 1 later change"),
+                    (Some(tag), n) => format!("{tag}, with {n} later changes"),
                     (None, _) => format!("{}, before the first release", i.version()),
                 };
                 (version, format!("{}, made {}", i.short, i.date))
@@ -226,9 +227,11 @@ impl State {
                         self.install_hint(ui, cx, rows);
                     }
                     Found::Change { subjects, more, .. } => {
-                        let count = subjects.len() as u32 + more;
-                        let word = if count == 1 { "change" } else { "changes" };
-                        pair(ui, cx, rows, "New", &format!("{count} {word} on the main branch"), color::ACCENT);
+                        let new = match subjects.len() as u32 + more {
+                            1 => "1 change on the main branch".to_string(),
+                            count => format!("{count} changes on the main branch"),
+                        };
+                        pair(ui, cx, rows, "New", &new, color::ACCENT);
                         pair(ui, cx, rows, "Checked", &ago_words(ago), color::DIM);
                         rows.space(4.0);
                         for line in subjects {

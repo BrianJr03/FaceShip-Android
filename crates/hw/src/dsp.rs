@@ -5,7 +5,7 @@
 //! ROM, the OS's startup stub, and the game's audio program, which runs in [`sb4_audio::dac`].
 
 use crate::log_at;
-use sb4_audio::dac::{self, Dac, Mail, Next};
+use sb4_audio::dac::{self, Dac, Mail, Next, RearMatch, Surround};
 use sb4_runtime::Mem;
 use std::collections::VecDeque;
 use sb4_runtime::clock;
@@ -75,6 +75,12 @@ pub struct Dsp {
     audio_buffer: Option<AudioBuffer>,
     /// The last audio DMA setup logged: blocks and rate.
     logged_dma: (u32, u32),
+    /// What the program makes of the back buffers (see [`Surround`]), and with
+    /// [`Surround::Rear`], its back channels waiting for the audio interface.
+    surround: Surround,
+    rear: RearMatch,
+    /// The loudest back sample played since the back channels were last said in the log.
+    rear_loudest: i32,
 }
 
 impl Dsp {
@@ -91,7 +97,37 @@ impl Dsp {
             audio_dma_enabled: false,
             audio_buffer: None,
             logged_dma: (0, 0),
+            surround: Surround::Off,
+            rear: RearMatch::default(),
+            rear_loudest: 0,
         }
+    }
+
+    /// What the audio program is to make of the back buffers, from its next start.
+    pub fn set_surround(&mut self, surround: Surround) {
+        self.surround = surround;
+    }
+
+    /// With [`Surround::Rear`]: the back channels (left, right) to play with `played`, a buffer
+    /// of the front ones the audio DMA starts. `None` otherwise.
+    pub fn rear_for(&mut self, played: &[[i16; 2]]) -> Option<Vec<[i16; 2]>> {
+        if self.surround != Surround::Rear {
+            return None;
+        }
+        let rear = self.rear.take(played);
+        let loudest = rear.iter().flatten().map(|&v| (v as i32).abs()).max().unwrap_or(0);
+        self.rear_loudest = self.rear_loudest.max(loudest);
+        let (found, missed) = (self.rear.found, self.rear.missed);
+        // Now and then, how well the back channels follow the front, and how loud they were.
+        if (found + missed).is_power_of_two() || (found + missed) % 4096 == 0 {
+            log_at!(
+                1,
+                "[dsp] back channels: {found} buffers played with theirs, {missed} found nowhere, {} samples never played; loudest since: {}",
+                self.rear.skipped,
+                std::mem::take(&mut self.rear_loudest)
+            );
+        }
+        Some(rear)
     }
 
     pub fn interrupt_line(&self) -> bool {
@@ -139,7 +175,10 @@ impl Dsp {
                 "[dsp] unknown DSP program {hash:08x} ({length} bytes from {address:08x}); running it as the audio program"
             ),
         }
-        self.start(Program::Dac(Box::default()));
+        let mut dac = Box::<Dac>::default();
+        dac.set_surround(self.surround);
+        self.rear = RearMatch::default();
+        self.start(Program::Dac(dac));
     }
 
     fn write_control(&mut self, value: u16) {
@@ -172,6 +211,9 @@ impl Dsp {
                 let next = dac.handle_mail(mail, mem, &mut out);
                 for note in dac.take_notices() {
                     log_at!(1, "[dsp] {note}");
+                }
+                if self.surround == Surround::Rear {
+                    self.rear.add(dac.take_rear());
                 }
                 out.into_iter().for_each(|mail| self.push_mail(mail));
                 match next {

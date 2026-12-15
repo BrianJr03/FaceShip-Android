@@ -2,9 +2,11 @@
 //!
 //! Right hand: trigger B, A (or the trackpad's click) A, B the spin, the stick the D-pad, the
 //! stick's click 1, and the controller itself points at the screen. Left hand: the stick is the
-//! Nunchuk's, trigger Z, grip C, X (or A) minus, Y (or B) plus, the stick's click 2. Either menu
-//! button is plus. A quick swing of either hand is a shake (the spin). Holding both grips for a
-//! second puts the view straight again.
+//! Nunchuk's, trigger Z, grip C, X (or A) minus, Y (or B) plus; its stick's click, held, is the
+//! PC port's fast-forward (the 2 button, which the game does not use, has none). Either menu
+//! button is plus. A quick swing of either hand is a shake (the spin). Turning the right hand
+//! tilts the remote, as a gamepad's lean does ([`lean_of`]): it steers the Star Ball and
+//! Fluzzard. Holding both grips for a second puts the view straight again.
 //!
 //! The PC port's own menus read them as menus are read: either stick to move, A or X to choose,
 //! B, Y or a menu button to go back; both sticks pressed together (held) open the settings menu.
@@ -56,6 +58,9 @@ pub struct Reading {
     pub nav: Nav,
     /// The kind of controllers they are, as the runtime last said (Touch until it has).
     pub kind: VrPad,
+    /// The left stick's click held on its own: fast-forward (with the right one too it opens
+    /// the settings menu instead, see [`sb4_input::StickAlone`]).
+    pub fast_forward: bool,
 }
 
 pub(crate) struct Controls {
@@ -85,6 +90,7 @@ pub(crate) struct Controls {
     /// Readings taken since the runtime was last asked for the kind.
     since_kind: u32,
     menus: MenuButtons,
+    fast: sb4_input::StickAlone,
 }
 
 /// An action, where bindings are suggested for it.
@@ -277,6 +283,7 @@ impl Unattached {
             kind: VrPad::default(),
             since_kind: KIND_EVERY,
             menus: MenuButtons::default(),
+            fast: sb4_input::StickAlone::default(),
         })
     }
 }
@@ -368,7 +375,7 @@ impl Controls {
         set(l_held[1], button::C);
         set(left[0], button::MINUS);
         set(left[1] || menus[LEFT], button::PLUS);
-        set(left[3] && !options, button::TWO);
+        let fast_forward = self.fast.read(left[3], right[3], time.as_nanos());
         remote.stick = clamp_unit(sticks[LEFT]);
         remote.shake = right[1];
         // A swing of either hand.
@@ -387,6 +394,7 @@ impl Controls {
                 let p = aim.pose.position;
                 let forward = rotate(aim.pose.orientation, [0.0, 0.0, -1.0]);
                 remote.pointer = screen.hit([p.x, p.y, p.z], forward);
+                remote.lean = Some(lean_of(aim.pose.orientation));
             }
         }
         // Both grips held a while: put the view straight, once.
@@ -407,7 +415,7 @@ impl Controls {
             both_sticks: options || both_menus,
             ..Nav::default()
         });
-        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind }
+        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind, fast_forward }
     }
 
     /// Makes the right controller rumble (the remote's motor) or stops it.
@@ -427,6 +435,17 @@ impl Controls {
 fn clamp_unit(v: [f32; 2]) -> [f32; 2] {
     let len = (v[0] * v[0] + v[1] * v[1]).sqrt();
     if len > 1.0 { [v[0] / len, v[1] / len] } else { v }
+}
+
+/// How far a controller turned by `orientation` is leant, as a gamepad's sensors give it
+/// (`sb4_input::motion::lean`): rolled to the right and tipped forwards (its nose down), in
+/// radians, from which way is up as the controller sees it. A controller's axes are a pad's: x
+/// to its right, y up out of its top, z back towards the hand. The ride takes the lean from how
+/// the controller is held when it starts, so it is the turn from there that steers.
+pub(crate) fn lean_of(orientation: xr::Quaternionf) -> [f32; 2] {
+    let o = orientation;
+    let up = rotate(xr::Quaternionf { x: -o.x, y: -o.y, z: -o.z, w: o.w }, [0.0, 1.0, 0.0]);
+    sb4_input::motion::lean(up)
 }
 
 /// `v` turned by the unit quaternion `q`.
@@ -570,6 +589,24 @@ mod tests {
         let v = rotate(q, [0.0, 0.0, -1.0]);
         assert!((v[0] + 1.0).abs() < 1e-5 && v[1].abs() < 1e-5 && v[2].abs() < 1e-5, "{v:?}");
         assert_eq!(clamp_unit([3.0, 4.0]), [0.6, 0.8]);
+    }
+
+    #[test]
+    fn a_hand_turned_leans_the_remote_as_a_gamepad_tilted() {
+        let about = |axis: [f32; 3], angle: f32| {
+            let s = (angle * 0.5).sin();
+            xr::Quaternionf { x: axis[0] * s, y: axis[1] * s, z: axis[2] * s, w: (angle * 0.5).cos() }
+        };
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+        let turn = 0.4;
+        // Held level, pointing ahead: not leant.
+        assert!(near(lean_of(about([0.0, 1.0, 0.0], 0.0)), [0.0, 0.0]));
+        // Rolled right (its right side down: a turn about the way it points, -Z).
+        assert!(near(lean_of(about([0.0, 0.0, -1.0], turn)), [turn, 0.0]), "{:?}", lean_of(about([0.0, 0.0, -1.0], turn)));
+        // Its nose tipped down: forwards.
+        assert!(near(lean_of(about([1.0, 0.0, 0.0], -turn)), [0.0, turn]), "{:?}", lean_of(about([1.0, 0.0, 0.0], -turn)));
+        // Turned left or right, as when pointing, is no lean.
+        assert!(near(lean_of(about([0.0, 1.0, 0.0], 0.7)), [0.0, 0.0]));
     }
 
     #[test]

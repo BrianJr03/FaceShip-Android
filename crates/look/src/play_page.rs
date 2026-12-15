@@ -59,6 +59,7 @@ impl Pages<'_> {
         self.fast_forward_input(ui, cx, rows, host, CaptureKind::Keyboard);
         self.fast_forward_input(ui, cx, rows, host, CaptureKind::Gamepad);
         rows.note(ui, cx, "Held, the game runs that much faster: through cutscenes, text and anything else.", color::FAINT);
+        rows.note(ui, cx, "In a headset, hold the left controller's stick down.", color::FAINT);
     }
 
     /// A row with the fast-forward input of one device: a click (or Select) asks for another,

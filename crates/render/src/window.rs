@@ -16,7 +16,7 @@
 //! While the settings menu is open the game holds still (see [`crate::hold`]): no game frame
 //! comes, and the last one is drawn again each time the menu's screen changes.
 
-use crate::hold::{FastScript, Hold, fast_forward_held};
+use crate::hold::{FastScript, Hold, fast_forward_held, other_stick};
 use crate::interpolate::{Between, Motion, Pairing};
 use crate::overlay::Overlay;
 use crate::pairer::Pairer;
@@ -53,6 +53,12 @@ const WM_FRAMES: u32 = WM_APP + 1;
 const WM_EXIT: u32 = WM_APP + 2;
 /// Posted by [`focus_changed`] when the app was in use: settle what the game is held for.
 const WM_SETTLE: u32 = WM_APP + 3;
+/// Posted by the settings menu: put the window where the settings now say (see
+/// [`App::place`]).
+const WM_PLACE: u32 = WM_APP + 4;
+/// How long after the last change to the monitor, the resolution or the refresh rate the
+/// window is put in its new place: a slider dragged moves it once, at the end.
+const PLACE_AFTER: Duration = Duration::from_millis(400);
 
 /// The program around the window, for [`shutdown`], which may be called while the app is in use.
 static HOST: OnceLock<std::sync::Arc<dyn crate::MenuHost>> = OnceLock::new();
@@ -82,6 +88,20 @@ struct App {
     covers: Option<DisplaySettings>,
     /// HDR: what Windows says of the window's screen while the game runs.
     screen_watch: Option<ScreenWatch>,
+    /// What kind of window the game started with (see [`App::place`]).
+    shape: WindowShape,
+}
+
+/// The kind of window the game is drawn in, fixed at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowShape {
+    /// Framed, at the settings' size.
+    Framed,
+    /// Covering a monitor as it is (borderless).
+    Covering,
+    /// Covering a monitor switched to the settings' mode (fullscreen), or as it is, where it
+    /// would not take the mode or had it already.
+    Fullscreen,
 }
 
 /// HDR: asks Windows about the window's screen on a thread of its own, about once a second (the
@@ -236,6 +256,9 @@ struct Menu {
     next_status: Instant,
     /// What the frame-rate cap is worked out from, and whether frame dumps set the pace.
     refresh_rate: Option<u32>,
+    /// When the window is next put where the settings say, after a change to the monitor, the
+    /// resolution or the refresh rate (see [`PLACE_AFTER`]).
+    place_at: Option<Instant>,
     /// The frame-rate cap (and the custom one) and vsync in effect, which the command line may
     /// have set.
     paced: (sb4_settings::FramerateCap, u32, sb4_settings::Vsync),
@@ -269,6 +292,11 @@ struct Menu {
     speed: u32,
     fast_script: FastScript,
     opened: Instant,
+    /// The gamepad's fast-forward button, when it is a stick's click: held on its own (the two
+    /// together open the settings menu). And the headset's controllers' fast-forward, as last
+    /// read from them (their own reading guards it the same way).
+    pad_alone: sb4_input::StickAlone,
+    vr_fast_forward: bool,
     /// The menu's screen changed since a frame was last shown: with the game held still, the
     /// frame is drawn again for it.
     stale: bool,
@@ -369,6 +397,7 @@ impl Menu {
             audio_status: (false, String::new()),
             next_status: now,
             refresh_rate,
+            place_at: None,
             paced: (options.settings.frame_cap, options.settings.frame_cap_custom, options.settings.vsync),
             in_vr,
             dumping: options.settings.dump.is_some(),
@@ -385,6 +414,8 @@ impl Menu {
             speed: 1,
             fast_script: std::env::var("SB4_FAST").map(|text| FastScript::new(&text)).unwrap_or_default(),
             opened: now,
+            pad_alone: sb4_input::StickAlone::default(),
+            vr_fast_forward: false,
             stale: false,
             screen: None,
             only_calibration: options.hdr_calibration,
@@ -577,6 +608,13 @@ impl Menu {
         if self.unsaved.is_some() && ((was_open && !self.menu.is_open()) || now >= self.next_save) {
             self.save(vr.as_deref_mut());
         }
+        // Once the changes have stopped, and no mouse button holds a slider.
+        if self.place_at.is_some_and(|at| now >= at) && MOUSE_HELD.with(|m| m.get()) == 0 {
+            self.place_at = None;
+            if let Some((window, _)) = WINDOW.get() {
+                unsafe { PostMessageW(window.0, WM_PLACE, 0, 0) };
+            }
+        }
         if self.only_calibration && was_open && !self.menu.is_open() {
             self.end_calibration();
         }
@@ -607,8 +645,18 @@ impl Menu {
         } else if !self.fast_script.is_empty() {
             self.fast_script.held(now.duration_since(self.opened).as_secs_f64())
         } else {
+            let at = now.duration_since(self.opened).as_nanos() as i64;
+            let alone = &mut self.pad_alone;
+            let pad_held = |button| {
+                let pad = sb4_input::pad();
+                let this = pad.as_ref().is_some_and(|pad| pad.is_held(button, input.trigger_threshold));
+                match other_stick(button) {
+                    Some(other) => alone.read(this, pad.as_ref().is_some_and(|pad| pad.button(other)), at),
+                    None => this,
+                }
+            };
             // Read only where something is bound: the gamepads are not asked for nothing.
-            bound && fast_forward_held(input, &sb4_input::held(), |button| sb4_input::pad().is_some_and(|pad| pad.is_held(button, input.trigger_threshold)))
+            (bound && fast_forward_held(input, &sb4_input::held(), pad_held)) || self.vr_fast_forward
         };
         let speed = if held { self.settings.play.fast_forward_speed.max(1) } else { 1 };
         if speed != self.speed {
@@ -624,10 +672,15 @@ impl Menu {
 
     /// Puts in effect what of a change the running game can take: the controls, the frame-rate
     /// cap, vsync and frames between the game's own, the FPS counter, the internal resolution
-    /// and the filtering here; in a headset the VR settings; the HUD's placement and the sound
-    /// through the program around the window. The window's mode, monitor and size, the aspect
-    /// ratio, anti-aliasing and the HD textures are fixed when the game starts.
+    /// and the filtering here; the monitor, the window's size and the fullscreen mode a little
+    /// later (see [`App::place`]); in a headset the VR settings; the HUD's placement, the sound,
+    /// the texture packs through the program around the window. The window's mode, the aspect
+    /// ratio, anti-aliasing and the rest the menu says so of wait for the next start.
     fn apply(&mut self, before: &Settings, after: &Settings, renderer: &mut Renderer, vr: Option<&mut Vr>, pace: &mut Pace) {
+        let place = |d: &sb4_settings::DisplaySettings| (d.monitor, d.monitor_name.clone(), d.monitor_id.clone(), d.width, d.height, d.refresh_rate);
+        if place(&after.display) != place(&before.display) && !self.in_vr {
+            self.place_at = Some(Instant::now() + PLACE_AFTER);
+        }
         if after.vr != before.vr
             && let Some(vr) = vr
         {
@@ -671,9 +724,10 @@ impl Menu {
             self.paced = (now.framerate_cap, now.framerate_custom, now.vsync);
             pace.min_interval = frame_interval(now.framerate_cap, now.framerate_custom, now.vsync, self.refresh_rate, VSYNC_MARGIN);
         }
-        // Dumped frames are the game's own, whatever the settings say.
+        // Dumped frames are the game's own, whatever the settings say; and with frame
+        // generation, the swapchain makes the pictures between.
         if now.frame_interpolation != was.frame_interpolation && !self.dumping {
-            pace.interpolate = now.frame_interpolation;
+            pace.interpolate = now.frame_interpolation && !renderer.generates_frames();
         }
         if let Some(host) = &self.host {
             host.apply(before, after);
@@ -1432,11 +1486,13 @@ impl App {
         match status {
             sb4_xr::Status::Exit => {
                 sb4_input::vr(None);
+                self.menu.vr_fast_forward = false;
                 return Ok(VrStep::Exit);
             }
             sb4_xr::Status::Waiting => {
                 // Nothing read from the controllers now: let go of what was held.
                 sb4_input::vr(None);
+                self.menu.vr_fast_forward = false;
                 let picture = self.pace.has_picture();
                 self.menu.settle(picture);
                 return Ok(VrStep::Idle);
@@ -1449,6 +1505,7 @@ impl App {
         self.draw_pending();
         if !frame.draw {
             sb4_input::vr(None);
+            self.menu.vr_fast_forward = false;
             vr.session.end(&frame, None, None)?;
             return Ok(VrStep::Drew);
         }
@@ -1458,6 +1515,7 @@ impl App {
         let views = vr.session.views(&frame)?;
         let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
         sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
+        self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
             vr.session.recenter();
         }
@@ -1579,6 +1637,66 @@ impl App {
         if was.is_some_and(|w| w.on != screen.on) {
             self.renderer.screen_changed();
         }
+    }
+
+    /// Puts the window where the settings now say, as far as a running game can (the menu
+    /// changed the monitor, the resolution or the refresh rate): a framed window takes the new
+    /// size, in the middle of the chosen monitor; a borderless one covers that monitor; a
+    /// fullscreen one switches it to the settings' mode, the desktop's mode going back on a
+    /// monitor it leaves. Which of the three it is waits for the next start: each draws in
+    /// another way (with the title bar, or on the window itself).
+    fn place(&mut self) {
+        let display = self.menu.settings.display.clone();
+        let Some(monitor) = placement::chosen_monitor(&display) else { return };
+        let hwnd = self.hwnd;
+        let cover = |r: RECT| unsafe {
+            SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        };
+        match self.shape {
+            WindowShape::Covering => {
+                cover(monitor.area);
+                self.covers = Some(display.clone());
+            }
+            WindowShape::Fullscreen => match placement::switch_fullscreen(&monitor, &display) {
+                Some(area) => {
+                    cover(area);
+                    self.covers = (!placement::is_fullscreen()).then(|| display.clone());
+                }
+                None => {
+                    cover(monitor.area);
+                    self.covers = (!placement::is_fullscreen()).then(|| display.clone());
+                }
+            },
+            WindowShape::Framed => unsafe {
+                if IsZoomed(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                // On the monitor first, so it is sized at that monitor's scale.
+                if placement::monitor_of(hwnd).map(|m| placement::device_name(&m)) != Some(placement::device_name(&monitor)) {
+                    SetWindowPos(hwnd, std::ptr::null_mut(), monitor.work.left, monitor.work.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                // The settings' size is the picture's; the frame (and the title bar) go round it.
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let (w, h) = if titlebar::has_bar() {
+                    titlebar::window_size(dpi, display.width, display.height)
+                } else {
+                    let mut r = RECT { left: 0, top: 0, right: display.width as i32, bottom: display.height as i32 };
+                    AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
+                    (r.right - r.left, r.bottom - r.top)
+                };
+                let (w, h) = (w.min(monitor.work.right - monitor.work.left), h.min(monitor.work.bottom - monitor.work.top));
+                let (x, y) = placement::centred(&monitor.work, w, h);
+                SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            },
+        }
+        eprintln!(
+            "[window] put on {} at {}x{} ({:?}), as the settings menu now says",
+            placement::device_name(&monitor),
+            display.width,
+            display.height,
+            self.shape
+        );
+        self.follow_monitor();
     }
 
     /// Takes up the refresh rate of the monitor the window is on now: it may have been moved to
@@ -1903,6 +2021,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             settle_now();
             0
         }
+        WM_PLACE => {
+            // Busy further up the stack (a message sent while the renderer works): again later.
+            if with_app(App::place).is_none() && APP.with(|app| app.try_borrow_mut().is_err()) {
+                unsafe { PostMessageW(hwnd, WM_PLACE, 0, 0) };
+            }
+            0
+        }
         WM_EXIT => shutdown(wparam as u32 as i32),
         WM_CLOSE | WM_DESTROY => shutdown(0),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -2136,14 +2261,24 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         let _ = PICTURE_ASPECT.set(aspect);
         sb4_input::picture_shape(aspect as f32);
         let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
+        // With frame generation the swapchain makes the pictures between the game's: not
+        // Starship's own interpolation too.
+        let mut pace = pace;
+        if renderer.generates_frames() {
+            pace.interpolate = false;
+        }
         let mut menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate, renderer.hdr(), renderer.gpu_names().to_vec());
         let upscalers = crate::kits::offered(options.settings.kits.as_deref());
+        let generations = crate::kits::frame_generation_offered(options.settings.kits.as_deref());
         let fetched = |u| upscalers.contains(&u);
         menu.menu.set_kits(sb4_look::settings::Kits {
             reflex: renderer.has_reflex(),
             fsr: fetched(sb4_settings::Upscaler::Fsr),
             xess: fetched(sb4_settings::Upscaler::Xess),
             dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+            fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
+            dlss_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Dlss)
+                && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         });
         menu.screen = screen;
         menu.menu.set_screen(screen);
@@ -2165,6 +2300,11 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 menu,
                 covers: (!framed && !placement::is_fullscreen()).then(|| options.display.clone()),
                 screen_watch: None,
+                shape: match (framed, options.display.window_mode) {
+                    (true, _) => WindowShape::Framed,
+                    (false, WindowMode::Fullscreen) => WindowShape::Fullscreen,
+                    (false, _) => WindowShape::Covering,
+                },
             })
         });
 

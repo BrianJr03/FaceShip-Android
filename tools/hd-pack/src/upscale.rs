@@ -97,7 +97,8 @@ pub fn kind_of(t: &GameTexture, uses: &[String], img: &Rgba) -> Kind {
     let held_in = |text: &str| t.source.contains(text) || t.name.contains(text) || uses.iter().any(|u| u.contains(text));
     let font = held_in(".brfnt");
     let glyphs = format <= 3 && font;
-    let drawn = font || held_in("LayoutData/") || held_in("ParticleData/");
+    // The parts of Mii faces are drawn too: eyes, brows, mouths.
+    let drawn = font || held_in("LayoutData/") || held_in("ParticleData/") || held_in("RFL_Res.dat");
     Kind { gray, intensity, alpha, cmpr: format == 14, glyphs, drawn, rounding: rounding_of(format) }
 }
 

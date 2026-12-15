@@ -474,6 +474,9 @@ pub struct TextureCache {
     /// change for the frame to tell the renderer (see [`TextureCache::take_pack_change`]).
     community_next: Option<Option<Arc<Pack>>>,
     community_changed: Option<Option<Arc<Pack>>>,
+    /// The HD pack's keys to use from the next frame on (`Some(None)`: none), switched while
+    /// the game runs.
+    hd_next: Option<Option<Arc<HashSet<u64>>>>,
     /// Let go of every texture at the start of the next frame, to decode each anew as it is
     /// used (dumping was started: the textures in use are written too).
     forget_next: bool,
@@ -565,7 +568,7 @@ fn log_texture(key: &TextureKey, content: Option<u64>, hd: bool, data: &[u8]) {
 }
 
 /// Whether textures with painted mip levels take the HD pack's copies made for them (see
-/// `sb4_hd::painted_key`): only when `SB4_PAINTED_HD` is set, while that is being worked on.
+/// `sb4_hd::painted_key`): unless `SB4_PAINTED_HD=0`.
 fn painted_copies() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(sb4_hd::painted_switch)
@@ -578,6 +581,14 @@ impl TextureCache {
     /// Uses the HD texture pack holding these keys, or none.
     pub fn set_hd_pack(&mut self, keys: Option<Arc<HashSet<u64>>>) {
         self.hd_pack = keys;
+    }
+
+    /// The HD pack switched on (its keys) or off (`None`) while the game runs, from the next
+    /// frame on: as for another texture pack, every texture is let go of at the start of the
+    /// next frame and decided afresh as it is used, so a frame's textures are all with the
+    /// pack or all without it.
+    pub fn switch_hd_pack(&mut self, keys: Option<Arc<HashSet<u64>>>) {
+        self.hd_next = Some(keys);
     }
 
     /// Uses the player's own texture pack (in Dolphin's format), or none, from the next frame
@@ -674,6 +685,16 @@ impl TextureCache {
                         forget = true;
                     }
                 }
+                if let Some(keys) = self.hd_next.take() {
+                    let same = match (&self.hd_pack, &keys) {
+                        (Some(now), Some(next)) => Arc::ptr_eq(now, next),
+                        (now, next) => now.is_none() && next.is_none(),
+                    };
+                    if !same {
+                        self.hd_pack = keys;
+                        forget = true;
+                    }
+                }
                 if forget {
                     let ids: Vec<u64> = self.entries.drain().flat_map(|(_, e)| e.ids.into_iter().flatten()).collect();
                     if !ids.is_empty() {
@@ -723,9 +744,10 @@ impl TextureCache {
         // larger copy has plain smaller copies there, so such textures keep their own, unless
         // the copy has a copy of each of their levels, which the renderer samples level for
         // level. A picture of the player's pack has one when its maker painted every level of
-        // the texture (Dolphin's `_arb`, its levels in the file or its `_mip<n>` files). The
-        // built pack can hold one too, asked for only with `SB4_PAINTED_HD=1`, since one
-        // far-cloud texture still comes out thinner with it than it should.
+        // the texture (Dolphin's `_arb`, its levels in the file or its `_mip<n>` files; Dolphin
+        // names a texture by its largest level, so one picture stands for every texture stored
+        // with that level, whatever their smaller ones). The built pack holds one too, known by
+        // every level the game uses (see `sb4_hd::painted_key`), unless `SB4_PAINTED_HD=0`.
         let name = self.dolphin_name(&key, data, palette);
         let in_community = self.community.as_ref().zip(name.as_ref()).and_then(|(pack, name)| pack.find(name));
         let each_level = |file: &u32| {
@@ -742,7 +764,7 @@ impl TextureCache {
         let built = if !painted_mips.any() {
             content.filter(in_pack)
         } else if painted_copies() {
-            content.map(sb4_hd::painted_key).filter(in_pack)
+            content.map(|k| sb4_hd::painted_key(k, data)).filter(in_pack)
         } else {
             None
         };
@@ -1326,5 +1348,35 @@ mod tests {
         assert_eq!(ev, vec![exact, hd]);
         assert_eq!(up.last().map(|u| (u.id, u.hd)), Some((other, None)));
         assert_eq!(cache.resolve(key, &[2u8; 32], &[], Copies::None, 3, &mut up, &mut ev), other);
+    }
+
+    #[test]
+    fn the_hd_pack_switched_off_and_on_takes_effect_at_the_next_frame() {
+        let key = TextureKey { address: 0x1000, width: 4, height: 4, format: format::I8, levels: 1, mipmapped: false, tlut: 0 };
+        let data = vec![1u8; 32];
+        let keys = Arc::new(HashSet::from([sb4_hd::texture_key(format::I8, 4, 4, &data, None)]));
+        let mut cache = TextureCache::default();
+        cache.set_hd_pack(Some(keys.clone()));
+        let (mut up, mut ev) = (Vec::new(), Vec::new());
+        let with = cache.resolve(key, &data, &[], Copies::All, 1, &mut up, &mut ev);
+        assert!(up.last().is_some_and(|u| u.hd.is_some()));
+        // Off: the rest of this frame keeps the copy; the next frame decides afresh, without it.
+        cache.switch_hd_pack(None);
+        assert_eq!(cache.resolve(key, &data, &[], Copies::All, 1, &mut up, &mut ev), with);
+        up.clear();
+        let without = cache.resolve(key, &data, &[], Copies::All, 2, &mut up, &mut ev);
+        assert_ne!(without, with);
+        assert_eq!(up.iter().map(|u| u.hd).collect::<Vec<_>>(), vec![None]);
+        // The ids of before are let go of a frame later, as for another texture pack.
+        assert!(ev.is_empty());
+        cache.resolve(key, &data, &[], Copies::All, 3, &mut up, &mut ev);
+        assert_eq!(ev, vec![with]);
+        // On again: a copy again. The same keys given twice change nothing.
+        cache.switch_hd_pack(Some(keys.clone()));
+        up.clear();
+        let again = cache.resolve(key, &data, &[], Copies::All, 4, &mut up, &mut ev);
+        assert!(up.last().is_some_and(|u| u.hd.is_some()));
+        cache.switch_hd_pack(Some(keys));
+        assert_eq!(cache.resolve(key, &data, &[], Copies::All, 5, &mut up, &mut ev), again);
     }
 }

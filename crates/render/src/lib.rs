@@ -7,6 +7,7 @@
 extern crate sb4_runtime;
 
 mod exact;
+mod framegen;
 mod gpu;
 mod hd;
 mod hold;

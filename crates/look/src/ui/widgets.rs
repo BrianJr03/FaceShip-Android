@@ -1304,6 +1304,11 @@ pub struct Rows {
     pub count: usize,
     /// Where the row they are on was drawn.
     pub focused_rect: Option<Rect>,
+    /// The width of the widest label [`Rows::labeled`] drew.
+    pub widest_label: f32,
+    /// The widest label the column was widened for (see [`Rows::fit_width`]), for a page that
+    /// sets its own share to keep.
+    pub fitted: f32,
     current: bool,
 }
 
@@ -1319,6 +1324,8 @@ impl Rows {
             nav: NavInput::default(),
             count: 0,
             focused_rect: None,
+            widest_label: 0.0,
+            fitted: 0.0,
             current: false,
         }
     }
@@ -1388,6 +1395,15 @@ impl Rows {
             .iter()
             .map(|label| cx.theme.measure(Face::Body, label, TEXT * self.s))
             .fold(0.0, f32::max);
+        self.fit_width(widest);
+    }
+
+    /// Widens the label column, up to half the width, so a label `widest` wide fits in it.
+    pub fn fit_width(&mut self, widest: f32) {
+        if widest <= 0.0 {
+            return;
+        }
+        self.fitted = self.fitted.max(widest);
         // `labeled` keeps 8 before the label and 12 after it; 1 more for rounding.
         let share = (widest + 21.0 * self.s) / self.width().max(1.0);
         self.label_share = self.label_share.max(share.min(0.5));
@@ -1397,6 +1413,7 @@ impl Rows {
     #[track_caller]
     pub fn labeled(&mut self, ui: &Ui, cx: &Cx, label: &str, enabled: bool) -> Rect {
         let rect = self.row(ui, cx, ROW);
+        self.widest_label = self.widest_label.max(cx.theme.measure(Face::Body, label, TEXT * self.s));
         if self.current {
             FOCUSED_LABEL.with(|l| label.clone_into(&mut l.borrow_mut()));
         }

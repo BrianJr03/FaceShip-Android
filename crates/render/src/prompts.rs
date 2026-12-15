@@ -6,7 +6,9 @@
 //! buttons on it are painted over with the pictures `sb4_look::prompts` makes for what the
 //! player uses, under their bindings; the HD texture pack's copy of it is painted the same way
 //! as it is loaded, from the pack's larger art. When the player picks up another device, or
-//! changes a binding or the prompt setting, the textures are made again.
+//! changes a binding or the prompt setting, the textures are made again. Three glyphs of the
+//! picture font no text of the game's uses are painted with the second player's A, B and shake,
+//! for the messages that speak to that player (`sb4_look::messages`).
 //!
 //! The textures are known by the keys the HD pack knows them by, computed here from the game's
 //! files, so nothing about them is stored in the program.
@@ -89,8 +91,12 @@ struct Loaded {
     big: Option<Art>,
 }
 
-/// The prompts being shown: which buttons, and the bindings they are drawn from.
-type Shown = (Prompts, Bindings<InputBind>, Bindings<GamepadBind>);
+/// The prompts being shown: which buttons, the second player's (`None` with no second player),
+/// and the bindings they are drawn from.
+type Shown = (Prompts, Option<Prompts>, Bindings<InputBind>, Bindings<GamepadBind>);
+
+/// What one texture is painted with: the first player's prompts, the second's, the bindings.
+type Painting<'a> = (&'a Loaded, &'a Target, Prompts, Option<Prompts>, InputSettings);
 
 pub struct PromptTextures {
     loaded: OnceLock<Option<Loaded>>,
@@ -110,7 +116,7 @@ pub(crate) fn current() -> Option<&'static Arc<PromptTextures>> {
 /// `sb4_input::prompts`). Called by the window as it runs.
 pub(crate) fn follow_input() {
     if let Some(textures) = CURRENT.get() {
-        textures.show(sb4_input::prompts(), &sb4_input::settings());
+        textures.show(sb4_input::prompts(), sb4_input::second_prompts(), &sb4_input::settings());
     }
 }
 
@@ -122,7 +128,7 @@ impl PromptTextures {
         let input = InputSettings::default();
         let this = Arc::new(PromptTextures {
             loaded: OnceLock::new(),
-            shown: RwLock::new((Prompts::Wii, input.keyboard, input.gamepad)),
+            shown: RwLock::new((Prompts::Wii, None, input.keyboard, input.gamepad)),
             generation: AtomicU64::new(0),
         });
         let on_thread = Arc::clone(&this);
@@ -147,16 +153,16 @@ impl PromptTextures {
         this
     }
 
-    /// Shows these buttons from now on, drawn from these bindings. Textures already uploaded
-    /// are made again if that changes anything.
-    pub fn show(&self, prompts: Prompts, input: &InputSettings) {
+    /// Shows these buttons from now on, and these for the second player, drawn from these
+    /// bindings. Textures already uploaded are made again if that changes anything.
+    pub fn show(&self, prompts: Prompts, second: Option<Prompts>, input: &InputSettings) {
         {
             let shown = self.shown.read().unwrap_or_else(|e| e.into_inner());
-            if shown.0 == prompts && shown.1 == input.keyboard && shown.2 == input.gamepad {
+            if shown.0 == prompts && shown.1 == second && shown.2 == input.keyboard && shown.3 == input.gamepad {
                 return;
             }
         }
-        *self.shown.write().unwrap_or_else(|e| e.into_inner()) = (prompts, input.keyboard.clone(), input.gamepad.clone());
+        *self.shown.write().unwrap_or_else(|e| e.into_inner()) = (prompts, second, input.keyboard.clone(), input.gamepad.clone());
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -165,11 +171,11 @@ impl PromptTextures {
     }
 
     /// What `key`'s texture is painted with now: None while nothing is painted on it.
-    fn painting_of(&self, key: u64) -> Option<(&Loaded, &Target, Prompts, InputSettings)> {
+    fn painting_of(&self, key: u64) -> Option<Painting<'_>> {
         let loaded = self.loaded()?;
         let target = loaded.targets.get(&key)?;
-        let (prompts, keyboard, gamepad) = self.shown.read().unwrap_or_else(|e| e.into_inner()).clone();
-        (prompts != Prompts::Wii).then(|| (loaded, target, prompts, InputSettings { keyboard, gamepad, ..InputSettings::default() }))
+        let (prompts, second, keyboard, gamepad) = self.shown.read().unwrap_or_else(|e| e.into_inner()).clone();
+        (prompts != Prompts::Wii).then(|| (loaded, target, prompts, second, InputSettings { keyboard, gamepad, ..InputSettings::default() }))
     }
 
     /// Whether an HD copy of `key`'s texture is painted on as it is loaded, which makes it
@@ -188,7 +194,7 @@ impl PromptTextures {
         let input = InputSettings::default();
         PromptTextures {
             loaded: OnceLock::from(Some(loaded)),
-            shown: RwLock::new((Prompts::Wii, input.keyboard, input.gamepad)),
+            shown: RwLock::new((Prompts::Wii, None, input.keyboard, input.gamepad)),
             generation: AtomicU64::new(1),
         }
     }
@@ -204,13 +210,13 @@ impl Replacements for PromptTextures {
     }
 
     fn repaint(&self, key: u64, width: u32, height: u32, levels: u32, rgba: &mut [u8]) {
-        let Some((loaded, target, prompts, input)) = self.painting_of(key) else { return };
+        let Some((loaded, target, prompts, second, input)) = self.painting_of(key) else { return };
         let mut offset = 0usize;
         for level in 0..levels.max(1) {
             let (w, h) = ((width >> level).max(1), (height >> level).max(1));
             let size = (w * h * 4) as usize;
             let Some(pixels) = rgba.get_mut(offset..offset + size) else { return };
-            loaded.paint(target, prompts, &input, w, h, pixels);
+            loaded.paint(target, prompts, second, &input, w, h, pixels);
             offset += size;
         }
     }
@@ -232,8 +238,10 @@ impl Loaded {
                 continue;
             };
             for (sheet, key) in keys.into_iter().enumerate() {
+                // The first player's pictures, and the second player's glyphs.
                 let cells: Vec<(Wii, u32, u32)> = Wii::ALL
                     .into_iter()
+                    .chain(Wii::SECOND)
                     .filter_map(|wii| font.glyphs.get(&wii.glyph()).filter(|g| g.sheet as usize == sheet).map(|g| (wii, g.x, g.y)))
                     .collect();
                 if let (false, Some(s)) = (cells.is_empty(), font.sheets.get(sheet)) {
@@ -274,7 +282,8 @@ impl Loaded {
     }
 
     /// Paints one mip level of a texture, `w` by `h`.
-    fn paint(&self, target: &Target, shown: Prompts, input: &InputSettings, w: u32, h: u32, pixels: &mut [u8]) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, target: &Target, shown: Prompts, second: Option<Prompts>, input: &InputSettings, w: u32, h: u32, pixels: &mut [u8]) {
         let put = |pixels: &mut [u8], picture: &Bitmap, x: u32, y: u32| {
             if x >= w || y >= h || pixels.len() < (w * h * 4) as usize {
                 return;
@@ -295,7 +304,13 @@ impl Loaded {
                 let (cell_w, cell_h) = self.small.cell();
                 let size = ((cell_w as f32 * scale).round() as u32, (cell_h as f32 * scale).round() as u32);
                 for &(wii, x, y) in cells {
-                    let Some(symbol) = prompts::symbol(wii, shown, input) else { continue };
+                    let symbol = match wii.is_second() {
+                        // With no second player its glyphs keep the game's own art: no text
+                        // shows them then.
+                        true => second.and_then(|second| prompts::second_symbol(wii, second)).filter(|_| art.has(wii)),
+                        false => prompts::symbol(wii, shown, input),
+                    };
+                    let Some(symbol) = symbol else { continue };
                     let mut cell = art.cell_with(wii, symbol);
                     if (cell.width, cell.height) != size {
                         cell = cell.resized(size.0.max(1), size.1.max(1));
@@ -354,7 +369,7 @@ impl Loaded {
 /// and its painted levels are held at once (what the loader sets aside for it).
 pub fn repaint_hd(replacements: &PromptTextures, key: u64, texture: sb4_hd::community::Picture) -> sb4_hd::community::Picture {
     use sb4_hd::community::{Format, Picture as Texture};
-    let Some((loaded, target, prompts, input)) = replacements.painting_of(key) else { return texture };
+    let Some((loaded, target, prompts, second, input)) = replacements.painting_of(key) else { return texture };
     // A level cut short leaves the copy as it is.
     let short = |level: usize| {
         let (w, h) = texture.level_dims(level);
@@ -370,7 +385,7 @@ pub fn repaint_hd(replacements: &PromptTextures, key: u64, texture: sb4_hd::comm
         // RGBA8 as it is; a compressed level decoded (its size was looked at above).
         let one = Texture { format, width: w, height: h, levels: vec![data] };
         let mut rgba = one.into_rgba().and_then(|p| p.levels.into_iter().next()).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
-        loaded.paint(target, prompts, &input, w, h, &mut rgba);
+        loaded.paint(target, prompts, second, &input, w, h, &mut rgba);
         painted.push(rgba);
     }
     Texture { format: Format::Rgba8, width, height, levels: painted }
@@ -394,7 +409,8 @@ mod tests {
     fn textures(hd: bool) -> (PromptTextures, Bitmap) {
         let (pictures, text) = test_fonts(hd);
         let sheet = &pictures.sheets[0];
-        let cells = Wii::ALL.into_iter().map(|wii| (wii, pictures.glyphs[&wii.glyph()].x, pictures.glyphs[&wii.glyph()].y)).collect();
+        let cells =
+            Wii::ALL.into_iter().chain(Wii::SECOND).map(|wii| (wii, pictures.glyphs[&wii.glyph()].x, pictures.glyphs[&wii.glyph()].y)).collect();
         let mut targets = HashMap::new();
         targets.insert(SHEET, Target::Sheet { width: sheet.width, cells });
         let covered = Bounds { x0: 2, y0: 2, x1: 46, y1: 46 };
@@ -427,7 +443,7 @@ mod tests {
         // With the game's own prompts nothing is touched.
         assert_eq!(paint(&textures), sheet);
         let before = textures.generation();
-        textures.show(Prompts::Gamepad(PadKind::Xbox), &input);
+        textures.show(Prompts::Gamepad(PadKind::Xbox), None, &input);
         assert!(textures.generation() > before);
         let xbox = paint(&textures);
         assert_ne!(xbox, sheet);
@@ -447,15 +463,15 @@ mod tests {
             }
         }
         // Another kind of pad, or another binding, is another picture, and a new generation.
-        textures.show(Prompts::Gamepad(PadKind::PlayStation), &input);
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), None, &input);
         let playstation = paint(&textures);
         assert_ne!(cell(&playstation, a, 1), cell(&xbox, a, 1));
         let generation = textures.generation();
-        textures.show(Prompts::Gamepad(PadKind::PlayStation), &input);
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), None, &input);
         assert_eq!(textures.generation(), generation, "shown again, nothing is made again");
         let mut rebound = input.clone();
         rebound.gamepad.assign(Action::A, GamepadBind::Button(PadButton::North));
-        textures.show(Prompts::Gamepad(PadKind::PlayStation), &rebound);
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), None, &rebound);
         assert!(textures.generation() > generation);
         assert_ne!(cell(&paint(&textures), a, 1), cell(&playstation, a, 1));
         // A texture it does not know is not its to paint.
@@ -463,10 +479,49 @@ mod tests {
     }
 
     #[test]
+    fn the_second_players_glyphs_show_what_plays_that_player_or_stay_as_they_are() {
+        let (textures, sheet) = textures(false);
+        let (pictures, _) = test_fonts(false);
+        let input = InputSettings::default();
+        let paint = |textures: &PromptTextures| {
+            let mut painted = sheet.clone();
+            textures.repaint(SHEET, sheet.width, sheet.height, 1, &mut painted.rgba);
+            painted
+        };
+        let a = &pictures.glyphs[&Wii::A.glyph()];
+        let second = Wii::SECOND.map(|wii| &pictures.glyphs[&wii.glyph()]);
+        // With no second player those glyphs keep the game's art; the first player's A is painted.
+        textures.show(Prompts::Gamepad(PadKind::Xbox), None, &input);
+        let alone = paint(&textures);
+        assert_ne!(cell(&alone, a, 1), cell(&sheet, a, 1));
+        for glyph in second {
+            assert_eq!(cell(&alone, glyph, 1), cell(&sheet, glyph, 1));
+        }
+        // A second player on the mouse: its three buttons, each its own picture, and the first
+        // player's A as it was.
+        let generation = textures.generation();
+        textures.show(Prompts::Gamepad(PadKind::Xbox), Some(Prompts::KeyboardMouse), &input);
+        assert!(textures.generation() > generation, "the second player's prompts are part of what is shown");
+        let mouse = paint(&textures);
+        assert_eq!(cell(&mouse, a, 1), cell(&alone, a, 1));
+        let cells = second.map(|glyph| cell(&mouse, glyph, 1));
+        for (glyph, painted) in second.iter().zip(&cells) {
+            assert_ne!(*painted, cell(&sheet, glyph, 1));
+        }
+        assert!(cells[0] != cells[1] && cells[1] != cells[2] && cells[0] != cells[2]);
+        // On a PlayStation pad: Cross, which is not what the mouse showed.
+        textures.show(Prompts::Gamepad(PadKind::Xbox), Some(Prompts::Gamepad(PadKind::PlayStation)), &input);
+        assert_ne!(cell(&paint(&textures), second[0], 1), cells[0]);
+        // The Wii's own pictures for both: nothing is painted.
+        textures.show(Prompts::Wii, Some(Prompts::Wii), &input);
+        assert_eq!(paint(&textures), sheet);
+    }
+
+    #[test]
     fn an_hd_copy_is_painted_from_the_larger_art_at_every_level() {
         let (textures, sheet) = textures(true);
         let (pictures, _) = test_fonts(true);
-        textures.show(Prompts::KeyboardMouse, &InputSettings::default());
+        textures.show(Prompts::KeyboardMouse, None, &InputSettings::default());
         // The pack's copy: four times the size, then half that, then the game's own size.
         let levels: Vec<Bitmap> = [4u32, 2, 1].iter().map(|k| sheet.resized(sheet.width * k, sheet.height * k)).collect();
         let copy = sb4_hd::community::Picture {
@@ -488,7 +543,7 @@ mod tests {
         // The largest level is drawn from the larger art, not enlarged from the small.
         let small_art = {
             let (small, _) = super::tests::textures(false);
-            small.show(Prompts::KeyboardMouse, &InputSettings::default());
+            small.show(Prompts::KeyboardMouse, None, &InputSettings::default());
             let mut enlarged = levels[0].clone();
             small.repaint(SHEET, enlarged.width, enlarged.height, 1, &mut enlarged.rgba);
             enlarged
@@ -499,14 +554,14 @@ mod tests {
         // every copy while the game's own pictures are shown.
         let other = repaint_hd(&textures, 99, copy.clone());
         assert_eq!(other.levels, copy.levels);
-        textures.show(Prompts::Wii, &InputSettings::default());
+        textures.show(Prompts::Wii, None, &InputSettings::default());
         assert_eq!(repaint_hd(&textures, SHEET, copy.clone()).levels, copy.levels);
     }
 
     #[test]
     fn a_compressed_copy_is_painted_as_its_decoded_levels_are() {
         let (textures, sheet) = textures(true);
-        textures.show(Prompts::Gamepad(PadKind::PlayStation), &InputSettings::default());
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), None, &InputSettings::default());
         let (width, height) = (sheet.width * 4, sheet.height * 4);
         let count = 32 - width.max(height).leading_zeros();
         let format = sb4_hd::community::Format::Bc1;
@@ -533,7 +588,7 @@ mod tests {
     fn a_copy_with_levels_down_to_one_texel_is_painted_at_all_of_them() {
         // The pack's copies have every mip level, down to one texel.
         let (textures, sheet) = textures(true);
-        textures.show(Prompts::Gamepad(PadKind::PlayStation), &InputSettings::default());
+        textures.show(Prompts::Gamepad(PadKind::PlayStation), None, &InputSettings::default());
         for (key, width, height) in [(SHEET, sheet.width * 4, sheet.height * 4), (BUTTON, 192, 192), (CARD, 256, 256)] {
             let count = 32 - width.max(height).leading_zeros();
             let dims = |level: u32| ((width >> level).max(1), (height >> level).max(1));
@@ -559,7 +614,7 @@ mod tests {
     #[test]
     fn a_layouts_button_and_the_spin_card_are_whole_pictures() {
         let (textures, _) = textures(false);
-        textures.show(Prompts::Gamepad(PadKind::Xbox), &InputSettings::default());
+        textures.show(Prompts::Gamepad(PadKind::Xbox), None, &InputSettings::default());
         let mut button = vec![7u8; 48 * 48 * 4];
         textures.repaint(BUTTON, 48, 48, 1, &mut button);
         let picture = Bitmap { width: 48, height: 48, rgba: button };
@@ -580,7 +635,7 @@ mod tests {
     fn a_hand_card_shows_the_stick_pushed_the_way_the_hand_tilts() {
         let (textures, _) = textures(false);
         let paint = |prompts, card: u64| {
-            textures.show(prompts, &InputSettings::default());
+            textures.show(prompts, None, &InputSettings::default());
             let mut pixels = vec![0u8; 64 * 64 * 4];
             textures.repaint(card, 64, 64, 1, &mut pixels);
             Bitmap { width: 64, height: 64, rgba: pixels }

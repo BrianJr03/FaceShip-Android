@@ -291,9 +291,10 @@ impl VrPad {
 
     /// The input of these controllers that does `action`, or `None` where they have none for
     /// it. The left hand is the Nunchuk (stick, Z on the trigger, C on the grip, minus and
-    /// plus on its buttons, 2 on the stick's click); the right hand the Wii Remote (B on the
-    /// trigger, A, the D-pad on the stick, 1 on the stick's click, the spin on its upper
-    /// button or, where it has none, on a swing of the hand).
+    /// plus on its buttons; its stick's click is the PC port's fast-forward, so 2 has none);
+    /// the right hand the Wii Remote (B on the trigger, A, the D-pad on the stick, 1 on the
+    /// stick's click, the spin on its upper button or, where it has none, on a swing of the
+    /// hand).
     pub fn shown(self, action: Action) -> Option<VrInput> {
         use Hand::{Left, Right};
         use VrPad::{Index, Simple, Touch, Wand};
@@ -316,7 +317,8 @@ impl VrPad {
             (Action::C, _) => VrInput::Grip(Left),
             (Action::StickUp | Action::StickDown | Action::StickLeft | Action::StickRight, _) => VrInput::Push(Left, way(action)),
             (Action::DpadUp | Action::DpadDown | Action::DpadLeft | Action::DpadRight, _) => VrInput::Push(Right, way(action)),
-            (Action::Two, _) => VrInput::StickClick(Left),
+            // The left stick's click is fast-forward; the game does not use 2.
+            (Action::Two, _) => return None,
             // A wand's right trackpad click is A, and its left hand has no button for minus.
             (Action::One | Action::Minus, Wand) => return None,
             (Action::One, _) => VrInput::StickClick(Right),

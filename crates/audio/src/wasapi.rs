@@ -1,7 +1,8 @@
 //! WASAPI shared-mode output through raw COM calls (Windows only).
 //!
 //! The stream is 32-bit float stereo at the device's own mix rate, so the Windows mixer only
-//! has to place two channels; it is event driven, with a 20 ms buffer. If the device goes away
+//! has to place two channels (four, front and the side or back pair, for the console's surround
+//! on a device with rear speakers); it is event driven, with a 20 ms buffer. If the device goes away
 //! (unplugged, disabled, its format changed) the thread opens it, or the default device, again.
 //! Playing on the default device, it follows Windows' default when that is changed to another,
 //! and a device named in the settings that was not there is moved to when it comes.
@@ -86,6 +87,42 @@ const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
 const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 2;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const SPEAKER_FRONT_LEFT_RIGHT: u32 = 3;
+const SPEAKER_BACK_LEFT_RIGHT: u32 = 0x30;
+const SPEAKER_SIDE_LEFT_RIGHT: u32 = 0x600;
+
+/// The pair of speakers behind the listener that a device with `channels` and the speaker
+/// `mask` (0: none said) has, if any: the side pair where it has one (5.1 and 7.1 as Windows
+/// sets them up, where the surround speakers are), else the back pair.
+fn rear_speakers(channels: u16, mask: u32) -> Option<u32> {
+    if mask & SPEAKER_SIDE_LEFT_RIGHT == SPEAKER_SIDE_LEFT_RIGHT {
+        Some(SPEAKER_SIDE_LEFT_RIGHT)
+    } else if mask & SPEAKER_BACK_LEFT_RIGHT == SPEAKER_BACK_LEFT_RIGHT || (mask == 0 && channels >= 4) {
+        Some(SPEAKER_BACK_LEFT_RIGHT)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sounds_behind_go_to_the_side_pair_where_there_is_one() {
+        // 7.1 and 5.1 as Windows sets them up: the side pair.
+        assert_eq!(rear_speakers(8, 0x63F), Some(SPEAKER_SIDE_LEFT_RIGHT));
+        assert_eq!(rear_speakers(6, 0x60F), Some(SPEAKER_SIDE_LEFT_RIGHT));
+        // 5.1 with back speakers, and four speakers.
+        assert_eq!(rear_speakers(6, 0x3F), Some(SPEAKER_BACK_LEFT_RIGHT));
+        assert_eq!(rear_speakers(4, 0x33), Some(SPEAKER_BACK_LEFT_RIGHT));
+        // Stereo, and a centre and front pair only.
+        assert_eq!(rear_speakers(2, 0x3), None);
+        assert_eq!(rear_speakers(3, 0x7), None);
+        // No mask said: four channels or more have speakers behind.
+        assert_eq!(rear_speakers(6, 0), Some(SPEAKER_BACK_LEFT_RIGHT));
+        assert_eq!(rear_speakers(2, 0), None);
+    }
+}
 /// How often a playing stream looks whether the sound belongs on another device.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// How long a device that was there but did not take the sound (in use on its own by another
@@ -299,6 +336,8 @@ struct Stream {
     id: Option<String>,
     wanted: String,
     refused: Option<(String, Instant)>,
+    /// The stream has the game's back channels too, after the front ones.
+    rear: bool,
 }
 
 impl Drop for Stream {
@@ -321,11 +360,11 @@ enum Ended {
 impl Stream {
     /// Opens the device called `wanted`, or the default one where that is not there or does not
     /// take the sound (which is said unless `quiet`).
-    unsafe fn open(wanted: &str, quiet: bool) -> Result<Stream, String> {
-        match Stream::open_on(wanted) {
+    unsafe fn open(wanted: &str, quiet: bool, rear: bool) -> Result<Stream, String> {
+        match Stream::open_on(wanted, rear) {
             Err(e) if !wanted.is_empty() => {
                 let refused = current_device(wanted).map(|id| (id, Instant::now()));
-                let mut stream = Stream::open_on("")?;
+                let mut stream = Stream::open_on("", rear)?;
                 (stream.wanted, stream.refused) = (wanted.to_string(), refused);
                 if !quiet {
                     eprintln!("[audio] {wanted}: {e}; playing on the default device for now");
@@ -370,7 +409,25 @@ impl Stream {
         id.filter(|id| self.id.as_ref().is_some_and(|mine| mine != id) && !let_be(id))
     }
 
-    unsafe fn open_on(wanted: &str) -> Result<Stream, String> {
+    /// Opens the device called `wanted` (the default one for ""), with the game's back channels
+    /// beside the front where `rear` and the device has speakers for them; as two channels, the
+    /// sounds behind folded into the front, where the device does not take the four.
+    unsafe fn open_on(wanted: &str, rear: bool) -> Result<Stream, String> {
+        match Stream::open_as(wanted, rear) {
+            // Only the stream's start, where the format is looked at, is tried again.
+            Err(e) if rear && e.starts_with(Self::STARTING_A_STREAM) => {
+                eprintln!("[audio] the console's surround: {e} with the rear speakers apart, so they are folded into the front");
+                Stream::open_as(wanted, false)
+            }
+            opened => opened,
+        }
+    }
+
+    /// What a stream's start that failed is called.
+    const STARTING_A_STREAM: &str = "starting a stream";
+
+    /// `open_on`, asking for the rear speakers apart where `rear`.
+    unsafe fn open_as(wanted: &str, rear: bool) -> Result<Stream, String> {
         let mut enumerator = Com(null_mut());
         check(
             CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator.0),
@@ -389,18 +446,32 @@ impl Stream {
         let mut mix: *mut u8 = null_mut();
         check(mix_format(client.0, &mut mix), "reading the device's format")?;
         let rate = (mix.add(4) as *const u32).read_unaligned();
+        let channels = (mix.add(2) as *const u16).read_unaligned();
+        let extensible = (mix as *const u16).read_unaligned() == WAVE_FORMAT_EXTENSIBLE && (mix.add(16) as *const u16).read_unaligned() >= 22;
+        let mask = if extensible { (mix.add(20) as *const u32).read_unaligned() } else { 0 };
         CoTaskMemFree(mix as *mut c_void);
-
+        let behind = rear_speakers(channels, mask).filter(|_| rear);
+        if rear {
+            match behind {
+                Some(SPEAKER_SIDE_LEFT_RIGHT) => eprintln!("[audio] the console's surround: the sounds behind on {name}'s side speakers"),
+                Some(_) => eprintln!("[audio] the console's surround: the sounds behind on {name}'s back speakers"),
+                None => eprintln!("[audio] the console's surround: {name} has no rear speakers, so the sounds behind are folded into the front"),
+            }
+        }
+        let (channels, channel_mask) = match behind {
+            Some(pair) => (4u16, SPEAKER_FRONT_LEFT_RIGHT | pair),
+            None => (2, SPEAKER_FRONT_LEFT_RIGHT),
+        };
         let format = WaveFormatExtensible {
             format_tag: WAVE_FORMAT_EXTENSIBLE,
-            channels: 2,
+            channels,
             samples_per_sec: rate,
-            avg_bytes_per_sec: rate * 8,
-            block_align: 8,
+            avg_bytes_per_sec: rate * 4 * channels as u32,
+            block_align: 4 * channels,
             bits_per_sample: 32,
             cb_size: 22,
             valid_bits_per_sample: 32,
-            channel_mask: SPEAKER_FRONT_LEFT_RIGHT,
+            channel_mask,
             sub_format: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
         };
         let initialize: unsafe extern "system" fn(*mut c_void, i32, u32, i64, i64, *const WaveFormatExtensible, *const Guid) -> Hresult =
@@ -408,7 +479,7 @@ impl Stream {
         let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         check(
             initialize(client.0, AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_DURATION, 0, &format, std::ptr::null()),
-            "starting a stream",
+            Self::STARTING_A_STREAM,
         )?;
 
         let event = CreateEventW(null_mut(), 0, 0, std::ptr::null());
@@ -431,7 +502,7 @@ impl Stream {
             CloseHandle(event);
             return Err(e);
         }
-        let stream = Stream { client, render, event, rate, buffer_frames, name, id, wanted: wanted.to_string(), refused: None };
+        let stream = Stream { client, render, event, rate, buffer_frames, name, id, wanted: wanted.to_string(), refused: None, rear: behind.is_some() };
         // Start from a buffer of silence.
         let mut data = null_mut();
         let get_buffer: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> Hresult =
@@ -451,6 +522,9 @@ impl Stream {
         let release_buffer: unsafe extern "system" fn(*mut c_void, u32, u32) -> Hresult = self.render.slot(slot::RENDER_RELEASE_BUFFER);
         let mut feeder = Feeder::new(self.rate, shared.volume());
         let mut frames: Vec<Frame> = vec![[0.0; 2]; self.buffer_frames as usize];
+        // With rear speakers: the back channels, and the two put together for the device.
+        let mut rear: Vec<Frame> = if self.rear { frames.clone() } else { Vec::new() };
+        let mut four: Vec<[f32; 4]> = if self.rear { vec![[0.0; 4]; frames.len()] } else { Vec::new() };
         let mut looked = Instant::now();
         let mut asked: Option<Receiver<Option<String>>> = None;
         loop {
@@ -478,7 +552,10 @@ impl Stream {
             }
             let gaps = feeder.gaps;
             shared.brief(&mut feeder);
-            feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]);
+            match self.rear {
+                true => feeder.fill_with_rear(&mut shared.queue.lock().unwrap(), &mut frames[..free], &mut rear[..free]),
+                false => feeder.fill(&mut shared.queue.lock().unwrap(), &mut frames[..free]),
+            }
             // Hushed with the game's sound: the remote's fades with its own short ramp.
             let heard = if shared.hushed.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { 1.0 };
             for speaker in &shared.speakers {
@@ -491,7 +568,14 @@ impl Stream {
             if let Err(e) = check(get_buffer(self.render.0, free as u32, &mut data), "writing the buffer") {
                 return Ended::Lost(e);
             }
-            std::ptr::copy_nonoverlapping(frames.as_ptr() as *const u8, data, free * std::mem::size_of::<Frame>());
+            if self.rear {
+                for ((out, f), r) in four.iter_mut().zip(&frames[..free]).zip(&rear[..free]) {
+                    *out = [f[0], f[1], r[0], r[1]];
+                }
+                std::ptr::copy_nonoverlapping(four.as_ptr() as *const u8, data, free * std::mem::size_of::<[f32; 4]>());
+            } else {
+                std::ptr::copy_nonoverlapping(frames.as_ptr() as *const u8, data, free * std::mem::size_of::<Frame>());
+            }
             if let Err(e) = check(release_buffer(self.render.0, free as u32, 0), "writing the buffer") {
                 return Ended::Lost(e);
             }
@@ -511,7 +595,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
         // The stream to go on with, when one is open already.
         let mut next: Option<Stream> = None;
         while !shared.stop.load(Ordering::Relaxed) {
-            match next.take().map_or_else(|| Stream::open(&settings.device, false), Ok) {
+            match next.take().map_or_else(|| Stream::open(&settings.device, false, settings.rear), Ok) {
                 Ok(mut stream) => {
                     shared.device.lock().unwrap().clone_from(&stream.name);
                     if let Some(ready) = ready.take() {
@@ -521,7 +605,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                         Ended::Stopped => break,
                         // The old stream goes once the new one plays: a device that does not take
                         // the sound leaves it where it was.
-                        Ended::Moved(id) => match Stream::open(&settings.device, stream.refused.is_some()) {
+                        Ended::Moved(id) => match Stream::open(&settings.device, stream.refused.is_some(), settings.rear) {
                             // It still does not take the sound, and the default one is this one.
                             Ok(new) if new.id == stream.id => {
                                 stream.refused = Some((id, Instant::now()));

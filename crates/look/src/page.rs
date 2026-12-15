@@ -522,6 +522,11 @@ pub fn scrolled_rows(
 ) -> Option<usize> {
     let s = cx.s;
     let mut count = None;
+    // The label column fits the widest label the page drew the frame before (up to half the
+    // width): the labels are words of the game's language, and some are longer than English's.
+    let widest_key = Id::new(("widest label", &salt));
+    let widest = ui.ctx().data(|d| d.get_temp::<f32>(widest_key)).unwrap_or(0.0);
+    let mut widest_now = 0.0;
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
         let out = egui::ScrollArea::vertical()
             .id_salt(salt)
@@ -539,7 +544,9 @@ pub fn scrolled_rows(
                     vec2(ui.available_width() - 44.0 * s, 0.0),
                 );
                 let mut rows = Rows::new(area, s).with_focus(focus, nav);
+                rows.fit_width(widest * s);
                 draw(ui, &mut rows);
+                widest_now = rows.widest_label / s;
                 let used = rows.y - top_left.y + 8.0 * s;
                 ui.allocate_rect(
                     Rect::from_min_size(top_left, vec2(area.width(), used)),
@@ -552,6 +559,9 @@ pub fn scrolled_rows(
             });
         widgets::scroll_marker(ui, cx, &out);
     });
+    if widest_now != widest {
+        ui.ctx().data_mut(|d| d.insert_temp(widest_key, widest_now));
+    }
     count
 }
 

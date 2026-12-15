@@ -9,6 +9,29 @@ pub struct Found {
     pub key: u64,
     pub texture: GameTexture,
     pub uses: Vec<String>,
+    /// The same largest level stored with other smaller levels than `texture`'s, not just more
+    /// or fewer of them: levels painted another way (the two far clouds of Yoshi Star's sky).
+    /// Each gets a copy for its painted levels of its own (see `sb4_hd::painted_key`).
+    pub others: Vec<GameTexture>,
+}
+
+impl Found {
+    /// Every way the texture is stored with smaller levels of its own: `texture`, then `others`.
+    pub fn stored(&self) -> impl Iterator<Item = &GameTexture> {
+        std::iter::once(&self.texture).chain(&self.others)
+    }
+
+    /// The keys its copies for painted levels have, if it has any: one for each way it is
+    /// stored (see [`Found::stored`]).
+    pub fn painted_keys(&self) -> Vec<u64> {
+        self.stored().map(|t| sb4_hd::painted_key(self.key, &t.data)).collect()
+    }
+}
+
+/// Whether `a` and `b` hold the same levels as far as both go: the same texture stored with
+/// more levels in one place than in another.
+fn same_chain(a: &GameTexture, b: &GameTexture) -> bool {
+    a.data.starts_with(&b.data) || b.data.starts_with(&a.data)
 }
 
 /// The folder holding `sys/main.dol` and `files/`, given it, its `DATA` child or its `files`.
@@ -85,16 +108,53 @@ pub fn distinct(textures: Vec<GameTexture>) -> Vec<Found> {
             Some(&i) => {
                 let f = &mut found[i];
                 f.uses.push(place);
-                // Keep the copy with the most mip levels: the pack follows its chain.
-                if t.levels > f.texture.levels {
+                if !same_chain(&t, &f.texture) {
+                    // Levels of its own: kept beside, once.
+                    if !f.others.iter().any(|o| same_chain(o, &t)) {
+                        f.others.push(t);
+                    } else if let Some(o) = f.others.iter_mut().find(|o| same_chain(o, &t) && t.levels > o.levels) {
+                        *o = t;
+                    }
+                } else if t.levels > f.texture.levels {
+                    // Keep the copy with the most mip levels: the pack follows its chain.
                     f.texture = t;
                 }
             }
             None => {
                 index.insert(key, found.len());
-                found.push(Found { key, texture: t, uses: vec![place] });
+                found.push(Found { key, texture: t, uses: vec![place], others: Vec::new() });
             }
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sb4_assets::textures::Wrap;
+
+    fn texture(name: &str, levels: u32, data: Vec<u8>) -> GameTexture {
+        GameTexture { source: format!("ObjectData/{name}.arc:{name}.bdl"), name: name.into(), format: 1, width: 8, height: 4, levels, wrap_s: Wrap::Repeat, wrap_t: Wrap::Repeat, data, palette: None }
+    }
+
+    /// One largest level stored with its smaller levels painted two ways, and with none: one
+    /// texture, kept both painted ways.
+    #[test]
+    fn a_largest_level_with_smaller_levels_painted_two_ways_is_kept_both_ways() {
+        let base = vec![7u8; 32];
+        let near = texture("Near", 2, [base.clone(), vec![1; 32]].concat());
+        let far = texture("Far", 2, [base.clone(), vec![9; 32]].concat());
+        let alone = texture("Alone", 1, base.clone());
+        let found = distinct(vec![near.clone(), far.clone(), alone, far.clone()]);
+        assert_eq!(found.len(), 1);
+        let f = &found[0];
+        assert_eq!((f.uses.len(), &f.texture, &f.others[..]), (4, &near, &[far.clone()][..]));
+        let keys = f.painted_keys();
+        assert_eq!(keys, [sb4_hd::painted_key(f.key, &near.data), sb4_hd::painted_key(f.key, &far.data)]);
+        assert_ne!(keys[0], keys[1]);
+        // Stored first with fewer levels, the one with more is kept.
+        let found = distinct(vec![texture("Alone", 1, base), near.clone()]);
+        assert_eq!((&found[0].texture, found[0].others.len()), (&near, 0));
+    }
 }

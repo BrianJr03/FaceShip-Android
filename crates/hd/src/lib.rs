@@ -27,10 +27,17 @@ pub const PACK_VERSION: u32 = 3;
 /// what that level shows, where the usual copy has two levels more than the game's at the top.
 /// The same largest level is stored with painted levels in one file of the game and without
 /// in another, so a pack holds both copies of such a texture, and the game asks for the one
-/// that fits what it is drawing. (A pack from before these copies has none, and such textures
-/// keep their originals, as they did.)
-pub fn painted_key(key: u64) -> u64 {
-    key ^ 0x7061_696E_7465_6421
+/// that fits what it is drawing. It is stored with levels painted two ways too (the two far
+/// clouds of Yoshi Star's sky, one of them much brighter far off), so this key goes by every
+/// level: `key` is the texture's ([`texture_key`]), `levels` the bytes of all its levels as
+/// the GPU reads them, largest first. (A pack from before these copies has none, and such
+/// textures keep their originals, as they did.)
+pub fn painted_key(key: u64, levels: &[u8]) -> u64 {
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    h.update(b"sb4-hd-painted");
+    h.update(&key.to_le_bytes());
+    h.update(levels);
+    h.digest()
 }
 
 /// Each side of a texture is this many times larger in the pack.
@@ -75,14 +82,16 @@ pub const MANIFEST: &str = "pack.toml";
 pub const BUILD_NOTE: &str = "build.txt";
 
 /// The line [`BUILD_NOTE`] has when the pack was built with copies for painted mip levels
-/// (see [`painted_key`]), which the builder makes only with [`painted_switch`] on.
-pub const PAINTED_NOTE: &str = "painted = true";
+/// (see [`painted_key`]), which the builder makes unless [`painted_switch`] is off. (A pack
+/// whose painted copies went by the largest level alone said `painted = true`, and is built
+/// again.)
+pub const PAINTED_NOTE: &str = "painted = every level";
 
-/// Whether `SB4_PAINTED_HD` is set (to anything but `0`): the pack builder then makes copies
-/// for painted mip levels too, and the game shows them. Off by default: one far-cloud texture
-/// still comes out thinner with them than it should.
+/// Whether the pack builder makes copies for painted mip levels and the game shows them: yes,
+/// unless `SB4_PAINTED_HD` is `0`, for comparing without them (a pack built that way is
+/// another pack, built anew).
 pub fn painted_switch() -> bool {
-    std::env::var_os("SB4_PAINTED_HD").is_some_and(|v| v != "0")
+    std::env::var_os("SB4_PAINTED_HD").is_none_or(|v| v != "0")
 }
 
 /// Whether the pack in `pack` was built with copies for painted mip levels, as its
@@ -109,6 +118,21 @@ pub const KIT_STAMP: &str = "kit.txt";
 /// Whether the kit `id` was fetched whole into `kits`.
 pub fn kit_fetched(kits: &Path, id: &str) -> bool {
     kits.join(id).join(KIT_STAMP).is_file()
+}
+
+/// The program of kit `id`'s frame generation, in the kit's folder: AMD FSR 3's (beside the
+/// FidelityFX loader) and NVIDIA DLSS's (a Streamline plug-in). None for a kit without one.
+pub fn frame_generation_program(id: &str) -> Option<&'static str> {
+    match id {
+        "fsr" => Some("amd_fidelityfx_framegeneration_vk.dll"),
+        "dlss" => Some("sl.dlss_g.dll"),
+        _ => None,
+    }
+}
+
+/// Whether the kit `id` was fetched whole with its frame generation.
+pub fn frame_generation_fetched(kits: &Path, id: &str) -> bool {
+    kit_fetched(kits, id) && frame_generation_program(id).is_some_and(|program| kits.join(id).join(program).is_file())
 }
 
 /// What a finished pack says about itself.
@@ -221,11 +245,13 @@ mod tests {
     }
 
     #[test]
-    fn a_painted_copy_has_a_key_of_its_own() {
-        let key = texture_key(14, 8, 8, &[1, 2, 3, 4], None);
-        assert_ne!(painted_key(key), key);
-        assert_eq!(painted_key(painted_key(key)), key);
-        assert_eq!(painted_key(0), 0x7061_696E_7465_6421);
+    fn the_painted_key_tells_apart_levels_painted_two_ways() {
+        let key = texture_key(1, 8, 4, &[7; 32], None);
+        let near = [vec![7u8; 32], vec![1; 8]].concat();
+        let far = [vec![7u8; 32], vec![9; 8]].concat();
+        assert_ne!(painted_key(key, &near), painted_key(key, &far));
+        assert_eq!(painted_key(key, &near), painted_key(key, &near.clone()));
+        assert_ne!(painted_key(key, &near), key);
     }
 
     #[test]

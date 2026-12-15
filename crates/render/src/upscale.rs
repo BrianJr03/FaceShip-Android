@@ -40,29 +40,36 @@ pub(crate) enum Backend {
     Fsr(ffx::Ffx),
     /// Intel XeSS.
     Xess(xess::Xess),
-    /// NVIDIA DLSS, through NVIDIA Streamline.
-    Dlss(dlss::Dlss),
+    /// NVIDIA DLSS, through NVIDIA Streamline (shared with its frame generation, which is
+    /// Streamline's too).
+    Dlss(std::rc::Rc<dlss::Dlss>),
 }
 
 impl Backend {
     /// The backend for `upscaler` from the settings, with its kit's program loaded from `kits`,
-    /// where it is there: none otherwise, which is said. `SB4_UPSCALER=stretch` asks for the
+    /// where it is there: none otherwise, which is said. With `dlss_generation`, DLSS's is
+    /// started with its frame generation asked for. `SB4_UPSCALER=stretch` asks for the
     /// development aid whatever the settings say.
-    pub(crate) fn find(upscaler: sb4_settings::Upscaler, kits: Option<&Path>) -> Option<Backend> {
+    pub(crate) fn find(upscaler: sb4_settings::Upscaler, kits: Option<&Path>, dlss_generation: bool) -> Option<Backend> {
         if std::env::var("SB4_UPSCALER").is_ok_and(|v| v == "stretch") {
             return Some(Backend::Stretch);
         }
-        let (program, load): (_, fn(&Path) -> Result<Backend, String>) = match upscaler {
+        let program = match upscaler {
             sb4_settings::Upscaler::Off => return None,
-            sb4_settings::Upscaler::Fsr => (kits.and_then(kits::fsr_program), |p| ffx::Ffx::load(p).map(Backend::Fsr)),
-            sb4_settings::Upscaler::Xess => (kits.and_then(kits::xess_program), |p| xess::Xess::load(p).map(Backend::Xess)),
-            sb4_settings::Upscaler::Dlss => (kits.and_then(kits::dlss_program), |p| dlss::Dlss::load(p).map(Backend::Dlss)),
+            sb4_settings::Upscaler::Fsr => kits.and_then(kits::fsr_program),
+            sb4_settings::Upscaler::Xess => kits.and_then(kits::xess_program),
+            sb4_settings::Upscaler::Dlss => kits.and_then(kits::dlss_program),
         };
         let Some(program) = program else {
             eprintln!("[render] {} is on in the settings, but its kit was not fetched (sb4 build): drawn without it", upscaler.label());
             return None;
         };
-        load(&program).inspect_err(|e| eprintln!("[render] {}: {e}: drawn without it", upscaler.label())).ok()
+        let loaded = match upscaler {
+            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program).map(Backend::Fsr),
+            sb4_settings::Upscaler::Xess => xess::Xess::load(&program).map(Backend::Xess),
+            _ => dlss::Dlss::load(&program, dlss_generation).map(|d| Backend::Dlss(std::rc::Rc::new(d))),
+        };
+        loaded.inspect_err(|e| eprintln!("[render] {}: {e}: drawn without it", upscaler.label())).ok()
     }
 
     pub(crate) fn label(&self) -> &'static str {
@@ -79,7 +86,7 @@ impl Backend {
         match self {
             Backend::Xess(xess) => Some(xess),
             Backend::Fsr(ffx) => Some(ffx),
-            Backend::Dlss(dlss) => Some(dlss),
+            Backend::Dlss(dlss) => Some(dlss.as_ref()),
             Backend::Stretch => None,
         }
     }
@@ -157,7 +164,7 @@ fn kit_interval(refresh_rate: Option<u32>) -> std::time::Duration {
 const SETTLES: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The camera a kit is told of when the frame's projection gave none.
-const SOME_CAMERA: Camera = Camera { near: 10.0, far: 100_000.0, fov_y: 0.785 };
+pub(crate) const SOME_CAMERA: Camera = Camera { near: 10.0, far: 100_000.0, fov_y: 0.785 };
 
 /// The format a kit is given the picture in, and makes its own in: FidelityFX has no 16-bit
 /// normalised format, so a finer render target's picture goes to the kits as 16-bit floats.
@@ -624,7 +631,7 @@ impl Upscale {
                     self.engine = Some(Engine::Xess(xess.context(gpu.instance.handle(), physical, device)?));
                 } else {
                     // Readied again only with the GPU done with its work.
-                    unsafe { gpu.device.device_wait_idle() }.map_err(|e| format!("wait for the GPU: {e}"))?;
+                    gpu.wait_idle().map_err(|e| format!("wait for the GPU: {e}"))?;
                 }
                 let Some(Engine::Xess(context)) = &mut self.engine else { unreachable!("an XeSS upscaler") };
                 xess.fit(context, input, output)
@@ -635,7 +642,7 @@ impl Upscale {
                     // DLSS made for other sizes is let go of, with the GPU done with it, and made
                     // again for these at its next picture.
                     Some(Engine::Dlss(context)) => {
-                        unsafe { gpu.device.device_wait_idle() }.map_err(|e| format!("wait for the GPU: {e}"))?;
+                        gpu.wait_idle().map_err(|e| format!("wait for the GPU: {e}"))?;
                         dlss.free(context);
                     }
                     Some(_) => unreachable!("a DLSS upscaler"),
@@ -654,9 +661,7 @@ impl Upscale {
     fn stop_engine(&mut self, gpu: &Gpu) {
         self.engine_sizes = None;
         let Some(engine) = self.engine.take() else { return };
-        unsafe {
-            let _ = gpu.device.device_wait_idle();
-        }
+        let _ = gpu.wait_idle();
         match (engine, &self.backend) {
             (Engine::Fsr(context), Backend::Fsr(ffx)) => ffx.destroy(context),
             (Engine::Xess(context), Backend::Xess(xess)) => xess.destroy(context),
@@ -669,8 +674,20 @@ impl Upscale {
     /// left so), `depth` (a depth attachment, and left one) and `motion` (colour attachments,
     /// and left so) copied into the inputs, or read as they are (see [`Upscale::copied`]), and the
     /// upscaler run into the output, which is left ready to be copied from. Called outside a
-    /// render pass, after [`Upscale::fit`].
-    pub(crate) fn record(&mut self, d: &ash::Device, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, motion: &MotionTargets, job: &Job) {
+    /// render pass, after [`Upscale::fit`]. Once the kit has run, `then` is given the depth and
+    /// motion vectors it read (copies, or the render target's own: ready to be read in shaders,
+    /// from their top left) and the size drawn, for frame generation; not where it did not run.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record(
+        &mut self,
+        d: &ash::Device,
+        cmd: vk::CommandBuffer,
+        picture: &Image,
+        depth: &Image,
+        motion: &MotionTargets,
+        job: &Job,
+        then: &mut dyn FnMut(ffx::Image, ffx::Image, vk::Extent2D),
+    ) {
         let Some(output) = &self.output else { return };
         let color = vk::ImageAspectFlags::COLOR;
         let depth_aspect = vk::ImageAspectFlags::DEPTH;
@@ -762,6 +779,9 @@ impl Upscale {
         let ran = if self.uses_kit() { self.run_kit(d, cmd, &given, output, job, shown) } else { Err(String::new()) };
         match ran {
             Ok(()) => {
+                // Frame generation reads what the kit read, as the kit left it.
+                let image = |i: &Image| ffx::Image { image: i.image, format: i.format, extent: i.extent };
+                then(image(given[1].image), image(given[2].image), self.kit_input);
                 // The render target's own images as they were; the copies of the motion vectors
                 // and mask ready to be copied from, for `motion_inputs`.
                 let made = self.kit_output.as_ref().unwrap_or(output);

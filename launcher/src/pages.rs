@@ -620,6 +620,9 @@ impl State {
                 // DLSS runs on NVIDIA's RTX cards only.
                 dlss: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                fsr_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
+                dlss_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
+                    && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
             },
         };
         let cursor = self.screen.index();

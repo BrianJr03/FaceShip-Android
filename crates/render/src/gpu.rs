@@ -527,6 +527,53 @@ pub struct Swapchain {
     pub presented: u64,
     /// Made with Reflex Low Latency on.
     pub low_latency: bool,
+    /// FSR frame generation's swapchain, if it is that: `handle` is then its stand-in, used only
+    /// through the functions it gave (see [`crate::kits::ffx`]), never Vulkan's own.
+    pub fsr: Option<FsrChain>,
+}
+
+impl Swapchain {
+    /// The layout an image is left in for the swapchain to show it: FSR frame generation reads
+    /// the game's pictures in shaders to make the ones between.
+    pub fn handed_over(&self) -> vk::ImageLayout {
+        if self.fsr.is_some() { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL } else { vk::ImageLayout::PRESENT_SRC_KHR }
+    }
+}
+
+/// FSR frame generation's swapchain: the loader, the swapchain's context, and the functions its
+/// stand-in handle is called through.
+pub struct FsrChain {
+    ffx: std::sync::Arc<crate::kits::ffx::Ffx>,
+    context: Option<crate::kits::ffx::Context>,
+    functions: crate::kits::ffx::Replacements,
+}
+
+impl FsrChain {
+    /// Waits until the swapchain has shown all it was given (before the frame generation made
+    /// for it is let go).
+    pub(crate) fn wait_for_presents(&self) {
+        if let Some(context) = &self.context {
+            self.ffx.wait_for_presents(context);
+        }
+    }
+
+    /// The images to draw on, FSR's own stand-ins for the window's.
+    fn images(&self, device: vk::Device, swapchain: vk::SwapchainKHR) -> std::result::Result<Vec<vk::Image>, vk::Result> {
+        let get = self.functions.get_swapchain_images;
+        let mut count = 0;
+        let r = unsafe { get(device, swapchain, &mut count, std::ptr::null_mut()) };
+        if r != vk::Result::SUCCESS {
+            return Err(r);
+        }
+        let mut images = vec![vk::Image::null(); count as usize];
+        match unsafe { get(device, swapchain, &mut count, images.as_mut_ptr()) } {
+            vk::Result::SUCCESS | vk::Result::INCOMPLETE => {
+                images.truncate(count as usize);
+                Ok(images)
+            }
+            e => Err(e),
+        }
+    }
 }
 
 pub struct Gpu {
@@ -536,12 +583,26 @@ pub struct Gpu {
     pub surface: vk::SurfaceKHR,
     /// What the surface was made with and for (see [`Gpu::remake_surface`]).
     win32: ash::khr::win32_surface::Instance,
+    /// The surface functions through the kit's `vkGetInstanceProcAddr`, where the window's
+    /// surface is made through it (Streamline's, which finds the window by it): made and
+    /// destroyed there while the kit runs.
+    kit_surface: Option<(ash::khr::win32_surface::Instance, ash::khr::surface::Instance)>,
     window: (isize, isize),
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
     pub queue: vk::Queue,
     pub queue_family: u32,
     pub swapchain_fn: ash::khr::swapchain::Device,
+    /// `vkDeviceWaitIdle` through the kit's `vkGetDeviceProcAddr` (Streamline's, whose frame
+    /// generation presents from a thread of its own and waits for it there), while the kit runs.
+    kit_wait_idle: Option<vk::PFN_vkDeviceWaitIdle>,
+    kit_running: std::sync::atomic::AtomicBool,
+    /// FSR frame generation's swapchain while there is one: its kit and its context's id, to
+    /// wait for its presents before the device is waited on.
+    fsr_presenting: std::sync::Mutex<Option<(std::sync::Arc<crate::kits::ffx::Ffx>, usize)>>,
+    /// The kit presents pictures of its own between the game's, paced itself (Streamline's
+    /// frame generation): without vsync, they are handed to the screen at once.
+    kit_presents: bool,
     pub push_fn: ash::khr::push_descriptor::Device,
     /// Waiting until a presented image is on screen, if the GPU offers it.
     pub present_wait: Option<ash::khr::present_wait::Device>,
@@ -568,6 +629,9 @@ pub struct Gpu {
     pub independent_blend: bool,
     /// The instance and device have what the kit given to [`Gpu::new`] needs.
     pub kit_ready: bool,
+    /// The queues FSR frame generation's swapchain presents with (asked for, and the card has
+    /// enough): the game's own and two more.
+    pub fg_queues: Option<crate::kits::ffx::Queues>,
     pub device_name: String,
     /// The graphics cards that could draw to the window, by name, the one in use among them.
     pub device_names: Vec<String>,
@@ -625,14 +689,31 @@ pub trait KitNeeds {
     fn optional_compute(&self) -> bool {
         false
     }
-    /// Told of the device once it is made with what the kit needs (its one queue of `family`);
-    /// an error and the kit is not used.
-    fn device_made(&self, _instance: vk::Instance, _physical: vk::PhysicalDevice, _device: vk::Device, _family: u32) -> Result<()> {
+    /// Queues of its own it asks for beside the game's, asked before the device is made (of
+    /// `families`, the card's).
+    fn queues(&self, _instance: &ash::Instance, _physical: vk::PhysicalDevice, _families: &[vk::QueueFamilyProperties]) -> KitQueues {
+        KitQueues::default()
+    }
+    /// It does the frame's Reflex work itself (Streamline's, for DLSS frame generation): the
+    /// game's own (`VK_NV_low_latency2`) is not used once the kit has the device (the device has
+    /// it all the same, for a kit that ends up without). Asked after [`KitNeeds::queues`].
+    fn takes_latency(&self) -> bool {
+        false
+    }
+    /// Told of the device once it is made with what the kit needs: the game's one queue is of
+    /// `family`, and the kit's own are at `places` (None where the card had too few). An error
+    /// and the kit is not used.
+    fn device_made(&self, _instance: vk::Instance, _physical: vk::PhysicalDevice, _device: vk::Device, _family: u32, _places: Option<&KitQueuePlaces>) -> Result<()> {
         Ok(())
     }
     /// A `vkGetDeviceProcAddr` the swapchain's functions are to be taken through (Streamline's,
     /// which sees each picture presented).
     fn device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
+        None
+    }
+    /// A `vkGetInstanceProcAddr` the window's surface is to be made through, once the device is
+    /// (Streamline's, with DLSS frame generation, which finds the window by it).
+    fn instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
         None
     }
 }
@@ -670,13 +751,95 @@ impl KitNeeds for crate::kits::dlss::Dlss {
         self.device_needs(instance, physical, features)
     }
 
-    fn device_made(&self, instance: vk::Instance, physical: vk::PhysicalDevice, device: vk::Device, family: u32) -> Result<()> {
-        self.device_made(instance, physical, device, family)
+    fn queues(&self, instance: &ash::Instance, physical: vk::PhysicalDevice, families: &[vk::QueueFamilyProperties]) -> KitQueues {
+        self.queues_wanted(instance, physical, families)
+    }
+
+    fn takes_latency(&self) -> bool {
+        self.does_latency()
+    }
+
+    fn device_made(&self, instance: vk::Instance, physical: vk::PhysicalDevice, device: vk::Device, family: u32, places: Option<&KitQueuePlaces>) -> Result<()> {
+        self.device_made(instance, physical, device, family, places)
     }
 
     fn device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
         Some(self.device_proc_addr())
     }
+
+    fn instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
+        self.surface_proc_addr()
+    }
+}
+
+/// Queues a kit asks for beside the game's, of the kinds Streamline makes its own of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KitQueues {
+    pub graphics: u32,
+    pub compute: u32,
+    /// Of an optical-flow family (family, count), from its first queue, with no other queues in
+    /// it: DLSS frame generation's, where the card has one.
+    pub optical_flow: Option<(u32, u32)>,
+}
+
+/// Where a kit's queues are on the device made: each kind's family and its first queue there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KitQueuePlaces {
+    pub graphics: (u32, u32),
+    pub compute: (u32, u32),
+    /// The optical-flow family, its queues from the first; None where there are none.
+    pub optical_flow: Option<u32>,
+}
+
+/// The queues the device is made with, as (family, count): the game's (queue 0 of `game`),
+/// `extra` beside it (as (family, index)), and `kit`'s: its graphics queues after the game's in
+/// the game's family, its compute ones in a compute family of their own where the card has one
+/// (else after those), its optical-flow ones alone in their family (none where the game uses
+/// it). Also where the kit's are: None, and none of them made, where a family has too few.
+pub(crate) fn plan_queues(families: &[vk::QueueFamilyProperties], game: u32, extra: &[(u32, u32)], kit: KitQueues) -> (Vec<(u32, u32)>, Option<KitQueuePlaces>) {
+    let mut wanted: Vec<(u32, u32)> = vec![(game, 1)];
+    let at_least = |wanted: &mut Vec<(u32, u32)>, f: u32, n: u32| match wanted.iter_mut().find(|(family, _)| *family == f) {
+        Some((_, count)) => *count = (*count).max(n),
+        None => wanted.push((f, n)),
+    };
+    for &(f, q) in extra {
+        at_least(&mut wanted, f, q + 1);
+    }
+    let count = |wanted: &[(u32, u32)], f: u32| wanted.iter().find(|(family, _)| *family == f).map_or(0, |&(_, n)| n);
+    let mut with_kit = wanted.clone();
+    let graphics = (game, count(&with_kit, game));
+    at_least(&mut with_kit, game, graphics.1 + kit.graphics);
+    let flags = |f: usize| families[f].queue_flags;
+    let compute_family = (0..families.len())
+        .find(|&f| flags(f).contains(vk::QueueFlags::COMPUTE) && !flags(f).contains(vk::QueueFlags::GRAPHICS))
+        .filter(|_| kit.compute > 0)
+        .map_or(game, |f| f as u32);
+    let compute = (compute_family, count(&with_kit, compute_family));
+    at_least(&mut with_kit, compute_family, compute.1 + kit.compute);
+    let optical_flow = kit.optical_flow.filter(|&(f, n)| n > 0 && count(&with_kit, f) == 0).map(|(f, n)| {
+        at_least(&mut with_kit, f, n);
+        f
+    });
+    let fits = with_kit.iter().all(|&(f, n)| families.get(f as usize).is_some_and(|p| n <= p.queue_count));
+    match fits {
+        true => (with_kit, Some(KitQueuePlaces { graphics, compute, optical_flow })),
+        false => (wanted, None),
+    }
+}
+
+/// The two queues beside the game's (family `game`, queue 0) that FSR frame generation's
+/// swapchain asks for, as (family, queue index): one to present from (of a family that can
+/// present and copy or draw, the game's own family first, as it can draw and compute both), and
+/// one to take the window's images with (any other). None where the card has too few queues.
+pub(crate) fn frame_generation_queues(families: &[vk::QueueFamilyProperties], game: u32, presents: impl Fn(u32) -> bool) -> Option<[(u32, u32); 2]> {
+    let order = std::iter::once(game).chain((0..families.len() as u32).filter(|&f| f != game));
+    let candidates: Vec<(u32, u32)> =
+        order.flat_map(|f| (0..families[f as usize].queue_count).map(move |q| (f, q))).filter(|&(f, q)| (f, q) != (game, 0)).collect();
+    let flags = |f: u32| families[f as usize].queue_flags;
+    let can_present = |f: u32| presents(f) && flags(f).intersects(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE | vk::QueueFlags::TRANSFER);
+    let present = *candidates.iter().find(|&&(f, _)| can_present(f))?;
+    let acquire = *candidates.iter().find(|&&c| c != present)?;
+    Some([present, acquire])
 }
 
 /// Those of `names` that `available` lacks, by name.
@@ -709,8 +872,19 @@ impl Gpu {
     /// only API: if it is missing or too old this fails with a message saying so.
     /// `wanted` names the graphics card to use, as it names itself; with none of that name (or
     /// an empty one) the fastest kind there is is taken. `kit` is an upscaler kit that needs
-    /// more of the instance and device ([`Gpu::kit_ready`] says whether it got it).
-    pub fn new(hwnd: isize, hinstance: isize, validation: bool, host: Option<&dyn VulkanHost>, wanted: &str, kit: Option<&dyn KitNeeds>) -> Result<Gpu> {
+    /// more of the instance and device ([`Gpu::kit_ready`] says whether it got it). With
+    /// `fg_queues`, the device has the queues FSR frame generation presents with, where the card
+    /// has enough ([`Gpu::fg_queues`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        hwnd: isize,
+        hinstance: isize,
+        validation: bool,
+        host: Option<&dyn VulkanHost>,
+        wanted: &str,
+        kit: Option<&dyn KitNeeds>,
+        fg_queues: bool,
+    ) -> Result<Gpu> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))?;
         let version = unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0);
         if version < vk::API_VERSION_1_3 {
@@ -770,7 +944,7 @@ impl Gpu {
         let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
         let win32 = ash::khr::win32_surface::Instance::new(&entry, &instance);
         let surface_info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance);
-        let surface = unsafe { win32.create_win32_surface(&surface_info, None) }.map_err(vk_err("create window surface"))?;
+        let mut surface = unsafe { win32.create_win32_surface(&surface_info, None) }.map_err(vk_err("create window surface"))?;
 
         // Pick a Vulkan 1.3 device that can present to the window, preferring a discrete GPU;
         // in VR, the one the headset is on.
@@ -854,6 +1028,13 @@ impl Gpu {
         let mut timeline = vk::PhysicalDeviceVulkan12Features::default();
         unsafe { instance.get_physical_device_features2(physical, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline)) };
         let low_latency = has(ash::nv::low_latency2::NAME) && present_wait && timeline.timeline_semaphore == vk::TRUE;
+        // A kit's own queues (Streamline's, for DLSS frame generation); a kit that does the
+        // frame's Reflex work itself (also Streamline, then) has it in place of the game's.
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        let kit_queues = match (kit, host) {
+            (Some(needs), None) => needs.queues(&instance, physical, &families),
+            _ => KitQueues::default(),
+        };
 
         let bc7 = supported.texture_compression_bc == vk::TRUE;
         // Pixel shaders that write to memory: how HDR keeps the interface's coverage.
@@ -868,8 +1049,27 @@ impl Gpu {
             .sampler_anisotropy(true)
             .fragment_stores_and_atomics(fragment_atomics);
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
-        let priorities = [1.0f32];
-        let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&priorities)];
+        // The game's queue, FSR frame generation's two where asked for and the card has them, and
+        // the kit's.
+        let fg_picked = if fg_queues && host.is_none() {
+            let presents = |f: u32| unsafe { surface_fn.get_physical_device_surface_support(physical, f, surface) }.unwrap_or(false);
+            let picked = frame_generation_queues(&families, queue_family, presents);
+            if picked.is_none() {
+                eprintln!("[render] {device_name} has too few queues for FSR frame generation (it presents from two of its own): shown without it");
+            }
+            picked
+        } else {
+            None
+        };
+        let (wanted_queues, kit_places) = plan_queues(&families, queue_family, fg_picked.as_ref().map_or(&[][..], |p| &p[..]), kit_queues);
+        if kit_places.is_none() {
+            eprintln!("[render] {device_name} has too few queues for the {:?} the upscaler's kit asks for", kit_queues);
+        }
+        let priorities = vec![1.0f32; wanted_queues.iter().map(|&(_, n)| n as usize).max().unwrap_or(1)];
+        let queues: Vec<vk::DeviceQueueCreateInfo> = wanted_queues
+            .iter()
+            .map(|&(f, n)| vk::DeviceQueueCreateInfo::default().queue_family_index(f).queue_priorities(&priorities[..n as usize]))
+            .collect();
         let mut device_exts = vec![ash::khr::swapchain::NAME.as_ptr(), ash::khr::push_descriptor::NAME.as_ptr()];
         if memory_budget {
             device_exts.push(ash::ext::memory_budget::NAME.as_ptr());
@@ -913,7 +1113,8 @@ impl Gpu {
                 kit_id.p_next = &mut kit_wait as *mut _ as *mut c_void;
                 kit_features12.p_next = &mut kit_id as *mut _ as *mut c_void;
             }
-            if needs.optional_compute() {
+            // (FSR frame generation's shaders are FidelityFX's too, with XeSS's upscaler as well.)
+            if needs.optional_compute() || fg_picked.is_some() {
                 // What the card has of what such shaders use.
                 let derivatives = has(COMPUTE_DERIVATIVES);
                 let mut has11 = vk::PhysicalDeviceVulkan11Features::default();
@@ -966,9 +1167,13 @@ impl Gpu {
             None => unsafe { instance.create_device(physical, &info, None) }.map_err(vk_err("create Vulkan device"))?,
         };
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
+        let fg_queues = fg_picked.map(|[present, acquire]| {
+            let get = |(f, q): (u32, u32)| (f, unsafe { device.get_device_queue(f, q) });
+            crate::kits::ffx::Queues { game: (queue_family, queue), present: get(present), acquire: get(acquire), compute: None }
+        });
         let mut swapchain_through = None;
         if let Some(needs) = kit.filter(|_| kit_ready) {
-            match needs.device_made(instance.handle(), physical, device.handle(), queue_family) {
+            match needs.device_made(instance.handle(), physical, device.handle(), queue_family, kit_places.as_ref()) {
                 Ok(()) => swapchain_through = needs.device_proc_addr(),
                 Err(e) => {
                     eprintln!("[render] {e}: drawn without it");
@@ -976,7 +1181,34 @@ impl Gpu {
                 }
             }
         }
+        let kit_presents = kit_ready && kit.is_some_and(|needs| needs.takes_latency());
+        let kit_wait_idle = swapchain_through.and_then(|gdpa| unsafe { gdpa(device.handle(), c"vkDeviceWaitIdle".as_ptr()) }).map(|f| unsafe {
+            std::mem::transmute::<unsafe extern "system" fn(), vk::PFN_vkDeviceWaitIdle>(f)
+        });
         // The swapchain's functions, through the kit's `vkGetDeviceProcAddr` where it has one.
+        // The window's surface is made again through the kit's `vkGetInstanceProcAddr`, where it
+        // has one, now that it has the instance: Streamline's frame generation finds the window
+        // by the surface it saw made. (Not before: its surface function is the instance's,
+        // which it has only once told of the device.)
+        let mut kit_surface = None;
+        if let Some(gipa) = kit.filter(|_| kit_ready).and_then(|needs| needs.instance_proc_addr()) {
+            let through = unsafe { ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr: gipa }) };
+            let fns = (ash::khr::win32_surface::Instance::new(&through, &instance), ash::khr::surface::Instance::new(&through, &instance));
+            match unsafe { fns.0.create_win32_surface(&surface_info, None) } {
+                Ok(made) => match unsafe { surface_fn.get_physical_device_surface_support(physical, queue_family, made) } {
+                    Ok(true) => {
+                        unsafe { surface_fn.destroy_surface(surface, None) };
+                        surface = made;
+                        kit_surface = Some(fns);
+                    }
+                    _ => {
+                        eprintln!("[render] the window's surface made through the upscaler's kit cannot be drawn to");
+                        unsafe { fns.1.destroy_surface(made, None) };
+                    }
+                },
+                Err(e) => eprintln!("[render] the window's surface could not be made through the upscaler's kit: {e}"),
+            }
+        }
         let swapchain_fn = match swapchain_through {
             Some(gdpa) => {
                 let gipa = entry.static_fn().get_instance_proc_addr;
@@ -996,7 +1228,9 @@ impl Gpu {
         let push_fn = ash::khr::push_descriptor::Device::new(&instance, &device);
         let present_wait = present_wait.then(|| ash::khr::present_wait::Device::new(&instance, &device));
         let hdr_metadata = hdr_metadata.then(|| ash::ext::hdr_metadata::Device::new(&instance, &device));
-        let low_latency = low_latency.then(|| ash::nv::low_latency2::Device::new(&instance, &device));
+        // The game's own Reflex, unless the kit does the frame's Reflex work (Streamline, with its
+        // frame generation ready): the device has it either way, for a kit that ends up not.
+        let low_latency = (low_latency && !kit_presents).then(|| ash::nv::low_latency2::Device::new(&instance, &device));
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
 
         Ok(Gpu {
@@ -1005,12 +1239,17 @@ impl Gpu {
             surface_fn,
             surface,
             win32,
+            kit_surface,
             window: (hwnd, hinstance),
             physical,
             device,
             queue,
             queue_family,
             swapchain_fn,
+            kit_wait_idle,
+            kit_running: std::sync::atomic::AtomicBool::new(true),
+            fsr_presenting: std::sync::Mutex::new(None),
+            kit_presents,
             push_fn,
             present_wait,
             memory,
@@ -1024,6 +1263,7 @@ impl Gpu {
             low_latency,
             independent_blend,
             kit_ready,
+            fg_queues,
             device_name,
             device_names,
             nvidia,
@@ -1034,10 +1274,11 @@ impl Gpu {
     /// Makes the window's surface again after it was lost (the monitor went away, a driver came
     /// anew). Call with the GPU idle and the swapchain on it destroyed.
     pub fn remake_surface(&mut self) -> Result<()> {
-        unsafe { self.surface_fn.destroy_surface(self.surface, None) };
+        self.destroy_surface(self.surface);
         self.surface = vk::SurfaceKHR::null();
         let info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(self.window.0).hinstance(self.window.1);
-        self.surface = unsafe { self.win32.create_win32_surface(&info, None) }.map_err(vk_err("create window surface"))?;
+        let win32 = self.kit_surface.as_ref().filter(|_| self.kit_runs()).map_or(&self.win32, |(win32, _)| win32);
+        self.surface = unsafe { win32.create_win32_surface(&info, None) }.map_err(vk_err("create window surface"))?;
         match unsafe { self.surface_fn.get_physical_device_surface_support(self.physical, self.queue_family, self.surface) } {
             Ok(true) => Ok(()),
             Ok(false) => Err("the GPU can no longer draw to this window".into()),
@@ -1102,14 +1343,22 @@ impl Gpu {
             .min_luminance(0.0)
             .max_content_light_level(tone.peak)
             .max_frame_average_light_level(tone.average());
-        unsafe { metadata.set_hdr_metadata(&[swapchain.handle], &[data]) };
+        match &swapchain.fsr {
+            // (FSR passes it on, and makes its own pictures for the screen's brightness.)
+            Some(chain) => unsafe { (chain.functions.set_hdr_metadata)(self.device.handle(), 1, &swapchain.handle, &data) },
+            None => unsafe { metadata.set_hdr_metadata(&[swapchain.handle], &[data]) },
+        }
     }
 
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
     /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it;
     /// `scrgb`: HDR as scRGB rather than HDR10, where it offers both.
     /// `reflex`: with Reflex Low Latency, and if so whether with its boost (where the GPU has it).
-    /// `None` while the window has no size to draw to (it is minimised).
+    /// `fsr`: made as FSR frame generation's swapchain (with the queues [`Gpu::fg_queues`]), which
+    /// a swapchain of FSR's in `old` always is again (made again in place: `old` keeps nothing
+    /// to destroy but its views and semaphores). An old swapchain of Vulkan's given to FSR is
+    /// destroyed by it (likewise). `None` while the window has no size to draw to (it is
+    /// minimised).
     #[allow(clippy::too_many_arguments)]
     pub fn create_swapchain(
         &self,
@@ -1120,8 +1369,15 @@ impl Gpu {
         wanted: Wanted,
         scrgb: bool,
         reflex: Option<bool>,
-        old: vk::SwapchainKHR,
+        old: Option<&mut Swapchain>,
+        fsr: Option<&std::sync::Arc<crate::kits::ffx::Ffx>>,
     ) -> Result<Option<Swapchain>> {
+        let fsr_queues = fsr.zip(self.fg_queues);
+        let fsr_again = old.as_ref().is_some_and(|o| o.fsr.is_some());
+        let through_fsr = fsr_again || fsr_queues.is_some();
+        let old_handle = old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle);
+        // (FSR's, made again in place, goes on counting what it has shown.)
+        let presented = old.as_ref().filter(|s| s.fsr.is_some()).map_or(0, |s| s.presented);
         let caps = unsafe { self.surface_fn.get_physical_device_surface_capabilities(self.physical, self.surface) }
             .map_err(vk_err("read surface capabilities"))?;
         let formats = unsafe { self.surface_fn.get_physical_device_surface_formats(self.physical, self.surface) }
@@ -1130,8 +1386,12 @@ impl Gpu {
             .map_err(vk_err("read present modes"))?;
         let scrgb_first = scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
         let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
+        // (DLSS frame generation's pacer takes a mailbox for vsync, which it does not have on
+        // Vulkan: at once, as its guide has it.)
         let mode = if vsync {
             vk::PresentModeKHR::FIFO
+        } else if self.kit_presents && modes.contains(&vk::PresentModeKHR::IMMEDIATE) {
+            vk::PresentModeKHR::IMMEDIATE
         } else if modes.contains(&vk::PresentModeKHR::MAILBOX) {
             vk::PresentModeKHR::MAILBOX
         } else if modes.contains(&vk::PresentModeKHR::IMMEDIATE) {
@@ -1174,16 +1434,39 @@ impl Gpu {
             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
             .present_mode(mode)
             .clipped(true)
-            .old_swapchain(old);
+            .old_swapchain(old_handle);
         if covers_monitor && self.exclusive_control {
             info = info.push_next(&mut composed);
         }
-        let reflex = reflex.filter(|_| self.low_latency.is_some());
+        // (Not with FSR frame generation: its swapchain's handle is not Vulkan's, which Reflex takes.)
+        let reflex = reflex.filter(|_| self.low_latency.is_some() && !through_fsr);
         let mut latency = vk::SwapchainLatencyCreateInfoNV::default().latency_mode_enable(true);
         if reflex.is_some() {
             info = info.push_next(&mut latency);
         }
-        let handle = unsafe { self.swapchain_fn.create_swapchain(&info, None) }.map_err(vk_err("create swapchain"))?;
+        let device = self.device.handle();
+        let (handle, fsr_chain) = match (old, fsr_queues) {
+            // FSR's swapchain made again in place: the same stand-in.
+            (Some(old), _) if old.fsr.is_some() => {
+                let chain = old.fsr.take().expect("FSR's swapchain");
+                if let Err(e) = chain.ffx.remake_swapchain(&chain.functions, device, old.handle, &info) {
+                    old.fsr = Some(chain);
+                    return Err(e);
+                }
+                let handle = std::mem::replace(&mut old.handle, vk::SwapchainKHR::null());
+                (handle, Some(chain))
+            }
+            (old, Some((ffx, queues))) => {
+                let (context, handle, functions) = ffx.frame_generation_swapchain(device, self.physical, &info, old_handle, &queues)?;
+                *self.fsr_presenting.lock().unwrap_or_else(|e| e.into_inner()) = Some((ffx.clone(), context.id()));
+                // The old one is FSR's to destroy, and it has.
+                if let Some(old) = old {
+                    old.handle = vk::SwapchainKHR::null();
+                }
+                (handle, Some(FsrChain { ffx: ffx.clone(), context: Some(context), functions }))
+            }
+            (_, None) => (unsafe { self.swapchain_fn.create_swapchain(&info, None) }.map_err(vk_err("create swapchain"))?, None),
+        };
         let mut reflex_on = false;
         if let (Some(boost), Some(low_latency)) = (reflex, &self.low_latency) {
             // No least interval: the window's own frame-rate cap paces the frames.
@@ -1191,35 +1474,60 @@ impl Gpu {
             match unsafe { low_latency.set_latency_sleep_mode(handle, Some(&mode)) } {
                 Ok(()) => {
                     reflex_on = true;
-                    if old == vk::SwapchainKHR::null() {
+                    if old_handle == vk::SwapchainKHR::null() {
                         eprintln!("[render] Reflex Low Latency on{}", if boost { ", with boost" } else { "" });
                     }
                 }
                 Err(e) => eprintln!("[render] Reflex could not be turned on: {e}"),
             }
         }
-        let images = unsafe { self.swapchain_fn.get_swapchain_images(handle) }.map_err(vk_err("get swapchain images"))?;
-        let rendered = images
-            .iter()
-            .map(|_| unsafe { self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) })
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(vk_err("create semaphore"))?;
-        let views = images
-            .iter()
-            .map(|&image| {
+        let through_fsr = fsr_chain.is_some();
+        let mut made = Swapchain {
+            handle,
+            images: Vec::new(),
+            views: Vec::new(),
+            format: format.format,
+            signal,
+            readable,
+            extent,
+            mode,
+            rendered: Vec::new(),
+            presented,
+            low_latency: reflex_on,
+            fsr: fsr_chain,
+        };
+        // What it holds, each as it is made: on a failure, what was made is let go with it
+        // (FSR's swapchain and context too, which nothing else holds now).
+        let filled = (|| -> Result<()> {
+            made.images = match &made.fsr {
+                Some(chain) => chain.images(device, handle),
+                None => unsafe { self.swapchain_fn.get_swapchain_images(handle) },
+            }
+            .map_err(vk_err("get swapchain images"))?;
+            for &image in &made.images {
+                made.rendered.push(unsafe { self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.map_err(vk_err("create semaphore"))?);
                 let info = vk::ImageViewCreateInfo::default()
                     .image(image)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(format.format)
                     .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1));
-                unsafe { self.device.create_image_view(&info, None) }
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(vk_err("create swapchain image view"))?;
-        Ok(Some(Swapchain { handle, images, views, format: format.format, signal, readable, extent, mode, rendered, presented: 0, low_latency: reflex_on }))
+                made.views.push(unsafe { self.device.create_image_view(&info, None) }.map_err(vk_err("create swapchain image view"))?);
+            }
+            Ok(())
+        })();
+        if let Err(e) = filled {
+            self.destroy_swapchain(made);
+            return Err(e);
+        }
+        if through_fsr && old_handle == vk::SwapchainKHR::null() {
+            eprintln!("[render] FSR frame generation's swapchain: {}x{}, {:?}", extent.width, extent.height, format.format);
+        }
+        Ok(Some(made))
     }
 
-    pub fn destroy_swapchain(&self, s: &Swapchain) {
+    /// Lets go of `s`, with the GPU done with it: its views and semaphores, and the swapchain
+    /// itself unless another took it over (see [`Gpu::create_swapchain`]).
+    pub fn destroy_swapchain(&self, mut s: Swapchain) {
         unsafe {
             for &sem in &s.rendered {
                 self.device.destroy_semaphore(sem, None);
@@ -1227,7 +1535,52 @@ impl Gpu {
             for &view in &s.views {
                 self.device.destroy_image_view(view, None);
             }
-            self.swapchain_fn.destroy_swapchain(s.handle, None);
+            if s.handle == vk::SwapchainKHR::null() {
+                return;
+            }
+            match s.fsr.take() {
+                Some(mut chain) => {
+                    if let Some(shown) = chain.functions.shown {
+                        let shown = shown(s.handle);
+                        eprintln!("[render] FSR frame generation: {shown} pictures shown, {} of them drawn by the game", s.presented);
+                    }
+                    if let Some(context) = chain.context.take() {
+                        self.fsr_presenting.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, id)| *id == context.id());
+                        chain.ffx.destroy_swapchain(context, &chain.functions, self.device.handle(), s.handle);
+                    }
+                }
+                None => self.swapchain_fn.destroy_swapchain(s.handle, None),
+            }
+        }
+    }
+
+    /// The next image of `sc` to draw on, signalling `acquired` when it may be: its index, and
+    /// whether the swapchain should be made again (suboptimal).
+    pub fn acquire(&self, sc: &Swapchain, acquired: vk::Semaphore) -> std::result::Result<(u32, bool), vk::Result> {
+        match &sc.fsr {
+            Some(chain) => {
+                let mut index = 0;
+                let r = unsafe { (chain.functions.acquire_next_image)(self.device.handle(), sc.handle, u64::MAX, acquired, vk::Fence::null(), &mut index) };
+                match r {
+                    vk::Result::SUCCESS => Ok((index, false)),
+                    vk::Result::SUBOPTIMAL_KHR => Ok((index, true)),
+                    e => Err(e),
+                }
+            }
+            None => unsafe { self.swapchain_fn.acquire_next_image(sc.handle, u64::MAX, acquired, vk::Fence::null()) },
+        }
+    }
+
+    /// Hands `info`'s image of `sc` to the screen from the game's queue: whether the swapchain
+    /// should be made again (suboptimal).
+    pub fn present(&self, sc: &Swapchain, info: &vk::PresentInfoKHR) -> std::result::Result<bool, vk::Result> {
+        match &sc.fsr {
+            Some(chain) => match unsafe { (chain.functions.queue_present)(self.queue, info) } {
+                vk::Result::SUCCESS => Ok(false),
+                vk::Result::SUBOPTIMAL_KHR => Ok(true),
+                e => Err(e),
+            },
+            None => unsafe { self.swapchain_fn.queue_present(self.queue, info) },
         }
     }
 
@@ -1406,12 +1759,46 @@ pub fn barriers(device: &ash::Device, cmd: vk::CommandBuffer, transitions: &[Tra
     unsafe { device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b[..transitions.len()])) };
 }
 
+impl Gpu {
+    /// Waits for the GPU to be done with all it was given (`vkDeviceWaitIdle`), through the
+    /// upscaler's kit while it runs (Streamline hooks it).
+    pub fn wait_idle(&self) -> ash::prelude::VkResult<()> {
+        // FSR frame generation presents from threads of its own, on queues of the device's:
+        // they are done first, as no queue may be at work while the device is waited on.
+        if let Some((ffx, id)) = &*self.fsr_presenting.lock().unwrap_or_else(|e| e.into_inner()) {
+            ffx.wait_for_presents_of(*id);
+        }
+        match self.kit_wait_idle.filter(|_| self.kit_running.load(std::sync::atomic::Ordering::Relaxed)) {
+            Some(wait) => unsafe { wait(self.device.handle()) }.result(),
+            None => unsafe { self.device.device_wait_idle() },
+        }
+    }
+
+    /// The upscaler's kit was shut down: its functions are not called again.
+    pub fn kit_shut_down(&self) {
+        self.kit_running.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn kit_runs(&self) -> bool {
+        self.kit_running.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Destroys a window surface: through the kit while it runs, where it made it (Streamline
+    /// keeps the window it found by it till then).
+    fn destroy_surface(&self, surface: vk::SurfaceKHR) {
+        match self.kit_surface.as_ref().filter(|_| self.kit_runs()) {
+            Some((_, kit)) => unsafe { kit.destroy_surface(surface, None) },
+            None => unsafe { self.surface_fn.destroy_surface(surface, None) },
+        }
+    }
+}
+
 impl Drop for Gpu {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.device.destroy_device(None);
-            self.surface_fn.destroy_surface(self.surface, None);
+            self.destroy_surface(self.surface);
             self.instance.destroy_instance(None);
         }
     }
@@ -1496,6 +1883,68 @@ mod tests {
         }
         assert!(pick_score(T::INTEGRATED_GPU, slow, " intel(r) uhd graphics 770 ") > pick_score(T::DISCRETE_GPU, fast, slow));
         assert!(pick_score(T::DISCRETE_GPU, fast, fast) > pick_score(T::INTEGRATED_GPU, slow, fast));
+    }
+
+    /// FSR frame generation's queues on the cards' families as their drivers list them.
+    #[test]
+    fn frame_generations_queues_are_two_more_the_card_has() {
+        use vk::QueueFlags as Q;
+        let family = |queue_flags, queue_count| vk::QueueFamilyProperties { queue_flags, queue_count, ..Default::default() };
+        let all = |_| true;
+        // NVIDIA: 16 queues that draw, 2 that copy, 8 that compute: two more of the game's family.
+        let nvidia = [family(Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER, 16), family(Q::TRANSFER, 2), family(Q::COMPUTE | Q::TRANSFER, 8)];
+        assert_eq!(frame_generation_queues(&nvidia, 0, all), Some([(0, 1), (0, 2)]));
+        // AMD and Intel: one queue that draws, then compute and copy queues of their own.
+        let amd = [family(Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER, 1), family(Q::COMPUTE | Q::TRANSFER, 4), family(Q::TRANSFER, 2)];
+        assert_eq!(frame_generation_queues(&amd, 0, all), Some([(1, 0), (1, 1)]));
+        // Only the copying family presents there: it presents, a compute queue takes images.
+        assert_eq!(frame_generation_queues(&amd, 0, |f| f != 1), Some([(2, 0), (1, 0)]));
+        // A family that cannot present is never the one presenting.
+        assert_eq!(frame_generation_queues(&amd, 0, |f| f == 0), None);
+        // One queue in all: none.
+        assert_eq!(frame_generation_queues(&[family(Q::GRAPHICS | Q::COMPUTE, 1)], 0, all), None);
+        // Two: the one beside the game's presents, and nothing is left to take images with.
+        assert_eq!(frame_generation_queues(&[family(Q::GRAPHICS, 2)], 0, all), None);
+    }
+
+    /// A kit's queues follow the game's: graphics in the game's family, compute in a family of
+    /// their own where there is one, optical flow alone in its family.
+    #[test]
+    fn a_kits_queues_come_after_the_games() {
+        use vk::QueueFlags as Q;
+        let family = |queue_flags, queue_count| vk::QueueFamilyProperties { queue_flags, queue_count, ..Default::default() };
+        // NVIDIA's RTX cards: drawing, copying, compute, video, optical flow.
+        let nvidia = [
+            family(Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER, 16),
+            family(Q::TRANSFER, 2),
+            family(Q::COMPUTE | Q::TRANSFER, 8),
+            family(Q::VIDEO_DECODE_KHR, 1),
+            family(Q::OPTICAL_FLOW_NV, 1),
+        ];
+        // No kit queues: the game's one, and where Streamline's would begin.
+        let (queues, places) = plan_queues(&nvidia, 0, &[], KitQueues::default());
+        assert_eq!(queues, vec![(0, 1)]);
+        assert_eq!(places, Some(KitQueuePlaces { graphics: (0, 1), compute: (0, 1), optical_flow: None }));
+        // DLSS frame generation's: one of each.
+        let kit = KitQueues { graphics: 1, compute: 1, optical_flow: Some((4, 1)) };
+        let (queues, places) = plan_queues(&nvidia, 0, &[], kit);
+        assert_eq!(queues, vec![(0, 2), (2, 1), (4, 1)]);
+        assert_eq!(places, Some(KitQueuePlaces { graphics: (0, 1), compute: (2, 0), optical_flow: Some(4) }));
+        // After FSR's two in the game's family.
+        let (queues, places) = plan_queues(&nvidia, 0, &[(0, 1), (0, 2)], kit);
+        assert_eq!(queues, vec![(0, 4), (2, 1), (4, 1)]);
+        assert_eq!(places.unwrap().graphics, (0, 3));
+        // No compute family of its own: after the graphics ones, in the game's.
+        let one = [family(Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER, 4)];
+        let (queues, places) = plan_queues(&one, 0, &[], KitQueues { graphics: 1, compute: 2, optical_flow: None });
+        assert_eq!(queues, vec![(0, 4)]);
+        assert_eq!(places, Some(KitQueuePlaces { graphics: (0, 1), compute: (0, 2), optical_flow: None }));
+        // Too few: none of the kit's.
+        let (queues, places) = plan_queues(&one, 0, &[], KitQueues { graphics: 2, compute: 2, optical_flow: None });
+        assert_eq!((queues, places), (vec![(0, 1)], None));
+        // An optical-flow family the game uses already is not the kit's.
+        let (_, places) = plan_queues(&nvidia, 0, &[], KitQueues { graphics: 0, compute: 0, optical_flow: Some((0, 1)) });
+        assert_eq!(places.unwrap().optical_flow, None);
     }
 
     #[test]

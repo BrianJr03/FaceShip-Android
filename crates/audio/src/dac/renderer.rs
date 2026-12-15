@@ -6,8 +6,17 @@
 //! port on purpose: sums into a mixing buffer saturate (the DSP stores 16-bit results with
 //! saturation; wrapping turns loud passages into loud clicks), and the fixed surround fold-down
 //! factor 0xB820 is the signed 1.15 value it is on the DSP (-0.56), not 1.44.
+//!
+//! With the console set to surround, the game mixes sounds by where they are around the player
+//! into the back buffers too, which the program then folds into its two outputs at the end of
+//! each frame. That step is not known (Dolphin's port leaves it out too); in its place the back
+//! buffers are folded as Dolby Pro Logic II ([`Surround::ProLogic`], `prologic.rs`), or handed
+//! out beside the front for a device's rear speakers ([`Surround::Rear`]). Set to stereo
+//! ([`Surround::Off`]), the program runs as Dolphin has it: the back buffers are kept, a little
+//! quieter each frame, and never heard (the game puts nothing in them then).
 
 use super::decode;
+use super::prologic::Encoder;
 use super::vpb::{self, ReverbPb, Vpb, source};
 use sb4_runtime::Mem;
 
@@ -97,6 +106,26 @@ fn add_with_volume(dst: &mut [i16], src: &[i16], vol: i16) {
     }
 }
 
+/// What becomes of the back buffers, which the game mixes into with the console set to surround.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surround {
+    /// The console is set to stereo: as Dolphin has the program, the back buffers are never heard.
+    #[default]
+    Off,
+    /// Folded into the two outputs as Dolby Pro Logic II, for a receiver that decodes it.
+    ProLogic,
+    /// Handed out beside the two outputs (see [`Renderer::take_rear`]), for a device's rear
+    /// speakers.
+    Rear,
+}
+
+/// A sample as the program renders it with [`Surround::Rear`]: front left and right (as written
+/// to the outputs), back left and right.
+pub type RearSample = [i16; 4];
+
+/// The most samples of [`RearSample`]s kept for the taking: a second.
+const REAR_MAX: usize = 32_000;
+
 /// Things worth telling the user about, reported once each.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Notice {
@@ -123,6 +152,10 @@ pub struct Renderer {
     reverb_frames: [u16; 4],
     reverb_last8: [[i16; 8]; 4],
     pub notices: Vec<Notice>,
+    surround: Surround,
+    encoder: Encoder,
+    /// With [`Surround::Rear`]: the samples rendered since they were last taken.
+    rear: Vec<RearSample>,
 }
 
 impl Default for Renderer {
@@ -143,6 +176,9 @@ impl Default for Renderer {
             reverb_frames: [0; 4],
             reverb_last8: [[0; 8]; 4],
             notices: Vec::new(),
+            surround: Surround::Off,
+            encoder: Encoder::default(),
+            rear: Vec::new(),
         }
     }
 }
@@ -177,6 +213,16 @@ impl Renderer {
         self.aram_base = addr;
     }
 
+    pub fn set_surround(&mut self, surround: Surround) {
+        self.surround = surround;
+        self.rear.clear();
+    }
+
+    /// With [`Surround::Rear`]: the samples rendered since the last call, oldest first.
+    pub fn take_rear(&mut self) -> Vec<RearSample> {
+        std::mem::take(&mut self.rear)
+    }
+
     pub fn set_output(&mut self, volume: u16, left: u32, right: u32) {
         self.output_volume = volume;
         self.output_left = left;
@@ -195,8 +241,14 @@ impl Renderer {
         }
         self.bufs[Buf::FrontLeft as usize] = [0; FRAME];
         self.bufs[Buf::FrontRight as usize] = [0; FRAME];
-        apply_volume(&mut self.bufs[Buf::BackLeft as usize], 0x6784, 1);
-        apply_volume(&mut self.bufs[Buf::BackRight as usize], 0x6784, 1);
+        if self.surround == Surround::Off {
+            apply_volume(&mut self.bufs[Buf::BackLeft as usize], 0x6784, 1);
+            apply_volume(&mut self.bufs[Buf::BackRight as usize], 0x6784, 1);
+        } else {
+            // Heard: each frame's own, as the front's.
+            self.bufs[Buf::BackLeft as usize] = [0; FRAME];
+            self.bufs[Buf::BackRight as usize] = [0; FRAME];
+        }
 
         // Reverb returns from the delay lines, then last frame's surround reverb sends folded
         // into the front reverb buffers.
@@ -436,8 +488,29 @@ impl Renderer {
     }
 
     pub fn finalize_frame(&mut self, mem: Mem) {
-        apply_volume(&mut self.bufs[Buf::FrontLeft as usize], self.output_volume, 4);
-        apply_volume(&mut self.bufs[Buf::FrontRight as usize], self.output_volume, 4);
+        let mut sides = [Buf::FrontLeft, Buf::FrontRight].to_vec();
+        if self.surround != Surround::Off {
+            sides.extend([Buf::BackLeft, Buf::BackRight]);
+        }
+        for buf in sides {
+            apply_volume(&mut self.bufs[buf as usize], self.output_volume, 4);
+        }
+        match self.surround {
+            Surround::Off => {}
+            Surround::ProLogic => {
+                let [fl, fr, bl, br] =
+                    self.bufs.get_disjoint_mut([Buf::FrontLeft as usize, Buf::FrontRight as usize, Buf::BackLeft as usize, Buf::BackRight as usize]).unwrap();
+                self.encoder.encode(fl, fr, bl, br);
+            }
+            Surround::Rear => {
+                let b = &self.bufs;
+                let (fl, fr, bl, br) = (Buf::FrontLeft as usize, Buf::FrontRight as usize, Buf::BackLeft as usize, Buf::BackRight as usize);
+                self.rear.extend((0..FRAME).map(|i| [b[fl][i], b[fr][i], b[bl][i], b[br][i]]));
+                // Nobody taking them: the oldest go.
+                let excess = self.rear.len().saturating_sub(REAR_MAX);
+                self.rear.drain(..excess);
+            }
+        }
         for (addr, buf) in [(self.output_left, Buf::FrontLeft), (self.output_right, Buf::FrontRight)] {
             if Mem::is_ram(addr, (FRAME * 2) as u32) {
                 let mut bytes = [0u8; FRAME * 2];

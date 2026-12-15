@@ -416,12 +416,17 @@ pub fn refuse_unsafe(git: &Git, resuming: bool) -> Result<(), UpdateError> {
     let changed = git.ok(&["status", "--porcelain", "--untracked-files=no"])?;
     let files: Vec<&str> = changed.lines().filter(|l| l.len() > 3).map(|l| l[3..].trim()).collect();
     if !files.is_empty() {
-        let shown: Vec<&str> = files.iter().copied().take(3).collect();
-        let more = if files.len() > 3 { format!(" and {} more", files.len() - 3) } else { String::new() };
-        return refuse(format!(
-            "Files of this copy were changed by hand ({}{more}), and updating could lose those changes, so nothing was changed. Put the files back or save them elsewhere, then update again.",
-            shown.join(", ")
-        ));
+        let shown = files.iter().copied().take(3).collect::<Vec<&str>>().join(", ");
+        // Two sentences, not "and N more" put in one value: a value is translated only whole.
+        return refuse(match files.len() {
+            n if n > 3 => format!(
+                "Files of this copy were changed by hand ({shown} and {} more), and updating could lose those changes, so nothing was changed. Put the files back or save them elsewhere, then update again.",
+                n - 3
+            ),
+            _ => format!(
+                "Files of this copy were changed by hand ({shown}), and updating could lose those changes, so nothing was changed. Put the files back or save them elsewhere, then update again."
+            ),
+        });
     }
     let branch = git.run(&["symbolic-ref", "-q", "--short", "HEAD"])?;
     let branch = branch.out.trim();
@@ -436,12 +441,14 @@ pub fn refuse_unsafe(git: &Git, resuming: bool) -> Result<(), UpdateError> {
     if !resuming {
         let ahead = git.run(&["rev-list", "--count", "refs/remotes/origin/main..HEAD"])?;
         let ahead = if ahead.code == 0 { ahead.out.trim().parse::<u32>().unwrap_or(0) } else { 0 };
-        if ahead > 0 {
-            let plural = if ahead == 1 { "change" } else { "changes" };
-            return refuse(format!(
-                "This copy has {ahead} {plural} of its own that GitHub does not have, and updating could lose {}, so nothing was changed.",
-                if ahead == 1 { "it" } else { "them" }
-            ));
+        match ahead {
+            0 => {}
+            1 => return refuse("This copy has 1 change of its own that GitHub does not have, and updating could lose it, so nothing was changed.".into()),
+            n => {
+                return refuse(format!(
+                    "This copy has {n} changes of its own that GitHub does not have, and updating could lose them, so nothing was changed."
+                ));
+            }
         }
     }
     Ok(())

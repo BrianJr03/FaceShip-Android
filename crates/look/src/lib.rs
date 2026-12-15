@@ -2,7 +2,7 @@
 //! pictures read from the player's files ([`assets`], [`gamefiles`]), drawn with egui as the
 //! launcher's controls ([`ui`]), the pieces of its settings pages ([`page`]) and its settings
 //! screen itself ([`settings`]), which the game's own settings menu is too, so both show the
-//! same thing in the same way.
+//! same thing in the same way. Its own words are in the game's language ([`words`]).
 
 pub use sb4_formats as formats;
 
@@ -18,3 +18,4 @@ pub mod prompts;
 pub mod settings;
 pub mod ui;
 pub mod util;
+pub mod words;

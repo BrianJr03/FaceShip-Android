@@ -304,12 +304,11 @@ pub fn missing_files(game: &GameDir) -> Option<String> {
         .map(|file| file.path.as_str())
         .collect();
     let first = wrong.first()?;
-    Some(format!(
-        "{} of the disc's {} files {} missing or cut short, such as {first}. Extract the game again.",
-        wrong.len(),
-        fst.files.len(),
-        if wrong.len() == 1 { "is" } else { "are" }
-    ))
+    let all = fst.files.len();
+    Some(match wrong.len() {
+        1 => format!("1 of the disc's {all} files is missing or cut short, such as {first}. Extract the game again."),
+        n => format!("{n} of the disc's {all} files are missing or cut short, such as {first}. Extract the game again."),
+    })
 }
 
 /// The three checks of the game-files page, and whether together they are enough to play.

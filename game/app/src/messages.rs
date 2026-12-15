@@ -7,7 +7,9 @@
 //! another one for a friend. `sb4_look::messages` works out, from the player's own message files
 //! at start, what those messages say for each kind of controller; here, when the game takes one
 //! of them while another kind than the Wii's own is in use, it is handed that text instead. The
-//! files and the game's copy of them in memory are never changed.
+//! messages that speak to the second player are handed, while there is one, as they read for
+//! what that player plays on, with that player's pictures. The files and the game's copy of
+//! them in memory are never changed.
 //!
 //! The rewritten texts are put in guest memory the game never uses (see
 //! [`sb4_hw::boot::PORT_MEMORY`]), each the first time it is asked for, and stay there: the game
@@ -28,9 +30,10 @@ unsafe extern "Rust" {
 /// What the messages say for each kind of controller, once read from the player's files.
 static REWRITES: OnceLock<Rewrites> = OnceLock::new();
 
-/// Where each rewritten text was put in guest memory, and where the next goes.
+/// Where each rewritten text was put in guest memory (by message, kind of controller and
+/// whether it is the second player's text), and where the next goes.
 struct Placed {
-    at: BTreeMap<(usize, Class), u32>,
+    at: BTreeMap<(usize, Class, bool), u32>,
     next: u32,
 }
 
@@ -80,17 +83,30 @@ pub fn hle_message_text(c: &mut Cpu) {
 }
 
 /// Where the text for the controller in use is, if the text at `text` is one of the messages
-/// that have one and it is not the Wii's own.
+/// that have one and it is not the Wii's own: for a message that speaks to the second player,
+/// while there is one, that player's controller.
 fn instead(mem: &Mem, text: u32) -> Option<u32> {
-    let class = Class::of(sb4_input::prompts())?;
+    let first = Class::of(sb4_input::prompts());
+    // `None` with no second player; the Wii's own (no class) with the `wii` prompts.
+    let second = sb4_input::second_prompts().map(Class::of);
+    if first.is_none() && second.flatten().is_none() {
+        return None;
+    }
     let rewrites = REWRITES.get()?;
     let units = read_text(mem, text, rewrites.longest())?;
     let index = rewrites.find(&units)?;
+    let key = match second {
+        Some(theirs) if rewrites.for_second(index) => (index, theirs?, true),
+        _ => (index, first?, false),
+    };
     let mut placed = PLACED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&at) = placed.at.get(&(index, class)) {
+    if let Some(&at) = placed.at.get(&key) {
         return Some(at);
     }
-    let words = rewrites.variant(index, class)?;
+    let words = match key {
+        (index, class, true) => rewrites.second_variant(index, class)?,
+        (index, class, false) => rewrites.variant(index, class)?,
+    };
     // Each text in a block of its own, whole words, the terminator after it.
     let size = (words.len() as u32 + 1) * 2;
     let at = placed.next;
@@ -103,7 +119,7 @@ fn instead(mem: &Mem, text: u32) -> Option<u32> {
         mem.w16(at + i as u32 * 2, unit);
     }
     placed.next = (end + 3) & !3;
-    placed.at.insert((index, class), at);
+    placed.at.insert(key, at);
     Some(at)
 }
 

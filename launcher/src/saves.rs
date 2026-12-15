@@ -1302,16 +1302,18 @@ impl State {
             return;
         }
         let (tx, rx) = channel();
+        let language = self.settings.play.language;
+        let say = move |text: &str| sb4_look::words::say_in(language, text);
         std::thread::spawn(move || {
             let dialog = rfd::FileDialog::new();
             let picked = match pick {
                 Pick::ImportFile => dialog
-                    .set_title("Choose the save to import")
-                    .add_filter("Save files", &["bin"])
+                    .set_title(&say("Choose the save to import"))
+                    .add_filter(&say("Save files"), &["bin"])
                     .add_filter("All files", &["*"])
                     .pick_file(),
-                Pick::ImportFolder => dialog.set_title("Choose the folder that holds the save").pick_folder(),
-                Pick::ExportTo => dialog.set_title("Export your save").set_file_name(SAVE_FILE).save_file(),
+                Pick::ImportFolder => dialog.set_title(&say("Choose the folder that holds the save")).pick_folder(),
+                Pick::ExportTo => dialog.set_title(&say("Export your save")).set_file_name(SAVE_FILE).save_file(),
             };
             let _ = tx.send(picked);
         });
@@ -1393,7 +1395,7 @@ impl State {
             pending: Pending::Delete,
             title: "Delete your save?".into(),
             lines,
-            yes: "Delete",
+            yes: "Delete Save",
             no: "Cancel",
             focus: 1,
         });
@@ -1510,7 +1512,7 @@ fn summary_lines(heading: &str, summary: &Summary) -> Vec<String> {
         return vec![format!("{heading}:"), line];
     }
     let mut lines = vec![format!("{heading}:")];
-    lines.extend(summary.files.iter().enumerate().map(|(i, f)| format!("{}: {}", i + 1, f.describe())));
+    lines.extend(summary.files.iter().enumerate().map(|(i, f)| format!("File {}: {}", i + 1, f.describe())));
     lines
 }
 

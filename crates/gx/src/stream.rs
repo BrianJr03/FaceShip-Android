@@ -657,6 +657,12 @@ impl CommandStream {
         self.textures.set_hd_pack(keys);
     }
 
+    /// The HD pack switched on or off while the game runs (see
+    /// [`crate::texture::TextureCache::switch_hd_pack`]).
+    pub fn switch_hd_pack(&mut self, keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
+        self.textures.switch_hd_pack(keys);
+    }
+
     /// Uses the player's own texture pack, or none (see [`crate::texture::TextureCache::set_community_pack`]).
     pub fn set_community_pack(&mut self, pack: Option<std::sync::Arc<sb4_hd::community::Pack>>) {
         self.textures.set_community_pack(pack);

@@ -1017,6 +1017,55 @@ impl UpscaleQuality {
     }
 }
 
+/// Frame generation: a picture made between each two the game draws, from the two and the
+/// motion between them, so twice as many are shown. Each comes from its maker's kit, with the
+/// upscaler of the same kit's maker (whose motion vectors and depth it takes), and replaces the
+/// game's own frame interpolation while it is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameGeneration {
+    /// AMD FSR 3 frame generation, with AMD FSR 3.1 or Intel XeSS upscaling.
+    Fsr,
+    /// NVIDIA DLSS frame generation, through NVIDIA Streamline, with DLSS upscaling (an NVIDIA
+    /// RTX 40 or later card).
+    Dlss,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl FrameGeneration {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fsr, Self::Dlss];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fsr => "AMD FSR 3",
+            Self::Dlss => "NVIDIA DLSS",
+        }
+    }
+
+    /// The id of the kit its programs come in, as `sb4 build` fetches it (`hd/kits/<id>/`).
+    pub fn kit(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Fsr => Some("fsr"),
+            Self::Dlss => Some("dlss"),
+        }
+    }
+
+    /// It works with `upscaler`: the one whose kit's swapchain it shares (DLSS's goes through
+    /// Streamline, which FSR's own swapchain cannot), and which gives it motion vectors and depth.
+    pub fn works_with(self, upscaler: Upscaler) -> bool {
+        match self {
+            Self::Off => true,
+            Self::Fsr => matches!(upscaler, Upscaler::Fsr | Upscaler::Xess),
+            Self::Dlss => upscaler == Upscaler::Dlss,
+        }
+    }
+}
+
 /// What the game is drawn at before it is scaled to the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum InternalResolution {
@@ -1172,6 +1221,9 @@ pub struct GraphicsSettings {
     /// anti-aliasing: MSAA is left off.
     pub upscaler: Upscaler,
     pub upscale_quality: UpscaleQuality,
+    /// Frame generation, where its kit is there and the upscaler is one it works with (see
+    /// [`FrameGeneration::works_with`]); the game's own frame interpolation is off while it is.
+    pub frame_generation: FrameGeneration,
     /// Anisotropic filtering: 1 (off), 2, 4, 8 or 16.
     pub anisotropy: u8,
     pub texture_filter: TextureFilter,
@@ -1210,6 +1262,7 @@ impl Default for GraphicsSettings {
             reflex: Reflex::Off,
             upscaler: Upscaler::Off,
             upscale_quality: UpscaleQuality::Quality,
+            frame_generation: FrameGeneration::Off,
             anisotropy: 16,
             texture_filter: TextureFilter::Game,
             hd_textures: true,
@@ -1279,6 +1332,8 @@ pub struct AudioSettings {
     pub effects_volume: f32,
     /// Output device name; empty means the system default device.
     pub output_device: String,
+    /// Stereo, or the console's surround (see [`Speakers`]). Applied at the next start.
+    pub speakers: Speakers,
 }
 
 impl Default for AudioSettings {
@@ -1288,6 +1343,49 @@ impl Default for AudioSettings {
             music_volume: 0.8,
             effects_volume: 1.0,
             output_device: String::new(),
+            speakers: Speakers::Stereo,
+        }
+    }
+}
+
+/// How the game's sound reaches the speakers. The console's sound setting follows it: set to
+/// surround for the two last, with which the game mixes each sound by where it is around the
+/// player, behind too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speakers {
+    /// The console's surround with the sounds behind on the rear speakers, where the output
+    /// device has them (5.1, 7.1); on a stereo device they are folded into the front.
+    Surround,
+    /// The console's surround folded into two channels as Dolby Pro Logic II, as the console
+    /// sends it, for a receiver that decodes it.
+    #[serde(rename = "pro_logic_ii")]
+    ProLogic,
+    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Stereo,
+}
+
+impl Speakers {
+    pub const ALL: [Self; 3] = [Self::Stereo, Self::Surround, Self::ProLogic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stereo => "Stereo",
+            Self::Surround => "Surround",
+            Self::ProLogic => "Pro Logic II",
+        }
+    }
+
+    /// What the choice does, for the note under its row.
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Stereo => "Two channels, as the console's stereo setting gives them.",
+            Self::Surround => {
+                "The console's surround: sounds behind you come from the rear speakers of a 5.1 or 7.1 device (folded into the front on a stereo one)."
+            }
+            Self::ProLogic => "The console's surround in two channels, as Dolby Pro Logic II, for a receiver that decodes it.",
         }
     }
 }
@@ -1355,6 +1453,11 @@ pub enum CoStar {
     /// trigger is A, B (Circle) or the left trigger is B, X or Y (Square or Triangle) the shake.
     /// Player 1 keeps the keyboard, the mouse and every other gamepad.
     Gamepad,
+    /// A VR headset's hand controllers, for a second player in the headset: the right hand
+    /// points at the screen, its lower button (A, or a wand's trackpad press) is A, its trigger
+    /// B, a swing of either hand or the right hand's upper button the shake. Player 1 keeps the
+    /// keyboard, the mouse and the gamepads, and plays on the computer's screen.
+    Headset,
     /// No second player. Last, as serde wants it so: also what any word the file has here that
     /// is not known reads as.
     #[default]
@@ -1363,13 +1466,14 @@ pub enum CoStar {
 }
 
 impl CoStar {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Mouse, Self::Gamepad];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Mouse, Self::Gamepad, Self::Headset];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
             Self::Mouse => "Mouse",
             Self::Gamepad => "Second gamepad",
+            Self::Headset => "Headset",
         }
     }
 }
@@ -1483,7 +1587,7 @@ pub struct InputSettings {
     /// A sharp shake of a gamepad that feels it is the Wii Remote's shake.
     pub motion_shake: bool,
     /// Tilting a gamepad that feels which way is up tilts the Wii Remote, for the Star Ball
-    /// and Fluzzard (the stick still does too).
+    /// and Fluzzard (the stick still does too); so does turning a headset's right controller.
     pub motion_tilt: bool,
     /// The gamepad shakes when the game runs the Wii Remote's motor.
     pub rumble: bool,
@@ -1535,7 +1639,9 @@ impl Default for InputSettings {
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
             fast_forward_key: Bound(Some(InputBind::Key(Key::Backquote))),
-            fast_forward_button: Bound(None),
+            // The left stick's click, which no action has: held on its own (pressed with the
+            // right one it opens the settings menu instead).
+            fast_forward_button: Bound(Some(GamepadBind::Button(PadButton::LeftThumb))),
         }
     }
 }
@@ -2086,6 +2192,39 @@ mod tests {
     }
 
     #[test]
+    fn frame_generation_round_trips_and_goes_with_its_makers_upscalers() {
+        let read = |text: &str| Settings::from_toml(&format!("[graphics]\n{text}\n")).unwrap().graphics;
+        assert_eq!(read("").frame_generation, FrameGeneration::Off, "a file from before there was frame generation");
+        assert_eq!(read("frame_generation = \"fsr\"").frame_generation, FrameGeneration::Fsr);
+        assert_eq!(read("frame_generation = \"dlss\"").frame_generation, FrameGeneration::Dlss);
+        assert_eq!(read("frame_generation = \"xess\"").frame_generation, FrameGeneration::Off, "one there is no Vulkan kit for");
+        for generation in FrameGeneration::ALL {
+            let mut s = Settings::default();
+            s.graphics.frame_generation = generation;
+            assert_eq!(Settings::from_toml(&s.to_toml().unwrap()).unwrap().graphics.frame_generation, generation);
+        }
+        use FrameGeneration as G;
+        use Upscaler as U;
+        assert!(U::ALL.iter().all(|&u| G::Off.works_with(u)));
+        assert_eq!(U::ALL.map(|u| G::Fsr.works_with(u)), [false, true, true, false], "FSR's with FSR and XeSS");
+        assert_eq!(U::ALL.map(|u| G::Dlss.works_with(u)), [false, false, false, true], "DLSS's with DLSS");
+    }
+
+    #[test]
+    fn the_speakers_round_trip_and_an_old_file_is_stereo() {
+        let read = |text: &str| Settings::from_toml(&format!("[audio]\n{text}\n")).unwrap().audio;
+        assert_eq!(read("").speakers, Speakers::Stereo, "a file from before there was surround");
+        assert_eq!(read("speakers = \"surround\"").speakers, Speakers::Surround);
+        assert_eq!(read("speakers = \"pro_logic_ii\"").speakers, Speakers::ProLogic);
+        assert_eq!(read("speakers = \"quadraphonic\"").speakers, Speakers::Stereo);
+        for speakers in Speakers::ALL {
+            let mut s = Settings::default();
+            s.audio.speakers = speakers;
+            assert_eq!(Settings::from_toml(&s.to_toml().unwrap()).unwrap().audio.speakers, speakers);
+        }
+    }
+
+    #[test]
     fn the_internal_resolution_is_a_multiple_or_a_number_of_lines() {
         let mut g = GraphicsSettings { internal_scale: 2.5, ..GraphicsSettings::default() };
         assert_eq!(g.internal(), (2.5, None), "a file from before there was a choice");
@@ -2219,7 +2358,9 @@ mod tests {
     fn the_second_player_is_off_unless_the_file_says_who_plays_it() {
         assert_eq!(Settings::default().input.co_star, CoStar::Off);
         assert_eq!(Settings::from_toml("").unwrap().input.co_star, CoStar::Off);
-        for (word, who) in [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("off", CoStar::Off), ("wii_remote", CoStar::Off)] {
+        for (word, who) in
+            [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("headset", CoStar::Headset), ("off", CoStar::Off), ("wii_remote", CoStar::Off)]
+        {
             let s = Settings::from_toml(&format!("[input]\nco_star = \"{word}\"\n")).unwrap();
             assert_eq!(s.input.co_star, who, "{word}");
         }
@@ -2776,9 +2917,9 @@ mod tests {
         assert_eq!(VrPad::detect("/interaction_profiles/microsoft/motion_controller"), VrPad::Wmr);
         assert_eq!(VrPad::detect("/interaction_profiles/khr/simple_controller"), VrPad::Simple);
         assert_eq!(VrPad::detect("/interaction_profiles/somebody/new_controller"), VrPad::Touch);
-        // Touch and Index do everything.
+        // Touch and Index do everything but 2: the left stick's click is fast-forward.
         for kind in [VrPad::Touch, VrPad::Index] {
-            assert!(Action::ALL.iter().all(|&a| kind.shown(a).is_some()), "{kind:?}");
+            assert!(Action::ALL.iter().all(|&a| kind.shown(a).is_some() == (a != Action::Two)), "{kind:?}");
             assert_eq!(kind.shown(Action::Shake), Some(VrInput::Secondary(Hand::Right)));
             assert_eq!(kind.menu(false), VrInput::Secondary(Hand::Right));
         }

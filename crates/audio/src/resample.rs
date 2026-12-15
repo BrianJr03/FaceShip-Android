@@ -1,22 +1,27 @@
-//! Stereo sample-rate conversion with 4-point cubic Hermite interpolation, with a step that
-//! may change from call to call (so playback can lean slightly faster or slower).
+//! Sample-rate conversion of `N` channels (two by default) with 4-point cubic Hermite
+//! interpolation, with a step that may change from call to call (so playback can lean slightly
+//! faster or slower).
 
+/// A stereo frame: left, right.
 pub type Frame = [f32; 2];
+/// A frame of the game's sound: front left and right, then back left and right (silent unless
+/// the console's surround is played on rear speakers).
+pub type GameFrame = [f32; 4];
 
-pub struct Resampler {
+pub struct Resampler<const N: usize = 2> {
     /// x[-1], x[0], x[1], x[2]: output is interpolated between x[0] and x[1].
-    window: [Frame; 4],
+    window: [[f32; N]; 4],
     /// Position past x[0], in input frames.
     frac: f64,
 }
 
-impl Default for Resampler {
+impl<const N: usize> Default for Resampler<N> {
     fn default() -> Self {
-        Resampler { window: [[0.0; 2]; 4], frac: 0.0 }
+        Resampler { window: [[0.0; N]; 4], frac: 0.0 }
     }
 }
 
-fn hermite(x: &[Frame; 4], t: f32, ch: usize) -> f32 {
+fn hermite<const N: usize>(x: &[[f32; N]; 4], t: f32, ch: usize) -> f32 {
     let (xm1, x0, x1, x2) = (x[0][ch], x[1][ch], x[2][ch], x[3][ch]);
     let c1 = 0.5 * (x1 - xm1);
     let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
@@ -24,7 +29,7 @@ fn hermite(x: &[Frame; 4], t: f32, ch: usize) -> f32 {
     ((c3 * t + c2) * t + c1) * t + x0
 }
 
-impl Resampler {
+impl<const N: usize> Resampler<N> {
     /// Forgets the past input (after a gap), so the next sound starts from silence.
     pub fn reset(&mut self) {
         *self = Resampler::default();
@@ -33,7 +38,7 @@ impl Resampler {
     /// Fills `out` with frames `step` input frames apart, pulling input from `input` as
     /// needed. Returns how many frames were written: fewer than `out.len()` if the input ran
     /// out.
-    pub fn process(&mut self, step: f64, input: &mut impl FnMut() -> Option<Frame>, out: &mut [Frame]) -> usize {
+    pub fn process(&mut self, step: f64, input: &mut impl FnMut() -> Option<[f32; N]>, out: &mut [[f32; N]]) -> usize {
         for (written, frame) in out.iter_mut().enumerate() {
             while self.frac >= 1.0 {
                 let Some(next) = input() else { return written };
@@ -42,7 +47,7 @@ impl Resampler {
                 self.frac -= 1.0;
             }
             let t = self.frac as f32;
-            *frame = [hermite(&self.window, t, 0), hermite(&self.window, t, 1)];
+            *frame = std::array::from_fn(|ch| hermite(&self.window, t, ch));
             self.frac += step;
         }
         out.len()

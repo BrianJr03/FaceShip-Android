@@ -363,6 +363,8 @@ pub struct Theme {
     watching: Cell<bool>,
     cuts: RefCell<Vec<Cut>>,
     drawn: RefCell<Vec<Drawn>>,
+    /// The language the words are drawn in (see [`crate::words`]).
+    words: crate::words::Words,
 }
 
 /// How a piece of text failed to get the room it needed.
@@ -841,6 +843,7 @@ impl Theme {
             watching: Cell::new(false),
             cuts: RefCell::new(Vec::new()),
             drawn: RefCell::new(Vec::new()),
+            words: Default::default(),
         })
     }
 
@@ -895,8 +898,24 @@ impl Theme {
         }
     }
 
-    /// Width of `text` at `size` (the height of one line, in points).
+    /// The language the look's own words are drawn in from now on: the launcher's follows the
+    /// setting as it changes, the game's menu the language the game started in.
+    pub fn set_language(&self, language: sb4_settings::Language) {
+        self.words.set(language);
+    }
+
+    /// `text` in the look's language, as it is drawn (see [`crate::words`]).
+    pub fn say<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        self.words.say(text)
+    }
+
+    /// Width of `text` at `size` (the height of one line, in points), in the look's language.
     pub fn measure(&self, face: Face, text: &str, size: f32) -> f32 {
+        self.measure_said(face, &self.say(text), size)
+    }
+
+    /// Width of `text`, said already.
+    fn measure_said(&self, face: Face, text: &str, size: f32) -> f32 {
         let font = self.font_for(face, text);
         font.font.measure(text) as f32 * size / font.font.cell_height.max(1) as f32
     }
@@ -1004,6 +1023,8 @@ impl Theme {
         size: f32,
         ink: Ink,
     ) -> Rect {
+        let said = self.say(text);
+        let text: &str = &said;
         let font = self.font_for(face, text);
         let scale = size / font.font.cell_height.max(1) as f32;
         let width = font.font.measure(text) as f32 * scale;
@@ -1073,11 +1094,12 @@ impl Theme {
     /// the word alone is wider (a path, after one of its slashes where one fits). Each line
     /// break in `text` starts a new line, and its leading spaces indent every line it makes.
     pub fn wrap(&self, face: Face, text: &str, size: f32, width: f32) -> Vec<String> {
+        let said = self.say(text);
         let mut lines = Vec::new();
-        for paragraph in text.split('\n') {
+        for paragraph in said.split('\n') {
             let indent: String = paragraph.chars().take_while(|c| *c == ' ').collect();
-            let room = (width - self.measure(face, &indent, size)).max(size);
-            let fits = |t: &str| self.measure(face, t, size) <= room;
+            let room = (width - self.measure_said(face, &indent, size)).max(size);
+            let fits = |t: &str| self.measure_said(face, t, size) <= room;
             let mut words: Vec<String> = Vec::new();
             for word in paragraph.split_whitespace() {
                 let mut rest: Vec<char> = word.chars().collect();
@@ -1115,6 +1137,10 @@ impl Theme {
             }
             lines.push(format!("{indent}{line}"));
         }
+        // Drawn line by line, they are not said a second time.
+        for line in &lines {
+            self.words.keep(line);
+        }
         lines
     }
 
@@ -1135,7 +1161,9 @@ impl Theme {
 
     #[track_caller]
     fn fit_noting(&self, kind: CutKind, face: Face, text: &str, size: f32, max_width: f32) -> String {
-        let width = self.measure(face, text, size);
+        let said = self.say(text);
+        let text: &str = &said;
+        let width = self.measure_said(face, text, size);
         // A room made to measure for this very text may come out a rounding error short of it.
         let max_width = max_width + 0.05;
         if width <= max_width {
@@ -1147,13 +1175,15 @@ impl Theme {
         // Largest length whose elided form still fits.
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if self.measure(face, &crate::util::elide_middle(text, mid), size) <= max_width {
+            if self.measure_said(face, &crate::util::elide_middle(text, mid), size) <= max_width {
                 low = mid;
             } else {
                 high = mid - 1;
             }
         }
-        crate::util::elide_middle(text, low)
+        let cut = crate::util::elide_middle(text, low);
+        self.words.keep(&cut);
+        cut
     }
 
     /// Draws a picture from the game's picture font (its button and item icons) centred in

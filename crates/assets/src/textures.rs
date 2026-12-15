@@ -2,8 +2,9 @@
 //!
 //! Textures are found in J3D models and material tables (the `TEX1` section of `.bdl`, `.bmd`
 //! and `.bmt` files), standalone `.bti` files, `.tpl` files (layouts), the glyph sheets of
-//! `.brfnt` fonts and the `TEX1` blocks of `JPAC` particle files. Archives (RARC, U8) and Yaz0
-//! are opened along the way.
+//! `.brfnt` fonts, the `TEX1` blocks of `JPAC` particle files and the parts of Mii faces in the
+//! Mii library's resource file (`RFL_Res.dat`). Archives (RARC, U8) and Yaz0 are opened along
+//! the way.
 
 use crate::archive::Archive;
 use crate::{be, yaz0};
@@ -128,6 +129,7 @@ fn scan(source: &str, bytes: Vec<u8>, depth: usize, out: &mut Out) {
         Some([0x00, 0x20, 0xAF, 0x30]) => tpl(source, &data, out),
         Some(b"RFNT") => brfnt(source, &data, out),
         Some(b"JPAC") => jpac(source, &data, out),
+        _ if source.ends_with("RFL_Res.dat") => mii_parts(source, &data, out),
         _ if source.to_ascii_lowercase().ends_with(".bti") => {
             let name = source.rsplit([':', '/']).next().unwrap_or(source).to_string();
             if let Some(t) = bti(source, name, &data, 0) {
@@ -159,6 +161,35 @@ fn bti(source: &str, name: String, d: &[u8], at: usize) -> Option<(GameTexture, 
     };
     let min_filter = be::u8(d, at + 0x14)? as u32;
     Some((texture(source, name, d, at.checked_add(data_offset)?, format, width, height, levels, wrap_s, wrap_t, palette)?, mip_filter(min_filter)))
+}
+
+/// Sections in the Mii library's resource file.
+const MII_SECTIONS: usize = 18;
+
+/// The parts the game puts Mii faces together from, in the Mii library's resource file
+/// (`RFL_Res.dat`): the file's size, then eighteen sections' offsets. A section has its number of
+/// parts, the largest one's size, and where each starts (and where the last ends) counted from
+/// the end of that table. The parts of some sections are textures (eyes, brows, mouths and the
+/// rest), each a BTI header with its picture right after it, as the game uploads it; the other
+/// sections' parts are shapes, and have no such header.
+fn mii_parts(source: &str, d: &[u8], out: &mut Out) {
+    for section in 0..MII_SECTIONS {
+        let Some(at) = be::u32(d, 4 + 4 * section).map(|a| a as usize) else { return };
+        let Some(count) = be::u16(d, at).map(usize::from) else { continue };
+        let first = at + 4 + 4 * (count + 1);
+        for part in 0..count {
+            let (Some(start), Some(end)) = (be::u32(d, at + 4 + 4 * part), be::u32(d, at + 8 + 4 * part)) else { break };
+            let (start, end) = (first + start as usize, first + end as usize);
+            // A texture's header says its picture is right after it, and the picture is in the part.
+            if end < start + 0x20 || be::u32(d, start + 0x1C) != Some(0x20) {
+                continue;
+            }
+            let Some(part_and_before) = d.get(..end) else { break };
+            if let Some(t) = bti(source, format!("section {section}, part {part}"), part_and_before, start) {
+                out.push(t);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -386,6 +417,49 @@ mod tests {
         let pixels = vec![7u8; 4096];
         let found = textures_in("Long.bti", bti_bytes(1, 8, 8, 11, &pixels));
         assert_eq!(found[0].levels, 4);
+    }
+
+    /// A resource file as the Mii library's is laid out: a section of two textures and one of a
+    /// shape, the rest empty.
+    #[test]
+    fn mii_parts_are_the_textures_of_the_resource_file() {
+        let eye = bti_bytes(5, 8, 4, 1, &[0x11; 8 * 4 * 2]);
+        let brow = bti_bytes(0, 8, 8, 1, &[0x22; 8 * 8 / 2]);
+        let shape = vec![0x33u8; 0x30];
+        let section = |parts: &[&[u8]]| {
+            let mut s = Vec::new();
+            s.extend_from_slice(&(parts.len() as u16).to_be_bytes());
+            s.extend_from_slice(&(parts.iter().map(|p| p.len()).max().unwrap_or(0) as u16).to_be_bytes());
+            let mut offset = 0u32;
+            for p in parts {
+                s.extend_from_slice(&offset.to_be_bytes());
+                offset += p.len() as u32;
+            }
+            s.extend_from_slice(&offset.to_be_bytes());
+            parts.iter().for_each(|p| s.extend_from_slice(p));
+            s
+        };
+        let sections = [section(&[&eye, &brow]), section(&[&shape])];
+        let mut file = vec![0u8; 4 + 4 * MII_SECTIONS];
+        let mut at = file.len();
+        for i in 0..MII_SECTIONS {
+            file[4 + 4 * i..8 + 4 * i].copy_from_slice(&(at as u32).to_be_bytes());
+            if let Some(s) = sections.get(i) {
+                at += s.len();
+            }
+        }
+        sections.iter().for_each(|s| file.extend_from_slice(s));
+        // An empty section at the end of the file: a count of nothing past it.
+        file.extend_from_slice(&[0; 4]);
+        let found = textures_and_filters_in("ObjectData/MiiFaceDatabase.arc:RFL_Res.dat", file);
+        let found: Vec<_> = found.into_iter().map(|(t, _)| (t.name, t.format, t.width, t.height, t.data)).collect();
+        assert_eq!(
+            found,
+            [
+                ("section 0, part 0".to_string(), 5, 8, 4, vec![0x11; 64]),
+                ("section 0, part 1".to_string(), 0, 8, 8, vec![0x22; 32]),
+            ]
+        );
     }
 
     #[test]

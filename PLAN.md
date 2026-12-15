@@ -891,8 +891,8 @@ the highlights setting says how much.
 XeSS (SDK 3.0.2, its program reporting 2.0.2) and NVIDIA DLSS super resolution and DLAA
 (through NVIDIA Streamline 2.14.16) are bound and run on Vulkan, each from its kit, which
 `sb4 build` fetches; the Graphics page offers each where its kit was fetched (DLSS where an
-NVIDIA card is there too). Frame generation (FSR 3's, DLSS's) is not (below). With no upscaler
-the default picture is drawn as before.
+NVIDIA card is there too). AMD FSR 3 frame generation is bound too (*Frame generation* below).
+With no upscaler the default picture is drawn as before.
 
 - **What an upscaler is given** (`crates/render/src/upscale.rs`), at the display copy
   (`Command::Present`) of a game picture shown on the window, copied out at the size of the
@@ -1025,6 +1025,11 @@ the default picture is drawn as before.
     at Native, is left out). A size a kit cannot be made or readied for is stretched while it
     lasts; a kit that fails as it runs is stretched for the rest of the run. Jitter only while
     a kit is at work.
+  - A kit that cannot be started is said once in the log and the game goes on: tried on 15 Dec
+    with each kit's main DLL cut short in a copy of the game (`C:\dev\sb4-test\kitfail`, 30 s
+    runs, each ending normally): FSR's runtime refused (FidelityFX code 2) and the picture was
+    stretched; XeSS's DLL could not be loaded (os error 193) and DLSS's interposer had no valid
+    signature, and both were drawn without the kit. No crash, and the title drawn in each.
   - With HDR the picture the kits are given is the signal over the headroom, not linear light:
     they take it as a perceptual picture within 0 to 1, as without HDR.
 - **Menus**: *Upscaler* (Off and each fetched kit's) and *Upscaler quality* (a list: Native,
@@ -1035,8 +1040,10 @@ the default picture is drawn as before.
   upscaler starts its pictures over; `Renderer::set_upscale_quality`); a change of upscaler
   at the next start, as each kit is part of how the graphics card was set up (its device
   extensions, and Streamline's own swapchain functions), and the page says so. The quality
-  change was tried in a running game through all five, with FSR and XeSS (15 December 2026). The
-  launcher offers a kit where it finds
+  change was tried in a running game through all five, with FSR and XeSS (15 December 2026; FSR
+  3.1 at 1280x720, Quality to Balanced to Performance from the F2 menu: the log has 853x480,
+  then 753x424, then 640x360 drawn, the frames after each whole and sharp, the settings copy
+  saying "performance"). The launcher offers a kit where it finds
   `hd/kits/<kit>/kit.txt` beside itself or in its checkout, as the game does.
 - **Development aids**: `SB4_UPSCALER=stretch` turns on a stand-in that only stretches the
   picture, to try everything above without a kit; `SB4_DUMP_MOTION` writes each dumped frame's
@@ -1112,18 +1119,102 @@ the default picture is drawn as before.
     (`nvsdk_ngx_s.lib`) linked into the program, which the user's choice of a separate,
     optional file rules out (and its licence, 4e, forbids making it subject to an open-source
     licence). Streamline's programs are NVIDIA-signed and loaded at run time.
-  - DLSS frame generation: through Streamline too (`sl.dlss_g.dll`), with its own present path;
-    not fetched.
-  - Intel's frame generation (XeSS-FG) and XeLL: XeSS 3.0.2 has them for DirectX 12 only.
-  - FSR 3 frame generation, for now: on Vulkan its kit puts a swapchain of its own in place of
-    the game's, and every swapchain call (create, images, acquire, present, HDR metadata, destroy)
-    goes through the function table it gives back; it presents on a second graphics queue of its
-    own and paces with two threads of its own; and to keep the interface sharp it wants the
-    picture without the interface beside the finished one, or a callback that draws the
-    interface, where the game draws its interface into the same picture. That is a new present
-    path (the window, the swapchain, Reflex's markers, the half-rate hold, the present pass and
-    HDR all go through it), to be a choice beside Starship's own frame interpolation, never both
-    at once: a task of its own.
+  - Intel's frame generation (XeSS-FG) and XeLL: XeSS 3.0.2 (July 2026, the latest) still has
+    them for DirectX 12 only; Intel's release notes say frame generation is not on Vulkan.
+- **Frame generation** (`[graphics] frame_generation`: `off`, `fsr`, `dlss`; the Graphics page's
+  *Frame generation* row, under the upscaler; applied at the next start). A picture made between
+  each two the game draws, so the screen shows twice as many: 60 drawn, 120 shown.
+  - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
+    given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
+    with DLSS. Without one, or with another, the row is greyed with a note and the game is shown
+    without it. Starship's own frame interpolation is off while it is at work (one or the other).
+  - It is handed what the upscaler's kit read (`Upscale::record`'s `then`): the copies, or the
+    render target's own depth and motion vectors where the kit reads them in place
+    (`Upscale::copied`: the picture drawn from the top left, not with DLSS), with the size drawn.
+    While it is at work every picture goes through the kit (`Upscale::plan` is not allowed to
+    move the last one on instead): one moved would have nothing to make a picture from, and be
+    shown alone.
+  - **AMD FSR 3** (`crates/render/src/framegen.rs`, the bindings in `kits/ffx.rs`): its program,
+    `amd_fidelityfx_framegeneration_vk.dll` (36.8 MB, git blob `ed7b4c75…`), comes with the FSR
+    kit and is found by the FidelityFX loader beside itself. On Vulkan it puts a swapchain of its
+    own in place of the game's: the handle it gives back is a stand-in, and every call (images,
+    acquire, present, HDR metadata, made again on a resize or vsync change, destroyed) goes
+    through the functions it gives (`gpu.rs`, `FsrChain`). It presents from queues of its own:
+    the device is made with two more queues (one that can present, one to take the window's
+    images with; `frame_generation_queues`), where the card has them. Each frame, after the
+    upscaler has run, the swapchain is configured (frame number, where the picture is on the
+    window, the callback that records the generated picture's work) and the upscaler's depth and
+    motion vectors are handed over (`PrepareV2`); a frame without the upscaler (a menu with no
+    game picture) is shown alone. The game's picture is handed back in
+    `SHADER_READ_ONLY_OPTIMAL`, as AMD's swapchain reads it in shaders. Reflex, present-wait and
+    the half-rate hold are off with it (the stand-in is not Vulkan's handle; it paces itself).
+    The FPS counter counts the pictures the screen gets.
+  - Checked on the RTX 5090 with the validation layer, windowed: 2,074 drawn, 4,148 shown, through
+    three window resizes; HDR10 (A2B10G10R10) and vsync (FIFO) the same, two shown for each drawn.
+    What the layer still reports is AMD's: its output shader writes three components into a
+    four-component image (`VUID-vkCmdDispatch-OpImageWrite-08795`), one of its graphics
+    pipelines has a line width of 0 (`…pDynamicStates-00749`), and 13 of its objects (three
+    semaphores, a render pass and pipelines) are left at the end; the count stays 13 however
+    often the swapchain is made again.
+  - With XeSS's upscaler (15 Dec): the device is made with FidelityFX's optional compute
+    features whenever FSR frame generation is on, not only with FSR's upscaler (its shaders
+    declare derivatives in compute shaders: the layer said so 12 times before). And the device
+    is waited on (`Gpu::wait_idle`, as when the upscaler's quality or the window's size
+    changes) only once AMD's swapchain has shown all it was given, as its threads submit on the
+    device's queues. Tried at 1280x720 with the layer, the quality changed twice in the game
+    (753x318, then 640x270 drawn): 6,653 shown, 4,538 drawn, only AMD's three messages above.
+  - Not done: the interface goes through the generated picture with the game (AMD's swapchain can
+    take it apart, as a picture of its own or through a callback, for a sharper interface while
+    it moves); a picture without the interface beside it is a refinement for later.
+  - **NVIDIA DLSS** (`FrameGen::Dlss` in `framegen.rs`, the bindings in `kits/dlss.rs`): through
+    Streamline 2.14.16 like the upscaler. The DLSS kit takes `sl.dlss_g.dll`, `nvngx_dlssg.dll`,
+    `sl.reflex.dll`, `sl.pcl.dll` and Reflex's licence from the same SDK zip; the row offers
+    DLSS where they are there (`frame_generation_fetched`). Streamline is loaded with DLSS-G,
+    Reflex and PCL (its latency markers) only when it is chosen, so DLSS alone runs as before.
+    Before the device is made, Streamline is asked what each feature needs (instance and device
+    extensions, Vulkan 1.2 and 1.3 features, graphics and compute queues): the device is made
+    with them (`plan_queues`: its queues after the game's and FSR's in each family, compute in a
+    family of its own where there is one), and with the card's own optical flow
+    (`VK_NV_optical_flow`, a queue alone in its family) where the card has it, else DLSS-G's
+    interop mode; where the card cannot give them all, frame generation is let go and the log
+    says why. The window's surface is made again through Streamline's `vkGetInstanceProcAddr`
+    once it has the instance (DLSS-G finds the window by the surface it saw made), and the
+    swapchain's functions and `vkDeviceWaitIdle` go through its `vkGetDeviceProcAddr`, as it
+    presents from a thread of its own. Reflex is Streamline's while it is there (its sleep and
+    PCL markers with the frame's token, set once a frame); the game's own `VK_NV_low_latency2`
+    is not used with it. Each frame the upscaler's depth and motion vectors are tagged as valid
+    only then (Streamline copies them, as the upscaler moves them afterwards) and the window's
+    region as the backbuffer; DLSS-G is turned on at present while the frame had the upscaler,
+    and off for a frame without it (a menu with no game picture), a failed tag and the window
+    being made again. Without vsync the swapchain presents at once (DLSS-G has no vsync of its
+    own on Vulkan); with vsync, FIFO. The FPS counter counts what Streamline says it presented.
+    A state DLSS-G reports that passes (the window too small, Reflex not seen yet, one frame's
+    camera values) pauses it, said once in the log; one that lasts (an HDR kind it does not
+    take, the swapchain's picture not asked for) or a failed call stops it until the swapchain
+    is made again. Given up before Streamline has the device (a feature it cannot run, too few
+    queues), its plugins are let go of once it has it, and the game's own Reflex is used: the
+    device is made with `VK_NV_low_latency2` either way.
+  - Checked on the RTX 5090 (driver 621.47) with the validation layer, windowed, with the card's
+    optical flow: 1,553 drawn and 3,106 shown in 30 seconds; with vsync (FIFO) 1,587 and 3,174;
+    HDR10 (A2B10G10R10) through three window resizes, 1,595 and 3,048 (none generated while the
+    window was being made again). What the layer still reports is Streamline's: semaphores of
+    its own submits (`vkQueueSubmit`, which the game never calls; `…pSignalSemaphores-00067`,
+    `…pWaitSemaphores-03238`), its first copies into images of its own that it never moved
+    out of `UNDEFINED` (`VUID-vkCmdDraw-None-09600`, once per image), and its Reflex calling
+    `vkLatencySleepNV` and `vkSetLatencyMarkerNV` on the game's thread while its pacing thread
+    presents (`UNASSIGNED-Threading-…`).
+  - Not understood: on the morning of 15 Dec, for about half an hour, DLSS-G presented one
+    picture for each drawn (2,753 for 2,753; its state said nothing was wrong), in every run,
+    with or without the validation layer, at 1280x720 or 1920x1080, by the build of the night
+    before as well; then two for each again (4,386 for 2,193 by the same build, the same run),
+    with nothing changed in the game, its kits, the driver or Windows' GPU scheduling. The
+    display may have been asleep (nobody was at the computer). FSR's count, two for each in
+    those runs, is of the pictures it is asked to make, not of those the screen gets, so it
+    would not have shown the same.
+  - Before the window's swapchain is made again, and at the end, frame generation is stopped
+    and its presents waited for first, then the whole GPU (FSR's threads present on queues of
+    their own, which a wait for the whole GPU must not overlap); a swapchain whose images or
+    views fail to be made is let go of whole, FSR's own with it.
 - **Reflex** (`[graphics] reflex`: `off`, `on`, `boost`; `VK_NV_low_latency2`, no kit):
   where the graphics card, its driver, present-wait and timeline semaphores have it, the
   swapchain is put in low-latency mode (with boost, the card kept at full clock), the drawing
@@ -1131,10 +1222,11 @@ the default picture is drawn as before.
   are set: simulation and render submission around recording, present around
   `vkQueuePresentKHR` (after the half-rate hold). The F2 menu shows the row where the extension
   is there; the launcher, which cannot ask Vulkan, where an NVIDIA card is listed.
-- **What is left**: FSR 3 frame generation (above); the kits on Intel cards (an RTX 5090 has run
-  all three, a Radeon RX 7900 XT FSR and XeSS); DLSS with pictures between its own (above); play
-  with each, beyond frame dumps. FSR 3.1 widens the trailing edge of what moves by a pixel or two,
-  which XeSS does not; its settings change little there. The DLSS programming guide is a
+- **What is left**: the interface kept out of FSR 3's and DLSS's generated pictures (above;
+  DLSS-G takes it as a picture with alpha, `UIColorAndAlpha`); the kits on Intel cards (an RTX
+  5090 has run all three, a Radeon RX 7900 XT FSR and XeSS); DLSS with pictures between its own
+  (above); play with each, beyond frame dumps. FSR 3.1 widens the trailing edge of what moves by
+  a pixel or two, which XeSS does not; its settings change little there. The DLSS programming guide is a
   PDF and was not read itself: its bias is as NVIDIA's Streamline sample quotes it.
 
 ## HD texture pack
@@ -1142,10 +1234,10 @@ the default picture is drawn as before.
 Built on the player's machine from their own files, never shipped: `tools/hd-pack` (its own
 cargo workspace, for its GPU inference stack) finds every texture in `extracted/` (J3D models,
 TPL layout pictures, BRFNT font sheets, JPA particles, BTI files, inside Yaz0/RARC/U8
-archives), 3,412 distinct ones, 58.3 million texels. Every one with a picture in it gets a copy
-four times as large each way (recipe 7): 3,266 copies, 1.23 GB, about 70 minutes on an RTX 5090.
-The 146 without are of one colour (73) or would be the same picture (73), see *What has no
-copy*. Until recipe 6, 257 textures were left as the originals because their copies were bad
+archives, and the parts of Mii faces), 3,553 distinct ones. Every one with a picture in it gets
+a copy four times as large each way (recipe 8): 3,399 copies, and 99 more for textures with
+painted mip levels, 1.31 GB, about 80 minutes on an RTX 5090. The 154 without are of one colour
+(78) or would be the same picture (76), see *What has no copy*. Until recipe 6, 257 textures were left as the originals because their copies were bad
 and 25 because they were small; all of them have copies now.
 
 - **The original, cleaned first**: most of the game's colour textures carry ordered dither from
@@ -1241,25 +1333,32 @@ and 25 because they were small; all of them have copies now.
   console did, and without those levels a sky's stars sparkle as the head moves.
 - **Painted mip levels** (see *Painted mip levels* under graphics): a texture whose levels are
   painted to change with distance is picked level by level as the console picks them, so the
-  chain above is no use to it, and such textures (101, among them cloud layers, lava and the
-  Starship's turf) show their originals, as they always have. Not finished: with
-  `SB4_PAINTED_HD=1` the builder writes a second copy for each under `sb4_hd::painted_key` (the
-  game's own levels, each a copy four times the size of the game's level; the same largest
-  level is used with painted levels in one model and without in another, hence a key of its
-  own) and the game asks for it and samples it at the console's levels (where the colour is
-  painted the sampler's bias takes back the two levels a texture four times the size answers
-  further down; where only the alpha is, the shader names the level itself; only when the
-  picture is at least 1.75 times the console's size, below which such a copy is finer than the
-  pixels). The Starship's far clouds come out right that way, the same clouds and sharper, but
-  Yoshi Star's far cloud layer (`W1SkyFarCloud`) comes out much thinner than it should though
-  its copy's levels match the original's level for level, and the reason is not found; so it
-  stays off.
+  chain above is no use to it. Such textures (101, among them cloud layers, lava and the
+  Starship's turf) get a second copy (recipe 8): the game's own levels, each four times the
+  size of the game's level, under `sb4_hd::painted_key`, a hash of the usual key and every one
+  of the game's levels. The game asks for it and samples it at the console's levels (where the
+  colour is painted the sampler's bias takes back the two levels a texture four times the size
+  answers further down; where only the alpha is, the shader names the level itself), when the
+  picture is at least 1.75 times the console's size; smaller, such a copy is finer than the
+  pixels, and the texture shows its original. The key holds every level because one largest
+  level comes with different smaller ones: Yoshi Star's far cloud layer is two textures with the
+  same largest level (`W1SkyFarCloud`), whose levels 3 to 5 are painted two ways (an average grey
+  of 195, 240 and 255 in one, 145, 162 and 164 in the other); one copy, known by the largest
+  level, stood in for both, and the layer came out thinner. The scanner keeps every texture that
+  shares a largest level with others, and the builder makes a copy for each way its levels are
+  painted (99 copies for 95 textures; the other six are of one colour or keep the game's own
+  for the usual reasons). With them, the sky's average colour over the clouds is the original's to
+  a tenth of a level (frames 2,800 to 3,200 of a Yoshi Star run at 1920x1080), and the Starship's
+  far clouds are the same clouds, sharper. `SB4_PAINTED_HD=0` leaves the copies unused; a pack
+  built without them (recipe 7) says so in the log, and the textures keep the game's own.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
   bytes, the same key the game computes from the bytes it uploads. `pack.toml` is written last
   and marks the pack complete; `build.txt` holds the layout version, how copies are made (the recipe),
   the four models and their SHA-256, the treatment and the fidelity thresholds, and a pack
   built with different ones starts over (every copy of recipe 7 differs from
-  recipe 6's). A texture left without a copy leaves an empty `<key>.original` file, so a
+  recipe 6's). Recipe 8 only adds to recipe 7 (the Mii face parts and the copies for painted
+  mip levels), so a recipe 7 pack is brought up to it in place: `sb4 build` keeps its 3,160
+  copies and makes the 320 textures' worth that recipe 8 adds, about 8 minutes on an RTX 5090. A texture left without a copy leaves an empty `<key>.original` file, so a
   repeated build does not make it again. A build that only adds to a pack, or makes some of it
   again (*A change to the list*, below), works in its folder and keeps its manifest meanwhile. A pack
   that has to start over (another recipe, layout or models) is built beside a finished one, in
@@ -1303,12 +1402,17 @@ and 25 because they were small; all of them have copies now.
   thresholds, the noise share, the most dither taken out) is tied to the recipe by a test:
   changing one without raising the recipe fails it. A group is made alike in as many passes as
   it takes: a copy made again gentle can come out smooth, and the rest of its group follows.
-- **Not scanned**: the parts of Mii faces (eyes, brows, mouths) are stored in the Mii library's
-  own resource file (`ObjectData/MiiFaceDatabase.arc:RFL_Res.dat`), a format the scanner does
-  not read, and the game puts faces together from them while it runs; they have no copies. Of
-  638 textures the game bound in eleven runs (title, hub, a world map, eight galaxies), 628 are
-  ones the scanner lists; the other ten are such parts, blank buffers, a 4x4 built into the
-  program and textures made while the game runs.
+- **Mii faces**: the parts of Mii faces (eyes, brows, mouths and the rest) are stored in the Mii
+  library's own resource file (`ObjectData/MiiFaceDatabase.arc:RFL_Res.dat`): its size, then
+  eighteen sections' offsets, and in each section a count, a largest size and the parts'
+  offsets; the parts of eight of the sections are BTI pictures. The game puts faces together
+  from them while it runs. The scanner reads them (141 textures) and the builder draws them as
+  the game's drawn art (136 copies; the other five are blank). Of 638 textures the game bound in
+  eleven runs (title, hub, a world map, eight galaxies), 628 were ones the scanner listed before
+  it read the Mii parts; the other ten were such parts, blank buffers, a 4x4 built into the
+  program and textures made while the game runs. In a run through the file select and the
+  Starship, six of the seven textures bound that the scanner did not list were Mii parts, found
+  in the file at the offsets the reader gives them.
 - **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
   copy beside its original; `find` says which game file holds given bytes.
@@ -1393,7 +1497,12 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   dumps, materials, shaders, meshes, `gameids` text files, which need no reading: the folder is
   chosen by hand); DDS with other compressions (BC4, BC5, BC6H, ASTC, premultiplied DXT2 and
   DXT4) or rows padded out, cube maps, volumes and arrays; pictures past the limits above (the
-  built pack's copy or the original stays).
+  built pack's copy or the original stays). Left so on purpose (15 Dec): Dolphin's own loader
+  takes none of these (its custom textures are DXT1, DXT3, DXT5, BC7 and plain texels), so no
+  pack made for it holds them, and the one-channel and HDR compressions would need a meaning
+  for the game's colour textures that no pack maker has been given. Graphics mods change how
+  Dolphin draws (its shaders, materials and mesh replacements) and `efb1_`/`xfb1_` files are
+  dumps, not replacements: nothing in this renderer could take them as they are.
 - **While the game runs.** Switching the pack on or off in the F2 menu, or its **Read Again**
   button (for a pack being made: the folder's files changed), reads the folder on a thread of
   its own and puts the pack in place: the texture cache takes it at the start of its next
@@ -1408,8 +1517,11 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   new count. The VR room keeps the pack its scenery was made with, and its copies are read from
   that one. Tested in parts (the cache's swap, the loader's, the button), and in a game
   (14 Dec, `lfcmp` batch9: a red-tinted pack of 163 textures switched on from the F2 menu at
-  25 s turned those textures red from then on, the rest unchanged). Read Again not yet tried
-  in a game.
+  25 s turned those textures red from then on, the rest unchanged). Read Again tried in a game
+  on 15 Dec (`C:\dev\sb4-test\readagain`): a pack of 20 files at the start, its other 162
+  put in the folder at 20 s, Read Again pressed from the F2 menu at about 40 s: the menu said
+  20 textures before, the log "163 textures ... (read while the game runs)" after, and the
+  frames after it show the whole pack.
 - **GPU memory.** The copies shown, the built pack's and a texture pack's together, take at most
   half of the graphics card's largest memory heap of its own (no less than 256 MiB;
   `SB4_HD_MEMORY=<MiB>` sets another figure). A copy that would take them past it is not put
@@ -1498,7 +1610,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
   which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `switch`, `keyboard`, `vr`,
   `wii`),
-  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`; see *Co-Star Mode*),
+  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`, `headset`; see *Co-Star Mode*),
   whether and how hard the gamepad shakes (`rumble`, `rumble_strength`), and an inverted stick
   pointer (`invert_pointer`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
@@ -1519,6 +1631,13 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   checkout and built there with `sb4 build` from the player's own game files, since the game's
   program holds code made from the disc and can never be a release. Releases are annotated tags
   `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
+  Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
+  (`C:\dev\sb4-test\upd`): following releases, `--check-updates` said no release has been
+  published yet; following nightly, it named the new commit, and `--install-update` went
+  through its ten steps (the HD pack and the kits already in place, so nothing was fetched),
+  ending "Updated to 7918cb5 in 4 min 51 s", with the launcher, the game and SDL built anew and
+  the old launcher kept as `sb4-launcher.exe.old`. That was main's updater; this branch's
+  changes to it are in its texts only.
 
 The launcher starts the game executable with `--settings <path> --from-launcher <its process
 id>` and stays out of the way; when the game ends with exit code 64 (Restart Game), it starts
@@ -1689,7 +1808,10 @@ overrides.
   id), the game ends with exit code 64 and the launcher starts it again, staying behind it as it
   was, after taking in what the game's menu last wrote to the settings file; started on its
   own, or with the launcher closed since, it starts itself again with the options it was given
-  (`MenuHost::restart`). A long
+  (`MenuHost::restart`). Tried on 15 Dec by posting the menu's keys to the game's window: with
+  `--from-launcher` the game ended with 64 and said so in its log; without, it started itself
+  again with the same options. The launcher's side (64 starts the game again) has not been
+  tried, as the launcher reads keys only while its window is in front. A long
   menu (the headset's, with the VR page) is set a little smaller so that it ends above the
   button hints. The mouse clicks, drags and scrolls in the window. On Controls a binding is
   taken from the next key, mouse button, gamepad button, stick or trigger. While the menu is
@@ -1721,19 +1843,35 @@ overrides.
   system applies them to its music and to its effects, there within about 100 ms), the sound
   output device (opened on a thread of its own while the old one plays on), every control
   setting and binding
-  (`sb4_input::configure`), and in a headset the VR settings as before.
+  (`sb4_input::configure`), the player's own texture pack switched on or off and Read Again
+  (read on a thread of its own, then every texture decided afresh at a frame's start, so a
+  frame's textures all come from one pack), dumping textures started or stopped, HD textures
+  switched off and on again in a game that started with them (the same: every texture decided
+  afresh at the next frame, with the pack's copies or without), the upscaler's quality, and
+  in a headset the VR settings as before. And, 400 ms after the last change to them (and
+  once no mouse button holds a slider), the monitor, the resolution and the refresh rate
+  (`App::place`): a framed window takes the new size in the middle of the chosen monitor, a
+  borderless one covers that monitor, and a fullscreen one switches that monitor to the new
+  mode, the desktop's mode going back on a monitor it leaves; the swapchain follows the
+  window as when it is resized by hand, and the pace follows the monitor's refresh rate (HDR
+  follows the monitor the window is then on, as when it is dragged there: its brightness, and
+  HDR turned off there; see *HDR*). Tried
+  on 15 Dec in a framed window (1280x720 to 1360x720 to 1360x672 from the Display page, the
+  picture following); borderless and fullscreen not tried, as they take a whole monitor.
 - **What waits for the next start**, each saying so in the launcher's orange note under the
-  option while it differs from what the game started with: window mode, monitor, resolution
-  and refresh rate (the window and its display mode are made once), aspect ratio (the game
+  option while it differs from what the game started with: window mode (framed, borderless
+  or fullscreen draw on different windows: with the title bar the game is drawn in a window
+  under it), aspect ratio (the game
   reads its layout width while it sets up its cameras and layouts, and the wipe models are
   widened once), anti-aliasing (the render targets and every pipeline are made for one sample
-  count), HD textures (the pack is found and its keys handed to the texture cache at start),
-  the player's own texture pack and its folder (read once at the start; the folder is chosen
-  in the launcher, whose folder dialog the game does not have), dumping textures, and the
-  game's language (the console setting the game reads once, at its start).
-
-  HDR, its format and the colour depth (the render target, the swapchain and every pipeline
-  are made for one colour format), the graphics card.
+  count), HD textures switched on in a game that started without them (no reader for the
+  pack's copies was started; the note says they come on at the next start), the texture
+  pack's folder (chosen in the launcher, whose folder dialog the game does not have), HDR, its format and
+  the colour depth (the render target, the swapchain and every pipeline are made for one
+  colour format), the upscaler and frame generation (their kits are started with the
+  swapchain), the graphics card, the speakers (stereo or surround: the game's sound program
+  is told once, at its start), and the game's language (the console setting the game reads
+  once, at its start).
   The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left
@@ -1804,7 +1942,7 @@ drawing ever more of a frame with both finds the first draw that differs.
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
-| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 7 gives every texture with a picture in it a copy (3,266; 73 of one colour and 73 that would be the same picture keep the game's own), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 70 minutes on an RTX 5090 (1.23 GB); game and launcher load it, and the switch turns it off for both. Open: copies for textures with painted mip levels (behind `SB4_PAINTED_HD`), Mii face parts |
+| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 8 gives every texture with a picture in it a copy (3,399, the Mii face parts among them; 78 of one colour and 76 that would be the same picture keep the game's own), and the 95 of them with painted mip levels a copy for each way their levels are painted (99), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 80 minutes on an RTX 5090 (1.31 GB), and a recipe 7 pack is brought up to recipe 8 in place in about 8; game and launcher load it, and the switch turns it off for both |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
 on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working
@@ -2057,8 +2195,8 @@ errors.
   between powers of two. A GPU's formula gave another shade of haze in the skies by the angle they
   were seen at, up to half a level off. Measured with a recorded frame in which every level of a
   sky was painted its own shade: Dolphin's software renderer and the port agree to 0.01 of a level.
-  The HD texture pack has no copies for such textures yet (see *HD texture pack*: a copy of each
-  painted level is written and sampled behind a switch, and one sky still comes out wrong).
+  The HD texture pack gives such textures a copy of each painted level (recipe 8, see *HD
+  texture pack*), sampled at the console's levels in the same way.
 - **Renderer** (`crates/render`): Vulkan 1.3 with dynamic rendering and push descriptors. The
   embedded framebuffer is a colour + depth render target scaled across and down to the
   picture's shape and size on screen (see Ultrawide); display copies are letterboxed in the
@@ -2415,6 +2553,13 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
     over a quarter second (a swing or a shake is no news of it), so a quick lean is not a
     quarter second late. Not tried with a pad in hand: the feel, and the 25 degrees, are the
     remote's numbers, not tuned for a pad.
+  - **A headset's right hand** tilts it the same way, under the same setting: its lean is read
+    from the turn of its aim pose (`lean_of` in `crates/xr/src/controls.rs`: which way is up as
+    the controller sees it, with a pad's axes: x to its right, y out of its top, z back to the
+    hand), so rolling it right is a push right and tipping its nose down a push forwards, from
+    how it was held when the ride began. Turning it left or right, as when pointing, is no
+    lean. Played in a headset its lean is taken before a gamepad's, which left lying beside
+    it would lean the same way all the while. Not tried with a headset on.
 - **Connection**: on the first read the game's own connect and Nunchuk callbacks are called,
   as the library would when a remote pairs. `WPADProbe`, `WPADGetInfoAsync` (full battery, the
   speaker as the game switched it), `WPADControlMotor` and the speaker functions (see the audio
@@ -2430,9 +2575,16 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   the right stick's. `gamepad`: the second gamepad connected is the second player's and no
   longer the first's: either stick moves the pointer (a stick's click puts it back in the
   middle), A (Cross), the right bumper or the right trigger is A, B (Circle), the left bumper or
-  the left trigger is B, X or Y (Square or Triangle) the shake. These are fixed, not bindings.
+  the left trigger is B, X or Y (Square or Triangle) the shake. `headset`: a VR headset's hand
+  controllers, for a second player who wears the headset while the first plays on the
+  computer's screen with everything else: the right hand points at the screen in it, its lower
+  button (A on Touch and Index, the trackpad's press on a wand) is A, its trigger B, its upper
+  button or a swing of either hand the shake, as they are for a first player in the headset
+  (`Host::hands` hands the reading to the second player, so the device in use is never the
+  headset then, and the first remote gets nothing of it). These are fixed, not bindings.
   While the port's menu is open or the window is behind another, the second remote is there and
-  does nothing (the mouse's points away from the screen, the gamepad's pointer stays put). The
+  does nothing (the mouse's points away from the screen, the gamepad's pointer stays put); the
+  headset's goes on with another window in front, as the first player's does. The
   second player's gamepad is known by its name from then on, so it stays that player's while
   the first player's is pulled out and put back. Two gamepads of one make are told apart by
   the names they are read with, through SDL and through gilrs alike: the second connected is
@@ -2454,10 +2606,26 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   pointed at a coin with A held, the Luma fetched it and Mario's coin count went up; on leaving,
   the second pointer goes. Not checked: the mouse and a second gamepad in the hand (their
   mapping is covered by unit tests only), freezing an enemy, shooting Star Bits and the spin.
-  Not done: the game's pictures of buttons show the first player's bindings in the Co-Star card
-  too, the second remote's speaker sounds are not
-  played, and a headset's controllers are always the first player's. With the mouse as the
-  second player, a first player on the keyboard alone has no way to move the first pointer.
+  With the mouse as the second player, a first player on the keyboard moves the first pointer
+  with I, J, K and L (`POINTER_KEYS`), where they are not bound.
+  - **The second player's buttons** in the game's text: the messages that tell that player
+    what to press use the first player's pictures of A, B and the remote (the shake). Seven
+    do: the pause menu's five pages on Co-Star Mode (`Layout_P2Manual`), the guide shown as
+    the second player joins (`SupportPlayGuidance_Text`) and the Starship Luma's word on what a
+    friend can do (`Tico061`). While there is a second player they are handed to the game
+    (as the rewritten messages are, see *The game's text* under *Button prompts*) with three
+    other pictures in those places, and in the words for that player's kind of controller.
+    The three are glyphs of the picture font that nothing of the game's uses (pictures 34, a
+    blank cell; 22, the Home button; 20, a party hat): found by going through every message
+    in the three languages, and every layout, model and the program for a text code that
+    draws them. The prompts paint them with what plays the second player
+    (`sb4_input::second_prompts`, `prompts::second_symbol`): the mouse's left, right and
+    middle buttons; the second gamepad's A, B and X, in its make's pictures (or the make the
+    prompt setting names); a headset's controllers as for the first player. With the `wii`
+    setting both players have the game's own pictures, and with no second player the
+    messages are the first player's and the three glyphs keep the game's art. Checked by unit
+    tests (the glyphs painted, the messages' pictures); not yet looked at in a run.
+  Not done: the second remote's speaker sounds are not played.
 - **The remote counts as used at every read.** The console dims the picture five minutes after a
   remote was last used (`VIGetDimmingCount`, 805c5ad0, reaches 0), and the game then turns its
   sound down, the music to a third and effects and voices to a quarter (800799f0). On the
@@ -2481,7 +2649,7 @@ bindings.rs`). What changed from the first layouts, with the reason:
 | Look around, camera back (D-pad up, down) | R, F | D-pad |
 | Pause (+) | Esc | Menu / Options |
 | Minus | Tab | View / Create |
-| 1, 2 | 1, 2 | not bound |
+| 1, 2 | 1, 2 | not bound (the left stick's click is fast-forward, held) |
 | Pointer | the mouse | Right stick; its click re-centres |
 
 - **Pause on Esc** (was Enter): where a PC player looks for it. F2, F3 and Alt+F4 are the
@@ -2617,7 +2785,8 @@ windowed run with sound logged no playback gaps.
 
 Holding the fast-forward input runs the game several times faster: 2, 3, 4 (the default) or 8
 times (Game page: Speed, and one input on the keyboard and one on the gamepad; the key is `` ` ``
-to start with, the gamepad's is unbound). It needs to know nothing about the game: the guest's
+to start with, the gamepad's the left stick's click, which no action has; in a headset the left
+controller's stick held down). It needs to know nothing about the game: the guest's
 clock runs that many times as fast (`sb4_runtime::clock::set_speed`), so the display's fields,
 the alarms, the audio DMA and the time base all do, and the game plays cutscenes, text, star
 dances and loading screens through at that speed, taking its input as usual.
@@ -2627,9 +2796,16 @@ dances and loading screens through at that speed, taking its input as usual.
   for it (the Controls page's own, `Capture::fast_forward`) takes only an input no action has,
   and an action bound to it later takes it away, so one input still does one thing (a settings
   file in which an action already has fast-forward's input reads with fast-forward unbound:
-  `InputSettings::keep_fast_forward_apart`). In a headset it is read from the keyboard or
-  gamepad while the game's window on the desktop is the one in use; the headset's controllers
-  have no input for it. The window
+  `InputSettings::keep_fast_forward_apart`). A settings file from before the gamepad had one
+  (`fast_forward_button = ""`) keeps it unbound: an unbound button cannot be told from one the
+  player cleared. A stick's click as the button counts only held on its own for 0.15 s
+  (`sb4_input::StickAlone`): both sticks pressed together open the settings menu, and that
+  press is never also fast-forward, whichever stick goes down first. In a headset the left
+  controller's stick held down is fast-forward, guarded the same way against the press of
+  both (Touch, Index, Windows Mixed Reality; a Vive wand's left trackpad click; the simple
+  controller has none), and the 2 button, which the game does not use, has no input there; the
+  keyboard and gamepad keep working beside it while the game's window on the desktop is the
+  one in use. The window
   reads it every 5 ms (`Menu::fast_forward`; the gamepads only if a button is bound); it does
   nothing while the settings menu is open or the window is in the background.
 - **Pictures**: every game frame is still drawn (the next may read its framebuffer copies),
@@ -2720,8 +2896,28 @@ all), where it used to be English from the day the file was first made. Checked 
 `french` and `spanish` the game reads its files from `UsFrench` and `UsSpanish` and none from
 `UsEnglish`, and the title, the file select and the opening's letter are in that language; so
 are a level's galaxy and mission names and its dialogue (Sky Station, reached with `--stage
-IslandFleetGalaxy`: "Galaxie de la Station stellaire", "Galaxia Jardines Siderales"). The
-launcher's and the F2 menu's own words are English whatever the game's language.
+IslandFleetGalaxy`: "Galaxie de la Station stellaire", "Galaxia Jardines Siderales").
+
+The launcher's and the F2 menu's own words follow the same setting. `sb4_look::words` has them
+in the three languages, all of them the port's own (none of the game's text is in the
+repository): each English text with its French and Spanish, about 800 in all, and `format!`
+texts as templates whose values (`{}`, `{n}`) are kept and looked up too, one deep, so a line
+like the save page's "1: 12 stars, ...   2: empty" is said piece by piece. Every text the look
+draws, measures or wraps is said first (`Theme::say`; a wrapped or shortened line is kept as
+said, not said again), so a page needs nothing of its own. The launcher says what is chosen at
+once; the F2 menu, like the game, is in the language the game started in. The operating
+system's file dialogs get their titles and filters said too (`words::say_in`). The fonts are
+the language's own (`LocalizeData/UsFrench` and `UsSpanish`), which have every letter the
+table uses (a test checks the table against the message font's 808 letters: no ◀▶, so stick
+directions are arrows, "Stick G ←"); the title font has no accents, and a title it can't write
+falls back to the text font. Texts built from English pieces ("is"/"are", "change"/"changes")
+were made whole sentences, and the delete question's button says "Delete Save" (a bare "Delete"
+is the key's name, "Suppr" on a French keyboard). The label column of a page is as wide as its
+widest label in that language (from the frame before, up to half the page), and the launcher's
+every-text-in-full sweep and the F2 menu's run in French and Spanish as well as English, at
+every window size and shape: nothing is cut, shrunk or overlapped. Left in English: names
+(devices, monitors, headsets, upscalers, the music's tracks), commit subjects, Git's and
+Windows' own messages, and the sound roles in the list of what the launcher found.
 
 ## Button prompts
 
@@ -2746,8 +2942,8 @@ left shows that, an action with nothing bound a question mark.
   interaction profile the runtime says is current, asked for every 120 readings; until it
   says, and for a runtime that names one this does not know, Touch. Shown: the right hand's A
   for A and its trigger for B, the left trigger for Z and grip for C, the left stick, the
-  right stick with an arrow on the side it is pushed to for the D-pad, the sticks' presses for
-  1 and 2 (LS, RS), X for minus and Y for plus, B for the spin where there is one, else the
+  right stick with an arrow on the side it is pushed to for the D-pad, the right stick's press
+  for 1 (RS; the left one's is fast-forward, so 2 has none), X for minus and Y for plus, B for the spin where there is one, else the
   controller itself (a swing of the hand), which is also "on the Nunchuk" for the left hand.
   An input a kind does not have shows the question mark (a wand has nothing for 1 or minus).
   With the `vr` setting and no headset the pictures are Touch's. The launcher has no headset
@@ -2848,9 +3044,9 @@ left shows that, an action with nothing bound a question mark.
 ### Still open in phase 6
 
 - **Tilt by a real motion sensor**: a PlayStation or Switch pad's lean tilts the remote (see
-  *Tilt* above), not yet tried with a pad in hand. The turn of a hand in a headset is not
-  read. The lessons' text and pictures show the stick (see *Button prompts*), which works
-  beside the lean.
+  *Tilt* above), not yet tried with a pad in hand, nor the turn of a headset's right hand
+  with a headset on. The lessons' text and pictures show the stick (see *Button prompts*),
+  which works beside the lean.
 - **Distance** from the screen is fixed; the game uses it little.
 - **PlayStation pads on real hardware**: read through SDL when `SDL3.dll` is beside the
   program, else through gilrs as the launcher reads them, and told from Xbox pads by Sony's
@@ -2859,17 +3055,44 @@ left shows that, an action with nothing bound a question mark.
 - **Switch controllers** are read the same way and have their own names and prompts (see
   *Button prompts*); not tried with one in hand. Through gilrs a left and a right Joy-Con are
   two gamepads; SDL joins them into one by its own default.
-- **Saves** (internal storage works; the save flow is untested).
-- **Audio gaps**: the back and Dolby surround buffers are mixed but not output (Dolphin does
-  the same; the game's stereo output does not use them). **Surround** is not offered: the
-  console is set to stereo (`IPL.SND` = 1 in `nand.rs`). Set to surround, the game would mix
-  by position into the back buffers too, and the sound program would fold them into its two
-  outputs as Dolby Pro Logic II at the end of each frame; how it does that is not known (no
-  disassembly of the program here, and Dolphin's port of it leaves the same step to do), so
-  turning it on now would lose the sounds behind the player. Either way on from there needs
-  that step: the folded stereo for a receiver that decodes it, or the back buffers sent to
-  the output beside the front ones (the program writes only two buffers to memory, which the
-  game's code then handles, so they would need a way of their own) for a 5.1 device. The reverb blocks also feed each
+- **Saves**: tried on 15 Dec in a copy of a save (`C:\dev\sb4-test\savecheck`): a new file
+  begun from the file select was written to the copy's save (it changed, and the save as it was
+  is kept beside the settings first), a second start showed the file, and the launcher's import
+  question read the new file as "0 stars" with its time, in English and in French.
+- **Surround** (the Audio page's *Speakers*: `[audio] speakers = "stereo" | "surround" |
+  "pro_logic_ii"`, from the next start). The game reads the console's sound setting
+  (`SCGetSoundMode`, 805e29a0) as its sound system starts (804c78e8) and hands it to the sound
+  driver (`JASDriver::setOutputMode`, 805926a0; the mode is kept at 807d08e4). In mode 2 the
+  driver works out how far behind the listener each sound is and the sound program mixes it
+  into the back buffers (0x0F40 and 0x0CA0) by that much, and voices keep the back bus their
+  mix names (bus 8, 0x0F40: in stereo it is moved to bus 11). Checked in Yoshi Star with Mario
+  running about: the positional voices sit from 0x2C to 0x35 of 0x7F towards the back, the
+  music stream at 0x16, and the back channels reach 8,000 of 32,768. In stereo the driver puts
+  every voice at 0, in front (it reads how far behind only in mode 2, 8058f584), and on the
+  file select nothing is behind in either mode. The
+  console is set to surround for both surround choices (`IPL.SND` = 2; `nand::set_sound` at
+  every start, stereo otherwise), and what the sound program would do with the back buffers at
+  the end of its frame (fold them into its two outputs as Pro Logic II; how is not known, and
+  Dolphin's port leaves the same step out) is done here in one of two ways, by the choice:
+  - *Pro Logic II* encodes them into the two outputs with Dolby's published matrix (`dac/
+    prologic.rs`): Lt = L − j(0.8718 BL + 0.4899 BR), Rt = R + j(0.4899 BL + 0.8718 BR), the
+    quarter turn from a pair of all-pass chains 90° ± 0.7° apart from 20 Hz to 15.5 kHz at
+    32 kHz, held at the ends of the range. For a receiver that decodes it. In the level the two
+    channels' correlation goes from 0.75 (stereo) to 0.69, the out-of-phase back in them.
+  - *Surround* sends them to the device's rear speakers. The program writes only its two
+    outputs to memory, which the game's code interleaves into the audio interface's buffer, so
+    the back samples go another way: the sound program keeps each frame's four channels, and as
+    the audio interface starts a buffer, the back samples whose front ones are the buffer's
+    are found (`dac/rear.rs`: the earliest place the fronts match exactly, checked on a few
+    samples first) and go with it (4,092 of 4,096 buffers in the level; the four not found are
+    the first, before the program has run). The stream is then four channels, front and the
+    side pair (5.1 and 7.1 as Windows sets them up) or the back pair, where the device has
+    speakers behind; on a stereo device (and in `--dump-audio`'s file), each back channel is
+    added into the front one on its side at 0.71, as on a device that will not start a stream
+    of those four channels (it is then opened again as two, and says so). Not heard on rear speakers here (the test
+    machine's device is stereo).
+- **Audio gaps**: with stereo, the back buffers are mixed (into nothing: the game puts no sound
+  behind) and dropped, as in Dolphin. The reverb blocks also feed each
   other through buffer ids eight samples into the reverb buffers (0x0DC8, 0x0E28, 0x0E88,
   0x0EE8); where that lands against each block's own delay-line read is not known, so those
   feeds are dropped, as in Dolphin. (The sound follows the system default when that changes
@@ -2934,12 +3157,20 @@ usual.
   and the game's one fixed order of models suits only its map camera. Ordered shape by shape by
   distance, as the room first had it, a model's layers swapped as the head moved: World 4's glow was
   drawn before the swirl it lies on and cut a flat disc with a hard rim out of it, the swirl's own
-  rim turned hard, and a warp point's backing glow covered its swirl. Star gates are not placed: an
-  opened one is gone from the map (its `Open.bck` ends with nothing), and everything is shown open.
+  rim turned hard, and a warp point's backing glow covered its swirl. Star gates are not placed, and
+  that is the map as the room shows it: every world finished, each galaxy and route open, and an
+  opened gate is gone from the map (its `Open.bck` ends with nothing). Placed waiting
+  (`Standby.bck`), World S's first gate filled the view below the seat. Gates by the player's own
+  save would need the room to read the save, and then the galaxies and routes too.
   The streaks overhead in World 1's sky (the Starship theme's too, which is that sky) and round
   World 6's black hole are the skies as the game has them, a texture projected through the dome
   (texture matrix mode 8): the game's first-person view on the Starship shows the same when it
   looks up. World 2's pale beams are its sun's rays and World S's flat green its sky's own colour.
+  A review of frames from a video of the theater named a straight horizontal cut across the top
+  of a night sky on the game's screen, darker above it; it is not in the room previews, and in a
+  window the opening's starry sky (the scene before the Star Festival, 1600x900, from a new file)
+  darkens smoothly from the frame's soft top edge down, with no step between any two rows, so
+  it was not found again and no change was made for it.
   A skinned model's normals are turned into model space for its pose before each picture and read
   from the room's memory in place of the file's (`Model::posed_normals`, as J3D skins normals on the
   CPU): the file keeps each normal in its joint's space, and a highlight mapped by the normals is

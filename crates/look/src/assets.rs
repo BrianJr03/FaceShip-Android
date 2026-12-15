@@ -1457,12 +1457,11 @@ pub fn load_with_music(game: &GameDir, overrides: &ThemeOverrides, track: &str) 
                 .iter()
                 .map(|p| p.image.name.rsplit('/').next().unwrap_or(&p.image.name))
                 .collect();
-            let count = logo.pieces.len();
-            assets.notes.push(format!(
-                "Logo: {count} {}: {}",
-                if count == 1 { "piece" } else { "pieces" },
-                names.join(", ")
-            ));
+            let names = names.join(", ");
+            assets.notes.push(match logo.pieces.len() {
+                1 => format!("Logo: 1 piece: {names}"),
+                count => format!("Logo: {count} pieces: {names}"),
+            });
         }
         None => assets.notes.push("No logo picture found".into()),
     }

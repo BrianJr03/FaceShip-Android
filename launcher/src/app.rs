@@ -124,10 +124,12 @@ fn startup_problem(state: &State, found: Option<&ThemeAssets>) -> String {
 /// it keeps the game encrypted), extracts the game into a new folder beside the launcher, and
 /// makes that the game folder. `Ok(false)` when the player backed out.
 fn extract_at_start(state: &mut State) -> Result<bool, String> {
+    let language = state.settings.play.language;
+    let say = |text: &str| sb4_look::words::say_in(language, text);
     let Some(image) = rfd::FileDialog::new()
-        .set_title("Choose your disc image")
-        .add_filter("Disc images", &["wbfs", "iso", "rvz", "wia", "ciso"])
-        .add_filter("All files", &["*"])
+        .set_title(say("Choose your disc image"))
+        .add_filter(say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
+        .add_filter(say("All files"), &["*"])
         .pick_file()
     else {
         return Ok(false);
@@ -140,9 +142,9 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
         let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
         let picked = chosen.or_else(|| {
             rfd::FileDialog::new()
-                .set_title("Choose the common key file for this disc image")
-                .add_filter("Key files", &["bin", "key", "txt"])
-                .add_filter("All files", &["*"])
+                .set_title(say("Choose the common key file for this disc image"))
+                .add_filter(say("Key files"), &["bin", "key", "txt"])
+                .add_filter(say("All files"), &["*"])
                 .pick_file()
         });
         let Some(key) = picked else { return Ok(false) };
@@ -153,16 +155,16 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     let dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
-        .ok_or("The launcher's own folder can't be told.")?;
+        .ok_or_else(|| say("The launcher's own folder can't be told."))?;
     let dest = crate::extract::destination(&dir);
     let go = rfd::MessageDialog::new()
         .set_title(WINDOW_TITLE)
         .set_level(rfd::MessageLevel::Info)
-        .set_description(format!(
+        .set_description(say(&format!(
             "The launcher will copy the game out of\n{}\ninto\n{}\n(about 1.3 GB).\n\nThis takes up to a minute, with nothing on screen; the launcher opens when it is done.",
             image.display(),
             dest.display()
-        ))
+        )))
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show();
     if go != rfd::MessageDialogResult::Ok {
@@ -197,18 +199,20 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
         }
         // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
         // is which.
+        let language = state.settings.play.language;
+        let say = |text: &str| sb4_look::words::say_in(language, text);
         let answer = rfd::MessageDialog::new()
             .set_title(WINDOW_TITLE)
             .set_level(rfd::MessageLevel::Info)
-            .set_description(format!(
+            .set_description(say(&format!(
                 "{problem}\n\nYes: choose the extracted game folder.\nNo: choose your disc image (.wbfs, .iso, .rvz or .wia) for the launcher to extract.\nCancel: close."
-            ))
+            )))
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
         match answer {
             rfd::MessageDialogResult::Yes => {
                 let Some(folder) = rfd::FileDialog::new()
-                    .set_title("Choose your extracted game folder")
+                    .set_title(say("Choose your extracted game folder"))
                     .pick_folder()
                 else {
                     continue;
@@ -223,7 +227,7 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
                     rfd::MessageDialog::new()
                         .set_title(WINDOW_TITLE)
                         .set_level(rfd::MessageLevel::Error)
-                        .set_description(format!("Couldn't extract the game.\n\n{why}"))
+                        .set_description(say(&format!("Couldn't extract the game.\n\n{why}")))
                         .set_buttons(rfd::MessageButtons::Ok)
                         .show();
                 }
@@ -796,6 +800,8 @@ impl LauncherApp {
 /// Draws one frame of the interface: the sky, the title strip, the current screen, and any
 /// overlay (drop-down list, prompt, message). Independent of the window, so tests can drive it.
 pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
+    // The launcher's words follow the game's language as it is chosen.
+    cx.theme.set_language(state.settings.play.language);
     // Every move with the keys or the D-pad is heard, on whichever screen or list it lands:
     // the game's tick for a direction, its cancel sound for Back (B or Circle on a gamepad).
     if cx.nav.up || cx.nav.down || cx.nav.left || cx.nav.right {

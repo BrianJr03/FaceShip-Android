@@ -35,6 +35,26 @@ pub(crate) fn dlss_program(kits: &Path) -> Option<PathBuf> {
     kit_program(kits, Upscaler::Dlss, dlss::PROGRAM)
 }
 
+/// The FidelityFX loader, where FSR 3 frame generation's program was fetched beside it (the
+/// loader finds it there).
+pub(crate) fn fsr_frame_generation(kits: &Path) -> Option<PathBuf> {
+    fsr_program(kits).filter(|_| sb4_hd::frame_generation_fetched(kits, "fsr"))
+}
+
+/// The frame generation on offer with the kits in `kits`: those fetched with their frame
+/// generation. Off always.
+pub fn frame_generation_offered(kits: Option<&Path>) -> Vec<sb4_settings::FrameGeneration> {
+    let mut offered = vec![sb4_settings::FrameGeneration::Off];
+    if kits.and_then(fsr_frame_generation).is_some() {
+        offered.push(sb4_settings::FrameGeneration::Fsr);
+    }
+    // DLSS's, a Streamline plugin beside the DLSS upscaler's.
+    if kits.is_some_and(|k| dlss_program(k).is_some() && sb4_hd::frame_generation_fetched(k, "dlss")) {
+        offered.push(sb4_settings::FrameGeneration::Dlss);
+    }
+    offered
+}
+
 /// The upscalers on offer with the kits in `kits`: those fetched. Off always.
 pub fn offered(kits: Option<&Path>) -> Vec<Upscaler> {
     let mut offered = vec![Upscaler::Off];
@@ -138,6 +158,10 @@ mod tests {
         assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
         assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr]);
+        // FSR's frame generation only with its own program beside the loader.
+        assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
+        std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
+        assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off, sb4_settings::FrameGeneration::Fsr]);
         std::fs::create_dir_all(kits.join("xess")).unwrap();
         std::fs::write(kits.join("xess").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("xess").join(xess::PROGRAM), b"").unwrap();
@@ -146,6 +170,10 @@ mod tests {
         std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("dlss").join(dlss::PROGRAM), b"").unwrap();
         assert_eq!(offered(Some(&kits)).last(), Some(&sb4_settings::Upscaler::Dlss));
+        // DLSS's frame generation only with its plugin beside Streamline.
+        assert_eq!(frame_generation_offered(Some(&kits)).last(), Some(&sb4_settings::FrameGeneration::Fsr));
+        std::fs::write(kits.join("dlss").join(sb4_hd::frame_generation_program("dlss").unwrap()), b"").unwrap();
+        assert_eq!(frame_generation_offered(Some(&kits)).last(), Some(&sb4_settings::FrameGeneration::Dlss));
         let _ = std::fs::remove_dir_all(&kits);
     }
 

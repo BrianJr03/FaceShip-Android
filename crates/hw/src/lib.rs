@@ -21,6 +21,7 @@ pub mod sched;
 mod timers;
 
 pub use bus::AudioSink;
+pub use sb4_audio::dac::Surround;
 use bus::Bus;
 use irq::Irq;
 use sb4_runtime::clock;
@@ -53,6 +54,9 @@ pub struct Paths {
     /// The console's language, as its number for it (1 English, 3 French, 4 Spanish), set in
     /// the console's settings at every start. `None`: as the settings have it.
     pub language: Option<u8>,
+    /// The console's surround, and what the audio program makes of it: the console is set to
+    /// surround (else stereo) at every start where it is not [`Surround::Off`].
+    pub surround: Surround,
 }
 
 pub struct Machine {
@@ -186,6 +190,12 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
             Err(e) => eprintln!("the console's language could not be set ({e}); the game starts in the one it had"),
         }
     }
+    let sound = if paths.surround == Surround::Off { nand::SOUND_STEREO } else { nand::SOUND_SURROUND };
+    match nand::set_sound(&paths.nand, sound) {
+        Ok(Some(before)) => eprintln!("the console's sound setting is now {} (it was {before})", if sound == nand::SOUND_SURROUND { "surround" } else { "stereo" }),
+        Ok(None) => {}
+        Err(e) => eprintln!("the console's sound setting could not be set ({e}); the game starts with the one it had"),
+    }
     // What a crash in the middle of a write left behind: the files are as they were before it.
     ios::fs::remove_unfinished_writes(&paths.nand);
     Ok(ios::Environment {
@@ -220,6 +230,7 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
         panic!("machine installed twice");
     }
     let m = self::machine();
+    m.bus.dsp.lock().unwrap().set_surround(paths.surround);
     m.bus.hollywood.lock().unwrap().ipc.ios.configure(environment);
     sb4_runtime::mem::install_hardware(m);
     install_poll_hook(sched::poll);
@@ -315,6 +326,12 @@ pub fn set_frame_sink(sink: gx::FrameSink) {
 /// `sb4_hd::texture_key`) in their place, or, with `None`, the game's own textures.
 pub fn set_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
     machine().bus.graphics.lock().unwrap().stream.set_hd_pack(keys);
+}
+
+/// The HD texture pack switched on (its keys) or off while the game runs: from the next frame,
+/// every texture is decided afresh, with the pack's copies or without.
+pub fn switch_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
+    machine().bus.graphics.lock().unwrap().stream.switch_hd_pack(keys);
 }
 
 /// Shows the files of the player's own texture pack (in Dolphin's format) in place of the
