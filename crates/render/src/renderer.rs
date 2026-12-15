@@ -18,7 +18,7 @@ use sb4_gx::frame::{Blocks, CONSTANT_ALPHA, Command, CopyDetail, CopyFilter, Cop
 use sb4_gx::hash::{FastMap, FastSet};
 use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
-use sb4_gx::vertex::VERTEX_SIZE;
+use sb4_gx::vertex::{VERTEX_SIZE, Vertex};
 use crate::hd::{HdLoader, Loaded};
 use crate::stats::{self, FrameLog};
 use crate::upscale::{self, Camera, MotionTargets, Upscale};
@@ -134,6 +134,90 @@ enum Seen {
     Shown,
     /// Anything else: no colour is drawn.
     Nothing,
+}
+
+/// With a kind of [`hud_kind`]'s: the draw is a pane over the picture ([`is_pane`]), marked half
+/// as large.
+const PANE: u8 = 8;
+
+/// Whether a flat draw is a pane laid over the picture: a quad over all of its viewport, so that
+/// it has no edges but the viewport's, which shows over at least half of the picture.
+fn is_pane(frame: &Frame, draw: &Draw) -> bool {
+    let [x, y, w, h] = draw.state.viewport.map(f32::from_bits);
+    let cut = draw.state.scissor;
+    // What the scissor leaves of the viewport, across and down (the framebuffer's own pixels).
+    let left = |from: f32, size: f32, cut: i32, cut_size: i32| (from.max(from + size).min((cut + cut_size) as f32) - from.min(from + size).max(cut as f32)).max(0.0);
+    let shown = left(x, w, cut.x, cut.width) * left(y, h, cut.y, cut.height);
+    [x, y, w, h].iter().all(|v| v.is_finite()) && shown >= (EFB_WIDTH * PICTURE_LINES / 2) as f32 && pane_share(frame, draw) > 0.999
+}
+
+/// How much of its viewport (0 to 1) a flat draw of a single quad or triangle covers; 0 for any
+/// other draw, and where it cannot be said. (Exact for a quad over all of it, and for an upright
+/// one; other quads that pass the viewport's edges come out a little off, but never whole.)
+fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
+    if draw.geometry != 0 || draw.index_count > 6 || draw.topology != Topology::Triangles {
+        return 0.0;
+    }
+    let float = |at: u32| frame.consts.get(at as usize).map(|&w| f32::from_bits(w));
+    // Where a vertex is in the viewport, -1 to 1 each way (as the shader's `eye_position` and
+    // `clip_position` have it; which way is up does not matter here).
+    let place = |index: u32| -> Option<[f32; 2]> {
+        let v = frame.vertices.get(index as usize * VERTEX_SIZE..)?.get(..VERTEX_SIZE)?;
+        let at = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+        let first = u32::from(v[std::mem::offset_of!(Vertex, matrix)]);
+        let mut place = [0.0; 2];
+        for (axis, out) in (0..).zip(&mut place) {
+            let row = draw.blocks.matrices + (first + axis).min(63) * 4;
+            let eye = float(row)? * at(0) + float(row + 1)? * at(4) + float(row + 2)? * at(8) + float(row + 3)?;
+            let projection = draw.blocks.xf_regs + 0x20 + 2 * axis;
+            *out = (float(projection)? * eye + float(projection + 1)?).clamp(-1.0, 1.0);
+        }
+        Some(place)
+    };
+    let indices = frame.indices.get(draw.first_index as usize..).and_then(|i| i.get(..draw.index_count as usize));
+    let area = indices.unwrap_or(&[]).chunks_exact(3).map(|t| {
+        let (Some(a), Some(b), Some(c)) = (place(t[0]), place(t[1]), place(t[2])) else { return 0.0 };
+        ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+    });
+    // (The viewport is 2 by 2. What is not a number covers nothing.)
+    (area.sum::<f32>() / 4.0).max(0.0)
+}
+
+/// The words a row of the interface's coverage has for a render target of `extent`: one for
+/// each two pixels.
+fn cover_stride(extent: vk::Extent2D) -> u32 {
+    extent.width.div_ceil(2)
+}
+
+/// The same part of a picture half as large: every pixel it touches there.
+fn halved_rect(r: vk::Rect2D) -> vk::Rect2D {
+    let (x, y) = (r.offset.x.max(0), r.offset.y.max(0));
+    let (right, bottom) = (r.offset.x + r.extent.width as i32, r.offset.y + r.extent.height as i32);
+    let extent = vk::Extent2D { width: ((right + 1) / 2 - x / 2).max(0) as u32, height: ((bottom + 1) / 2 - y / 2).max(0) as u32 };
+    vk::Rect2D { offset: vk::Offset2D { x: x / 2, y: y / 2 }, extent }
+}
+
+/// The same viewport on a picture half as large, its edges taken out to whole pixels there: what
+/// fills it covers every pixel it touches. (`h` is negative where it is upside down.)
+fn halved_viewport([x, y, w, h]: [f32; 4]) -> vk::Viewport {
+    // (A hair over a whole pixel is that pixel: the sizes are products of fractions.)
+    let (down, up) = (|v: f32| (v * 0.5 + 1e-3).floor(), |v: f32| (v * 0.5 - 1e-3).ceil());
+    let (left, right) = (down(x), up(x + w));
+    let (from, to) = if h < 0.0 { (up(y), down(y + h)) } else { (down(y), up(y + h)) };
+    vk::Viewport { x: left, y: from, width: right - left, height: to - from, min_depth: 0.0, max_depth: 1.0 }
+}
+
+/// How far around its own place in the render target (in pixels there, across and down) what a
+/// pixel of the window shows was read from, with `scale` render-target pixels to one of the
+/// window's: nowhere else where the picture is shown as large as it is; where it is scaled, as far
+/// as the filter reads; where it is sharpened, to the neighbours it is held against; and `beside`,
+/// how far what made the picture itself had read.
+fn cover_reach(scale: [f32; 2], sharpened: bool, beside: [f32; 2]) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        let filter = if (scale[i] - 1.0).abs() < 1e-5 { 0.0 } else { 0.5 };
+        let neighbours = if sharpened { scale[i].max(1.0) } else { 0.0 };
+        filter + neighbours + beside[i]
+    })
 }
 
 /// For each command, how it marks as the game's interface (0: not at all): flat draws after the
@@ -835,12 +919,35 @@ struct PresentPass {
     pipelines: Vec<(vk::Format, vk::Pipeline)>,
 }
 
-/// HDR: where a picture shown is in the interface's coverage (render-target pixels), and whether
-/// all of it is the game's interface (the game drew no world for it).
+/// HDR: where a picture shown is in the interface's coverage (render-target pixels), the buffer
+/// that has it (none: nothing is kept apart), whether all of it is the game's interface (the game
+/// drew no world for it), whether the frame marks another picture in that buffer after it, and
+/// how far around each of its pixels (across and down) it was made from (see [`cover_reach`]).
 #[derive(Clone, Copy)]
 struct Cover {
     rect: vk::Rect2D,
+    buffer: Option<vk::Buffer>,
     all: bool,
+    again: bool,
+    beside: [f32; 2],
+}
+
+/// `SB4_HDR_DEBUG=hud`: the game's interface is tinted (read once).
+fn hud_tinted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SB4_HDR_DEBUG").as_deref() == Ok("hud"))
+}
+
+/// What is done with `buffer` before waits to be done before what is done with it after.
+fn buffer_barrier(d: &ash::Device, cmd: vk::CommandBuffer, buffer: vk::Buffer, before: (vk::PipelineStageFlags2, vk::AccessFlags2), after: (vk::PipelineStageFlags2, vk::AccessFlags2)) {
+    let barriers = [vk::BufferMemoryBarrier2::default()
+        .src_stage_mask(before.0)
+        .src_access_mask(before.1)
+        .dst_stage_mask(after.0)
+        .dst_access_mask(after.1)
+        .buffer(buffer)
+        .size(vk::WHOLE_SIZE)];
+    unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&barriers)) };
 }
 
 /// Push constants of the present shader (see `shaders/present.wgsl`).
@@ -863,6 +970,9 @@ struct PresentParams {
     cover_size: u32,
     patches: [[u32; 2]; 2],
     levels: [f32; 4],
+    cover_tag: u32,
+    peak_code: f32,
+    cover_reach: [f32; 2],
 }
 
 impl PresentPass {
@@ -1127,16 +1237,25 @@ pub struct Renderer {
     /// …and those this drawing of it has copied into so far: until it has, it reads the spare.
     copied_in_pass: FastSet<u64>,
     white: Image,
-    /// HDR: how much of each render-target pixel the game's interface covers, a word a pixel
-    /// (0 to 255; see [`Renderer::hud_kinds`] and `fs_cover`), made at the render target's size
-    /// as a frame needs it and let go of with the render target; never where pixel shaders
-    /// cannot write memory. Whether anything was marked in it since it was last emptied.
-    cover: Option<Arena>,
+    /// HDR: how much of the render target the game's interface covers, a word for each 2 by 2
+    /// pixels (see [`Renderer::hud_kinds`] and `hud_cover` in the shader), made for the render
+    /// target's size as a frame needs it and let go of with the render target; never where pixel shaders
+    /// cannot write memory. The picture being marked, 1 to 0xFFFFFF: marks of another count for
+    /// nothing, so it is emptied only when the numbers run out (every 16 million pictures) and
+    /// when it is made. One for each frame in flight, so that no frame's marks wait for the
+    /// frame before to be done reading its own; none where there was no room (`cover_failed`).
+    /// Whether anything was marked for this picture.
+    cover: Vec<Arena>,
+    cover_failed: bool,
+    cover_tag: u32,
     cover_dirty: bool,
     /// What the shaders are given in its place where there is none.
     no_cover: Arena,
-    /// The interface kind of the draw being drawn (see [`hud_kind`]; 0: the world).
+    /// The interface kind of the draw being drawn (see [`hud_kind`] and [`PANE`]; 0: the world).
     hud_now: u8,
+    /// The kinds of the last game frame's commands ([`Renderer::hud_kinds`]), by its number:
+    /// the pictures drawn between it and the one before are of the same draws.
+    hud_kept: (u64, Vec<u8>),
     readback: HostBuffer,
     /// Development aid, `SB4_DUMP_MOTION`: with dumped frames, the upscaler's motion vectors
     /// and mask beside them, read back here (motion, then mask).
@@ -1921,10 +2040,13 @@ impl Renderer {
             copied_this_frame: FastSet::default(),
             copied_in_pass: FastSet::default(),
             white,
-            cover: None,
+            cover: Vec::new(),
+            cover_failed: false,
+            cover_tag: 1,
             cover_dirty: false,
             no_cover,
             hud_now: 0,
+            hud_kept: (0, Vec::new()),
             readback: HostBuffer::null(),
             motion_dump: std::env::var_os("SB4_DUMP_MOTION").map(|_| HostBuffer::null()),
             read_targets: FastMap::default(),
@@ -2140,11 +2262,13 @@ impl Renderer {
     /// HDR: whether the game's interface is kept apart from its world (see [`Self::hud_kinds`]):
     /// with an HDR render target, where pixel shaders can write memory.
     fn cover_wanted(&self) -> bool {
-        self.color == Color::Hdr && self.gpu.fragment_atomics && std::env::var_os("SB4_HDR_HUD").is_none_or(|v| v != "off")
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let off = *OFF.get_or_init(|| std::env::var_os("SB4_HDR_HUD").is_some_and(|v| v == "off"));
+        self.color == Color::Hdr && self.gpu.fragment_atomics && !off
     }
 
-    /// HDR: which of a frame's commands draw the game's interface, and how ([`hud_kind`]); and
-    /// for each picture shown, 1 where the game drew no world for it (all of it is interface).
+    /// HDR: which of a frame's commands draw the game's interface, and how ([`hud_kind`], and
+    /// [`PANE`]); and for each picture shown, 1 where the game drew no world for it (all of it is interface).
     ///
     /// The game draws each picture the same way: a backdrop, flat; its world, in perspective,
     /// with screen effects among it (bloom, blur, shadows), which are flat but read copies of the
@@ -2171,7 +2295,10 @@ impl Renderer {
                 match () {
                     _ if projection == Some(0) => Seen::World,
                     _ if draw.textures.iter().any(|t| t.id != 0 && (self.copies.contains(&t.id) || copied.contains(&t.id))) => Seen::Copy,
-                    _ => Seen::Flat(hud_kind(draw.state.blend)),
+                    _ => match hud_kind(draw.state.blend) {
+                        kind if kind != 0 && is_pane(frame, draw) => Seen::Flat(kind | PANE),
+                        kind => Seen::Flat(kind),
+                    },
                 }
             }
             _ => Seen::Nothing,
@@ -2179,69 +2306,56 @@ impl Renderer {
         mark_interface(&seen.collect::<Vec<_>>())
     }
 
-    /// HDR: has the interface's coverage made (at the render target's size, empty) if it is
+    /// HDR: has the interface's coverage made (for the render target's size, empty) if it is
     /// wanted and not there. Outside a render pass.
     fn ensure_cover(&mut self, cmd: vk::CommandBuffer) {
-        if self.cover.is_some() || !self.cover_wanted() || self.efb_gone {
+        if !self.cover.is_empty() || self.cover_failed || !self.cover_wanted() || self.efb_gone {
             return;
         }
         let extent = self.efb_extent();
-        match self.gpu.create_arena(u64::from(extent.width) * u64::from(extent.height), 4, vk::BufferUsageFlags::STORAGE_BUFFER) {
-            Ok(arena) => {
-                self.cover = Some(arena);
-                self.cover_dirty = true;
-                self.clear_cover(cmd, None);
-            }
-            Err(e) => eprintln!("[render] HDR: no room to keep the interface apart from the world ({e}): it is shown as the world is"),
-        }
-    }
-
-    /// HDR: empties the interface's coverage (where `rect`, in render-target pixels, says, or
-    /// all of it), ready for the draws after. Outside a render pass.
-    fn clear_cover(&mut self, cmd: vk::CommandBuffer, rect: Option<vk::Rect2D>) {
-        let Some(cover) = &self.cover else { return };
-        let d = &self.gpu.device;
-        let extent = self.efb_extent();
-        let (stride, rows) = (u64::from(extent.width), u64::from(extent.height));
-        let barrier = |src: (vk::PipelineStageFlags2, vk::AccessFlags2), dst: (vk::PipelineStageFlags2, vk::AccessFlags2)| {
-            let b = [vk::BufferMemoryBarrier2::default()
-                .src_stage_mask(src.0)
-                .src_access_mask(src.1)
-                .dst_stage_mask(dst.0)
-                .dst_access_mask(dst.1)
-                .buffer(cover.buffer)
-                .size(vk::WHOLE_SIZE)];
-            unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&b)) };
-        };
-        let shaders = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
-        let transfer = (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
-        barrier(shaders, transfer);
-        let whole = rect.is_none_or(|r| r.offset.x <= 0 && r.offset.y <= 0 && u64::from(r.extent.width) >= stride && r.offset.y as u64 + u64::from(r.extent.height) >= rows);
-        unsafe {
-            if whole {
-                d.cmd_fill_buffer(cmd, cover.buffer, 0, vk::WHOLE_SIZE, 0);
-            } else if let Some(r) = rect {
-                for y in r.offset.y.max(0) as u64..r.offset.y.max(0) as u64 + u64::from(r.extent.height) {
-                    let at = (y * stride + r.offset.x.max(0) as u64) * 4;
-                    let size = u64::from(r.extent.width).min(stride.saturating_sub(r.offset.x.max(0) as u64)) * 4;
-                    if at + size <= cover.bytes && size > 0 {
-                        d.cmd_fill_buffer(cmd, cover.buffer, at, size, 0);
+        let words = u64::from(cover_stride(extent)) * u64::from(extent.height.div_ceil(2));
+        for _ in 0..FRAMES_IN_FLIGHT {
+            match self.gpu.create_arena(words, 4, vk::BufferUsageFlags::STORAGE_BUFFER) {
+                Ok(arena) => self.cover.push(arena),
+                Err(e) => {
+                    eprintln!("[render] HDR: no room to keep the interface apart from the world ({e}): it is shown as the world is");
+                    // (Nothing has used them yet.)
+                    for cover in self.cover.drain(..) {
+                        self.gpu.destroy_arena(&cover);
                     }
+                    self.cover_failed = true;
+                    return;
                 }
             }
         }
-        barrier(transfer, shaders);
-        if whole {
-            self.cover_dirty = false;
+        self.clear_cover(cmd, true);
+    }
+
+    /// HDR: the interface's coverage is for another picture from now on: the marks so far count
+    /// for nothing. Outside a render pass where it has to be emptied.
+    fn clear_cover(&mut self, cmd: vk::CommandBuffer, empty: bool) {
+        self.cover_dirty = false;
+        self.cover_tag += 1;
+        if !empty && self.cover_tag <= 0xFF_FFFF {
+            return;
+        }
+        self.cover_tag = 1;
+        let d = &self.gpu.device;
+        let shaders = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
+        let transfer = (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        for cover in &self.cover {
+            buffer_barrier(d, cmd, cover.buffer, shaders, transfer);
+            unsafe { d.cmd_fill_buffer(cmd, cover.buffer, 0, vk::WHOLE_SIZE, 0) };
+            buffer_barrier(d, cmd, cover.buffer, transfer, shaders);
         }
     }
 
     /// Lets go of the interface's coverage (made again as a frame needs it). With the GPU idle.
     fn destroy_cover(&mut self) {
-        if let Some(cover) = self.cover.take() {
+        for cover in self.cover.drain(..) {
             self.gpu.destroy_arena(&cover);
         }
-        self.cover_dirty = false;
+        (self.cover_failed, self.cover_dirty) = (false, false);
     }
 
     /// Lets go of the render target. With the GPU idle.
@@ -3404,11 +3518,18 @@ impl Renderer {
         self.refresh_upscale_now();
         // HDR: the game's interface's draws, kept apart from its world (where the picture is
         // shown or written out: nothing else reads it).
-        let hud = if game && (show || dump_this) { self.hud_kinds(frame, blocks, blended) } else { Vec::new() };
+        let hud = if !(game && (show || dump_this)) {
+            Vec::new()
+        } else if frame.number != 0 && self.hud_kept.0 == frame.number && self.hud_kept.1.len() == frame.commands.len() {
+            std::mem::take(&mut self.hud_kept.1)
+        } else {
+            self.hud_kinds(frame, blocks, blended)
+        };
+        let last_mark = hud.iter().zip(&frame.commands).rposition(|(&kind, c)| kind != 0 && matches!(c, Command::Draw(_)));
         if !hud.is_empty() {
             self.ensure_cover(cmd);
             if self.cover_dirty {
-                self.clear_cover(cmd, None);
+                self.clear_cover(cmd, false);
             }
         }
         self.begin_efb(cmd, true);
@@ -3472,7 +3593,7 @@ impl Renderer {
                     // What the interface covered there is gone with it.
                     if clear.clear_color && self.cover_dirty {
                         unsafe { d.cmd_end_rendering(cmd) };
-                        self.clear_cover(cmd, Some(rect));
+                        self.clear_cover(cmd, false);
                         self.begin_efb(cmd, false);
                         bound = Bound::default();
                     }
@@ -3480,7 +3601,15 @@ impl Renderer {
                 Command::Present { source, filter, gamma } => {
                     let Some(src) = scaled_rect(*source, self.efb_scale, self.efb_extent()) else { continue };
                     // Where the picture is in the interface's coverage (the render target's pixels).
-                    let cover = Cover { rect: src, all: hud.get(i).is_some_and(|&k| k != 0) };
+                    // (A frame's own buffer is free once its slot is: only a picture marked
+                    // after this one in the same frame waits for this one to be shown.)
+                    let mut cover = Cover {
+                        rect: src,
+                        buffer: self.cover.get(f).map(|c| c.buffer),
+                        all: hud.get(i).is_some_and(|&k| k != 0),
+                        again: last_mark.is_some_and(|last| last > i),
+                        beside: [0.0; 2],
+                    };
                     // In VR: an eye's picture goes to the headset, and the game's pictures shown
                     // go to the headset's screen as well as the window.
                     let out = match pass {
@@ -3544,6 +3673,14 @@ impl Renderer {
                     // (Development aid: with a dumped frame, its motion vectors too.)
                     if let (Some(_), true) = (upscaled, dump_this) {
                         motion_dumped = self.read_motion(cmd)?;
+                    }
+                    // (The interface marks pixels of the render target: the lines above and below
+                    // mixed into each, and what an upscaler reads around it, are marked there.)
+                    if mixed {
+                        cover.beside[1] += self.efb_scale[1].max(1.0);
+                    }
+                    if upscaled.is_some() {
+                        cover.beside = cover.beside.map(|v| v + 1.0);
                     }
                     let (picture, src) = upscaled.unwrap_or((picture, src));
                     if let Some((image, extent, ready)) = out {
@@ -3663,7 +3800,7 @@ impl Renderer {
                     }
                     // The interface's coverage is for this picture: the next one starts afresh.
                     if self.cover_dirty {
-                        self.clear_cover(cmd, None);
+                        self.clear_cover(cmd, false);
                     }
                     self.begin_efb(cmd, false);
                     bound = Bound::default();
@@ -3687,6 +3824,9 @@ impl Renderer {
             }
         }
         unsafe { d.cmd_end_rendering(cmd) };
+        if !hud.is_empty() {
+            self.hud_kept = (frame.number, hud);
+        }
         if let Some(mut done) = motion_before {
             done.clear();
             self.motion_spare = done;
@@ -4629,34 +4769,33 @@ impl Renderer {
             strength: tone.strength(),
             knee: tone.knee(),
             saturation: tone.saturation,
+            peak_code: hdr::pq(tone.peak),
             sharpen: self.settings.sharpen.clamp(0.0, 1.0),
             ..Default::default()
         };
         // The game's interface: where it covers the picture, or all of it (development aid,
         // `SB4_HDR_DEBUG=hud`: tinted).
-        if std::env::var("SB4_HDR_DEBUG").as_deref() == Ok("hud") {
+        if hud_tinted() {
             mode |= 0x2000;
         }
+        let shader_write = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_WRITE);
+        let shader_read = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ);
         let mut cover_buffer = self.no_cover.buffer;
         if let Some(c) = cover.filter(|_| kind != 0) {
             if c.all {
                 mode |= 0x1000;
-            } else if let Some(buffer) = self.cover.as_ref().map(|b| b.buffer) {
+            } else if let Some(buffer) = c.buffer {
                 let pack = |a: i64, b: i64| (a.clamp(0, 0xFFFF) as u32) | (b.clamp(0, 0xFFFF) as u32) << 16;
-                params.cover_stride = self.efb_extent().width;
+                params.cover_stride = cover_stride(self.efb_extent());
+                params.cover_tag = self.cover_tag;
                 params.cover_origin = pack(c.rect.offset.x.into(), c.rect.offset.y.into());
                 params.cover_size = pack(c.rect.extent.width.into(), c.rect.extent.height.into());
+                let scale = [c.rect.extent.width as f32 / (x1 - x0).max(1) as f32, c.rect.extent.height as f32 / (y1 - y0).max(1) as f32];
+                params.cover_reach = cover_reach(scale, params.sharpen > 0.0, c.beside);
                 cover_buffer = buffer;
                 mode |= 8;
                 // What the interface's draws wrote, read here.
-                let b = [vk::BufferMemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
-                    .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
-                    .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
-                    .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ)
-                    .buffer(buffer)
-                    .size(vk::WHOLE_SIZE)];
-                unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&b)) };
+                buffer_barrier(&d, cmd, buffer, shader_write, shader_read);
             }
         }
         // The patches are read from the interface's layer.
@@ -4701,17 +4840,10 @@ impl Renderer {
             d.cmd_draw(cmd, 3, 1, 0, 0);
             d.cmd_end_rendering(cmd);
         }
-        if mode & 8 != 0 {
-            // What was read of the interface's coverage is read before anything marks it again,
-            // this frame or the next (a clear waits for it too, but there is not always one).
-            let b = [vk::BufferMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
-                .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ)
-                .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
-                .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE)
-                .buffer(cover_buffer)
-                .size(vk::WHOLE_SIZE)];
-            unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&b)) };
+        if mode & 8 != 0 && cover.is_some_and(|c| c.again) {
+            // Another picture of this frame marks the same buffer: once this one is read.
+            let read_write = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
+            buffer_barrier(&d, cmd, cover_buffer, shader_read, read_write);
         }
         barrier(&d, cmd, picture, vk::ImageAspectFlags::COLOR, read, to_src);
         Ok(())
@@ -4948,7 +5080,7 @@ impl Renderer {
             // bound, after which `bound` starts afresh): only what differs from what the draws
             // so far left there is pushed, the first time all of it.
             let all = bound.textures.is_none();
-            let cover_info = [vk::DescriptorBufferInfo { buffer: self.cover.as_ref().unwrap_or(&self.no_cover).buffer, offset: 0, range: vk::WHOLE_SIZE }];
+            let cover_info = [vk::DescriptorBufferInfo { buffer: self.cover.get(f).unwrap_or(&self.no_cover).buffer, offset: 0, range: vk::WHOLE_SIZE }];
             let mut writes = [vk::WriteDescriptorSet::default(); 18];
             let mut count = 0;
             if all {
@@ -5023,7 +5155,7 @@ impl Renderer {
         };
         // HDR: a draw of the game's interface marks what it covers, in a pass of its own (see
         // `hud_kinds`; not for a draw that gives its own depth, which the pass would not match).
-        let cover = match (self.hud_now, &self.cover) {
+        let cover = match (self.hud_now, self.cover.get(f)) {
             (kind, Some(_)) if kind != 0 && !s.depth_from_texture && s.blend >> 3 & 1 != 0 => {
                 let key = PipelineKey { cover: true, ceiling: false, ..key };
                 Some((key, self.pipeline(key)?, kind))
@@ -5152,12 +5284,24 @@ impl Renderer {
             if let Some((key, pipeline, kind)) = cover {
                 // The same shape again, for what it covers alone, depth as for the ceiling above.
                 // (The texture units' HDR bits stay: the shader works out the draw's colour.)
-                let units = blocks.hdr_units & 0xFF | u32::from(kind & 3) << 10 | u32::from(kind & 4 != 0) << 12 | self.efb_extent().width << 16;
-                let blocks = Blocks { hdr_units: units, motion: 0, ..blocks };
+                // A pane over the whole picture is drawn half as large, a pixel for each word: the
+                // HUD lays some there, all but clear, and it is a quarter of the work. Not where
+                // it is held against the depth of the world (which is as large as ever), nor
+                // anything smaller: a line a pixel wide, or a letter's edge, would fall between
+                // such pixels.
+                let halved = s.depth & 1 == 0 && kind & PANE != 0;
+                let units = blocks.hdr_units & 0xFF | u32::from(kind & 3) << 10 | u32::from(kind & 4 != 0) << 12 | u32::from(halved) << 13 | cover_stride(self.efb_extent()) << 16;
+                // (No motion vectors: the shader takes the picture's number in their place. Nor
+                // an upscaler's shift of a part of a pixel, which its picture no longer has.)
+                let blocks = Blocks { hdr_units: units, motion: 0, prev_matrices: self.cover_tag, ..blocks };
                 let bytes: &[u8] = std::slice::from_raw_parts((&blocks as *const Blocks).cast(), std::mem::size_of::<Blocks>());
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
-                if s.depth & 1 != 0 && s.depth >> 4 & 1 != 0 {
+                if halved {
+                    let v = halved_viewport([vx * across, vy * down, vw * across, vh * down]);
+                    d.cmd_set_viewport(cmd, 0, &[v]);
+                    d.cmd_set_scissor(cmd, 0, &[halved_rect(scissor)]);
+                } else if s.depth >> 4 & 1 != 0 {
                     d.cmd_set_depth_write_enable(cmd, false);
                     d.cmd_set_depth_compare_op(cmd, vk::CompareOp::EQUAL);
                 }
@@ -5456,6 +5600,137 @@ mod tests {
     }
 
     #[test]
+    fn the_present_parameters_are_where_the_shader_reads_them() {
+        // The shader's struct, read from its source: each field starts on a multiple of its size.
+        let source = include_str!("../shaders/present.wgsl");
+        let body = source.split_once("struct Present {").and_then(|(_, rest)| rest.split_once("\n}")).unwrap().0;
+        let mut at = 0;
+        let mut theirs = Vec::new();
+        for (name, kind) in body.lines().map(str::trim).filter(|l| !l.starts_with("//")).filter_map(|l| l.trim_end_matches(',').split_once(": ")) {
+            let size = match kind {
+                "f32" | "u32" => 4,
+                "vec2<f32>" | "vec2<u32>" => 8,
+                "vec4<f32>" => 16,
+                other => panic!("{name} is a {other}: how long is that?"),
+            };
+            at = usize::next_multiple_of(at, size);
+            theirs.push((name, at));
+            at += size;
+        }
+        macro_rules! ours {
+            ($($field:ident)*) => { [$((stringify!($field), std::mem::offset_of!(PresentParams, $field))),*] };
+        }
+        let mut ours = ours!(src dst in_scale mode peak paper world strength knee saturation sharpen cover_stride cover_origin cover_size patches levels cover_tag peak_code cover_reach).to_vec();
+        // (Two patches, which the shader has a name for each.)
+        let patches = ours.iter().position(|(name, _)| *name == "patches").unwrap();
+        let first = ours[patches].1;
+        ours.splice(patches..=patches, [("patch0", first), ("patch1", first + 8)]);
+        assert_eq!(theirs, ours);
+        assert_eq!(at.next_multiple_of(16), std::mem::size_of::<PresentParams>());
+    }
+
+    #[test]
+    fn half_a_rectangle_holds_every_pixel_it_touches() {
+        let rect = |x, y, width, height| vk::Rect2D { offset: vk::Offset2D { x, y }, extent: vk::Extent2D { width, height } };
+        assert_eq!(halved_rect(rect(0, 0, 3424, 1346)), rect(0, 0, 1712, 673));
+        assert_eq!(halved_rect(rect(3, 5, 4, 1)), rect(1, 2, 3, 1));
+        assert_eq!(halved_rect(rect(0, 0, 1, 1)), rect(0, 0, 1, 1));
+        assert_eq!(halved_rect(rect(-4, 0, 6, 2)), rect(0, 0, 1, 1));
+        assert_eq!(halved_rect(rect(10, 10, 0, 0)), rect(5, 5, 0, 0));
+    }
+
+    #[test]
+    fn half_a_viewport_is_taken_out_to_whole_pixels() {
+        let half = |v| {
+            let v = halved_viewport(v);
+            [v.x, v.y, v.width, v.height]
+        };
+        assert_eq!(half([0.0, 0.0, 3424.0, 1346.0]), [0.0, 0.0, 1712.0, 673.0]);
+        assert_eq!(half([0.0, 0.0, 1919.0, 1077.0]), [0.0, 0.0, 960.0, 539.0]);
+        // (A hair over, as a product of fractions may be.)
+        assert_eq!(half([0.0, 0.0, 3424.0002, 1346.0001]), [0.0, 0.0, 1712.0, 673.0]);
+        assert_eq!(half([3.0, 5.0, 4.0, 4.0]), [1.0, 2.0, 3.0, 3.0]);
+        // Upside down: from its bottom edge up.
+        assert_eq!(half([0.0, 1077.0, 1919.0, -1077.0]), [0.0, 539.0, 960.0, -539.0]);
+    }
+
+    #[test]
+    fn marks_are_read_wherever_the_picture_was_made_from() {
+        assert_eq!(cover_reach([1.0, 1.0], false, [0.0; 2]), [0.0; 2]);
+        // Scaled one way only (a window a pixel lower, say).
+        assert_eq!(cover_reach([1.0, 1.001], false, [0.0; 2]), [0.0, 0.5]);
+        assert_eq!(cover_reach([1.0, 1.0], true, [0.0; 2]), [1.0; 2]);
+        assert_eq!(cover_reach([2.0, 0.5], true, [0.0; 2]), [2.5, 1.5]);
+        // Lines mixed, three pixels to each; and an upscaler's picture as large as it was.
+        assert_eq!(cover_reach([1.0, 1.0], false, [0.0, 3.0]), [0.0, 3.0]);
+        assert_eq!(cover_reach([1.0, 1.0], false, [1.0; 2]), [1.0; 2]);
+    }
+
+    #[test]
+    fn a_pane_is_measured_where_it_is_on_the_screen() {
+        // A matrix that moves by 8 across, at row 4; and a flat projection of 640 by 448 units
+        // around the middle.
+        let mut frame = Frame::default();
+        frame.consts = vec![0; 64 * 4 + 0x58];
+        let blocks = Blocks { matrices: 0, xf_regs: 64 * 4, ..Blocks::default() };
+        for (at, value) in [(16, 1.0), (19, 8.0), (21, 1.0), (256 + 0x20, 2.0 / 640.0), (256 + 0x22, 2.0 / 448.0)] {
+            frame.consts[at] = f32::to_bits(value);
+        }
+        let mut quad = |left: f32, top: f32, right: f32, bottom: f32, slant: f32| {
+            let first = (frame.vertices.len() / VERTEX_SIZE) as u32;
+            let first_index = frame.indices.len() as u32;
+            for (x, y) in [(left, top), (right, top + slant), (right, bottom + slant), (left, bottom)] {
+                let mut v = Vertex { position: [x - 8.0, y, 0.0], ..Vertex::default() };
+                v.matrix[0] = 4;
+                frame.vertices.extend_from_slice(v.as_bytes());
+            }
+            frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            Draw {
+                source: 0,
+                topology: Topology::Triangles,
+                first_index,
+                index_count: 6,
+                blocks,
+                state: RenderState::default(),
+                textures: Default::default(),
+                geometry: 0,
+                six_bits: false,
+            }
+        };
+        let whole = quad(-320.0, -224.0, 320.0, 224.0, 0.0);
+        let past = quad(-900.0, -900.0, 900.0, 900.0, 0.0);
+        let half = quad(-320.0, -224.0, 0.0, 224.0, 0.0);
+        let letter = quad(10.0, 10.0, 42.0, 58.0, 0.0);
+        let (line, slanted) = (quad(-320.0, 0.0, 320.0, 1.0, 0.0), quad(-320.0, -224.0, 320.0, -223.0, 447.0));
+        let gone = quad(400.0, -224.0, 900.0, 224.0, 0.0);
+        let nowhere = quad(f32::NAN, f32::NAN, f32::NAN, f32::NAN, 0.0);
+        let share = |draw: &Draw| (pane_share(&frame, draw) * 1000.0).round();
+        assert_eq!([&whole, &past, &half, &letter, &line, &slanted, &gone, &nowhere].map(share), [1000.0, 1000.0, 500.0, 5.0, 2.0, 2.0, 0.0, 0.0]);
+        // A pane is over all of a viewport that is at least half of the picture, as the scissor
+        // leaves it: not a smaller one's, nor a piece of one, nor one with an edge in the picture.
+        let pane = |draw: &Draw, viewport: [f32; 4], [x, y, width, height]: [i32; 4]| {
+            let state = RenderState { viewport: viewport.map(f32::to_bits), scissor: Rect { x, y, width, height }, ..draw.state.clone() };
+            is_pane(&frame, &Draw { state, ..draw.clone() })
+        };
+        let (picture, all) = ([0.0, 0.0, 640.0, 456.0], [0, 0, 640, 456]);
+        assert!(pane(&whole, picture, all) && pane(&past, picture, all) && pane(&whole, [0.0, 456.0, 640.0, -456.0], all));
+        assert!(pane(&whole, [0.0, 0.0, 640.0, 228.0], all) && !pane(&whole, [0.0, 0.0, 640.0, 227.0], all));
+        assert!(!pane(&whole, [40.0, 40.0, 64.0, 64.0], all) && !pane(&whole, picture, [100, 100, 80, 80]) && !pane(&whole, [600.0, 0.0, 640.0, 456.0], all));
+        assert!(![&half, &letter, &line, &slanted, &gone, &nowhere].into_iter().any(|draw| pane(draw, picture, all)));
+        assert!(!pane(&whole, [f32::NAN; 4], all));
+        // Not known of kept geometry, of more than a quad, of a line or of what is not there.
+        for draw in [
+            Draw { geometry: 1, ..whole.clone() },
+            Draw { index_count: 12, ..whole.clone() },
+            Draw { topology: Topology::Lines, ..whole.clone() },
+            Draw { first_index: 4000, ..whole.clone() },
+            Draw { blocks: Blocks { matrices: 4000, ..blocks }, ..whole.clone() },
+        ] {
+            assert_eq!(share(&draw), 0.0);
+        }
+    }
+
+    #[test]
     fn the_games_interface_is_what_it_draws_flat_after_its_world() {
         use Seen::{Copy, Flat, Nothing, Shown, World};
         // Blend registers: colour written (bit 3); blending on with factors source alpha and its
@@ -5467,8 +5742,8 @@ mod tests {
         assert_eq!([1 | 1 << 3 | 2 << 8 | 5 << 5, over | 1 << 11, 1 << 3 | 1 << 1 | 7 << 12, 1 << 4].map(hud_kind), [0; 4]);
         // As every scene looked at draws: a backdrop, the world with a screen effect in the
         // middle of it, then the HUD and the picture shown.
-        let frame = [Flat(1), World, Copy, Nothing, World, Flat(2), Flat(7), Nothing, Shown];
-        assert_eq!(mark_interface(&frame), [0, 0, 0, 0, 0, 2, 7, 0, 0]);
+        let frame = [Flat(1), World, Copy, Nothing, World, Flat(2 | PANE), Flat(7), Nothing, Shown];
+        assert_eq!(mark_interface(&frame), [0, 0, 0, 0, 0, 2 | PANE, 7, 0, 0]);
         // A title card, with no world at all: all of it is interface.
         assert_eq!(mark_interface(&[Flat(1), Flat(2), Shown]), [1, 2, 1]);
         // A picture frozen behind a menu is the world's: drawn from a copy, it is not.

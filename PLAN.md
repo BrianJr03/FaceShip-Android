@@ -691,22 +691,34 @@ Raising the whole finished picture was decided against: it brightens the HUD's l
 paper and clouds as much as a sun. The interface is kept apart so that only the world is, and
 the highlights setting says how much.
 
-- **The interface's coverage** (`Renderer::hud_kinds`, `fs_cover` in `uber.wgsl`,
-  `cover_at` in `present.wgsl`): the game draws each picture in one order, seen in every scene
-  looked at (title, file select, the hub, the world map, dark, bright and snowy galaxies, the
-  pause menu): a flat backdrop, the world in perspective (with screen effects among it, which
-  are flat but read copies of the framebuffer, or blend as no interface does), then its
-  interface, flat. So a flat draw that comes after the last of the picture's draws in
-  perspective, writes colour, reads no framebuffer copy and blends as the interface does
-  (solid, over by alpha, or added) is the interface; a picture without any draw in perspective
-  is all interface. The frame's list of draws is known before it is drawn, so this is worked
-  out first. Each such draw is drawn a second time writing no colour but how much of each pixel
-  it covers (by its alpha, or the light it adds) into a storage buffer, the most of all draws
-  staying (an atomic maximum, so their order does not matter). The output pass mixes the two
-  kinds of light by it, taking the most of the pixels around each it shows, so that the
-  interface's edges are never raised. A transparent margin covers nothing, so there is no box
-  of unraised world around a HUD element. Without `fragmentStoresAndAtomics` (no card this runs
-  on is known to lack it) or where there is no room for the buffer, all is shown as the world.
+- **The interface's coverage** (`Renderer::hud_kinds`, `fs_cover` in `uber.wgsl`, `cover_at` in
+  `present.wgsl`): the game draws each picture in one order, seen in every scene looked at (title,
+  file select, the hub, the world map, dark, bright and snowy galaxies, the pause menu): a flat
+  backdrop, the world in perspective (with screen effects among it, which are flat but read copies
+  of the framebuffer, or blend as no interface does), then its interface, flat. So a flat draw that
+  comes after the last of the picture's draws in perspective, writes colour, reads no framebuffer
+  copy and blends as the interface does (solid, over by alpha, or added) is the interface; a picture
+  with nothing drawn in perspective, nor from a copy of the framebuffer (which shows the world too),
+  is all interface (`mark_interface`). The frame's list of draws is known before it is drawn, so
+  this is worked out first. Each such draw is drawn a second time writing no colour but how much of
+  each pixel it covers (by its alpha, or the light it adds) into a storage buffer, a word for each 2
+  by 2 pixels; the most of all draws stays (an atomic maximum, so their order does not matter). Each
+  mark carries the number of the picture it is for, above its amount, so a newer picture's always
+  wins and an older one's counts for nothing: the buffer is emptied only when it is made and when
+  the numbers run out. Each frame in flight has a buffer of its own, free once its slot is, so no
+  frame's marks wait for the one before to be shown. The HUD lays panes over the whole screen, all
+  but clear, so a quad over all of its viewport, where that shows over at least half the picture
+  (`is_pane`, worked out from its corners), is marked half as large, a pixel for each word, its
+  edges taken out to whole pixels there; everything else is marked in full, as lines a pixel wide
+  and the edges of letters would fall between such pixels. All of it, marking and reading, takes
+  about 0.1 ms a picture at 3424 by 1346 on an RX 7900 XT (measured: 468 pictures a second become
+  447 in play, 551 become 525 in a fly-in). The output pass mixes the two kinds of light by the most
+  of the words its signal was read from (`cover_reach`: one where the picture is shown as large as
+  it is; those around it where it is scaled, sharpened, made by an upscaler or has its lines mixed),
+  so that the interface's edges are never raised. A transparent margin covers nothing, so there is
+  no box of unraised world around a HUD element. Without `fragmentStoresAndAtomics` (no card this
+  runs on is known to lack it) or where there is no room for the buffers, a picture with any world
+  in it is shown as the world, its interface with it.
   `SB4_HDR_DEBUG=hud` tints the interface magenta; `SB4_HDR_HUD=off` turns the coverage off.
 
 - **The render target** is `R16G16B16A16_UNORM` whose colour channels hold the signal divided

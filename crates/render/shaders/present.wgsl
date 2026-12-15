@@ -41,8 +41,8 @@ struct Present {
     saturation: f32,
     // Sharpening, 0 (none) to 1.
     sharpen: f32,
-    // The coverage buffer: pixels a row, and the picture's place in it (x and y, then width and
-    // height, 16 bits each).
+    // The coverage buffer (a word for each 2 by 2 pixels): words a row, and the picture's place in
+    // the render target (x and y, then width and height, in pixels, 16 bits each).
     cover_stride: u32,
     cover_origin: u32,
     cover_size: u32,
@@ -53,6 +53,13 @@ struct Present {
     patch1: vec2<u32>,
     // Patch 0's level for black and for white, then patch 1's.
     levels: vec4<f32>,
+    // The picture whose marks in the coverage buffer count (see `uber.wgsl`'s `hud_cover`).
+    cover_tag: u32,
+    // The peak as PQ says it.
+    peak_code: f32,
+    // How far around its own place in the render target (in pixels there) what a pixel shows was
+    // read from (see `cover_reach` in `renderer.rs`).
+    cover_reach: vec2<f32>,
 }
 
 var<immediate> present: Present;
@@ -60,8 +67,8 @@ var<immediate> present: Present;
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var interface_layer: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
-// How much of each render-target pixel the game's interface covers, 0 to 255 (see `uber.wgsl`'s
-// `fs_cover`).
+// How much of each render-target pixel the game's interface covers: the picture it was marked
+// for, and 0 to 255 (see `uber.wgsl`'s `hud_cover`).
 @group(0) @binding(3) var<storage, read> cover: array<u32>;
 
 struct Varyings {
@@ -178,8 +185,15 @@ fn interface_nits(signal: vec3<f32>) -> vec3<f32> {
     return pow(min(sane(signal), vec3<f32>(1.0)), vec3<f32>(GAMMA)) * present.paper;
 }
 
+// The interface's mark in one word of its coverage, 0 to 255: none if it is another picture's.
+fn cover_word(at: vec2<i32>) -> u32 {
+    let word = cover[min(u32(at.y) * present.cover_stride + u32(at.x), arrayLength(&cover) - 1u)];
+    return select(0u, word & 0xFFu, word >> 8u == present.cover_tag);
+}
+
 // How much of the picture at target pixel `p` the game's interface covers, 0 to 1: the most of
-// the four render-target pixels nearest, so that the interface's edges are never raised.
+// every render-target pixel what is shown there was read from, so that the interface's edges are
+// never raised. That is one pixel, unless the picture is scaled, sharpened, mixed or upscaled.
 fn cover_at(p: vec2<f32>) -> f32 {
     if ((present.mode & 0x1000u) != 0u) {
         return 1.0;
@@ -189,19 +203,20 @@ fn cover_at(p: vec2<f32>) -> f32 {
     }
     let origin = vec2<i32>(i32(present.cover_origin & 0xFFFFu), i32(present.cover_origin >> 16u));
     let size = vec2<i32>(i32(present.cover_size & 0xFFFFu), i32(present.cover_size >> 16u));
-    let at = vec2<f32>(origin) + (p - present.dst.xy) / (present.dst.zw - present.dst.xy) * vec2<f32>(size);
-    let base = vec2<i32>(floor(at - 0.5));
+    // Render-target pixels for each of the window's.
+    let scale = vec2<f32>(size) / (present.dst.zw - present.dst.xy);
+    let at = vec2<f32>(origin) + (p - present.dst.xy) * scale;
+    let reach = present.cover_reach;
     let last = origin + max(size, vec2<i32>(1)) - 1;
-    let count = arrayLength(&cover);
+    let from_word = clamp(vec2<i32>(floor(at - reach)), origin, last) >> vec2<u32>(1u);
+    let to_word = clamp(vec2<i32>(floor(at + reach)), origin, last) >> vec2<u32>(1u);
     var most = 0u;
-    for (var dy = 0; dy < 2; dy++) {
-        for (var dx = 0; dx < 2; dx++) {
-            let q = clamp(base + vec2<i32>(dx, dy), origin, last);
-            let i = min(u32(q.y) * present.cover_stride + u32(q.x), count - 1u);
-            most = max(most, cover[i]);
+    for (var y = from_word.y; y <= to_word.y; y++) {
+        for (var x = from_word.x; x <= to_word.x; x++) {
+            most = max(most, cover_word(vec2<i32>(x, y)));
         }
     }
-    return min(f32(most) / 255.0, 1.0);
+    return f32(most) / 255.0;
 }
 
 fn pq(nits: vec3<f32>) -> vec3<f32> {
@@ -270,8 +285,14 @@ fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
     } else {
         var nits = vec3<f32>(0.0);
         if (shown) {
+            // (Most of a picture is all world, or all interface: only what is shown is worked out.)
             let c = cover_at(p);
-            nits = mix(world_nits(signal), interface_nits(signal), c);
+            if (c < 1.0) {
+                nits = world_nits(signal);
+            }
+            if (c > 0.0) {
+                nits = mix(nits, interface_nits(signal), c);
+            }
             if ((present.mode & 0x2000u) != 0u) {
                 nits = mix(nits, vec3<f32>(present.paper, 0.0, present.paper), 0.6 * c);
             }
@@ -310,7 +331,7 @@ fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
     }
     // Nothing past the peak, not even by the dither (but a patch that is to be).
     if (kind == 1u && !patched) {
-        out = min(out, pq(vec3<f32>(present.peak)));
+        out = min(out, vec3<f32>(present.peak_code));
     }
     return vec4<f32>(out, 1.0);
 }
