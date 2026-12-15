@@ -555,14 +555,12 @@ impl Hardware for Machine {
     fn read(&self, addr: u32, size: u32) -> u32 {
         let phys = canonical(addr);
         let value = match phys {
-            // Frame buffer peeks (GXPeekARGB/GXPeekZ). The picture lives on the host GPU and is
-            // not read back: depth reads as the far plane (nothing in front), colour as black.
+            // Frame buffer peeks (GXPeekARGB/GXPeekZ): the pixel's column in bits 2 to 11 and its
+            // line in bits 12 to 21. The picture is drawn on the host GPU, which hands the pixel
+            // back a few frames later (see `sb4_gx::peek`).
             0x0800_0000..=0x08FF_FFFF => {
-                if phys & 0x0040_0000 != 0 {
-                    0x00FF_FFFF
-                } else {
-                    0xFF00_0000
-                }
+                let mut graphics = self.bus.graphics.lock().unwrap();
+                graphics.stream.peek(phys >> 2 & 0x3FF, phys >> 12 & 0x3FF, phys & 0x0040_0000 != 0)
             }
             0x0C00_0000..=0x0C00_007F => self.bus.graphics.lock().unwrap().cp_read(phys & 0x7F, size),
             0x0C00_1000..=0x0C00_10FF => self.bus.graphics.lock().unwrap().pe_read(phys & 0xFF, size),

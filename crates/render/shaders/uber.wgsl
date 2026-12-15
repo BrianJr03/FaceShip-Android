@@ -45,13 +45,13 @@ struct Blocks {
     // Motion vectors, for the upscalers that work over time (0: none, and the words after it
     // mean nothing): bit 0, they are wanted; bits 1-3, what this draw writes of them (see
     // `motion_out`). Then where the draw's matrices and transform registers as they were in the
-    // picture shown before start; this picture's shift of a part of a pixel, across and down,
-    // in render-target pixels; and half the viewport's width and height in them (f32 bits).
+    // picture shown before start; where this picture's shift of a part of a pixel starts, across
+    // and down, in render-target pixels; and half the viewport's width and height in them (f32
+    // bits).
     motion: u32,
     prev_matrices: u32,
     prev_xf: u32,
-    jitter_x: u32,
-    jitter_y: u32,
+    jitter: u32,
     view_x: u32,
     view_y: u32,
 }
@@ -77,9 +77,10 @@ var<immediate> pc: Blocks;
 @group(0) @binding(16) var smp7: sampler;
 // HDR: how much of the render target the game's interface covers (see `fs_cover`), a word for
 // each 2 by 2 pixels, a row of `pc.hdr_units >> 16` words at a time: the picture it was marked
-// for in the upper 24 bits (`pc.prev_matrices` in that pass, which has no motion vectors), 0 to
-// 255 in the lower 8. A mark of an earlier picture counts for nothing, so the buffer is never
-// emptied.
+// for in the upper 24 bits, 0 to 255 in the lower 8. A mark of an earlier picture counts for
+// nothing, so the buffer is never emptied. (In that pass, which has no motion vectors,
+// `pc.prev_matrices` is where the picture's number is among its words, and `pc.prev_xf` what is
+// added to it: the commands may be handed over again for another picture.)
 @group(0) @binding(17) var<storage, read_write> hud_cover: array<atomic<u32>>;
 
 fn word(i: u32) -> u32 {
@@ -695,7 +696,7 @@ fn clip_position(pos: vec3<f32>) -> vec4<f32> {
 // With motion vectors, this picture's jitter (a part of a render-target pixel) in clip space
 // over w.
 fn jitter_shift() -> vec2<f32> {
-    let jitter = vec2<f32>(bitcast<f32>(pc.jitter_x), bitcast<f32>(pc.jitter_y));
+    let jitter = vec2<f32>(float(pc.jitter), float(pc.jitter + 1u));
     let view = vec2<f32>(bitcast<f32>(pc.view_x), bitcast<f32>(pc.view_y));
     return jitter / max(abs(view), vec2<f32>(1e-6)) * sign(view);
 }
@@ -1478,6 +1479,9 @@ struct MotionOut {
 // The interface's mask goes up to 0.9, not 1: FSR's guide finds values near 1 rarely look good
 // and asks for about 0.9 at most (XeSS holds its own at 0.8; DLSS takes 1 as no history).
 const INTERFACE_REACTIVE: f32 = 0.9;
+// That of a solid surface that was not where its motion says (bit 4: it is new, or has jumped, as
+// Mario does in a spin): a little more, by which `moved.wgsl` tells it from the interface.
+const JUMPED_REACTIVE: f32 = 0.95;
 fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     var out: MotionOut;
     let mode = (pc.motion >> 1u) & 7u;
@@ -1488,7 +1492,7 @@ fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
     let a = clamp(alpha, 0.0, 1.0);
     if (mode == 1u) {
         out.motion = vec4<f32>(moved, 0.0, 1.0);
-        out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        out.reactive = vec4<f32>(select(0.0, JUMPED_REACTIVE, (pc.motion & 16u) != 0u), 0.0, 0.0, 1.0);
     } else if (mode == 2u) {
         out.motion = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -1570,7 +1574,7 @@ fn fs_cover(in: Varyings) -> @location(0) vec4<f32> {
         let at = vec2<u32>(in.position.xy) >> vec2<u32>(select(1u, 0u, (pc.hdr_units & 0x2000u) != 0u));
         let i = at.y * stride + at.x;
         if (at.x < stride && i < arrayLength(&hud_cover)) {
-            atomicMax(&hud_cover[i], pc.prev_matrices << 8u | v);
+            atomicMax(&hud_cover[i], (word(pc.prev_matrices) + pc.prev_xf) << 8u | v);
         }
     }
     return vec4<f32>(0.0);

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-fn vk_err(what: &str) -> impl Fn(vk::Result) -> String + '_ {
+pub(crate) fn vk_err(what: &str) -> impl Fn(vk::Result) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
@@ -571,6 +571,8 @@ pub struct Gpu {
     pub device_name: String,
     /// The graphics cards that could draw to the window, by name, the one in use among them.
     pub device_names: Vec<String>,
+    /// NVIDIA's card, by its maker's number.
+    pub nvidia: bool,
     /// What a pipeline cache saved by this device starts with: its vendor, device and cache identifiers.
     pub cache_id: [u8; 24],
 }
@@ -811,6 +813,7 @@ impl Gpu {
         let device_name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }.to_string_lossy().into_owned();
         let mut cache_id = [0u8; 24];
         cache_id[..4].copy_from_slice(&props.vendor_id.to_le_bytes());
+        let nvidia = props.vendor_id == 0x10DE;
         cache_id[4..8].copy_from_slice(&props.device_id.to_le_bytes());
         cache_id[8..].copy_from_slice(&props.pipeline_cache_uuid);
 
@@ -1023,6 +1026,7 @@ impl Gpu {
             kit_ready,
             device_name,
             device_names,
+            nvidia,
             cache_id,
         })
     }

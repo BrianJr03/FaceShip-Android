@@ -599,6 +599,61 @@ waits.
 - Pictures: with each upscaler, dumped every 600 frames through the title, the intro and into
   the level, all four look right. DLSS in the level is held by the card in both builds.
 
+### Fourth pass (15 December 2026)
+
+The question this time: which upscalers cost speed instead of gaining it. Measured on a Radeon RX
+7900 XT with its player's settings: the picture 3424×1346, 4× MSAA without an upscaler, 16×
+anisotropic filtering, the HD pack, uncapped, interpolation on, HDR off. The seconds counted are those in
+which no other copy of the game ran on the PC, two rounds of 17 for each number, taken in turns.
+
+Before → after, average frame rate (the slowest 1% in brackets):
+
+| Upscaler | Hub | Honeyhop Galaxy | Tall Trunk Galaxy |
+|---|---|---|---|
+| None | 777 → 797 (323 → 310) | 750 → 785 (236 → 257) | 621 → 648 (249 → 251) |
+| FSR, Quality | 175 → 1187 (82 → 372) | 169 → 1207 (82 → 320) | 169 → 1082 (81 → 337) |
+| FSR, Performance | 190 → 1422 (90 → 415) | 190 → 1447 (89 → 350) | 190 → 1379 (91 → 397) |
+| XeSS, Quality | not upscaling → 951 (303) | not upscaling → 956 (262) | not upscaling → 873 (270) |
+| XeSS, Performance | 467 → 1102 (274 → 318) | 460 → 1123 (215 → 281) | 451 → 1081 (243 → 303) |
+
+XeSS at Quality refused the picture's size before, and the small picture was shown stretched (about
+1050 a second). What was wrong with each upscaler, and what was done, is under *Upscalers, motion
+vectors and Reflex*: FSR ran as FSR 4, XeSS was asked for a size a pixel short, and both make one
+and a half pictures for each refresh of the screen now, with the last of them moved for those between.
+
+After, in Honeyhop Galaxy, one round: FSR at Native 804, Balanced 1245, Ultra Performance 1627; XeSS
+at Native 707, Balanced 1046, Ultra Performance 1221. With HDR: none 500 → 534, FSR at Quality
+152 → 980, XeSS at Quality 782. XeSS at Native is the one mode slower than no upscaler (by a
+tenth): it draws as many pixels and adds its own work, as anti-aliasing. DLSS was not run: no card here has it.
+
+- **Pictures between two game frames are recorded once** (`SceneKey`, `KeptScene` in `renderer.rs`).
+  Ten or more pictures are drawn between two of the game's frames by the same commands; only the
+  words of the blocks put between the frames are others. Recording them took the render thread
+  0.65 ms a picture, more than all else it does, and with an upscaler that was what held the frame
+  rate. The commands up to where the picture is shown have a command buffer of their own, which is
+  handed over again for the next picture drawn alike: the same game frame, blocks, buffers, and
+  `epoch`, which moves on with whatever else the commands are made from (pipelines, the render
+  target, settings, textures put in place of others). What differs from picture to picture belongs
+  in the words, not in push constants (the jitter went there), and what recording leaves behind
+  on the renderer has to be in `KeptScene` (with HDR, how far on the interface's marks are). The pictures are the same to the byte without an
+  upscaler (24 of 24 dumped), and the same on average with FSR. `SB4_KEEP_SCENES=0` records each
+  picture; `=dumps` keeps them for dumped frames too, to compare the two.
+- **A new game frame's draws are matched with the last one's on a thread of its own**
+  (`pairer.rs`), while the frame waits for its turn: it comes 4 ms before it as a rule, and 95% come
+  2 ms before. The matching takes 1 to 2 ms, which came between two pictures.
+- **A picture waits for its place with the card before it chooses the moment it shows**
+  (`Renderer::wait_for_place`), not after: with the recording gone the render thread ran further
+  ahead of the card, and pictures were as old as the queue was long. Without these two the
+  slowest 1% without an upscaler had gone from 233 to 219 (Honeyhop) and from 322 to 280 (hub).
+- Tried and left alone: a third frame in flight, 2 to 6% faster, for a picture more of delay.
+
+**Every mission was visited** for this pass, all 250 of the galaxies' and the eight world maps, with
+the player put at up to twelve places of each (`--stage`, `--place`), and the pictures looked
+through for faults; what looked wrong was drawn by Dolphin from a recording of the same frame
+(`SB4_RECORD`). All of those were the game's own (the magenta Mario of Starshine Beach, the dark box in
+HomeCenter, the triangles in Flipsville's sky) but one: the sun's glare shining through planets (see
+*Framebuffer reads by the CPU*). That one also had the pointer pick up Star Bits through the ground.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -705,7 +760,10 @@ the highlights setting says how much.
   by 2 pixels; the most of all draws stays (an atomic maximum, so their order does not matter). Each
   mark carries the number of the picture it is for, above its amount, so a newer picture's always
   wins and an older one's counts for nothing: the buffer is emptied only when it is made and when
-  the numbers run out. Each frame in flight has a buffer of its own, free once its slot is, so no
+  the numbers run out. The number is among the words written anew for each picture, beside its
+  jitter, not in the draws' push constants, which are kept for several pictures (`SceneKey`); those
+  have only how many times the marks so far were dropped (by a clear, or as a picture was shown),
+  and `KeptScene` how far on that was. Each frame in flight has a buffer of its own, free once its slot is, so no
   frame's marks wait for the one before to be shown. The HUD lays panes over the whole screen, all
   but clear, so a quad over all of its viewport, where that shows over at least half the picture
   (`is_pane`, worked out from its corners), is marked half as large, a pixel for each word, its
@@ -822,7 +880,7 @@ the highlights setting says how much.
 
 ## Upscalers, motion vectors and Reflex
 
-**Where it stands (2026-12-14):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
+**Where it stands (2026-12-15):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
 XeSS (SDK 3.0.2, its program reporting 2.0.2) and NVIDIA DLSS super resolution and DLAA
 (through NVIDIA Streamline 2.14.16) are bound and run on Vulkan, each from its kit, which
 `sb4 build` fetches; the Graphics page offers each where its kit was fetched (DLSS where an
@@ -842,14 +900,40 @@ the default picture is drawn as before.
   sample; MSAA is left off, the upscaler being the anti-aliasing. Not in a VR
   headset. What the game copies back from the framebuffer is of the smaller picture, as with a
   lower internal resolution.
+  The drawn size is the shown one over the ratio rounded up to whole pixels (`efb_scale`,
+  `whole`): XeSS refuses a picture a pixel short of it, and did at most window sizes (1141x449
+  for 1712x673), which left the picture only stretched.
+- **How often a kit runs** (`Upscale::plan`). A kit's work takes as long as the game's whole
+  picture: on a Radeon RX 7900 XT at 3424x1346, FSR 3.1 0.64 ms and XeSS 1.35 ms, where the game
+  takes 1.03 ms with 4x MSAA. Uncapped, pictures come several times as often as the screen shows
+  one, so a kit makes one and a half for each refresh of the screen, and a picture between two of
+  those is the last of them moved to where things are now, by the motion vectors it was drawn with
+  (`crates/render/src/moved.rs`, `shaders/moved.wgsl`): the movement of the nearest of the four drawn
+  pixels round a shown one, the last picture read there through a Catmull-Rom filter, and the colour
+  kept near those drawn now, so what has come into sight or changed is not a ghost. That takes
+  0.05 ms or less. Motion vectors are from the kit's last picture then, not from the last one shown
+  (`Renderer::upscaled_last`), for its own next picture too, and a picture between has no jitter.
+  Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
+  kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
+  picture go through it whatever the time. DLSS makes every picture: this has not been tried with it.
+- **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
+  another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
+  fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
+  `SB4_FSR=<start of a version>` asks for another, `SB4_FSR_SET=<key>=<value>,...` sets its settings).
+- **A window being dragged** has a new size each picture, and FSR takes 70 to 130 ms to be made for
+  one: the picture is stretched until a size has stayed for 150 ms (`Upscale::settled`).
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
   (8 to 72), added in the vertex shader as a shift in clip space, so every draw of the picture
-  has it, flat ones too.
+  has it, flat ones too. It is among the words written anew for each picture, not in the draws'
+  push constants, as those are kept for several pictures (see *Fourth pass*).
 - **Motion vectors** (`motion_out` in `uber.wgsl`; beside the colour, a second attachment
   `R16G16_SFLOAT`, motion in render-target pixels from here to where it was, and a third
   `R8_UNORM`, the mask). Per draw (`Renderer::draw`):
   - a solid draw in perspective writes its own motion: where its vertices are, against where
-    they were in the picture shown before (the same draw's matrices then); mask 0;
+    they were in the picture shown before (the same draw's matrices then); mask 0, but 0.95 for a
+    draw that is new or jumped between the two game frames (`DrawJobs::alone`; Mario in a spin
+    turns by more than is blended), as it was not where its motion says: told that it stood
+    still, the kits smeared it;
   - a solid flat draw (not of the picture itself) writes none; mask 0;
   - the interface, flat and blended over the scene with alpha (not drawn from a framebuffer
     copy), writes none and mask 1, as much as it covers. These draws blend with the shader's
@@ -858,7 +942,9 @@ the default picture is drawn as before.
     pass is;
   - anything else (blended in perspective, logic operations, the picture drawn back from a
     copy, an effect added on) leaves what is there, so it moves with what it lies on.
-  Both are cleared (no motion, full trust) as a frame begins and with each colour clear.
+  Both are cleared (no motion, full trust) as a frame begins and with each colour clear. What is
+  solid writes them without blending, and what leaves them alone has their writing masked off
+  (`motion_mode`, `MOTION_SOLID`, `MOTION_LEFT`, `MOTION_PASS`).
   The game draws its interface into the same picture as the scene, so it is upscaled with it
   (the mask tells the upscaler to take it as it is now), not drawn afterwards at the window's
   size as a PC game's would be.
@@ -942,7 +1028,8 @@ the default picture is drawn as before.
   upscaler starts its pictures over; `Renderer::set_upscale_quality`); a change of upscaler
   at the next start, as each kit is part of how the graphics card was set up (its device
   extensions, and Streamline's own swapchain functions), and the page says so. The quality
-  change has not been tried in a running game yet. The launcher offers a kit where it finds
+  change was tried in a running game through all five, with FSR and XeSS (15 December 2026). The
+  launcher offers a kit where it finds
   `hd/kits/<kit>/kit.txt` beside itself or in its checkout, as the game does.
 - **Development aids**: `SB4_UPSCALER=stretch` turns on a stand-in that only stretches the
   picture, to try everything above without a kit; `SB4_DUMP_MOTION` writes each dumped frame's
@@ -1037,8 +1124,10 @@ the default picture is drawn as before.
   are set: simulation and render submission around recording, present around
   `vkQueuePresentKHR` (after the half-rate hold). The F2 menu shows the row where the extension
   is there; the launcher, which cannot ask Vulkan, where an NVIDIA card is listed.
-- **What is left**: FSR 3 frame generation (above); the kits on AMD and Intel cards (only an
-  RTX 5090 has run them); play with each, beyond frame dumps. The DLSS programming guide is a
+- **What is left**: FSR 3 frame generation (above); the kits on Intel cards (an RTX 5090 has run
+  all three, a Radeon RX 7900 XT FSR and XeSS); DLSS with pictures between its own (above); play
+  with each, beyond frame dumps. FSR 3.1 widens the trailing edge of what moves by a pixel or two,
+  which XeSS does not; its settings change little there. The DLSS programming guide is a
   PDF and was not read itself: its bias is as NVIDIA's Streamline sample quotes it.
 
 ## HD texture pack
@@ -1774,6 +1863,7 @@ the scenario's star would; the level loads, its intro camera plays and Mario can
 Galaxy names are the folders of `StageData`, as `IslandFleetGalaxy` (Sky Station) or `YosshiHomeGalaxy` (Yoshi Star);
 it needs a save that has reached the Starship hub (the scenario need not be open in it); a galaxy
 that is not on the disc, or a scenario beyond the galaxy's own, is refused before the game starts;
+the world maps, `WorldMap01Galaxy` to `WorldMap08Galaxy`, are gone to as the game goes to them, without a select;
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
 level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
 (prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`
@@ -2124,8 +2214,16 @@ errors.
 - **Shutdown**: exit requests from any thread go to the window thread, which waits for the GPU
   and destroys every Vulkan object before the process ends. (Exiting while the window thread
   was inside the driver left processes that Windows could not finish terminating.)
-- **Framebuffer reads by the CPU** (physical 0x08000000–0x08FFFFFF, `GXPeekZ`/`GXPeekARGB`):
-  answered with far depth and transparent black; writes are ignored.
+- **Framebuffer reads by the CPU** (physical 0x08000000–0x08FFFFFF, `GXPeekZ`/`GXPeekARGB`;
+  `crates/gx/src/peek.rs`). The game reads its own picture as it is drawn, from three callbacks
+  the graphics processor's tokens call: the alpha of 17 points on the sun (how much of it is
+  hidden, which the lens flare goes by) and the depth under each star pointer (what it points at).
+  What is asked goes with the frame, at the token's place among its commands; the renderer reads
+  the pixels as it draws the frame the first time (a resolve of their area with MSAA) and hands
+  them back once the card has drawn it, so the game does not wait: it is given the answer to the
+  same question two or three frames ago, or far away and black where there is none. Before
+  (until 15 December 2026) the answer was always far away and opaque: a sun behind a planet shone
+  through it. `SB4_GX_CENSUS=1` prints the kinds of answers as they first come. Writes are ignored.
 
 ### Performance overlay
 
@@ -2175,8 +2273,6 @@ render thread's time a frame.
 - **Not seen in the game**: points, texture offsets on lines and points, emboss, a copy read
   another way than it was made, a gamma. They are checked on the test card and by unit tests,
   not against a picture from the game.
-- **CPU framebuffer reads** return constants, not the rendered image (used by the game to test
-  whether things like the sun are hidden behind geometry).
 - **HDR by eye**: HDR output is built and measured from dumped frames (see *HDR*), not yet
   seen on a screen. With HDR off the output is 8-bit SDR as before, and with Windows HDR on,
   Windows maps that into HDR itself (screenshots of the window come out grey).

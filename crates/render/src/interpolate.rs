@@ -257,6 +257,9 @@ struct DrawJobs {
     normals: Option<u32>,
     lights: Option<u32>,
     xf_regs: Option<u32>,
+    /// Not blended with a draw of the frame before: it is new, or jumped (a spin turns by more
+    /// than is blended), and what it looked like there says nothing about how it looks now.
+    alone: bool,
 }
 
 /// How a later frame's draws pair with the frame before's: work out once per pair of frames,
@@ -817,6 +820,7 @@ impl Pairing {
                         normals: job(Kind::Normals, ba.normals, bb.normals, 0),
                         lights: job(Kind::Lights, ba.lights, bb.lights, 0),
                         xf_regs: job(Kind::XfRegs, ba.xf_regs, bb.xf_regs, 0),
+                        alone: false,
                     };
                     continue;
                 }
@@ -824,6 +828,7 @@ impl Pairing {
             } else {
                 pairing.unmatched += 1;
             }
+            pairing.draws[j].alone = true;
             // On its own: still in the world, so it moves as the camera does, or as its group. Its
             // normals and lights stay together as the later frame has them.
             let motion = goes_with.get(&j).unwrap_or(&motion);
@@ -988,10 +993,17 @@ pub struct Between<'a> {
 }
 
 impl Between<'_> {
-    /// For motion vectors: each command's blocks in the picture shown before, into `out`.
+    /// For motion vectors: each command's blocks in the picture shown before, into `out`. Where
+    /// that was of the frame before, a draw that is on its own was not where its blocks say (it
+    /// is drawn at its new place from the first picture on): [`Blocks::motion`] is 1 for it.
     pub fn shown_blocks(&self, out: &mut Vec<Blocks>) {
         let skip = if self.t.is_some() { self.pairing.words() } else { 0 };
         self.pairing.blocks_after(self.current, skip, out);
+        if self.shown.is_some_and(|shown| shown <= 0.0) {
+            for (blocks, draw) in out.iter_mut().zip(&self.pairing.draws) {
+                blocks.motion = u32::from(draw.alone);
+            }
+        }
     }
 }
 
@@ -1008,6 +1020,10 @@ impl crate::renderer::Blend for Between<'_> {
         if let Some(t) = self.shown {
             self.pairing.fill_for_motion(self.before, self.current, t, shown);
         }
+    }
+
+    fn layout(&self) -> u32 {
+        u32::from(self.t.is_some()) | u32::from(self.shown.is_some()) << 1 | u32::from(self.shown.is_some_and(|shown| shown <= 0.0)) << 2
     }
 
     fn blocks(&self) -> &[Blocks] {

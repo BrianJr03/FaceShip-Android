@@ -17,8 +17,9 @@
 //! comes, and the last one is drawn again each time the menu's screen changes.
 
 use crate::hold::{FastScript, Hold, fast_forward_held};
-use crate::interpolate::{Between, Pairing};
+use crate::interpolate::{Between, Motion, Pairing};
 use crate::overlay::Overlay;
+use crate::pairer::Pairer;
 use crate::renderer::Renderer;
 use crate::vr::Vr;
 use crate::settings_menu::{Effect, LookFiles, Pointer, Running, Script, SettingsMenu, Shape, World, frame_interval};
@@ -30,7 +31,7 @@ use sb4_look::settings::Tab;
 use sb4_settings::{DisplaySettings, Settings, SettingsError, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -752,9 +753,11 @@ struct Pace {
     /// The least time between two frames drawn between the game's own (the frame-rate cap).
     min_interval: Option<Duration>,
     /// The game frame before the one being shown, the one being shown, and how their draws pair.
-    before: Option<Frame>,
-    current: Option<Frame>,
+    before: Option<Arc<Frame>>,
+    current: Option<Arc<Frame>>,
     pairing: Option<Pairing>,
+    /// Matches the draws of a frame that waits for its turn with those of `current`.
+    pairer: Pairer,
     /// When drawing towards `current` started, and the time between it and the frame before
     /// (the console's, or a running average), in seconds.
     arrived: Instant,
@@ -763,7 +766,7 @@ struct Pace {
     current_due: Option<Instant>,
     /// A game frame that came before its time to start (see [`Pace::start_time`]): the frame,
     /// that time and when it came.
-    held: Option<(Frame, Instant, Instant)>,
+    held: Option<(Arc<Frame>, Instant, Instant)>,
     /// How long before the console would show them the latest game frames came, in seconds
     /// (negative: after).
     leads: VecDeque<f64>,
@@ -791,17 +794,23 @@ struct Pace {
     /// The last game frame, when it is not `current` (drawn as it came, not blended) and came
     /// whole: kept to draw again under the settings menu while the game is held still. A frame
     /// cut in parts is not kept: its parts cannot be drawn again as they were the first time.
-    whole: Option<Frame>,
+    whole: Option<Arc<Frame>>,
     /// Motion vectors for an upscaler (see [`Renderer::set_motion`]): where between `before` and
     /// `current` the picture shown last was (0: `before` itself, below 0: further back, as
     /// game frames come on); without drawing between game frames, the game frame shown last;
     /// and the blocks of the picture shown before the one being drawn.
     shown_at: Option<f32>,
-    shown_frame: Option<Frame>,
+    shown_frame: Option<Arc<Frame>>,
     /// `shown_frame` came whole and was drawn as it came: it is the one drawn again under the
     /// settings menu, `whole` being empty then (see [`App::draw_again`]).
     shown_whole: bool,
     motion_blocks: Vec<Blocks>,
+}
+
+/// How the camera moved between the two game frames `pairing` is of, which carries over to the next
+/// for things with no partner there.
+fn camera_before(pairing: &Option<Pairing>) -> Option<Motion> {
+    pairing.as_ref().filter(|p| !p.cut).and_then(|p| p.camera)
 }
 
 /// The draws' register blocks of `current` as the game made them.
@@ -834,6 +843,7 @@ impl Pace {
             before: None,
             current: None,
             pairing: None,
+            pairer: Pairer::default(),
             arrived: Instant::now(),
             period: GAME_PERIOD,
             current_due: None,
@@ -860,7 +870,7 @@ impl Pace {
     /// settings menu if it came whole, and with an upscaler (`for_motion`), as the picture
     /// before the next one, for its motion. One frame cannot be kept twice: for motion it is
     /// kept in `shown_frame` alone, and drawn again from there.
-    fn keep_drawn(&mut self, frame: Frame, whole: bool, for_motion: bool) {
+    fn keep_drawn(&mut self, frame: Arc<Frame>, whole: bool, for_motion: bool) {
         if for_motion {
             self.whole = None;
             self.shown_whole = whole;
@@ -911,6 +921,10 @@ impl Pace {
 /// The time between game frames is taken to be within these, in seconds.
 const MIN_PERIOD: f64 = 1.0 / 120.0;
 const MAX_PERIOD: f64 = 1.0 / 20.0;
+
+/// How often a graphics device lost as the game starts is asked for again, and what Vulkan says then.
+const DEVICE_TRIES: usize = 4;
+const DEVICE_LOST: &str = "device has been lost";
 
 /// With vsync, frames are capped this much above the refresh rate.
 const VSYNC_MARGIN: f64 = 1.02;
@@ -1037,7 +1051,7 @@ impl App {
                     Ok(frame) => {
                         let received = Instant::now();
                         let start = self.pace.start_time(&frame, received);
-                        (frame, start, received)
+                        (Arc::new(frame), start, received)
                     }
                     Err(_) => break,
                 },
@@ -1049,7 +1063,11 @@ impl App {
             let modal = MODAL.with(|m| m.get());
             let minimised = unsafe { IsIconic(self.hwnd) } != 0;
             if pace.interpolate && !pace.fast && pace.current.is_some() && !pace.split && !modal && !minimised && shows(&frame) && start > Instant::now() {
-                self.pace.held = Some((frame, start, received));
+                let pace = &mut self.pace;
+                if let Some(current) = &pace.current {
+                    pace.pairer.ask(current, &frame, camera_before(&pace.pairing));
+                }
+                pace.held = Some((frame, start, received));
                 break;
             }
             // The frame before is drawn as the game made it before the next, shown or not: the
@@ -1106,14 +1124,14 @@ impl App {
                 }
             }
             pace.current_due = frame.due;
-            // The camera's movement carries over from the pairing before, for things with no partner.
-            let camera = pace.pairing.take().filter(|p| !p.cut).and_then(|p| p.camera);
+            let camera = camera_before(&pace.pairing.take());
             // The picture shown last is a game frame further back now.
             pace.shown_at = pace.shown_at.map(|t| t - 1.0);
             pace.shown_frame = None;
             pace.shown_whole = false;
             let pairing = Instant::now();
-            pace.pairing = pace.before.as_ref().map(|before| Pairing::new(before, &frame, camera.as_ref()));
+            // (Made while the frame waited for its turn, if it had to.)
+            pace.pairing = pace.before.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
             self.renderer.log_arrival(&frame, received, pairing.elapsed());
             let pace = &mut self.pace;
             pace.current = Some(frame);
@@ -1141,6 +1159,10 @@ impl App {
     /// Draws the game frame being shown, as far towards it from the one before as the time
     /// says, and shows it if `show`; if not, it is drawn as it is (only so that it is drawn).
     fn draw_current(&mut self, show: bool) {
+        // The picture shows the moment it can be begun, not the one it began to wait at.
+        if show {
+            self.renderer.wait_for_place();
+        }
         self.draw_current_at(show, Instant::now());
     }
 
@@ -1171,8 +1193,9 @@ impl App {
         // A fixed share draws the frame once.
         pace.settled = pace.fixed.is_some();
         pace.exact = t >= 1.0;
-        // Motion vectors for an upscaler: from the picture shown last.
+        // Motion vectors for an upscaler: from the picture it made last.
         let moving = self.renderer.wants_motion();
+        self.renderer.allow_between();
         let shown_at = pace.shown_at;
         let result = if t < 1.0 {
             let (Some(before), Some(pairing)) = (&pace.before, &pace.pairing) else { return };
@@ -1203,8 +1226,11 @@ impl App {
             pace.settled = true;
             self.renderer.render(current)
         };
-        // (Only once a picture is shown: an early return above draws none.)
-        pace.shown_at = Some(t);
+        // (Only once a picture is shown: an early return above draws none. With an upscaler, one
+        // it made: the pictures between are made from that, and so is its own next one.)
+        if self.renderer.upscaled_last() {
+            pace.shown_at = Some(t);
+        }
         if let Err(e) = result {
             self.fail(format!("rendering: {e}"));
         }
@@ -1219,10 +1245,21 @@ impl App {
                 let (Some(current), Some(before), Some(pairing)) = (pace.current.as_ref(), &pace.before, &pace.pairing) else { return };
                 self.renderer.dump_as = Some(format!("-{step:.2}"));
                 let t = if pairing.cut { 1.0 } else { step.clamp(0.0, 1.0) };
-                if let Err(e) = self.renderer.render_blended(current, Some(&Between { pairing, before, current, t: Some(t), shown: None }), true) {
+                let mut between = Between { pairing, before, current, t: Some(t), shown: None };
+                // (With an upscaler, each from the one before, as when they are shown.)
+                if moving {
+                    let reset = motion_from(&mut between, pace.shown_at, &mut pace.motion_blocks);
+                    self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
+                }
+                self.renderer.allow_between();
+                let result = self.renderer.render_blended(current, Some(&between), true);
+                self.renderer.dump_as = None;
+                if self.renderer.upscaled_last() {
+                    self.pace.shown_at = Some(t);
+                }
+                if let Err(e) = result {
                     self.fail(format!("rendering: {e}"));
                 }
-                self.renderer.dump_as = None;
             }
         }
     }
@@ -1264,7 +1301,7 @@ impl App {
     /// Draws a game frame as it came (not blended between two), shown or not, and keeps it (see
     /// [`Pace::keep_drawn`]). With an upscaler, a shown one is given where its draws were in
     /// the game frame shown before.
-    fn draw_as_it_came(&mut self, frame: Frame, whole: bool, show: bool) {
+    fn draw_as_it_came(&mut self, frame: Arc<Frame>, whole: bool, show: bool) {
         let moving = show && shows(&frame) && self.renderer.wants_motion();
         if moving {
             let pace = &mut self.pace;
@@ -1355,11 +1392,13 @@ impl App {
                 return Some(Duration::ZERO);
             }
             // Nothing new from the game (it is held still, or loading): its last frame again
-            // when the settings menu's screen has changed.
-            if self.menu.stale && self.pace.has_picture() {
+            // when the settings menu's screen has changed, and until an upscaler has taken up a
+            // window's new size.
+            if (self.menu.stale || self.renderer.upscaler_waits()) && self.pace.has_picture() {
                 if let Some(wait) = self.due() {
                     return Some(turn.map_or(wait, |turn| wait.min(turn)));
                 }
+                self.renderer.upscaler_tried_again();
                 self.draw_again();
                 self.update_title();
                 return Some(turn.unwrap_or(MENU_POLL).min(MENU_POLL));
@@ -2053,6 +2092,22 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
             Renderer::new(surface as isize, instance as isize, size, options.validation, settings.clone(), overlay, host)
         };
+        // The graphics driver may lose its device just as the game starts (a driver being replaced or
+        // set up again, or other programs coming and going on the card): a new one is asked for
+        // before the game gives up.
+        let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
+            let mut made = new_renderer(host);
+            for _ in 0..DEVICE_TRIES {
+                let Err(e) = &made else { break };
+                if !e.contains(DEVICE_LOST) {
+                    break;
+                }
+                eprintln!("[render] {e}: trying again");
+                std::thread::sleep(Duration::from_millis(500));
+                made = new_renderer(host);
+            }
+            made
+        };
         let mut renderer = match xr.as_ref().map(|x| new_renderer(Some(x as &dyn crate::gpu::VulkanHost))) {
             Some(Ok(renderer)) => renderer,
             Some(Err(e)) => {
@@ -2250,18 +2305,18 @@ mod tests {
         let mut pace = Pace::new(false, None, None);
         assert!(!pace.has_picture());
         // Without an upscaler: kept as `whole`.
-        pace.keep_drawn(Frame::default(), true, false);
+        pace.keep_drawn(Arc::default(), true, false);
         assert!(pace.has_picture() && pace.whole.is_some() && !pace.shown_whole);
         // With one: kept for the next frame's motion, and drawn again from there.
-        pace.keep_drawn(Frame::default(), true, true);
+        pace.keep_drawn(Arc::default(), true, true);
         assert!(pace.has_picture() && pace.whole.is_none() && pace.shown_whole && pace.shown_frame.is_some());
         // Fast-forwarded, one drawn and not shown goes back to `whole`; the upscaler keeps the
         // one shown before for the next one's motion.
-        pace.keep_drawn(Frame::default(), true, false);
+        pace.keep_drawn(Arc::default(), true, false);
         assert!(pace.has_picture() && pace.whole.is_some() && !pace.shown_whole && pace.shown_frame.is_some());
         // A frame cut in parts is not kept to draw again, either way.
         for for_motion in [false, true] {
-            pace.keep_drawn(Frame::default(), false, for_motion);
+            pace.keep_drawn(Arc::default(), false, for_motion);
             assert!(!pace.has_picture(), "for motion: {for_motion}");
         }
     }
