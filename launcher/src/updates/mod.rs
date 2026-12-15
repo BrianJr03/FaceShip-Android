@@ -685,9 +685,11 @@ mod tests {
         let mut now = 0.0;
         state.tick_updates(now, true, false);
         assert!(matches!(state.updates.status, Status::Checking));
-        // Changed while the check is under way.
+        // Changed while the check is under way. (Two checks, each a few runs of git: given a
+        // minute, as a busy PC takes its time over them.)
         state.settings.updates.follow = Follow::Nightly;
-        for _ in 0..2000 {
+        let waiting = std::time::Instant::now();
+        while waiting.elapsed() < Duration::from_secs(60) {
             now += 0.05;
             state.tick_updates(now, true, false);
             if matches!(state.updates.status, Status::Checked(_)) {

@@ -999,16 +999,29 @@ mod tests {
         std::fs::create_dir_all(f.root.join("settings")).unwrap();
         let program = f.root.join("sb4-game.exe");
         std::fs::write(&program, "old game").unwrap();
-        // The build: a program that takes a moment, during which the game is started.
-        let mut build = fake_build(&f.root, "slow", 0, None);
-        (build.program, build.args) = if cfg!(windows) { ("ping".into(), vec!["-n".into(), "4".into(), "127.0.0.1".into()]) } else { ("sleep".into(), vec!["3".into()]) };
+        // The build: a program that says it has begun and takes a moment, during which the game
+        // is started. (Not after a time: the steps before the build can take any while.)
+        let begun = f.root.join("build-begun");
+        let script = f.root.join(if cfg!(windows) { "slow.cmd" } else { "slow.sh" });
+        let body = if cfg!(windows) {
+            format!("@echo off\r\necho begun> \"{}\"\r\nping -n 4 127.0.0.1 > nul\r\n", begun.display())
+        } else {
+            format!("echo begun > '{}'\nsleep 3\n", begun.display())
+        };
+        std::fs::write(&script, body).unwrap();
+        let mut build = fake_build(&f.root, "unused", 0, None);
+        (build.program, build.args) = if cfg!(windows) { (script.into(), Vec::new()) } else { ("sh".into(), vec![script.into()]) };
         let mut plan = plan(&f, build, vec![program.clone()]);
         plan.game = program.clone();
         plan.in_use = |path| path.with_extension("playing").exists();
         plan.running = |path| path.with_extension("playing").exists();
         let start = program.with_extension("playing");
         let starts = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
+            let waited = std::time::Instant::now();
+            while !begun.exists() && waited.elapsed() < Duration::from_secs(120) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(500));
             std::fs::write(start, "").unwrap();
         });
         run_update(&plan, &mut |_| {}).unwrap();
