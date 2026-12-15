@@ -484,6 +484,12 @@ impl Upscale {
         !matches!(self.backend, Backend::Stretch) && !self.failed && self.waits
     }
 
+    /// The picture is drawn again for [`Upscale::waits`]: if it does not come as far as the
+    /// upscaler (the display went away, the window has no size now), nothing waits any more.
+    pub(crate) fn tried_again(&mut self) {
+        self.waits = false;
+    }
+
     /// Whether a kit not made for `sizes` is to be made for them now. While a window is dragged
     /// to another size, every picture has a size of its own, and making a kit's upscaler takes
     /// as long as many pictures: they are stretched until a size has stayed for a moment.

@@ -2988,6 +2988,14 @@ impl Renderer {
         self.upscale.as_ref().is_some_and(Upscale::waits)
     }
 
+    /// The picture is about to be drawn again for [`Renderer::upscaler_waits`], which is so again
+    /// after it only if the upscaler still waits.
+    pub fn upscaler_tried_again(&mut self) {
+        if let Some(upscale) = &mut self.upscale {
+            upscale.tried_again();
+        }
+    }
+
     /// The picture shown last is the one the next one's motion is from: it went through the
     /// upscaler, or there is none.
     pub fn upscaled_last(&self) -> bool {

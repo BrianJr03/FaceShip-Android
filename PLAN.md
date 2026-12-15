@@ -811,7 +811,7 @@ the default picture is drawn as before.
   `R16G16_SFLOAT`, motion in render-target pixels from here to where it was, and a third
   `R8_UNORM`, the mask). Per draw (`Renderer::draw`):
   - a solid draw in perspective writes its own motion: where its vertices are, against where
-    they were in the picture shown before (the same draw's matrices then); mask 0, but 0.9 for a
+    they were in the picture shown before (the same draw's matrices then); mask 0, but 0.95 for a
     draw that is new or jumped between the two game frames (`DrawJobs::alone`; Mario in a spin
     turns by more than is blended), as it was not where its motion says: told that it stood
     still, the kits smeared it;

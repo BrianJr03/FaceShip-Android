@@ -1340,6 +1340,7 @@ impl App {
                 if let Some(wait) = self.due() {
                     return Some(turn.map_or(wait, |turn| wait.min(turn)));
                 }
+                self.renderer.upscaler_tried_again();
                 self.draw_again();
                 self.update_title();
                 return Some(turn.unwrap_or(MENU_POLL).min(MENU_POLL));
