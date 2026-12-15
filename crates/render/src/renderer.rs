@@ -443,7 +443,9 @@ struct KeptScene {
     upto: usize,
     draws: u32,
     triangles: u64,
+    /// The camera, and where in the words it is, to be worked out from each picture's own.
     camera: Option<Camera>,
+    camera_at: Option<u32>,
     copied: FastSet<u64>,
 }
 
@@ -1023,6 +1025,7 @@ pub struct Renderer {
     resolved_since: [Option<vk::Rect2D>; 2],
     motion_reset: bool,
     camera: Option<Camera>,
+    camera_at: Option<u32>,
     /// The projection words `camera` was last worked out from in this frame.
     camera_words: Option<(u32, u32, u32)>,
     /// The upscaler's values every draw of a picture takes alike (see `refresh_upscale_now`).
@@ -1568,6 +1571,20 @@ fn draws_over(blend: u32) -> bool {
     blend & 1 != 0 && blend >> 11 & 1 == 0 && blend >> 8 & 7 == 4 && blend >> 5 & 7 == 5
 }
 
+/// The camera of the projection in the transform registers at word `at`: the frame's own, or
+/// among the blended ones that follow them.
+fn camera_of(consts: &[u32], blended: Option<&dyn Blend>, at: u32) -> Option<Camera> {
+    let word = |register: usize| {
+        let i = at as usize + register;
+        let bits = match i.checked_sub(consts.len()) {
+            None => consts.get(i).copied(),
+            Some(i) => blended.and_then(|b| b.word(i)),
+        };
+        bits.map(f32::from_bits)
+    };
+    Camera::from_projection(word(0x22)?, word(0x24)?, word(0x25)?)
+}
+
 /// What a draw writes of motion (see `motion_out` in the shader): 1, a solid surface of the scene,
 /// its own movement; 2, a solid flat picture, none; 3, the interface, drawn flat over the scene
 /// with alpha, none and little trust in the pictures before, as much as it covers; 0, the rest,
@@ -1881,6 +1898,7 @@ impl Renderer {
             resolved_since: [None; 2],
             motion_reset: true,
             camera: None,
+            camera_at: None,
             camera_words: None,
             upscale_now: UpscaleNow::default(),
             between_allowed: false,
@@ -2577,6 +2595,11 @@ impl Renderer {
                 self.ensure_staging(f, (textures + geometry) as u64)?;
             }
         }
+        if !frame.uploads.is_empty() || !hd_now.is_empty() {
+            // (A frame of the theater room's may put the game's larger copies in place, between two
+            // pictures of one of the game's frames.)
+            self.epoch += 1;
+        }
         if frame.uploads.is_empty() && hd_now.is_empty() {
             return Ok(0);
         }
@@ -2959,6 +2982,12 @@ impl Renderer {
         self.between_allowed = true;
     }
 
+    /// An upscaler waits for the window to keep its size (see `Upscale::settled`): the picture is to
+    /// be drawn again, also where nothing in it has changed.
+    pub fn upscaler_waits(&self) -> bool {
+        self.upscale.as_ref().is_some_and(Upscale::waits)
+    }
+
     /// The picture shown last is the one the next one's motion is from: it went through the
     /// upscaler, or there is none.
     pub fn upscaled_last(&self) -> bool {
@@ -3127,6 +3156,9 @@ impl Renderer {
                     self.room_pack = pack.clone();
                 }
                 None => {}
+            }
+            if !frame.evictions.is_empty() || !frame.geometry_evictions.is_empty() {
+                self.epoch += 1;
             }
             for id in &frame.evictions {
                 for image in [self.textures.remove(id), self.spares.remove(id)].into_iter().flatten() {
@@ -3382,7 +3414,7 @@ impl Renderer {
             let color = vk::ImageAspectFlags::COLOR;
             barriers(&d, cmd, &[(motion.motion.image, color, from, Self::efb_attachment()), (motion.reactive.image, color, from, Self::efb_attachment())]);
         }
-        self.camera = None;
+        (self.camera, self.camera_at) = (None, None);
         self.camera_words = None;
         self.resolved_since = [None; 2];
         // Whether the render target is being drawn on (a render pass is open).
@@ -3390,7 +3422,7 @@ impl Renderer {
         let mut from = 0;
         if again && let Some(kept) = &self.frames[f].kept {
             (from, draws, triangles) = (kept.upto, kept.draws, kept.triangles);
-            self.camera = kept.camera;
+            self.camera = kept.camera_at.and_then(|at| camera_of(&frame.consts, blended, at)).or(kept.camera);
             self.copied_in_pass.extend(&kept.copied);
             if let Some(log) = self.log.as_mut() {
                 log.now.draws += draws;
@@ -3412,7 +3444,7 @@ impl Renderer {
                 (cmd, open, bound) = (whole, false, Bound::default());
                 // (Not if something it is made from changed as it was recorded.)
                 if key.epoch == self.epoch {
-                    self.frames[f].kept = Some(KeptScene { key, upto: i, draws, triangles, camera: self.camera, copied: self.copied_in_pass.clone() });
+                    self.frames[f].kept = Some(KeptScene { key, upto: i, draws, triangles, camera: self.camera, camera_at: self.camera_at, copied: self.copied_in_pass.clone() });
                 }
             }
             if !shows && !open {
@@ -5071,7 +5103,9 @@ impl Renderer {
                     && self.camera_words != Some((p2, p4, p5))
                 {
                     self.camera_words = Some((p2, p4, p5));
-                    self.camera = Camera::from_projection(f32::from_bits(p2), f32::from_bits(p4), f32::from_bits(p5)).or(self.camera);
+                    if let Some(camera) = Camera::from_projection(f32::from_bits(p2), f32::from_bits(p4), f32::from_bits(p5)) {
+                        (self.camera, self.camera_at) = (Some(camera), Some(blocks.xf_regs));
+                    }
                 }
             }
             // A flat draw of a copy of the picture (a glow, a blur) is not shifted again: the copy

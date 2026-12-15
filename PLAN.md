@@ -761,7 +761,7 @@ against, because it brightens white paper, clouds and the HUD's lettering as muc
 
 ## Upscalers, motion vectors and Reflex
 
-**Where it stands (2026-12-14):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
+**Where it stands (2026-12-15):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
 XeSS (SDK 3.0.2, its program reporting 2.0.2) and NVIDIA DLSS super resolution and DLAA
 (through NVIDIA Streamline 2.14.16) are bound and run on Vulkan, each from its kit, which
 `sb4 build` fetches; the Graphics page offers each where its kit was fetched (DLSS where an
@@ -781,14 +781,40 @@ the default picture is drawn as before.
   sample; MSAA is left off, the upscaler being the anti-aliasing. Not in a VR
   headset. What the game copies back from the framebuffer is of the smaller picture, as with a
   lower internal resolution.
+  The drawn size is the shown one over the ratio rounded up to whole pixels (`efb_scale`,
+  `whole`): XeSS refuses a picture a pixel short of it, and did at most window sizes (1141x449
+  for 1712x673), which left the picture only stretched.
+- **How often a kit runs** (`Upscale::plan`). A kit's work takes as long as the game's whole
+  picture: on a Radeon RX 7900 XT at 3424x1346, FSR 3.1 0.64 ms and XeSS 1.35 ms, where the game
+  takes 1.03 ms with 4x MSAA. Uncapped, pictures come several times as often as the screen shows
+  one, so a kit makes one and a half for each refresh of the screen, and a picture between two of
+  those is the last of them moved to where things are now, by the motion vectors it was drawn with
+  (`crates/render/src/moved.rs`, `shaders/moved.wgsl`): the movement of the nearest of the four drawn
+  pixels round a shown one, the last picture read there through a Catmull-Rom filter, and the colour
+  kept near those drawn now, so what has come into sight or changed is not a ghost. That takes
+  0.05 ms or less. Motion vectors are from the kit's last picture then, not from the last one shown
+  (`Renderer::upscaled_last`), for its own next picture too, and a picture between has no jitter.
+  Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
+  kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
+  picture go through it whatever the time. DLSS makes every picture: this has not been tried with it.
+- **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
+  another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
+  fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
+  `SB4_FSR=<start of a version>` asks for another, `SB4_FSR_SET=<key>=<value>,...` sets its settings).
+- **A window being dragged** has a new size each picture, and FSR takes 70 to 130 ms to be made for
+  one: the picture is stretched until a size has stayed for 150 ms (`Upscale::settled`).
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
   (8 to 72), added in the vertex shader as a shift in clip space, so every draw of the picture
-  has it, flat ones too.
+  has it, flat ones too. It is among the words written anew for each picture, not in the draws'
+  push constants, as those are kept for several pictures (see *Fourth pass*).
 - **Motion vectors** (`motion_out` in `uber.wgsl`; beside the colour, a second attachment
   `R16G16_SFLOAT`, motion in render-target pixels from here to where it was, and a third
   `R8_UNORM`, the mask). Per draw (`Renderer::draw`):
   - a solid draw in perspective writes its own motion: where its vertices are, against where
-    they were in the picture shown before (the same draw's matrices then); mask 0;
+    they were in the picture shown before (the same draw's matrices then); mask 0, but 0.9 for a
+    draw that is new or jumped between the two game frames (`DrawJobs::alone`; Mario in a spin
+    turns by more than is blended), as it was not where its motion says: told that it stood
+    still, the kits smeared it;
   - a solid flat draw (not of the picture itself) writes none; mask 0;
   - the interface, flat and blended over the scene with alpha (not drawn from a framebuffer
     copy), writes none and mask 1, as much as it covers. These draws blend with the shader's
@@ -797,7 +823,9 @@ the default picture is drawn as before.
     pass is;
   - anything else (blended in perspective, logic operations, the picture drawn back from a
     copy, an effect added on) leaves what is there, so it moves with what it lies on.
-  Both are cleared (no motion, full trust) as a frame begins and with each colour clear.
+  Both are cleared (no motion, full trust) as a frame begins and with each colour clear. What is
+  solid writes them without blending, and what leaves them alone has their writing masked off
+  (`motion_mode`, `MOTION_SOLID`, `MOTION_LEFT`, `MOTION_PASS`).
   The game draws its interface into the same picture as the scene, so it is upscaled with it
   (the mask tells the upscaler to take it as it is now), not drawn afterwards at the window's
   size as a PC game's would be.
@@ -881,7 +909,8 @@ the default picture is drawn as before.
   upscaler starts its pictures over; `Renderer::set_upscale_quality`); a change of upscaler
   at the next start, as each kit is part of how the graphics card was set up (its device
   extensions, and Streamline's own swapchain functions), and the page says so. The quality
-  change has not been tried in a running game yet. The launcher offers a kit where it finds
+  change was tried in a running game through all five, with FSR and XeSS (15 December 2026). The
+  launcher offers a kit where it finds
   `hd/kits/<kit>/kit.txt` beside itself or in its checkout, as the game does.
 - **Development aids**: `SB4_UPSCALER=stretch` turns on a stand-in that only stretches the
   picture, to try everything above without a kit; `SB4_DUMP_MOTION` writes each dumped frame's
@@ -976,8 +1005,10 @@ the default picture is drawn as before.
   are set: simulation and render submission around recording, present around
   `vkQueuePresentKHR` (after the half-rate hold). The F2 menu shows the row where the extension
   is there; the launcher, which cannot ask Vulkan, where an NVIDIA card is listed.
-- **What is left**: FSR 3 frame generation (above); the kits on AMD and Intel cards (only an
-  RTX 5090 has run them); play with each, beyond frame dumps. The DLSS programming guide is a
+- **What is left**: FSR 3 frame generation (above); the kits on Intel cards (an RTX 5090 has run
+  all three, a Radeon RX 7900 XT FSR and XeSS); DLSS with pictures between its own (above); play
+  with each, beyond frame dumps. FSR 3.1 widens the trailing edge of what moves by a pixel or two,
+  which XeSS does not; its settings change little there. The DLSS programming guide is a
   PDF and was not read itself: its bias is as NVIDIA's Streamline sample quotes it.
 
 ## HD texture pack
@@ -2063,8 +2094,16 @@ errors.
 - **Shutdown**: exit requests from any thread go to the window thread, which waits for the GPU
   and destroys every Vulkan object before the process ends. (Exiting while the window thread
   was inside the driver left processes that Windows could not finish terminating.)
-- **Framebuffer reads by the CPU** (physical 0x08000000–0x08FFFFFF, `GXPeekZ`/`GXPeekARGB`):
-  answered with far depth and transparent black; writes are ignored.
+- **Framebuffer reads by the CPU** (physical 0x08000000–0x08FFFFFF, `GXPeekZ`/`GXPeekARGB`;
+  `crates/gx/src/peek.rs`). The game reads its own picture as it is drawn, from three callbacks
+  the graphics processor's tokens call: the alpha of 17 points on the sun (how much of it is
+  hidden, which the lens flare goes by) and the depth under each star pointer (what it points at).
+  What is asked goes with the frame, at the token's place among its commands; the renderer reads
+  the pixels as it draws the frame the first time (a resolve of their area with MSAA) and hands
+  them back once the card has drawn it, so the game does not wait: it is given the answer to the
+  same question two or three frames ago, or far away and black where there is none. Before
+  (until 15 December 2026) the answer was always far away and opaque: a sun behind a planet shone
+  through it. `SB4_GX_CENSUS=1` prints the kinds of answers as they first come. Writes are ignored.
 
 ### Performance overlay
 
@@ -2114,8 +2153,6 @@ render thread's time a frame.
 - **Not seen in the game**: points, texture offsets on lines and points, emboss, a copy read
   another way than it was made, a gamma. They are checked on the test card and by unit tests,
   not against a picture from the game.
-- **CPU framebuffer reads** return constants, not the rendered image (used by the game to test
-  whether things like the sun are hidden behind geometry).
 - **HDR by eye**: HDR output is built and measured from dumped frames (see *HDR*), not yet
   seen on a screen. With HDR off the output is 8-bit SDR as before, and with Windows HDR on,
   Windows maps that into HDR itself (screenshots of the window come out grey).

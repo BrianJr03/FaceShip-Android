@@ -24,6 +24,12 @@ var<immediate> moved: Moved;
 @group(0) @binding(2) var motion: texture_2d<f32>;
 @group(0) @binding(3) var last: texture_2d<f32>;
 @group(0) @binding(4) var smp: sampler;
+@group(0) @binding(5) var mask: texture_2d<f32>;
+
+// Over this, the mask says that a thing was not where its motion says, as it is new or has jumped
+// (`JUMPED_REACTIVE` in the uber shader): what the last picture has there is something else. (The
+// interface's mask is under it: that stays where it is, and the last picture has it in full.)
+const JUMPED: f32 = 0.925;
 
 @vertex
 fn vs_moved(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -85,8 +91,9 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let came = textureLoad(motion, mover, 0).xy / scale;
     let was = at + came;
-    // From outside the picture: there is no last picture of it, only this one, as it is drawn.
-    if (any(was < vec2<f32>(0.0)) || any(was > moved.shown)) {
+    // From outside the picture, or a thing the last one does not have: there is only this one, as
+    // it is drawn.
+    if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || textureLoad(mask, mover, 0).x > JUMPED) {
         let uv = clamp(at * scale, vec2<f32>(0.5), moved.drawn - 0.5) / vec2<f32>(textureDimensions(picture));
         return vec4<f32>(textureSampleLevel(picture, smp, uv, 0.0).rgb, 1.0);
     }

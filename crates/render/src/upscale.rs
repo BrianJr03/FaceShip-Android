@@ -284,6 +284,7 @@ pub(crate) struct Upscale {
     engine_sizes: Option<(vk::Extent2D, vk::Extent2D)>,
     /// The sizes last asked for, and since when (none: from the start).
     asked: Option<((vk::Extent2D, vk::Extent2D), Option<std::time::Instant>)>,
+    waits: bool,
     /// Development aid: the motion vectors and mask are written out, from the copies.
     dumps_motion: bool,
     /// The picture being drawn goes through the kit; otherwise it is the last upscaled one moved
@@ -330,6 +331,7 @@ impl Upscale {
             output: None,
             engine_sizes: None,
             asked: None,
+            waits: false,
             dumps_motion: std::env::var_os("SB4_DUMP_MOTION").is_some(),
             whole: true,
             between: None,
@@ -450,12 +452,18 @@ impl Upscale {
         let written = (vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE);
         // (The picture moved on before may still be on its way to the window.)
         let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
-        let held = [(picture, color, SRC_READ), (depth, vk::ImageAspectFlags::DEPTH, DEPTH_ATTACHMENT), (&motion.motion, color, ATTACHMENT), (last, color, SRC_READ)];
-        let [a, b, c, e] = held.map(|(image, aspect, held)| (image.image, aspect, held, read));
-        barriers(&gpu.device, cmd, &[a, b, c, e, (moved.image, color, before, written)]);
-        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, last, drawn, signal }, moved);
-        let [a, b, c, e] = held.map(|(image, aspect, held)| (image.image, aspect, read, held));
-        barriers(&gpu.device, cmd, &[a, b, c, e, (moved.image, color, written, SRC_READ)]);
+        let held = [
+            (picture, color, SRC_READ),
+            (depth, vk::ImageAspectFlags::DEPTH, DEPTH_ATTACHMENT),
+            (&motion.motion, color, ATTACHMENT),
+            (&motion.reactive, color, ATTACHMENT),
+            (last, color, SRC_READ),
+        ];
+        let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, held, read));
+        barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, before, written)]);
+        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, drawn, signal }, moved);
+        let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, read, held));
+        barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, written, SRC_READ)]);
     }
 
     /// Which of the inputs (colour, depth, motion vectors, mask) are copied out of the render
@@ -468,6 +476,12 @@ impl Upscale {
         let kit = self.uses_kit();
         let all = self.dumps_motion || kit && (matches!(self.backend, Backend::Dlss(_)) || src.offset != vk::Offset2D::default());
         [all || kit && kit_format(color_format) != color_format, all, all, all]
+    }
+
+    /// A picture was stretched as the window's size was too new for a kit to be made for it: the
+    /// next may be upscaled, also where nothing else asks for one.
+    pub(crate) fn waits(&self) -> bool {
+        !matches!(self.backend, Backend::Stretch) && !self.failed && self.waits
     }
 
     /// Whether a kit not made for `sizes` is to be made for them now. While a window is dragged
@@ -492,6 +506,7 @@ impl Upscale {
         // smaller, which no kit does. A pixel over, from rounding, is left out instead.)
         let larger = size.width > job.output.width + 1 || size.height > job.output.height + 1;
         let settled = self.settled(sizes);
+        self.waits = !settled;
         self.active = !matches!(self.backend, Backend::Stretch) && !larger && settled && self.unfit != Some(sizes);
         let kit = self.uses_kit();
         let in_format = if kit { kit_format(color_format) } else { color_format };

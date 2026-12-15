@@ -1334,8 +1334,9 @@ impl App {
                 return Some(Duration::ZERO);
             }
             // Nothing new from the game (it is held still, or loading): its last frame again
-            // when the settings menu's screen has changed.
-            if self.menu.stale && self.pace.has_picture() {
+            // when the settings menu's screen has changed, and until an upscaler has taken up a
+            // window's new size.
+            if (self.menu.stale || self.renderer.upscaler_waits()) && self.pace.has_picture() {
                 if let Some(wait) = self.due() {
                     return Some(turn.map_or(wait, |turn| wait.min(turn)));
                 }
