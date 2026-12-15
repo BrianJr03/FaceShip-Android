@@ -443,6 +443,10 @@ pub struct Frame {
     /// another (`Some(None)`: none from this frame on). Every texture decided with the one
     /// before is in `evictions`; the renderer reads copies from this pack from this frame on.
     pub texture_pack: Option<Option<std::sync::Arc<sb4_hd::community::Pack>>>,
+    /// Pixels of the picture the game reads as it is drawn, in the order of the commands, and
+    /// where the renderer hands them back (see [`crate::peek`]).
+    pub peeks: Vec<crate::peek::Peek>,
+    pub peek_answers: Option<std::sync::Arc<crate::peek::Answers>>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -465,6 +469,8 @@ impl Drop for Frame {
                 evictions: std::mem::take(&mut self.evictions),
                 geometry_uploads: std::mem::take(&mut self.geometry_uploads),
                 geometry_evictions: std::mem::take(&mut self.geometry_evictions),
+                peeks: std::mem::take(&mut self.peeks),
+                peek_answers: None,
                 number: 0,
                 picture: 0,
                 due: None,
@@ -504,6 +510,7 @@ impl FramePool {
         frame.evictions.clear();
         frame.geometry_uploads.clear();
         frame.geometry_evictions.clear();
+        frame.peeks.clear();
         let mut spent = self.spent.lock().unwrap();
         if spent.len() < POOLED_FRAMES {
             spent.push(frame);

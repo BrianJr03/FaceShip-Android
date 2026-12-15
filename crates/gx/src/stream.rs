@@ -15,6 +15,7 @@ use crate::frame::{
 };
 use crate::geometry::{GeometryCache, Kept, layout_words};
 use crate::hash::FastMap;
+use crate::peek;
 use crate::record::{Read, Recorder, Recording};
 use crate::texture::{self, Copies, TextureCache, TextureKey};
 use crate::vertex::{Footprint, Loader, VERTEX_SIZE, index_count, primitive, primitive_topology, coordinates_within_one};
@@ -167,6 +168,9 @@ pub struct Stats {
     pub presents: u64,
 }
 
+/// The most pixels the game can have read back from one frame (it asks for about twenty).
+const MAX_PEEKS: usize = 256;
+
 /// Receives finished frames.
 pub type FrameSink = Box<dyn FnMut(Frame) + Send>;
 
@@ -241,6 +245,12 @@ pub struct CommandStream {
     census: Option<crate::hash::FastSet<(u8, u64, u64)>>,
     /// Development aid: frames written to files (see [`crate::record`]).
     recorder: Option<Box<Recorder>>,
+    /// Pixels of the picture the renderer handed back for the game's own code to read.
+    peek_answers: Arc<peek::Answers>,
+    /// The frame's commands when the game last put a token that calls it back among them: what
+    /// it reads of the picture then is read there, whatever was sent since, and no draw after
+    /// the token joins the one before it.
+    token_at: Option<usize>,
 }
 
 /// A run of draw commands in a display list: draws, and no-ops between them, of one topology.
@@ -364,7 +374,31 @@ impl CommandStream {
             timing: std::env::var_os("SB4_GX_TIMING").map(|_| std::time::Duration::ZERO),
             census: std::env::var_os("SB4_GX_CENSUS").is_some_and(|v| v != "0").then(Default::default),
             recorder: Recorder::from_environment(),
+            peek_answers: Arc::default(),
+            token_at: None,
         }
+    }
+
+    /// The game reads a pixel of the framebuffer (see [`crate::peek`]): its colour as
+    /// `0xAARRGGBB`, or with `depth` its depth in 24 bits, as it was a few frames ago.
+    pub fn peek(&mut self, x: u32, y: u32, depth: bool) -> u32 {
+        let alpha = self.bp[bp::PE_CONTROL] & 7 == 1;
+        // (In the order of the commands, as the renderer takes them.)
+        let at = self.token_at.unwrap_or(self.frame.commands.len()).max(self.frame.peeks.last().map_or(0, |p| p.at as usize));
+        let peek = peek::Peek { at: at as u32, x: x as u16, y: y as u16, depth, alpha };
+        let nth = self.frame.peeks.iter().filter(|p| p.depth == depth).count();
+        // (Without a renderer nobody takes the frame, or answers.)
+        if self.sink.is_some() && self.frame.peeks.len() < MAX_PEEKS {
+            self.token_at = Some(at);
+            self.frame.peeks.push(peek);
+        }
+        let value = self.peek_answers.find(self.frame_number + 1, nth, &peek);
+        if self.census.is_some() {
+            self.census((6, u64::from(depth), u64::from(value >> if depth { 18 } else { 28 })), |_| {
+                format!("the game reads the {} at {x},{y} of its picture after {at} commands: {value:08x}", if depth { "depth" } else { "colour" })
+            });
+        }
+        value
     }
 
     /// The frame being written to a file, if one is.
@@ -877,7 +911,10 @@ impl CommandStream {
                 markers.push(Marker::DrawDone);
             }
             bp::TOKEN => markers.push(Marker::Token { value: value as u16, interrupt: false }),
-            bp::TOKEN_INTERRUPT => markers.push(Marker::Token { value: value as u16, interrupt: true }),
+            bp::TOKEN_INTERRUPT => {
+                self.token_at = Some(self.frame.commands.len());
+                markers.push(Marker::Token { value: value as u16, interrupt: true });
+            }
             bp::COPY_EXECUTE => self.copy(value, mem),
             bp::TLUT_LOAD => {
                 self.bound = None;
@@ -1273,7 +1310,8 @@ impl CommandStream {
         }
 
         // Consecutive draws with the same state become one.
-        if let (0, Some(Command::Draw(last))) = (geometry, self.frame.commands.last_mut()) {
+        let after_token = self.token_at == Some(self.frame.commands.len());
+        if let (0, false, Some(Command::Draw(last))) = (geometry, after_token, self.frame.commands.last_mut()) {
             if last.geometry == 0
                 && last.topology == topology
                 && last.blocks == self.blocks
@@ -1727,6 +1765,10 @@ impl CommandStream {
         frame.number = self.frame_number;
         frame.texture_pack = self.textures.take_pack_change();
         frame.picture = self.shown + u64::from(!shown);
+        if !frame.peeks.is_empty() {
+            frame.peek_answers = Some(self.peek_answers.clone());
+        }
+        self.token_at = None;
         sink(frame);
         // Draws in the frame just sent may still use these.
         self.frame.evictions.append(&mut self.retired);
@@ -2557,6 +2599,30 @@ mod tests {
             out.push((f.number, drawn, lost));
         }
         out
+    }
+
+    #[test]
+    fn what_the_game_reads_of_the_picture_goes_with_the_frame_at_the_token() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames: Arc<Mutex<Vec<Frame>>> = Arc::default();
+        let sent = frames.clone();
+        gx.set_sink(Box::new(move |frame| sent.lock().unwrap().push(frame)));
+        let mut markers = Vec::new();
+        gx.write(&triangle(), mem, &mut markers);
+        gx.write(&load_bp(0x48, 7), mem, &mut markers);
+        // The callback runs a little late, with the next draw sent: that does not join the one before the token.
+        gx.write(&triangle(), mem, &mut markers);
+        assert_eq!(gx.peek(320, 200, true), peek::FAR, "nothing was handed back yet");
+        assert_eq!(gx.peek(321, 200, false), peek::BLACK);
+        gx.write(&load_bp(0x52, 1 << 14), mem, &mut markers);
+        let frames = frames.lock().unwrap();
+        let frame = &frames[0];
+        assert_eq!(frame.commands.iter().filter(|c| matches!(c, Command::Draw(_))).count(), 2);
+        assert_eq!(frame.peeks.iter().map(|p| (p.at, p.x, p.y, p.depth)).collect::<Vec<_>>(), [(1, 320, 200, true), (1, 321, 200, false)]);
+        frame.peek_answers.as_ref().unwrap().give(frame.number, &[(frame.peeks[0], 0x12_3456), (frame.peeks[1], 0x0102_0304)]);
+        assert_eq!(gx.peek(320, 200, true), 0x12_3456);
+        assert_eq!(gx.peek(321, 200, false), 0x0102_0304);
     }
 
     #[test]

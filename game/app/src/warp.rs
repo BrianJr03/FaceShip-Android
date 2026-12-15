@@ -25,8 +25,8 @@ unsafe extern "Rust" {
     safe fn fn_8047a430(c: &mut Cpu);
     /// `LayoutActor::setNerve(this, nerve)`.
     safe fn fn_8047a420(c: &mut Cpu);
-    /// Mario's actor, or 0 while there is none.
-    safe fn fn_803b5fe0(c: &mut Cpu);
+    /// The scene's holder of Mario's actor.
+    safe fn fn_803edfe0(c: &mut Cpu);
     /// `MR::getPlayerPos()`: where Mario is (a pointer to three floats).
     safe fn fn_8004f0f0(c: &mut Cpu);
     /// `MR::setPlayerPos(pos)`: puts Mario there (the game's own, used by its scripted warps).
@@ -73,6 +73,10 @@ struct State {
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 static STATE: Mutex<State> = Mutex::new(State { request: None, places: Vec::new(), trace: None, shown: None, step: Step::WaitForShip, frames: 0, on_ship: 0, since_request: 0 });
+
+/// Where Mario's holder keeps his actor, and the actor the part that moves him.
+const HOLDER_MARIO: u32 = 0x14;
+const MARIO_MOVER: u32 = 0x584;
 
 /// Where the scene controller keeps its scenario select scene.
 const SELECT_SCENE: u32 = 0x138;
@@ -161,14 +165,32 @@ pub fn hle_frame_loop(c: &mut Cpu) {
     (c.r[1], c.r[3], c.r[4]) = saved;
 }
 
+/// Whether the scene has a Mario that can be moved. While one scene makes way for the next (a life lost, a galaxy left) the
+/// holder still names the last scene's, whose memory is gone or used for something else: his class's function table and the
+/// part that moves him say whether he is whole.
+fn mario_is_there(c: &mut Cpu) -> bool {
+    let controller = call(c, fn_80056540, 0, 0);
+    if call(c, fn_804baf60, controller, 0) != 0 {
+        return false;
+    }
+    let holder = call(c, fn_803edfe0, 0, 0);
+    let ram = |p: u32| p >= 0x8000_0000 && sb4_runtime::Mem::is_ram(p, 4);
+    if !ram(holder) {
+        return false;
+    }
+    let mario = c.mem.r32(holder + HOLDER_MARIO);
+    ram(mario) && (0x8064_0000..0x8080_0000).contains(&c.mem.r32(mario)) && ram(c.mem.r32(mario + MARIO_MOVER))
+}
+
 /// `--place` and `--trace-mario`, once Mario exists.
 fn place_and_trace(c: &mut Cpu, state: &mut State, shown: u64) {
-    if call(c, fn_803b5fe0, 0, 0) == 0 {
+    if !mario_is_there(c) {
         return;
     }
     let slot = c.r[1] + 16;
-    if let Some(i) = state.places.iter().position(|&(frame, _)| shown >= frame) {
-        let (frame, at) = state.places.remove(i);
+    // Of the places that came due meanwhile, the last one asked for.
+    if let Some((frame, at)) = state.places.iter().filter(|&&(frame, _)| shown >= frame).max_by_key(|&&(frame, _)| frame).copied() {
+        state.places.retain(|&(f, _)| f > frame);
         for (k, v) in at.iter().enumerate() {
             c.mem.wf32(slot + 4 * k as u32, *v);
         }

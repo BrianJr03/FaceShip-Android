@@ -16,6 +16,7 @@ use crate::watch::{self, Stage};
 use ash::vk;
 use sb4_gx::frame::{Blocks, CONSTANT_ALPHA, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
 use sb4_gx::hash::{FastMap, FastSet};
+use sb4_gx::peek::{Answers, Peek};
 use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
 use sb4_gx::vertex::VERTEX_SIZE;
@@ -391,7 +392,14 @@ struct PerFrame {
     upscale_timed: bool,
     /// Its commands were handed over since its fence was last reset (the fence will be signalled).
     submitted: bool,
+    /// Pixels read back for the game's own code, and which: the frame that asked, its pixels and
+    /// where they are handed back, until they are (see [`Renderer::answer_peeks`]).
+    peeked: HostBuffer,
+    peeks: Option<(u64, Vec<Peek>, Arc<Answers>)>,
 }
+
+/// Bytes of [`PerFrame::peeked`] a pixel takes: a colour in the render target's format, or a depth.
+const PEEK_BYTES: usize = 8;
 
 /// Where a piece of kept geometry is: which buffers, and from which vertex and index.
 #[derive(Clone, Copy)]
@@ -1247,6 +1255,23 @@ fn scaled_rect(r: Rect, scale: [f32; 2], extent: vk::Extent2D) -> Option<vk::Rec
     })
 }
 
+/// A pixel read back from a render target of kind `color` as the console's processor reads it:
+/// `0xAARRGGBB`, or a depth in 24 bits.
+fn peeked(color: Color, peek: &Peek, bytes: &[u8]) -> u32 {
+    let word = |n: usize| u16::from_le_bytes([bytes[2 * n], bytes[2 * n + 1]]);
+    if peek.depth {
+        let depth = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        return (f64::from(depth).clamp(0.0, 1.0) * f64::from(sb4_gx::peek::FAR)).round() as u32;
+    }
+    let [r, g, b, a] = match color {
+        Color::Eight => [bytes[0], bytes[1], bytes[2], bytes[3]],
+        Color::Ten => [0, 1, 2, 3].map(|n| (word(n) / 257) as u8),
+        // The colour channels hold the signal divided down; alpha is as it is.
+        Color::Hdr => [0, 1, 2, 3].map(|n| (f32::from(word(n)) / 257.0 * if n < 3 { hdr::HEADROOM } else { 1.0 }).min(255.0) as u8),
+    };
+    u32::from_be_bytes([if peek.alpha { a } else { 255 }, r, g, b])
+}
+
 /// The largest rectangle of the given aspect ratio centred in a `width`×`height` surface: where
 /// the picture goes. Left, top, right, bottom.
 pub(crate) fn letterbox(width: u32, height: u32, aspect: f64) -> (i32, i32, i32, i32) {
@@ -1579,6 +1604,8 @@ impl Renderer {
                 timed_at: None,
                 upscale_timed: false,
                 submitted: false,
+                peeked: HostBuffer::null(),
+                peeks: None,
             });
         }
 
@@ -2934,6 +2961,7 @@ impl Renderer {
             waited += fence_wait;
         }
         self.read_gpu_time(f);
+        self.answer_peeks(f);
         // The slot's commands have finished: nothing reads its staging buffer any more.
         if staging_is_spare(self.frames[f].staging.size, entered.saturating_duration_since(self.frames[f].staged)) {
             if tex_log() {
@@ -3128,6 +3156,12 @@ impl Renderer {
             }
         }
         let mut read_back: Vec<(usize, &CopyRead)> = Vec::new();
+        // The pixels the game's code reads of this picture, read by its first drawing as well.
+        let mut peeks: &[Peek] = if first_time && game && frame.peek_answers.is_some() { &frame.peeks } else { &[] };
+        if !peeks.is_empty() {
+            self.gpu.ensure_host_buffer(&mut self.frames[f].peeked, (peeks.len() * PEEK_BYTES) as u64, vk::BufferUsageFlags::TRANSFER_DST)?;
+            self.frames[f].peeks = frame.peek_answers.as_ref().map(|answers| (frame.number, peeks.to_vec(), answers.clone()));
+        }
         // The drawing before ended by clearing the framebuffer: its clear is done before the sky,
         // the first thing this one draws, not over it.
         barriers(
@@ -3176,6 +3210,12 @@ impl Renderer {
         let mut presented = false;
         let mut copied_out = false;
         for (i, command) in frame.commands.iter().enumerate() {
+            if peeks.first().is_some_and(|peek| peek.at as usize <= i) {
+                let (due, later) = peeks.split_at(peeks.partition_point(|peek| peek.at as usize <= i));
+                self.peek(cmd, f, due, frame.peeks.len() - peeks.len());
+                peeks = later;
+                bound = Bound::default();
+            }
             match command {
                 Command::Draw(draw) => {
                     draws += 1;
@@ -3430,6 +3470,9 @@ impl Renderer {
                     bound = Bound::default();
                 }
             }
+        }
+        if !peeks.is_empty() {
+            self.peek(cmd, f, peeks, frame.peeks.len() - peeks.len());
         }
         unsafe { d.cmd_end_rendering(cmd) };
         if let Some(mut done) = motion_before {
@@ -4107,6 +4150,73 @@ impl Renderer {
         barrier(&d, cmd, target, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
         unsafe { d.cmd_copy_image_to_buffer(cmd, target, to_src.0, self.copy_back.buffer, &[region]) };
         Ok(true)
+    }
+
+    /// Records reading `peeks`, pixels of the picture as it is after the commands so far, into frame
+    /// slot `f`'s read-back buffer, from its `first`th pixel on. Called inside a render pass, which
+    /// it ends and begins again.
+    fn peek(&mut self, cmd: vk::CommandBuffer, f: usize, peeks: &[Peek], first: usize) {
+        let d = self.gpu.device.clone();
+        unsafe { d.cmd_end_rendering(cmd) };
+        let extent = self.efb_extent();
+        // The middle of the console's pixel.
+        let place = |v: u16, scale: f32, max: u32| (((f32::from(v) + 0.5) * scale) as i32).clamp(0, max as i32 - 1);
+        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        for depth in [false, true] {
+            let (aspect, image, attached) = match depth {
+                true => (vk::ImageAspectFlags::DEPTH, self.efb_depth.image, Self::depth_attachment()),
+                false => (vk::ImageAspectFlags::COLOR, self.efb_color.image, Self::efb_attachment()),
+            };
+            let layers = vk::ImageSubresourceLayers::default().aspect_mask(aspect).layer_count(1);
+            let regions: Vec<vk::BufferImageCopy> = peeks
+                .iter()
+                .enumerate()
+                .filter(|(_, peek)| peek.depth == depth)
+                .map(|(n, peek)| {
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(((first + n) * PEEK_BYTES) as u64)
+                        .image_subresource(layers)
+                        .image_offset(vk::Offset3D { x: place(peek.x, self.efb_scale[0], extent.width), y: place(peek.y, self.efb_scale[1], extent.height), z: 0 })
+                        .image_extent(vk::Extent3D { width: 1, height: 1, depth: 1 })
+                })
+                .collect();
+            let Some(x0) = regions.iter().map(|r| r.image_offset.x).min() else { continue };
+            let y0 = regions.iter().map(|r| r.image_offset.y).min().unwrap_or(0);
+            let x1 = regions.iter().map(|r| r.image_offset.x).max().unwrap_or(x0);
+            let y1 = regions.iter().map(|r| r.image_offset.y).max().unwrap_or(y0);
+            let area = vk::Rect2D { offset: vk::Offset2D { x: x0, y: y0 }, extent: vk::Extent2D { width: (x1 - x0 + 1) as u32, height: (y1 - y0 + 1) as u32 } };
+            let resolved = self.resolve(cmd, aspect, area, to_src);
+            if resolved.is_none() {
+                barrier(&d, cmd, image, aspect, attached, to_src);
+            }
+            unsafe { d.cmd_copy_image_to_buffer(cmd, resolved.unwrap_or(image), to_src.0, self.frames[f].peeked.buffer, &regions) };
+            if resolved.is_none() {
+                barrier(&d, cmd, image, aspect, to_src, attached);
+            }
+        }
+        let written = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+            .dst_access_mask(vk::AccessFlags2::HOST_READ)];
+        unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&written)) };
+        self.begin_efb(cmd, false);
+    }
+
+    /// Hands the game the pixels it asked for that the graphics card has read by now. Slot `f`'s
+    /// commands have finished.
+    fn answer_peeks(&mut self, f: usize) {
+        for slot in 0..self.frames.len() {
+            let frame = &self.frames[slot];
+            let done = frame.peeks.is_some() && (slot == f || frame.submitted && unsafe { self.gpu.device.get_fence_status(frame.fence) } == Ok(true));
+            if !done {
+                continue;
+            }
+            let Some((number, peeks, answers)) = self.frames[slot].peeks.take() else { continue };
+            let bytes = self.frames[slot].peeked.read(peeks.len() * PEEK_BYTES);
+            let found: Vec<(Peek, u32)> = peeks.iter().zip(bytes.chunks_exact(PEEK_BYTES)).map(|(peek, bytes)| (*peek, peeked(self.color, peek, bytes))).collect();
+            answers.give(number, &found);
+        }
     }
 
     /// Whether `image` is a framebuffer copy made of an HDR render target: its colour channels
@@ -4896,7 +5006,7 @@ impl Drop for Renderer {
             for image in std::mem::take(&mut pf.garbage) {
                 self.gpu.destroy_image(&mut self.alloc, &image);
             }
-            for b in [&mut pf.vertices, &mut pf.indices, &mut pf.consts, &mut pf.staging] {
+            for b in [&mut pf.vertices, &mut pf.indices, &mut pf.consts, &mut pf.staging, &mut pf.peeked] {
                 self.gpu.destroy_host_buffer(b);
             }
             unsafe {
@@ -5037,6 +5147,19 @@ mod tests {
         // A piece bigger than the buffer would be gets one of its own size.
         assert_eq!(heap_buffer_units(HEAP_INDICES, 0, 5 << 19), 5 << 19);
         assert_eq!(heap_buffer_units(HEAP_INDICES, 9, 1), 1 << 22);
+    }
+
+    #[test]
+    fn a_pixel_read_back_is_what_the_console_reads() {
+        let colour = Peek { at: 0, x: 0, y: 0, depth: false, alpha: true };
+        let bytes = |words: [u16; 4]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(peeked(Color::Eight, &colour, &[1, 2, 3, 0xF0, 0, 0, 0, 0]), 0xF001_0203);
+        assert_eq!(peeked(Color::Ten, &colour, &bytes([257, 514, 771, 65535])), 0xFF01_0203);
+        assert_eq!(peeked(Color::Hdr, &colour, &bytes([0, 0, 65535, 0x8080])), 0x8000_00FF);
+        // Without alpha in the framebuffer, opaque.
+        assert_eq!(peeked(Color::Eight, &Peek { alpha: false, ..colour }, &[1, 2, 3, 0, 0, 0, 0, 0]), 0xFF01_0203);
+        let depth = |v: f32| peeked(Color::Eight, &Peek { depth: true, ..colour }, &[v.to_le_bytes(), [0; 4]].concat());
+        assert_eq!((depth(0.0), depth(1.0), depth(0.5)), (0, sb4_gx::peek::FAR, 0x80_0000));
     }
 
     #[test]
