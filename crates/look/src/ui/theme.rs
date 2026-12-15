@@ -651,33 +651,32 @@ pub fn grade_sky(image: &Image, factor: u32) -> Image {
 fn grade_texels(image: &Image, factor: u32) -> Image {
     let (w, h) = (image.width as usize, image.height as usize);
     let (ow, oh) = (w * factor as usize, h * factor as usize);
-    let px = |x: isize, y: isize, c: usize| -> f32 {
-        let x = x.clamp(0, w as isize - 1) as usize;
-        let y = y.clamp(0, h as isize - 1) as usize;
-        image.rgba[(y * w + x) * 4 + c] as f32
+    // Each output column's and row's four source texels (clamped to the picture) and their
+    // weights, worked out once for all the rows and columns that share them.
+    let taps = |o: usize, size: usize| -> ([usize; 4], [f32; 4]) {
+        let s = (o as f32 + 0.5) / factor as f32 - 0.5;
+        let s0 = s.floor();
+        let weights: [f32; 4] = std::array::from_fn(|k| cubic(s - (s0 + k as f32 - 1.0)));
+        let at = std::array::from_fn(|k| (s0 as isize + k as isize - 1).clamp(0, size as isize - 1) as usize);
+        (at, weights)
     };
-    let mut rgba = vec![0u8; ow * oh * 4];
-    for oy in 0..oh {
-        let sy = (oy as f32 + 0.5) / factor as f32 - 0.5;
-        let y0 = sy.floor();
-        let wy: [f32; 4] = std::array::from_fn(|k| cubic(sy - (y0 + k as f32 - 1.0)));
-        for ox in 0..ow {
-            let sx = (ox as f32 + 0.5) / factor as f32 - 0.5;
-            let x0 = sx.floor();
-            let wx: [f32; 4] = std::array::from_fn(|k| cubic(sx - (x0 + k as f32 - 1.0)));
+    let columns: Vec<([usize; 4], [f32; 4])> = (0..ow).map(|ox| taps(ox, w)).collect();
+    let grade_row = |oy: usize, out_row: &mut [u8]| {
+        let (ys, wy) = taps(oy, h);
+        for (ox, out) in out_row.chunks_exact_mut(4).enumerate() {
+            let (xs, wx) = &columns[ox];
             let mut c = [0f32; 3];
-            for (ky, wyk) in wy.iter().enumerate() {
-                for (kx, wxk) in wx.iter().enumerate() {
+            for (y, wyk) in ys.iter().zip(&wy) {
+                let row = &image.rgba[y * w * 4..];
+                for (x, wxk) in xs.iter().zip(wx) {
                     let weight = wyk * wxk;
-                    let (x, y) = (x0 as isize + kx as isize - 1, y0 as isize + ky as isize - 1);
                     for (ch, value) in c.iter_mut().enumerate() {
-                        *value += px(x, y, ch) * weight;
+                        *value += row[x * 4 + ch] as f32 * weight;
                     }
                 }
             }
             // Richer colour: more saturation and contrast around the middle grey.
             let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-            let out = &mut rgba[(oy * ow + ox) * 4..][..4];
             for ch in 0..3 {
                 let saturated = grey + (c[ch] - grey) * 1.35;
                 let contrasted = (saturated - 128.0) * 1.12 + 128.0 - 10.0;
@@ -685,7 +684,25 @@ fn grade_texels(image: &Image, factor: u32) -> Image {
             }
             out[3] = 255;
         }
-    }
+    };
+    let mut rgba = vec![0u8; ow * oh * 4];
+    // Bands of rows on the processor's cores: each texel is worked out alone, so the picture
+    // is the same however it is shared out.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+    let band = oh.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        if ow == 0 {
+            return;
+        }
+        for (n, rows) in rgba.chunks_mut(band * ow * 4).enumerate() {
+            let grade_row = &grade_row;
+            scope.spawn(move || {
+                for (i, out_row) in rows.chunks_exact_mut(ow * 4).enumerate() {
+                    grade_row(n * band + i, out_row);
+                }
+            });
+        }
+    });
     Image {
         name: format!("{} (smoothed)", image.name),
         width: ow as u32,
@@ -1828,6 +1845,59 @@ mod tests {
         );
         assert_eq!(tint([9, 9, 9], 0.0, false), Color32::TRANSPARENT);
         assert_eq!(additive(Color32::from_rgb(1, 2, 3)).a(), 0);
+    }
+
+    /// The grading as it was first written, a texel and a tap at a time: the faster one must
+    /// give the very same bytes.
+    fn grade_texels_one_by_one(image: &Image, factor: u32) -> Vec<u8> {
+        let (w, h) = (image.width as usize, image.height as usize);
+        let (ow, oh) = (w * factor as usize, h * factor as usize);
+        let px = |x: isize, y: isize, c: usize| -> f32 {
+            let x = x.clamp(0, w as isize - 1) as usize;
+            let y = y.clamp(0, h as isize - 1) as usize;
+            image.rgba[(y * w + x) * 4 + c] as f32
+        };
+        let mut rgba = vec![0u8; ow * oh * 4];
+        for oy in 0..oh {
+            let sy = (oy as f32 + 0.5) / factor as f32 - 0.5;
+            let y0 = sy.floor();
+            let wy: [f32; 4] = std::array::from_fn(|k| cubic(sy - (y0 + k as f32 - 1.0)));
+            for ox in 0..ow {
+                let sx = (ox as f32 + 0.5) / factor as f32 - 0.5;
+                let x0 = sx.floor();
+                let wx: [f32; 4] = std::array::from_fn(|k| cubic(sx - (x0 + k as f32 - 1.0)));
+                let mut c = [0f32; 3];
+                for (ky, wyk) in wy.iter().enumerate() {
+                    for (kx, wxk) in wx.iter().enumerate() {
+                        let weight = wyk * wxk;
+                        let (x, y) = (x0 as isize + kx as isize - 1, y0 as isize + ky as isize - 1);
+                        for (ch, value) in c.iter_mut().enumerate() {
+                            *value += px(x, y, ch) * weight;
+                        }
+                    }
+                }
+                let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                let out = &mut rgba[(oy * ow + ox) * 4..][..4];
+                for ch in 0..3 {
+                    let saturated = grey + (c[ch] - grey) * 1.35;
+                    let contrasted = (saturated - 128.0) * 1.12 + 128.0 - 10.0;
+                    out[ch] = contrasted.round().clamp(0.0, 255.0) as u8;
+                }
+                out[3] = 255;
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn skies_are_graded_as_one_texel_at_a_time_would() {
+        for (w, h) in [(13u32, 7u32), (1, 1), (4, 9), (64, 33)] {
+            let rgba: Vec<u8> = (0..w * h * 4).map(|i| i.wrapping_mul(2654435761).to_le_bytes()[3]).collect();
+            let image = Image { name: "sky".into(), width: w, height: h, rgba, format: crate::formats::gxtex::RGBA8, hd: None };
+            for factor in [1, 2, 3, 4] {
+                assert!(grade_texels(&image, factor).rgba == grade_texels_one_by_one(&image, factor), "{w}x{h} at {factor}x");
+            }
+        }
     }
 
     #[test]

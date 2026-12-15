@@ -500,16 +500,104 @@ Measured and left alone:
 - **Blending** (10–50 µs a frame): memory traffic, see above.
 - **Framebuffer copies** (5 µs each on the render thread: a resolve, the copy pass, and the
   barriers round them): a resolve could be kept for the next copy when nothing was drawn in
-  between; how often that happens was not counted, and the graphics card is not what limits
-  these scenes.
+  between. Counted in the third pass: 3.3, 4.0 and 6.0 resolves a frame in the title, the intro
+  and the level, of which 0, 0.6 and 1.0 had nothing drawn since the one before; at most one
+  resolve a frame to save, so it was left.
 - **The texture cache's hashing** on the game thread: every bound texture is hashed once per game
   frame; it was not timed apart, the game thread taking 3.4 of its 16.7 ms in the level.
 - **`pipelines.bin`** (28 MB, read and checked at start, written every 20 s while new pipelines
-  come): no use with this driver, kept for those whose own cache does less.
+  come): no use with this driver, kept for those whose own cache does less. It only grows while
+  the shaders stay the same: the play copy's reached 124 MB, which takes 0.16 s more to start
+  with than none (after the third pass's changes to it; 0.35 s before).
 - **The settings menu's look** is read at start whether or not the menu is opened, and stays in
   memory, as do the button prompts' pictures and the HD title bar's (104, 103 and 35 MB of
   live heap before the lettering change, which took 100 MB off the working set between the
   first two): reading them at first use instead would make the first F2 wait for the disk.
+
+### Third pass (14 December 2026)
+
+FXAA and SMAA were taken out first (MSAA is the one anti-aliasing setting), then the render thread
+again, on the condition that the upscalers lose nothing and keep working. Same set-up as the
+second pass: windowed 1920×1080, 16:9, 4× MSAA, uncapped, interpolation on, mailbox presenting, the
+HD pack on, an RTX 5090 with resizable BAR, the 112 s route, every build run as `sb4-game.exe` with
+a warm driver cache. Each mode's before and after were run one after the other, alternating, the
+same hour.
+
+Before → after, average frame rate:
+
+| Upscaler | Title and file select | Story intro | First level | Render thread per frame, level |
+|---|---|---|---|---|
+| None | 5308 → 5725 | 4238 → 4585 | 3297 → 3604 | 210 → 171 µs |
+| FSR 3 | 2816 → 2975 | 2765 → 2893 | 2216 → 2692 | 341 → 261 µs |
+| XeSS | 687 → 1244 | 714 → 1262 | 817 → 1250 | 372 → 268 µs |
+| DLSS | 989 → 1359 | 969 → 1347 | 1294 → 1298 | 325 → 239 µs |
+
+- Blending the matrices and the frame before for the motion vectors: 60 → 25 µs a frame in the
+  level without an upscaler, 114 → 50 µs with one. The 660 matrix blocks of a frame are blended a
+  whole block at a time and then the kept rows put back (row by row took 88.7 µs, now 17.9 µs; a
+  plain copy of them is 8.0 µs), the same to the bit (a test holds it to the row-by-row way,
+  NaNs and infinities included); the picture before, which only the motion vectors read, has
+  only the matrices and the transform registers worked out, not the normals and lights.
+- The upscalers' per-draw values (the LOD bias, the jitter, the bias taken back for alpha) and
+  each draw's test for framebuffer copies are worked out once per picture; their ~18 barrier
+  commands a frame went down to 4, and the resolve's and the frame start's are batched too. The
+  full-window clear before the final copy is skipped when the picture covers the window.
+- Vertex, index and the frame's word buffers go in the card's own memory where the processor
+  can write all of it (resizable BAR), read-back buffers in cached memory; `SB4_HOST_MEMORY=system`
+  keeps the old placement.
+- The interface's motion-vector pipelines (drawing over with alpha takes a second pass with an
+  upscaler) are made ahead with the others: on a cold driver cache the first such draw made one
+  on the render thread, a quarter of a second.
+- The texture log setting is read once, not every frame; one-level textures skip the painted-mip
+  pass; the texture decoder writes whole blocks a row at a time in every format (palettes looked up
+  once per level; a test holds every format to the texel-by-texel way); the sky's grading for the
+  settings menu and the title bar works out its weights once per row and column and grades rows on
+  several cores (the same bytes as before, tested).
+- The frame counter alone no longer starts the system sampler or the GPU timing: only the full
+  overlay shows them. The overlay's pictures go straight into the staging buffer.
+- The theater room works out each model's draw matrices once for both eyes: Starship 815 → 731 µs a
+  room frame (World 1 358 → 348 µs), the card's time 55 → 39 µs.
+- `pipelines.bin` (version 2, version 1 files still read): checked with a fast hash, read and
+  written without extra copies, not written again when nothing changed. The compiling threads now
+  share one pipeline cache: each had been given all of the file, so with the play copy's 124 MB file
+  the threads held 1.3 GB, and reading took 0.18 s more. With it: ready 0.61 → 0.42 s, first
+  picture 0.78 → 0.59 s, working set 2244 → 958 MB. Compiling with nothing in the driver's cache
+  goes as fast shared as apart (pipelines made by 5/15/30/60 s: about 75/108/129/198 both ways).
+- The frame log has three more columns: the upscaler's GPU time, its render-thread time, and the
+  wait for the swapchain image.
+
+**Presenting held up with DLSS and XeSS.** Partway through, DLSS in the level fell from 1323 to
+1110 frames a second, while the card's time per picture stayed 510 µs. After each game frame arrived,
+presenting the next pictures held the render thread up 1.1 to 1.9 ms, and the card sat idle for
+it: busy 70% of the time instead of 84%. The trigger was the faster matrix blending (putting the
+old loop back brought the frame rate back), not anything it does: the render thread got to
+presenting sooner after handing over a frame while the card was still on the one before. XeSS everywhere
+and DLSS in the title and the intro were held up the same way already before this pass (XeSS:
+40% of the presents over 0.5 ms in the level).
+More swapchain images (4 and 5 instead of 3) made it worse. The driver takes Vulkan pictures to a
+window through DXGI on NVIDIA's windowed path; a forum report describes the same block in
+`vkQueuePresentKHR` there. What helped: with DLSS and XeSS, whose work keeps the card busier
+than the render thread (500 to 650 µs a picture against 170 to 260), a picture for the window
+waits for the frame before to finish before it is handed over, so the queue holds one frame as
+it is presented; never with vsync. Where the card keeps up the wait only costs (no upscaler,
+level: 3612 → 2855; FSR 3 to 5%), so it is not done there. Doing it only while presents were
+held up was tried and dropped: with XeSS it went off and on again and lost up to a third (and
+waiting after handing the frame over, before presenting, made DLSS 13% faster in the level but
+XeSS's title and intro a third slower). The XeSS and DLSS rows above are from the build that
+waits for every picture, which takes the same path with them; the others from one that never
+waits.
+
+- Start-up: unchanged by this pass (ready 0.18 s, first picture 0.33–0.35 s, with no
+  `pipelines.bin`). Some builds started 80 ms later, three times in a row each, also builds with
+  the same code as a fast one: the time goes before the game opens its window, and follows the
+  exe file, not the code: run again from the same copy, a slow one was ready in 0.16 s, not
+  0.27 s. It is the first start of a freshly copied exe (most likely Windows checking the new
+  file), once per update for a player.
+- Validation layer (80 s runs): nothing with no upscaler, XeSS or DLSS. FSR 3 gives 10 warnings
+  inside AMD's FidelityFX 3.1.6 shaders (32-bit float storage images written through 16-bit views),
+  the kit's own.
+- Pictures: with each upscaler, dumped every 600 frames through the title, the intro and into
+  the level, all four look right. DLSS in the level is held by the card in both builds.
 
 ## Graphics API
 
@@ -534,19 +622,15 @@ in the settings. This applies to the game and the launcher.
   multisampled; before a framebuffer copy, the screen or a dumped frame reads it, the region
   read (and a pixel around it) is resolved into single-sample images with a dynamic-rendering
   resolve (colour averaged, depth from sample zero).
-- **Picture options** (Graphics page): *picture anti-aliasing*, FXAA or SMAA
-  (`shaders/post.wgsl`, `Renderer::post_aa`), on the picture a display copy shows, at the
-  render target's resolution, before it is scaled to the window, and beside MSAA or without
-  it. FXAA is one pass after Lottes' FXAA 3.11. SMAA is the paper's 1x mode in three passes
-  (edges by brightness with local contrast adaptation, blending weights, blending), with the
-  areas under the revectorised lines worked out in the shader as the paper's script works them
-  out for its lookup texture, and without the paper's refinements for diagonals and sharp
-  corners. *Sharpening* (0 to 100) is contrast-adaptive sharpening after AMD's CAS, in the
-  present pass, so on the picture shown only. Neither touches the framebuffer, so what the
-  game copies back from it is as it was. *Internal resolution*: the window's own size, a named
-  size (480p to 4320p: that many lines, the width by the picture's shape) or a multiple of the
-  window's. *Preset*: Performance, Balanced, Quality (what a new settings file has) and Ultra
-  set the internal resolution, both kinds of anti-aliasing, anisotropic filtering and HD
+- **Picture options** (Graphics page): MSAA is the only anti-aliasing offered (FXAA and SMAA
+  were taken out on 14 December 2026, by the user's choice; a settings file that still has
+  `post_aa` loads, the word left out), besides an upscaler's own. *Sharpening* (0 to 100) is
+  contrast-adaptive sharpening after AMD's CAS, in the present pass, so on the picture shown
+  only. It does not touch the framebuffer, so what the game copies back from it is as it was.
+  *Internal resolution*: the window's own size, a named size (480p to 4320p: that many lines,
+  the width by the picture's shape) or a multiple of the window's. *Preset*: Performance,
+  Balanced, Quality (what a new settings file has) and Ultra set the internal resolution, MSAA
+  (off for Performance, which had FXAA until it was taken out), anisotropic filtering and HD
   textures together; nothing is stored for a preset, the settings that match one show it.
   *Graphics card*: by the name Vulkan gives it; unnamed, or named and not there, a discrete
   card before a built-in one, as before.
@@ -694,7 +778,7 @@ the default picture is drawn as before.
   picture is otherwise (the present pass, sharpening included, or a blit).
 - **While one is on**: the render target is the window's picture divided by the quality's
   ratio (Native 1, Quality 1.5, Balanced 1.7, Performance 2, Ultra Performance 3), with one
-  sample; MSAA, FXAA and SMAA are left off, the upscaler being the anti-aliasing. Not in a VR
+  sample; MSAA is left off, the upscaler being the anti-aliasing. Not in a VR
   headset. What the game copies back from the framebuffer is of the smaller picture, as with a
   lower internal resolution.
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
@@ -1222,8 +1306,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync (`off` / `on` /
   `half`; a file from when it was a switch says `true` or `false`, which read as on and off),
   internal resolution (`internal_resolution`: `auto`, `480p` to `4320p`, or `scale` with the
-  `internal_scale` multiple, which is what a file without the key means), MSAA level, picture
-  anti-aliasing (`post_aa`: `off` / `fxaa` / `smaa`), sharpening (0 to 100), the graphics card
+  `internal_scale` multiple, which is what a file without the key means), MSAA level (the only
+  anti-aliasing; an old file's `post_aa` is left out), sharpening (0 to 100), the graphics card
   (`gpu`, by name; empty: automatic), Reflex (`reflex`: `off` / `on` / `boost`), an upscaler
   (`upscaler`: `off` / `fsr` / `xess` / `dlss`, and `upscale_quality`: `native`, `quality`, `balanced`,
   `performance`, `ultra_performance`; an unknown word reads as off and quality; offered where
@@ -1450,10 +1534,10 @@ overrides.
   sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
-  (the render target is made again), picture anti-aliasing and sharpening (passes of their
-  own), anisotropic and texture filtering (the samplers are made
-  again, `Renderer::set_quality`; forced linear filtering applies to the textures a draw shows as
-  pictures, while framebuffer copies and the textures read as data, indirect offsets and depth,
+  (the render target is made again), sharpening (in the present pass), anisotropic and texture
+  filtering (the samplers are made again, `Renderer::set_quality`; forced linear filtering
+  applies to the textures a draw shows as pictures, while framebuffer copies and the textures
+  read as data, indirect offsets and depth,
   keep the game's own filtering, which its blurs, glows and warps are made with; a copy the game
   reads back from memory in another format becomes an ordinary texture and is filtered like one,
   which nothing in the game has been seen to do), HUD placement (the layout hooks read it every frame),

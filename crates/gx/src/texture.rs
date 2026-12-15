@@ -108,6 +108,13 @@ fn block16(dst: &mut [u8], w: usize, x0: usize, y0: usize, blk: &[u8], convert: 
 
 /// Decodes one mip level into `out` (RGBA8, row-major). `palette` holds big-endian entries.
 pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8], tlut_format: u32, out: &mut Vec<u8>) {
+    decode_level_with(fmt, width, height, src, palette, tlut_format, out, false);
+}
+
+/// [`decode_level`]; `texelwise`, every block a texel at a time (as the blocks at a picture's
+/// edges are), which the tests hold the whole blocks' rows to.
+#[allow(clippy::too_many_arguments)]
+fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8], tlut_format: u32, out: &mut Vec<u8>, texelwise: bool) {
     let (w, h) = (width as usize, height as usize);
     let start = out.len();
     out.resize(start + w * h * 4, 0);
@@ -132,15 +139,62 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
             }
         }};
     }
+    // The palette's colours, looked up once for the level's whole blocks: where it has any, and
+    // (C8) as many texels as the palette has entries, or looking each texel up is less work.
+    let has_whole = !texelwise && w >= bw && h >= bh;
+    let table4: [[u8; 4]; 16] = if fmt == format::C4 && has_whole { std::array::from_fn(pal) } else { [[0; 4]; 16] };
+    let table8: Vec<[u8; 4]> = if fmt == format::C8 && has_whole && w * h >= 256 { (0..256).map(pal).collect() } else { Vec::new() };
 
     for (n, blk) in src.chunks_exact(bytes).take(blocks_x * h.div_ceil(bh)).enumerate() {
         let (x0, y0) = ((n % blocks_x) * bw, (n / blocks_x) * bh);
         // Blocks wholly inside the picture, the usual case, are written a row at a time.
-        let whole = x0 + bw <= w && y0 + bh <= h;
+        let whole = !texelwise && x0 + bw <= w && y0 + bh <= h;
+        // A row of a whole block, `texels` texels from (x0, y0 + row).
+        let row_of = |row: usize, x: usize, texels: usize| -> std::ops::Range<usize> {
+            let at = ((y0 + row) * w + x) * 4;
+            at..at + 4 * texels
+        };
         match fmt {
             format::RGB565 if whole => block16(dst, w, x0, y0, blk, rgb565),
             format::RGB5A3 if whole => block16(dst, w, x0, y0, blk, rgb5a3),
             format::IA8 if whole => block16(dst, w, x0, y0, blk, ia8),
+            // 8×8 texels, four bytes (eight texels) a row.
+            format::I4 | format::C4 if whole => {
+                let color = |nib: u8| if fmt == format::I4 { [nib * 0x11; 4] } else { table4[nib as usize] };
+                for (row, bytes) in blk.chunks_exact(4).enumerate() {
+                    let range = row_of(row, x0, 8);
+                    for (texels, &byte) in dst[range].chunks_exact_mut(8).zip(bytes) {
+                        texels[..4].copy_from_slice(&color(byte >> 4));
+                        texels[4..].copy_from_slice(&color(byte & 0xF));
+                    }
+                }
+            }
+            // 8×4 texels, a byte each.
+            format::I8 | format::C8 | format::IA4 if whole => {
+                for (row, bytes) in blk.chunks_exact(8).enumerate() {
+                    let range = row_of(row, x0, 8);
+                    for (texel, &v) in dst[range].chunks_exact_mut(4).zip(bytes) {
+                        let c = match fmt {
+                            format::I8 => [v; 4],
+                            format::C8 => table8.get(v as usize).copied().unwrap_or_else(|| pal(v as usize)),
+                            _ => {
+                                let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
+                                [l, l, l, a]
+                            }
+                        };
+                        texel.copy_from_slice(&c);
+                    }
+                }
+            }
+            format::RGBA8 if whole => {
+                for row in 0..4 {
+                    let range = row_of(row, x0, 4);
+                    for (col, texel) in dst[range].chunks_exact_mut(4).enumerate() {
+                        let i = row * 4 + col;
+                        texel.copy_from_slice(&[blk[2 * i + 1], blk[32 + 2 * i], blk[32 + 2 * i + 1], blk[2 * i]]);
+                    }
+                }
+            }
             format::I4 | format::C4 => {
                 for (i, &byte) in blk.iter().enumerate() {
                     let (x, y) = (x0 + (i % 4) * 2, y0 + i / 4);
@@ -192,6 +246,13 @@ pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8
                     let (sx, sy) = (x0 + (s % 2) * 4, y0 + (s / 2) * 4);
                     for row in 0..4 {
                         let bits = sub[4 + row];
+                        if whole {
+                            let range = row_of((s / 2) * 4 + row, sx, 4);
+                            for (col, texel) in dst[range].chunks_exact_mut(4).enumerate() {
+                                texel.copy_from_slice(&colors[(bits >> (6 - 2 * col) & 3) as usize]);
+                            }
+                            continue;
+                        }
                         for col in 0..4 {
                             let index = (bits >> (6 - 2 * col)) & 3;
                             put!(sx + col, sy + row, colors[index as usize]);
@@ -291,6 +352,10 @@ impl PaintedMips {
 
     /// Finds out from a texture's decoded levels, back to back in `rgba`.
     pub fn of(rgba: &[u8], width: u32, height: u32, levels: u32) -> PaintedMips {
+        // One level has nothing to differ from (its mean is compared with itself): not summed.
+        if levels <= 1 {
+            return PaintedMips::default();
+        }
         let mut first = [0.0f32; 4];
         let mut painted = PaintedMips::default();
         let mut at = 0;
@@ -734,6 +799,40 @@ mod tests {
                         let at = ((y / 4) * w.div_ceil(4) + x / 4) * 32 + ((y % 4) * 4 + x % 4) * 2;
                         let expected = convert(u16::from_be_bytes([src[at], src[at + 1]]));
                         assert_eq!(out[(y * w + x) * 4..(y * w + x) * 4 + 4], expected, "format {fmt} {w}x{h} at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every format's whole blocks, written a row at a time, give what decoding each texel
+    /// apart gives: at sizes of whole blocks and of part blocks, with a full palette and with
+    /// one too short for some indices (those are see-through black).
+    #[test]
+    fn whole_blocks_are_decoded_as_texel_by_texel() {
+        let formats = [
+            format::I4,
+            format::I8,
+            format::IA4,
+            format::IA8,
+            format::RGB565,
+            format::RGB5A3,
+            format::RGBA8,
+            format::C4,
+            format::C8,
+            format::C14X2,
+            format::CMPR,
+        ];
+        let bytes = |n: usize, salt: u32| -> Vec<u8> { (0..n as u32).map(|i| (i ^ salt).wrapping_mul(2654435761).to_le_bytes()[3]).collect() };
+        for fmt in formats {
+            for (w, h) in [(16u32, 16u32), (8, 8), (24, 8), (13, 6), (5, 3), (32, 4), (64, 8)] {
+                let src = bytes(level_size(fmt, w, h) as usize, fmt);
+                for palette in [bytes(2 * 16384, 7), bytes(40, 9)] {
+                    for tlut_format in 0..3 {
+                        let (mut fast, mut slow) = (Vec::new(), Vec::new());
+                        decode_level(fmt, w, h, &src, &palette, tlut_format, &mut fast);
+                        decode_level_with(fmt, w, h, &src, &palette, tlut_format, &mut slow, true);
+                        assert!(fast == slow, "format {fmt} {w}x{h}, palette of {}, TLUT format {tlut_format}", palette.len());
                     }
                 }
             }

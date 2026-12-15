@@ -43,7 +43,8 @@ pub fn name_render_thread() {
     windows::RENDER_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Starts the sampler thread if it is not running yet. It does nothing while the overlay is off.
+/// Starts the sampler thread if it is not running yet. It does nothing unless the full overlay
+/// is on: the frame counter alone shows none of what it reads.
 pub fn start_sampler() {
     #[cfg(windows)]
     windows::start();
@@ -276,7 +277,7 @@ mod windows {
         let mut gpu_opened = Instant::now();
         let mut last: Option<(Instant, u64)> = None;
         loop {
-            if !crate::enabled() {
+            if crate::mode() != crate::DEV {
                 // Counters measure since the last reading, so start afresh when the overlay comes back.
                 last = None;
                 threads.known.clear();

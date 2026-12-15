@@ -113,6 +113,7 @@ impl Mem {
     }
 
     /// True if `len` bytes at `addr` lie entirely inside MEM1 or MEM2.
+    #[inline]
     pub fn is_ram(addr: u32, len: u32) -> bool {
         let phys = addr & PHYS_MASK;
         let end = phys as u64 + len as u64;
@@ -250,6 +251,7 @@ impl Mem {
     ///
     /// The view aliases live guest memory: only read it while no other host thread can be
     /// writing that range (the graphics stream reads it on the guest thread that issued it).
+    #[inline]
     pub fn bytes(&self, addr: u32, len: u32) -> Option<&'static [u8]> {
         if !Mem::is_ram(addr, len) {
             return None;

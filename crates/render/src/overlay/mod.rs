@@ -192,6 +192,12 @@ impl Overlay {
         self.mode != PerformanceOverlay::Off && !matches!(self.state, State::Failed)
     }
 
+    /// Whether the graphics card's time is wanted: the full overlay shows it, the frame counter
+    /// alone does not.
+    pub fn timing_gpu(&self) -> bool {
+        self.mode == PerformanceOverlay::Dev && self.measuring()
+    }
+
     /// Whether the overlay is on and can be drawn.
     pub fn drawing(&self) -> bool {
         self.measuring() && matches!(self.state, State::Ready(_))

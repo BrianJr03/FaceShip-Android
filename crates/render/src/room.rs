@@ -128,6 +128,49 @@ struct Placed {
     normals: Vec<Option<(u32, Vec<Option<u16>>)>>,
 }
 
+/// Every model's joints as their animations have them at one moment: the same for both eyes,
+/// so worked out once a frame. For each of the scene's loaded models (empty for one nothing
+/// shows): its joints' local matrices, the joints' matrices in model space, and its draw
+/// matrices' values.
+struct Posed {
+    frame_no: f64,
+    local: Vec<Vec<Mtx>>,
+    world: Vec<Vec<Mtx>>,
+    draws: Vec<Vec<Mtx>>,
+}
+
+impl Posed {
+    fn of(placed: &Placed, frame_no: f64) -> Posed {
+        let scene = &placed.scene;
+        // The models drawn, carrying others or posing their normals.
+        let mut needed: Vec<bool> = placed.normals.iter().map(Option::is_some).collect();
+        needed.resize(scene.loaded.len(), false);
+        for piece in &scene.pieces {
+            needed[piece.loaded] = true;
+            if let Some((carrier, _)) = piece.on
+                && let Some(carrier) = scene.pieces.get(carrier)
+            {
+                needed[carrier.loaded] = true;
+            }
+        }
+        let mut posed = Posed { frame_no, local: Vec::new(), world: Vec::new(), draws: Vec::new() };
+        for (loaded, needed) in scene.loaded.iter().zip(needed) {
+            let (local, world, draws) = if needed {
+                let local = pose_of(loaded, frame_no);
+                let world = loaded.model.world_matrices(&local);
+                let draws = loaded.model.draw_matrix_values(&world);
+                (local, world, draws)
+            } else {
+                Default::default()
+            };
+            posed.local.push(local);
+            posed.world.push(world);
+            posed.draws.push(draws);
+        }
+        posed
+    }
+}
+
 /// The room.
 pub struct Room {
     files: PathBuf,
@@ -135,6 +178,8 @@ pub struct Room {
     mem: Mem,
     frames: Receiver<Frame>,
     placed: Option<Placed>,
+    /// Its models as they were posed for the last picture (see [`Posed`]).
+    posed: Option<Posed>,
     /// The theme wanted, and the scene being read on a thread of its own (one at a time: the
     /// wanted one is read next if it changed meanwhile).
     wanted: VrTheme,
@@ -173,6 +218,7 @@ impl Room {
             mem: Mem::new(),
             frames,
             placed: None,
+            posed: None,
             wanted: theme,
             loading: None,
             half: 0,
@@ -258,6 +304,7 @@ impl Room {
             next = (normals_at + posed).next_multiple_of(apart);
         }
         self.placed = Some(Placed { scene, bases, normals });
+        self.posed = None;
     }
 
     /// The room as one eye sees it at `at`: its GX frame, made by the room's command stream.
@@ -265,10 +312,15 @@ impl Room {
     pub fn frame(&mut self, view: &sb4_xr::View, units: (u32, u32), at: Instant) -> Option<Frame> {
         self.take_loaded();
         let frame_no = at.saturating_duration_since(self.started).as_secs_f64() * ANIMATION_FPS;
-        if let Some(placed) = &self.placed {
-            pose_normals(placed, self.mem, frame_no);
+        // Once for both eyes, which see the same moment.
+        if let Some(placed) = &self.placed
+            && self.posed.as_ref().is_none_or(|p| p.frame_no != frame_no)
+        {
+            let posed = Posed::of(placed, frame_no);
+            pose_normals(placed, &posed, self.mem);
+            self.posed = Some(posed);
         }
-        let picture = picture(self.placed.as_ref(), view, units, frame_no);
+        let picture = picture_posed(self.placed.as_ref().zip(self.posed.as_ref()), view, units, frame_no);
         self.commands.clear();
         self.commands.extend_from_slice(&picture.bytes);
         let mut markers = Vec::new();
@@ -292,16 +344,14 @@ fn pose_of(loaded: &Loaded, frame_no: f64) -> Vec<Mtx> {
     }
 }
 
-/// Writes every skinned model's normals, turned into model space as the model is posed at
-/// `frame_no`, to their place in the room's memory, for the pictures of that moment to read
-/// (the game does this for its skinned models each frame; see `Model::posed_normals`).
-fn pose_normals(placed: &Placed, mem: Mem, frame_no: f64) {
-    for (loaded, normals) in placed.scene.loaded.iter().zip(&placed.normals) {
+/// Writes every skinned model's normals, turned into model space as the model is `posed`, to
+/// their place in the room's memory, for the pictures of that moment to read (the game does
+/// this for its skinned models each frame; see `Model::posed_normals`).
+fn pose_normals(placed: &Placed, posed: &Posed, mem: Mem) {
+    for ((loaded, normals), draws) in placed.scene.loaded.iter().zip(&placed.normals).zip(&posed.draws) {
         let Some((at, users)) = normals else { continue };
-        let model = &loaded.model;
-        let draws = model.draw_matrix_values(&model.world_matrices(&pose_of(loaded, frame_no)));
-        if let Some(posed) = model.posed_normals(users, &draws) {
-            mem.write_bytes(*at, &posed);
+        if let Some(normals) = loaded.model.posed_normals(users, draws) {
+            mem.write_bytes(*at, &normals);
         }
     }
 }
@@ -309,8 +359,15 @@ fn pose_normals(placed: &Placed, mem: Mem, frame_no: f64) {
 /// One eye's picture of a placed scene (of nothing, before one has been read), `frame_no`
 /// animation frames after the room started, as GX commands. A skinned model's normals are
 /// read where [`pose_normals`] writes them: it has to have run for the same moment.
+#[cfg(test)]
 fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
-    let (eye_in_room, scale) = match placed {
+    let posed = placed.map(|placed| Posed::of(placed, frame_no));
+    picture_posed(placed.zip(posed.as_ref()), view, units, frame_no)
+}
+
+/// [`picture`], with the scene's models as [`Posed`] at `frame_no`.
+fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
+    let (eye_in_room, scale) = match placed.map(|(placed, _)| placed) {
         Some(p) => (eye_in_room(&p.scene, view), p.scene.scale),
         None => (eye_in_room_default(view), 100.0),
     };
@@ -322,13 +379,13 @@ fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), fram
         height: units.1,
     };
     let mut picture = Picture::begin(eye, LIGHT);
-    if let Some(placed) = placed {
+    if let Some((placed, posed)) = placed {
         let scene = &placed.scene;
         let eye_at = [eye_in_room[0][3], eye_in_room[1][3], eye_in_room[2][3]];
         let mut hidden = Vec::new();
         for piece in &scene.pieces {
             let loaded = &scene.loaded[piece.loaded];
-            let pose = pose_of(loaded, frame_no);
+            let pose = &posed.local[piece.loaded];
             // A list of looks is shown at the frame the game stops it on; motion runs.
             let look = loaded.held.map_or(frame_no, f64::from);
             let tex: Vec<(u16, u8, TexSrt)> = match &loaded.textures {
@@ -360,8 +417,7 @@ fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), fram
                 Some((carrier, joint)) => {
                     // Without its carrier it has no place: not drawn.
                     let Some(carrier) = scene.pieces.get(carrier) else { continue };
-                    let model = &scene.loaded[carrier.loaded].model;
-                    let joints = model.world_matrices(&pose_of(&scene.loaded[carrier.loaded], frame_no));
+                    let joints = &posed.world[carrier.loaded];
                     let joint = joints.get(joint as usize).copied().unwrap_or(math::IDENTITY);
                     math::mul(&math::mul(&carrier.world, &joint), &piece.world)
                 }
@@ -372,7 +428,8 @@ fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), fram
                 model: &loaded.model,
                 base: placed.bases[piece.loaded],
                 world,
-                pose: &pose,
+                pose,
+                draw_matrices: Some(&posed.draws[piece.loaded]),
                 tex: &tex,
                 colors: &colors,
                 patterns: &patterns,
@@ -1532,7 +1589,7 @@ mod tests {
         assert!(placed.normals[ship].is_none());
         // What is in memory after a frame is the model's own posing of that moment.
         let frame_no = 30.0;
-        pose_normals(placed, room.mem, frame_no);
+        pose_normals(placed, &Posed::of(placed, frame_no), room.mem);
         let draws = lubba.model.draw_matrix_values(&lubba.model.world_matrices(&pose_of(lubba, frame_no)));
         let posed = lubba.model.posed_normals(users, &draws).unwrap();
         assert!(posed.len() >= users.len() * 3);

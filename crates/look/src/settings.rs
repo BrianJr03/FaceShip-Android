@@ -19,7 +19,7 @@ use crate::prompts::Wii;
 use sb4_settings::{
     Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL,
     HDR_GLOW, HDR_PAPER_WHITE, HDR_PEAK, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
-    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, PostAa, Preset, PromptStyle, Reflex, Settings, Slot,
+    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, Settings, Slot,
     TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode,
 };
 
@@ -1380,13 +1380,6 @@ impl Pages<'_> {
             "Anti-aliasing changes the next time the game starts.",
         );
 
-        let kinds = PostAa::ALL;
-        let labels: Vec<&str> = kinds.iter().map(|k| k.label()).collect();
-        let current = kinds.iter().position(|k| *k == graphics.post_aa);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Picture anti-aliasing", "post_aa", &labels, current, true) {
-            graphics.post_aa = kinds[i];
-        }
-        rows.note(ui, cx, "Smooths the finished picture's edges: cheaper than MSAA, and can be used with it.", color::FAINT);
         let mut sharpening = graphics.sharpening as f32;
         page::slider_row(ui, cx, rows, "Sharpening", "sharpening", &mut sharpening, (0.0, 100.0, 5.0, 5.0), |v| format!("{v:.0}%"), true);
         if sharpening != graphics.sharpening as f32 {

@@ -190,9 +190,11 @@ impl Painter {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let mut bytes = Vec::new();
-        // The image, whether it is new, and the part written.
+        // The bytes' total, so that each picture goes straight into the staging buffer.
+        let mut size = 0u64;
+        // The image, whether it is new, and the part written; and the picture written there.
         let mut copies: Vec<(vk::Image, bool, vk::BufferImageCopy)> = Vec::new();
+        let mut pictures: Vec<ImageData> = Vec::new();
         for delta in std::mem::take(&mut self.pending) {
             for (id, change) in delta.set {
                 let [w, h] = change.image.size();
@@ -221,14 +223,15 @@ impl Painter {
                         None => continue,
                     },
                 };
-                let offset = bytes.len() as u64;
-                bytes.extend(bytes_of(&change.image));
+                let offset = size;
+                size += (w * h * 4) as u64;
                 let region = vk::BufferImageCopy::default()
                     .buffer_offset(offset)
                     .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                     .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
                     .image_extent(vk::Extent3D { width: w as u32, height: h as u32, depth: 1 });
                 copies.push((image, fresh, region));
+                pictures.push(change.image);
             }
             for id in delta.free {
                 if let Some(texture) = self.textures.remove(&id) {
@@ -239,8 +242,15 @@ impl Painter {
         if copies.is_empty() {
             return Ok(());
         }
-        let mut staging = gpu.create_host_buffer(bytes.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
-        staging.write(0, &bytes);
+        let mut staging = gpu.create_host_buffer(size, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        for ((_, _, region), picture) in copies.iter().zip(&pictures) {
+            let at = region.buffer_offset as usize;
+            match picture {
+                // Its pixels are its RGBA bytes, in order.
+                ImageData::Color(image) => staging.write(at, bytemuck::cast_slice(&image.pixels)),
+                ImageData::Font(_) => staging.write(at, &bytes_of(picture)),
+            }
+        }
         let d = &gpu.device;
         let upload = crate::renderer::Renderer::one_off(gpu, setup, |cmd| {
             let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
@@ -520,6 +530,15 @@ mod tests {
         assert_eq!(&bytes[..4], &1.0f32.to_le_bytes());
         assert_eq!(&bytes[8..12], &3.0f32.to_le_bytes());
         assert_eq!(&bytes[16..], &[5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_colour_picture_is_written_as_its_pixels_bytes() {
+        let pixels = vec![egui::Color32::from_rgba_premultiplied(1, 2, 3, 4), egui::Color32::from_rgba_premultiplied(250, 9, 0, 255)];
+        let image = egui::ColorImage { size: [2, 1], pixels };
+        let picture = ImageData::Color(std::sync::Arc::new(image.clone()));
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&image.pixels), &bytes_of(&picture)[..]);
+        assert_eq!(bytes_of(&picture), vec![1, 2, 3, 4, 250, 9, 0, 255]);
     }
 
     #[test]

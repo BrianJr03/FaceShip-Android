@@ -2,6 +2,7 @@
 
 use ash::vk;
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::OnceLock;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -203,14 +204,58 @@ fn memory_type_in(memory: &vk::PhysicalDeviceMemoryProperties, bits: u32, flags:
     (0..memory.memory_type_count).find(|&i| bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(flags))
 }
 
+/// The memory type a host buffer for `usage` would rather have, beside plain host memory.
+/// Buffers only the graphics card reads (vertices, indices, the frame's words) go in its own
+/// memory when the processor can write all of it (resizable BAR, a heap of a gigabyte or more
+/// both can reach), so each draw reads them there rather than across the bus; the processor
+/// writes them once, in order. Buffers read back go in cached memory, which the processor reads
+/// quickly. `SB4_HOST_MEMORY=system` keeps them all in plain host memory, as before.
+fn preferred_host_memory(memory: &vk::PhysicalDeviceMemoryProperties, bits: u32, usage: vk::BufferUsageFlags) -> Option<u32> {
+    use vk::MemoryPropertyFlags as M;
+    static SYSTEM: OnceLock<bool> = OnceLock::new();
+    if *SYSTEM.get_or_init(|| std::env::var("SB4_HOST_MEMORY").is_ok_and(|v| v.eq_ignore_ascii_case("system"))) {
+        return None;
+    }
+    let plain = M::HOST_VISIBLE | M::HOST_COHERENT;
+    let read_back = usage.contains(vk::BufferUsageFlags::TRANSFER_DST);
+    let drawn_from = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER;
+    if read_back {
+        memory_type_in(memory, bits, plain | M::HOST_CACHED)
+    } else if usage.intersects(drawn_from) {
+        (0..memory.memory_type_count).find(|&i| {
+            let t = memory.memory_types[i as usize];
+            bits & (1 << i) != 0 && t.property_flags.contains(plain | M::DEVICE_LOCAL) && memory.memory_heaps[t.heap_index as usize].size >= 1 << 30
+        })
+    } else {
+        None
+    }
+}
+
 fn create_host_buffer(device: &ash::Device, memory: &vk::PhysicalDeviceMemoryProperties, size: u64, usage: vk::BufferUsageFlags) -> Result<HostBuffer> {
     let info = vk::BufferCreateInfo::default().size(size).usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE);
     let buffer = unsafe { device.create_buffer(&info, None) }.map_err(vk_err("create buffer"))?;
     let req = unsafe { device.get_buffer_memory_requirements(buffer) };
-    let type_index = memory_type_in(memory, req.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
-        .ok_or("no host-visible memory type")?;
-    let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
-    let memory = unsafe { device.allocate_memory(&alloc, None) }.map_err(vk_err("allocate buffer memory"))?;
+    let plain = memory_type_in(memory, req.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT);
+    let Some(plain) = plain else {
+        unsafe { device.destroy_buffer(buffer, None) };
+        return Err("no host-visible memory type".into());
+    };
+    let allocate = |type_index: u32| {
+        let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index);
+        unsafe { device.allocate_memory(&alloc, None) }
+    };
+    // The preferred memory when there is room in it, plain host memory otherwise.
+    let preferred = preferred_host_memory(memory, req.memory_type_bits, usage).filter(|&i| i != plain);
+    let memory = match preferred.map(allocate) {
+        Some(Ok(memory)) => memory,
+        _ => match allocate(plain) {
+            Ok(memory) => memory,
+            Err(e) => {
+                unsafe { device.destroy_buffer(buffer, None) };
+                return Err(vk_err("allocate buffer memory")(e));
+            }
+        },
+    };
     unsafe { device.bind_buffer_memory(buffer, memory, 0) }.map_err(vk_err("bind buffer memory"))?;
     let ptr = unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }.map_err(vk_err("map buffer memory"))? as *mut u8;
     Ok(HostBuffer { buffer, memory, size, ptr })
@@ -1286,6 +1331,35 @@ pub fn barrier(
                 .layer_count(vk::REMAINING_ARRAY_LAYERS),
         )];
     unsafe { device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b)) };
+}
+
+/// One image layout transition for [`barriers`]: the image, its aspect, from and to.
+pub type Transition = (vk::Image, vk::ImageAspectFlags, (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2), (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2));
+
+/// Layout transitions of up to eight different images (whole images, all levels) in one
+/// command, as [`barrier`] for each would do them: each has its own stages and accesses, and no
+/// image may be in the list twice.
+pub fn barriers(device: &ash::Device, cmd: vk::CommandBuffer, transitions: &[Transition]) {
+    assert!(transitions.len() <= 8, "more than eight transitions in one barrier");
+    debug_assert!(transitions.iter().enumerate().all(|(i, a)| transitions[..i].iter().all(|b| b.0 != a.0)), "an image twice in one barrier");
+    let mut b = [vk::ImageMemoryBarrier2::default(); 8];
+    for (b, &(image, aspect, from, to)) in b.iter_mut().zip(transitions) {
+        *b = vk::ImageMemoryBarrier2::default()
+            .image(image)
+            .old_layout(from.0)
+            .src_stage_mask(from.1)
+            .src_access_mask(from.2)
+            .new_layout(to.0)
+            .dst_stage_mask(to.1)
+            .dst_access_mask(to.2)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(aspect)
+                    .level_count(vk::REMAINING_MIP_LEVELS)
+                    .layer_count(vk::REMAINING_ARRAY_LAYERS),
+            );
+    }
+    unsafe { device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b[..transitions.len()])) };
 }
 
 impl Drop for Gpu {

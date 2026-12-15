@@ -122,6 +122,10 @@ pub struct Instance<'a> {
     pub world: Mtx,
     /// The joints' local matrices (animated, or the rest pose).
     pub pose: &'a [Mtx],
+    /// The draw matrices' values for `pose` ([`Model::draw_matrix_values`] of its world
+    /// matrices) where the caller has them already, worked out once for both eyes; worked out
+    /// here otherwise.
+    pub draw_matrices: Option<&'a [Mtx]>,
     /// Animated texture matrices: (material, slot, values).
     pub tex: &'a [(u16, u8, TexSrt)],
     /// Animated TEV colours: (material, register, red, green, blue, alpha).
@@ -230,8 +234,14 @@ impl Picture {
     /// Draws every shape of a placed model.
     pub fn draw(&mut self, instance: &Instance) {
         let model = instance.model;
-        let world = model.world_matrices(instance.pose);
-        let draw_matrices = model.draw_matrix_values(&world);
+        let made: Vec<Mtx>;
+        let draw_matrices: &[Mtx] = match instance.draw_matrices {
+            Some(values) => values,
+            None => {
+                made = model.draw_matrix_values(&model.world_matrices(instance.pose));
+                &made
+            }
+        };
         let room_to_eye = math::mul(&self.eye.view, &instance.world);
         let lights = instance.lighting.map(|l| self.lights(l));
         let number = self.instances;
@@ -666,7 +676,21 @@ mod tests {
     }
 
     fn instance<'a>(model: &'a Model, base: u32, world: Mtx, pose: &'a [Mtx], sky: bool) -> Instance<'a> {
-        Instance { model, base, world, pose, tex: &[], colors: &[], patterns: &[], material_colors: &[], lighting: None, normals: None, hidden: &[], sky }
+        Instance {
+            model,
+            base,
+            world,
+            pose,
+            draw_matrices: None,
+            tex: &[],
+            colors: &[],
+            patterns: &[],
+            material_colors: &[],
+            lighting: None,
+            normals: None,
+            hidden: &[],
+            sky,
+        }
     }
 
     fn eye_turned(yaw: f32) -> Eye {
