@@ -712,6 +712,36 @@ fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     assert!(h.frame(vec![]) > without, "the credit is drawn with its kit");
 }
 
+/// Path tracing is offered where a graphics card traces rays, and is off until asked for; its
+/// light bounces are chosen while it is on.
+#[test]
+fn path_tracing_is_offered_where_a_card_traces_rays() {
+    let mut h = Harness::new("path-tracing");
+    h.state.ray_tracing = false;
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("path_tracing").with(1usize)).is_none(), "no card that traces rays, no path tracing");
+    h.state.ray_tracing = true;
+    h.frame(vec![]);
+    assert!(!h.state.settings.graphics.path_tracing);
+    h.click(Id::new("path_tracing").with(1usize));
+    assert!(h.state.settings.graphics.path_tracing);
+    h.click(Id::new("path_tracing_bounces").with(3usize));
+    assert_eq!(h.state.settings.graphics.path_tracing_bounces, 4);
+    h.click(Id::new("path_tracing").with(0usize));
+    assert!(!h.state.settings.graphics.path_tracing);
+    // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS).
+    assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no DLSS, no Ray Reconstruction");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("dlss")).unwrap();
+    std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    h.state.kits = Some(kits);
+    h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
+    h.frame(vec![]);
+    assert!(h.state.settings.graphics.ray_reconstruction);
+    h.click(Id::new("ray_reconstruction").with(0usize));
+    assert!(!h.state.settings.graphics.ray_reconstruction);
+}
+
 #[test]
 fn display_page_lists_and_choices_work() {
     let mut h = Harness::new("display");

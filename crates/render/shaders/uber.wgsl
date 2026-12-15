@@ -7,6 +7,10 @@
 // second writes depth, for Z textures), so nothing is compiled while the game runs.
 
 enable dual_source_blending;
+//#if PATHTRACE
+enable wgpu_ray_query;
+enable wgpu_binding_array;
+//#endif
 
 struct Blocks {
     matrices: u32,
@@ -56,9 +60,15 @@ struct Blocks {
     view_y: u32,
 }
 
+//#if !PATHTRACE
 var<immediate> pc: Blocks;
+//#else
+// The path tracer (pathtrace.wgsl) shades the draw a ray hit: its blocks are that draw's.
+var<private> pc: Blocks;
+//#endif
 
 @group(0) @binding(0) var<storage, read> consts: array<u32>;
+//#if !PATHTRACE
 @group(0) @binding(1) var tex0: texture_2d<f32>;
 @group(0) @binding(2) var tex1: texture_2d<f32>;
 @group(0) @binding(3) var tex2: texture_2d<f32>;
@@ -82,6 +92,13 @@ var<immediate> pc: Blocks;
 // only when it is made, when the numbers run out, and before a scene kept for pictures alike
 // (which marks by the number it was recorded with) is drawn again.
 @group(0) @binding(17) var<storage, read_write> hud_cover: array<atomic<u32>>;
+// Path tracing: the light a traced surface takes in, diffuse (its colour multiplies it) and
+// specular (added), at each render-target pixel (see `traced_light`).
+@group(0) @binding(18) var traced_diffuse: texture_2d<f32>;
+@group(0) @binding(19) var traced_specular: texture_2d<f32>;
+// And that of the nearest surface seen through, with its distance in front of the camera (a).
+@group(0) @binding(20) var traced_see_through: texture_2d<f32>;
+//#endif
 
 fn word(i: u32) -> u32 {
     return consts[i];
@@ -348,6 +365,12 @@ fn sp_calpha() -> u32 {
     return spec_calpha;
 }
 
+// Whether a colour channel (its control word) is lit by any of the game's lights. (One lit by
+// none gives its ambient light only, as the levels' second channels do.)
+fn chan_has_lights(ctrl: u32) -> bool {
+    return (ctrl & 2u) != 0u && (((ctrl >> 2u) & 15u) | ((ctrl >> 11u) & 15u)) != 0u;
+}
+
 fn sp_chan(k: u32) -> u32 {
     if (spec_generic != 0u) {
         return xr(0x0Eu + k);
@@ -495,8 +518,12 @@ fn attenuation(k: vec3<f32>, c: f32) -> f32 {
 
 // The light i's share of a lighting channel.
 fn light_term(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    return light_factor(i, diffuse, attn_fn, pos, n) * rgba(word(pc.lights + i * 16u + 3u));
+}
+
+// What the light i's colour is multiplied by: its attenuation and how it falls on the surface.
+fn light_factor(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> f32 {
     let b = pc.lights + i * 16u;
-    let color = rgba(word(b + 3u));
     let cosatt = vec3<f32>(float(b + 4u), float(b + 5u), float(b + 6u));
     let distatt = vec3<f32>(float(b + 7u), float(b + 8u), float(b + 9u));
     let lpos = vec3<f32>(float(b + 10u), float(b + 11u), float(b + 12u));
@@ -535,7 +562,7 @@ fn light_term(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) 
     } else if (diffuse == 2u) {
         lit = max(0.0, dot(dir, n));
     }
-    return attn * lit * color;
+    return attn * lit;
 }
 
 // One lighting channel (colour or alpha control word).
@@ -744,7 +771,16 @@ fn transform(v: VertexIn) -> Varyings {
         }
         let mat = rgba(xr(0x0Cu + c));
         let amb = rgba(xr(0x0Au + c));
-        let rgb = light_channel(sp_chan(c), mat, amb, vcolor, pos, n).rgb;
+        let ctrl = sp_chan(c);
+        var rgb: vec3<f32>;
+        if ((pc.native_lod & 0x80000u) != 0u && chan_has_lights(ctrl)) {
+            // Path tracing (bit 19, set by the tracer where a ray meets a surface): a lit
+            // channel's colour is the surface's own, which the traced light multiplies; a
+            // specular channel gives no highlights there. Alpha is lit as ever.
+            rgb = select(select(mat, vcolor, (ctrl & 1u) != 0u).rgb, vec3<f32>(0.0), ((ctrl >> 9u) & 3u) == 1u);
+        } else {
+            rgb = light_channel(ctrl, mat, amb, vcolor, pos, n).rgb;
+        }
         let a = light_channel(sp_chan(2u + c), mat, amb, vcolor, pos, n).a;
         colors[c] = vec4<f32>(rgb, a);
     }
@@ -816,10 +852,12 @@ fn with_coordinates(v: Varyings) -> Varyings {
     return out;
 }
 
+//#if !PATHTRACE
 @vertex
 fn vs_main(v: VertexIn) -> Varyings {
     return with_coordinates(transform(v));
 }
+//#endif
 
 // ---------------------------------------------------------------------------------------------
 // Lines and points. The hardware draws a line as a rectangle and a point as a square, whose
@@ -871,6 +909,7 @@ fn offset_coordinates(bit: u32, step: vec2<f32>) {
 
 // `other_position` and `other_mtx` are the vertex after this one in the buffer: the other end
 // of the segment.
+//#if !PATHTRACE
 @vertex
 fn vs_line(v: VertexIn, @location(13) other_position: vec3<f32>, @location(14) other_mtx: vec4<u32>) -> Varyings {
     var out = transform(v);
@@ -917,6 +956,7 @@ fn vs_point(v: VertexIn) -> Varyings {
     out.position = vec4<f32>(out.position.xy + step * out.position.w, out.position.zw);
     return out;
 }
+//#endif
 
 // ---------------------------------------------------------------------------------------------
 // Pixel side: TEV.
@@ -940,6 +980,9 @@ fn project(t: vec3<f32>) -> vec2<f32> {
 
 // The alpha of map `map` at mip level `lod`.
 fn sample_alpha_at(map: u32, uv: vec2<f32>, lod: f32) -> f32 {
+//#if PATHTRACE
+    return textureSampleLevel(textures[unit_tex[map]], samplers[unit_smp[map]], uv, lod).a;
+//#else
     var a: f32;
     switch map {
         case 0u: { a = textureSampleLevel(tex0, smp0, uv, lod).a; }
@@ -952,6 +995,7 @@ fn sample_alpha_at(map: u32, uv: vec2<f32>, lod: f32) -> f32 {
         default: { a = textureSampleLevel(tex7, smp7, uv, lod).a; }
     }
     return a;
+//#endif
 }
 
 // The mip level the console picks for a pixel of its own here. It goes by the texels from a pixel to
@@ -981,6 +1025,9 @@ fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f
         dy = vec2<f32>(0.0, step.y);
     }
     var c: vec4<f32>;
+//#if PATHTRACE
+    c = textureSampleGrad(textures[unit_tex[map]], samplers[unit_smp[map]], uv, dx, dy);
+//#else
     switch map {
         case 0u: { c = textureSampleGrad(tex0, smp0, uv, dx, dy); }
         case 1u: { c = textureSampleGrad(tex1, smp1, uv, dx, dy); }
@@ -991,6 +1038,7 @@ fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f
         case 6u: { c = textureSampleGrad(tex6, smp6, uv, dx, dy); }
         default: { c = textureSampleGrad(tex7, smp7, uv, dx, dy); }
     }
+//#endif
     if (((pc.native_lod >> (map + 8u)) & 1u) != 0u) {
         // Only the fade follows the console; the colour keeps its detail (and the upscaler's
         // bias, which the level named here does without).
@@ -1015,6 +1063,12 @@ fn sample_seen_color(map: u32, uv: vec2<f32>, size: vec2<f32>, otherwise: vec3<f
     var g: vec4<f32>;
     var b: vec4<f32>;
     var a: vec4<f32>;
+//#if PATHTRACE
+    r = textureGather(0, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
+    g = textureGather(1, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
+    b = textureGather(2, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
+    a = textureGather(3, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
+//#else
     switch map {
         case 0u: {
             r = textureGather(0, tex0, smp0, uv);
@@ -1065,6 +1119,7 @@ fn sample_seen_color(map: u32, uv: vec2<f32>, size: vec2<f32>, otherwise: vec3<f
             a = textureGather(3, tex7, smp7, uv);
         }
     }
+//#endif
     // The hardware picks the four texels at 1/256 of a texel; a hair more agrees with it.
     let f = fract(uv * size - 0.5 + 1.0 / 512.0);
     let w = a * vec4<f32>((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
@@ -1366,6 +1421,7 @@ fn alpha_compare(func: u32, a: i32, reference: i32) -> bool {
     }
 }
 
+//#if !PATHTRACE
 struct FragOut {
     @location(0) @blend_src(0) color: vec4<f32>,
     @location(0) @blend_src(1) blend: vec4<f32>,
@@ -1427,14 +1483,27 @@ struct Shaded {
     depth: f32,
 }
 
-@fragment
-fn fs_main(in: Varyings) -> FragOut {
+// Set for a surface lit by the path tracer (`traced_light`): the `fs_traced` entry points.
+var<private> traced: bool = false;
+
+fn main_out(in: Varyings) -> FragOut {
     let s = shade(in);
     var out: FragOut;
     let w = outputs(s.color);
     out.color = w.color;
     out.blend = w.blend;
     return out;
+}
+
+@fragment
+fn fs_main(in: Varyings) -> FragOut {
+    return main_out(in);
+}
+
+@fragment
+fn fs_traced(in: Varyings) -> FragOut {
+    traced = true;
+    return main_out(in);
 }
 
 @fragment
@@ -1508,6 +1577,16 @@ fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
 
 @fragment
 fn fs_main_motion(in: Varyings) -> FragOutMotion {
+    return main_motion_out(in);
+}
+
+@fragment
+fn fs_traced_motion(in: Varyings) -> FragOutMotion {
+    traced = true;
+    return main_motion_out(in);
+}
+
+fn main_motion_out(in: Varyings) -> FragOutMotion {
     let s = shade(in);
     var out: FragOutMotion;
     let w = outputs(s.color);
@@ -1585,6 +1664,16 @@ fn fs_cover(in: Varyings) -> @location(0) vec4<f32> {
 // as many samples as alpha is past the reference, measured in how much it changes in a pixel.
 @fragment
 fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
+    return cutout_out(inside);
+}
+
+@fragment
+fn fs_traced_cutout(inside: InsideVaryings) -> FragOutCutout {
+    traced = true;
+    return cutout_out(inside);
+}
+
+fn cutout_out(inside: InsideVaryings) -> FragOutCutout {
     let i = inside;
     let in = Varyings(i.position, i.color0, i.color1, i.tc0, i.tc1, i.tc2, i.tc3, i.tc4, i.tc5, i.tc6, i.tc7, i.here, i.before);
     cutting_out = true;
@@ -1607,6 +1696,7 @@ fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
     out.mask = ((run << turn) | (run >> (n - turn))) & ((1u << n) - 1u);
     return out;
 }
+//#endif
 
 // The alpha test register: its comparisons and how they join are the material's shape, the
 // reference values are not.
@@ -1677,6 +1767,7 @@ fn written(color: vec4<f32>) -> vec4<f32> {
     return c;
 }
 
+//#if !PATHTRACE
 // Colour and depth after the alpha test.
 fn shade(in: Varyings) -> Shaded {
     let s = shade_untested(in);
@@ -1696,6 +1787,7 @@ fn shade(in: Varyings) -> Shaded {
     }
     return s;
 }
+//#endif
 
 // What the stages share while the pixel is shaded.
 var<private> st: array<vec2<f32>, 8>;
@@ -1863,34 +1955,9 @@ fn tev_stage(s: u32) {
     regs[last_a].a = ar.x;
 }
 
-fn shade_untested(in: Varyings) -> Shaded {
-    // Coordinates and their screen-space derivatives, taken here in uniform control flow so
-    // the stages can sample any unit with explicit gradients.
-    st[0] = project(in.tc0);
-    st[1] = project(in.tc1);
-    st[2] = project(in.tc2);
-    st[3] = project(in.tc3);
-    st[4] = project(in.tc4);
-    st[5] = project(in.tc5);
-    st[6] = project(in.tc6);
-    st[7] = project(in.tc7);
-    ddx[0] = dpdx(st[0]);
-    ddy[0] = dpdy(st[0]);
-    ddx[1] = dpdx(st[1]);
-    ddy[1] = dpdy(st[1]);
-    ddx[2] = dpdx(st[2]);
-    ddy[2] = dpdy(st[2]);
-    ddx[3] = dpdx(st[3]);
-    ddy[3] = dpdy(st[3]);
-    ddx[4] = dpdx(st[4]);
-    ddy[4] = dpdy(st[4]);
-    ddx[5] = dpdx(st[5]);
-    ddy[5] = dpdy(st[5]);
-    ddx[6] = dpdx(st[6]);
-    ddy[6] = dpdy(st[6]);
-    ddx[7] = dpdx(st[7]);
-    ddy[7] = dpdy(st[7]);
-
+// The stages' result, 0-255 a channel, for the rasterised colours `color0` and `color1`, with
+// the coordinates and how they change from pixel to pixel in `st`, `ddx` and `ddy`.
+fn tev_combine(color0: vec4<f32>, color1: vec4<f32>) -> vec4<i32> {
     let ex = pc.extra;
     for (var r = 0u; r < 4u; r++) {
         let c = ex + 4u * r;
@@ -1898,9 +1965,13 @@ fn shade_untested(in: Varyings) -> Shaded {
         regs[r] = vec4<i32>(i32(word(c)), i32(word(c + 1u)), i32(word(c + 2u)), i32(word(c + 3u)));
         konst[r] = vec4<i32>(i32(word(k)), i32(word(k + 1u)), i32(word(k + 2u)), i32(word(k + 3u)));
     }
+    // As a pixel starts (the stages may run twice for one: see `traced_light`).
+    tevcoord = vec2<i32>(0);
+    bump = 0;
+    hdr_gain = vec3<f32>(1.0);
 
-    c0 = vec4<i32>(round(clamp(in.color0, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
-    c1 = vec4<i32>(round(clamp(in.color1, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    c0 = vec4<i32>(round(clamp(color0, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
+    c1 = vec4<i32>(round(clamp(color1, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
 
     let genmode = sp_genmode();
     let stages = ((genmode >> 10u) & 15u) + 1u;
@@ -1969,8 +2040,89 @@ fn shade_untested(in: Varyings) -> Shaded {
             tev_stage(15u);
         }
     }
-    let result = vec4<i32>(regs[last_c].rgb, regs[last_a].a) & vec4<i32>(255);
+    return vec4<i32>(regs[last_c].rgb, regs[last_a].a) & vec4<i32>(255);
+}
 
+// The colours light is added up in. The console adds its lights' colours to the colours of its
+// surfaces as they are, the display's signal (as the game's artists saw them), with no gamma: the
+// light traced is added the same way, so that a surface in the open looks as the game draws it,
+// and only what is in the way changes it. (Light added in linear light, the display's signal to
+// the power 2.2, made the game's lit surfaces a third darker.)
+fn to_linear(signal: vec3<f32>) -> vec3<f32> {
+    return max(signal, vec3<f32>(0.0));
+}
+
+fn to_signal(light: vec3<f32>) -> vec3<f32> {
+    return max(light, vec3<f32>(0.0));
+}
+
+//#if !PATHTRACE
+// Path tracing: the surface's colour `a` as the console lights it, times the part of the light
+// there would be in the open that reaches it, as traced (see `cs_trace`), plus what it reflects.
+// The colour of a surface the game does not light is its light (baked into it), all of it
+// multiplied; run again with the lit channels black, the stages give what a lit surface shows
+// of itself (a glow, a constant colour added), which the light does not multiply. Light adds up
+// as the console adds it (see `to_linear`).
+fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
+    var b = vec4<i32>(0);
+    let lit0 = chan_has_lights(sp_chan(0u));
+    let lit1 = chan_has_lights(sp_chan(1u));
+    if (lit0 || lit1) {
+        let dark0 = select(in.color0, vec4<f32>(0.0, 0.0, 0.0, in.color0.a), lit0);
+        let dark1 = select(in.color1, vec4<f32>(0.0, 0.0, 0.0, in.color1.a), lit1);
+        b = tev_combine(dark0, dark1);
+    }
+    let at = vec2<i32>(in.position.xy);
+    var diffuse = textureLoad(traced_diffuse, at, 0).rgb;
+    var specular = textureLoad(traced_specular, at, 0).rgb;
+    if ((pc.native_lod & 0x100000u) != 0u) {
+        // Seen through (bit 20): lit as the nearest surface seen through there, if this is it
+        // (as far in front of the camera: `here.z` is w), else as in the open.
+        let layer = textureLoad(traced_see_through, at, 0);
+        let far = in.here.z;
+        diffuse = select(vec3<f32>(1.0), layer.rgb, layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5);
+        specular = vec3<f32>(0.0);
+    }
+    let lit = to_linear(vec3<f32>(a.rgb) / 255.0);
+    let own = to_linear(vec3<f32>(b.rgb) / 255.0);
+    let signal = to_signal(own + max(lit - own, vec3<f32>(0.0)) * diffuse + specular);
+    // What is over white stays with an HDR target, as a framebuffer copy's does (see `outputs`).
+    hdr_gain = max(signal, vec3<f32>(1.0));
+    return vec4<i32>(vec3<i32>(round(min(signal, vec3<f32>(1.0)) * 255.0)), a.a);
+}
+
+fn shade_untested(in: Varyings) -> Shaded {
+    // Coordinates and their screen-space derivatives, taken here in uniform control flow so
+    // the stages can sample any unit with explicit gradients.
+    st[0] = project(in.tc0);
+    st[1] = project(in.tc1);
+    st[2] = project(in.tc2);
+    st[3] = project(in.tc3);
+    st[4] = project(in.tc4);
+    st[5] = project(in.tc5);
+    st[6] = project(in.tc6);
+    st[7] = project(in.tc7);
+    ddx[0] = dpdx(st[0]);
+    ddy[0] = dpdy(st[0]);
+    ddx[1] = dpdx(st[1]);
+    ddy[1] = dpdy(st[1]);
+    ddx[2] = dpdx(st[2]);
+    ddy[2] = dpdy(st[2]);
+    ddx[3] = dpdx(st[3]);
+    ddy[3] = dpdy(st[3]);
+    ddx[4] = dpdx(st[4]);
+    ddy[4] = dpdy(st[4]);
+    ddx[5] = dpdx(st[5]);
+    ddy[5] = dpdy(st[5]);
+    ddx[6] = dpdx(st[6]);
+    ddy[6] = dpdy(st[6]);
+    ddx[7] = dpdx(st[7]);
+    ddy[7] = dpdy(st[7]);
+
+    var result = tev_combine(in.color0, in.color1);
+    if (traced) {
+        result = traced_light(in, result);
+    }
     // Depth in the hardware's 24-bit units; a Z texture (the last texel sampled, before the swap
     // table) replaces it or is added to it.
     var z = u32(clamp(in.position.z * 16777216.0, 0.0, 16777215.0));
@@ -1997,3 +2149,4 @@ fn shade_untested(in: Varyings) -> Shaded {
     out.depth = f32(z) / 16777216.0;
     return out;
 }
+//#endif

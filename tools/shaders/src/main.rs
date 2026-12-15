@@ -3,6 +3,11 @@
 //! The renderer embeds the compiled `.spv`, so building the game needs no shader compiler.
 //! Run `cargo run -p sb4-shaders` after editing a shader; `cargo test -p sb4-shaders` fails
 //! while a compiled shader is out of date.
+//!
+//! A shader can be made of more than one file, read one after the other, with names defined:
+//! lines between `//#if NAME` (or `//#if !NAME`) and `//#else` or `//#endif` are kept only
+//! where the name is defined (or is not). The path tracer is the uber shader's own GX code so
+//! made again for a compute shader (`PATHTRACE`), followed by its own file.
 
 use std::path::{Path, PathBuf};
 
@@ -10,10 +15,70 @@ pub fn shader_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/render/shaders")
 }
 
-/// The shaders: WGSL source and the SPIR-V file compiled from it.
-pub fn shaders() -> Vec<(PathBuf, PathBuf)> {
+/// A compiled shader: the WGSL files it is read from, in order, the names defined for them, and
+/// the SPIR-V file it is compiled to.
+pub struct Shader {
+    pub sources: Vec<PathBuf>,
+    pub defines: &'static [&'static str],
+    pub spv: PathBuf,
+}
+
+impl Shader {
+    /// The WGSL compiled: the files one after the other, with the lines their names leave out
+    /// blank (so that a line number in the first file is still its own).
+    pub fn source(&self) -> Result<String, String> {
+        let mut all = String::new();
+        for path in &self.sources {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            all += &preprocess(&text, self.defines).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(all)
+    }
+}
+
+/// The shaders.
+pub fn shaders() -> Vec<Shader> {
     let dir = shader_dir();
-    ["uber", "copy", "overlay", "egui", "present", "moved"].iter().map(|name| (dir.join(format!("{name}.wgsl")), dir.join(format!("{name}.spv")))).collect()
+    let mut list: Vec<Shader> = ["uber", "copy", "overlay", "egui", "present", "moved", "denoise"]
+        .iter()
+        .map(|name| Shader { sources: vec![dir.join(format!("{name}.wgsl"))], defines: &[], spv: dir.join(format!("{name}.spv")) })
+        .collect();
+    list.push(Shader { sources: vec![dir.join("uber.wgsl"), dir.join("pathtrace.wgsl")], defines: &["PATHTRACE"], spv: dir.join("pathtrace.spv") });
+    list
+}
+
+/// `text` with the lines `defines` leave out blank (see the module's doc).
+pub fn preprocess(text: &str, defines: &[&str]) -> Result<String, String> {
+    // For each `//#if` open: whether its lines are kept, and whether the lines around it are.
+    let mut open: Vec<(bool, bool)> = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        let directive = line.trim();
+        let keeping = open.last().is_none_or(|&(kept, _)| kept);
+        if let Some(name) = directive.strip_prefix("//#if ") {
+            let name = name.trim();
+            let wanted = match name.strip_prefix('!') {
+                Some(name) => !defines.contains(&name),
+                None => defines.contains(&name),
+            };
+            open.push((keeping && wanted, keeping));
+        } else if directive == "//#else" {
+            let Some((kept, outer)) = open.pop() else { return Err(format!("line {}: //#else without //#if", n + 1)) };
+            open.push((outer && !kept, outer));
+        } else if directive == "//#endif" {
+            if open.pop().is_none() {
+                return Err(format!("line {}: //#endif without //#if", n + 1));
+            }
+        } else if keeping {
+            out += line;
+            continue;
+        }
+        out += if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" };
+    }
+    if !open.is_empty() {
+        return Err("an //#if is not closed".into());
+    }
+    Ok(out)
 }
 
 pub fn compile(source: &str) -> Result<Vec<u8>, String> {
@@ -31,8 +96,35 @@ pub fn compile(source: &str) -> Result<Vec<u8>, String> {
     };
     let words = naga::back::spv::write_vec(&module, &info, &options, None).map_err(|e| e.to_string())?;
     let words = array_sample_mask(words);
+    let words = indexing_capabilities(words);
     let words = specialisation_constants(words)?;
     Ok(words.iter().flat_map(|w| w.to_le_bytes()).collect())
+}
+
+/// Declares what indexing arrays of textures, samplers and storage buffers by a value that
+/// changes from one invocation to the next takes (the path tracer's bindless textures and
+/// geometry buffers). naga decorates such an index as non-uniform but declares only that much.
+fn indexing_capabilities(words: Vec<u32>) -> Vec<u32> {
+    const CAPABILITY: u32 = 17;
+    // ShaderNonUniform; SampledImageArrayDynamicIndexing, StorageBufferArrayDynamicIndexing,
+    // SampledImageArrayNonUniformIndexing, StorageBufferArrayNonUniformIndexing.
+    const NON_UNIFORM: u32 = 5301;
+    const ADDED: [u32; 4] = [29, 30, 5307, 5308];
+    let mut at = 5;
+    let mut found = false;
+    while at < words.len() && words[at] & 0xFFFF == CAPABILITY {
+        found |= words[at + 1] == NON_UNIFORM;
+        at += (words[at] >> 16) as usize;
+    }
+    if !found {
+        return words;
+    }
+    let mut out = words[..at].to_vec();
+    for cap in ADDED {
+        out.extend([2 << 16 | CAPABILITY, cap]);
+    }
+    out.extend(&words[at..]);
+    out
 }
 
 /// Makes a sample mask output the array of one word Vulkan requires. naga writes it as a plain
@@ -244,21 +336,27 @@ fn operand_ids(op: u32, i: &[u32]) -> Vec<u32> {
         // Names and decorations: an id, then literals; an entry point: its function, then a name.
         5 | 6 | 16 | 71 | 72 => before(2),
         15 => i[2..3.min(i.len())].to_vec(),
+        // OpSource, OpSourceExtension, OpExtension, OpMemoryModel and OpCapability: literals
+        // alone; OpExtInstImport, OpTypeInt and OpTypeFloat: a result, then literals; OpTypeImage:
+        // a result and the sampled type, then literals.
+        3 | 4 | 10 | 14 | 17 => Vec::new(),
+        11 | 21 | 22 => before(2),
+        25 => before(3),
         _ => i[1..].to_vec(),
     }
 }
 
 fn main() {
     let mut failed = false;
-    for (wgsl, spv) in shaders() {
-        let source = std::fs::read_to_string(&wgsl).unwrap_or_else(|e| panic!("{}: {e}", wgsl.display()));
-        match compile(&source) {
+    for shader in shaders() {
+        let wgsl = shader.sources.iter().map(|s| s.display().to_string()).collect::<Vec<_>>().join(" + ");
+        match shader.source().and_then(|source| compile(&source)) {
             Ok(bytes) => {
-                std::fs::write(&spv, &bytes).unwrap_or_else(|e| panic!("{}: {e}", spv.display()));
-                println!("{} -> {} ({} bytes)", wgsl.display(), spv.display(), bytes.len());
+                std::fs::write(&shader.spv, &bytes).unwrap_or_else(|e| panic!("{}: {e}", shader.spv.display()));
+                println!("{wgsl} -> {} ({} bytes)", shader.spv.display(), bytes.len());
             }
             Err(e) => {
-                eprintln!("{}:\n{e}", wgsl.display());
+                eprintln!("{wgsl}:\n{e}");
                 failed = true;
             }
         }
@@ -274,11 +372,20 @@ mod tests {
 
     #[test]
     fn compiled_shaders_are_up_to_date() {
-        for (wgsl, spv) in shaders() {
-            let source = std::fs::read_to_string(&wgsl).unwrap();
-            let fresh = compile(&source).unwrap();
-            let saved = std::fs::read(&spv).unwrap_or_default();
-            assert!(fresh == saved, "{} is stale: run `cargo run -p sb4-shaders`", spv.display());
+        for shader in shaders() {
+            let fresh = compile(&shader.source().unwrap()).unwrap();
+            let saved = std::fs::read(&shader.spv).unwrap_or_default();
+            assert!(fresh == saved, "{} is stale: run `cargo run -p sb4-shaders`", shader.spv.display());
         }
+    }
+
+    #[test]
+    fn names_keep_and_leave_out_lines() {
+        let text = "a\r\n//#if X\r\nb\r\n//#else\r\nc\r\n//#endif\r\n//#if !X\r\nd\r\n//#if Y\r\ne\r\n//#endif\r\n//#endif\r\nf";
+        assert_eq!(preprocess(text, &[]).unwrap(), "a\r\n\r\n\r\n\r\nc\r\n\r\n\r\nd\r\n\r\n\r\n\r\n\r\nf");
+        assert_eq!(preprocess(text, &["X", "Y"]).unwrap(), "a\r\n\r\nb\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\nf");
+        assert_eq!(preprocess(text, &["Y"]).unwrap(), "a\r\n\r\n\r\n\r\nc\r\n\r\n\r\nd\r\n\r\ne\r\n\r\n\r\nf");
+        assert!(preprocess("//#if X\nb", &[]).is_err());
+        assert!(preprocess("//#endif", &[]).is_err());
     }
 }

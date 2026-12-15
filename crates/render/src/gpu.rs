@@ -639,7 +639,21 @@ pub struct Gpu {
     pub nvidia: bool,
     /// What a pipeline cache saved by this device starts with: its vendor, device and cache identifiers.
     pub cache_id: [u8; 24],
+    /// Hardware ray tracing (ray queries in compute shaders), for path tracing, if the GPU has it.
+    pub ray_tracing: Option<RayTracing>,
 }
+
+/// What path tracing takes of the device: acceleration structures, built on the GPU, and ray
+/// queries, with buffer device addresses and arrays of textures indexed freely by shaders.
+pub struct RayTracing {
+    pub accel: ash::khr::acceleration_structure::Device,
+    /// What an acceleration structure build's scratch memory must be aligned to.
+    pub scratch_align: u64,
+}
+
+/// Textures and samplers the path tracer can have bound at once (see pathtrace.wgsl).
+pub const TRACED_TEXTURES: u32 = 4096;
+pub const TRACED_SAMPLERS: u32 = 512;
 
 /// How much a graphics card of `kind` named `name` is preferred: the one the settings name
 /// (`wanted`) before any other, then a discrete card, then one built into the processor.
@@ -1036,6 +1050,32 @@ impl Gpu {
             _ => KitQueues::default(),
         };
 
+        // Ray tracing, unless `SB4_RAY_TRACING=off`: the extensions, the features, and room for
+        // the path tracer's arrays of textures and samplers.
+        let mut rt_accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+        let mut rt_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
+        let mut rt12 = vk::PhysicalDeviceVulkan12Features::default();
+        let rt_extensions = [ash::khr::acceleration_structure::NAME, ash::khr::ray_query::NAME, ash::khr::deferred_host_operations::NAME];
+        let rt_wanted = !std::env::var("SB4_RAY_TRACING").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        if rt_wanted && rt_extensions.iter().all(|&n| has(n)) {
+            let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut rt_accel).push_next(&mut rt_query).push_next(&mut rt12);
+            unsafe { instance.get_physical_device_features2(physical, &mut query) };
+        }
+        let ray_tracing = rt_accel.acceleration_structure == vk::TRUE
+            && rt_query.ray_query == vk::TRUE
+            && rt12.buffer_device_address == vk::TRUE
+            && rt12.shader_sampled_image_array_non_uniform_indexing == vk::TRUE
+            && rt12.shader_storage_buffer_array_non_uniform_indexing == vk::TRUE
+            && rt12.descriptor_binding_partially_bound == vk::TRUE
+            && supported.shader_sampled_image_array_dynamic_indexing == vk::TRUE
+            && supported.shader_storage_buffer_array_dynamic_indexing == vk::TRUE
+            && props.limits.max_per_stage_descriptor_sampled_images >= TRACED_TEXTURES + 16
+            && props.limits.max_per_stage_descriptor_samplers >= TRACED_SAMPLERS + 16
+            && props.limits.max_per_stage_descriptor_storage_buffers >= 40
+            && props.limits.max_per_stage_descriptor_storage_images >= 9
+            // A geometry buffer is read whole (the largest, some 140 MB: see the renderer's heap).
+            && props.limits.max_storage_buffer_range >= 1 << 28;
+
         let bc7 = supported.texture_compression_bc == vk::TRUE;
         // Pixel shaders that write to memory: how HDR keeps the interface's coverage.
         let fragment_atomics = supported.fragment_stores_and_atomics == vk::TRUE;
@@ -1047,7 +1087,9 @@ impl Gpu {
             .logic_op(true)
             .dual_src_blend(true)
             .sampler_anisotropy(true)
-            .fragment_stores_and_atomics(fragment_atomics);
+            .fragment_stores_and_atomics(fragment_atomics)
+            .shader_sampled_image_array_dynamic_indexing(ray_tracing)
+            .shader_storage_buffer_array_dynamic_indexing(ray_tracing);
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
         // The game's queue, FSR frame generation's two where asked for and the card has them, and
         // the kit's.
@@ -1090,10 +1132,24 @@ impl Gpu {
         if hdr_metadata {
             device_exts.push(ash::ext::hdr_metadata::NAME.as_ptr());
         }
-        let mut features12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+        let ray_tracing_12 = |f: vk::PhysicalDeviceVulkan12Features<'static>| {
+            f.buffer_device_address(ray_tracing)
+                .shader_sampled_image_array_non_uniform_indexing(ray_tracing)
+                .shader_storage_buffer_array_non_uniform_indexing(ray_tracing)
+                .descriptor_binding_partially_bound(ray_tracing)
+        };
+        let mut features12 = ray_tracing_12(vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency));
         if low_latency {
             device_exts.push(ash::nv::low_latency2::NAME.as_ptr());
+        }
+        if low_latency || ray_tracing {
             info = info.push_next(&mut features12);
+        }
+        let mut accel_on = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
+        let mut query_on = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        if ray_tracing {
+            device_exts.extend(rt_extensions.map(CStr::as_ptr));
+            info = info.push_next(&mut accel_on).push_next(&mut query_on);
         }
         let mut info = info.enabled_extension_names(&device_exts);
         // With a kit that needs more of the device, the same features as a chain it can add to
@@ -1101,7 +1157,9 @@ impl Gpu {
         let mut kit_exts = device_exts.clone();
         let mut kit_features = vk::PhysicalDeviceFeatures2::default().features(features);
         let mut kit_features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
-        let mut kit_features12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency);
+        let mut kit_features12 = ray_tracing_12(vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(low_latency));
+        let mut kit_accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
+        let mut kit_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
         let mut kit_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
         let mut kit_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
         let mut kit_features11 = vk::PhysicalDeviceVulkan11Features::default();
@@ -1148,6 +1206,11 @@ impl Gpu {
             }
             kit_features13.p_next = &mut kit_features12 as *mut _ as *mut c_void;
             kit_features.p_next = &mut kit_features13 as *mut _ as *mut c_void;
+            if ray_tracing {
+                kit_query.p_next = kit_features.p_next;
+                kit_accel.p_next = &mut kit_query as *mut _ as *mut c_void;
+                kit_features.p_next = &mut kit_accel as *mut _ as *mut c_void;
+            }
             let mut chain = &mut kit_features as *mut _ as *mut c_void;
             match needs.device(&instance, physical, &mut chain) {
                 Ok(names) if !lacking(&names, &exts).is_empty() => {
@@ -1232,6 +1295,14 @@ impl Gpu {
         // frame generation ready): the device has it either way, for a kit that ends up not.
         let low_latency = (low_latency && !kit_presents).then(|| ash::nv::low_latency2::Device::new(&instance, &device));
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
+        let ray_tracing = ray_tracing.then(|| {
+            let mut accel_props = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
+            unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut accel_props)) };
+            RayTracing {
+                accel: ash::khr::acceleration_structure::Device::new(&instance, &device),
+                scratch_align: u64::from(accel_props.min_acceleration_structure_scratch_offset_alignment.max(1)),
+            }
+        });
 
         Ok(Gpu {
             _entry: entry,
@@ -1268,6 +1339,7 @@ impl Gpu {
             device_names,
             nvidia,
             cache_id,
+            ray_tracing,
         })
     }
 

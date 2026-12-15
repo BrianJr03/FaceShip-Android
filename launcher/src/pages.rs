@@ -623,6 +623,8 @@ impl State {
                 fsr_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
                 dlss_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                // Path tracing, where a card traces rays (the game checks the one it draws with).
+                ray_tracing: self.ray_tracing,
             },
         };
         let cursor = self.screen.index();

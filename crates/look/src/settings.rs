@@ -259,6 +259,8 @@ pub struct Kits {
     pub fsr_frame_generation: bool,
     /// NVIDIA DLSS frame generation's came with its kit, and there is an NVIDIA card to run it.
     pub dlss_frame_generation: bool,
+    /// The graphics card traces rays (Vulkan's ray queries): path tracing can be offered.
+    pub ray_tracing: bool,
 }
 
 /// Under the Upscaler row while DLSS is chosen and can run: what NVIDIA Streamline does that
@@ -1616,6 +1618,37 @@ impl Pages<'_> {
             "Writes the game's textures to files, for making a texture pack.".to_string()
         };
         rows.note(ui, cx, &dump_note, color::FAINT);
+
+        // Path tracing, where the graphics card traces rays (see PLAN.md, "Path tracing").
+        if host.kits.ray_tracing {
+            rows.heading(ui, cx, "Lighting");
+            let graphics = &mut self.settings.graphics;
+            page::switch_row(ui, cx, rows, "Path tracing", "path_tracing", &mut graphics.path_tracing);
+            rows.note(
+                ui,
+                cx,
+                "Traces the light: shadows of the level's lights, light bouncing between surfaces, reflections. It asks a lot of the graphics card.",
+                color::FAINT,
+            );
+            let bounces: Vec<u8> = (1..=sb4_settings::MAX_BOUNCES).collect();
+            let names: Vec<String> = bounces.iter().map(u8::to_string).collect();
+            let labels: Vec<&str> = names.iter().map(String::as_str).collect();
+            let current = bounces.iter().position(|b| *b == graphics.path_tracing_bounces);
+            let on = graphics.path_tracing;
+            if let Some(i) = page::choice_row(ui, cx, rows, "Light bounces", "path_tracing_bounces", &labels, current, on) {
+                graphics.path_tracing_bounces = bounces[i];
+            }
+            rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT);
+            if host.kits.dlss {
+                page::switch_row(ui, cx, rows, "Ray Reconstruction", "ray_reconstruction", &mut graphics.ray_reconstruction);
+                rows.note(
+                    ui,
+                    cx,
+                    "NVIDIA's denoiser for the traced light, with DLSS as the upscaler. Off, or with another upscaler, the game's own.",
+                    color::FAINT,
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------------------------

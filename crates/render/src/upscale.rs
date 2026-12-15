@@ -132,6 +132,7 @@ const INPUT_USAGE: vk::ImageUsageFlags =
     vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::TRANSFER_DST.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
 const KIT_OUTPUT_USAGE: vk::ImageUsageFlags =
     vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::STORAGE.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
+const GUIDE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::STORAGE.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
 const EXPOSURE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::SAMPLED.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw());
 
 /// An image's layout, and the stages and accesses that use it so.
@@ -267,6 +268,26 @@ pub(crate) struct Job {
     pub jitter: [f32; 2],
     pub frame_time: f32,
     pub camera: Option<Camera>,
+    /// With the picture's light as the path tracer traced it, not denoised: what DLSS Ray
+    /// Reconstruction denoises it by (albedo, specular albedo, normal and roughness), at the
+    /// render target's size (the region `src` in them too). See [`Upscale::denoises`].
+    pub guides: Option<[Guide; 3]>,
+}
+
+/// An image of the path tracer's, as the upscaler is given it (in `GENERAL`, written by compute
+/// shaders and read so).
+#[derive(Clone, Copy)]
+pub(crate) struct Guide {
+    pub image: vk::Image,
+    pub view: vk::ImageView,
+    pub format: vk::Format,
+    pub extent: vk::Extent2D,
+}
+
+impl Guide {
+    pub(crate) fn of(image: &Image) -> Guide {
+        Guide { image: image.image, view: image.view, format: image.format, extent: image.extent }
+    }
 }
 
 /// One image a kit is given, and how it is held until then.
@@ -320,6 +341,10 @@ pub(crate) struct Upscale {
     unfit: Option<(vk::Extent2D, vk::Extent2D)>,
     /// The size of the picture the kit is given: the region drawn, but never more than shown.
     kit_input: vk::Extent2D,
+    /// The kit denoises the light too (DLSS Ray Reconstruction); and it could not, so it is
+    /// not asked again.
+    denoising: bool,
+    denoise_failed: bool,
     /// Pictures upscaled so far, which picks the jitter.
     pub index: u32,
     /// Forget the pictures before at the next one (a cut, a new size, a first picture).
@@ -354,6 +379,8 @@ impl Upscale {
             failed: false,
             unfit: None,
             kit_input: vk::Extent2D::default(),
+            denoising: false,
+            denoise_failed: false,
             index: 0,
             reset: true,
             last: None,
@@ -410,6 +437,13 @@ impl Upscale {
     /// This picture was drawn to go between two of the kit's, and can.
     pub(crate) fn goes_between(&self) -> bool {
         !self.whole && !self.reset && self.uses_kit() && self.output.is_some()
+    }
+
+    /// Whether the kit can denoise the path tracer's light as it upscales (DLSS Ray
+    /// Reconstruction): the picture is then traced without the game's own denoiser, and given
+    /// with its guides ([`Job::guides`]).
+    pub(crate) fn denoises(&self) -> bool {
+        matches!(&self.backend, Backend::Dlss(dlss) if dlss.has_ray_reconstruction()) && self.uses_kit() && !self.denoise_failed
     }
 
     /// This picture's jitter: none unless a kit is at work on it, as only a kit gathers it back up.
@@ -596,8 +630,17 @@ impl Upscale {
             self.exposure = Some(gpu.create_image(alloc, vk::Format::R32_SFLOAT, one, 1, usage, vk::ImageAspectFlags::COLOR)?);
             self.exposure_set.set(false);
         }
-        if kit && (remade || self.engine.is_none()) {
-            if let Err(e) = self.start_engine(gpu, self.kit_input, job.output) {
+        let denoise = job.guides.is_some() && !self.denoise_failed;
+        if kit && (remade || self.engine.is_none() || denoise != self.denoising) {
+            let mut started = self.start_engine(gpu, self.kit_input, job.output, denoise);
+            if let (true, Err(e)) = (denoise, &started) {
+                // DLSS's upscaler instead, and the game's own denoiser from the next picture.
+                eprintln!("[render] DLSS Ray Reconstruction: {e}: the game's own denoiser instead");
+                self.denoise_failed = true;
+                started = self.start_engine(gpu, self.kit_input, job.output, false);
+            }
+            self.denoising = denoise && started.is_ok() && !self.denoise_failed;
+            if let Err(e) = started {
                 eprintln!("[render] {}: {e}: stretched at this size", self.backend.label());
                 self.unfit = Some(sizes);
                 self.active = false;
@@ -610,8 +653,8 @@ impl Upscale {
     }
 
     /// Makes (or readies again) the kit's upscaler for pictures drawn at `input` and shown at
-    /// `output`.
-    fn start_engine(&mut self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D) -> Result<(), String> {
+    /// `output`, denoising them too where `denoise` (DLSS's only).
+    fn start_engine(&mut self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, denoise: bool) -> Result<(), String> {
         let physical = gpu.physical;
         let device = gpu.device.handle();
         let started = std::time::Instant::now();
@@ -648,7 +691,7 @@ impl Upscale {
                     Some(_) => unreachable!("a DLSS upscaler"),
                 }
                 let Some(Engine::Dlss(context)) = &mut self.engine else { unreachable!("a DLSS upscaler") };
-                dlss.fit(context, input, output)
+                dlss.fit(context, input, output, denoise)
             }
         };
         if made.is_ok() {
@@ -800,7 +843,11 @@ impl Upscale {
                 }
             }
             Err(e) => {
-                if !e.is_empty() {
+                if !e.is_empty() && self.denoising {
+                    // DLSS's upscaler from the next picture, with the game's own denoiser.
+                    eprintln!("[render] DLSS Ray Reconstruction: {e}: stretched this once, the game's own denoiser from now on");
+                    self.denoise_failed = true;
+                } else if !e.is_empty() {
                     eprintln!("[render] {}: {e}: stretched instead", self.backend.label());
                     self.failed = true;
                 }
@@ -893,6 +940,13 @@ impl Upscale {
             (Backend::Dlss(dlss), Engine::Dlss(context)) => {
                 let image = |i: &Image, usage| dlss::Image { image: i.image, view: i.view, format: i.format, extent: i.extent, usage };
                 let out_usage = if self.kit_output.is_some() { KIT_OUTPUT_USAGE } else { INPUT_USAGE | vk::ImageUsageFlags::STORAGE };
+                let guide = |g: &Guide| dlss::Image { image: g.image, view: g.view, format: g.format, extent: g.extent, usage: GUIDE_USAGE };
+                let guides = job.guides.filter(|_| self.denoising).map(|[albedo, specular_albedo, normal_roughness]| dlss::Guides {
+                    albedo: guide(&albedo),
+                    specular_albedo: guide(&specular_albedo),
+                    normal_roughness: guide(&normal_roughness),
+                    at: job.src.offset,
+                });
                 let frame = dlss::Frame {
                     color: image(in_color, INPUT_USAGE),
                     depth: image(in_depth, INPUT_USAGE),
@@ -903,6 +957,7 @@ impl Upscale {
                     jitter: job.jitter,
                     reset: job.reset,
                     camera: job.camera.unwrap_or(SOME_CAMERA),
+                    guides,
                 };
                 dlss.evaluate(context, cmd, &frame)
             }

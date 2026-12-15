@@ -8,9 +8,10 @@
 //! kits --all` fetches every one, to write bindings against.
 //!
 //! NVIDIA DLSS comes through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
-//! in it: its super resolution, and its frame generation with the Reflex and PC latency plugins
-//! that needs. The kit is fetched on the user's yes, and kept apart from the game: a separate,
-//! optional folder, never in the repository or linked into the game.
+//! in it: its super resolution, Ray Reconstruction (the path tracer's denoiser), and its frame
+//! generation with the Reflex and PC latency plugins that needs. The kit is fetched on the
+//! user's yes, and kept apart from the game: a separate, optional folder, never in the
+//! repository or linked into the game.
 //!
 //! Frame generation comes with the kits: AMD's FSR 3 with FidelityFX (its program replaces the
 //! game's swapchain while it is on), NVIDIA's with Streamline (its plugin hooks the swapchain's
@@ -118,7 +119,7 @@ pub const KITS: &[Kit] = &[
     },
     Kit {
         id: "dlss",
-        about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, and frame generation with Reflex, Vulkan), NVIDIA's signed programs under their licences",
+        about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, Ray Reconstruction, and frame generation with Reflex, Vulkan), NVIDIA's signed programs under their licences",
         source: Source::Archive {
             archive: File {
                 name: "streamline-sdk-v2.14.16.zip",
@@ -126,15 +127,20 @@ pub const KITS: &[Kit] = &[
                 size: 276016170,
                 check: Check::Sha256("32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
             },
-            // Streamline (its interposer and common plugin), its DLSS plugin, DLSS itself, its
-            // frame generation plugin and DLSS-G itself, the Reflex and PC latency plugins it
-            // needs, and their licences: the release programs, not the development ones beside
-            // them.
+            // Streamline (its interposer and common plugin), its DLSS plugins (super resolution,
+            // and Ray Reconstruction: `sl.dlss_d`), NVIDIA's programs for both, its frame
+            // generation plugin and DLSS-G itself, the Reflex and PC latency plugins it needs, and
+            // their licences (NGX's, as `nvngx_dlss.license.txt`, is for both of NVIDIA's DLSS
+            // programs: the archive has no other): the release programs, not the development
+            // ones beside them. (A kit fetched before Ray Reconstruction is put together again
+            // from the archive kept in `downloads`: its stamp, and its files, are not this kit's.)
             take: &[
                 "bin/x64/sl.interposer.dll",
                 "bin/x64/sl.common.dll",
                 "bin/x64/sl.dlss.dll",
+                "bin/x64/sl.dlss_d.dll",
                 "bin/x64/nvngx_dlss.dll",
+                "bin/x64/nvngx_dlssd.dll",
                 "bin/x64/nvngx_dlss.license.txt",
                 "bin/x64/sl.dlss_g.dll",
                 "bin/x64/nvngx_dlssg.dll",

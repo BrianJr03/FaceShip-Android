@@ -1191,6 +1191,8 @@ pub const MSAA_LEVELS: [u8; 4] = [1, 2, 4, 8];
 pub const ANISOTROPY_LEVELS: [u8; 5] = [1, 2, 4, 8, 16];
 /// Largest internal resolution multiplier.
 pub const MAX_INTERNAL_SCALE: f32 = 8.0;
+/// The most times path-traced light may bounce.
+pub const MAX_BOUNCES: u8 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1243,6 +1245,12 @@ pub struct GraphicsSettings {
     pub frame_interpolation: bool,
     /// The frame-rate counter drawn over the picture: off, a small counter, or the developer panel.
     pub performance_overlay: PerformanceOverlay,
+    /// Light the game's 3D scenes by path tracing, where the graphics card traces rays (see
+    /// PLAN.md, "Path tracing"); the times the light bounces off a surface, 1 to 4; and denoise
+    /// it with NVIDIA's DLSS Ray Reconstruction where that can run (else with the game's own).
+    pub path_tracing: bool,
+    pub path_tracing_bounces: u8,
+    pub ray_reconstruction: bool,
     // There is no graphics API choice: the PC build renders with Vulkan only. Settings files
     // written before that still say `api = ...`; the key is ignored when read.
 }
@@ -1271,6 +1279,9 @@ impl Default for GraphicsSettings {
             dump_textures: false,
             frame_interpolation: true,
             performance_overlay: PerformanceOverlay::Off,
+            path_tracing: false,
+            path_tracing_bounces: 2,
+            ray_reconstruction: true,
         }
     }
 }
@@ -1304,6 +1315,7 @@ impl GraphicsSettings {
         self.msaa = nearest_level(self.msaa, &MSAA_LEVELS);
         self.sharpening = self.sharpening.min(100);
         self.anisotropy = nearest_level(self.anisotropy, &ANISOTROPY_LEVELS);
+        self.path_tracing_bounces = self.path_tracing_bounces.clamp(1, MAX_BOUNCES);
     }
 }
 

@@ -27,6 +27,11 @@
 //! runs its optical flow another way (its guide's interop mode). Its Reflex is Streamline's: the
 //! game's own (`VK_NV_low_latency2`) is not set up then, and each frame is told to Streamline
 //! (its token, Reflex's wait, the PC latency markers) for DLSS-G to match what it presents.
+//!
+//! DLSS Ray Reconstruction (`sl_dlss_d.h`) is asked for too: where its plugin is found
+//! (`sl.dlss_d.dll`, which loads `nvngx_dlssd.dll`; in the kit, or NVIDIA's own copy where the
+//! NVIDIA app put one) and runs on the card, it denoises the path tracer's light as it upscales
+//! (see PLAN.md, "Path tracing").
 
 use super::Library;
 use crate::gpu::{KitQueuePlaces, KitQueues};
@@ -48,15 +53,18 @@ const FEATURE_DLSS: u32 = 0;
 const FEATURE_REFLEX: u32 = 3;
 const FEATURE_PCL: u32 = 4;
 const FEATURE_DLSS_G: u32 = 1000;
-static FEATURES: [u32; 1] = [FEATURE_DLSS];
+/// `sl::kFeatureDLSS_RR`: DLSS Ray Reconstruction, which denoises as it upscales.
+const FEATURE_DLSS_RR: u32 = 1001;
+static FEATURES: [u32; 2] = [FEATURE_DLSS, FEATURE_DLSS_RR];
 /// With frame generation: DLSS-G, and Reflex and PCL, whose markers it needs.
-static FEATURES_GENERATING: [u32; 4] = [FEATURE_DLSS, FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
+static FEATURES_GENERATING: [u32; 5] = [FEATURE_DLSS, FEATURE_DLSS_RR, FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
 /// What frame generation needs beside DLSS.
 const GENERATION: [u32; 3] = [FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
 
 fn feature_name(feature: u32) -> &'static str {
     match feature {
         FEATURE_DLSS => "DLSS",
+        FEATURE_DLSS_RR => "DLSS Ray Reconstruction",
         FEATURE_DLSS_G => "DLSS frame generation",
         FEATURE_REFLEX => "Streamline's Reflex",
         FEATURE_PCL => "Streamline's PC latency markers",
@@ -144,10 +152,15 @@ const DEPTH: u32 = 0;
 const MOTION_VECTORS: u32 = 1;
 const SCALING_INPUT_COLOR: u32 = 3;
 const SCALING_OUTPUT_COLOR: u32 = 4;
+const ALBEDO: u32 = 7;
+const SPECULAR_ALBEDO: u32 = 8;
 const EXPOSURE: u32 = 13;
+const NORMAL_ROUGHNESS: u32 = 14;
 const BIAS_CURRENT_COLOR_HINT: u32 = 29;
 /// The swapchain's picture, tagged (with no image) for the part of it DLSS-G works on.
 const BACKBUFFER: u32 = 53;
+// `sl::DLSSDNormalRoughnessMode::ePacked`: the roughness in the normals' w.
+const PACKED: u32 = 1;
 // `sl::Boolean`.
 const FALSE: u8 = 0;
 const TRUE: u8 = 1;
@@ -211,6 +224,8 @@ const DLSS_OPTIMAL_SETTINGS: StructType = guid(0xef1d0957, 0xfd58, 0x4df7, [0xb5
 const DLSSG_OPTIONS: StructType = guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]);
 const DLSSG_STATE: StructType = guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]);
 const REFLEX_OPTIONS: StructType = guid(0xf03af81a, 0x6d0b, 0x4902, [0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34]);
+const DLSSD_OPTIONS: StructType = guid(0x0ad87504, 0x774e, 0x4bf3, [0x96, 0x33, 0xa4, 0x4d, 0x1f, 0x7f, 0x9c, 0xb8]);
+const DLSSD_OPTIMAL_SETTINGS: StructType = guid(0xfbd0c637, 0xa28f, 0x41f2, [0xbc, 0x91, 0xb4, 0x21, 0xfa, 0xee, 0x8e, 0x1e]);
 
 /// `sl::BaseStructure`, which every structure begins with.
 #[repr(C)]
@@ -470,7 +485,63 @@ impl DlssOptions {
     }
 }
 
-/// `sl::DLSSOptimalSettings` (version 1).
+/// `sl::DLSSDOptions` (version 3): DLSS Ray Reconstruction's.
+#[repr(C)]
+struct DlssdOptions {
+    base: Base,
+    mode: u32,
+    output_width: u32,
+    output_height: u32,
+    sharpness: f32,
+    pre_exposure: f32,
+    exposure_scale: f32,
+    color_buffers_hdr: u8,
+    indicator_invert_axis_x: u8,
+    indicator_invert_axis_y: u8,
+    normal_roughness_mode: u32,
+    world_to_camera_view: Float4x4,
+    camera_view_to_world: Float4x4,
+    alpha_upscaling_enabled: u8,
+    dlaa_preset: u32,
+    quality_preset: u32,
+    balanced_preset: u32,
+    performance_preset: u32,
+    ultra_performance_preset: u32,
+    ultra_quality_preset: u32,
+}
+
+impl DlssdOptions {
+    /// `mode` for pictures shown at `output`: the picture given as light, added up as the
+    /// console adds it (HDR: not a tone-mapped picture), its exposure 1; the normals, with the
+    /// roughness in their w, in the camera's space, which is the path tracer's world (so both
+    /// matrices are the identity); each mode's own preset.
+    fn new(mode: u32, output: vk::Extent2D) -> DlssdOptions {
+        DlssdOptions {
+            base: Base::new(DLSSD_OPTIONS, 3),
+            mode,
+            output_width: output.width,
+            output_height: output.height,
+            sharpness: 0.0,
+            pre_exposure: 1.0,
+            exposure_scale: 1.0,
+            color_buffers_hdr: TRUE,
+            indicator_invert_axis_x: FALSE,
+            indicator_invert_axis_y: FALSE,
+            normal_roughness_mode: PACKED,
+            world_to_camera_view: IDENTITY,
+            camera_view_to_world: IDENTITY,
+            alpha_upscaling_enabled: FALSE,
+            dlaa_preset: 0,
+            quality_preset: 0,
+            balanced_preset: 0,
+            performance_preset: 0,
+            ultra_performance_preset: 0,
+            ultra_quality_preset: 0,
+        }
+    }
+}
+
+/// `sl::DLSSOptimalSettings` (version 1), as `sl::DLSSDOptimalSettings` is too.
 #[repr(C)]
 #[derive(Default)]
 struct DlssOptimalSettings {
@@ -623,6 +694,8 @@ type DlssgGetState = unsafe extern "C" fn(viewport: *const ViewportHandle, state
 type ReflexSleep = unsafe extern "C" fn(frame: *const c_void) -> i32;
 type ReflexSetOptions = unsafe extern "C" fn(options: *const ReflexOptions) -> i32;
 type PclSetMarker = unsafe extern "C" fn(marker: u32, frame: *const c_void) -> i32;
+type DlssdGetOptimalSettings = unsafe extern "C" fn(options: *const DlssdOptions, settings: *mut DlssOptimalSettingsOut) -> i32;
+type DlssdSetOptions = unsafe extern "C" fn(viewport: *const ViewportHandle, options: *const DlssdOptions) -> i32;
 
 unsafe extern "C" fn log(kind: u32, message: *const c_char) {
     // Its information goes to its own log only; warnings and errors are said.
@@ -663,6 +736,12 @@ enum Generation {
     Wanted { optical_flow: Option<u32> },
 }
 
+/// DLSS Ray Reconstruction's, likewise.
+struct DlssdFunctions {
+    optimal_settings: DlssdGetOptimalSettings,
+    set_options: DlssdSetOptions,
+}
+
 /// Streamline, loaded and started (`slInit`), with DLSS asked for.
 pub(crate) struct Dlss {
     shutdown: Shutdown,
@@ -693,6 +772,9 @@ pub(crate) struct Dlss {
     mode: Cell<u32>,
     /// The card's optical flow, turned on in the device's features where DLSS-G has its queue.
     optical_flow: Box<UnsafeCell<vk::PhysicalDeviceOpticalFlowFeaturesNV<'static>>>,
+    /// Ray Reconstruction's, where it runs on the card and the device was made with what it needs.
+    ray_reconstruction: OnceCell<DlssdFunctions>,
+    ray_reconstruction_needs_met: Cell<bool>,
     /// Started and not yet shut down.
     running: Cell<bool>,
     /// What `slInit` was given to look for its plugins in (kept, should it keep the pointers).
@@ -735,6 +817,8 @@ impl Dlss {
                 frame: Cell::new(std::ptr::null_mut()),
                 mode: Cell::new(DLSSG_OFF),
                 optical_flow: Box::new(UnsafeCell::new(vk::PhysicalDeviceOpticalFlowFeaturesNV::default())),
+                ray_reconstruction: OnceCell::new(),
+                ray_reconstruction_needs_met: Cell::new(false),
                 running: Cell::new(false),
                 _plugins: plugins,
                 _plugin_list: plugin_list,
@@ -817,11 +901,14 @@ impl Dlss {
         }
     }
 
-    /// The instance extensions DLSS needs (and frame generation, where asked for), and the least
-    /// Vulkan version.
+    /// The instance extensions DLSS needs (and Ray Reconstruction's, where it loaded, and frame
+    /// generation's, where asked for), and the least Vulkan version.
     pub(crate) fn instance_needs(&self) -> Result<(Vec<*const c_char>, u32), String> {
         let r = self.requirements()?;
         let mut names = unsafe { names_of(r.vk_instance_extensions, r.vk_num_instance_extensions) };
+        if let Ok(r) = self.requirements_of(FEATURE_DLSS_RR) {
+            add_new(&mut names, unsafe { names_of(r.vk_instance_extensions, r.vk_num_instance_extensions) });
+        }
         if self.generation.get() == Generation::Asked {
             match GENERATION.iter().map(|&f| self.requirements_of(f)).collect::<Result<Vec<_>, _>>() {
                 Ok(all) => {
@@ -948,23 +1035,43 @@ impl Dlss {
         let (Some(on12), Some(on13)) = (unsafe { on12.as_mut() }, unsafe { on13.as_mut() }) else {
             return Err("the device's features have no Vulkan 1.2 and 1.3 structures to add to".into());
         };
-        for name in unsafe { texts_of(r.vk_features12, r.vk_num_features12) } {
-            let has = feature12(&mut has12, &name).map(|f| *f);
-            match (has, feature12(on12, &name)) {
-                (Some(vk::TRUE), Some(on)) => *on = vk::TRUE,
-                _ => return Err(format!("DLSS needs the Vulkan feature {name}, which this graphics card lacks")),
-            }
-        }
-        for name in unsafe { texts_of(r.vk_features13, r.vk_num_features13) } {
-            let has = feature13(&mut has13, &name).map(|f| *f);
-            match (has, feature13(on13, &name)) {
-                (Some(vk::TRUE), Some(on)) => *on = vk::TRUE,
-                _ => return Err(format!("DLSS needs the Vulkan feature {name}, which this graphics card lacks")),
-            }
-        }
+        turn_on(&r, "DLSS", (&mut has12, &mut has13), (on12, on13))?;
         // DLSS makes private data slots without saying so.
         on13.private_data |= has13.private_data;
         let mut names = unsafe { names_of(r.vk_device_extensions, r.vk_num_device_extensions) };
+        // Ray Reconstruction, where its plugin loaded and runs on this card: what it needs too,
+        // where the card has it all, else it is left out (and DLSS goes on without it).
+        let rr = (|| {
+            let code = unsafe { (self.is_supported)(FEATURE_DLSS_RR, &adapter) };
+            if code != OK {
+                return Err(format!("it cannot run on this graphics card: {}", said(code)));
+            }
+            let r = self.requirements_of(FEATURE_DLSS_RR)?;
+            let queues = r.vk_num_graphics_queues_required + r.vk_num_compute_queues_required + r.vk_num_optical_flow_queues_required;
+            if queues > 0 {
+                return Err(format!("it asks for {queues} queues of its own, which the game does not make"));
+            }
+            let wanted = unsafe { names_of(r.vk_device_extensions, r.vk_num_device_extensions) };
+            let has = unsafe { instance.enumerate_device_extension_properties(physical) }.map_err(|e| format!("the card's extensions: {e}"))?;
+            let missing: Vec<String> = wanted
+                .iter()
+                .map(|&n| unsafe { CStr::from_ptr(n) })
+                .filter(|&n| n != c"VK_EXT_buffer_device_address" && !has.iter().any(|e| e.extension_name_as_c_str() == Ok(n)))
+                .map(|n| n.to_string_lossy().into_owned())
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!("it needs {}, which this graphics card lacks", missing.join(", ")));
+            }
+            turn_on(&r, "it", (&mut has12, &mut has13), (&mut *on12, &mut *on13))?;
+            Ok(wanted)
+        })();
+        match rr {
+            Ok(wanted) => {
+                add_new(&mut names, wanted);
+                self.ray_reconstruction_needs_met.set(true);
+            }
+            Err(e) => eprintln!("[render] DLSS Ray Reconstruction is not offered: {e}"),
+        }
         // Frame generation's, all of which the card has (looked into in `queues_wanted`).
         if let Generation::Wanted { optical_flow } = self.generation.get() {
             for feature in GENERATION {
@@ -1034,16 +1141,16 @@ impl Dlss {
         if code != OK {
             return Err(format!("Streamline could not take the device: {}", said(code)));
         }
-        let function = |name: &CStr| -> Result<*mut c_void, String> {
+        let function = |feature: u32, name: &CStr| -> Result<*mut c_void, String> {
             let mut f = std::ptr::null_mut();
-            let code = unsafe { (self.get_function)(FEATURE_DLSS, name.as_ptr(), &mut f) };
+            let code = unsafe { (self.get_function)(feature, name.as_ptr(), &mut f) };
             if code != OK || f.is_null() {
-                return Err(format!("DLSS has no {}: {}", name.to_string_lossy(), said(code)));
+                return Err(format!("{} has no {}: {}", feature_name(feature), name.to_string_lossy(), said(code)));
             }
             Ok(f)
         };
-        let optimal = function(c"slDLSSGetOptimalSettings")?;
-        let set = function(c"slDLSSSetOptions")?;
+        let optimal = function(FEATURE_DLSS, c"slDLSSGetOptimalSettings")?;
+        let set = function(FEATURE_DLSS, c"slDLSSSetOptions")?;
         let functions = unsafe {
             DlssFunctions {
                 optimal_settings: std::mem::transmute::<*mut c_void, DlssGetOptimalSettings>(optimal),
@@ -1051,6 +1158,23 @@ impl Dlss {
             }
         };
         let _ = self.dlss.set(functions);
+        if self.ray_reconstruction_needs_met.get() {
+            let optimal = function(FEATURE_DLSS_RR, c"slDLSSDGetOptimalSettings");
+            let set = function(FEATURE_DLSS_RR, c"slDLSSDSetOptions");
+            match (optimal, set) {
+                (Ok(optimal), Ok(set)) => {
+                    let functions = unsafe {
+                        DlssdFunctions {
+                            optimal_settings: std::mem::transmute::<*mut c_void, DlssdGetOptimalSettings>(optimal),
+                            set_options: std::mem::transmute::<*mut c_void, DlssdSetOptions>(set),
+                        }
+                    };
+                    let _ = self.ray_reconstruction.set(functions);
+                    eprintln!("[render] DLSS Ray Reconstruction is offered ({})", self.versions(FEATURE_DLSS_RR));
+                }
+                (Err(e), _) | (_, Err(e)) => eprintln!("[render] DLSS Ray Reconstruction is not offered: {e}"),
+            }
+        }
         self.unload_given_up();
         if let Generation::Wanted { .. } = self.generation.get() {
             match self.generation_functions() {
@@ -1215,16 +1339,23 @@ impl Dlss {
         Ok(())
     }
 
+    /// Whether DLSS Ray Reconstruction can denoise the path tracer's light (see [`Dlss::fit`]).
+    pub(crate) fn has_ray_reconstruction(&self) -> bool {
+        self.ray_reconstruction.get().is_some()
+    }
+
     /// Streamline's `vkGetDeviceProcAddr`: the swapchain's functions are taken through it.
     pub(crate) fn device_proc_addr(&self) -> vk::PFN_vkGetDeviceProcAddr {
         self.get_device_proc_addr
     }
 
-    /// Its version and DLSS's (NGX's), as "Streamline a.b.c, DLSS x.y.z".
-    fn versions(&self) -> String {
+    /// Its version and `feature`'s (NGX's), as "Streamline a.b.c, DLSS x.y.z".
+    fn versions(&self, feature: u32) -> String {
         let mut v = FeatureVersion { base: Base::new(FEATURE_VERSION, 1), sl: Version::default(), ngx: Version::default() };
-        match unsafe { (self.version)(FEATURE_DLSS, &mut v) } {
-            OK => format!("Streamline {}, DLSS {}", v.sl.text(), v.ngx.text()),
+        match unsafe { (self.version)(feature, &mut v) } {
+            // (NGX's is known once the feature is made.)
+            OK if v.ngx.major == 0 => format!("Streamline {}", v.sl.text()),
+            OK => format!("Streamline {}, {} {}", v.sl.text(), feature_name(feature), v.ngx.text()),
             code => format!("versions unknown: {}", said(code)),
         }
     }
@@ -1235,25 +1366,45 @@ impl Dlss {
     }
 
     /// Readies `context` for pictures drawn at `input` and shown at `output`: the mode whose
-    /// range of sizes takes it. Nothing is done when it is ready for these already.
-    pub(crate) fn fit(&self, context: &mut Context, input: vk::Extent2D, output: vk::Extent2D) -> Result<(), String> {
-        if context.ready.is_some_and(|(i, o)| i == input && o == output) {
+    /// range of sizes takes it, of DLSS's upscaler, or with `denoise` of Ray Reconstruction (the
+    /// picture's light denoised as it is upscaled, by the guides of [`Frame::guides`]). Nothing
+    /// is done when it is ready for these already; else it was let go of ([`Dlss::free`]).
+    pub(crate) fn fit(&self, context: &mut Context, input: vk::Extent2D, output: vk::Extent2D, denoise: bool) -> Result<(), String> {
+        if context.ready == Some((input, output, denoise)) {
             return Ok(());
         }
         context.ready = None;
-        let f = self.dlss.get().ok_or("DLSS was not given the device")?;
+        let feature = if denoise { FEATURE_DLSS_RR } else { FEATURE_DLSS };
+        let what = feature_name(feature);
         let ratio = (output.width as f32 / input.width.max(1) as f32).max(output.height as f32 / input.height.max(1) as f32);
-        let mode = mode_for(ratio, input == output).ok_or_else(|| format!("DLSS takes pictures at most 3x smaller than shown, not {ratio:.2}x"))?;
-        let options = DlssOptions::new(mode, output);
+        let mode = mode_for(ratio, input == output).ok_or_else(|| format!("{what} takes pictures at most 3x smaller than shown, not {ratio:.2}x"))?;
         let mut optimal = DlssOptimalSettingsOut { base: Base::new(DLSS_OPTIMAL_SETTINGS, 1), settings: DlssOptimalSettings::default() };
-        let code = unsafe { (f.optimal_settings)(&options, &mut optimal) };
-        if code != OK {
-            return Err(format!("DLSS has no {} mode for {}x{}: {}", mode_name(mode), output.width, output.height, said(code)));
-        }
+        let viewport = ViewportHandle::new(context.viewport);
+        // Its options, and what sizes their mode takes.
+        let set_options: Box<dyn Fn() -> i32> = if denoise {
+            let f = self.ray_reconstruction.get().ok_or("DLSS Ray Reconstruction did not load")?;
+            let options = DlssdOptions::new(mode, output);
+            optimal.base = Base::new(DLSSD_OPTIMAL_SETTINGS, 1);
+            let code = unsafe { (f.optimal_settings)(&options, &mut optimal) };
+            if code != OK {
+                return Err(format!("{what} has no {} mode for {}x{}: {}", mode_name(mode), output.width, output.height, said(code)));
+            }
+            let set = f.set_options;
+            Box::new(move || unsafe { set(&viewport, &options) })
+        } else {
+            let f = self.dlss.get().ok_or("DLSS was not given the device")?;
+            let options = DlssOptions::new(mode, output);
+            let code = unsafe { (f.optimal_settings)(&options, &mut optimal) };
+            if code != OK {
+                return Err(format!("{what} has no {} mode for {}x{}: {}", mode_name(mode), output.width, output.height, said(code)));
+            }
+            let set = f.set_options;
+            Box::new(move || unsafe { set(&viewport, &options) })
+        };
         let s = &optimal.settings;
         if !takes(s, input) {
             return Err(format!(
-                "DLSS's {} mode takes {}x{} to {}x{} for {}x{}, not {}x{}",
+                "{what}'s {} mode takes {}x{} to {}x{} for {}x{}, not {}x{}",
                 mode_name(mode),
                 s.render_width_min,
                 s.render_height_min,
@@ -1265,28 +1416,32 @@ impl Dlss {
                 input.height
             ));
         }
-        let viewport = ViewportHandle::new(context.viewport);
-        let code = unsafe { (f.set_options)(&viewport, &options) };
+        let code = set_options();
         if code != OK {
-            return Err(format!("DLSS could not be set to {}: {}", mode_name(mode), said(code)));
+            return Err(format!("{what} could not be set to {}: {}", mode_name(mode), said(code)));
         }
         eprintln!(
-            "[render] DLSS ({}): {} mode, {}x{} drawn, {}x{} shown",
-            self.versions(),
+            "[render] {what} ({}): {} mode, {}x{} drawn, {}x{} shown",
+            self.versions(feature),
             mode_name(mode),
             input.width,
             input.height,
             output.width,
             output.height
         );
-        context.ready = Some((input, output));
+        context.ready = Some((input, output, denoise));
         Ok(())
     }
 
     /// Records the upscaling of one picture into `cmd`: the inputs in `SHADER_READ_ONLY_OPTIMAL`,
     /// the output in `GENERAL`, and left so (Streamline moves them to what DLSS wants and back).
     pub(crate) fn evaluate(&self, context: &Context, cmd: vk::CommandBuffer, frame: &Frame) -> Result<(), String> {
-        let Some((input, output)) = context.ready else { return Err("DLSS is not readied".into()) };
+        let Some((input, output, denoise)) = context.ready else { return Err("DLSS is not readied".into()) };
+        let guides = match (denoise, &frame.guides) {
+            (true, None) => return Err("DLSS Ray Reconstruction was given no guides".into()),
+            (true, guides) => guides.as_ref(),
+            (false, _) => None,
+        };
         // The frame begun for frame generation's present, or one of its own (Streamline counts
         // the frames itself).
         let mut token = self.frame.get();
@@ -1320,6 +1475,13 @@ impl Dlss {
             (true, DEPTH | MOTION_VECTORS) => ONLY_VALID_NOW,
             _ => VALID_UNTIL_PRESENT,
         };
+        if let Some(g) = guides {
+            let at = Extent { top: g.at.y.max(0) as u32, left: g.at.x.max(0) as u32, width: input.width, height: input.height };
+            let general = vk::ImageLayout::GENERAL;
+            resources.push((g.albedo.resource(general), ALBEDO, at));
+            resources.push((g.specular_albedo.resource(general), SPECULAR_ALBEDO, at));
+            resources.push((g.normal_roughness.resource(general), NORMAL_ROUGHNESS, at));
+        }
         let tags: Vec<ResourceTag> = resources
             .iter()
             .map(|(resource, kind, extent)| ResourceTag {
@@ -1336,9 +1498,10 @@ impl Dlss {
             return Err(format!("Streamline did not take the pictures: {}", said(code)));
         }
         let inputs = [&viewport.base as *const Base];
-        let code = unsafe { (self.evaluate)(FEATURE_DLSS, token, inputs.as_ptr(), inputs.len() as u32, raw) };
+        let feature = if denoise { FEATURE_DLSS_RR } else { FEATURE_DLSS };
+        let code = unsafe { (self.evaluate)(feature, token, inputs.as_ptr(), inputs.len() as u32, raw) };
         if code != OK {
-            return Err(format!("DLSS could not upscale: {}", said(code)));
+            return Err(format!("{} could not upscale: {}", feature_name(feature), said(code)));
         }
         Ok(())
     }
@@ -1346,9 +1509,11 @@ impl Dlss {
     /// Lets go of what DLSS made for `context` (it is readied again with [`Dlss::fit`]), with
     /// the GPU done with it.
     pub(crate) fn free(&self, context: &mut Context) {
-        if context.ready.take().is_some() && self.running.get() {
-            let viewport = ViewportHandle::new(context.viewport);
-            unsafe { (self.free_resources)(FEATURE_DLSS, &viewport) };
+        if let Some((_, _, denoise)) = context.ready.take() {
+            if self.running.get() {
+                let viewport = ViewportHandle::new(context.viewport);
+                unsafe { (self.free_resources)(if denoise { FEATURE_DLSS_RR } else { FEATURE_DLSS }, &viewport) };
+            }
         }
     }
 
@@ -1455,6 +1620,51 @@ fn projection(fov_y: f32, aspect: f32, near: f32, far: f32) -> (Float4x4, Float4
     let forward = [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, a, -1.0], [0.0, 0.0, b, 0.0]];
     let inverse = [[1.0 / x, 0.0, 0.0, 0.0], [0.0, 1.0 / y, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, -1.0, a / b]];
     (forward, inverse)
+}
+
+/// Turns on in `on` (Vulkan 1.2's and 1.3's features, in the device's chain) the features `r`
+/// names, where the card has them all (`has`): else none, and the first it lacks is said.
+fn turn_on(
+    r: &FeatureRequirements,
+    what: &str,
+    has: (&mut vk::PhysicalDeviceVulkan12Features, &mut vk::PhysicalDeviceVulkan13Features),
+    on: (&mut vk::PhysicalDeviceVulkan12Features, &mut vk::PhysicalDeviceVulkan13Features),
+) -> Result<(), String> {
+    let (has12, has13) = has;
+    let (on12, on13) = on;
+    let names12 = unsafe { texts_of(r.vk_features12, r.vk_num_features12) };
+    let names13 = unsafe { texts_of(r.vk_features13, r.vk_num_features13) };
+    let lacks = |name: &str| format!("{what} needs the Vulkan feature {name}, which this graphics card lacks");
+    for name in &names12 {
+        if feature12(has12, name).map(|f| *f) != Some(vk::TRUE) || feature12(on12, name).is_none() {
+            return Err(lacks(name));
+        }
+    }
+    for name in &names13 {
+        if feature13(has13, name).map(|f| *f) != Some(vk::TRUE) || feature13(on13, name).is_none() {
+            return Err(lacks(name));
+        }
+    }
+    for name in &names12 {
+        if let Some(on) = feature12(on12, name) {
+            *on = vk::TRUE;
+        }
+    }
+    for name in &names13 {
+        if let Some(on) = feature13(on13, name) {
+            *on = vk::TRUE;
+        }
+    }
+    Ok(())
+}
+
+/// `names` with those of `more` it lacks added.
+fn add_new(names: &mut Vec<*const c_char>, more: Vec<*const c_char>) {
+    for n in more {
+        if !names.iter().any(|&m| unsafe { CStr::from_ptr(m) == CStr::from_ptr(n) }) {
+            names.push(n);
+        }
+    }
 }
 
 /// Names Streamline gives (its own memory, kept while it is loaded).
@@ -1843,7 +2053,8 @@ fn verify_signature(path: &Path) -> Result<(), String> {
 /// shown).
 pub(crate) struct Context {
     viewport: u32,
-    ready: Option<(vk::Extent2D, vk::Extent2D)>,
+    /// The sizes it was readied for (drawn, shown), and whether to denoise.
+    ready: Option<(vk::Extent2D, vk::Extent2D, bool)>,
 }
 
 /// An image DLSS is given, with its view and how it was made.
@@ -1892,6 +2103,18 @@ pub(crate) struct Frame {
     pub jitter: [f32; 2],
     pub reset: bool,
     pub camera: crate::upscale::Camera,
+    /// For Ray Reconstruction.
+    pub guides: Option<Guides>,
+}
+
+/// What DLSS Ray Reconstruction denoises the picture by, in `GENERAL`: the colours of what each
+/// pixel shows, diffuse and specular, and its normal and roughness (see pathtrace.wgsl's
+/// `out_albedo` and the others), from `at` in them, at the size drawn.
+pub(crate) struct Guides {
+    pub albedo: Image,
+    pub specular_albedo: Image,
+    pub normal_roughness: Image,
+    pub at: vk::Offset2D,
 }
 
 #[cfg(test)]
@@ -1901,7 +2124,8 @@ mod tests {
 
     /// Streamline is loaded only as NVIDIA signed it. The kits' programs are not in the
     /// repository: `SB4_KITS` names a folder with copies of them (`dlss/sl.interposer.dll`,
-    /// `dlss/sl.dlss.dll`, `xess/libxess.dll`, `fsr/amd_fidelityfx_loader_vk.dll`).
+    /// `dlss/sl.dlss.dll`, `dlss/sl.dlss_d.dll`, `xess/libxess.dll`,
+    /// `fsr/amd_fidelityfx_loader_vk.dll`).
     #[cfg(windows)]
     #[test]
     fn streamline_is_loaded_only_as_nvidia_signed_it() {
@@ -1909,7 +2133,7 @@ mod tests {
             eprintln!("SB4_KITS is not set: the kits' programs are not here to be checked");
             return;
         };
-        for nvidias in ["dlss/sl.interposer.dll", "dlss/sl.dlss.dll"] {
+        for nvidias in ["dlss/sl.interposer.dll", "dlss/sl.dlss.dll", "dlss/sl.dlss_d.dll"] {
             assert_eq!(verify_signature(&kits.join(nvidias)), Ok(()), "{nvidias}");
         }
         // Signed by Intel and by AMD: Windows trusts both signatures (so it is the checks for
@@ -1977,6 +2201,14 @@ mod tests {
         assert_eq!(offset_of!(DlssOptions, dlaa_preset), 60);
         assert_eq!(offset_of!(DlssOptions, use_auto_exposure), 84);
         assert_eq!(size_of::<DlssOptions>(), 88);
+        assert_eq!(offset_of!(DlssdOptions, color_buffers_hdr), 56);
+        assert_eq!(offset_of!(DlssdOptions, normal_roughness_mode), 60);
+        assert_eq!(offset_of!(DlssdOptions, world_to_camera_view), 64);
+        assert_eq!(offset_of!(DlssdOptions, camera_view_to_world), 128);
+        assert_eq!(offset_of!(DlssdOptions, alpha_upscaling_enabled), 192);
+        assert_eq!(offset_of!(DlssdOptions, dlaa_preset), 196);
+        assert_eq!(offset_of!(DlssdOptions, ultra_quality_preset), 216);
+        assert_eq!(size_of::<DlssdOptions>(), 224);
         assert_eq!(size_of::<DlssOptimalSettingsOut>(), 64);
         assert_eq!(offset_of!(DlssgOptions, mode), 32);
         assert_eq!(offset_of!(DlssgOptions, ui_buffer_format), 88);

@@ -715,6 +715,7 @@ impl Menu {
         if now.console_line_blend != was.console_line_blend {
             renderer.set_line_blend(now.console_line_blend);
         }
+        renderer.set_path_tracing(crate::PathTracing::of(now));
         // In a headset the window never waits for the monitor: it would hold the headset up.
         if now.vsync != was.vsync && !self.in_vr {
             let aspect = PICTURE_ASPECT.get().copied().unwrap_or(crate::NATIVE_ASPECT);
@@ -2279,6 +2280,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
             dlss_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Dlss)
                 && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+            ray_tracing: renderer.has_ray_tracing(),
         });
         menu.screen = screen;
         menu.menu.set_screen(screen);

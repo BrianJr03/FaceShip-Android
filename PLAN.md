@@ -648,6 +648,8 @@ tenth): it draws as many pixels and adds its own work, as anti-aliasing. DLSS wa
   `SB4_DUMP_STEPS`, Yoshi Star Galaxy's title card dumped with `=dumps` and `=0` is the same
   but for the background's twinkle and the FPS counter; and 60 s of HDR10 with FSR under the
   validation layer, nothing reported.
+  No scene is kept while the scene is path traced (see *Path tracing*): each picture's light is
+  traced where its camera is, before its draws, so there is nothing alike to hand over.
 - **A new game frame's draws are matched with the last one's on a thread of its own**
   (`pairer.rs`), while the frame waits for its turn: it comes 4 ms before it as a rule, and 95% come
   2 ms before. The matching takes 1 to 2 ms, which came between two pictures.
@@ -1103,13 +1105,17 @@ With no upscaler the default picture is drawn as before.
   - Intel XeSS SDK 3.0.2 (Vulkan; the Intel Simplified Software License): the release's
     `XeSS_SDK_3.0.2.zip` (77 MB) by its SHA-256, and `libxess.dll` (78 MB) and `LICENSE.txt` out
     of it.
-  - NVIDIA Streamline SDK 2.14.16 (DLSS super resolution on Vulkan; Streamline MIT, DLSS under
-    NVIDIA's RTX SDK licence, `nvngx_dlss.license.txt`): the release's
+  - NVIDIA Streamline SDK 2.14.16 (DLSS super resolution and Ray Reconstruction on Vulkan;
+    Streamline MIT, DLSS under NVIDIA's RTX SDK licence, `nvngx_dlss.license.txt`, the one NGX
+    licence of the archive, for both of NVIDIA's programs): the release's
     `streamline-sdk-v2.14.16.zip` (276 MB, SHA-256
     `32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b`), and out of it, by
     their paths (the release programs, not the development ones beside them),
-    `bin/x64/sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` (59 MB) and
-    `nvngx_dlss.license.txt`, `license.txt` and `3rd-party-licenses.md`. Kept a separate,
+    `bin/x64/sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.dlss_d.dll` (Ray
+    Reconstruction's plugin), `nvngx_dlss.dll` (59 MB), `nvngx_dlssd.dll` (Ray Reconstruction,
+    48 MB) and `nvngx_dlss.license.txt`, `license.txt` and `3rd-party-licenses.md` (a kit
+    fetched before Ray Reconstruction is put together again from the archive kept in
+    `hd/kits/downloads`, with no download). Kept a separate,
     optional folder, as the user chose: nothing of NVIDIA's is linked into the game. The DLSS
     licence asks for NVIDIA's credit where DLSS is used: the launcher's Updates screen (its
     version and commit) has a *Credits* line naming NVIDIA DLSS wherever the kit is there (the
@@ -1228,6 +1234,270 @@ With no upscaler the default picture is drawn as before.
   (above); play with each, beyond frame dumps. FSR 3.1 widens the trailing edge of what moves by
   a pixel or two, which XeSS does not; its settings change little there. The DLSS programming guide is a
   PDF and was not read itself: its bias is as NVIDIA's Streamline sample quotes it.
+
+## Path tracing
+
+**Where it stands (2026-12-15):** an option on the Graphics page (Lighting: Path tracing, Light
+bounces 1-4), off by default and shown only where the graphics card traces rays: in the game,
+where the device has `VK_KHR_acceleration_structure`, `VK_KHR_ray_query`, buffer device
+addresses, non-uniform descriptor indexing and the limits below; in the launcher, which cannot
+ask Vulkan itself, where wgpu lists a Vulkan adapter with ray queries. It changes at once. It
+works in the levels: checked in scripted runs, set against the raster picture, in Yoshi Star
+Galaxy, Sky Station, and the galaxies `KachikochiLavaGalaxy` (lava), `TeresaLabyrinthGalaxy` (a
+dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), and in the
+Starship hub; Vulkan only, as the rest.
+With DLSS as the upscaler, NVIDIA's DLSS Ray Reconstruction denoises the light where it can run
+(a switch under Lighting, on by default); otherwise, and on AMD and Intel cards, the game's own
+denoiser does.
+
+**Joined with HDR, the kept scenes and frame generation (15 Dec):** the uber shader's layout keeps
+HDR's interface coverage at binding 17 and has the light traced at 18-20; no scene is kept while
+tracing (each picture's light is traced anew, after the coverage is emptied, before the render
+pass); the motion of the picture before is kept for the tracer as for an upscaler; Streamline
+loads Ray Reconstruction beside DLSS-G, Reflex and PCL, and DLSS's evaluation takes frame
+generation's frame token and Ray Reconstruction's guides together; the interface's coverage pass
+never takes a traced pipeline. Checked in Yoshi Star Galaxy at 1920x1080: the traced pictures are
+those of the path-tracing build (0.06 of 255 apart on average); DLSS with Ray Reconstruction and
+DLSS frame generation together, 6,288 shown for 3,144 drawn, the validation layer reporting only
+Streamline's (above); FSR with FSR frame generation in HDR10, 6,470 for 3,240, only AMD's 13;
+path tracing alone and FSR without it, nothing reported.
+
+**The main choices, and why** (made while the user was away; each is described further below):
+
+- *The scene is taken from the GX draws*, not from the game's objects: the draws are all the
+  renderer is given, and they hold everything the raster pass uses (vertices, matrices, texture
+  stages, light settings), so the tracer sees just what is drawn, in any level, with nothing
+  known of the level beforehand.
+- *Built again each frame, in the camera's eye space, fast to build; never refitted*: GX has no
+  world space and no lasting objects, the draws' matrices change each frame for everything that
+  moves (and for all of it when the camera moves or a frame is interpolated), and a refit would
+  need each frame's triangles matched to the last's. At a level's size (some 400 draws) a full
+  build is a small part of the frame times below.
+- *Materials are the draws' own texture stages*, run where a ray meets a surface (the raster
+  shader's code, built again for the tracer), so textures, vertex colours and alpha tests are
+  the raster pass's, with no conversion of materials to keep in step.
+- *Lights are the game's own GX lights* of each draw, worked out as the console does (its
+  attenuation, spotlights and diffuse functions); no lights are added. *Every surface is relit
+  relative to its light in the open*: the picture is the game's own colours times the part of
+  the open light that reaches the surface, so a surface's look in the open is the game's and
+  only shadows, corners and bounced light change it. (Lit with the traced light itself, the
+  game's lit objects came out bluer or darker than it draws them, as the Sky Station's floor and
+  coins did: its lights and ambient colours are made for the console's clamped, per-vertex way
+  of lighting. The levels, whose light is baked, could only be relit this way.)
+- *The light from around is the game's ambient light, which the scene hides in part*: a bounce
+  that leaves into the open brings all of it (in a closed room too: it is all the light the game
+  gives a room from around); a surface a bounce meets passes it on as much as that surface is
+  lit itself (as a part of its own light in the open), with a little of its colour; what stands
+  close takes some. (Taken as light, what the bounces met came out much darker than the game in
+  closed rooms such as `TeresaLabyrinthGalaxy`'s maze: its walls, lit by little but the
+  ambient light, gave far less than the ambient light, which already counts them.)
+- *Of the lights from afar, only the brightest casts shadows*: the others are the levels' fill
+  lights (one from below on Sky Station), which stand for light from around; shadowed by the
+  ground, they made walls a sixth darker than the game. Nearby lights (Mario's lamp in the maze)
+  all cast shadows.
+- *Only surfaces with the game's specular lighting reflect the traced scene, as much as the
+  game's highlights shine*: what is textured by the direction it faces is the game's own
+  reflection, drawn from a picture, or a lighting ramp; reflecting the scene too, grass came out
+  a quarter brighter and grey stone bluer. A reflection is as strong as the specular channel's
+  material colour (the game's highlights are that colour times its lights'): Sky Station's
+  grass, which the game gives a faint highlight, reflected the sky at full strength, seen from
+  low down, and came out a fifth brighter and paler.
+- *The game's own shadows are left out where the light is traced*: its shadow volumes (drawn
+  into the framebuffer's alpha) and the darkening by them, which fell straight down, over the
+  traced shadows, which fall from the light.
+- *What is seen through and the game's glows are in the scene too*: grass cards, leaves, smoke,
+  particles and water let the light through as much as what is behind them shows through them
+  (what their alpha leaves, and their colour in the rest, as the console blends them: a dark
+  leaf casts a shadow, a pale bubble of water hardly any; taken for whole shadows where their
+  alpha was half or more, a sea level's bubble put its fish in shadow), and are lit as the
+  nearest of them at each pixel is; glows (a lamp's halo, sparkles) hide nothing and light what
+  is near them, gathered by each pixel's first bounce.
+- *The traced light goes into the raster pass*, which still draws the picture: only the lit part
+  of each traced draw is replaced, so the HUD, effects and framebuffer copies, which the tracer
+  cannot stand for, stay as they are.
+- *One path per pixel, at the upscaler's input size with its jitter*, then denoised: a cost that
+  stays near 3-5 ms at 1080p on an RTX 5090.
+- *Denoisers*: the game's own (SVGF-like: over time, then à-trous filtering), as it needs no
+  download and runs on every card; DLSS Ray Reconstruction on NVIDIA cards as the user asked,
+  from NVIDIA's files where its driver has them (nothing was downloaded for it).
+
+- **The scene** (`Renderer::find_scene`), from the frame's GX draws, each frame: triangle
+  draws in perspective that write colour, test depth and are drawn over what is behind
+  (unblended, or blended by alpha or ONE/ZERO, as the levels' own models are) and write depth;
+  not those drawn from a framebuffer copy. The camera is the viewport and projection with the
+  most such triangles; the draws of others (a picture in a picture) are left as they are.
+  Five parts: solid one-sided, solid two-sided, the sky (drawn with no depth write, or with its
+  first position matrix where the eye is: a sky that goes with the camera), what is seen
+  through (blended by its alpha over what is behind, depth tested and not written) and glows
+  (added, by their alpha or as they are, depth tested and not written); neither of the last two
+  round the camera (a sky's clouds). A draw's
+  record is its blocks (the push constants the raster draws it with), where its vertices and
+  indices are (the kept-geometry arenas, at most 16, or the frame's own), its texture units as
+  slots in a bindless list (4096 views, 512 samplers) and flags: alpha tested (its alpha test
+  can drop a pixel), front faces culled, its matrices of the picture before known, lit by the
+  game's lights, seen through, a glow added by its alpha. The game's own shadows are found here
+  too (`shadow_volume`: blended into the alpha only, adding or taking away, depth tested and not
+  written; then, after them, what is blended by the framebuffer's alpha) and not drawn.
+- **Acceleration structures** (`trace.rs`): rebuilt each frame, fast to build rather than to
+  trace (the scene moves all the time, and an interpolated frame moves all of it): `cs_scene`
+  transforms every corner into the camera's eye space with the draws' own vertex code
+  (`transform` in `uber.wgsl`, the shader built again with `PATHTRACE`), a bottom-level
+  structure per part, and a top-level one of the five, each with its own mask. Alpha-tested,
+  see-through and glowing draws are not opaque: a ray that meets one runs its texture stages
+  and alpha test there (a see-through surface stops a ray where its alpha is half or more, and
+  takes its part of a shadow ray's light, `light_through`; a glow never stops one).
+- **Shading** (`pathtrace.wgsl`, `cs_trace`, one path per pixel at the render target's size):
+  what the pixel shows is found by a ray, with the upscaler's jitter. Its colour is the draw's
+  own texture stages with the lit colour channels giving the material's colour (albedo).
+  - *Lit draws* (a colour channel with the game's lights in its mask: Mario, the objects): the
+    light of each of the draw's lights (`light_factor`, as the console works it out) where a
+    shadow ray (a cone of 0.02 radians, for soft edges) reaches it, as a part of the light
+    there would be in the open (`shares`). Shadow rays are cast for every nearby light and for
+    the brightest of those from afar; the other lights from afar (fill lights) light without
+    shadows. The light from around is the game's ambient light (as a part of the open light
+    too), which the bounces hide in part: up to the set number of bounces, cosine-weighted,
+    each looking 600 units (Mario is some 150 tall) for a surface; one that finds none brings
+    the light from around as in the open; a surface met passes on its own parts (its lights'
+    part, and its share of the light from around, on to the next bounce), tinted a little
+    (35%) by its colour's hue, and less when it is closer than 120 units (down to 60%). What
+    is seen through shades the light only for what the camera sees: bounces go through it, and
+    the surfaces they meet are shaded by what is solid only (each of their shadow rays met grass
+    cards and particles). Past its first surface a path goes on only by chance where that
+    surface is lit much as in the open (at least a quarter of the time; always where it is lit
+    a quarter less, or more, and carries half the light from around, as in closed rooms), and
+    ends as in the open otherwise; what one that goes on finds past that end counts the more
+    for it, so the noise is small (the end is near what is found) and the light is unchanged.
+  - *Unlit draws* (the levels: their light is baked into their vertex colours): lit the same
+    way by the lights of the scene's largest lit draw, those of them that light from afar (no
+    fall-off with distance or angle). A light that falls off is an object's own (a Luma's glow,
+    Mario's lamp in a dark level): the levels were never lit by it, and traced it cast its
+    object's shadow on them (Mario's, of the Luma's yellow light, a blue streak on Sky Station's
+    floor). A scene with no lit draw leaves them as the game draws them (they still cast
+    shadows and pass light on).
+  - A light is where what gives it is, inside it: what is within 80 units of a light (Mario is
+    some 150 tall) does not shade it. (The Luma beside Mario on Sky Station hid its own light
+    from every shadow ray, so the light in the open counted it and the light traced never did:
+    the level came out blue, missing the light's red and green.)
+  - Either way the parts found add up to the part of the open light that reaches the surface
+    (at most 1.2), which multiplies the game's own colours.
+  - *Seen through* (`see_through_light`): each pixel also finds the nearest surface seen
+    through in front of what it shows (alpha an eighth or more), lit the same way but with the
+    light from around as in the open (no bounces: no noise, so it needs no denoiser), into a
+    picture of its own with its distance in front of the camera. A thin surface lets the light
+    behind it through, and others seen through do not shade it (a column of smoke shaded
+    itself grey).
+  - *Glows* (`glow_along`): the first bounce of each pixel's path also adds up the glows it
+    passes through before what it meets (within 600 units), as the console adds them to the
+    picture (cut out by their alpha test, where they have one; the first four it meets, as a
+    cloud of sparkles took longer than all the rest of the light); that light, times the surface's
+    colour, is added to what the surface shows (as reflections are), so a surface the game draws
+    dark is lit by it too. A surface the game does not light that the first bounce meets (lava,
+    a lit window) glows by what its colour is past the light that reaches it in the open, or
+    past three quarters of white if that is less (a level's light is baked into its colours, and
+    the game's lights do not show all of it).
+  - Surfaces with a specular channel also send a glossy reflection ray, its light times the
+    channel's material colour (and Fresnel's); their highlights are the console's own, from
+    those channels.
+  - Light is added in the console's way, to the display's values, not in linear light (that
+    made the lit surfaces a third darker than the game's).
+- **Denoiser** (`denoise.wgsl`, written here, SVGF-like): the light (diffuse and specular apart,
+  the surface colour taken out) is reprojected with motion from the hit's matrices of the
+  picture before and both pictures' jitter, rejected on depth (5%) and normal changes, held over
+  up to 32 frames, with its variance; then 4 à-trous steps (5x5, steps 1, 2, 4, 8), weighted by
+  normal, depth and luminance against the variance.
+- **DLSS Ray Reconstruction** (`kits/dlss.rs`, `upscale.rs`): Streamline is asked for
+  `kFeatureDLSS_RR` beside DLSS. Where its plugin loads (`sl.dlss_d.dll`, which loads
+  `nvngx_dlssd.dll`: both in the DLSS kit, or NVIDIA's own newer copies where the NVIDIA app's
+  DLSS override has put them in the driver's folder), runs on the card and the device has what it needs (else DLSS goes on
+  without it, and the log says why), and Ray Reconstruction is on with DLSS upscaling: the
+  tracer skips its own denoiser and writes three guides (albedo, specular albedo, and the normal
+  with the roughness in w, in eye space, which is the tracer's world, so both of its matrices
+  are the identity); the raster pass composes the light as traced; and the upscaler runs DLSS-D
+  in place of DLSS, in the same modes (DLAA too), with the guides tagged at the drawn region. The
+  picture is given as HDR light. A frame with nothing traced (no 3D scene, or the pipelines
+  still compiling) gives it guides that change nothing (white, no specular, facing the camera),
+  so that it is not swapped for DLSS and readied again at each (a wait for the GPU). If DLSS-D
+  cannot be readied, or fails as it runs, DLSS upscales and the game's denoiser takes over from
+  the next frame, for the rest of the run.
+- **Into the picture**: the raster pass draws each traced draw with `fs_traced*`, its texture
+  stages run twice (lit as the console lights it, and with the lit channels black: what the
+  surface shows of itself, a glow), and the part of the light read at the pixel: own + (lit -
+  own) x part + reflection and glow light (for an unlit draw, own is nothing: all of its colour
+  is light). A draw seen through (bit 20 of its flags) takes the part of the nearest surface
+  seen through at the pixel where it is that surface (its distance in front of the camera, the
+  w its vertices give, within 3%), and is drawn as in the open where it is one further back.
+  The game's own shadows are not drawn. Everything else (the HUD, 2D layouts, other blended
+  draws, the glows themselves, framebuffer copies, screen effects) is drawn as before, over or
+  with it. The upscalers (DLSS, FSR 3, XeSS) get the picture, depth and motion
+  as before: the tracer runs at their smaller size with their jitter.
+- **Pipelines** are compiled on a thread of their own when path tracing is first wanted (the
+  path tracer's is large: some 6 s the first time, the driver keeps it after); the game draws
+  as ever until they are ready.
+- **Limits checked**: 4096 + 16 sampled images and 512 + 16 samplers per stage, 40 storage
+  buffers, 9 storage images, a storage buffer range of 256 MiB (the geometry arenas are read
+  whole).
+- **Development aids** (environment): `SB4_PT_DEBUG` (1 normals, 2 facing, 3 draw, 4 the
+  lights' part, 5 the part from around, 6 albedo, 7 no reflections, 8 reflections alone with
+  shiny surfaces red, 9 the glows' light alone; each times the surface's colour, as the light
+  is; plus, to time each part, 16 without the layer seen through, 32 without the glows, 64
+  without what is seen through in shadow rays, 128 without the draws seen through and the
+  glows in the scene, 256 and 512 without what is cut out in the shadow rays and the rays of
+  the paths past the first surface, 1024 and 2048 with their shadow rays at most 600 units
+  long, or none, 4096 with no path ending by chance), `SB4_PT_LOG` (what was taken, by part,
+  and why the rest was not, the blended draws left out by their blend and depth modes, the
+  draws of framebuffer copies, and the main lights: their channels and each light's colour and
+  place),
+  `SB4_PT_LIST=<records>` (the large draws once), `SB4_PT_FLIP=0`, `SB4_PT_LIGHT`, `SB4_PT_SKY`
+  (gains), `SB4_PT_DENOISE=0`.
+- **Facing**: on an RTX 5090 the ray tracer takes a triangle's front from the other winding
+  than GX's (found with `SB4_PT_DEBUG=2`), so it is turned by default.
+
+**Frame times** (RTX 5090, driver 621.47, 1920x1080 window, Yoshi Star Galaxy from its start,
+frames 2500 to the end of a 56 s run; GPU time per frame, median):
+
+| Picture | Raster | Path traced, 2 bounces | Before closed rooms, see-through and glows |
+|---|---|---|---|
+| 1920x1080, MSAA 4x, no upscaler | 0.14 ms | 6.73 ms | 4.63 ms |
+| DLSS, Quality (1280x720 drawn) | 0.47 ms | 3.75 ms | 2.79 ms |
+| DLSS, Quality, with Ray Reconstruction | - | 4.09 ms | 3.11 ms |
+| FSR 3.1, Quality (1280x720 drawn) | 0.24 ms | 3.53 ms | 2.56 ms |
+| XeSS 2, Quality (1280x720 drawn) | 0.65 ms | 3.95 ms | 2.98 ms |
+
+(The frame log's `gpu_us`: the graphics card's time for the whole frame, upscaler included. The
+runs drew the game's own 60 frames a second and none between, each alone on the graphics card;
+95% of frames are within 0.1 ms of the median. What the light of closed rooms, see-through
+draws and glows added, timed part by part with DLSS Quality (`SB4_PT_DEBUG`'s timing switches,
+on the build before reflections were scaled by the game's highlights, 4.7 ms): the see-through
+draws and glows 0.3 ms, the shadow rays of the surfaces paths meet 0.4 ms, the second bounce
+0.85 ms (0.6 ms with paths ending by chance), the rest the shading of the surfaces paths meet,
+with their lights, which the game's levels' surfaces had none of before; reflections only where
+the game's highlights are not dark then took a millisecond off. Scripts and logs:
+`C:\dev\sb4-test\pt` (`t7-runs.sh`, `p5-runs.sh`, `levels.sh`). The Vulkan
+validation layer says nothing, with the game's denoiser, with Ray Reconstruction and with XeSS.)
+
+**Approximate or missing**
+
+- Only the nearest surface seen through at a pixel takes the traced light; those further back
+  in the same pixel are drawn as in the open. Surfaces seen through get no bounces (the light
+  from around as in the open), and are lit from the side the light is. They cast shadows on
+  what the camera sees, not on what is seen in a bounce, and hide none of the light from
+  around.
+- Glows and glowing surfaces light others through each pixel's first bounce only (no shadow
+  rays toward them): their light is gathered by chance and smoothed by the denoiser. A lit
+  surface's own glow (an emissive colour in a lit material) does not light others.
+- What shows a framebuffer copy (the game's screen effects, a picture of the screen) is drawn
+  as it is, not traced.
+- The levels' baked light is relit by the lights of the scene's largest lit draw: a level whose
+  lit draws are lit otherwise than the level looks lit gets shadows in the wrong direction.
+- Corners and narrow passages are darker than the game draws them (by up to two fifths, as what
+  stands within 120 units takes some of the light from around): the game has no such
+  shading.
+- Only the main camera's view: a picture in a picture is drawn as before.
+- Kept geometry past the first 16 arenas is left out of the scene (not reached in the levels
+  played).
+- Not in a VR headset (the picture made for it is drawn as before).
+- AMD's own denoiser (FSR's "Ray Regeneration") is for DirectX 12 only, so AMD cards keep the
+  game's denoiser (with FSR 3 as the upscaler). Not run on AMD or Intel cards.
 
 ## HD texture pack
 
@@ -1888,7 +2158,7 @@ overrides.
   the log with where the keys are then (page, row, and the label of the row). Presses in the
   menu's first seconds can be lost while its look is still being read: start them 4 s in. On
   the Graphics page of a game with a graphics card listed, the last rows are Dump textures,
-  Graphics card and the page's reset. `SB4_WATCH_MS=<ms>` has the drawing thread's stage
+  (where the card traces rays, Path tracing and Light bounces,) Graphics card and the page's reset. `SB4_WATCH_MS=<ms>` has the drawing thread's stage
   watch report waits from that long (400 ms otherwise); `SB4_TEX_LOG` also writes, for a frame
   of the game's that took over 50 ms to draw, how long each step took (fence, letting go,
   textures, geometry, recording, submitting, presenting), and for uploads over 20 ms where

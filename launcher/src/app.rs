@@ -397,6 +397,8 @@ impl LauncherApp {
                 let info = adapter.get_info();
                 let card = info.device_type != eframe::wgpu::DeviceType::Cpu;
                 if info.backend == eframe::wgpu::Backend::Vulkan && card && !state.gpus.contains(&info.name) {
+                    let rays = eframe::wgpu::Features::RAY_QUERY | eframe::wgpu::Features::RAY_TRACING_ACCELERATION_STRUCTURE;
+                    state.ray_tracing |= adapter.features().contains(rays);
                     state.gpus.push(info.name);
                 }
             }

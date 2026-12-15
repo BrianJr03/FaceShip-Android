@@ -24,6 +24,7 @@ mod renderer;
 mod room;
 mod settings_menu;
 mod specialize;
+mod trace;
 mod stats;
 #[cfg(windows)]
 mod titlebar;
@@ -35,7 +36,7 @@ mod watch;
 #[cfg(windows)]
 mod window;
 
-pub use renderer::{Dump, Settings};
+pub use renderer::{Dump, PathTracing, Settings};
 use sb4_gx::FrameSink;
 
 #[derive(Clone, Debug)]

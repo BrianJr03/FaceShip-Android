@@ -134,6 +134,8 @@ pub struct State {
     devices_checked: f64,
     /// The graphics cards the game could draw with, by name (those Vulkan lists).
     pub gpus: Vec<String>,
+    /// One of them traces rays (Vulkan's ray queries): the game can path trace.
+    pub ray_tracing: bool,
     pub popup: Option<Popup>,
     /// The item picked from a drop-down list, waiting for the control that opened it.
     pub popup_result: Option<(Id, usize)>,
@@ -336,6 +338,7 @@ impl State {
             devices_job: None,
             devices_checked: f64::NEG_INFINITY,
             gpus: Vec::new(),
+            ray_tracing: false,
             popup: None,
             popup_result: None,
             modal: unreadable.map(|copy| Modal {
