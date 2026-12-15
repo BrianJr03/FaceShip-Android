@@ -112,8 +112,6 @@ static SHADER: &[u8] = include_bytes!("../shaders/uber.spv");
 static COPY_SHADER: &[u8] = include_bytes!("../shaders/copy.spv");
 /// And from `shaders/present.wgsl`.
 static PRESENT_SHADER: &[u8] = include_bytes!("../shaders/present.spv");
-/// And from `shaders/post.wgsl`.
-static POST_SHADER: &[u8] = include_bytes!("../shaders/post.spv");
 
 /// Push constants of the copy shader.
 #[repr(C)]
@@ -177,8 +175,6 @@ pub struct Settings {
     /// Multisample anti-aliasing: samples a pixel, 1 (off) to 8; the most the GPU offers if
     /// fewer.
     pub msaa: u8,
-    /// Anti-aliasing of the finished picture (FXAA, SMAA), beside the render target's own.
-    pub post_aa: sb4_settings::PostAa,
     /// Whether frames wait for the screen, and for how many of its refreshes; and the screen's
     /// refresh rate in Hz, if known, which a frame for every second refresh is timed by.
     pub vsync: sb4_settings::Vsync,
@@ -192,7 +188,7 @@ pub struct Settings {
     pub reflex: sb4_settings::Reflex,
     /// An upscaler that works over time, where its kit is there (not in a headset), and how
     /// much smaller than the window it has the game drawn. While one is on it is the
-    /// anti-aliasing: `msaa` and `post_aa` are not used.
+    /// anti-aliasing: `msaa` is not used.
     pub upscaler: sb4_settings::Upscaler,
     pub upscale_quality: sb4_settings::UpscaleQuality,
     /// Where the upscaler kits were fetched to (`hd/kits`), if anywhere.
@@ -827,111 +823,6 @@ impl PresentPass {
     }
 }
 
-/// Anti-aliasing of the finished picture (`shaders/post.wgsl`): FXAA in one pass, SMAA in
-/// three (edges, blending weights, blending), on the picture a display copy shows.
-struct PostPass {
-    set_layout: vk::DescriptorSetLayout,
-    layout: vk::PipelineLayout,
-    shader: vk::ShaderModule,
-    /// By entry point and the format drawn on.
-    pipelines: Vec<(&'static std::ffi::CStr, vk::Format, vk::Pipeline)>,
-    /// The picture it makes, and SMAA's edges and weights between its passes; the render
-    /// target's size.
-    out: Option<Image>,
-    edges: Option<Image>,
-    weights: Option<Image>,
-}
-
-/// Push constants of the post shader.
-#[repr(C)]
-struct PostParams {
-    region: [f32; 4],
-    in_scale: f32,
-    _pad: [f32; 3],
-}
-
-/// SMAA's edges (left and top) and its blending weights.
-const EDGES_FORMAT: vk::Format = vk::Format::R8G8_UNORM;
-const WEIGHTS_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-
-impl PostPass {
-    fn new(d: &ash::Device) -> Result<PostPass> {
-        let binding = |n: u32, kind: vk::DescriptorType| {
-            vk::DescriptorSetLayoutBinding::default().binding(n).descriptor_type(kind).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT)
-        };
-        let bindings = [
-            binding(0, vk::DescriptorType::SAMPLED_IMAGE),
-            binding(1, vk::DescriptorType::SAMPLED_IMAGE),
-            binding(2, vk::DescriptorType::SAMPLER),
-        ];
-        let set_layout = unsafe {
-            d.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR).bindings(&bindings),
-                None,
-            )
-        }
-        .map_err(vk_err("create post descriptor set layout"))?;
-        let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).size(std::mem::size_of::<PostParams>() as u32)];
-        let set_layouts = [set_layout];
-        let layout = unsafe {
-            d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None)
-        }
-        .map_err(vk_err("create post pipeline layout"))?;
-        let code = ash::util::read_spv(&mut std::io::Cursor::new(POST_SHADER)).map_err(|e| format!("read post shader: {e}"))?;
-        let shader =
-            unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }.map_err(vk_err("create post shader module"))?;
-        Ok(PostPass { set_layout, layout, shader, pipelines: Vec::new(), out: None, edges: None, weights: None })
-    }
-
-    /// The pipeline for the fragment shader `entry` drawing on images of `format`.
-    fn pipeline(&mut self, d: &ash::Device, entry: &'static std::ffi::CStr, format: vk::Format) -> Result<vk::Pipeline> {
-        if let Some(&(_, _, pipeline)) = self.pipelines.iter().find(|(e, f, _)| *e == entry && *f == format) {
-            return Ok(pipeline);
-        }
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(c"vs_post"),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(entry),
-        ];
-        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
-        let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let color_formats = [format];
-        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&assembly)
-            .viewport_state(&viewport)
-            .rasterization_state(&raster)
-            .multisample_state(&multisample)
-            .color_blend_state(&blend)
-            .dynamic_state(&dynamic)
-            .layout(self.layout)
-            .push_next(&mut rendering);
-        let pipeline =
-            unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }.map_err(|(_, e)| format!("create post pipeline: {e}"))?[0];
-        self.pipelines.push((entry, format, pipeline));
-        Ok(pipeline)
-    }
-
-    fn destroy(&mut self, d: &ash::Device) {
-        unsafe {
-            for (_, _, pipeline) in self.pipelines.drain(..) {
-                d.destroy_pipeline(pipeline, None);
-            }
-            d.destroy_shader_module(self.shader, None);
-            d.destroy_pipeline_layout(self.layout, None);
-            d.destroy_descriptor_set_layout(self.set_layout, None);
-        }
-    }
-}
-
 /// What a swapchain image is, taken out of the swapchain so that the renderer can go on using
 /// itself while it draws on it.
 #[derive(Clone, Copy)]
@@ -1018,8 +909,6 @@ pub struct Renderer {
     motion_before: Option<Vec<Blocks>>,
     motion_reset: bool,
     camera: Option<Camera>,
-    /// Anti-aliasing of the finished picture.
-    post: PostPass,
     window: (u32, u32),
     recreate: bool,
     settings: Settings,
@@ -1688,7 +1577,6 @@ impl Renderer {
         });
         let copy = CopyPass::new(&d, color.format(), color.copy_format())?;
         let present = PresentPass::new(&d)?;
-        let post = PostPass::new(&d)?;
         let reflex_start = match &gpu.low_latency {
             Some(_) => {
                 let mut kind = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(0);
@@ -1766,7 +1654,6 @@ impl Renderer {
             motion_before: None,
             motion_reset: true,
             camera: None,
-            post,
             window: size,
             recreate: false,
             settings,
@@ -3169,8 +3056,7 @@ impl Renderer {
                     // copy makes it; the framebuffer itself stays as it is.
                     let picture = if plain { picture } else { self.filter_picture(cmd, f, *source, src, filter, mixed, *gamma)? };
                     // With an upscaler, the picture shown on the window is the one it builds, at
-                    // the window's picture's size; otherwise the game's picture through the
-                    // settings' anti-aliasing (the theater room's is not).
+                    // the window's picture's size; otherwise the game's picture.
                     let output = match (shown_here, &self.swapchain) {
                         (true, Some(sc)) if self.motion_on => {
                             let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
@@ -3186,11 +3072,7 @@ impl Renderer {
                     if let (Some(_), true) = (upscaled, dump_this) {
                         motion_dumped = self.read_motion(cmd)?;
                     }
-                    let (picture, src) = match upscaled {
-                        Some(up) => up,
-                        None if game && self.settings.post_aa != sb4_settings::PostAa::Off && self.upscale.is_none() => (self.post_aa(cmd, f, picture, src)?, src),
-                        None => (picture, src),
-                    };
+                    let (picture, src) = upscaled.unwrap_or((picture, src));
                     if let Some((image, extent, ready)) = out {
                         self.copy_out(cmd, picture, src.offset, image, extent, ready);
                         copied_out = true;
@@ -3735,11 +3617,9 @@ impl Renderer {
         self.gpu.low_latency.is_some()
     }
 
-    /// The settings menu: sharpening (0 to 1) and the anti-aliasing of the finished picture,
-    /// from the next frame.
-    pub fn set_picture(&mut self, sharpen: f32, post_aa: sb4_settings::PostAa) {
+    /// The settings menu: sharpening (0 to 1), from the next frame.
+    pub fn set_sharpening(&mut self, sharpen: f32) {
         self.settings.sharpen = sharpen;
-        self.settings.post_aa = post_aa;
     }
 
     /// The settings menu: the console's line blending, from the next picture shown.
@@ -4270,123 +4150,16 @@ impl Renderer {
         Ok(())
     }
 
-    /// The view of `picture`, one of the images a display copy's picture can be in: the render
-    /// target, its resolved copy, the filtered picture, or the anti-aliased one.
-    fn picture_view(&self, picture: vk::Image) -> Option<vk::ImageView> {
-        self.picture_image(picture).map(|image| image.view)
-    }
-
     /// The image of the render target's, or made from it, that `picture` is: the render
-    /// target, its resolved copy, the filtered or anti-aliased picture (all the render
-    /// target's size), or an upscaler's picture (the window's picture's size).
+    /// target, its resolved copy, the filtered picture (all the render target's size), or an
+    /// upscaler's picture (the window's picture's size).
     fn picture_image(&self, picture: vk::Image) -> Option<&Image> {
         let images = [&self.efb_color]
             .into_iter()
             .chain(self.efb_resolved.iter().map(|[color, _]| color))
             .chain(self.filtered.as_ref())
-            .chain(self.post.out.as_ref())
             .chain(self.upscale.as_ref().and_then(Upscale::output));
         images.into_iter().find(|image| image.image == picture)
-    }
-
-    /// The `src` region of `picture` (ready to be copied from, and left so) through the
-    /// settings' anti-aliasing, in an image of its own the render target's size, at the same
-    /// place, left ready to be copied from. Called outside a render pass.
-    fn post_aa(&mut self, cmd: vk::CommandBuffer, f: usize, picture: vk::Image, src: vk::Rect2D) -> Result<vk::Image> {
-        let d = self.gpu.device.clone();
-        let extent = self.efb_extent();
-        let Some(source) = self.picture_view(picture) else { return Ok(picture) };
-        let smaa = self.settings.post_aa == sb4_settings::PostAa::Smaa;
-        use vk::ImageUsageFlags as U;
-        let format = self.color.format();
-        // The images, made anew when the render target's size changes.
-        let wanted = [
-            (true, format, U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::SAMPLED),
-            (smaa, EDGES_FORMAT, U::COLOR_ATTACHMENT | U::SAMPLED),
-            (smaa, WEIGHTS_FORMAT, U::COLOR_ATTACHMENT | U::SAMPLED),
-        ];
-        for (i, (needed, format, usage)) in wanted.into_iter().enumerate() {
-            let slot = match i {
-                0 => &self.post.out,
-                1 => &self.post.edges,
-                _ => &self.post.weights,
-            };
-            if !needed || slot.as_ref().is_some_and(|image| image.extent == extent && image.format == format) {
-                continue;
-            }
-            let image = self.gpu.create_image(&mut self.alloc, format, extent, 1, usage, vk::ImageAspectFlags::COLOR)?;
-            let slot = match i {
-                0 => &mut self.post.out,
-                1 => &mut self.post.edges,
-                _ => &mut self.post.weights,
-            };
-            if let Some(old) = slot.replace(image) {
-                self.frames[f].garbage.push(old);
-            }
-        }
-        let handles = |image: &Option<Image>| image.as_ref().map(|i| (i.image, i.view));
-        let (out, out_view) = handles(&self.post.out).expect("just made");
-        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
-        let read = Self::shader_read();
-        // What an image held was read by an earlier frame.
-        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::NONE);
-        barrier(&d, cmd, picture, vk::ImageAspectFlags::COLOR, to_src, read);
-        let params = PostParams {
-            region: [src.offset.x as f32, src.offset.y as f32, (src.offset.x + src.extent.width as i32) as f32, (src.offset.y + src.extent.height as i32) as f32],
-            in_scale: if self.color == Color::Hdr { hdr::HEADROOM } else { 1.0 },
-            _pad: [0.0; 3],
-        };
-        let bytes = unsafe { std::slice::from_raw_parts((&params as *const PostParams).cast::<u8>(), std::mem::size_of::<PostParams>()) };
-        let sampler = self.copy.sampler;
-        let layout = self.post.layout;
-        // One pass: `entry` drawn on `target` over the region, reading the picture and `other`.
-        let pass = |this: &mut Renderer, entry: &'static std::ffi::CStr, format: vk::Format, target: (vk::Image, vk::ImageView), other: vk::ImageView| -> Result<()> {
-            let pipeline = this.post.pipeline(&d, entry, format)?;
-            barrier(&d, cmd, target.0, vk::ImageAspectFlags::COLOR, before, Self::efb_attachment());
-            let color = [vk::RenderingAttachmentInfo::default()
-                .image_view(target.1)
-                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .store_op(vk::AttachmentStoreOp::STORE)];
-            let info = vk::RenderingInfo::default().render_area(src).layer_count(1).color_attachments(&color);
-            let image_info = |view: vk::ImageView| [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: view, image_layout: read.0 }];
-            let (picture_info, other_info) = (image_info(source), image_info(other));
-            let sampler_info = [vk::DescriptorImageInfo { sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
-            let writes = [
-                vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&picture_info),
-                vk::WriteDescriptorSet::default().dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&other_info),
-                vk::WriteDescriptorSet::default().dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
-            ];
-            unsafe {
-                d.cmd_begin_rendering(cmd, &info);
-                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                d.cmd_set_viewport(
-                    cmd,
-                    0,
-                    &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }],
-                );
-                d.cmd_set_scissor(cmd, 0, &[src]);
-                this.gpu.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, layout, 0, &writes);
-                d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::FRAGMENT, 0, bytes);
-                d.cmd_draw(cmd, 3, 1, 0, 0);
-                d.cmd_end_rendering(cmd);
-            }
-            Ok(())
-        };
-        if smaa {
-            let edges = handles(&self.post.edges).expect("just made");
-            let weights = handles(&self.post.weights).expect("just made");
-            pass(self, c"fs_smaa_edges", EDGES_FORMAT, edges, source)?;
-            barrier(&d, cmd, edges.0, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), read);
-            pass(self, c"fs_smaa_weights", WEIGHTS_FORMAT, weights, edges.1)?;
-            barrier(&d, cmd, weights.0, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), read);
-            pass(self, c"fs_smaa_blend", format, (out, out_view), weights.1)?;
-        } else {
-            pass(self, c"fs_fxaa", format, (out, out_view), source)?;
-        }
-        barrier(&d, cmd, out, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
-        barrier(&d, cmd, picture, vk::ImageAspectFlags::COLOR, read, to_src);
-        Ok(out)
     }
 
     /// HDR: the image the interface is drawn on, `extent` in size (the old one let go when
@@ -4822,7 +4595,6 @@ impl Drop for Renderer {
         }
         self.copy.destroy(&d);
         self.present.destroy(&d);
-        self.post.destroy(&d);
         if let Some(upscale) = &mut self.upscale {
             upscale.destroy(&self.gpu, &mut self.alloc);
         }
@@ -4858,8 +4630,7 @@ impl Drop for Renderer {
                 self.gpu.destroy_image(&mut self.alloc, image);
             }
         }
-        let post = [self.post.out.take(), self.post.edges.take(), self.post.weights.take()];
-        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take()].into_iter().chain(post).flatten() {
+        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take()].into_iter().flatten() {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);

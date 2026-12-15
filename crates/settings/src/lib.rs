@@ -790,30 +790,6 @@ impl Reflex {
     }
 }
 
-/// Anti-aliasing of the finished picture, beside the render target's own (MSAA).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PostAa {
-    Fxaa,
-    Smaa,
-    /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
-    #[default]
-    #[serde(other)]
-    Off,
-}
-
-impl PostAa {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Fxaa, Self::Smaa];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Fxaa => "FXAA",
-            Self::Smaa => "SMAA",
-        }
-    }
-}
-
 /// An upscaler that works over time: the game is drawn smaller than the window, and each picture
 /// shown is made from it and the pictures before, which the upscaler follows by the motion of
 /// what they show. Each comes from its maker's kit, fetched when the game is built and used only
@@ -980,24 +956,23 @@ impl Preset {
         }
     }
 
-    /// Internal resolution (and its multiple, for `scale`), MSAA, the picture's anti-aliasing,
-    /// anisotropic filtering and HD textures.
-    fn values(self) -> (InternalResolution, f32, u8, PostAa, u8, bool) {
+    /// Internal resolution (and its multiple, for `scale`), MSAA, anisotropic filtering and HD
+    /// textures.
+    fn values(self) -> (InternalResolution, f32, u8, u8, bool) {
         match self {
-            Self::Performance => (InternalResolution::Auto, 1.0, 1, PostAa::Fxaa, 4, false),
-            Self::Balanced => (InternalResolution::Auto, 1.0, 2, PostAa::Off, 8, true),
-            Self::Quality => (InternalResolution::Auto, 1.0, 4, PostAa::Off, 16, true),
-            Self::Ultra => (InternalResolution::Scale, 2.0, 8, PostAa::Off, 16, true),
+            Self::Performance => (InternalResolution::Auto, 1.0, 1, 4, false),
+            Self::Balanced => (InternalResolution::Auto, 1.0, 2, 8, true),
+            Self::Quality => (InternalResolution::Auto, 1.0, 4, 16, true),
+            Self::Ultra => (InternalResolution::Scale, 2.0, 8, 16, true),
         }
     }
 
     /// Puts this preset's values into `graphics`; everything else in it stays.
     pub fn apply(self, graphics: &mut GraphicsSettings) {
-        let (resolution, scale, msaa, post_aa, anisotropy, hd) = self.values();
+        let (resolution, scale, msaa, anisotropy, hd) = self.values();
         graphics.internal_resolution = resolution;
         graphics.internal_scale = scale;
         graphics.msaa = msaa;
-        graphics.post_aa = post_aa;
         graphics.anisotropy = anisotropy;
         graphics.hd_textures = hd;
     }
@@ -1009,10 +984,10 @@ impl Preset {
             InternalResolution::Scale => (resolution, scale),
             other => (other, 1.0),
         };
-        let now = (size(graphics.internal_resolution, graphics.internal_scale), graphics.msaa, graphics.post_aa, graphics.anisotropy, graphics.hd_textures);
+        let now = (size(graphics.internal_resolution, graphics.internal_scale), graphics.msaa, graphics.anisotropy, graphics.hd_textures);
         Self::ALL.into_iter().find(|preset| {
-            let (resolution, scale, msaa, post_aa, anisotropy, hd) = preset.values();
-            (size(resolution, scale), msaa, post_aa, anisotropy, hd) == now
+            let (resolution, scale, msaa, anisotropy, hd) = preset.values();
+            (size(resolution, scale), msaa, anisotropy, hd) == now
         })
     }
 }
@@ -1039,8 +1014,6 @@ pub struct GraphicsSettings {
     pub internal_scale: f32,
     /// MSAA samples: 1 (off), 2, 4 or 8.
     pub msaa: u8,
-    /// Anti-aliasing of the finished picture: off, FXAA or SMAA.
-    pub post_aa: PostAa,
     /// Sharpening of the picture shown, 0 (none) to 100.
     pub sharpening: u32,
     /// Mix each line of the picture shown with the line above, as the console's own picture
@@ -1052,7 +1025,7 @@ pub struct GraphicsSettings {
     pub reflex: Reflex,
     /// An upscaler that works over time, where its kit is there, and how much smaller it has
     /// the game drawn. While one is on it decides the internal resolution and is the
-    /// anti-aliasing: MSAA, FXAA and SMAA are left off.
+    /// anti-aliasing: MSAA is left off.
     pub upscaler: Upscaler,
     pub upscale_quality: UpscaleQuality,
     /// Anisotropic filtering: 1 (off), 2, 4, 8 or 16.
@@ -1087,7 +1060,6 @@ impl Default for GraphicsSettings {
             internal_resolution: InternalResolution::Scale,
             internal_scale: 1.0,
             msaa: 4,
-            post_aa: PostAa::Off,
             sharpening: 0,
             console_line_blend: false,
             gpu: String::new(),
@@ -1911,7 +1883,7 @@ mod tests {
         g.vsync = Vsync::Half;
         g.sharpening = 40;
         assert_eq!(Preset::of(&g), Some(Preset::Performance));
-        assert_eq!((g.msaa, g.post_aa, g.hd_textures), (1, PostAa::Fxaa, false));
+        assert_eq!((g.msaa, g.hd_textures), (1, false));
         // The window's size once over is the window's size.
         Preset::Quality.apply(&mut g);
         g.internal_resolution = InternalResolution::Scale;
@@ -1962,14 +1934,15 @@ mod tests {
 
     #[test]
     fn the_picture_options_load_and_are_kept_in_range() {
-        let s = Settings::from_toml("[graphics]\npost_aa = \"smaa\"\nsharpening = 250\ngpu = \"Some Card\"\n[display]\naspect_ratio = \"4:3\"\n").unwrap();
-        assert_eq!((s.graphics.post_aa, s.graphics.sharpening, s.graphics.gpu.as_str()), (PostAa::Smaa, 100, "Some Card"));
+        // A file from when FXAA and SMAA were offered (`post_aa`) still loads, the word left out.
+        let s = Settings::from_toml("[graphics]\npost_aa = \"smaa\"\nmsaa = 4\nsharpening = 250\ngpu = \"Some Card\"\n[display]\naspect_ratio = \"4:3\"\n").unwrap();
+        assert_eq!((s.graphics.msaa, s.graphics.sharpening, s.graphics.gpu.as_str()), (4, 100, "Some Card"));
+        assert!(!s.to_toml().unwrap().contains("post_aa"), "and is not written again");
         assert!((s.display.aspect(1920, 1080) - 4.0 / 3.0).abs() < 1e-6);
-        let s = Settings::from_toml("[graphics]\npost_aa = \"txaa\"\n[display]\naspect_ratio = \"16:10\"\n").unwrap();
-        assert_eq!(s.graphics.post_aa, PostAa::Off, "an unknown kind is off");
+        let s = Settings::from_toml("[graphics]\npost_aa = \"fxaa\"\n[display]\naspect_ratio = \"16:10\"\n").unwrap();
         assert!((s.display.aspect(1920, 1080) - 1.6).abs() < 1e-6);
         let d = GraphicsSettings::default();
-        assert_eq!((d.post_aa, d.sharpening, d.gpu.as_str()), (PostAa::Off, 0, ""));
+        assert_eq!((d.sharpening, d.gpu.as_str()), (0, ""));
     }
 
     fn temp_file(name: &str) -> PathBuf {

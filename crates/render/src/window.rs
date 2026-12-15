@@ -604,8 +604,8 @@ impl Menu {
         if now.upscale_quality != was.upscale_quality {
             renderer.set_upscale_quality(now.upscale_quality);
         }
-        if (now.sharpening, now.post_aa) != (was.sharpening, was.post_aa) {
-            renderer.set_picture(now.sharpening as f32 / 100.0, now.post_aa);
+        if now.sharpening != was.sharpening {
+            renderer.set_sharpening(now.sharpening as f32 / 100.0);
         }
         if now.console_line_blend != was.console_line_blend {
             renderer.set_line_blend(now.console_line_blend);

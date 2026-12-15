@@ -534,19 +534,15 @@ in the settings. This applies to the game and the launcher.
   multisampled; before a framebuffer copy, the screen or a dumped frame reads it, the region
   read (and a pixel around it) is resolved into single-sample images with a dynamic-rendering
   resolve (colour averaged, depth from sample zero).
-- **Picture options** (Graphics page): *picture anti-aliasing*, FXAA or SMAA
-  (`shaders/post.wgsl`, `Renderer::post_aa`), on the picture a display copy shows, at the
-  render target's resolution, before it is scaled to the window, and beside MSAA or without
-  it. FXAA is one pass after Lottes' FXAA 3.11. SMAA is the paper's 1x mode in three passes
-  (edges by brightness with local contrast adaptation, blending weights, blending), with the
-  areas under the revectorised lines worked out in the shader as the paper's script works them
-  out for its lookup texture, and without the paper's refinements for diagonals and sharp
-  corners. *Sharpening* (0 to 100) is contrast-adaptive sharpening after AMD's CAS, in the
-  present pass, so on the picture shown only. Neither touches the framebuffer, so what the
-  game copies back from it is as it was. *Internal resolution*: the window's own size, a named
-  size (480p to 4320p: that many lines, the width by the picture's shape) or a multiple of the
-  window's. *Preset*: Performance, Balanced, Quality (what a new settings file has) and Ultra
-  set the internal resolution, both kinds of anti-aliasing, anisotropic filtering and HD
+- **Picture options** (Graphics page): MSAA is the only anti-aliasing offered (FXAA and SMAA
+  were taken out on 14 December 2026, by the user's choice; a settings file that still has
+  `post_aa` loads, the word left out), besides an upscaler's own. *Sharpening* (0 to 100) is
+  contrast-adaptive sharpening after AMD's CAS, in the present pass, so on the picture shown
+  only. It does not touch the framebuffer, so what the game copies back from it is as it was.
+  *Internal resolution*: the window's own size, a named size (480p to 4320p: that many lines,
+  the width by the picture's shape) or a multiple of the window's. *Preset*: Performance,
+  Balanced, Quality (what a new settings file has) and Ultra set the internal resolution, MSAA
+  (off for Performance, which had FXAA until it was taken out), anisotropic filtering and HD
   textures together; nothing is stored for a preset, the settings that match one show it.
   *Graphics card*: by the name Vulkan gives it; unnamed, or named and not there, a discrete
   card before a built-in one, as before.
@@ -694,7 +690,7 @@ the default picture is drawn as before.
   picture is otherwise (the present pass, sharpening included, or a blit).
 - **While one is on**: the render target is the window's picture divided by the quality's
   ratio (Native 1, Quality 1.5, Balanced 1.7, Performance 2, Ultra Performance 3), with one
-  sample; MSAA, FXAA and SMAA are left off, the upscaler being the anti-aliasing. Not in a VR
+  sample; MSAA is left off, the upscaler being the anti-aliasing. Not in a VR
   headset. What the game copies back from the framebuffer is of the smaller picture, as with a
   lower internal resolution.
 - **Jitter**: Halton (2, 3) less half a pixel, ceil(8 × ratio²) pictures before it comes round
@@ -1222,8 +1218,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Graphics**: framerate cap (uncapped / monitor refresh / custom), vsync (`off` / `on` /
   `half`; a file from when it was a switch says `true` or `false`, which read as on and off),
   internal resolution (`internal_resolution`: `auto`, `480p` to `4320p`, or `scale` with the
-  `internal_scale` multiple, which is what a file without the key means), MSAA level, picture
-  anti-aliasing (`post_aa`: `off` / `fxaa` / `smaa`), sharpening (0 to 100), the graphics card
+  `internal_scale` multiple, which is what a file without the key means), MSAA level (the only
+  anti-aliasing; an old file's `post_aa` is left out), sharpening (0 to 100), the graphics card
   (`gpu`, by name; empty: automatic), Reflex (`reflex`: `off` / `on` / `boost`), an upscaler
   (`upscaler`: `off` / `fsr` / `xess` / `dlss`, and `upscale_quality`: `native`, `quality`, `balanced`,
   `performance`, `ultra_performance`; an unknown word reads as off and quality; offered where
@@ -1450,10 +1446,10 @@ overrides.
   sound is the test.
 - **What changes at once**, while the game runs: the frame-rate cap, vsync, frame
   interpolation and the FPS counter (the window's pacing and overlay), internal resolution
-  (the render target is made again), picture anti-aliasing and sharpening (passes of their
-  own), anisotropic and texture filtering (the samplers are made
-  again, `Renderer::set_quality`; forced linear filtering applies to the textures a draw shows as
-  pictures, while framebuffer copies and the textures read as data, indirect offsets and depth,
+  (the render target is made again), sharpening (in the present pass), anisotropic and texture
+  filtering (the samplers are made again, `Renderer::set_quality`; forced linear filtering
+  applies to the textures a draw shows as pictures, while framebuffer copies and the textures
+  read as data, indirect offsets and depth,
   keep the game's own filtering, which its blurs, glows and warps are made with; a copy the game
   reads back from memory in another format becomes an ordinary texture and is filtered like one,
   which nothing in the game has been seen to do), HUD placement (the layout hooks read it every frame),
