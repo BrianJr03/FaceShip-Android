@@ -45,13 +45,13 @@ struct Blocks {
     // Motion vectors, for the upscalers that work over time (0: none, and the words after it
     // mean nothing): bit 0, they are wanted; bits 1-3, what this draw writes of them (see
     // `motion_out`). Then where the draw's matrices and transform registers as they were in the
-    // picture shown before start; this picture's shift of a part of a pixel, across and down,
-    // in render-target pixels; and half the viewport's width and height in them (f32 bits).
+    // picture shown before start; where this picture's shift of a part of a pixel starts, across
+    // and down, in render-target pixels; and half the viewport's width and height in them (f32
+    // bits).
     motion: u32,
     prev_matrices: u32,
     prev_xf: u32,
-    jitter_x: u32,
-    jitter_y: u32,
+    jitter: u32,
     view_x: u32,
     view_y: u32,
 }
@@ -689,7 +689,7 @@ fn clip_position(pos: vec3<f32>) -> vec4<f32> {
 // With motion vectors, this picture's jitter (a part of a render-target pixel) in clip space
 // over w.
 fn jitter_shift() -> vec2<f32> {
-    let jitter = vec2<f32>(bitcast<f32>(pc.jitter_x), bitcast<f32>(pc.jitter_y));
+    let jitter = vec2<f32>(float(pc.jitter), float(pc.jitter + 1u));
     let view = vec2<f32>(bitcast<f32>(pc.view_x), bitcast<f32>(pc.view_y));
     return jitter / max(abs(view), vec2<f32>(1e-6)) * sign(view);
 }

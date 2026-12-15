@@ -69,13 +69,14 @@ pub struct Blocks {
     /// mean nothing): bit 0, they are wanted; bits 1-3, what the draw writes of them (see
     /// `motion_out` in the renderer's shader). Then where the draw's matrices and transform
     /// registers as they were in the picture shown before start in [`Frame::consts`] (and the
-    /// words that follow it); this picture's shift of a part of a pixel, across and down, in
-    /// render-target pixels; and half the viewport's width and height in them (`f32` bits).
+    /// words that follow it); where this picture's shift of a part of a pixel starts there,
+    /// across and down, in render-target pixels (`f32` bits; not here, as it is another for each
+    /// picture, and the draws' words are kept for several); and half the viewport's width and
+    /// height in them (`f32` bits).
     pub motion: u32,
     pub prev_matrices: u32,
     pub prev_xf_regs: u32,
-    pub jitter_x: u32,
-    pub jitter_y: u32,
+    pub jitter: u32,
     pub view_x: u32,
     pub view_y: u32,
 }

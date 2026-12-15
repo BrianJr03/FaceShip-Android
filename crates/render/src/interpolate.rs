@@ -1022,6 +1022,10 @@ impl crate::renderer::Blend for Between<'_> {
         }
     }
 
+    fn layout(&self) -> u32 {
+        u32::from(self.t.is_some()) | u32::from(self.shown.is_some()) << 1 | u32::from(self.shown.is_some_and(|shown| shown <= 0.0)) << 2
+    }
+
     fn blocks(&self) -> &[Blocks] {
         // (None: each draw's own.)
         if self.t.is_some() { self.pairing.blocks() } else { &[] }

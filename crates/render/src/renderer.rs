@@ -295,6 +295,21 @@ fn upscale_timer() -> bool {
     *ON.get_or_init(|| std::env::var_os("SB4_UPSCALE_TIMER").is_some())
 }
 
+/// The words after a picture's own and its blended ones: its jitter, and two zeros.
+const JITTER_WORDS: usize = 4;
+
+/// Whether scenes are kept (see [`SceneKey`]), while frames are dumped or not. Development aid:
+/// `SB4_KEEP_SCENES=0` records every picture from its start; `=dumps` keeps them for dumped frames
+/// too, which are otherwise recorded from their start.
+fn keeps_scenes(dumping: bool) -> bool {
+    static SET: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match SET.get_or_init(|| std::env::var("SB4_KEEP_SCENES").ok()).as_deref() {
+        Some("0") => false,
+        Some("dumps") => true,
+        _ => !dumping,
+    }
+}
+
 /// A texture LOD bias in 32nds of a level, as a signed byte (see `Renderer::upscale_take_back`).
 fn take_back_byte(bias: f32) -> u32 {
     u32::from((bias * 32.0).round().clamp(-128.0, 127.0) as i8 as u8)
@@ -367,6 +382,10 @@ pub struct Dump {
 
 struct PerFrame {
     cmd: vk::CommandBuffer,
+    /// The game frame's drawing up to where the picture is shown, recorded apart to be handed over
+    /// again for the next picture of the same frame, and what it was recorded for.
+    scene: vk::CommandBuffer,
+    kept: Option<KeptScene>,
     fence: vk::Fence,
     acquired: vk::Semaphore,
     vertices: HostBuffer,
@@ -396,6 +415,36 @@ struct PerFrame {
     /// where they are handed back, until they are (see [`Renderer::answer_peeks`]).
     peeked: HostBuffer,
     peeks: Option<(u64, Vec<Peek>, Arc<Answers>)>,
+}
+
+/// What the commands of a picture depend on, besides the words in the frame slot's buffer that are
+/// written anew for each: pictures alike in this are drawn by the same commands. Between two of
+/// the game's frames there are ten or more of them, and recording one takes the render thread
+/// longer than all else it does for it.
+#[derive(Clone, Copy, PartialEq)]
+struct SceneKey {
+    /// The game frame, the blocks its draws have in place of their own, and how they are laid out
+    /// (see [`Blend::layout`]; all ones without any).
+    frame: u64,
+    blocks: (usize, usize),
+    layout: u32,
+    /// Moves on with whatever else they are recorded from: pipelines, the render target, settings.
+    epoch: u64,
+    buffers: [vk::Buffer; 3],
+    queries: vk::QueryPool,
+    motion: bool,
+    lod_bias: u32,
+}
+
+/// A recorded scene (see [`PerFrame::scene`]): up to which of the frame's commands it goes, and
+/// what recording it left behind.
+struct KeptScene {
+    key: SceneKey,
+    upto: usize,
+    draws: u32,
+    triangles: u64,
+    camera: Option<Camera>,
+    copied: FastSet<u64>,
 }
 
 /// Bytes of [`PerFrame::peeked`] a pixel takes: a colour in the render target's format, or a depth.
@@ -727,6 +776,9 @@ pub trait Blend {
     fn fill(&self, out: &mut [u32]);
     /// Each command's blocks (a command without draws has any; none at all: the frame's own).
     fn blocks(&self) -> &[Blocks];
+    /// Between the same two frames, what [`Blend::words`], [`Blend::blocks`] and the draws' blocks in
+    /// the picture before (for motion vectors) go by besides: alike, they are the same.
+    fn layout(&self) -> u32;
     /// Word `at` of the blended blocks, as [`Blend::fill`] writes it (where it does), worked out
     /// alone: for the few the processor reads (the camera's), as the GPU's memory is not read back.
     fn word(&self, at: usize) -> Option<u32>;
@@ -979,6 +1031,11 @@ pub struct Renderer {
     /// [`Renderer::allow_between`]); and the last one shown was upscaled, or there is no upscaler.
     between_allowed: bool,
     upscaled_last: bool,
+    /// Where this picture's jitter is among the words of the frame slot's buffer (two of them,
+    /// then two zeros for what is not shifted).
+    jitter_at: u32,
+    /// Moves on when anything a recorded scene was made from changes (see [`SceneKey`]).
+    epoch: u64,
     window: (u32, u32),
     recreate: bool,
     settings: Settings,
@@ -1606,17 +1663,19 @@ impl Renderer {
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(FRAMES_IN_FLIGHT as u32 + 1),
+                    .command_buffer_count(2 * FRAMES_IN_FLIGHT as u32 + 1),
             )
         }
         .map_err(vk_err("allocate command buffers"))?;
         let mut frames = Vec::new();
-        for &cmd in &cmds[..FRAMES_IN_FLIGHT] {
+        for (&cmd, &scene) in cmds[..FRAMES_IN_FLIGHT].iter().zip(&cmds[FRAMES_IN_FLIGHT + 1..]) {
             let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None) }
                 .map_err(vk_err("create fence"))?;
             let acquired = unsafe { d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.map_err(vk_err("create semaphore"))?;
             frames.push(PerFrame {
                 cmd,
+                scene,
+                kept: None,
                 fence,
                 acquired,
                 vertices: HostBuffer::null(),
@@ -1826,6 +1885,8 @@ impl Renderer {
             upscale_now: UpscaleNow::default(),
             between_allowed: false,
             upscaled_last: true,
+            jitter_at: 0,
+            epoch: 0,
             window: size,
             recreate: false,
             settings,
@@ -1940,6 +2001,7 @@ impl Renderer {
     pub fn set_tone(&mut self, tone: Tone, glow: f32) {
         self.settings.tone = tone;
         self.settings.glow = glow;
+        self.epoch += 1;
         if let Some(sc) = &self.swapchain {
             self.gpu.set_hdr_metadata(sc, tone.peak, tone.paper);
         }
@@ -2055,8 +2117,9 @@ impl Renderer {
         let extent = efb_extent(scale);
         if extent == self.efb_asked {
             // The one there is was made for this, at its size or, for want of room, a smaller one.
-            if extent == self.efb_extent() {
+            if extent == self.efb_extent() && self.efb_scale != scale {
                 self.efb_scale = scale;
+                self.epoch += 1;
             }
             return Ok(());
         }
@@ -2081,6 +2144,7 @@ impl Renderer {
         };
         (self.efb_color, self.efb_depth, self.efb_resolved) = (color, depth, resolved);
         self.efb_gone = false;
+        self.epoch += 1;
         let (color, depth) = (&self.efb_color, &self.efb_depth);
         Self::one_off(&self.gpu, self.setup_cmd, |cmd| Self::record_ready_efb(&d, cmd, color, depth))?;
         (self.efb_scale, self.efb_asked) = (scale, extent);
@@ -2297,6 +2361,7 @@ impl Renderer {
 
     /// Takes in a pipeline a background thread made.
     fn finish(&mut self, done: specialize::Done) {
+        self.epoch += 1;
         match done.pipeline {
             Ok(pipeline) => {
                 self.pipelines.insert(done.key, pipeline);
@@ -3085,6 +3150,40 @@ impl Renderer {
         }
         self.copied_in_pass.clear();
 
+        // With an upscaler: motion vectors beside the render target, made at its size.
+        self.motion_on = game && self.motion_wanted();
+        let efb_extent = self.efb_extent();
+        if self.motion_on && self.motion.as_ref().is_none_or(|m| m.motion.extent != efb_extent) {
+            self.epoch += 1;
+            match MotionTargets::new(&self.gpu, &mut self.alloc, efb_extent) {
+                Ok(made) => {
+                    if let Some(old) = self.motion.replace(made) {
+                        self.frames[f].garbage.extend([old.motion, old.reactive]);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[render] motion vectors: {e}");
+                    self.motion_on = false;
+                }
+            }
+        }
+        let motion_before = if self.motion_on { self.motion_before.take() } else { None };
+        // A picture shown with no word of the one before: the upscaler forgets. (A frame drawn
+        // only for its copies is not shown, and moves nothing on.)
+        if self.motion_on && motion_before.is_none() && show {
+            self.motion_reset = true;
+        }
+        let one_of_many = game && show && std::mem::take(&mut self.between_allowed);
+        if game && show {
+            let allowed = one_of_many && self.motion_on && !self.motion_reset;
+            let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
+            self.upscaled_last = self.upscale.is_none();
+            if let Some(upscale) = &mut self.upscale {
+                upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate);
+            }
+        }
+        self.refresh_upscale_now();
+
         // Frame data into this frame's buffers, unless they hold it already.
         let index_bytes: &[u8] = unsafe { std::slice::from_raw_parts(frame.indices.as_ptr().cast(), frame.indices.len() * 4) };
         let const_bytes: &[u8] = unsafe { std::slice::from_raw_parts(frame.consts.as_ptr().cast(), frame.consts.len() * 4) };
@@ -3092,12 +3191,16 @@ impl Renderer {
         let extra_words = blended.map_or(0, |b| b.words());
         {
             let pf = &mut self.frames[f];
-            let consts_size = (const_bytes.len() + 4 * extra_words) as u64;
+            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS)) as u64;
             let replaced = [
                 self.gpu.ensure_host_buffer(&mut pf.vertices, frame.vertices.len() as u64, vk::BufferUsageFlags::VERTEX_BUFFER)?,
                 self.gpu.ensure_host_buffer(&mut pf.indices, index_bytes.len() as u64, vk::BufferUsageFlags::INDEX_BUFFER)?,
                 self.gpu.ensure_host_buffer(&mut pf.consts, consts_size, vk::BufferUsageFlags::STORAGE_BUFFER)?,
             ];
+            if replaced.contains(&true) {
+                // (By their addresses: a new buffer may well have the old one's handle.)
+                pf.kept = None;
+            }
             if pf.holds != frame.number || frame.number == 0 || replaced.contains(&true) {
                 pf.vertices.write(0, &frame.vertices);
                 pf.indices.write(0, index_bytes);
@@ -3112,17 +3215,46 @@ impl Renderer {
                     log.blend_us = stats::us(blending.elapsed());
                 }
             }
+            let [across, down] = self.upscale_now.jitter;
+            pf.consts.words_mut(const_bytes.len() + 4 * extra_words, JITTER_WORDS).copy_from_slice(&[across.to_bits(), down.to_bits(), 0, 0]);
+            self.jitter_at = (frame.consts.len() + extra_words) as u32;
         }
 
-        let cmd = self.frames[f].cmd;
+        let whole = self.frames[f].cmd;
         unsafe {
-            d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).map_err(vk_err("reset command buffer"))?;
-            d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+            d.reset_command_buffer(whole, vk::CommandBufferResetFlags::empty()).map_err(vk_err("reset command buffer"))?;
+            d.begin_command_buffer(whole, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .map_err(vk_err("begin command buffer"))?;
         }
         // The overlay times the game's frames; the frame log the theater room's as well.
         let queries = if game && self.overlay.timing_gpu() || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
-        if queries != vk::QueryPool::null() {
+        // One of the pictures between two game frames: what it draws up to where it is shown is
+        // recorded apart, once, and handed over again for those that are drawn alike. (The frame's
+        // first drawing has its textures to bring and the game's questions to answer.)
+        let key = (one_of_many && !first_time && frame.number != 0 && keeps_scenes(self.settings.dump.is_some())).then(|| SceneKey {
+            frame: frame.number,
+            blocks: blocks.map_or((0, 0), |b| (b.as_ptr() as usize, b.len())),
+            layout: blended.map_or(u32::MAX, Blend::layout),
+            epoch: self.epoch,
+            buffers: [self.frames[f].vertices.buffer, self.frames[f].indices.buffer, self.frames[f].consts.buffer],
+            queries,
+            motion: self.motion_on,
+            lod_bias: self.upscale_now.bias.to_bits(),
+        });
+        let again = key.is_some() && self.frames[f].kept.as_ref().map(|kept| kept.key) == key;
+        let scene = key.map(|_| self.frames[f].scene);
+        let mut cmd = whole;
+        // What is recorded from here on is the scene to keep.
+        let mut keeping = None;
+        if let (Some(key), Some(scene), false) = (key, scene, again) {
+            self.frames[f].kept = None;
+            unsafe {
+                d.reset_command_buffer(scene, vk::CommandBufferResetFlags::empty()).map_err(vk_err("reset the scene's command buffer"))?;
+                d.begin_command_buffer(scene, &vk::CommandBufferBeginInfo::default()).map_err(vk_err("begin the scene's command buffer"))?;
+            }
+            (cmd, keeping) = (scene, Some(key));
+        }
+        if queries != vk::QueryPool::null() && !again {
             unsafe { d.cmd_reset_query_pool(cmd, queries, 0, QUERIES) };
             Self::timestamp(&d, cmd, queries, 0);
         }
@@ -3233,38 +3365,18 @@ impl Renderer {
         }
         // The drawing before ended by clearing the framebuffer: its clear is done before the sky,
         // the first thing this one draws, not over it.
-        barriers(
-            &d,
-            cmd,
-            &[
-                (self.efb_color.image, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), Self::efb_attachment()),
-                (self.efb_depth.image, vk::ImageAspectFlags::DEPTH, Self::depth_attachment(), Self::depth_attachment()),
-            ],
-        );
-        // With an upscaler: motion vectors beside the render target, made at its size, and
-        // cleared as the frame's drawing begins.
-        self.motion_on = game && self.motion_wanted();
-        let efb_extent = self.efb_extent();
-        if self.motion_on && self.motion.as_ref().is_none_or(|m| m.motion.extent != efb_extent) {
-            match MotionTargets::new(&self.gpu, &mut self.alloc, efb_extent) {
-                Ok(made) => {
-                    if let Some(old) = self.motion.replace(made) {
-                        self.frames[f].garbage.extend([old.motion, old.reactive]);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("[render] motion vectors: {e}");
-                    self.motion_on = false;
-                }
-            }
+        if !again {
+            barriers(
+                &d,
+                cmd,
+                &[
+                    (self.efb_color.image, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), Self::efb_attachment()),
+                    (self.efb_depth.image, vk::ImageAspectFlags::DEPTH, Self::depth_attachment(), Self::depth_attachment()),
+                ],
+            );
         }
-        let motion_before = if self.motion_on { self.motion_before.take() } else { None };
-        if self.motion_on && let Some(motion) = &self.motion {
-            // A picture shown with no word of the one before: the upscaler forgets. (A frame
-            // drawn only for its copies is not shown, and moves nothing on.)
-            if motion_before.is_none() && show {
-                self.motion_reset = true;
-            }
+        // The motion vectors are cleared as the frame's drawing begins.
+        if !again && self.motion_on && let Some(motion) = &self.motion {
             // What was there is not kept: the earlier frame's copies out are done with it first.
             let from = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::NONE);
             let color = vk::ImageAspectFlags::COLOR;
@@ -3273,20 +3385,40 @@ impl Renderer {
         self.camera = None;
         self.camera_words = None;
         self.resolved_since = [None; 2];
-        if game && show {
-            let allowed = std::mem::take(&mut self.between_allowed) && self.motion_on && !self.motion_reset;
-            let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
-            self.upscaled_last = self.upscale.is_none();
-            if let Some(upscale) = &mut self.upscale {
-                upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate);
+        // Whether the render target is being drawn on (a render pass is open).
+        let mut open = !again;
+        let mut from = 0;
+        if again && let Some(kept) = &self.frames[f].kept {
+            (from, draws, triangles) = (kept.upto, kept.draws, kept.triangles);
+            self.camera = kept.camera;
+            self.copied_in_pass.extend(&kept.copied);
+            if let Some(log) = self.log.as_mut() {
+                log.now.draws += draws;
             }
+        } else {
+            self.begin_efb(cmd, true);
         }
-        self.refresh_upscale_now();
-        self.begin_efb(cmd, true);
         let mut bound = Bound::default();
         let mut presented = false;
         let mut copied_out = false;
-        for (i, command) in frame.commands.iter().enumerate() {
+        for (i, command) in frame.commands.iter().enumerate().skip(from) {
+            let shows = matches!(command, Command::Present { .. });
+            if shows && let Some(key) = keeping.take() {
+                // The scene is whole: the rest is this picture's own.
+                unsafe {
+                    d.cmd_end_rendering(cmd);
+                    d.end_command_buffer(cmd).map_err(vk_err("end the scene's command buffer"))?;
+                }
+                (cmd, open, bound) = (whole, false, Bound::default());
+                // (Not if something it is made from changed as it was recorded.)
+                if key.epoch == self.epoch {
+                    self.frames[f].kept = Some(KeptScene { key, upto: i, draws, triangles, camera: self.camera, copied: self.copied_in_pass.clone() });
+                }
+            }
+            if !shows && !open {
+                self.begin_efb(cmd, false);
+                open = true;
+            }
             if peeks.first().is_some_and(|peek| peek.at as usize <= i) {
                 let (due, later) = peeks.split_at(peeks.partition_point(|peek| peek.at as usize <= i));
                 self.peek(cmd, f, due, frame.peeks.len() - peeks.len());
@@ -3361,7 +3493,9 @@ impl Renderer {
                     if !shown_here && out.is_none() && !(dump_this && dumped.is_none()) {
                         continue;
                     }
-                    unsafe { d.cmd_end_rendering(cmd) };
+                    if open {
+                        unsafe { d.cmd_end_rendering(cmd) };
+                    }
                     let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                     let mixed = self.mix_shown_lines && filter.mixes();
                     let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0;
@@ -3527,7 +3661,8 @@ impl Renderer {
                     if self.efb_resolved.is_none() {
                         barrier(&d, cmd, self.efb_color.image, vk::ImageAspectFlags::COLOR, to_src, Self::efb_attachment());
                     }
-                    self.begin_efb(cmd, false);
+                    // (Drawn on again by what comes after it, if anything does.)
+                    open = false;
                     bound = Bound::default();
                 }
                 Command::CopyToTexture(copy) => {
@@ -3549,9 +3684,20 @@ impl Renderer {
             }
         }
         if !peeks.is_empty() {
+            if !open {
+                self.begin_efb(cmd, false);
+                open = true;
+            }
             self.peek(cmd, f, peeks, frame.peeks.len() - peeks.len());
         }
-        unsafe { d.cmd_end_rendering(cmd) };
+        if open {
+            unsafe { d.cmd_end_rendering(cmd) };
+        }
+        if keeping.is_some() {
+            // (A picture that is not shown after all: nothing is kept.)
+            unsafe { d.end_command_buffer(cmd).map_err(vk_err("end the scene's command buffer"))? };
+            cmd = whole;
+        }
         if let Some(mut done) = motion_before {
             done.clear();
             self.motion_spare = done;
@@ -3581,7 +3727,7 @@ impl Renderer {
         }
 
         // Submit; if an image was acquired, wait for it and present it.
-        let cmd_infos = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+        let cmd_infos: Vec<_> = scene.into_iter().chain([cmd]).map(|cmd| vk::CommandBufferSubmitInfo::default().command_buffer(cmd)).collect();
         let mut waits = Vec::new();
         let mut signals = Vec::new();
         if let (Some(index), Some(sc)) = (target, &self.swapchain) {
@@ -3851,6 +3997,7 @@ impl Renderer {
         self.settings.aspect = aspect;
         self.settings.vsync = vsync;
         self.recreate = true;
+        self.epoch += 1;
     }
 
     /// VR: the size of the eyes' pictures in framebuffer pixels, the units the room is drawn in.
@@ -3925,6 +4072,7 @@ impl Renderer {
             self.wait_idle()?;
             self.settings.anisotropy = anisotropy;
             self.settings.texture_filter = texture_filter;
+            self.epoch += 1;
             for (_, sampler) in self.samplers.drain() {
                 unsafe { self.gpu.device.destroy_sampler(sampler, None) };
             }
@@ -4081,6 +4229,7 @@ impl Renderer {
             if let Some(old) = self.textures.insert(copy.id, image) {
                 self.frames[f].garbage.push(old);
             }
+            self.epoch += 1;
         }
         let (target, target_view) = {
             let image = &self.textures[&copy.id];
@@ -4927,13 +5076,12 @@ impl Renderer {
             }
             // A flat draw of a copy of the picture (a glow, a blur) is not shifted again: the copy
             // was taken from the shifted picture, and what it shows stays where it was.
-            let jitter = if of_picture && !perspective { [0.0; 2] } else { self.upscale_now.jitter };
+            let jitter = self.jitter_at + if of_picture && !perspective { 2 } else { 0 };
             let motion_words = |mode: u32| Blocks {
                 motion: 1 | mode << 1 | (before.motion & 1) << 4,
                 prev_matrices: before.matrices,
                 prev_xf_regs: before.xf_regs,
-                jitter_x: jitter[0].to_bits(),
-                jitter_y: jitter[1].to_bits(),
+                jitter,
                 view_x: (vw * across * 0.5).to_bits(),
                 view_y: (vh * down * 0.5).to_bits(),
                 ..Blocks::default()
@@ -4967,8 +5115,7 @@ impl Renderer {
             motion: motion.motion,
             prev_matrices: motion.prev_matrices,
             prev_xf_regs: motion.prev_xf_regs,
-            jitter_x: motion.jitter_x,
-            jitter_y: motion.jitter_y,
+            jitter: motion.jitter,
             view_x: motion.view_x,
             view_y: motion.view_y,
             ..blocks
