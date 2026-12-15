@@ -4,12 +4,14 @@
 // The picture is the game's display signal: gamma-encoded colours with white at 1. An HDR
 // render target holds it divided down (`in_scale` brings it back) so that it can pass white
 // where the game adds light to light. Here it is scaled to its place in the window, sharpened
-// if asked, and with HDR turned into light: white at the paper-white setting, what is over
-// white further up the same curve and eased into the screen's peak, then encoded as the
-// swapchain wants it (HDR10: PQ in BT.2020 primaries; scRGB: linear, 1 for each 80 nits). The
-// interface (the settings menu, the FPS counter) is drawn beforehand into a layer of its own,
-// as the SDR picture it always was, and laid over the game here in the signal's own units, so
-// it looks as it does without HDR and its white is paper white.
+// if asked, and with HDR turned into light in two ways: the world (the 3D scene) by the midpoint,
+// with its brightest colours raised and everything eased into the screen's peak; the game's own
+// interface (its HUD, menus, text, fades), which the renderer marks in a coverage buffer, as an
+// SDR screen shows it with white at paper white. Then it is encoded as the swapchain wants it
+// (HDR10: PQ in BT.2020 primaries; scRGB: linear, 1 for each 80 nits). The port's interface
+// (the settings menu, the FPS counter) is drawn beforehand into a layer of its own, as the SDR
+// picture it always was, and laid over the game here in the signal's own units, so it looks as
+// it does without HDR and its white is paper white.
 //
 // `crates/render/src/hdr.rs` has the same arithmetic, for tests and for checking dumps.
 
@@ -18,27 +20,37 @@ struct Present {
     src: vec4<f32>,
     // Where it goes on the target, in pixels: left, top, right, bottom. Outside is black.
     dst: vec4<f32>,
-    // One texel of the source, in texture coordinates.
-    texel: vec2<f32>,
     // What the source's colour is multiplied by to give the signal.
     in_scale: f32,
     // Bits 0-1: what is written (0: the signal as it is, cut off at white; 1: HDR10; 2: scRGB).
-    // Bit 2: the interface layer is laid over the picture.
-    // Bits 4-7: dither for a signal of this many bits a channel (0: none).
-    // Bits 8 and 9: test patches 0 and 1 are shown; bits 10 and 11: a patch's levels are
-    // signal values (1 = white) put through the settings like the picture, not nits.
+    // Bit 2: the port's interface layer is laid over the picture. Bit 3: the coverage buffer
+    // says where the game's interface is. Bits 4-7: dither for a signal of this many bits a
+    // channel (0: none). Bits 8 and 9: test patches 0 and 1 are shown; bits 10 and 11: a patch's
+    // levels are signal values (1 = white) shown as the world is, not nits. Bit 12: the whole
+    // picture is the game's interface (it drew no world). Bit 13 (`SB4_HDR_DEBUG=hud`): the
+    // interface is tinted magenta, as much as it covers.
     mode: u32,
-    // Paper white and the screen's peak, in nits, and the black level (a share of paper white
-    // added at black, fading out by a tenth of paper white).
-    paper: f32,
+    // The settings, worked out (see `hdr::Tone`): the peak, paper white and the world's white in
+    // nits, the highlights' strength, where the easing into the peak begins (nits), and the
+    // added saturation (0 to 1).
     peak: f32,
-    black: f32,
+    paper: f32,
+    world: f32,
+    strength: f32,
+    knee: f32,
+    saturation: f32,
     // Sharpening, 0 (none) to 1.
     sharpen: f32,
-    // Test patches for the HDR calibration: each a rectangle of the target, in pixels, inside
-    // which the interface layer's brightness (0 to 1) picks a level between the patch's two.
-    patch0: vec4<f32>,
-    patch1: vec4<f32>,
+    // The coverage buffer: pixels a row, and the picture's place in it (x and y, then width and
+    // height, 16 bits each).
+    cover_stride: u32,
+    cover_origin: u32,
+    cover_size: u32,
+    // Test patches for the HDR calibration: each a rectangle of the target in pixels (left and
+    // top, then right and bottom, 16 bits each), inside which the interface layer's brightness
+    // (0 to 1) picks a level between the patch's two.
+    patch0: vec2<u32>,
+    patch1: vec2<u32>,
     // Patch 0's level for black and for white, then patch 1's.
     levels: vec4<f32>,
 }
@@ -48,6 +60,9 @@ var<immediate> present: Present;
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var interface_layer: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
+// How much of each render-target pixel the game's interface covers, 0 to 255 (see `uber.wgsl`'s
+// `fs_cover`).
+@group(0) @binding(3) var<storage, read> cover: array<u32>;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -63,11 +78,18 @@ fn vs_present(@builtin(vertex_index) i: u32) -> Varyings {
 }
 
 const GAMMA: f32 = 2.2;
+const HEADROOM: f32 = 8.0;
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const HIGHLIGHTS_FROM: f32 = 0.5;
+
+fn texel() -> vec2<f32> {
+    return 1.0 / vec2<f32>(textureDimensions(picture));
+}
 
 // The signal at `uv`, kept inside the picture's region (the framebuffer holds other things
 // beside the picture).
 fn signal_at(uv: vec2<f32>) -> vec3<f32> {
-    let half = 0.5 * present.texel;
+    let half = 0.5 * texel();
     let at = clamp(uv, present.src.xy + half, present.src.zw - half);
     return textureSampleLevel(picture, smp, at, 0.0).rgb * present.in_scale;
 }
@@ -98,24 +120,88 @@ fn sharpened(uv: vec2<f32>, step: vec2<f32>) -> vec3<f32> {
     return sharp + (e - e1);
 }
 
-fn black_level(l: vec3<f32>) -> vec3<f32> {
-    let fade = max(1.0 - l / 0.1, vec3<f32>(0.0));
-    return max(l + present.black * fade * fade, vec3<f32>(0.0));
+// No light where the signal is not a number or below 0.
+fn sane(v: vec3<f32>) -> vec3<f32> {
+    return select(max(v, vec3<f32>(0.0)), vec3<f32>(0.0), v != v);
 }
 
-// The light shown for a signal, in nits a channel (BT.709 primaries).
-fn nits_of(signal: vec3<f32>) -> vec3<f32> {
-    let linear = black_level(pow(max(signal, vec3<f32>(0.0)), vec3<f32>(GAMMA))) * present.paper;
-    let most = max(linear.r, max(linear.g, linear.b));
-    let room = present.peak - present.paper;
-    if (most <= present.paper) {
-        return linear;
+// The world's luminance (1 = white) with its highlights raised (`Tone::expand`).
+fn expand(y: f32) -> f32 {
+    let q = present.strength;
+    if (y <= HIGHLIGHTS_FROM) {
+        return y;
     }
-    var eased = present.peak;
-    if (room > 0.0) {
-        eased = present.paper + room * (1.0 - exp(-(most - present.paper) / room));
+    if (y <= 1.0) {
+        let d = y - HIGHLIGHTS_FROM;
+        return y + q * d * d;
     }
-    return linear * (eased / most);
+    return y + q * 0.25 + q * (y - 1.0);
+}
+
+// The brightest channel eased into the peak (`Tone::ease`).
+fn ease(n: f32) -> f32 {
+    let knee = present.knee;
+    if (n <= knee) {
+        return n;
+    }
+    let room = present.peak - knee;
+    return min(knee + room * (1.0 - exp(-(n - knee) / room)), present.peak);
+}
+
+// The world's light for a signal, in nits a channel (BT.709 primaries) (`Tone::world`).
+fn world_nits(signal: vec3<f32>) -> vec3<f32> {
+    var c = pow(min(sane(signal), vec3<f32>(HEADROOM)), vec3<f32>(GAMMA));
+    if (present.saturation > 0.0) {
+        let y = dot(c, LUMA);
+        let least = min(c.r, min(c.g, c.b));
+        var f = 1.0 + 0.5 * present.saturation;
+        if (least < y) {
+            f = min(f, y / (y - least));
+        }
+        c = max(vec3<f32>(y) + f * (c - vec3<f32>(y)), vec3<f32>(0.0));
+    }
+    let y = dot(c, LUMA);
+    var gain = 1.0;
+    if (y > 1e-6) {
+        gain = expand(y) / y;
+    }
+    let n = c * (gain * present.world);
+    let most = max(n.r, max(n.g, n.b));
+    if (most > present.knee) {
+        return min(n * (ease(most) / most), vec3<f32>(present.peak));
+    }
+    return n;
+}
+
+// The game's interface's light for a signal: white at paper white (`Tone::interface`).
+fn interface_nits(signal: vec3<f32>) -> vec3<f32> {
+    return pow(min(sane(signal), vec3<f32>(1.0)), vec3<f32>(GAMMA)) * present.paper;
+}
+
+// How much of the picture at target pixel `p` the game's interface covers, 0 to 1: the most of
+// the four render-target pixels nearest, so that the interface's edges are never raised.
+fn cover_at(p: vec2<f32>) -> f32 {
+    if ((present.mode & 0x1000u) != 0u) {
+        return 1.0;
+    }
+    if ((present.mode & 8u) == 0u) {
+        return 0.0;
+    }
+    let origin = vec2<i32>(i32(present.cover_origin & 0xFFFFu), i32(present.cover_origin >> 16u));
+    let size = vec2<i32>(i32(present.cover_size & 0xFFFFu), i32(present.cover_size >> 16u));
+    let at = vec2<f32>(origin) + (p - present.dst.xy) / (present.dst.zw - present.dst.xy) * vec2<f32>(size);
+    let base = vec2<i32>(floor(at - 0.5));
+    let last = origin + max(size, vec2<i32>(1)) - 1;
+    let count = arrayLength(&cover);
+    var most = 0u;
+    for (var dy = 0; dy < 2; dy++) {
+        for (var dx = 0; dx < 2; dx++) {
+            let q = clamp(base + vec2<i32>(dx, dy), origin, last);
+            let i = min(u32(q.y) * present.cover_stride + u32(q.x), count - 1u);
+            most = max(most, cover[i]);
+        }
+    }
+    return min(f32(most) / 255.0, 1.0);
 }
 
 fn pq(nits: vec3<f32>) -> vec3<f32> {
@@ -145,29 +231,55 @@ fn inside(p: vec2<f32>, r: vec4<f32>) -> bool {
     return p.x >= r.x && p.y >= r.y && p.x < r.z && p.y < r.w;
 }
 
+fn rect(r: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(f32(r.x & 0xFFFFu), f32(r.x >> 16u), f32(r.y & 0xFFFFu), f32(r.y >> 16u));
+}
+
+// A calibration patch's light for the interface layer's brightness `b` (0 to 1) between its
+// levels `low` and `high`: nits, or signals shown as the world is.
+fn patch_nits(low: f32, high: f32, b: f32, signal: bool) -> vec3<f32> {
+    let level = mix(low, high, b);
+    if (signal) {
+        return world_nits(vec3<f32>(level));
+    }
+    return vec3<f32>(level);
+}
+
 @fragment
 fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
     let p = in.position.xy;
     let kind = present.mode & 3u;
     var signal = vec3<f32>(0.0);
+    var shown = false;
     if (inside(p, present.dst)) {
+        shown = true;
         let size = present.dst.zw - present.dst.xy;
         let span = present.src.zw - present.src.xy;
         let uv = present.src.xy + (p - present.dst.xy) / size * span;
         if (present.sharpen > 0.0) {
             // Neighbours a pixel of the window away, or a texel of the picture where that is more.
-            signal = sharpened(uv, max(present.texel, span / size));
+            signal = sharpened(uv, max(texel(), span / size));
         } else {
             signal = signal_at(uv);
         }
     }
     var out = vec3<f32>(0.0);
+    var patched = false;
     if (kind == 0u) {
         out = clamp(signal, vec3<f32>(0.0), vec3<f32>(1.0));
     } else {
-        var nits = nits_of(signal);
+        var nits = vec3<f32>(0.0);
+        if (shown) {
+            let c = cover_at(p);
+            nits = mix(world_nits(signal), interface_nits(signal), c);
+            if ((present.mode & 0x2000u) != 0u) {
+                nits = mix(nits, vec3<f32>(present.paper, 0.0, present.paper), 0.6 * c);
+            }
+        }
         if ((present.mode & 4u) != 0u) {
-            // The interface, premultiplied, over the picture, both as signals.
+            // The port's interface, premultiplied, over the picture, both as signals (the light
+            // under it can be brighter than paper white; the mix never passes the brighter of
+            // the two).
             let ui = textureLoad(interface_layer, vec2<i32>(p), 0);
             if (ui.a > 0.0) {
                 let under = pow(nits / present.paper, vec3<f32>(1.0 / GAMMA));
@@ -175,21 +287,14 @@ fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
                 nits = pow(max(mixed, vec3<f32>(0.0)), vec3<f32>(GAMMA)) * present.paper;
             }
             // The calibration's test patches: the layer's brightness picks the level.
-            if ((present.mode & 0x100u) != 0u && inside(p, present.patch0)) {
-                let level = mix(present.levels.x, present.levels.y, max(ui.r, max(ui.g, ui.b)));
-                if ((present.mode & 0x400u) != 0u) {
-                    nits = nits_of(vec3<f32>(level));
-                } else {
-                    nits = vec3<f32>(level);
-                }
+            let b = max(ui.r, max(ui.g, ui.b));
+            if ((present.mode & 0x100u) != 0u && inside(p, rect(present.patch0))) {
+                nits = patch_nits(present.levels.x, present.levels.y, b, (present.mode & 0x400u) != 0u);
+                patched = true;
             }
-            if ((present.mode & 0x200u) != 0u && inside(p, present.patch1)) {
-                let level = mix(present.levels.z, present.levels.w, max(ui.r, max(ui.g, ui.b)));
-                if ((present.mode & 0x800u) != 0u) {
-                    nits = nits_of(vec3<f32>(level));
-                } else {
-                    nits = vec3<f32>(level);
-                }
+            if ((present.mode & 0x200u) != 0u && inside(p, rect(present.patch1))) {
+                nits = patch_nits(present.levels.z, present.levels.w, b, (present.mode & 0x800u) != 0u);
+                patched = true;
             }
         }
         if (kind == 1u) {
@@ -198,9 +303,14 @@ fn fs_present(in: Varyings) -> @location(0) vec4<f32> {
             out = nits / 80.0;
         }
     }
+    // Dithered (black, the bars beside the picture among it, stays black).
     let bits = (present.mode >> 4u) & 15u;
-    if (bits != 0u) {
-        out += (noise(p) - 0.5) / f32((1u << bits) - 1u);
+    if (bits != 0u && any(out > vec3<f32>(0.0))) {
+        out = max(out + (noise(p) - 0.5) / f32((1u << bits) - 1u), vec3<f32>(0.0));
+    }
+    // Nothing past the peak, not even by the dither (but a patch that is to be).
+    if (kind == 1u && !patched) {
+        out = min(out, pq(vec3<f32>(present.peak)));
     }
     return vec4<f32>(out, 1.0);
 }

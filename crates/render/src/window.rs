@@ -79,6 +79,35 @@ struct App {
     /// The window covers a monitor without a frame or a display mode of its own (borderless):
     /// the settings that chose the monitor, to cover it again when the desktop changes.
     covers: Option<DisplaySettings>,
+    /// HDR: what Windows says of the window's screen while the game runs.
+    screen_watch: Option<ScreenWatch>,
+}
+
+/// HDR: asks Windows about the window's screen on a thread of its own, about once a second (the
+/// question takes a few milliseconds, which would hold a picture up).
+struct ScreenWatch {
+    asks: std::sync::mpsc::Sender<String>,
+    answers: std::sync::mpsc::Receiver<Option<sb4_look::hdr::Screen>>,
+    /// An answer is on its way.
+    waiting: bool,
+}
+
+impl ScreenWatch {
+    fn start() -> Option<ScreenWatch> {
+        let (asks, asked) = std::sync::mpsc::channel::<String>();
+        let (says, answers) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("hdr screen".into())
+            .spawn(move || {
+                while let Ok(device) = asked.recv() {
+                    if says.send(sb4_look::hdr::screen(&device)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(ScreenWatch { asks, answers, waiting: false })
+    }
 }
 
 impl Drop for App {
@@ -242,9 +271,10 @@ struct Menu {
     /// The menu's screen changed since a frame was last shown: with the game held still, the
     /// frame is drawn again for it.
     stale: bool,
-    /// How bright Windows shows SDR white on the window's screen, in nits, if it says: what
-    /// "automatic" paper white is.
-    sdr_white: Option<f32>,
+    /// What Windows says of the window's screen's HDR: how bright it shows SDR white (what
+    /// "automatic" paper white is) and how bright the screen says it gets (automatic max
+    /// brightness).
+    screen: Option<sb4_look::hdr::Screen>,
     /// The window was opened only for the HDR calibration: when the menu closes, however it
     /// does, the program ends.
     only_calibration: bool,
@@ -258,11 +288,21 @@ fn toggle_times(text: &str, start: Instant) -> Vec<Instant> {
     seconds.into_iter().map(|t| start + Duration::from_secs_f64(t)).collect()
 }
 
-/// HDR: how the signal becomes light and how bright added light is, as `display` has them,
-/// on a screen Windows shows SDR white on at `sdr_white` nits.
-fn tone_of(display: &sb4_settings::DisplaySettings, sdr_white: Option<f32>) -> (crate::hdr::Tone, f32) {
-    let tone = crate::hdr::Tone::new(display.paper_white(sdr_white), display.hdr_peak as f32, crate::hdr::Tone::black_from_steps(display.hdr_black_level));
-    (tone, display.hdr_glow as f32 / 100.0)
+/// HDR: how the signal becomes light and how bright added light is, as `display` has them, on
+/// `screen` (how bright Windows shows SDR white there, and the brightest the screen says it
+/// shows: the automatic paper white and max brightness).
+fn tone_of(display: &sb4_settings::DisplaySettings, screen: Option<sb4_look::hdr::Screen>) -> (crate::hdr::Tone, f32) {
+    let (midpoint, highlights, saturation) = display.hdr_tone();
+    let peak = display.max_brightness(screen.and_then(|s| s.peak));
+    let paper = display.paper_white(screen.and_then(|s| s.sdr_white));
+    let tone = crate::hdr::Tone::new(peak, paper, midpoint, highlights, saturation);
+    // The glow strength is a share of light: the signal it multiplies is gamma encoded.
+    (tone, (display.hdr_glow as f32 / 100.0).powf(1.0 / crate::hdr::GAMMA))
+}
+
+/// The HDR settings that change how the picture is turned into light, for telling a change.
+fn tone_settings(d: &sb4_settings::DisplaySettings) -> (u32, u32, u32, u32, u32, u32) {
+    (d.hdr_paper_white, d.hdr_peak, d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation, d.hdr_glow)
 }
 
 /// How often the settings menu reads the controls.
@@ -311,6 +351,7 @@ impl Menu {
             texture_pack_files: options.texture_pack_files,
             texture_dump: file.as_deref().map(Settings::texture_dump_dir).unwrap_or_default(),
             hdr_active,
+            screen: None,
             gpus,
             kits: Default::default(),
         };
@@ -344,7 +385,7 @@ impl Menu {
             fast_script: std::env::var("SB4_FAST").map(|text| FastScript::new(&text)).unwrap_or_default(),
             opened: now,
             stale: false,
-            sdr_white: None,
+            screen: None,
             only_calibration: options.hdr_calibration,
         };
         menu.hold.in_background = menu.settings.play.in_background;
@@ -604,9 +645,8 @@ impl Menu {
             eprintln!("[menu] the new filtering could not be put in effect: {e}");
         }
         // HDR's brightness settings: at once (HDR itself is for the next start).
-        let hdr = |d: &sb4_settings::DisplaySettings| (d.hdr_paper_white, d.hdr_peak, d.hdr_black_level, d.hdr_glow);
-        if hdr(&after.display) != hdr(&before.display) {
-            let (tone, glow) = tone_of(&after.display, self.sdr_white);
+        if tone_settings(&after.display) != tone_settings(&before.display) {
+            let (tone, glow) = tone_of(&after.display, self.screen);
             renderer.set_tone(tone, glow);
         }
         if now.reflex != was.reflex {
@@ -1453,6 +1493,52 @@ impl App {
             self.shown = 0;
             self.since = Instant::now();
             self.follow_monitor();
+            self.follow_screen();
+        }
+    }
+
+    /// HDR: takes up what Windows says of the window's screen now, where it has changed: how
+    /// bright it shows its own windows (automatic paper white), how bright the screen says it
+    /// gets (automatic max brightness), or whether HDR is on (the window may be on another
+    /// screen, or the player may have turned HDR off in Windows and on again). Turned on in
+    /// Windows after the game started without it, HDR is shown from the next start; the menu
+    /// says so from now.
+    fn follow_screen(&mut self) {
+        let shown = self.renderer.hdr();
+        if !shown && !self.menu.menu.is_open() {
+            return;
+        }
+        if self.screen_watch.is_none() {
+            self.screen_watch = ScreenWatch::start();
+        }
+        let Some(watch) = &mut self.screen_watch else { return };
+        let mut latest = None;
+        while let Ok(screen) = watch.answers.try_recv() {
+            watch.waiting = false;
+            latest = screen.or(latest);
+        }
+        if !watch.waiting {
+            let device = placement::monitor_of(self.hwnd).as_ref().map(placement::device_name).unwrap_or_default();
+            watch.waiting = watch.asks.send(device).is_ok();
+        }
+        let Some(screen) = latest.filter(|s| Some(*s) != self.menu.screen) else { return };
+        let was = self.menu.screen.replace(screen);
+        self.menu.menu.set_screen(Some(screen));
+        if !shown {
+            return;
+        }
+        let (tone, glow) = tone_of(&self.menu.settings.display, Some(screen));
+        self.renderer.set_tone(tone, glow);
+        eprintln!(
+            "[render] HDR: the screen says HDR {}, SDR white {}, peak {}: max brightness {:.0} nits, paper white {:.0} nits",
+            if screen.on { "on" } else { "off" },
+            screen.sdr_white.map_or("unknown".into(), |n| format!("{n:.0} nits")),
+            screen.peak.map_or("unknown".into(), |n| format!("{n:.0} nits")),
+            tone.peak,
+            tone.paper
+        );
+        if was.is_some_and(|w| w.on != screen.on) {
+            self.renderer.screen_changed();
         }
     }
 
@@ -1937,14 +2023,14 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         // bright Windows shows its own windows there.
         let device = monitor.as_ref().map(|m| placement::device_name(m)).unwrap_or_default();
         let screen = sb4_look::hdr::screen(&device);
-        let sdr_white = screen.and_then(|s| s.sdr_white);
         settings.hdr = display.hdr || options.hdr_calibration;
+        settings.scrgb = display.hdr_signal == sb4_settings::HdrSignal::ScRgb;
         if let (true, Some(why)) = (settings.hdr, sb4_look::hdr::why_not(screen)) {
             eprintln!("[render] HDR is on in the settings, but the picture is SDR: {why}");
             settings.hdr = false;
         }
         settings.ten_bit = display.color_depth == sb4_settings::ColorDepth::Ten;
-        (settings.tone, settings.glow) = tone_of(display, sdr_white);
+        (settings.tone, settings.glow) = tone_of(display, screen);
         if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
             // Never narrower than 4:3: a narrower window shows that with bars above and below.
             settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
@@ -2004,7 +2090,8 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             xess: fetched(sb4_settings::Upscaler::Xess),
             dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         });
-        menu.sdr_white = sdr_white;
+        menu.screen = screen;
+        menu.menu.set_screen(screen);
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         let ahead = renderer.staging_ahead();
         APP.with(|app| {
@@ -2022,6 +2109,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
                 preview,
                 menu,
                 covers: (!framed && !placement::is_fullscreen()).then(|| options.display.clone()),
+                screen_watch: None,
             })
         });
 

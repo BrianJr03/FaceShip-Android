@@ -34,8 +34,9 @@ pub const APP_DIR_NAME: &str = "sb4-recomp";
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
 /// Current value of [`Settings::version`]. Version 2 brought alternate bindings, new default
-/// layouts, the automatic pointer and the button prompt setting (see [`Settings::from_toml`]).
-pub const SCHEMA_VERSION: u32 = 2;
+/// layouts, the automatic pointer and the button prompt setting; version 3 HDR's automatic max
+/// brightness (see [`Settings::from_toml`]).
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
@@ -198,6 +199,9 @@ impl Settings {
         };
         if settings.version < 2 {
             settings.input.from_version_1();
+        }
+        if settings.version < 3 {
+            settings.display.from_version_2();
         }
         settings.sanitize();
         Ok(settings)
@@ -514,12 +518,49 @@ impl<'de> Deserialize<'de> for ColorDepth {
     }
 }
 
-/// The HDR settings' ranges: paper white and peak brightness in nits, the black level and the
-/// glow strength in their own steps.
-pub const HDR_PAPER_WHITE: (u32, u32) = (80, 1000);
+/// The HDR settings' ranges: paper white and max brightness in nits (0 for each is automatic),
+/// the midpoint in hundredths, highlights, saturation and the glow strength in percent, the
+/// black level (no longer used) in its own steps.
+pub const HDR_PAPER_WHITE: (u32, u32) = (80, 500);
 pub const HDR_PEAK: (u32, u32) = (200, 4000);
+pub const HDR_MIDPOINT: (u32, u32) = (10, 300);
+pub const HDR_HIGHLIGHTS: (u32, u32) = (0, 100);
+pub const HDR_SATURATION: (u32, u32) = (0, 100);
 pub const HDR_BLACK_LEVEL: (i32, i32) = (-50, 50);
 pub const HDR_GLOW: (u32, u32) = (100, 400);
+
+/// HDR's reference white (ITU-R BT.2408), in nits: paper white where Windows does not say, and
+/// the world's white at midpoint 1.00.
+pub const HDR_REFERENCE_WHITE: f32 = 203.0;
+
+/// Max brightness where the screen does not say its own: a common HDR screen's.
+pub const HDR_PEAK_UNKNOWN: f32 = 1000.0;
+
+/// What HDR's picture is sent to the screen as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdrSignal {
+    /// Windows' own HDR format: linear light in 16-bit floats, 1 for each 80 nits, in sRGB's
+    /// primaries. The same picture; for a screen or driver that shows HDR10 wrongly.
+    #[serde(rename = "scrgb")]
+    ScRgb,
+    /// HDR10: PQ in BT.2020's primaries, 10 bits a channel, what HDR screens take. Last, as serde
+    /// wants it so: also what any word the file has here that is not known reads as.
+    #[default]
+    #[serde(other)]
+    Hdr10,
+}
+
+impl HdrSignal {
+    pub const ALL: [Self; 2] = [Self::Hdr10, Self::ScRgb];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hdr10 => "HDR10",
+            Self::ScRgb => "scRGB",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -546,12 +587,25 @@ pub struct DisplaySettings {
     pub hud: HudPlacement,
     /// Show the picture in HDR, where the screen and Windows have it on.
     pub hdr: bool,
-    /// How bright white is in HDR (the interface, a white wall in the game), in nits; 0 is as
-    /// bright as Windows shows its own windows on that screen.
+    /// What HDR's picture is sent as.
+    pub hdr_signal: HdrSignal,
+    /// How bright the interface's white is in HDR (the game's HUD, menus, text and fades, and
+    /// this menu), in nits; 0 is as bright as Windows shows its own windows on that screen.
     pub hdr_paper_white: u32,
-    /// The brightest the screen can show, in nits: highlights are eased into it.
+    /// The brightest the picture is ever shown in HDR, in nits: the world's highlights are
+    /// eased into it. 0 is what the screen says it can show.
     pub hdr_peak: u32,
-    /// Lifts (above 0) or crushes (below 0) the darkest shades in HDR, -50 to 50.
+    /// How bright the world (the 3D scene) is in HDR, in hundredths: at 100 its white is HDR's
+    /// reference white ([`HDR_REFERENCE_WHITE`]) and its middle grey 37 nits.
+    pub hdr_midpoint: u32,
+    /// How much the world's brightest colours (from half of white up) are raised in HDR, in
+    /// percent; 0 shows the console's picture as it is, 100 white surfaces at twice the world's
+    /// white.
+    pub hdr_highlights: u32,
+    /// More colour in the world in HDR, in percent: 0 is the console's colours, 100 half as
+    /// much colour again.
+    pub hdr_saturation: u32,
+    /// No longer used (black is shown as no light at all); kept for the files that have it.
     pub hdr_black_level: i32,
     /// How bright the light the game adds in its 3D scenes is in HDR (glows, sparkles, flames),
     /// in percent of what the game itself draws: 100 to 400.
@@ -575,8 +629,12 @@ impl Default for DisplaySettings {
             custom_aspect_height: 9.0,
             hud: HudPlacement::Centered16x9,
             hdr: false,
+            hdr_signal: HdrSignal::Hdr10,
             hdr_paper_white: 0,
-            hdr_peak: 1000,
+            hdr_peak: 0,
+            hdr_midpoint: 100,
+            hdr_highlights: 40,
+            hdr_saturation: 0,
             hdr_black_level: 0,
             hdr_glow: 100,
             color_depth: ColorDepth::Eight,
@@ -636,18 +694,45 @@ impl DisplaySettings {
         if self.hdr_paper_white != 0 {
             self.hdr_paper_white = self.hdr_paper_white.clamp(HDR_PAPER_WHITE.0, HDR_PAPER_WHITE.1);
         }
-        self.hdr_peak = self.hdr_peak.clamp(HDR_PEAK.0, HDR_PEAK.1);
+        if self.hdr_peak != 0 {
+            self.hdr_peak = self.hdr_peak.clamp(HDR_PEAK.0, HDR_PEAK.1);
+        }
+        self.hdr_midpoint = self.hdr_midpoint.clamp(HDR_MIDPOINT.0, HDR_MIDPOINT.1);
+        self.hdr_highlights = self.hdr_highlights.clamp(HDR_HIGHLIGHTS.0, HDR_HIGHLIGHTS.1);
+        self.hdr_saturation = self.hdr_saturation.clamp(HDR_SATURATION.0, HDR_SATURATION.1);
         self.hdr_black_level = self.hdr_black_level.clamp(HDR_BLACK_LEVEL.0, HDR_BLACK_LEVEL.1);
         self.hdr_glow = self.hdr_glow.clamp(HDR_GLOW.0, HDR_GLOW.1);
     }
 
+    /// Brings a version 2 file's HDR settings up to date: its max brightness of 1000 nits was
+    /// never chosen (it was written for every file), and becomes automatic.
+    fn from_version_2(&mut self) {
+        if self.hdr_peak == 1000 {
+            self.hdr_peak = 0;
+        }
+    }
+
     /// Paper white in nits: the setting, or with 0 what Windows shows its own windows at on
-    /// the screen (`system`, where it is known), else 200.
+    /// the screen (`system`, where it is known), else [`HDR_REFERENCE_WHITE`].
     pub fn paper_white(&self, system: Option<f32>) -> f32 {
         match self.hdr_paper_white {
-            0 => system.filter(|n| n.is_finite()).map_or(200.0, |n| n.clamp(HDR_PAPER_WHITE.0 as f32, HDR_PAPER_WHITE.1 as f32)),
+            0 => system.filter(|n| n.is_finite()).map_or(HDR_REFERENCE_WHITE, |n| n.clamp(HDR_PAPER_WHITE.0 as f32, HDR_PAPER_WHITE.1 as f32)),
             nits => nits as f32,
         }
+    }
+
+    /// Max brightness in nits: the setting, or with 0 the brightest the screen says it shows
+    /// (`screen`, where it says), else [`HDR_PEAK_UNKNOWN`].
+    pub fn max_brightness(&self, screen: Option<f32>) -> f32 {
+        match self.hdr_peak {
+            0 => screen.filter(|n| n.is_finite()).map_or(HDR_PEAK_UNKNOWN, |n| n.clamp(HDR_PEAK.0 as f32, HDR_PEAK.1 as f32)),
+            nits => nits as f32,
+        }
+    }
+
+    /// The midpoint, highlights and saturation as the renderer takes them: 1 = 100.
+    pub fn hdr_tone(&self) -> (f32, f32, f32) {
+        (self.hdr_midpoint as f32 / 100.0, self.hdr_highlights as f32 / 100.0, self.hdr_saturation as f32 / 100.0)
     }
 }
 
@@ -1911,19 +1996,48 @@ mod tests {
 
     #[test]
     fn hdr_settings_are_kept_in_range_and_automatic_paper_white_follows_the_system() {
-        let s = Settings::from_toml("[display]\nhdr = true\nhdr_paper_white = 20\nhdr_peak = 90000\nhdr_black_level = -400\nhdr_glow = 5\n").unwrap();
+        let s = Settings::from_toml(
+            "version = 3\n[display]\nhdr = true\nhdr_paper_white = 20\nhdr_peak = 90000\nhdr_midpoint = 5000\nhdr_highlights = 900\nhdr_saturation = 101\nhdr_black_level = -400\nhdr_glow = 5\n",
+        )
+        .unwrap();
         let d = &s.display;
         assert!(d.hdr);
         assert_eq!((d.hdr_paper_white, d.hdr_peak, d.hdr_black_level, d.hdr_glow), (HDR_PAPER_WHITE.0, HDR_PEAK.1, HDR_BLACK_LEVEL.0, HDR_GLOW.0));
-        // 0 is "automatic", and stays so: as bright as the system shows SDR, where it says.
+        assert_eq!((d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation), (HDR_MIDPOINT.1, HDR_HIGHLIGHTS.1, HDR_SATURATION.1));
+        // 0 is "automatic", and stays so: as bright as the system shows SDR, where it says, and
+        // the screen's own peak.
         let auto = DisplaySettings::default();
-        assert_eq!((auto.hdr, auto.hdr_paper_white), (false, 0));
+        assert_eq!((auto.hdr, auto.hdr_paper_white, auto.hdr_peak, auto.hdr_signal), (false, 0, 0, HdrSignal::Hdr10));
         assert_eq!(auto.paper_white(Some(480.0)), 480.0);
-        assert_eq!(auto.paper_white(None), 200.0);
-        assert_eq!(auto.paper_white(Some(f32::NAN)), 200.0);
+        assert_eq!(auto.paper_white(None), HDR_REFERENCE_WHITE);
+        assert_eq!(auto.paper_white(Some(f32::NAN)), HDR_REFERENCE_WHITE);
         assert_eq!(auto.paper_white(Some(5000.0)), HDR_PAPER_WHITE.1 as f32);
-        let set = DisplaySettings { hdr_paper_white: 250, ..DisplaySettings::default() };
-        assert_eq!(set.paper_white(Some(480.0)), 250.0);
+        assert_eq!(auto.max_brightness(Some(1000.0)), 1000.0);
+        assert_eq!(auto.max_brightness(Some(329.2)), 329.2);
+        assert_eq!(auto.max_brightness(None), HDR_PEAK_UNKNOWN);
+        assert_eq!(auto.max_brightness(Some(f32::INFINITY)), HDR_PEAK_UNKNOWN);
+        assert_eq!(auto.max_brightness(Some(50_000.0)), HDR_PEAK.1 as f32);
+        assert_eq!(auto.hdr_tone(), (1.0, 0.4, 0.0));
+        let set = DisplaySettings { hdr_paper_white: 250, hdr_peak: 600, ..DisplaySettings::default() };
+        assert_eq!((set.paper_white(Some(480.0)), set.max_brightness(Some(1000.0))), (250.0, 600.0));
+        // A word for the signal this version does not know is HDR10.
+        assert_eq!(Settings::from_toml("[display]\nhdr_signal = \"hdr12\"\n").unwrap().display.hdr_signal, HdrSignal::Hdr10);
+        assert_eq!(Settings::from_toml("[display]\nhdr_signal = \"scrgb\"\n").unwrap().display.hdr_signal, HdrSignal::ScRgb);
+    }
+
+    #[test]
+    fn a_version_2_files_max_brightness_of_1000_becomes_automatic() {
+        // Version 2 wrote 1000 for everyone; another number was chosen, and stays.
+        let d = Settings::from_toml("version = 2\n[display]\nhdr_peak = 1000\n").unwrap().display;
+        assert_eq!(d.hdr_peak, 0);
+        let d = Settings::from_toml("version = 2\n[display]\nhdr_peak = 600\n").unwrap().display;
+        assert_eq!(d.hdr_peak, 600);
+        // From this version on, 1000 is a choice.
+        let d = Settings::from_toml("version = 3\n[display]\nhdr_peak = 1000\n").unwrap().display;
+        assert_eq!(d.hdr_peak, 1000);
+        // A file without HDR settings gets the new ones' defaults.
+        let d = Settings::from_toml("version = 2\n[display]\nwidth = 1280\n").unwrap().display;
+        assert_eq!((d.hdr_peak, d.hdr_midpoint, d.hdr_highlights, d.hdr_saturation), (0, 100, 40, 0));
     }
 
     #[test]
@@ -2557,7 +2671,7 @@ mod tests {
         // Written back, it is a file of this version that reads the same.
         let again = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
         assert_eq!(again, s);
-        assert!(s.to_toml().unwrap().contains("version = 2"));
+        assert!(s.to_toml().unwrap().contains("version = 3"));
     }
 
     #[test]

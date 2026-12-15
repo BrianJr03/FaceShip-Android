@@ -553,6 +553,9 @@ pub struct Gpu {
     pub memory_budget: bool,
     /// The GPU samples BC7-compressed textures (the HD texture pack's format).
     pub bc7: bool,
+    /// Pixel shaders can write to storage buffers (`fragmentStoresAndAtomics`): how HDR keeps
+    /// the interface's coverage of each pixel.
+    pub fragment_atomics: bool,
     /// Swapchains can say whether the driver may take the screen for itself
     /// (`VK_EXT_full_screen_exclusive`).
     pub exclusive_control: bool,
@@ -850,6 +853,8 @@ impl Gpu {
         let low_latency = has(ash::nv::low_latency2::NAME) && present_wait && timeline.timeline_semaphore == vk::TRUE;
 
         let bc7 = supported.texture_compression_bc == vk::TRUE;
+        // Pixel shaders that write to memory: how HDR keeps the interface's coverage.
+        let fragment_atomics = supported.fragment_stores_and_atomics == vk::TRUE;
         // Attachments blended each their own way: an upscaler's motion vectors beside the colour.
         let independent_blend = supported.independent_blend == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
@@ -857,7 +862,8 @@ impl Gpu {
             .independent_blend(independent_blend)
             .logic_op(true)
             .dual_src_blend(true)
-            .sampler_anisotropy(true);
+            .sampler_anisotropy(true)
+            .fragment_stores_and_atomics(fragment_atomics);
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&priorities)];
@@ -1009,6 +1015,7 @@ impl Gpu {
             timestamp_bits,
             memory_budget,
             bc7,
+            fragment_atomics,
             exclusive_control,
             hdr_metadata,
             low_latency,
@@ -1068,26 +1075,35 @@ impl Gpu {
     /// Tells the screen what the HDR picture on `swapchain` is made for: BT.2020 primaries and
     /// brightness up to `peak` nits, `paper` on average. Screens that map tones themselves go
     /// by it; where the GPU cannot say, nothing is done.
-    pub fn set_hdr_metadata(&self, swapchain: &Swapchain, peak: f32, paper: f32) {
+    pub fn set_hdr_metadata(&self, swapchain: &Swapchain, tone: &crate::hdr::Tone) {
         let Some(metadata) = &self.hdr_metadata else { return };
         if swapchain.signal == Signal::Sdr {
             return;
         }
         let xy = |x: f32, y: f32| vk::XYColorEXT { x, y };
+        // The primaries the picture's colours are in: BT.2020's for HDR10, BT.709's (sRGB's) for
+        // scRGB, whose colours never leave them here.
+        let [red, green, blue] = match swapchain.signal {
+            Signal::ScRgb => [xy(0.640, 0.330), xy(0.300, 0.600), xy(0.150, 0.060)],
+            _ => [xy(0.708, 0.292), xy(0.170, 0.797), xy(0.131, 0.046)],
+        };
+        // Nothing is brighter than the peak (the present pass sees to it), so it is both the
+        // brightest the picture was made for and the brightest it holds.
         let data = vk::HdrMetadataEXT::default()
-            .display_primary_red(xy(0.708, 0.292))
-            .display_primary_green(xy(0.170, 0.797))
-            .display_primary_blue(xy(0.131, 0.046))
+            .display_primary_red(red)
+            .display_primary_green(green)
+            .display_primary_blue(blue)
             .white_point(xy(0.3127, 0.3290))
-            .max_luminance(peak)
+            .max_luminance(tone.peak)
             .min_luminance(0.0)
-            .max_content_light_level(peak)
-            .max_frame_average_light_level(paper.min(peak));
+            .max_content_light_level(tone.peak)
+            .max_frame_average_light_level(tone.average());
         unsafe { metadata.set_hdr_metadata(&[swapchain.handle], &[data]) };
     }
 
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
-    /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it.
+    /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it;
+    /// `scrgb`: HDR as scRGB rather than HDR10, where it offers both.
     /// `reflex`: with Reflex Low Latency, and if so whether with its boost (where the GPU has it).
     /// `None` while the window has no size to draw to (it is minimised).
     #[allow(clippy::too_many_arguments)]
@@ -1098,6 +1114,7 @@ impl Gpu {
         vsync: bool,
         covers_monitor: bool,
         wanted: Wanted,
+        scrgb: bool,
         reflex: Option<bool>,
         old: vk::SwapchainKHR,
     ) -> Result<Option<Swapchain>> {
@@ -1107,7 +1124,7 @@ impl Gpu {
             .map_err(vk_err("read surface formats"))?;
         let modes = unsafe { self.surface_fn.get_physical_device_surface_present_modes(self.physical, self.surface) }
             .map_err(vk_err("read present modes"))?;
-        let scrgb_first = std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
+        let scrgb_first = scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
         let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
         let mode = if vsync {
             vk::PresentModeKHR::FIFO

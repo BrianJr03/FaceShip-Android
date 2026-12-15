@@ -102,6 +102,71 @@ fn adds_light(blend: u32) -> bool {
     blending && !subtract && dst == 1 && matches!(src, 1 | 4)
 }
 
+/// HDR: how a flat draw with blend-mode register `blend` would be drawn if it were the game's
+/// interface, as `fs_cover` marks it: 1, solid; 2, over what is there by its alpha; 3, added on
+/// (4 more: by its alpha). 0 where it draws no colour, or draws in a way the interface does not
+/// (subtracting, multiplying by the framebuffer, a logic operation): those are effects on the
+/// world, such as its shadows.
+fn hud_kind(blend: u32) -> u8 {
+    let (on, subtract, writes) = (blend & 1 != 0, blend >> 11 & 1 != 0, blend >> 3 & 1 != 0);
+    let logic = !on && blend >> 1 & 1 != 0 && blend >> 12 & 0xF != 3;
+    let (src, dst) = (blend >> 8 & 7, blend >> 5 & 7);
+    match () {
+        _ if !writes || logic || on && subtract => 0,
+        _ if !on => 1,
+        _ if src == 4 && dst == 5 => 2,
+        _ if dst == 1 && src == 1 => 3,
+        _ if dst == 1 && src == 4 => 3 | 4,
+        _ => 0,
+    }
+}
+
+/// HDR: a frame's command as the marking of its interface sees it (see [`Renderer::hud_kinds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seen {
+    /// A draw in perspective.
+    World,
+    /// A flat draw of a copy of the framebuffer: an effect, or a picture of the world.
+    Copy,
+    /// Another flat draw, and how it would mark as interface ([`hud_kind`]).
+    Flat(u8),
+    /// The picture is shown.
+    Shown,
+    /// Anything else: no colour is drawn.
+    Nothing,
+}
+
+/// For each command, how it marks as the game's interface (0: not at all): flat draws after the
+/// last draw in perspective before the picture is shown; and for each picture shown, 1 where
+/// nothing of the world was drawn for it, in perspective or from a copy: all of it is interface.
+fn mark_interface(seen: &[Seen]) -> Vec<u8> {
+    let mut kinds = vec![0u8; seen.len()];
+    // Back to front: the flat draws with none in perspective after them.
+    let mut world_after = false;
+    for (i, &s) in seen.iter().enumerate().rev() {
+        match s {
+            Seen::Shown => world_after = false,
+            Seen::World => world_after = true,
+            Seen::Flat(kind) if !world_after => kinds[i] = kind,
+            _ => {}
+        }
+    }
+    // Front to back: the pictures with no world. (A copy of the framebuffer shows the world too:
+    // a picture frozen behind a menu, or fading into another.)
+    let mut any_world = false;
+    for (i, &s) in seen.iter().enumerate() {
+        match s {
+            Seen::World | Seen::Copy => any_world = true,
+            Seen::Shown => {
+                kinds[i] = u8::from(!any_world);
+                any_world = false;
+            }
+            _ => {}
+        }
+    }
+    kinds
+}
+
 /// Timestamp queries a frame writes (see `PerFrame::queries`).
 const QUERIES: u32 = 6;
 
@@ -198,8 +263,10 @@ pub struct Settings {
     /// where the screen takes them (see [`Color`]).
     pub hdr: bool,
     pub ten_bit: bool,
-    /// HDR: how the signal becomes light, and how much brighter than the game draws it the
-    /// light its 3D scenes add is drawn (1: as the game draws it).
+    /// HDR: sent as scRGB rather than HDR10, where the screen takes both.
+    pub scrgb: bool,
+    /// HDR: how the signal becomes light, and what the signal of the light its 3D scenes add is
+    /// multiplied by (1: as the game draws it).
     pub tone: Tone,
     pub glow: f32,
     /// Sharpening of the picture shown, 0 (none) to 1.
@@ -492,6 +559,9 @@ pub(crate) struct PipelineKey {
     /// colour (see `upscale`), which the draw writes where its blending leaves the shader room;
     /// 2, the pass after an interface draw whose blending does not, which writes them alone.
     motion: u8,
+    /// HDR: the pass after a draw of the game's interface, which marks how much of each pixel
+    /// it covers and writes no colour (see [`Renderer::hud_kinds`]).
+    cover: bool,
 }
 
 /// How specialised pipelines are made: in the background while draws use the generic one (as
@@ -543,6 +613,7 @@ impl Builder {
             .stage(vk::ShaderStageFlags::FRAGMENT)
             .module(self.shader)
             .name(match key {
+                PipelineKey { cover: true, .. } => c"fs_cover",
                 PipelineKey { motion: 2, .. } => c"fs_motion_pass",
                 PipelineKey { depth_from_texture: true, .. } if motion_out => c"fs_ztex_motion",
                 PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
@@ -655,6 +726,9 @@ impl Builder {
         let kept = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty());
         let rg = vk::ColorComponentFlags::R | vk::ColorComponentFlags::G;
         let (attachments, count) = match key.motion {
+            // The interface's coverage: no colour at all, beside as many attachments as there are.
+            0 if key.cover => ([kept, kept, kept], 1),
+            _ if key.cover => ([kept, kept, kept], 3),
             0 => ([attachment, kept, kept], 1),
             // The colour is left alone.
             2 => ([kept, written(rg), written(vk::ColorComponentFlags::R)], 3),
@@ -665,7 +739,7 @@ impl Builder {
         let logic = b >> 12 & 0xF;
         let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(attachments);
         // (Not in the pass that writes motion alone: a logic operation turns off all blending.)
-        if !blend_on && logic_on && logic != 3 && key.motion != 2 {
+        if !blend_on && logic_on && logic != 3 && key.motion != 2 && !key.cover {
             blend = blend.logic_op_enable(true).logic_op(vk::LogicOp::from_raw(logic as i32));
         }
         let dynamic_states = [
@@ -761,20 +835,33 @@ struct PresentPass {
     pipelines: Vec<(vk::Format, vk::Pipeline)>,
 }
 
+/// HDR: where a picture shown is in the interface's coverage (render-target pixels), and whether
+/// all of it is the game's interface (the game drew no world for it).
+#[derive(Clone, Copy)]
+struct Cover {
+    rect: vk::Rect2D,
+    all: bool,
+}
+
 /// Push constants of the present shader (see `shaders/present.wgsl`).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct PresentParams {
     src: [f32; 4],
     dst: [f32; 4],
-    texel: [f32; 2],
     in_scale: f32,
     mode: u32,
-    paper: f32,
     peak: f32,
-    black: f32,
+    paper: f32,
+    world: f32,
+    strength: f32,
+    knee: f32,
+    saturation: f32,
     sharpen: f32,
-    patches: [[f32; 4]; 2],
+    cover_stride: u32,
+    cover_origin: u32,
+    cover_size: u32,
+    patches: [[u32; 2]; 2],
     levels: [f32; 4],
 }
 
@@ -787,6 +874,7 @@ impl PresentPass {
             binding(0, vk::DescriptorType::SAMPLED_IMAGE),
             binding(1, vk::DescriptorType::SAMPLED_IMAGE),
             binding(2, vk::DescriptorType::SAMPLER),
+            binding(3, vk::DescriptorType::STORAGE_BUFFER),
         ];
         let set_layout = unsafe {
             d.create_descriptor_set_layout(
@@ -1039,6 +1127,16 @@ pub struct Renderer {
     /// …and those this drawing of it has copied into so far: until it has, it reads the spare.
     copied_in_pass: FastSet<u64>,
     white: Image,
+    /// HDR: how much of each render-target pixel the game's interface covers, a word a pixel
+    /// (0 to 255; see [`Renderer::hud_kinds`] and `fs_cover`), made at the render target's size
+    /// as a frame needs it and let go of with the render target; never where pixel shaders
+    /// cannot write memory. Whether anything was marked in it since it was last emptied.
+    cover: Option<Arena>,
+    cover_dirty: bool,
+    /// What the shaders are given in its place where there is none.
+    no_cover: Arena,
+    /// The interface kind of the draw being drawn (see [`hud_kind`]; 0: the world).
+    hud_now: u8,
     readback: HostBuffer,
     /// Development aid, `SB4_DUMP_MOTION`: with dumped frames, the upscaler's motion vectors
     /// and mask beside them, read back here (motion, then mask).
@@ -1535,9 +1633,9 @@ impl Renderer {
             Color::Ten => Wanted::Sdr10,
             Color::Hdr => Wanted::Hdr,
         };
-        let swapchain = gpu.create_swapchain(size.0, size.1, settings.vsync.on(), settings.covers_monitor, signal_wanted, reflex_of(&settings), vk::SwapchainKHR::null())?;
+        let swapchain = gpu.create_swapchain(size.0, size.1, settings.vsync.on(), settings.covers_monitor, signal_wanted, settings.scrgb, reflex_of(&settings), vk::SwapchainKHR::null())?;
         if let Some(swapchain) = &swapchain {
-            gpu.set_hdr_metadata(swapchain, settings.tone.peak, settings.tone.paper);
+            gpu.set_hdr_metadata(swapchain, &settings.tone);
         }
 
         let pool_info = vk::CommandPoolCreateInfo::default()
@@ -1607,7 +1705,10 @@ impl Renderer {
             vk::ImageAspectFlags::COLOR,
         )?;
 
-        // Descriptors: register words, eight textures, eight samplers, pushed per draw.
+        let no_cover = gpu.create_arena(1, 4, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+
+        // Descriptors: register words, eight textures, eight samplers, pushed per draw; and the
+        // interface's coverage (HDR).
         let mut bindings = vec![
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -1631,6 +1732,13 @@ impl Renderer {
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT),
             );
         }
+        bindings.push(
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(17)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        );
         let set_layout = unsafe {
             d.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default()
@@ -1713,10 +1821,11 @@ impl Renderer {
             swapchain.as_ref().map(|sc| sc.mode),
         );
         if let (Some(sc), true) = (&swapchain, color != Color::Eight) {
-            let Tone { paper, peak, .. } = settings.tone;
+            let Tone { paper, peak, midpoint, highlights, saturation } = settings.tone;
+            let how = format!("max brightness {peak:.0} nits, paper white {paper:.0} nits, midpoint {midpoint:.2}, highlights {highlights:.2}, saturation {saturation:.2}");
             match (color, sc.signal) {
-                (Color::Hdr, Signal::Hdr10) => eprintln!("[render] HDR: HDR10 ({:?}), paper white {paper:.0} nits, peak {peak:.0} nits", sc.format),
-                (Color::Hdr, _) => eprintln!("[render] HDR: scRGB ({:?}), paper white {paper:.0} nits, peak {peak:.0} nits", sc.format),
+                (Color::Hdr, Signal::Hdr10) => eprintln!("[render] HDR: HDR10 ({:?}), {how}", sc.format),
+                (Color::Hdr, _) => eprintln!("[render] HDR: scRGB ({:?}), {how}", sc.format),
                 (_, _) => eprintln!("[render] colour kept with 16 bits a channel, shown as {:?}", sc.format),
             }
         }
@@ -1812,6 +1921,10 @@ impl Renderer {
             copied_this_frame: FastSet::default(),
             copied_in_pass: FastSet::default(),
             white,
+            cover: None,
+            cover_dirty: false,
+            no_cover,
+            hud_now: 0,
             readback: HostBuffer::null(),
             motion_dump: std::env::var_os("SB4_DUMP_MOTION").map(|_| HostBuffer::null()),
             read_targets: FastMap::default(),
@@ -1879,7 +1992,7 @@ impl Renderer {
         self.settings.tone = tone;
         self.settings.glow = glow;
         if let Some(sc) = &self.swapchain {
-            self.gpu.set_hdr_metadata(sc, tone.peak, tone.paper);
+            self.gpu.set_hdr_metadata(sc, &tone);
         }
     }
 
@@ -2024,8 +2137,116 @@ impl Renderer {
         Ok(())
     }
 
+    /// HDR: whether the game's interface is kept apart from its world (see [`Self::hud_kinds`]):
+    /// with an HDR render target, where pixel shaders can write memory.
+    fn cover_wanted(&self) -> bool {
+        self.color == Color::Hdr && self.gpu.fragment_atomics && std::env::var_os("SB4_HDR_HUD").is_none_or(|v| v != "off")
+    }
+
+    /// HDR: which of a frame's commands draw the game's interface, and how ([`hud_kind`]); and
+    /// for each picture shown, 1 where the game drew no world for it (all of it is interface).
+    ///
+    /// The game draws each picture the same way: a backdrop, flat; its world, in perspective,
+    /// with screen effects among it (bloom, blur, shadows), which are flat but read copies of the
+    /// framebuffer or blend in ways the interface does not; and then its interface, flat, over
+    /// all of it: the HUD, menus, text and fades. So a flat draw that comes after the last of a
+    /// picture's draws in perspective, and draws as the interface does, is the interface. (A
+    /// picture with no world at all, such as a title card, is all interface.)
+    fn hud_kinds(&self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>) -> Vec<u8> {
+        if !self.cover_wanted() {
+            return vec![0; frame.commands.len()];
+        }
+        let consts = &frame.consts;
+        // The framebuffer copies the frame makes, as the draws after them read them.
+        let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
+        let seen = frame.commands.iter().enumerate().map(|(i, command)| match command {
+            Command::Present { .. } => Seen::Shown,
+            Command::Draw(draw) if draw.state.blend >> 3 & 1 != 0 => {
+                let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
+                let at = b.xf_regs as usize + 0x26;
+                let projection = match at.checked_sub(consts.len()) {
+                    None => consts.get(at).copied(),
+                    Some(at) => blended.and_then(|b| b.word(at)),
+                };
+                match () {
+                    _ if projection == Some(0) => Seen::World,
+                    _ if draw.textures.iter().any(|t| t.id != 0 && (self.copies.contains(&t.id) || copied.contains(&t.id))) => Seen::Copy,
+                    _ => Seen::Flat(hud_kind(draw.state.blend)),
+                }
+            }
+            _ => Seen::Nothing,
+        });
+        mark_interface(&seen.collect::<Vec<_>>())
+    }
+
+    /// HDR: has the interface's coverage made (at the render target's size, empty) if it is
+    /// wanted and not there. Outside a render pass.
+    fn ensure_cover(&mut self, cmd: vk::CommandBuffer) {
+        if self.cover.is_some() || !self.cover_wanted() || self.efb_gone {
+            return;
+        }
+        let extent = self.efb_extent();
+        match self.gpu.create_arena(u64::from(extent.width) * u64::from(extent.height), 4, vk::BufferUsageFlags::STORAGE_BUFFER) {
+            Ok(arena) => {
+                self.cover = Some(arena);
+                self.cover_dirty = true;
+                self.clear_cover(cmd, None);
+            }
+            Err(e) => eprintln!("[render] HDR: no room to keep the interface apart from the world ({e}): it is shown as the world is"),
+        }
+    }
+
+    /// HDR: empties the interface's coverage (where `rect`, in render-target pixels, says, or
+    /// all of it), ready for the draws after. Outside a render pass.
+    fn clear_cover(&mut self, cmd: vk::CommandBuffer, rect: Option<vk::Rect2D>) {
+        let Some(cover) = &self.cover else { return };
+        let d = &self.gpu.device;
+        let extent = self.efb_extent();
+        let (stride, rows) = (u64::from(extent.width), u64::from(extent.height));
+        let barrier = |src: (vk::PipelineStageFlags2, vk::AccessFlags2), dst: (vk::PipelineStageFlags2, vk::AccessFlags2)| {
+            let b = [vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(src.0)
+                .src_access_mask(src.1)
+                .dst_stage_mask(dst.0)
+                .dst_access_mask(dst.1)
+                .buffer(cover.buffer)
+                .size(vk::WHOLE_SIZE)];
+            unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&b)) };
+        };
+        let shaders = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
+        let transfer = (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        barrier(shaders, transfer);
+        let whole = rect.is_none_or(|r| r.offset.x <= 0 && r.offset.y <= 0 && u64::from(r.extent.width) >= stride && r.offset.y as u64 + u64::from(r.extent.height) >= rows);
+        unsafe {
+            if whole {
+                d.cmd_fill_buffer(cmd, cover.buffer, 0, vk::WHOLE_SIZE, 0);
+            } else if let Some(r) = rect {
+                for y in r.offset.y.max(0) as u64..r.offset.y.max(0) as u64 + u64::from(r.extent.height) {
+                    let at = (y * stride + r.offset.x.max(0) as u64) * 4;
+                    let size = u64::from(r.extent.width).min(stride.saturating_sub(r.offset.x.max(0) as u64)) * 4;
+                    if at + size <= cover.bytes && size > 0 {
+                        d.cmd_fill_buffer(cmd, cover.buffer, at, size, 0);
+                    }
+                }
+            }
+        }
+        barrier(transfer, shaders);
+        if whole {
+            self.cover_dirty = false;
+        }
+    }
+
+    /// Lets go of the interface's coverage (made again as a frame needs it). With the GPU idle.
+    fn destroy_cover(&mut self) {
+        if let Some(cover) = self.cover.take() {
+            self.gpu.destroy_arena(&cover);
+        }
+        self.cover_dirty = false;
+    }
+
     /// Lets go of the render target. With the GPU idle.
     fn destroy_efb(&mut self) {
+        self.destroy_cover();
         if std::mem::replace(&mut self.efb_gone, true) {
             return;
         }
@@ -2080,6 +2301,13 @@ impl Renderer {
         self.recreate = true;
     }
 
+    /// HDR was turned on or off for the window's screen, or the window is on another: what the
+    /// picture is sent as is picked anew (an HDR picture on a screen without HDR is shown as an
+    /// SDR one, up to white, and in HDR again once the screen has it).
+    pub fn screen_changed(&mut self) {
+        self.recreate = true;
+    }
+
     fn efb_extent(&self) -> vk::Extent2D {
         self.efb_color.extent
     }
@@ -2114,6 +2342,7 @@ impl Renderer {
                 self.settings.vsync.on(),
                 self.settings.covers_monitor,
                 self.signal_wanted,
+                self.settings.scrgb,
                 reflex_of(&self.settings),
                 old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle),
             )
@@ -2122,7 +2351,7 @@ impl Renderer {
             self.gpu.destroy_swapchain(&old);
         }
         if let Ok(Some(new)) = &new {
-            self.gpu.set_hdr_metadata(new, self.settings.tone.peak, self.settings.tone.paper);
+            self.gpu.set_hdr_metadata(new, &self.settings.tone);
         }
         let Some(new) = new? else {
             // Minimised: keep rendering, show nothing (in VR, on the headset).
@@ -2202,12 +2431,14 @@ impl Renderer {
                 continue;
             }
             let motion = u8::from(self.motion_wanted());
-            let key = PipelineKey { blend, has_alpha, topology, depth_from_texture, cutout, material: 0, ceiling: false, motion };
+            let key = PipelineKey { blend, has_alpha, topology, depth_from_texture, cutout, material: 0, ceiling: false, motion, cover: false };
             // With an upscaler, drawing over with alpha (the interface) takes a second pass that
             // writes the motion vectors alone (see `draw`): made ahead too, or the first such
             // draw makes it here (a quarter of a second, measured, on a cold driver cache).
             let over = motion == 1 && !depth_from_texture && blend & 1 != 0 && blend >> 11 & 1 == 0 && blend >> 8 & 7 == 4 && blend >> 5 & 7 == 5;
-            for key in [Some(key), over.then_some(PipelineKey { motion: 2, ..key })].into_iter().flatten() {
+            // HDR: the game's interface's draws take a pass that marks what they cover (`hud_kinds`).
+            let flat = self.cover_wanted() && !depth_from_texture && hud_kind(blend) != 0;
+            for key in [Some(key), over.then_some(PipelineKey { motion: 2, ..key }), flat.then_some(PipelineKey { cover: true, ..key })].into_iter().flatten() {
                 // Before any specialised one.
                 let need = Arc::new(AtomicU32::new(1 << 24));
                 self.wanted.insert(key, need.clone());
@@ -3171,6 +3402,15 @@ impl Renderer {
         self.camera_words = None;
         self.resolved_since = [None; 2];
         self.refresh_upscale_now();
+        // HDR: the game's interface's draws, kept apart from its world (where the picture is
+        // shown or written out: nothing else reads it).
+        let hud = if game && (show || dump_this) { self.hud_kinds(frame, blocks, blended) } else { Vec::new() };
+        if !hud.is_empty() {
+            self.ensure_cover(cmd);
+            if self.cover_dirty {
+                self.clear_cover(cmd, None);
+            }
+        }
         self.begin_efb(cmd, true);
         let mut bound = Bound::default();
         let mut presented = false;
@@ -3186,7 +3426,9 @@ impl Renderer {
                     let draw_blocks = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
                     // (Where it was is not known: where it is, so it has not moved.)
                     let before = self.motion_on.then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
-                    self.draw(cmd, f, draw, draw_blocks, before, (&frame.consts, blended), &mut bound)?
+                    self.hud_now = hud.get(i).copied().unwrap_or(0);
+                    self.draw(cmd, f, draw, draw_blocks, before, (&frame.consts, blended), &mut bound)?;
+                    self.hud_now = 0;
                 }
                 Command::Clear(clear) => {
                     self.resolved_since = [None; 2];
@@ -3227,9 +3469,18 @@ impl Renderer {
                         let rects = [vk::ClearRect { rect, base_array_layer: 0, layer_count: 1 }];
                         unsafe { d.cmd_clear_attachments(cmd, &attachments, &rects) };
                     }
+                    // What the interface covered there is gone with it.
+                    if clear.clear_color && self.cover_dirty {
+                        unsafe { d.cmd_end_rendering(cmd) };
+                        self.clear_cover(cmd, Some(rect));
+                        self.begin_efb(cmd, false);
+                        bound = Bound::default();
+                    }
                 }
                 Command::Present { source, filter, gamma } => {
                     let Some(src) = scaled_rect(*source, self.efb_scale, self.efb_extent()) else { continue };
+                    // Where the picture is in the interface's coverage (the render target's pixels).
+                    let cover = Cover { rect: src, all: hud.get(i).is_some_and(|&k| k != 0) };
                     // In VR: an eye's picture goes to the headset, and the game's pictures shown
                     // go to the headset's screen as well as the window.
                     let out = match pass {
@@ -3356,11 +3607,11 @@ impl Renderer {
                                 }
                             }
                             let patches = self.overlay.patches(facts.picture);
-                            self.present_pass(cmd, &sc, picture, src, layer, &patches, queries)?;
+                            self.present_pass(cmd, &sc, picture, src, layer, &patches, Some(cover), queries)?;
                             drawn = layer.is_some();
                             as_attachment = true;
                         } else if through_pass {
-                            self.present_pass(cmd, &sc, picture, src, None, &[], queries)?;
+                            self.present_pass(cmd, &sc, picture, src, None, &[], None, queries)?;
                             drawn = self.overlay.record(&self.gpu, cmd, f, on_screen(Some(Self::swapchain_drawn())), &facts)?;
                             as_attachment = true;
                         } else {
@@ -3409,6 +3660,10 @@ impl Renderer {
                     }
                     if self.efb_resolved.is_none() {
                         barrier(&d, cmd, self.efb_color.image, vk::ImageAspectFlags::COLOR, to_src, Self::efb_attachment());
+                    }
+                    // The interface's coverage is for this picture: the next one starts afresh.
+                    if self.cover_dirty {
+                        self.clear_cover(cmd, None);
                     }
                     self.begin_efb(cmd, false);
                     bound = Bound::default();
@@ -4324,6 +4579,7 @@ impl Renderer {
         src: vk::Rect2D,
         layer: Option<vk::ImageView>,
         patches: &[Patch],
+        cover: Option<Cover>,
         queries: vk::QueryPool,
     ) -> Result<()> {
         let d = self.gpu.device.clone();
@@ -4362,20 +4618,51 @@ impl Renderer {
             (Signal::Sdr, _, _) => 10,
         };
         let mut mode = kind | u32::from(layer.is_some()) << 2 | dither << 4;
+        let tone = &self.settings.tone;
         let mut params = PresentParams {
             src: [src.offset.x as f32 / w, src.offset.y as f32 / h, (src.offset.x + src.extent.width as i32) as f32 / w, (src.offset.y + src.extent.height as i32) as f32 / h],
             dst: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
-            texel: [1.0 / w, 1.0 / h],
             in_scale: if self.color == Color::Hdr { hdr::HEADROOM } else { 1.0 },
-            paper: self.settings.tone.paper,
-            peak: self.settings.tone.peak,
-            black: self.settings.tone.black,
+            peak: tone.peak,
+            paper: tone.paper,
+            world: tone.world_white(),
+            strength: tone.strength(),
+            knee: tone.knee(),
+            saturation: tone.saturation,
             sharpen: self.settings.sharpen.clamp(0.0, 1.0),
             ..Default::default()
         };
+        // The game's interface: where it covers the picture, or all of it (development aid,
+        // `SB4_HDR_DEBUG=hud`: tinted).
+        if std::env::var("SB4_HDR_DEBUG").as_deref() == Ok("hud") {
+            mode |= 0x2000;
+        }
+        let mut cover_buffer = self.no_cover.buffer;
+        if let Some(c) = cover.filter(|_| kind != 0) {
+            if c.all {
+                mode |= 0x1000;
+            } else if let Some(buffer) = self.cover.as_ref().map(|b| b.buffer) {
+                let pack = |a: i64, b: i64| (a.clamp(0, 0xFFFF) as u32) | (b.clamp(0, 0xFFFF) as u32) << 16;
+                params.cover_stride = self.efb_extent().width;
+                params.cover_origin = pack(c.rect.offset.x.into(), c.rect.offset.y.into());
+                params.cover_size = pack(c.rect.extent.width.into(), c.rect.extent.height.into());
+                cover_buffer = buffer;
+                mode |= 8;
+                // What the interface's draws wrote, read here.
+                let b = [vk::BufferMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                    .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ)
+                    .buffer(buffer)
+                    .size(vk::WHOLE_SIZE)];
+                unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&b)) };
+            }
+        }
         // The patches are read from the interface's layer.
         for (i, patch) in patches.iter().take(if layer.is_some() { 2 } else { 0 }).enumerate() {
-            params.patches[i] = patch.rect;
+            let [x0, y0, x1, y1] = patch.rect.map(|v| v.round().clamp(0.0, 65535.0) as u32);
+            params.patches[i] = [x0 | y0 << 16, x1 | y1 << 16];
             params.levels[2 * i] = patch.levels[0];
             params.levels[2 * i + 1] = patch.levels[1];
             mode |= 0x100 << i | u32::from(patch.signal) << (10 + i);
@@ -4393,10 +4680,12 @@ impl Renderer {
         let (picture_info, layer_info) = (image_info(view), image_info(layer.unwrap_or(self.white.view)));
         let sampler_info =
             [vk::DescriptorImageInfo { sampler: self.copy.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
+        let cover_info = [vk::DescriptorBufferInfo { buffer: cover_buffer, offset: 0, range: vk::WHOLE_SIZE }];
         let writes = [
             vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&picture_info),
             vk::WriteDescriptorSet::default().dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_info),
             vk::WriteDescriptorSet::default().dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+            vk::WriteDescriptorSet::default().dst_binding(3).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&cover_info),
         ];
         unsafe {
             d.cmd_begin_rendering(cmd, &info);
@@ -4411,6 +4700,18 @@ impl Renderer {
             d.cmd_push_constants(cmd, self.present.layout, vk::ShaderStageFlags::FRAGMENT, 0, bytes);
             d.cmd_draw(cmd, 3, 1, 0, 0);
             d.cmd_end_rendering(cmd);
+        }
+        if mode & 8 != 0 {
+            // What was read of the interface's coverage is read before anything marks it again,
+            // this frame or the next (a clear waits for it too, but there is not always one).
+            let b = [vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ)
+                .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                .buffer(cover_buffer)
+                .size(vk::WHOLE_SIZE)];
+            unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&b)) };
         }
         barrier(&d, cmd, picture, vk::ImageAspectFlags::COLOR, read, to_src);
         Ok(())
@@ -4535,6 +4836,7 @@ impl Renderer {
             material: self.material(&draw.blocks, consts),
             ceiling: false,
             motion: u8::from(self.motion_on),
+            cover: false,
         };
         let rebind = bound.pipeline.map(|(k, _)| k) != Some(key);
         let pipeline = if rebind { self.pipeline(key)? } else { vk::Pipeline::null() };
@@ -4646,11 +4948,13 @@ impl Renderer {
             // bound, after which `bound` starts afresh): only what differs from what the draws
             // so far left there is pushed, the first time all of it.
             let all = bound.textures.is_none();
-            let mut writes = [vk::WriteDescriptorSet::default(); 17];
+            let cover_info = [vk::DescriptorBufferInfo { buffer: self.cover.as_ref().unwrap_or(&self.no_cover).buffer, offset: 0, range: vk::WHOLE_SIZE }];
+            let mut writes = [vk::WriteDescriptorSet::default(); 18];
             let mut count = 0;
             if all {
                 writes[0] = vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&buffer_info);
-                count = 1;
+                writes[1] = vk::WriteDescriptorSet::default().dst_binding(17).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&cover_info);
+                count = 2;
             }
             for i in 0..8 {
                 if all || bound.views[i] != views[i] {
@@ -4716,6 +5020,15 @@ impl Renderer {
                 Some((key, self.pipeline(key)?))
             }
             false => None,
+        };
+        // HDR: a draw of the game's interface marks what it covers, in a pass of its own (see
+        // `hud_kinds`; not for a draw that gives its own depth, which the pass would not match).
+        let cover = match (self.hud_now, &self.cover) {
+            (kind, Some(_)) if kind != 0 && !s.depth_from_texture && s.blend >> 3 & 1 != 0 => {
+                let key = PipelineKey { cover: true, ceiling: false, ..key };
+                Some((key, self.pipeline(key)?, kind))
+            }
+            _ => None,
         };
         // Motion vectors (see `motion_out` in the shader): a solid surface of the scene writes
         // its own movement, a solid flat picture none, and the interface, drawn flat over the
@@ -4836,6 +5149,24 @@ impl Renderer {
                 bound.blocks = Some(blocks);
                 bound.state = None;
             }
+            if let Some((key, pipeline, kind)) = cover {
+                // The same shape again, for what it covers alone, depth as for the ceiling above.
+                // (The texture units' HDR bits stay: the shader works out the draw's colour.)
+                let units = blocks.hdr_units & 0xFF | u32::from(kind & 3) << 10 | u32::from(kind & 4 != 0) << 12 | self.efb_extent().width << 16;
+                let blocks = Blocks { hdr_units: units, motion: 0, ..blocks };
+                let bytes: &[u8] = std::slice::from_raw_parts((&blocks as *const Blocks).cast(), std::mem::size_of::<Blocks>());
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
+                if s.depth & 1 != 0 && s.depth >> 4 & 1 != 0 {
+                    d.cmd_set_depth_write_enable(cmd, false);
+                    d.cmd_set_depth_compare_op(cmd, vk::CompareOp::EQUAL);
+                }
+                d.cmd_draw_indexed(cmd, draw.index_count, 1, first_index, vertex_offset, 0);
+                bound.pipeline = Some((key, pipeline));
+                bound.blocks = Some(blocks);
+                bound.state = None;
+                self.cover_dirty = true;
+            }
         }
         Ok(())
     }
@@ -4878,6 +5209,8 @@ impl Drop for Renderer {
         }
         self.copy.destroy(&d);
         self.present.destroy(&d);
+        self.destroy_cover();
+        self.gpu.destroy_arena(&self.no_cover);
         if let Some(upscale) = &mut self.upscale {
             upscale.destroy(&self.gpu, &mut self.alloc);
         }
@@ -5120,6 +5453,29 @@ mod tests {
         draw.state.depth_from_texture = false;
         draw.blocks.bp = 100;
         assert_eq!(data_units(&draw, &draw.blocks, &consts), 0);
+    }
+
+    #[test]
+    fn the_games_interface_is_what_it_draws_flat_after_its_world() {
+        use Seen::{Copy, Flat, Nothing, Shown, World};
+        // Blend registers: colour written (bit 3); blending on with factors source alpha and its
+        // complement; added by alpha, and whole; multiplied by the framebuffer; subtracted; a
+        // logic operation; alpha only.
+        let over = 1 | 1 << 3 | 4 << 8 | 5 << 5;
+        let (add_alpha, add) = (1 | 1 << 3 | 4 << 8 | 1 << 5, 1 | 1 << 3 | 1 << 8 | 1 << 5);
+        assert_eq!([1 << 3, over, add, add_alpha].map(hud_kind), [1, 2, 3, 7]);
+        assert_eq!([1 | 1 << 3 | 2 << 8 | 5 << 5, over | 1 << 11, 1 << 3 | 1 << 1 | 7 << 12, 1 << 4].map(hud_kind), [0; 4]);
+        // As every scene looked at draws: a backdrop, the world with a screen effect in the
+        // middle of it, then the HUD and the picture shown.
+        let frame = [Flat(1), World, Copy, Nothing, World, Flat(2), Flat(7), Nothing, Shown];
+        assert_eq!(mark_interface(&frame), [0, 0, 0, 0, 0, 2, 7, 0, 0]);
+        // A title card, with no world at all: all of it is interface.
+        assert_eq!(mark_interface(&[Flat(1), Flat(2), Shown]), [1, 2, 1]);
+        // A picture frozen behind a menu is the world's: drawn from a copy, it is not.
+        assert_eq!(mark_interface(&[Copy, Flat(2), Shown]), [0, 2, 0]);
+        // Each picture of a frame is taken by itself.
+        assert_eq!(mark_interface(&[World, Flat(2), Shown, Flat(1), Shown]), [0, 2, 0, 1, 1]);
+        assert!(mark_interface(&[]).is_empty());
     }
 
     #[test]

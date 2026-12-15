@@ -182,6 +182,8 @@ pub struct Running {
     pub texture_dump: PathBuf,
     /// The game's picture is shown in HDR: the HDR calibration can show its test patches.
     pub hdr_active: bool,
+    /// What Windows says of the screen the window is on ([`SettingsMenu::set_screen`]).
+    pub screen: Option<sb4_look::hdr::Screen>,
     /// The graphics cards the game could draw with, by name.
     pub gpus: Vec<String>,
     /// What of the graphics card makers' kits the game can use as it runs.
@@ -505,6 +507,11 @@ impl SettingsMenu {
 
     /// For a game started only to calibrate HDR: the calibration opens with the menu, and the
     /// game ends when it is closed.
+    /// What Windows says of the screen the window is on now.
+    pub fn set_screen(&mut self, screen: Option<sb4_look::hdr::Screen>) {
+        self.running.screen = screen;
+    }
+
     pub fn start_calibration(&mut self) {
         self.start_on(Tab::Display);
         sb4_look::settings::open_calibration(&self.ctx, true);
@@ -790,6 +797,7 @@ impl SettingsMenu {
                     held: world.held,
                     running: Some(&running.settings),
                     hdr_active: running.hdr_active,
+                    screen: Some(running.screen),
                     gpus: &running.gpus,
                     kits: running.kits,
                 },
@@ -950,7 +958,7 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
     page::draw_popup(&mut screen.popup, &mut screen.picked, ctx, &cx, rect);
     settings::draw_capture(&mut screen.capture, ctx, &cx, rect);
     // Closed in a game that was started to show it and nothing else: the game ends, unasked.
-    if settings::draw_calibration(ctx, &cx, rect, &mut settings.display, host.hdr_active) == Some(true) {
+    if settings::draw_calibration(ctx, &cx, rect, &mut settings.display, &host, host.hdr_active) == Some(true) {
         return Some(Leave::Quit);
     }
     if let Some(what @ (Leave::Quit | Leave::Restart)) = left {
@@ -1005,7 +1013,7 @@ mod tests {
     fn menu(headset: bool, name: &str) -> SettingsMenu {
         let root = sb4_look::assets::tests::build_test_game(&format!("render-settings-menu-{name}"));
         let look = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, gpus: Vec::new(), kits: Default::default() };
+        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, screen: None, gpus: Vec::new(), kits: Default::default() };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
         while matches!(menu.look, Look::Loading(_)) && waited.elapsed() < Duration::from_secs(20) {
@@ -1050,6 +1058,87 @@ mod tests {
             .iter()
             .filter_map(|e| if let Effect::Changed { before, after } = e { Some(((**before).clone(), (**after).clone())) } else { None })
             .collect()
+    }
+
+    #[test]
+    fn the_hdr_calibration_changes_every_setting_with_the_keys() {
+        // With HDR off and the picture not in HDR, as a new player has it.
+        let mut menu = menu(false, "calibration");
+        let current = Settings::default();
+        assert!(!current.display.hdr);
+        let mut at = Instant::now();
+        open(&mut menu, &mut at, &current);
+        sb4_look::settings::open_calibration(&menu.ctx, false);
+        press(&mut menu, NONE, &mut at, &current);
+        let mut now = current.display.clone();
+        let mut step = |menu: &mut SettingsMenu, nav: Nav| -> Option<(Settings, Settings)> { changes(&press(menu, nav, &mut at, &current)).pop() };
+        // Max brightness and paper white: from automatic to what automatic was, then on by steps.
+        let (_, after) = step(&mut menu, RIGHT).expect("max brightness moves");
+        assert!((200..=4000).contains(&after.display.hdr_peak), "{}", after.display.hdr_peak);
+        // (The first step lands on the next of the slider's own.)
+        let (_, again) = step(&mut menu, RIGHT).expect("and again");
+        let (was, is) = (after.display.hdr_peak, again.display.hdr_peak);
+        assert!(is > was && is - was <= 50 && is % 50 == 0, "{was} to {is}");
+        now.hdr_peak = again.display.hdr_peak;
+        step(&mut menu, DOWN);
+        let (_, after) = step(&mut menu, RIGHT).expect("paper white moves");
+        assert!((80..=500).contains(&after.display.hdr_paper_white), "{}", after.display.hdr_paper_white);
+        now.hdr_paper_white = after.display.hdr_paper_white;
+        // Back to automatic at the bottom.
+        for _ in 0..60 {
+            step(&mut menu, LEFT);
+        }
+        let (_, after) = step(&mut menu, RIGHT).expect("up from automatic");
+        assert_eq!(after.display.hdr_paper_white, now.hdr_paper_white);
+        // The midpoint, highlights and saturation, by steps of 5.
+        for (field, was) in [("midpoint", 100), ("highlights", 40), ("saturation", 0)] {
+            step(&mut menu, DOWN);
+            let (_, after) = step(&mut menu, RIGHT).expect(field);
+            let d = &after.display;
+            let value = match field {
+                "midpoint" => d.hdr_midpoint,
+                "highlights" => d.hdr_highlights,
+                _ => d.hdr_saturation,
+            };
+            assert_eq!(value, was + 5, "{field}");
+        }
+        // Done closes it, and the menu has its keys back.
+        step(&mut menu, DOWN);
+        step(&mut menu, ACCEPT);
+        assert!(!sb4_look::settings::calibrating(&menu.ctx));
+    }
+
+    #[test]
+    fn the_display_pages_hdr_settings_change_with_hdr_off() {
+        let mut menu = menu(false, "hdr-off");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        open(&mut menu, &mut at, &current);
+        // Into the Display page, then every row down it, each moved once.
+        press(&mut menu, ACCEPT, &mut at, &current);
+        let mut moved = std::collections::HashSet::new();
+        for _ in 0..60 {
+            for (before, after) in changes(&press(&mut menu, RIGHT, &mut at, &current)) {
+                let (b, a) = (&before.display, &after.display);
+                for (name, changed) in [
+                    ("peak", b.hdr_peak != a.hdr_peak),
+                    ("paper", b.hdr_paper_white != a.hdr_paper_white),
+                    ("midpoint", b.hdr_midpoint != a.hdr_midpoint),
+                    ("highlights", b.hdr_highlights != a.hdr_highlights),
+                    ("saturation", b.hdr_saturation != a.hdr_saturation),
+                    ("glow", b.hdr_glow != a.hdr_glow),
+                    ("signal", b.hdr_signal != a.hdr_signal),
+                ] {
+                    if changed {
+                        moved.insert(name);
+                    }
+                }
+            }
+            press(&mut menu, DOWN, &mut at, &current);
+        }
+        for name in ["peak", "paper", "midpoint", "highlights", "saturation", "glow", "signal"] {
+            assert!(moved.contains(name), "{name} cannot be changed with HDR off: {moved:?}");
+        }
     }
 
     #[test]
@@ -1511,7 +1600,7 @@ mod tests {
     fn asked_to_open_while_its_look_is_read_it_opens_once_read_without_the_presses_made_before() {
         let root = sb4_look::assets::tests::build_test_game("render-settings-menu-early");
         let files = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, gpus: Vec::new(), kits: Default::default() };
+        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, screen: None, gpus: Vec::new(), kits: Default::default() };
         let mut menu = SettingsMenu::new(running(), None, 8192);
         let (tx, rx) = channel();
         menu.look = Look::Loading(rx);
@@ -1882,6 +1971,7 @@ mod tests {
             texture_pack_files: Some(12345),
             texture_dump: PathBuf::from(r"C:\Users\Someone\AppData\Roaming\sb4-recomp\Dump\Textures\SB4E01"),
             hdr_active: true,
+            screen: Some(sb4_look::hdr::Screen { capable: true, on: true, sdr_white: Some(240.0), peak: Some(1000.0), full_frame: Some(400.0) }),
             gpus: vec!["NVIDIA GeForce RTX 4070 Ti SUPER".into(), "AMD Radeon(TM) Graphics".into()],
             kits: settings::Kits { reflex: true, fsr: true, xess: true, dlss: true },
         };

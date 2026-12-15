@@ -608,6 +608,8 @@ impl State {
             held: cx.held,
             running: None,
             hdr_active: false,
+            // (Asked about the screen the settings choose.)
+            screen: None,
             gpus: &self.gpus,
             // Reflex is NVIDIA's: offered where one of its cards is there (the game uses it if
             // the card it draws with has it). An upscaler where `sb4 build` fetched its kit.

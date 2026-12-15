@@ -673,11 +673,41 @@ passes white is what the console cuts off: the sums of the game's own blending. 
 glows, sparkles, flames, magic and its bloom by adding light to what is already in the
 framebuffer, and on the console, as in the 8-bit picture here, the sum stops at white. With
 HDR the render target keeps the sum (`renderer.rs`, `Color::Hdr`), and the output pass shows
-it: white at the paper-white setting, as an SDR screen of that brightness shows the picture,
-and what is over white further up the same curve, eased into the screen's peak. Nothing is
-invented: a picture with nothing added over white is the SDR picture, nit for nit, and an
-inverse tone map (stretching the bright end of the finished 8-bit picture) was decided
-against, because it brightens white paper, clouds and the HUD's lettering as much as a sun.
+it, the world and the interface each in its own way (`hdr::Tone`):
+
+- **The world** (the 3D scene, its sky and its effects) is shown by a midpoint: at 1.00 its
+  white is HDR's reference white, 203 nits (ITU-R BT.2408), and its middle grey 37; everything
+  scales with it. Its colours are the console's: what is darker than half of white is shown as
+  it is, nit for nit. From there up the highlights setting raises luminance smoothly (white by
+  a quarter of its strength, so to 1.4 times at the default 40 % and to twice at 100 %) and the
+  light the game adds over white goes on up from there, all three channels by the same factor,
+  so hue and saturation stay; a screen with little room over the world's white is raised less,
+  or not at all. Then the brightest channel is eased into max brightness, the others in
+  proportion: nothing is ever brighter than that, by the output code itself.
+- **The interface** (the game's HUD, menus, text and fades, and the port's own) is shown as an
+  SDR screen shows it, with white at paper white, and never raised.
+
+Raising the whole finished picture was decided against: it brightens the HUD's lettering, white
+paper and clouds as much as a sun. The interface is kept apart so that only the world is, and
+the highlights setting says how much.
+
+- **The interface's coverage** (`Renderer::hud_kinds`, `fs_cover` in `uber.wgsl`,
+  `cover_at` in `present.wgsl`): the game draws each picture in one order, seen in every scene
+  looked at (title, file select, the hub, the world map, dark, bright and snowy galaxies, the
+  pause menu): a flat backdrop, the world in perspective (with screen effects among it, which
+  are flat but read copies of the framebuffer, or blend as no interface does), then its
+  interface, flat. So a flat draw that comes after the last of the picture's draws in
+  perspective, writes colour, reads no framebuffer copy and blends as the interface does
+  (solid, over by alpha, or added) is the interface; a picture without any draw in perspective
+  is all interface. The frame's list of draws is known before it is drawn, so this is worked
+  out first. Each such draw is drawn a second time writing no colour but how much of each pixel
+  it covers (by its alpha, or the light it adds) into a storage buffer, the most of all draws
+  staying (an atomic maximum, so their order does not matter). The output pass mixes the two
+  kinds of light by it, taking the most of the pixels around each it shows, so that the
+  interface's edges are never raised. A transparent margin covers nothing, so there is no box
+  of unraised world around a HUD element. Without `fragmentStoresAndAtomics` (no card this runs
+  on is known to lack it) or where there is no room for the buffer, all is shown as the world.
+  `SB4_HDR_DEBUG=hud` tints the interface magenta; `SB4_HDR_HUD=off` turns the coverage off.
 
 - **The render target** is `R16G16B16A16_UNORM` whose colour channels hold the signal divided
   by 8 (`hdr::HEADROOM`; alpha is not divided, the game uses it as data). A normalised format,
@@ -713,41 +743,60 @@ against, because it brightens white paper, clouds and the HUD's lettering as muc
   (`sampled_gain`, `hdr_gain` in `uber.wgsl`), so a picture drawn back from a copy (heat haze,
   the paused screen, a wipe) keeps its highlights. A copy handed back to the game's memory is
   the console's 8 bits.
-- **The glow setting** (`hdr_glow`, 100 to 400 %): how bright the light added in the 3D scene
-  is drawn. 100 %, the default, is as the game draws it; more is a taste, not the game's.
-- **The output pass** (`present.wgsl`, the arithmetic again in `crates/render/src/hdr.rs`):
-  signal to light with gamma 2.2 (a television's; the sRGB curve Windows decodes SDR programs
-  with is what makes their blacks grey in HDR), times paper white; the black-level setting
-  added at black and faded out by a tenth of paper white; above paper white an exponential
-  ease into the peak, on the brightest channel with the others following, so colours keep
-  their hue; then BT.2020 and PQ (HDR10), dithered to 10 bits, or divided by 80 (scRGB).
+- **The glow setting** (`hdr_glow`, 100 to 400 %): how much light the light added in the 3D
+  scene is (the signal it is drawn with is multiplied by the 2.2th root). 100 %, the default,
+  is as the game draws it; more is a taste, not the game's.
+- **The output pass** (`present.wgsl`, the arithmetic again in `crates/render/src/hdr.rs`, which
+  the tests check): signal to light with gamma 2.2 (a television's; the sRGB curve Windows
+  decodes SDR programs with is what makes their blacks grey in HDR), so black is no light at
+  all; the saturation setting, which moves colours away from grey at the same luminance as far
+  as no channel goes below 0; then the world's and the interface's light as above, mixed by the
+  coverage; then BT.2020 and PQ (HDR10), dithered to 10 bits (not black, and not past the peak's
+  code), or divided by 80 (scRGB). The metadata the screen is given says the peak as both its
+  mastering and content maximum, which is true, and the primaries of the signal sent.
 - **The interface** (the settings menu, the FPS counter and panel) is drawn into an 8-bit layer
   of its own, as the SDR picture it always was, and laid over the game in the signal's own
   units before the light is worked out: it looks as it does without HDR, dims the game under
   the menu as it does without HDR, and its white is paper white. The title bar of a framed
   window is a window of Windows' own, shown at Windows' SDR brightness, which is what
   "automatic" paper white is, so the two agree unless paper white is set by hand.
-- **Settings** (`[display]`): `hdr`; `hdr_paper_white` (0: automatic, as bright as Windows
-  shows its own windows on that screen; else 80 to 1000 nits); `hdr_peak` (200 to 4000 nits,
-  1000 to start with); `hdr_black_level` (-50 to 50); `hdr_glow`. HDR itself changes at the
-  next start (the render target and every pipeline are made for one format); the brightness
-  settings change at once.
-- **Calibration** (Display, Calibrate HDR; `settings::draw_calibration`): three rows, each
-  beside a test picture made of the game's star. Peak brightness: a box at the top of the HDR
-  signal (10,000 nits, brighter than any screen) with a star as bright as the setting, which
-  cannot be seen while the setting is above what the screen shows. Paper white: a box of the
-  interface's white. Black level: a box of the game's black with a star at a twentieth of the
-  signal (0.66 nits at 480). The test pictures are patches of the page whose brightness the
-  output pass replaces with the levels asked for. In the game the F2 menu opens it over the
+- **Settings** (`[display]`): `hdr`; `hdr_signal` (`"hdr10"`, or `"scrgb"` for a screen or driver
+  that shows HDR10 wrongly: the same light either way); `hdr_peak` (max brightness: 0,
+  automatic, is what the screen says it shows, from DXGI, where its EDID or Windows' HDR
+  Calibration app says so; else 200 to 4000 nits); `hdr_paper_white` (0: automatic, as bright
+  as Windows shows its own windows on that screen; else 80 to 500 nits); `hdr_midpoint` (10 to
+  300 hundredths); `hdr_highlights` and `hdr_saturation` (0 to 100 %); `hdr_glow`. HDR and the
+  signal change at the next start (the render target and every pipeline are made for one
+  format); the rest changes at once, HDR on or not, and while the game runs, automatic values
+  follow Windows and the screen the window is on (asked once a second on a thread of its own).
+  `hdr_black_level` is kept but no longer used: black is black. A version 2 file's peak of 1000
+  was written for everyone, never chosen, and becomes automatic.
+- **Calibration** (Display, Calibrate HDR; `settings::draw_calibration`), always there to open,
+  its settings always there to change: three rows each beside a test picture made of the game's
+  star, then highlights and saturation, which are seen on the game's own picture. Max
+  brightness: a box at the top of the HDR signal (10,000 nits, brighter than any screen) with a
+  star as bright as the setting, which cannot be seen while the setting is above what the
+  screen shows. Paper white: a box of the interface's white. Midpoint: a box of the world's
+  black with a star at a twentieth of the signal, shown as the world is (0.28 nits at 1.00).
+  The test pictures are patches of the page whose brightness the output pass replaces with the
+  levels asked for. Where the picture is not in HDR they mean nothing, and the page says why
+  instead of what to do with them. In the game the F2 menu opens it over the
   picture; the launcher, whose own window is not HDR, starts the game with `--hdr-calibration`,
   which opens the window on the calibration alone and ends when it is closed.
 - **10-bit colour without HDR** (`color_depth = "10"`): the render target is the 16-bit one
   with nothing divided, so nothing is rounded to 8 bits between one blend and the next, shown
   through a 10-bit swapchain where the surface offers one (dithered to 8 bits where it does
   not). Off by default: the default picture is the console's bit for bit.
-- **Measured** (RTX 5090, a screen Windows drives in HDR at 480 nits SDR white; dumped frames
-  are the swapchain image read back, written as 16-bit PNGs marked PQ/BT.2020 with a `cICP`
-  chunk): the HDR10 swapchain is `A2B10G10R10_UNORM_PACK32`; the validation layer is silent
+- **Measured** (RX 7900 XT, a screen that says 1000 nits, Windows' SDR white at 240; every 300th
+  frame of the title, the file select, the hub and six galaxies, dark (GhostConveyorGalaxy,
+  TeresaLabyrinthGalaxy), dim (HoneyBeeVillageGalaxy), bright (WhiteSnowGalaxy,
+  CloudGardenGalaxy) and fiery (KachikochiLavaGalaxy), against the same frames with HDR off):
+  the brightest value sent was 999 nits; black is 0; the HUD's white is 240 and the world's
+  darker colours are the SDR frame's light at 203 (ratio 1.00) and saturation (0.98 to 1.01 of
+  it); raised highlights keep theirs (1.00); the title's fade to white is 240 nits; the
+  calibration's patches read 10,000, 999, 240, 0 and 0.28 nits. Earlier (RTX 5090, 480 nits SDR
+  white; dumped frames are the swapchain image read back, written as 16-bit PNGs marked
+  PQ/BT.2020 with a `cICP` chunk), before the world and the interface were told apart: the HDR10 swapchain is `A2B10G10R10_UNORM_PACK32`; the validation layer is silent
   through the title, a level, the menu, the FPS panel and the calibration; with HDR off, 25
   dumped frames from the logos to the file select are the unchanged build's pixel for pixel;
   with HDR on, a file-select frame is the SDR frame's signal to 0.4 to 1.0 of 255 a channel on
@@ -756,8 +805,8 @@ against, because it brightens white paper, clouds and the HUD's lettering as muc
   nits over the whole picture; in the first galaxy 0.2 to 3 % of a frame is over paper white
   (the sling stars' trails, Kamek's magic, the volcano's glow), up to the peak.
 - **Not seen by eye**: everything above was read from dumped frames. How it looks on an HDR
-  screen (whether highlights are bright enough at 100 % glow, whether the ease into the peak
-  suits, the calibration's patches) is for the player to judge.
+  screen (whether the highlights suit at 40 %, the calibration's patches) is for the player to
+  judge.
 
 ## Upscalers, motion vectors and Reflex
 
@@ -1312,7 +1361,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
 - **Game**: disc image path, common-key file path or extracted-folder path.
 - **Display**: window mode (windowed / borderless / fullscreen), resolution, monitor, aspect ratio
   (auto / 4:3 / 16:10 / 16:9 / 21:9 / 32:9 / custom), HUD placement (centered 16:9 / stretched to edges), HDR
-  (`hdr`, `hdr_paper_white`, `hdr_peak`, `hdr_black_level`, `hdr_glow`) and the colour depth
+  (`hdr`, `hdr_signal`, `hdr_peak`, `hdr_paper_white`, `hdr_midpoint`, `hdr_highlights`,
+  `hdr_saturation`, `hdr_glow`) and the colour depth
   without it (`color_depth`: `"8"` or `"10"`); see *HDR*. The monitor is known by its own device
   path (`monitor_id`), not by `\\.\DISPLAY1`: Windows gives those names out anew as monitors come
   and go, and a game set to the wide monitor opened on the upright one beside it
@@ -1557,8 +1607,8 @@ overrides.
   keep the game's own filtering, which its blurs, glows and warps are made with; a copy the game
   reads back from memory in another format becomes an ordinary texture and is filtered like one,
   which nothing in the game has been seen to do), HUD placement (the layout hooks read it every frame),
-  HDR's brightness settings (paper white, peak, black level, glow: the output pass and the
-  draws read them every frame),
+  HDR's brightness settings (max brightness, paper white, midpoint, highlights, saturation,
+  glow: the output pass and the draws read them every frame),
   master volume (ramped over about 10 ms), music and effects volume (the game's own sound
   system applies them to its music and to its effects, there within about 100 ms), the sound
   output device (opened on a thread of its own while the old one plays on), every control
@@ -1574,8 +1624,8 @@ overrides.
   in the launcher, whose folder dialog the game does not have), dumping textures, and the
   game's language (the console setting the game reads once, at its start).
 
-  HDR and the colour depth (the render target, the swapchain and every pipeline are made for
-  one colour format), the graphics card.
+  HDR, its format and the colour depth (the render target, the swapchain and every pipeline
+  are made for one colour format), the graphics card.
   The launcher's music switch is saved for the launcher.
 - **Saving.** A change is written to the settings file at once (changes that follow each
   other within 100 ms, a slider being dragged, are written together, and whatever is left

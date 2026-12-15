@@ -39,14 +39,17 @@ pub fn key_choice(keys: Option<NavInput>, current: Option<usize>, count: usize) 
 /// Left and Right move a slider by `step`.
 pub fn key_slide(keys: Option<NavInput>, value: &mut f32, min: f32, max: f32, step: f32) -> bool {
     let Some(keys) = keys else { return false };
-    let delta = if keys.left {
-        -step
+    // To the next step that way: from between two steps (a value set by the mouse, by hand, or
+    // worked out), to the nearer one beyond.
+    let at = (*value - min) / step;
+    let to = if keys.left {
+        (at - 1e-3).ceil() - 1.0
     } else if keys.right {
-        step
+        (at + 1e-3).floor() + 1.0
     } else {
         return false;
     };
-    let next = (((*value + delta - min) / step).round() * step + min).clamp(min, max);
+    let next = (to * step + min).clamp(min, max);
     let changed = (next - *value).abs() > 1e-6;
     *value = next;
     changed

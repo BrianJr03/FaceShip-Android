@@ -75,6 +75,9 @@ var<immediate> pc: Blocks;
 @group(0) @binding(14) var smp5: sampler;
 @group(0) @binding(15) var smp6: sampler;
 @group(0) @binding(16) var smp7: sampler;
+// HDR: how much of each render-target pixel the game's interface covers, 0 to 255 (see
+// `fs_cover`), a row of `pc.hdr_units >> 16` pixels at a time.
+@group(0) @binding(17) var<storage, read_write> hud_cover: array<atomic<u32>>;
 
 fn word(i: u32) -> u32 {
     return consts[i];
@@ -1532,6 +1535,39 @@ fn fs_motion_pass(in: Varyings) -> FragOutMotion {
     out.motion = m.motion;
     out.reactive = m.reactive;
     return out;
+}
+
+// HDR: the game's interface (what it draws flat after its world: the HUD, menus, text, fades) is
+// drawn a second time, writing no colour, to mark how much of each pixel it covers, which the
+// present pass shows at paper white instead of raising it as it does the world. By bits 10-11 of
+// `pc.hdr_units`: 1, drawn solid: all of it; 2, drawn over with alpha: as much as alpha says; 3,
+// added on: as bright as what it adds (times alpha with bit 12). The most of all the draws that
+// covered a pixel stays, whichever came first. (By the pixel: the present pass takes the most of
+// the pixels around each it shows, so the interface's edges are covered too.) The depth test comes
+// first: what it turns away marks nothing.
+@fragment
+@early_depth_test(force)
+fn fs_cover(in: Varyings) -> @location(0) vec4<f32> {
+    let s = shade(in);
+    let kind = (pc.hdr_units >> 10u) & 3u;
+    var c = 1.0;
+    if (kind == 2u) {
+        c = s.color.a;
+    } else if (kind == 3u) {
+        var added = s.color.rgb;
+        if ((pc.hdr_units & 0x1000u) != 0u) {
+            added *= s.color.a;
+        }
+        c = max(added.r, max(added.g, added.b));
+    }
+    let v = u32(round(clamp(c, 0.0, 1.0) * 255.0));
+    let stride = pc.hdr_units >> 16u;
+    let at = vec2<u32>(in.position.xy);
+    let i = at.y * stride + at.x;
+    if (v > 0u && at.x < stride && i < arrayLength(&hud_cover)) {
+        atomicMax(&hud_cover[i], v);
+    }
+    return vec4<f32>(0.0);
 }
 
 // Cut-outs: alpha tested surfaces drawn without blending. The test cuts whole pixels, which

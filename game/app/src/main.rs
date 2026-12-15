@@ -155,7 +155,8 @@ fn parse_options() -> Result<Options, String> {
             // takes them from there once it knows its screen.
             hdr: false,
             ten_bit: false,
-            tone: sb4_render::hdr::Tone::new(200.0, 1000.0, 0.0),
+            scrgb: false,
+            tone: sb4_render::hdr::Tone::default(),
             glow: 1.0,
             sharpen: 0.0,
             line_blend: false,
