@@ -16,7 +16,10 @@ const RETURN_OK: u32 = 0;
 const CREATE_BACKEND_VK: u64 = 0x0100_0003;
 const CREATE_UPSCALE: u64 = 0x0001_0000;
 const DISPATCH_UPSCALE: u64 = 0x0001_0001;
+const CONFIGURE_UPSCALE: u64 = 0x0001_0007;
 const CREATE_UPSCALE_VERSION: u64 = 0x0001_000b;
+const QUERY_VERSIONS: u64 = 4;
+const OVERRIDE_VERSION: u64 = 5;
 const QUERY_PROVIDER_VERSION: u64 = 6;
 
 /// The upscaler API version these declarations follow (4.1.2: `FFX_UPSCALER_MAKE_VERSION`).
@@ -157,6 +160,36 @@ struct QueryProviderVersion {
     version_name: *const std::ffi::c_char,
 }
 
+/// Which versions of an effect FidelityFX has for this card: their number in, and out, and
+/// their ids and names, the newest first.
+#[repr(C)]
+struct QueryVersions {
+    header: Header,
+    create_kind: u64,
+    /// (Direct3D's; none with Vulkan.)
+    device: *mut c_void,
+    count: *mut u64,
+    ids: *mut u64,
+    names: *mut *const std::ffi::c_char,
+}
+
+/// Which of them a context is made with.
+#[repr(C)]
+struct OverrideVersion {
+    header: Header,
+    version_id: u64,
+}
+
+/// A setting of the upscaler's (`FfxApiConfigureUpscaleKey`) and where its value is.
+#[repr(C)]
+struct ConfigureUpscale {
+    header: Header,
+    key: u64,
+    word: u64,
+    value: *const c_void,
+}
+
+type Configure = unsafe extern "C" fn(context: *mut *mut c_void, desc: *const Header) -> u32;
 type CreateContext = unsafe extern "C" fn(context: *mut *mut c_void, desc: *mut Header, mem: *const c_void) -> u32;
 type DestroyContext = unsafe extern "C" fn(context: *mut *mut c_void, mem: *const c_void) -> u32;
 type Query = unsafe extern "C" fn(context: *mut *mut c_void, desc: *mut Header) -> u32;
@@ -210,6 +243,7 @@ unsafe extern "C" fn message(kind: u32, text: *const u16) {
 pub(crate) struct Ffx {
     create: CreateContext,
     destroy: DestroyContext,
+    configure: Configure,
     query: Query,
     dispatch: Dispatch,
     _library: Library,
@@ -222,6 +256,7 @@ impl Ffx {
             Ok(Ffx {
                 create: library.function(c"ffxCreateContext")?,
                 destroy: library.function(c"ffxDestroyContext")?,
+                configure: library.function(c"ffxConfigure")?,
                 query: library.function(c"ffxQuery")?,
                 dispatch: library.function(c"ffxDispatch")?,
                 _library: library,
@@ -246,6 +281,16 @@ impl Ffx {
         };
         let mut version = CreateUpscaleVersion { header: Header::of(CREATE_UPSCALE_VERSION), version: UPSCALER_VERSION };
         version.header.next = &mut backend.header;
+        // FSR 3.1 by name, where FidelityFX has several: left to itself it takes the newest the
+        // card can run, which on recent Radeons is FSR 4, a network that takes a multiple of the time.
+        let versions = self.versions(&mut backend);
+        let wanted = std::env::var("SB4_FSR").unwrap_or_else(|_| "3.".into());
+        let mut chosen = OverrideVersion { header: Header::of(OVERRIDE_VERSION), version_id: 0 };
+        if let Some((id, _)) = versions.iter().find(|(_, name)| name.starts_with(&wanted)) {
+            chosen.version_id = *id;
+            chosen.header.next = version.header.next;
+            version.header.next = &mut chosen.header;
+        }
         let mut create = CreateUpscale {
             header: Header::of(CREATE_UPSCALE),
             flags: ENABLE_NON_LINEAR_COLORSPACE | if debug { ENABLE_DEBUG_CHECKING } else { 0 },
@@ -267,7 +312,49 @@ impl Ffx {
             let name = unsafe { std::ffi::CStr::from_ptr(provider.version_name) }.to_string_lossy();
             eprintln!("[render] FSR: FidelityFX upscaler {name}, {}x{} drawn, {}x{} shown", max_render.width, max_render.height, max_upscale.width, max_upscale.height);
         }
+        // Development aid: `SB4_FSR_SET=<key>=<value>,...` sets its settings by number.
+        for (key, value) in std::env::var("SB4_FSR_SET").iter().flat_map(|all| all.split(',')).filter_map(|one| one.split_once('=')) {
+            if let (Ok(key), Ok(value)) = (key.trim().parse(), value.trim().parse()) {
+                self.configure(&mut context, key, value);
+            }
+        }
         Ok(context)
+    }
+
+    /// Sets one of the upscaler's settings (a newer or older one than has it says no, and goes on
+    /// as it is).
+    fn configure(&self, context: &mut Context, key: u64, value: f32) {
+        let desc = ConfigureUpscale { header: Header::of(CONFIGURE_UPSCALE), key, word: 0, value: (&value as *const f32).cast() };
+        let code = unsafe { (self.configure)(context.raw(), &desc.header) };
+        if code != RETURN_OK {
+            eprintln!("[render] FSR: setting {key} to {value} was refused (FidelityFX code {code})");
+        }
+    }
+
+    /// The upscalers FidelityFX has for the card `backend` names: their ids and names.
+    fn versions(&self, backend: &mut CreateBackendVk) -> Vec<(u64, String)> {
+        let mut count = 0u64;
+        let mut query = QueryVersions {
+            header: Header::of(QUERY_VERSIONS),
+            create_kind: CREATE_UPSCALE,
+            device: std::ptr::null_mut(),
+            count: &mut count,
+            ids: std::ptr::null_mut(),
+            names: std::ptr::null_mut(),
+        };
+        query.header.next = &mut backend.header;
+        if unsafe { (self.query)(std::ptr::null_mut(), &mut query.header) } != RETURN_OK || count == 0 {
+            return Vec::new();
+        }
+        let (mut ids, mut names) = (vec![0u64; count as usize], vec![std::ptr::null(); count as usize]);
+        (query.ids, query.names) = (ids.as_mut_ptr(), names.as_mut_ptr());
+        if unsafe { (self.query)(std::ptr::null_mut(), &mut query.header) } != RETURN_OK {
+            return Vec::new();
+        }
+        let name = |n: *const std::ffi::c_char| if n.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(n) }.to_string_lossy().into_owned() };
+        let versions: Vec<(u64, String)> = ids.into_iter().zip(names.into_iter().map(name)).take(count as usize).collect();
+        eprintln!("[render] FSR: FidelityFX has {}", versions.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "));
+        versions
     }
 
     /// Records the upscaling of one picture into `cmd`. The inputs are in

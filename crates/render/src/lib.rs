@@ -12,8 +12,10 @@ mod hd;
 mod hold;
 pub mod hdr;
 mod interpolate;
+mod moved;
 mod overlay;
 mod painter;
+mod pairer;
 #[cfg(windows)]
 mod placement;
 pub mod prompts;

@@ -69,13 +69,14 @@ pub struct Blocks {
     /// mean nothing): bit 0, they are wanted; bits 1-3, what the draw writes of them (see
     /// `motion_out` in the renderer's shader). Then where the draw's matrices and transform
     /// registers as they were in the picture shown before start in [`Frame::consts`] (and the
-    /// words that follow it); this picture's shift of a part of a pixel, across and down, in
-    /// render-target pixels; and half the viewport's width and height in them (`f32` bits).
+    /// words that follow it); where this picture's shift of a part of a pixel starts there,
+    /// across and down, in render-target pixels (`f32` bits; not here, as it is another for each
+    /// picture, and the draws' words are kept for several); and half the viewport's width and
+    /// height in them (`f32` bits).
     pub motion: u32,
     pub prev_matrices: u32,
     pub prev_xf_regs: u32,
-    pub jitter_x: u32,
-    pub jitter_y: u32,
+    pub jitter: u32,
     pub view_x: u32,
     pub view_y: u32,
 }
@@ -443,6 +444,10 @@ pub struct Frame {
     /// another (`Some(None)`: none from this frame on). Every texture decided with the one
     /// before is in `evictions`; the renderer reads copies from this pack from this frame on.
     pub texture_pack: Option<Option<std::sync::Arc<sb4_hd::community::Pack>>>,
+    /// Pixels of the picture the game reads as it is drawn, in the order of the commands, and
+    /// where the renderer hands them back (see [`crate::peek`]).
+    pub peeks: Vec<crate::peek::Peek>,
+    pub peek_answers: Option<std::sync::Arc<crate::peek::Answers>>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -465,6 +470,8 @@ impl Drop for Frame {
                 evictions: std::mem::take(&mut self.evictions),
                 geometry_uploads: std::mem::take(&mut self.geometry_uploads),
                 geometry_evictions: std::mem::take(&mut self.geometry_evictions),
+                peeks: std::mem::take(&mut self.peeks),
+                peek_answers: None,
                 number: 0,
                 picture: 0,
                 due: None,
@@ -504,6 +511,7 @@ impl FramePool {
         frame.evictions.clear();
         frame.geometry_uploads.clear();
         frame.geometry_evictions.clear();
+        frame.peeks.clear();
         let mut spent = self.spent.lock().unwrap();
         if spent.len() < POOLED_FRAMES {
             spent.push(frame);
