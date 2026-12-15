@@ -599,6 +599,61 @@ waits.
 - Pictures: with each upscaler, dumped every 600 frames through the title, the intro and into
   the level, all four look right. DLSS in the level is held by the card in both builds.
 
+### Fourth pass (15 December 2026)
+
+The question this time: which upscalers cost speed instead of gaining it. Measured on a Radeon RX
+7900 XT with its player's settings: the picture 3424×1346, 4× MSAA without an upscaler, 16×
+anisotropic filtering, the HD pack, uncapped, interpolation on, HDR off. The seconds counted are those in
+which no other copy of the game ran on the PC, two rounds of 17 for each number, taken in turns.
+
+Before → after, average frame rate (the slowest 1% in brackets):
+
+| Upscaler | Hub | Honeyhop Galaxy | Tall Trunk Galaxy |
+|---|---|---|---|
+| None | 777 → 797 (323 → 310) | 750 → 785 (236 → 257) | 621 → 648 (249 → 251) |
+| FSR, Quality | 175 → 1187 (82 → 372) | 169 → 1207 (82 → 320) | 169 → 1082 (81 → 337) |
+| FSR, Performance | 190 → 1422 (90 → 415) | 190 → 1447 (89 → 350) | 190 → 1379 (91 → 397) |
+| XeSS, Quality | not upscaling → 951 (303) | not upscaling → 956 (262) | not upscaling → 873 (270) |
+| XeSS, Performance | 467 → 1102 (274 → 318) | 460 → 1123 (215 → 281) | 451 → 1081 (243 → 303) |
+
+XeSS at Quality refused the picture's size before, and the small picture was shown stretched (about
+1050 a second). What was wrong with each upscaler, and what was done, is under *Upscalers, motion
+vectors and Reflex*: FSR ran as FSR 4, XeSS was asked for a size a pixel short, and both make one
+and a half pictures for each refresh of the screen now, with the last of them moved for those between.
+
+After, in Honeyhop Galaxy, one round: FSR at Native 804, Balanced 1245, Ultra Performance 1627; XeSS
+at Native 707, Balanced 1046, Ultra Performance 1221. With HDR: none 500 → 534, FSR at Quality
+152 → 980, XeSS at Quality 782. XeSS at Native is the one mode slower than no upscaler (by a
+tenth): it draws as many pixels and adds its own work, as anti-aliasing. DLSS was not run: no card here has it.
+
+- **Pictures between two game frames are recorded once** (`SceneKey`, `KeptScene` in `renderer.rs`).
+  Ten or more pictures are drawn between two of the game's frames by the same commands; only the
+  words of the blocks put between the frames are others. Recording them took the render thread
+  0.65 ms a picture, more than all else it does, and with an upscaler that was what held the frame
+  rate. The commands up to where the picture is shown have a command buffer of their own, which is
+  handed over again for the next picture drawn alike: the same game frame, blocks, buffers, and
+  `epoch`, which moves on with whatever else the commands are made from (pipelines, the render
+  target, settings, textures put in place of others). What differs from picture to picture belongs
+  in the words, not in push constants (the jitter went there), and what recording leaves behind
+  on the renderer has to be in `KeptScene`. The pictures are the same to the byte without an
+  upscaler (24 of 24 dumped), and the same on average with FSR. `SB4_KEEP_SCENES=0` records each
+  picture; `=dumps` keeps them for dumped frames too, to compare the two.
+- **A new game frame's draws are matched with the last one's on a thread of its own**
+  (`pairer.rs`), while the frame waits for its turn: it comes 4 ms before it as a rule, and 95% come
+  2 ms before. The matching takes 1 to 2 ms, which came between two pictures.
+- **A picture waits for its place with the card before it chooses the moment it shows**
+  (`Renderer::wait_for_place`), not after: with the recording gone the render thread ran further
+  ahead of the card, and pictures were as old as the queue was long. Without these two the
+  slowest 1% without an upscaler had gone from 233 to 219 (Honeyhop) and from 322 to 280 (hub).
+- Tried and left alone: a third frame in flight, 2 to 6% faster, for a picture more of delay.
+
+**Every mission was visited** for this pass, all 250 of the galaxies' and the eight world maps, with
+the player put at up to twelve places of each (`--stage`, `--place`), and the pictures looked
+through for faults; what looked wrong was drawn by Dolphin from a recording of the same frame
+(`SB4_RECORD`). All of those were the game's own (the magenta Mario of Starshine Beach, the dark box in
+HomeCenter, the triangles in Flipsville's sky) but one: the sun's glare shining through planets (see
+*Framebuffer reads by the CPU*). That one also had the pointer pick up Star Bits through the ground.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
