@@ -1034,6 +1034,8 @@ pub struct Renderer {
     /// [`Renderer::allow_between`]); and the last one shown was upscaled, or there is no upscaler.
     between_allowed: bool,
     upscaled_last: bool,
+    /// How long [`Renderer::wait_for_place`] waited for the next picture, for what measures it.
+    waited_for_place: Duration,
     /// Where this picture's jitter is among the words of the frame slot's buffer (two of them,
     /// then two zeros for what is not shifted).
     jitter_at: u32,
@@ -1903,6 +1905,7 @@ impl Renderer {
             upscale_now: UpscaleNow::default(),
             between_allowed: false,
             upscaled_last: true,
+            waited_for_place: Duration::ZERO,
             jitter_at: 0,
             epoch: 0,
             window: size,
@@ -2982,6 +2985,18 @@ impl Renderer {
         self.between_allowed = true;
     }
 
+    /// Waits until the graphics card is done with the picture whose place the next one takes, as
+    /// drawing it begins with. For whoever chooses the moment it shows: chosen after this, that
+    /// is as late as it can be, and as far from the one before as the card is.
+    pub fn wait_for_place(&mut self) {
+        let waiting = Instant::now();
+        self.turn_to(Stage::Card);
+        // (What goes wrong here does again as the picture is drawn, and is told then.)
+        let _ = unsafe { self.gpu.device.wait_for_fences(&[self.frames[self.current].fence], true, u64::MAX) };
+        self.turn_to(Stage::Waiting);
+        self.waited_for_place += waiting.elapsed();
+    }
+
     /// An upscaler waits for the window to keep its size (see `Upscale::settled`): the picture is to
     /// be drawn again, also where nothing in it has changed.
     pub fn upscaler_waits(&self) -> bool {
@@ -3069,7 +3084,10 @@ impl Renderer {
     }
 
     fn render_pass_now(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool, pass: Pass) -> Result<()> {
+        // (For the frame log, the picture begins with the wait for its place.)
+        let waited_before = std::mem::take(&mut self.waited_for_place);
         let entered = Instant::now();
+        let entered = entered.checked_sub(waited_before).unwrap_or(entered);
         let game = matches!(pass, Pass::Game);
         // Not while an eye's render target stands in for the game's.
         if self.recreate && game && self.no_display.is_none_or(|(_, tried)| tried.elapsed() >= DISPLAY_RETRY) {
@@ -3109,8 +3127,8 @@ impl Renderer {
         }
         // What the overlay measures: this call's time, less what it spends waiting.
         let measuring = self.overlay.measuring();
-        let started = measuring.then(Instant::now);
-        let mut waited = Duration::ZERO;
+        let started = measuring.then(|| Instant::now().checked_sub(waited_before).unwrap_or(entered));
+        let mut waited = waited_before;
         // `SB4_TEX_LOG`: when the frame was at each step, for a slow frame's log line.
         let mut marks: Option<Vec<(&'static str, Instant)>> = tex_log().then(|| vec![("start", entered)]);
         let mut mark = |at: &'static str| {
@@ -3892,7 +3910,7 @@ impl Renderer {
         if self.log.is_some() {
             let memory = self.log.as_ref().is_some_and(FrameLog::sample_due).then(|| self.memory());
             let log = self.log.as_mut().unwrap();
-            let row = log.drawn(entered, fence_wait + drained, presented_in, frame.number, blocks.is_some(), target.is_some());
+            let row = log.drawn(entered, waited_before + fence_wait + drained, presented_in, frame.number, blocks.is_some(), target.is_some());
             if queries != vk::QueryPool::null() {
                 self.query_rows[f] = Some(row);
             }
