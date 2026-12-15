@@ -623,7 +623,9 @@ and a half pictures for each refresh of the screen now, with the last of them mo
 
 After, in Honeyhop Galaxy, one round: FSR at Native 804, Balanced 1245, Ultra Performance 1627; XeSS
 at Native 707, Balanced 1046, Ultra Performance 1221. With HDR: none 500 → 534, FSR at Quality
-152 → 980, XeSS at Quality 782. XeSS at Native is the one mode slower than no upscaler (by a
+152 → 980, XeSS at Quality 782. (That was with HDR as it was then. With the interface kept apart from
+the world, see *HDR*, in play in the same galaxy: none 446 → 478, FSR at Quality 858, XeSS at Quality
+701; two runs each.) XeSS at Native is the one mode slower than no upscaler (by a
 tenth): it draws as many pixels and adds its own work, as anti-aliasing. DLSS was not run: no card here has it.
 
 - **Pictures between two game frames are recorded once** (`SceneKey`, `KeptScene` in `renderer.rs`).
