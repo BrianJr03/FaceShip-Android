@@ -738,10 +738,33 @@ its light are what cost.
   below none: it is set to none when drawing fails, while a frame may still be on its way, and a
   count wrapped round would have held every video field for the gate's second.
 - **Watching for a hang**: a stop that no guest thread answers names what the drawing thread
-  was doing and for how long (`watch::drawing_now`). An early boot hang (the guest blocked in host
-  code at 0x804be108, 13 to 85 frames in) was seen with and without these changes and with the
-  build from before them, under the validation layer with path tracing; not seen again in six
-  later runs.
+  was doing, for how long, and how many of the game's frames were in its queue
+  (`watch::drawing_now`).
+- **The boot hang** (the game stood still 10 to 85 frames in, the guest in its frame hand-over
+  from the store at 0x804be108, the drawing thread waiting for a frame; Windows then closed the
+  game as hung): `App::draw_pending` takes the game's frames from the queue, after the one held
+  for its turn, until 50 ms have gone (`MESSAGES_EVERY`), and left the rest to their own
+  `WM_FRAMES` messages. A call could use a frame's message up and take no frame (it drew the
+  held one first and ran out of time, or held the next again); with two left, as many as the
+  queue takes, the game waited for room and posted no other message, nothing was held, and the
+  window thread waited for messages for good. A drawing thread slow at the start does it: path
+  tracing with the driver's shader cache cold (a new build, or a new program name; a pipeline
+  compiled on the drawing thread took half a second), or the validation layer. With
+  `bench/run.sh` and a program name the driver had not seen, it stopped 3 times in 3 before
+  and 0 in 2 after. Now a call that runs out of time with frames left posts another message,
+  and the window's loop never waits for messages while a frame is in the queue.
+- **The pointer trailing the hand with path tracing** (a player: slow and stuttering at a low
+  frame rate): with the card at its limit (17.2 ms a picture, the game at 57 frames a second),
+  the field gate let the game run two frames ahead, and a game frame waited 32 ms in the queue:
+  52 ms from the game reading the pointer to its picture shown, against 8 without path tracing.
+  The game's next field is now held while one frame waits (`GATE_AT` in `crates/render/src/lib.rs`;
+  `SB4_FIELD_GATE=2` holds it at two as before, to compare): 35 ms, at the same 57.5 frames a
+  second (two runs of each, alternated, the pointer circling: `bench/latency.py`, from the
+  game thread's hand-over log). Without path tracing nothing changed (60 frames a second, 8 ms).
+  Frame dumps of the pointer jumping across the screen show it there three game frames later,
+  with Ray Reconstruction and without: the denoiser does not smear it. What is left is the
+  frame rate itself: with three pictures not fitting in a game frame, none are drawn between
+  them (`Pace::keep_up`), so the screen shows the game's 57 a second.
 
 ## Graphics API
 

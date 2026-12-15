@@ -31,7 +31,7 @@ use sb4_look::settings::Tab;
 use sb4_settings::{DisplaySettings, Settings, SettingsError, WindowMode};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
@@ -1174,6 +1174,13 @@ pub(crate) fn waiting() -> usize {
     WAITING.load(Ordering::Relaxed)
 }
 
+/// The game is shown in a headset, whose frames take the game's (see `crate::frames_full`).
+static IN_HEADSET: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn in_headset() -> bool {
+    IN_HEADSET.load(Ordering::Relaxed)
+}
+
 /// A frame counted in [`WAITING`] was taken (or never went): one fewer, never below none (the
 /// count is set to none when drawing fails, while a frame may still be on its way).
 fn took_one() {
@@ -1219,9 +1226,17 @@ impl App {
             }
         }
         loop {
-            // Those left wait for their own messages (each game frame posts one), after the
-            // window's others (see `MESSAGES_EVERY`).
+            // Those left wait for a message of their own, after the window's others (see
+            // `MESSAGES_EVERY`). Each game frame posts one, but a call may use a frame's message
+            // up and take no frame (it drew the one held for its turn first, and ran out of
+            // time, or held the next again): with as many left as the queue takes, the game,
+            // waiting for room, posted no other, and nothing drew them; the game stood still
+            // for good, its frames waiting (seen at a level's start with path tracing and the
+            // driver's shader cache cold, a pipeline taking half a second).
             if began.elapsed() >= MESSAGES_EVERY {
+                if waiting() > 0 {
+                    unsafe { PostMessageW(self.hwnd, WM_FRAMES, 0, 0) };
+                }
                 break;
             }
             let (frame, start, received) = match self.pace.held.take() {
@@ -2395,6 +2410,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             _ => None,
         };
         let in_vr = vr.is_some();
+        IN_HEADSET.store(in_vr, Ordering::Relaxed);
         if in_vr {
             // The game keeps its own 16:9 in the headset (native ultrawide is off), and the
             // window, which only mirrors it, must not hold the headset's frames up waiting for
@@ -2533,6 +2549,11 @@ impl Display {
                 continue;
             }
             match wait {
+                // Frames waiting with no message to draw them by (see `App::draw_pending`):
+                // never waited for.
+                None if waiting() > 0 => unsafe {
+                    PostMessageW(self.hwnd, WM_FRAMES, 0, 0);
+                },
                 // Nothing to draw until the game's next frame, which comes as a message.
                 None => unsafe {
                     WaitMessage();

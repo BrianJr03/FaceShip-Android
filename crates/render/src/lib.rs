@@ -139,14 +139,34 @@ impl std::fmt::Debug for MenuHostRef {
     }
 }
 
-/// Frames the game may run ahead of the screen before it waits.
+/// Frames the game may run ahead of the screen before it waits as it hands one over.
 const QUEUE: usize = 2;
 
-/// Whether the renderer has as many of the game's frames waiting as it takes: the game is to wait
-/// for it before it makes another (see `sb4_hw::set_field_gate`).
+/// Frames waiting for the renderer at which the game's next video field is held back (see
+/// [`frames_full`]).
+const GATE_AT: usize = 1;
+
+/// Whether the renderer has a frame of the game's waiting still: the game is to wait for it to be
+/// taken before it begins another (see `sb4_hw::set_field_gate`), and so reads its input as late
+/// as it can. Held at two, as the queue takes, the game ran two frames ahead of a renderer that
+/// could not keep up (path tracing at 5120x2160 on an RTX 5090, 17 ms a picture), and what the
+/// player did came on screen 52 ms later, 32 of them in the queue: the pointer trailed the hand.
+/// The renderer is not kept waiting for it: the game makes its next frame (3.5 ms there) while
+/// the one taken is drawn. In a headset the game's frames are taken once a frame of the
+/// headset's, up to 14 ms after they come at 72 Hz: two may wait there, or the game would slow.
 #[cfg(windows)]
 pub fn frames_full() -> bool {
-    window::waiting() >= QUEUE
+    window::waiting() >= if window::in_headset() { QUEUE } else { gate_at() }
+}
+
+/// [`GATE_AT`], or 1 or 2 as `SB4_FIELD_GATE` says (development aid, to compare; any other
+/// number is the default).
+#[cfg(windows)]
+fn gate_at() -> usize {
+    static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        std::env::var("SB4_FIELD_GATE").ok().and_then(|v| v.trim().parse().ok()).filter(|n| (1..=QUEUE).contains(n)).unwrap_or(GATE_AT)
+    })
 }
 #[cfg(not(windows))]
 pub fn frames_full() -> bool {

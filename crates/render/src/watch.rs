@@ -99,7 +99,18 @@ pub fn drawing_now() -> String {
         return "the drawing thread has not begun".into();
     };
     let since = Duration::from_millis(SINCE.load(Ordering::Relaxed));
-    format!("the drawing thread has been {} for {:.2} s", stage.words(), start().elapsed().saturating_sub(since).as_secs_f64())
+    let took = start().elapsed().saturating_sub(since).as_secs_f64();
+    // The game's frames handed over and not yet taken: with the drawing thread waiting, they say
+    // whether it waits for the game or the game for it.
+    #[cfg(windows)]
+    let queued = match crate::window::waiting() {
+        0 => String::new(),
+        1 => ", with 1 of the game's frames in its queue".to_string(),
+        n => format!(", with {n} of the game's frames in its queue"),
+    };
+    #[cfg(not(windows))]
+    let queued = String::new();
+    format!("the drawing thread has been {} for {took:.2} s{queued}", stage.words())
 }
 
 thread_local! {

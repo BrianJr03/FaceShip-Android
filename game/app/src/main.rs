@@ -1453,7 +1453,7 @@ fn main() -> ExitCode {
                     sink(frame)
                 }));
                 // (`SB4_FIELD_GATE=off`: development aid, the frames waited for as they are handed
-                // over instead.)
+                // over instead; `=2`, the field held only while two wait, as it was.)
                 if std::env::var_os("SB4_FIELD_GATE").is_none_or(|v| v != "off") {
                     sb4_hw::set_field_gate(sb4_render::frames_full);
                 }
