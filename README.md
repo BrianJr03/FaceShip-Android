@@ -112,7 +112,8 @@ on its own, set your controls, and press Play. The game can also be started on i
 
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures
-come before the HD pack's copies. To make one, turn on Dump textures there (the game then writes
+come before the HD pack's copies; a texture it has no picture for, or whose file cannot be read,
+keeps the HD pack's copy (or the game's own). To make one, turn on Dump textures there (the game then writes
 each texture it shows to `texture-dump` beside the settings file), or write them all at once with
 `sb4-hd-pack export <game-folder> <out-folder>`; [PLAN.md](PLAN.md), "Texture packs and texture
 dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the

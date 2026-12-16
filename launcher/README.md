@@ -218,25 +218,38 @@ printing each step (`--settings <file>` names the settings). `--page updates --u
 The game keeps its save in the console's internal storage as the port has it: `game/nand` in a
 checkout, else `nand` beside the game program, file
 `title/00010000/53423445/data/GameData.bin` (12,448 bytes, as on a Wii or in Dolphin) with
-`banner.bin` beside it, which the game will not take a save without. The Game Files screen shows
+`banner.bin` beside it, which the game will not take a save without (a save put there by hand
+without one gets a plain one when the game starts, and the real one at its next save). The Game Files screen shows
 that save in its "Save data" part: where it is, when it was last written, and for each of the
 three files "empty" or the stars and the date of its last save, as the game's own file select
 shows them. All of it is in `src/saves.rs`, which says how the file is laid out and checked.
 
-- **Import Save** lists Dolphin's save (found in `%APPDATA%\Dolphin Emulator` or
-  `Documents\Dolphin Emulator`, with its date and stars) and offers a file or a folder to
-  choose. A file is checked before anything is replaced: size, header, check number and the layout
-  of its blocks, and from the folder it was found in, which region's game it is from. A Wii's own
-  `data.bin` is locked with the console's keys: it is recognised, and the message says to import
-  it into Dolphin first and choose the `GameData.bin` Dolphin keeps. A save that passes is shown
-  beside the one now in place and "Replace your save?" is asked, starting on "Keep mine"; a
-  European or Japanese save says it may not work. The save that was there is always copied to a
-  dated backup first. If there was no save, the folders the game expects are made, with the
-  `banner.bin` found beside the imported save, or made from the game's own files (its title lines
-  from the system messages, the banner picture and the icon of the save).
+- **Import Save** lists Dolphin's save (found in the folder Dolphin's registry entry or its
+  `Config/Dolphin.ini` (`NANDRootPath`) name, in the system's Documents folder wherever it has been
+  moved to (OneDrive does), in `%APPDATA%\Dolphin Emulator` or in the usual folders on Linux and macOS,
+  with its date and stars) and offers a file or a folder to choose. A file is checked before
+  anything is replaced: size, header, check number and the layout of its blocks, and from the
+  folder it was found in, which region's game it is from. What may be chosen: the `GameData.bin`
+  of Dolphin's storage or of a Wii's, a copy of it under any name, or a folder with it somewhere
+  below: Dolphin's user folder, its `Wii` folder, a portable Dolphin's own folder (with `User`
+  inside), the folder of the title, `data`. Another thing is said to be what it is and left alone
+  (a `banner.bin`, a `SYSCONF`, a zip, a save that is cut short, empty, damaged or another game's),
+  and a file that another program has open (Dolphin does while it plays) says so. A Wii's own
+  `data.bin` (from `private/wii/title/SB4E` on its SD card, or exported by Dolphin) is locked with
+  the console's keys, which the project does not carry: it is recognised (by the `Bk` header after
+  its first 0xF0C0 bytes), also in the card's folders, and the message says to import it into Dolphin
+  first (Tools, Import Wii Save) and choose the `GameData.bin` Dolphin keeps. A save that passes is
+  shown beside the one now in place and "Replace your save?" is asked, starting on "Keep mine"; a
+  European, Japanese or Korean save (from the folder it is in, 53423450, 5342344A, 5342344B)
+  says it may not work: its file is read the same way, but it has not been tried in this game. The save that was there is always copied to a
+  dated backup first, a file marked read-only included. If there was no save, the folders the
+  game expects are made, with the `banner.bin` found beside the imported save, or made from the
+  game's own files (its title lines from the system messages, the banner picture and the icon of
+  the save).
 - **Save Options** has Back Up Save (a copy by hand in `saves` beside the settings file),
   Restore a Backup (newest first, with date, kind and stars; the present save is backed up
-  first), Export Save (a copy where you choose), Open Save Folder and Delete Save (asks, says
+  first), Export Save (a copy where you choose; named `GameData.bin` it takes the picture file along, so
+  that the two can be put in a Dolphin's storage together), Open Save Folder and Delete Save (asks, says
   what is lost, and keeps a backup all the same). The launcher keeps its own backups, made
   before it changes the save, to the last 10; backups made by hand are never removed. The game
   adds its own to the same folder ("before playing": the save as it was before a play

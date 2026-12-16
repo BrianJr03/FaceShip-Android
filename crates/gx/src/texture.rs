@@ -1125,11 +1125,15 @@ mod tests {
         assert_eq!(up.len(), count);
         cache.resolve(key(0x2000), &built, &[], Copies::Players, 1, &mut up, &mut ev);
         assert_eq!(up.last().unwrap().hd, None);
-        // A texture sampled with a mipmap filter has another name: the pack's picture is not
-        // for it, and it keeps the built pack's copy.
+        // A texture sampled with a mipmap filter has another name. The pack has a picture for the
+        // name without, and the texture is shown with it all the same: it would otherwise be
+        // the player's picture in one model and the built pack's copy in another. A texture
+        // the pack has no picture for under either name keeps the built pack's copy.
         let mipmapped = TextureKey { mipmapped: true, ..key(0x5000) };
         cache.resolve(mipmapped, &both, &[], Copies::All, 1, &mut up, &mut ev);
-        assert_eq!(up.last().unwrap().hd, Some(HdCopy::Built(content(&both))));
+        assert_eq!(up.last().unwrap().hd, Some(HdCopy::Community { file: file_of(&both), content: Some(content(&both)), fall_back: true }));
+        cache.resolve(TextureKey { mipmapped: true, ..key(0x6000) }, &built, &[], Copies::All, 1, &mut up, &mut ev);
+        assert_eq!(up.last().unwrap().hd, Some(HdCopy::Built(content(&built))));
         // Without the built pack the player's is used all the same, and nothing else changes.
         let mut cache = TextureCache::default();
         cache.set_community_pack(Some(pack.clone()));

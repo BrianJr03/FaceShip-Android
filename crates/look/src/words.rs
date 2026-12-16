@@ -749,6 +749,28 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("This is the save's picture file (banner.bin), not the save.", "C'est le fichier d'image de la sauvegarde (banner.bin), pas la sauvegarde.", "Es el archivo de imagen de la partida (banner.bin), no la partida."),
     ("The save itself is called {SAVE_FILE}.", "La sauvegarde elle-même s'appelle {SAVE_FILE}.", "La partida en sí se llama {SAVE_FILE}."),
+    (
+        "This is a zip file, which the launcher does not open.",
+        "C'est un fichier zip, que le lanceur n'ouvre pas.",
+        "Es un archivo zip, que el lanzador no abre.",
+    ),
+    (
+        "Take {SAVE_FILE} out of it first, then choose that file.",
+        "Sortez-en d'abord {SAVE_FILE}, puis choisissez ce fichier.",
+        "Saca primero {SAVE_FILE} de él y elige después ese archivo.",
+    ),
+    (
+        "This is the console's settings file (SYSCONF), not the save.",
+        "C'est le fichier de réglages de la console (SYSCONF), pas la sauvegarde.",
+        "Es el archivo de ajustes de la consola (SYSCONF), no la partida.",
+    ),
+    ("This is a zip file", "C'est un fichier zip", "Es un archivo zip"),
+    ("This is the console's settings file, not the save", "C'est le fichier de réglages de la console, pas la sauvegarde", "Es el archivo de ajustes de la consola, no la partida"),
+    (
+        "Another program has the file open (Dolphin does while it plays a game). Close it there, then try again.",
+        "Un autre programme a ouvert le fichier (Dolphin le fait pendant une partie). Fermez-le là, puis réessayez.",
+        "Otro programa tiene abierto el archivo (Dolphin lo hace mientras juega). Ciérralo allí e inténtalo de nuevo.",
+    ),
     ("The file is only {n} bytes long; a save is {size} bytes.", "Le fichier ne fait que {n} octets ; une sauvegarde en fait {size}.", "El archivo solo tiene {n} bytes; una partida tiene {size}."),
     ("It was cut short or damaged.", "Il a été tronqué ou endommagé.", "Está incompleto o dañado."),
     ("The file is {n} bytes long; a save is {size} bytes.", "Le fichier fait {n} octets ; une sauvegarde en fait {size}.", "El archivo tiene {n} bytes; una partida tiene {size}."),

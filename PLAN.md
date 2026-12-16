@@ -2071,6 +2071,12 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   Sixteen lower-case hex digits each; the format is the console's number in decimal. A pack
   may put `$` for the palette hash (any palette) or for the texture hash (any texture with that
   palette); a file is looked for by the exact name first, then those two, as Dolphin does.
+  Then, which Dolphin does not do, the same two as the other way of sampling would name the
+  texture (`_m` taken off or put on: one texture is drawn both ways by different models, and a
+  pack made by hand holds one picture of it, which would otherwise show in some places and the
+  built pack's copy or the original in others), and last the wildcard for any texture of the
+  size (not carried over to the other name: too broad). Capitals in a file's name make no
+  difference (a pack made on Windows may have its hashes in capitals).
 - **A pack** (`crates/hd/src/community.rs`) is a folder with any folders inside it: every
   `tex1_*.png` and `tex1_*.dds` is a texture's picture, of any size. Where two files have one
   name the first by path is used. PNG of any kind (palette, grey, 16-bit) is read as RGBA8.
@@ -2209,6 +2215,29 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   built pack on and off: the pictures show, the rest keeps the built pack's copies or the
   originals, the grass keeps its own, and the walls show the same level's colour whether the
   pack's picture is 1x, 2x or 4x.
+- **Overlaps with the built pack, checked in the game on 16 Dec** (Starship Mario's hub, frame
+  3100 at 1280x720, MSAA 4, HD pack on or off; two runs of the same settings gave the same picture
+  to the pixel where nothing moves). A pack made from a dump of the 209 textures in view, one way
+  for each twelfth of them (same size, 2x, 3x, 4x, 8x, 4x wide by 2x tall as PNG; DDS BC1 at 4x and
+  BC3 at 2x with all their levels, BC1 with only two levels; a file of random bytes; a PNG cut in
+  half; the same texture in two folders), each tinted to tell them apart: every picture shows
+  at its own size and tint, none twice or beside the built copy, no seam or flicker seen. A
+  pack with only the random and cut files: the picture is identical to the one without a pack,
+  on every pixel of three frames, i.e. each such texture shows the built pack's copy (the log
+  says "is not used" for each, again when the texture is let go of and drawn again); with the HD
+  pack off the parts that do not move equal the picture without a pack (the original). A wildcard
+  `tex1_32x32_$_1.png` took the one texture of that size and format in view (the Luma's body).
+  Button prompts: a pack holding every texture of the title screen in the intensity formats with
+  a quarter of its alpha made the text faint, and the keyboard and mouse pictures the game paints
+  into the line "Press Space and the mouse" stayed at full strength: the buttons are painted over
+  the player's picture as over the built copy. Switched on from the F2 menu while the game ran
+  (Graphics, Texture pack, 60 s in): the picture after the menu closed had the whole pack, as
+  with it from the start; switched off again 3.5 s later: the one without a pack, as at the
+  start. Names with capitals, and the other way of sampling, are in unit
+  tests. With both packs and `SB4_HD_MEMORY=24` the log said once that the copies had reached
+  24 MiB and the game went on through the run (4,400 pictures, no error). Not tried: a BC7 file of
+  the player's in the game (a built copy's file reads the same in a test), the F2 menu's Read
+  Again with a pack being changed (tried on 15 Dec).
 
 ## Launcher contract
 
@@ -2339,6 +2368,37 @@ refuses a save without `banner.bin` beside it ("the data is corrupted"), so an i
 one when there is none. The save is only ever written whole (beside, flushed, renamed), after
 a dated copy of what it replaces in `saves` beside the settings file; nothing is changed while any
 `sb4-game` runs.
+
+Saves from elsewhere (checked 16 Dec 2026; no Dolphin save was on this machine, so all with
+made-up files of the real layout, and the PC's own save for the game): a save is found as
+`GameData.bin` anywhere below a folder the player picks (Dolphin's user folder, its `Wii`, a
+portable Dolphin's folder with `User` inside, the title's folder, `data`) or as a file of any
+name; the places the launcher offers as Dolphin's are the registry's `UserConfigPath`, the
+system's Documents folder as the system names it (OneDrive moves it), `%APPDATA%`, and each
+one's `NANDRootPath` from `Config/Dolphin.ini`. A console's `data.bin` (a Wii's SD card,
+`private/wii/title/SB4E`, or exported by Dolphin) has 0xF0C0 locked bytes, then a header of its
+length (0x70) and `Bk`, then locked files: the launcher recognised it by those letters at the
+file's start before, which no real one has, and so called a real one "not a save of this game".
+It cannot be opened without the console's keys, which the repository does not hold, so the
+message names the way round it (Dolphin's Import Wii Save). A save marked read-only (a card's or
+an archive's files come so) could be neither replaced nor deleted by the launcher on Windows; the
+mark now comes off first, the old save being backed up before. Another program holding the file
+open is said so, a zip and a `SYSCONF` are said to be what they are, and an export called
+`GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344A and 5342344B are
+read as the North American game's file is; whether the game takes such a save is not known.
+Tried in the game (16 Dec, file select at 640x360, frames 640 to 1100): the PC's save copied
+from a folder laid out as Dolphin's (`Wii/title/00010000/53423445/data`), from a portable
+Dolphin's (`Dolphin-x64/User/Wii/...`), from the European folder's `GameData.bin`, and from a
+file called `odd-name.bin`, each imported with the launcher's own code into a copy of an empty
+storage, shows file 1 with its name, one star and date, as the storage that has the save from the
+start does, and an empty storage shows none; a save cut to 5,000 bytes, or with one byte
+changed, gets the game's own "The file cannot be used because the data is corrupted. Would you
+like to delete the file?", which is what the launcher says of such a file before it is imported.
+A save copied into the storage by hand with no `banner.bin` beside it (what one does with
+Dolphin's folder open) got the same message from the game though it is whole; the game now puts
+a plain picture file of the size it checks beside such a save at its start
+(`hw::nand::stand_in_banner`; one of 0x72A0 bytes holding only `WIBN` was enough in a run), and
+writes the real one at its next save.
 
 **How the game saves, and how that is made safe** (`crates/hw/src/ios/fs.rs`,
 `crates/hw/src/saves.rs`). Seen with file logging (`-v`) on a run that makes a save and saves

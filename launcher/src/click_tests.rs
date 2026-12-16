@@ -1453,9 +1453,10 @@ fn clicking_the_buttons_of_the_question_answers_it() {
 fn a_save_that_cannot_be_used_is_explained_and_nothing_is_replaced() {
     let (mut h, place, dolphin) = saves_harness("save-bad");
     put(&place.save_file(), &made_save(3, 1767));
-    // A Wii's locked data.bin.
-    let mut locked = vec![0, 0, 0xF0, 0xC0, b'B', b'k', 0, 1];
-    locked.extend(vec![7u8; 5000]);
+    // A Wii's locked data.bin: 0xF0C0 locked bytes, then the "Bk" header and the locked files.
+    let mut locked = vec![7u8; 0xF0C0];
+    locked.extend([0, 0, 0, 0x70, b'B', b'k', 0, 1]);
+    locked.extend(vec![9u8; 5000]);
     let file = h.game.join("data.bin");
     put(&file, &locked);
     h.state.import_from(&file);
