@@ -1663,7 +1663,7 @@ With no upscaler the default picture is drawn as before.
     device's queues. Tried at 1280x720 with the layer, the quality changed twice in the game
     (753x318, then 640x270 drawn): 6,653 shown, 4,538 drawn, only AMD's three messages above.
   - **The interface stays still in a generated picture** (16 Dec): where the game's interface is
-    drawn over the upscaled picture (see *The interface over an upscaled picture*), or the dev
+    drawn over the upscaled picture (see *The interface over the upscaled picture*), or the dev
     overlay is on, the picture as it is before that is drawn as the window's image is (the present
     pass, or the copy) into an image of its own (`Renderer::hudless_for`), and FSR is given it
     (`hudless_color`): what differs from it on the window is the interface, and is shown as it is.
