@@ -3279,8 +3279,8 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   game has made is not thrown away to keep the delay short: where the device was away (its
   thread not run for a while, the stream lost and opened again) the sound made meanwhile waits
   in the queue, up to a second of it, and is caught up with afterwards (stretches of silence
-  in it are cut out first, then it is played up to an eighth faster until the delay is
-  normal again). Before, a backlog of more than a quarter of a second was cut down to its
+  in it are cut out first, then it is played up to an eighth faster, 12.6 % with the queue's own lean, for about ten
+  seconds for each second the device was away, until the delay is normal again). Before, a backlog of more than a quarter of a second was cut down to its
   newest 40 ms at once, which took the start off a sound that began while the device was away
   (measured under "Sound lost while the device is away" below). The
   launcher's master volume and output device apply (the default device if the named one is
@@ -3365,7 +3365,10 @@ runs each. Before: 6.3, 6.6 and 6.3 s of the game's sound thrown away, and at al
 could be matched against the DSP's own dump the device came back at the content 0.39 s on (all of
 what was made while it was away but the newest 40 ms was gone). After: nothing thrown away (20,000
 to 27,000 frames of silence cut), and at all 41 stalls the device came back at the content where
-the stall began (0.01 to 0.04 s before it), played up to 5 % faster for some seconds. Without a
+the stall began (0.01 to 0.04 s before it), played faster for some seconds (how fast and for how long: below; the match of the device's
+first 100 ms with the dump is a weak one in some stalls, correlation 0.53 to 0.89 where the old
+build's was 0.92 to 1.00, so the exact offsets are good to a few hundredths of a second only,
+the direction is not in doubt). Without a
 stall the device's sound is the game's as before (one run: 0.99 to 1.00 of its energy in each ten seconds,
 no cut). The same on the way into a level (Yoshi Star, 140 s, 19 and 21 stalls): 8.7 s thrown away and
 the device back at the content 0.38 to 0.41 s on before, nothing thrown away and back at the stall's
@@ -3377,7 +3380,15 @@ half second is. The real WASAPI path was not run (every run here is muted), and 
 thread at the audio class's priority a cold-cache run had no wake-up later than 25 ms; what starves
 the real thread on the player's machine at a load (a lock held by a preempted thread, a device
 reset when the display mode changes) is not known. The 17.5 ms of silence put where the game
-queued late (up to ten a minute in a loaded run) are as they were.
+queued late (up to ten a minute in a loaded run) are as they were. What the catch-up costs in
+pitch (test `music_is_caught_up_within_a_pitch_and_a_time_that_are_known`, continuous music with
+the device away from the first second): the pitch goes up to 12.6 % (the eighth and the queue's own
+lean of 0.5 %, 2 semitones) after any stall of 0.3 s or more, and stays more than 2 % up for 3.3 s
+after 0.3 s away, 6.0 s after 0.6 s and 8.8 s after 0.9 s: about ten seconds for each second away.
+It is the price of keeping the start of the sound; a gentler lean would take as much longer. Not
+run: pausing and the star get fanfare with a stalled device, and a cold-cache run with stalls (the
+tap that stood in for the device was removed from the commit); the feeder's rule does not look at
+what the sound is, and the hush for a pause only scales what is played.
 
 Checked against the game's own files: in a dumped run the title music (the stream
 `AudioRes/Stream/SMG2_title_strm.ast`, PCM at 32 kHz) plays in order without skips, at the

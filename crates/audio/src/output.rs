@@ -184,7 +184,8 @@ pub fn fold_rear(front: &[[i16; 2]], rear: &[[i16; 2]]) -> Vec<[i16; 2]> {
 /// Most the playback speed leans to follow the queue.
 const MAX_LEAN: f64 = 0.005;
 /// Most the playback speed leans more, to play out sound that waited while the device was
-/// away: an eighth, two semitones at most, for the few seconds that takes.
+/// away: an eighth (12.6 % when the lean for the queue's own length is added, two semitones),
+/// for about ten seconds for each second the device was away (3 s for 0.3 s, 9 s for 0.9 s).
 const MAX_CATCH_UP: f64 = 0.12;
 /// How much the lean grows for each target's worth of sound waiting beyond [`CATCH_UP_FROM`].
 const CATCH_UP_PER_TARGET: f64 = 0.04;
@@ -1121,6 +1122,30 @@ mod tests {
         let counts = frames_per_block(&heard);
         let frames_of = |n: usize| counts.get(n).copied().unwrap_or(0);
         assert!((834..=842).contains(&frames_of(30)), "{} frames", frames_of(30));
+    }
+
+    #[test]
+    fn music_is_caught_up_within_a_pitch_and_a_time_that_are_known() {
+        // Continuous sound, the device away from the first second for a while: how high the
+        // pitch goes and for how long it is more than 2 % up are what a player hears of a
+        // stall. They are written down in PLAN.md ("Sound lost while the device is away").
+        for (away, longest) in [(0.3, 4.0), (0.6, 7.0), (0.9, 10.0)] {
+            let (heard, _) = play_while_away(0, (1.0, 1.0 + away), 30.0);
+            let counts = frames_per_block(&heard);
+            let last = counts.iter().rposition(|&c| c > 100).unwrap();
+            let (mut worst, mut fast_blocks) = (1.0f64, 0);
+            // (The first blocks and the last ones are cut by the start and the end of the run.)
+            for (n, &c) in counts.iter().enumerate().skip(4).take_while(|&(n, _)| n + 3 <= last) {
+                let pitch = 840.0 / c as f64;
+                worst = worst.max(pitch);
+                if pitch > 1.02 && n > 0 {
+                    fast_blocks += 1;
+                }
+            }
+            let seconds_fast = fast_blocks as f64 * BLOCK as f64 / RATE as f64;
+            assert!(worst > 1.05 && worst < 1.13, "away {away} s: worst pitch x{worst:.3}");
+            assert!(seconds_fast < longest, "away {away} s: more than 2 % up for {seconds_fast:.1} s");
+        }
     }
 
     #[test]
