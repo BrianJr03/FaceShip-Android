@@ -253,6 +253,127 @@ fn mark_interface(seen: &[Seen]) -> Vec<u8> {
     kinds
 }
 
+/// A frame's command as the split of the interface from the picture sees it (see [`split_run`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// A draw of the game's interface that can be drawn after the picture is made: flat, writing
+    /// colour, blended as the interface is, and held against no depth.
+    Interface,
+    /// The same, but held against depth that something drew before, or writing depth for what
+    /// comes after: the interface draws some of its parts, with depth, over a depth the game
+    /// writes anew with a flat draw first (`Fills`).
+    Deep,
+    /// A draw that [`mark_interface`] takes for the interface but that cannot be drawn later.
+    Marked,
+    /// Any other draw, or a clear of colour: it is part of the picture.
+    Picture,
+    /// A copy of the framebuffer, or the game reading it: it takes the picture whole, and so
+    /// would take it without the interface.
+    Takes,
+    /// A draw that writes depth and no colour.
+    Depth,
+    /// A draw that writes depth and no colour, over all of the picture, whatever the depth was.
+    Fills,
+    /// A command that leaves colour and depth as they are, or clears depth.
+    Nothing,
+    /// The picture is shown.
+    Shown,
+}
+
+/// With an upscaler, the interface's draws that are left out of the scene and drawn over the
+/// upscaled picture: the commands from `first` up to the one that shows the picture, `shown`.
+/// Where `deep`, the draws that write depth from `start` on are drawn again with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Split {
+    start: usize,
+    first: usize,
+    shown: usize,
+    deep: bool,
+}
+
+/// Whether the first picture shown has its interface left out of the scene, and which draws that
+/// is. That is when the interface is a run of draws that ends where the picture is shown (draws of
+/// depth alone and clears of it may be among them), with nothing marked as the interface before
+/// it, and nothing after its first draw takes the framebuffer: a copy of it (the pixels the game
+/// asked for before a command, `peeks`, are such a read) would be of a picture without its
+/// interface. Draws held against depth need the run to write all of it first. `plain`: the
+/// display copy leaves the picture as it is, so that the interface goes over it afterwards just
+/// the same.
+fn split_run(parts: &[Part], peeks: &[usize], plain: bool) -> Option<Split> {
+    let shown = parts.iter().position(|&p| p == Part::Shown)?;
+    let (mut start, mut first) = (None, None);
+    for (i, &part) in parts[..shown].iter().enumerate().rev() {
+        match part {
+            Part::Interface | Part::Deep => (start, first) = (Some(i), Some(i)),
+            Part::Depth | Part::Fills => start = Some(i),
+            Part::Nothing => {}
+            _ => break,
+        }
+    }
+    let (start, first) = start.zip(first).filter(|_| plain)?;
+    // (Nothing marked before the run: it would be drawn with the picture, and marked as its own.)
+    let marked_before = parts[..first].iter().any(|p| matches!(p, Part::Interface | Part::Deep | Part::Marked));
+    let taken_after = parts[first..].contains(&Part::Takes) || peeks.iter().any(|&at| at > first);
+    // The depth each deep draw is held against is one the run wrote before it, over all the picture.
+    let mut filled = false;
+    let mut deep = false;
+    for &part in &parts[start..shown] {
+        match part {
+            Part::Fills => filled = true,
+            Part::Deep if !filled => return None,
+            Part::Deep => deep = true,
+            _ => {}
+        }
+    }
+    (!marked_before && !taken_after).then_some(Split { start, first, shown, deep })
+}
+
+/// Whether a draw of depth alone covers all of the picture `source` and writes the depth of all of
+/// it, passing wherever it is: a quad over the viewport, which is over the picture.
+fn fills_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
+    let s = &draw.state;
+    let [x, y, w, h] = s.viewport.map(f32::from_bits);
+    let covers = |from: f32, size: f32, need: i32| from.min(from + size) <= 0.0 && from.max(from + size) >= need as f32;
+    let cut = s.scissor;
+    let scissor = cut.x <= 0 && cut.y <= 0 && cut.x + cut.width >= source.width && cut.y + cut.height >= source.height;
+    s.depth & 1 != 0 && s.depth >> 1 & 7 == 7 && s.depth >> 4 & 1 != 0 && covers(x, w, source.width) && covers(y, h, source.height) && scissor && pane_share(frame, draw) > 0.999
+}
+
+/// The commands of `frame` as [`split_run`] sees them, `hud` having how each marks as interface.
+fn interface_parts(frame: &Frame, hud: &[u8]) -> Vec<Part> {
+    let source = frame.commands.iter().find_map(|c| if let Command::Present { source, .. } = c { Some(*source) } else { None });
+    let parts = frame.commands.iter().enumerate().map(|(i, command)| match command {
+        Command::Present { .. } => Part::Shown,
+        Command::CopyToTexture(_) | Command::ReadCopy(_) => Part::Takes,
+        Command::Clear(clear) if clear.clear_color || clear.clear_alpha => Part::Picture,
+        Command::Clear(_) => Part::Nothing,
+        Command::Draw(draw) => {
+            let s = &draw.state;
+            let marked = hud.get(i).is_some_and(|&kind| kind != 0);
+            let writes_depth = s.depth & 1 != 0 && s.depth >> 4 & 1 != 0;
+            // Held against no depth: the test is off, or always passes and writes nothing.
+            let free = s.depth & 1 == 0 || (s.depth >> 1 & 7 == 7 && !writes_depth);
+            match () {
+                _ if s.blend >> 3 & 3 == 0 && writes_depth => match source {
+                    Some(source) if fills_picture(frame, draw, source) => Part::Fills,
+                    _ => Part::Depth,
+                },
+                _ if s.blend >> 3 & 3 == 0 => Part::Nothing,
+                _ if marked && s.depth_from_texture => Part::Marked,
+                _ if marked && free => Part::Interface,
+                _ if marked => Part::Deep,
+                _ => Part::Picture,
+            }
+        }
+    });
+    parts.collect()
+}
+
+/// The words the interface's coverage takes for a picture of `extent`.
+fn cover_words(extent: vk::Extent2D) -> u64 {
+    u64::from(cover_stride(extent)) * u64::from(extent.height.div_ceil(2))
+}
+
 /// Timestamp queries a frame writes (see `PerFrame::queries`).
 const QUERIES: u32 = 6;
 
@@ -592,6 +713,9 @@ struct PerFrame {
     /// The game frame's drawing up to where the picture is shown, recorded apart to be handed over
     /// again for the next picture of the same frame, and what it was recorded for.
     scene: vk::CommandBuffer,
+    /// What the interface over the upscaled picture is recorded into, for the scene kept (a
+    /// secondary buffer, executed inside the pass that draws it).
+    ui_scene: vk::CommandBuffer,
     kept: Option<KeptScene>,
     fence: vk::Fence,
     acquired: vk::Semaphore,
@@ -643,6 +767,8 @@ struct SceneKey {
     queries: vk::QueryPool,
     motion: bool,
     lod_bias: u32,
+    /// Which of its draws are left out for the interface to be drawn over the upscaled picture.
+    split: Option<Split>,
 }
 
 /// A recorded scene (see [`PerFrame::scene`]): up to which of the frame's commands it goes, and
@@ -658,6 +784,20 @@ struct KeptScene {
     copied: FastSet<u64>,
     /// HDR: the number its marks of the game's interface were made with (see [`Cover::tag`]).
     cover_tag: u32,
+    /// The interface drawn over the upscaled picture, recorded apart as well (see [`KeptUi`]).
+    ui: Option<KeptUi>,
+}
+
+/// The interface of a kept scene drawn over the upscaled picture (see [`Split`]), recorded apart
+/// into the frame slot's secondary command buffer ([`PerFrame::ui_scene`]) for the pictures that
+/// are drawn alike, as the scene is: what it was recorded for besides the scene's key.
+#[derive(Clone, Copy)]
+struct KeptUi {
+    extent: vk::Extent2D,
+    epoch: u64,
+    /// HDR: the number its marks were made with, and whether it marks (see [`KeptScene::cover_tag`]).
+    cover_tag: u32,
+    marks: bool,
 }
 
 /// Bytes of [`PerFrame::peeked`] a pixel takes: a colour in the render target's format, or a depth.
@@ -1153,6 +1293,9 @@ struct PresentPass {
 #[derive(Clone, Copy)]
 struct Cover {
     rect: vk::Rect2D,
+    /// The words a row of the buffer has for this picture (see [`cover_stride`]): the render
+    /// target's, or the upscaled picture's where the interface was drawn over that.
+    stride: u32,
     buffer: Option<vk::Buffer>,
     all: bool,
     again: bool,
@@ -1160,6 +1303,22 @@ struct Cover {
     /// The number the picture's marks were made with: the renderer's own, but a kept scene's
     /// where it is handed over again (its commands mark as they were recorded).
     tag: u32,
+}
+
+/// What the interface's draws are drawn on while they go over the upscaled picture: its size in
+/// pixels, and how many of them a console pixel is, across and down (what `efb_scale` is for the
+/// render target).
+#[derive(Clone, Copy)]
+struct UiTarget {
+    extent: vk::Extent2D,
+    scale: [f32; 2],
+}
+
+/// `SB4_UI_SPLIT=off`: the interface is drawn into the render target with the scene as it was
+/// (development aid, to compare; read once).
+fn split_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("SB4_UI_SPLIT").as_deref() == Ok("off"))
 }
 
 /// `SB4_HDR_DEBUG=hud`: the game's interface is tinted (read once).
@@ -1520,6 +1679,8 @@ pub struct Renderer {
     /// reading its own; none where there was no room (`cover_failed`).
     cover: Vec<Arena>,
     cover_failed: bool,
+    /// The words each of them has.
+    cover_words: u64,
     /// The number the picture being drawn marks by.
     cover_tag: u32,
     /// Whether anything was marked for this picture.
@@ -1531,6 +1692,11 @@ pub struct Renderer {
     /// The kinds of the last game frame's commands ([`Renderer::hud_kinds`]), by its number:
     /// the pictures drawn between it and the one before are of the same draws.
     hud_kept: (u64, Vec<u8>),
+    /// With an upscaler, where the interface is drawn while it is drawn over the upscaled picture
+    /// (see [`Split`]); none while the picture itself is.
+    ui_target: Option<UiTarget>,
+    /// The depth attachment its pipelines ask for there, as large as the picture shown.
+    ui_depth: Option<Image>,
     readback: HostBuffer,
     /// Development aid, `SB4_DUMP_MOTION`: with dumped frames, the upscaler's motion vectors
     /// and mask beside them, read back here (motion, then mask).
@@ -2189,14 +2355,21 @@ impl Renderer {
             )
         }
         .map_err(vk_err("allocate command buffers"))?;
+        let ui_cmds = unsafe {
+            d.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default().command_pool(pool).level(vk::CommandBufferLevel::SECONDARY).command_buffer_count(FRAMES_IN_FLIGHT as u32),
+            )
+        }
+        .map_err(vk_err("allocate command buffers"))?;
         let mut frames = Vec::new();
-        for (&cmd, &scene) in cmds[..FRAMES_IN_FLIGHT].iter().zip(&cmds[FRAMES_IN_FLIGHT + 1..]) {
+        for ((&cmd, &scene), &ui_scene) in cmds[..FRAMES_IN_FLIGHT].iter().zip(&cmds[FRAMES_IN_FLIGHT + 1..]).zip(&ui_cmds) {
             let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None) }
                 .map_err(vk_err("create fence"))?;
             let acquired = unsafe { d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.map_err(vk_err("create semaphore"))?;
             frames.push(PerFrame {
                 cmd,
                 scene,
+                ui_scene,
                 kept: None,
                 fence,
                 acquired,
@@ -2496,11 +2669,14 @@ impl Renderer {
             white,
             cover: Vec::new(),
             cover_failed: false,
+            cover_words: 0,
             cover_tag: 1,
             cover_dirty: false,
             no_cover,
             hud_now: 0,
             hud_kept: (0, Vec::new()),
+            ui_target: None,
+            ui_depth: None,
             readback: HostBuffer::null(),
             motion_dump: std::env::var_os("SB4_DUMP_MOTION").map(|_| HostBuffer::null()),
             read_targets: FastMap::default(),
@@ -2759,6 +2935,245 @@ impl Renderer {
         hud.iter().zip(&frame.commands).rposition(|(&kind, c)| kind != 0 && matches!(c, Command::Draw(_)))
     }
 
+    /// With an upscaler: whether the game's interface is drawn over the upscaled picture, where
+    /// it can be, instead of into the scene with the world (see [`Split`]). Where the interface
+    /// is drawn with the scene, the upscaler smears it and its jitter makes it shimmer.
+    fn split_wanted(&self) -> bool {
+        self.motion_on && self.upscale.is_some() && self.swapchain.is_some() && !split_off()
+    }
+
+    /// The size of the picture on the window: what an upscaler makes.
+    fn picture_extent(&self) -> Option<vk::Extent2D> {
+        let sc = self.swapchain.as_ref()?;
+        let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
+        let extent = vk::Extent2D { width: (x1 - x0).max(0) as u32, height: (y1 - y0).max(0) as u32 };
+        (extent.width > 0 && extent.height > 0).then_some(extent)
+    }
+
+    /// Whether the first picture `frame` shows has its interface drawn over the upscaled picture
+    /// ([`split_run`]), and which draws that is. `hud` has the frame's interface (see
+    /// [`Self::hud_kinds`]) and `peeks` the pixels the game asked for. The upscaler's picture to
+    /// draw on and the depth the interface's pipelines ask for are made here, for the size of the
+    /// picture shown.
+    fn plan_split(&mut self, f: usize, frame: &Frame, hud: &[u8], show: bool, peeks: &[Peek]) -> Option<Split> {
+        if !show || hud.is_empty() || !self.split_wanted() {
+            return None;
+        }
+        let shown = frame.commands.iter().position(|c| matches!(c, Command::Present { .. }))?;
+        let Command::Present { source, filter, gamma } = &frame.commands[shown] else { return None };
+        let mixed = self.mix_shown_lines && filter.mixes();
+        let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0;
+        // The picture the upscaler is given starts at the render target's corner.
+        if source.x != 0 || source.y != 0 || scaled_rect(*source, self.efb_scale, self.efb_extent()).is_none() {
+            return None;
+        }
+        let extent = self.picture_extent()?;
+        let at: Vec<usize> = peeks.iter().map(|peek| peek.at as usize).collect();
+        let split = split_run(&interface_parts(frame, hud), &at, plain)?;
+        // (The marks of the interface, in a buffer made for the sizes there were: HDR.)
+        if !self.cover.is_empty() && self.cover_words < cover_words(extent) {
+            return None;
+        }
+        self.ui_images(f, extent).then_some(split)
+    }
+
+    /// Makes what the interface is drawn on over an upscaled picture of `extent` where it is
+    /// missing: the upscaler's picture to draw on (once it has made one) and a depth attachment.
+    /// Whether they are there.
+    fn ui_images(&mut self, f: usize, extent: vk::Extent2D) -> bool {
+        if self.ui_depth.as_ref().is_none_or(|d| d.extent != extent) {
+            let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+            match self.gpu.create_image(&mut self.alloc, DEPTH_FORMAT, extent, 1, usage, vk::ImageAspectFlags::DEPTH) {
+                Ok(depth) => self.frames[f].garbage.extend(self.ui_depth.replace(depth)),
+                Err(e) => {
+                    eprintln!("[render] no room for the interface's own depth ({e}): it is drawn with the scene");
+                    return false;
+                }
+            }
+        }
+        let Some(upscale) = &mut self.upscale else { return false };
+        if upscale.output().is_some_and(|o| o.extent == extent) && !upscale.pictures_fit(extent) {
+            let mut garbage = Vec::new();
+            let made = upscale.fit_moved(&self.gpu, &mut self.alloc, &mut garbage);
+            self.frames[f].garbage.extend(garbage);
+            if let Err(e) = made {
+                eprintln!("[render] upscaler: {e}");
+            }
+        }
+        upscale.pictures_fit(extent)
+    }
+
+    /// Draws the interface's draws `split` names, `hud` having their kinds, in the pass that is open;
+    /// with `replay`, with the draws of depth alone among them, for the depth they are held against
+    /// (the pass is not the scene's, where they were drawn).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_run(&mut self, cmd: vk::CommandBuffer, f: usize, frame: &Frame, split: Split, replay: bool, hud: &[u8], blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>, traced: &[Traced], before: Option<&[Blocks]>) -> Result<()> {
+        let mut bound = Bound::default();
+        let from = if replay && split.deep { split.start } else { split.first };
+        for (i, command) in frame.commands.iter().enumerate().take(split.shown).skip(from) {
+            let Command::Draw(draw) = command else { continue };
+            let colour = hud.get(i).is_some_and(|&kind| kind != 0);
+            let s = &draw.state;
+            if !colour && !(s.blend >> 3 & 3 == 0 && s.depth & 1 != 0 && s.depth >> 4 & 1 != 0) {
+                continue;
+            }
+            let draw_blocks = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
+            let was = self.motion_on.then(|| before.and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
+            self.hud_now = hud.get(i).copied().unwrap_or(0);
+            let drawn = self.draw(cmd, f, draw, draw_blocks, was, (&frame.consts, blended), &mut bound, traced.get(i).copied().unwrap_or(Traced::No));
+            self.hud_now = 0;
+            drawn?;
+        }
+        Ok(())
+    }
+
+    /// The interface drawn into the render target after all, where there is no upscaled picture
+    /// to draw it over: the picture is the render target's, ready to be copied from.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_on_efb(&mut self, cmd: vk::CommandBuffer, f: usize, frame: &Frame, split: Split, hud: &[u8], blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>, traced: &[Traced], before: Option<&[Blocks]>) -> Result<()> {
+        let d = self.gpu.device.clone();
+        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        let image = self.efb_color.image;
+        barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, to_src, Self::efb_attachment());
+        self.begin_efb(cmd, false);
+        let drawn = self.draw_run(cmd, f, frame, split, false, hud, blocks, blended, traced, before);
+        unsafe { d.cmd_end_rendering(cmd) };
+        barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
+        drawn
+    }
+
+    /// Draws the interface over `shown`, the picture an upscaler made (ready to be copied from),
+    /// at its size: where a console pixel is as many of the picture's as the picture is wide over
+    /// the console's picture, with no jitter, one sample, and textures as fine as that size
+    /// asks. Onto the upscaler's [`Upscale::moved`], into which a picture the kit made is copied
+    /// first (the kit's own is the one pictures between its are made of); that picture is left
+    /// ready to be copied from, and returned, with the number its marks were made with (HDR).
+    /// With `keep`, the scene is kept and the interface is recorded apart with it, and handed over
+    /// again with it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_over(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        f: usize,
+        shown: vk::Image,
+        source: Rect,
+        split: Split,
+        frame: &Frame,
+        hud: &[u8],
+        blocks: Option<&[Blocks]>,
+        blended: Option<&dyn Blend>,
+        traced: &[Traced],
+        keep: bool,
+    ) -> Result<Option<(vk::Image, vk::Rect2D, u32)>> {
+        let (Some(target), Some(depth)) = (self.upscale.as_ref().and_then(Upscale::moved), self.ui_depth.as_ref()) else { return Ok(None) };
+        let (image, view, extent, depth_image, depth_view) = (target.image, target.view, target.extent, depth.image, depth.view);
+        let d = self.gpu.device.clone();
+        let color = vk::ImageAspectFlags::COLOR;
+        let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        let none = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let attachment = Self::efb_attachment();
+        if shown == image {
+            barrier(&d, cmd, image, color, to_src, attachment);
+        } else {
+            let to_dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+            barrier(&d, cmd, image, color, none, to_dst);
+            let layers = vk::ImageSubresourceLayers::default().aspect_mask(color).layer_count(1);
+            let region = vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+            unsafe { d.cmd_copy_image(cmd, shown, to_src.0, image, to_dst.0, &[region]) };
+            barrier(&d, cmd, image, color, to_dst, attachment);
+        }
+        barrier(&d, cmd, depth_image, vk::ImageAspectFlags::DEPTH, none, Self::depth_attachment());
+        // For a scene that is kept the interface is recorded apart too, and handed over again
+        // with it: recording it takes the render thread longer than all else a picture between
+        // two game frames asks of it (some fifty draws, each with its own textures).
+        let reuse = keep.then(|| self.frames[f].kept.as_ref().and_then(|kept| kept.ui)).flatten().filter(|ui| ui.extent == extent && ui.epoch == self.epoch);
+        if let Some(cover) = self.cover.get(f).filter(|_| reuse.is_some_and(|ui| ui.marks)) {
+            // (It marks by the number it was recorded with: what the picture before left would count.)
+            let shaders = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
+            let transfer = (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+            buffer_barrier(&d, cmd, cover.buffer, shaders, transfer);
+            unsafe { d.cmd_fill_buffer(cmd, cover.buffer, 0, vk::WHOLE_SIZE, 0) };
+            buffer_barrier(&d, cmd, cover.buffer, transfer, shaders);
+        }
+        let colors = [vk::RenderingAttachmentInfo::default()
+            .image_view(view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::LOAD)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        // (Held against no depth, unless the run writes it all first: see `split_run`. The
+        // pipelines ask for the attachment all the same.)
+        let far = vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } };
+        let depths = vk::RenderingAttachmentInfo::default()
+            .image_view(depth_view)
+            .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+            .load_op(if split.deep { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::DONT_CARE })
+            .clear_value(far)
+            .store_op(vk::AttachmentStoreOp::DONT_CARE);
+        let flags = if keep { vk::RenderingFlags::CONTENTS_SECONDARY_COMMAND_BUFFERS } else { vk::RenderingFlags::empty() };
+        let info = vk::RenderingInfo::default()
+            .flags(flags)
+            .render_area(vk::Rect2D { offset: vk::Offset2D::default(), extent })
+            .layer_count(1)
+            .color_attachments(&colors)
+            .depth_attachment(&depths);
+        unsafe { d.cmd_begin_rendering(cmd, &info) };
+        let mut tag = self.cover_tag;
+        let mut result = Ok(());
+        let secondary = self.frames[f].ui_scene;
+        if let Some(ui) = reuse {
+            tag = ui.cover_tag;
+            unsafe { d.cmd_execute_commands(cmd, &[secondary]) };
+        } else {
+            // Into the pass itself, or into the secondary buffer the pass runs.
+            let into = if keep {
+                let formats = [self.color.format()];
+                let mut inherit = vk::CommandBufferInheritanceRenderingInfo::default()
+                    .flags(flags)
+                    .color_attachment_formats(&formats)
+                    .depth_attachment_format(DEPTH_FORMAT)
+                    .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+                let inheritance = vk::CommandBufferInheritanceInfo::default().push_next(&mut inherit);
+                let began = unsafe {
+                    d.reset_command_buffer(secondary, vk::CommandBufferResetFlags::empty())
+                        .and_then(|()| d.begin_command_buffer(secondary, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::RENDER_PASS_CONTINUE).inheritance_info(&inheritance)))
+                };
+                began.map_err(vk_err("begin the interface's command buffer"))?;
+                secondary
+            } else {
+                cmd
+            };
+            unsafe { d.cmd_set_front_face(into, vk::FrontFace::CLOCKWISE) };
+            // As the game's own picture at the console's size is drawn but for how large a console
+            // pixel is: no motion vectors and no upscaler's texture bias or jitter.
+            let scale = [extent.width as f32 / source.width.max(1) as f32, extent.height as f32 / source.height.max(1) as f32];
+            self.ui_target = Some(UiTarget { extent, scale });
+            let motion_on = std::mem::replace(&mut self.motion_on, false);
+            let upscale_now = std::mem::take(&mut self.upscale_now);
+            let was_dirty = std::mem::replace(&mut self.cover_dirty, false);
+            result = self.draw_run(into, f, frame, split, true, hud, blocks, blended, traced, None);
+            let marks = self.cover_dirty;
+            self.cover_dirty |= was_dirty;
+            (self.ui_target, self.motion_on, self.upscale_now) = (None, motion_on, upscale_now);
+            if keep {
+                let ended = unsafe { d.end_command_buffer(secondary) }.map_err(vk_err("end the interface's command buffer"));
+                match (&result, ended) {
+                    (Ok(()), Ok(())) => {
+                        unsafe { d.cmd_execute_commands(cmd, &[secondary]) };
+                        if let Some(kept) = self.frames[f].kept.as_mut() {
+                            kept.ui = Some(KeptUi { extent, epoch: self.epoch, cover_tag: tag, marks });
+                        }
+                    }
+                    (Ok(()), Err(e)) => result = Err(e),
+                    _ => {}
+                }
+            }
+        }
+        unsafe { d.cmd_end_rendering(cmd) };
+        barrier(&d, cmd, image, color, attachment, to_src);
+        result?;
+        Ok(Some((image, vk::Rect2D { offset: vk::Offset2D::default(), extent }, tag)))
+    }
+
     /// HDR: which of a frame's commands draw the game's interface, and how ([`hud_kind`], and
     /// [`PANE`]); and for each picture shown, 1 where the game drew no world for it (all of it is interface).
     ///
@@ -2769,7 +3184,7 @@ impl Renderer {
     /// picture's draws in perspective, and draws as the interface does, is the interface. (A
     /// picture with no world at all, such as a title card, is all interface.)
     fn hud_kinds(&self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>) -> Vec<u8> {
-        if !self.cover_wanted() {
+        if !self.cover_wanted() && !self.split_wanted() {
             return vec![0; frame.commands.len()];
         }
         let consts = &frame.consts;
@@ -2804,8 +3219,9 @@ impl Renderer {
         if !self.cover.is_empty() || self.cover_failed || !self.cover_wanted() || self.efb_gone {
             return;
         }
-        let extent = self.efb_extent();
-        let words = u64::from(cover_stride(extent)) * u64::from(extent.height.div_ceil(2));
+        // (Large enough for the interface drawn over the upscaled picture too: see `Split`.)
+        let words = [Some(self.efb_extent()), self.picture_extent().filter(|_| self.motion_wanted())].into_iter().flatten().map(cover_words).max().unwrap_or(0);
+        self.cover_words = words;
         for _ in 0..FRAMES_IN_FLIGHT {
             match self.gpu.create_arena(words, 4, vk::BufferUsageFlags::STORAGE_BUFFER) {
                 Ok(arena) => self.cover.push(arena),
@@ -3068,7 +3484,12 @@ impl Renderer {
             let lit = [Some(key), more[0], more[1]].map(|k| k.filter(|_| traced).map(|k| PipelineKey { traced: true, ..k }));
             let ceiling = [Some(key), more[1]].map(|k| k.filter(|_| hdr && adds_light(blend)).map(|k| PipelineKey { ceiling: true, ..k }));
             let cover = flat.then_some(PipelineKey { cover: true, ..key });
-            for key in [Some(key), more[0], more[1], cover].into_iter().chain(lit).chain(ceiling).flatten() {
+            // With an upscaler, the interface is drawn again over the upscaled picture, which has
+            // no motion vectors beside it (see `Split`): as it is without one.
+            let plain = PipelineKey { motion: 0, ..key };
+            let ui = (with_motion && (depth_from_texture || hud_kind(blend) != 0) && !split_off()).then_some(plain);
+            let over = [ui, ui.filter(|k| self.cover_wanted() && !k.depth_from_texture).map(|k| PipelineKey { cover: true, ..k }), ui.filter(|_| hdr && adds_light(blend)).map(|k| PipelineKey { ceiling: true, ..k })];
+            for key in [Some(key), more[0], more[1], cover].into_iter().chain(lit).chain(ceiling).chain(over).flatten() {
                 if self.pipelines.contains_key(&key) || self.wanted.contains_key(&key) {
                     continue;
                 }
@@ -4083,6 +4504,9 @@ impl Renderer {
         let wants_hud = game && (show || dump_this);
         let mut hud = if first_time { Vec::new() } else { self.hud_for(frame, blocks, blended, wants_hud) };
         let mut last_mark = Self::last_mark(&hud, frame);
+        // With an upscaler, the interface may be drawn over the upscaled picture instead (see
+        // `Split`). A frame's first drawing plans it once its textures are in.
+        let mut split = if first_time { None } else { self.plan_split(f, frame, &hud, show && game, &[]) };
         // (A scene is kept only where all the interface marks is marked before it is shown: a
         // mark made after, by a later number, would outweigh the scene's own when it is handed
         // over again.)
@@ -4102,6 +4526,7 @@ impl Renderer {
             queries,
             motion: self.motion_on,
             lod_bias: self.upscale_now.bias.to_bits(),
+            split,
         });
         let again = key.is_some() && self.frames[f].kept.as_ref().map(|kept| kept.key) == key;
         let scene = key.map(|_| self.frames[f].scene);
@@ -4135,6 +4560,8 @@ impl Renderer {
             self.turn_to(Stage::Recording);
             hud = self.hud_for(frame, blocks, blended, wants_hud);
             last_mark = Self::last_mark(&hud, frame);
+            let asked: &[Peek] = if game && frame.peek_answers.is_some() { &frame.peeks } else { &[] };
+            split = self.plan_split(f, frame, &hud, show && game, asked);
             if game {
                 self.prepared = frame.number;
             } else {
@@ -4327,6 +4754,7 @@ impl Renderer {
                         camera_at: self.camera_at,
                         copied: self.copied_in_pass.clone(),
                         cover_tag: self.cover_tag,
+                        ui: None,
                     });
                 }
             }
@@ -4342,6 +4770,10 @@ impl Renderer {
             }
             match command {
                 Command::Draw(draw) => {
+                    // The interface is drawn over the upscaled picture, where there is one.
+                    if split.is_some_and(|s| (s.first..s.shown).contains(&i)) && hud.get(i).is_some_and(|&kind| kind != 0) {
+                        continue;
+                    }
                     draws += 1;
                     self.resolved_since = [None; 2];
                     if draw.topology == Topology::Triangles {
@@ -4408,6 +4840,7 @@ impl Renderer {
                     // after this one in the same frame waits for this one to be shown.)
                     let mut cover = Cover {
                         rect: src,
+                        stride: cover_stride(self.efb_extent()),
                         buffer: self.cover.get(f).map(|c| c.buffer),
                         all: hud.get(i).is_some_and(|&k| k != 0),
                         again: last_mark.is_some_and(|last| last > i),
@@ -4483,6 +4916,30 @@ impl Renderer {
                     if let (Some(_), true) = (upscaled, dump_this) {
                         motion_dumped = self.read_motion(cmd)?;
                     }
+                    // The interface, which was left out of the scene, goes over the upscaled
+                    // picture (or, if there is none, into the render target after all).
+                    let mut upscaled = upscaled;
+                    let mut over = false;
+                    if let Some(split) = split.filter(|s| s.shown == i) {
+                        match upscaled {
+                            Some((shown, _)) => {
+                                // (Whether the scene is kept for this picture, or was just recorded to be.)
+                                let keep = key.is_some() && self.frames[f].kept.as_ref().is_some_and(|kept| Some(kept.key) == key);
+                                if let Some((image, rect, tag)) = self.draw_over(cmd, f, shown, *source, split, frame, &hud, blocks, blended, &traced, keep)? {
+                                    (upscaled, over) = (Some((image, rect)), true);
+                                    cover.rect = rect;
+                                    cover.stride = cover_stride(rect.extent);
+                                    // (Marked by the number of the picture, or of the scene kept: none by the scene itself.)
+                                    cover.tag = tag;
+                                }
+                            }
+                            None if picture == self.efb_color.image => {
+                                self.draw_on_efb(cmd, f, frame, split, &hud, blocks, blended, &traced, motion_before.as_deref())?;
+                                cover.tag = self.cover_tag;
+                            }
+                            None => {}
+                        }
+                    }
                     // (The interface marks pixels of the render target: the lines above and below
                     // mixed into each, and what an upscaler reads around it, are marked there.)
                     if mixed {
@@ -4490,6 +4947,10 @@ impl Renderer {
                     }
                     if upscaled.is_some() {
                         cover.beside = cover.beside.map(|v| v + 1.0);
+                    }
+                    // (Drawn over the picture, nothing but the pixel itself is read.)
+                    if over {
+                        cover.beside = [0.0; 2];
                     }
                     let (picture, src) = upscaled.unwrap_or((picture, src));
                     if let Some((image, extent, ready)) = out {
@@ -5747,7 +6208,7 @@ impl Renderer {
                 mode |= 0x1000;
             } else if let Some(buffer) = c.buffer {
                 let pack = |a: i64, b: i64| (a.clamp(0, 0xFFFF) as u32) | (b.clamp(0, 0xFFFF) as u32) << 16;
-                params.cover_stride = cover_stride(self.efb_extent());
+                params.cover_stride = c.stride;
                 params.cover_tag = c.tag;
                 params.cover_origin = pack(c.rect.offset.x.into(), c.rect.offset.y.into());
                 params.cover_size = pack(c.rect.extent.width.into(), c.rect.extent.height.into());
@@ -6457,12 +6918,13 @@ impl Renderer {
         if let Some(log) = self.log.as_mut() {
             log.now.draws += 1;
         }
-        let [across, down] = self.efb_scale;
+        let (scale, extent) = self.ui_target.map_or((self.efb_scale, self.efb_extent()), |t| (t.scale, t.extent));
+        let [across, down] = scale;
         let [vx, vy, vw, vh] = s.viewport.map(f32::from_bits);
         if !(vw > 0.0) || vh == 0.0 || !vx.is_finite() || !vy.is_finite() || !vh.is_finite() {
             return Ok(());
         }
-        let Some(scissor) = scaled_rect(s.scissor, self.efb_scale, self.efb_extent()) else {
+        let Some(scissor) = scaled_rect(s.scissor, scale, extent) else {
             return Ok(());
         };
         // Where the draw's vertices and indices are: this frame's own, or kept ones.
@@ -6797,7 +7259,7 @@ impl Renderer {
                 // anything smaller: a line a pixel wide, or a letter's edge, would fall between
                 // such pixels.
                 let halved = s.depth & 1 == 0 && kind & PANE != 0;
-                let units = blocks.hdr_units & 0xFF | u32::from(kind & 3) << 10 | u32::from(kind & 4 != 0) << 12 | u32::from(halved) << 13 | cover_stride(self.efb_extent()) << 16;
+                let units = blocks.hdr_units & 0xFF | u32::from(kind & 3) << 10 | u32::from(kind & 4 != 0) << 12 | u32::from(halved) << 13 | cover_stride(extent) << 16;
                 // (No motion vectors: the shader takes the picture's number in their place. Nor
                 // an upscaler's shift of a part of a pixel, which its picture no longer has.)
                 let blocks = Blocks { hdr_units: units, motion: 0, prev_matrices: self.cover_tag, ..blocks };
@@ -6901,7 +7363,7 @@ impl Drop for Renderer {
                 self.gpu.destroy_image(&mut self.alloc, image);
             }
         }
-        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take()].into_iter().flatten() {
+        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take(), self.ui_depth.take()].into_iter().flatten() {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
@@ -7364,6 +7826,107 @@ mod tests {
         // Each picture of a frame is taken by itself.
         assert_eq!(mark_interface(&[World, Flat(2), Shown, Flat(1), Shown]), [0, 2, 0, 1, 1]);
         assert!(mark_interface(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_interface_goes_over_the_upscaled_picture_where_it_ends_the_frame() {
+        use Part::{Deep as E, Depth as Z, Fills as F, Interface as I, Marked as M, Nothing as N, Picture as P, Shown as S, Takes as T};
+        let at = |parts: &[Part]| split_run(parts, &[], true);
+        let run = |start, first, shown| Some(Split { start, first, shown, deep: false });
+        // The usual frame: the world, then the interface up to where the picture is shown.
+        assert_eq!(at(&[P, P, I, I, I, S]), run(2, 2, 5));
+        // A clear of depth among them, or after them, leaves the run whole.
+        assert_eq!(at(&[P, I, N, I, N, S]), run(1, 1, 5));
+        // Nothing of the interface to draw later.
+        assert_eq!(at(&[P, P, S]), None);
+        assert_eq!(at(&[P, F, S]), None);
+        assert_eq!(at(&[S]), None);
+        assert_eq!(at(&[]), None);
+        // Where a draw marked as interface is left before the picture's own (or another run of it), it
+        // would be drawn with the scene, and marked at the scene's size, whether it could be
+        // drawn later or not.
+        assert_eq!(at(&[P, I, P, I, S]), None);
+        assert_eq!(at(&[I, P, I, S]), None);
+        assert_eq!(at(&[M, P, I, S]), None);
+        assert_eq!(at(&[I, M, I, S]), None);
+        // A draw that cannot be drawn later (it gives its own depth) stops the run.
+        assert_eq!(at(&[P, I, M, S]), None);
+        // The picture's display copy changes it (a filter, a gamma): the interface goes through it too.
+        assert_eq!(split_run(&[P, I, S], &[], false), None);
+        // A copy of the framebuffer after the first draw would be of the picture without it, before
+        // it is not, and a later picture of the frame is not this one.
+        assert_eq!(at(&[T, P, I, S]), run(2, 2, 3));
+        assert_eq!(at(&[P, I, S, T]), None);
+        assert_eq!(at(&[P, I, S, P, I, S]), run(1, 1, 2));
+        // The game reading a pixel of the picture after it asks for it with the interface in.
+        assert_eq!(split_run(&[P, I, I, S], &[1], true), run(1, 1, 3));
+        assert_eq!(split_run(&[P, I, I, S], &[2], true), None);
+        // Draws held against depth go over the picture when the run first writes depth over all of it
+        // (the game's flat draw of a z texture), which is drawn again with them.
+        let deep = |start, first, shown| Some(Split { start, first, shown, deep: true });
+        assert_eq!(at(&[P, F, I, E, I, S]), deep(1, 2, 5));
+        assert_eq!(at(&[P, F, Z, N, I, E, S]), deep(1, 4, 6));
+        // Not held to depth it did not write, or wrote in part, or wrote after.
+        assert_eq!(at(&[P, I, E, S]), None);
+        assert_eq!(at(&[P, Z, I, E, S]), None);
+        assert_eq!(at(&[P, E, F, I, S]), None);
+        // Depth written and not used goes on being the picture's.
+        assert_eq!(at(&[P, F, Z, I, S]), Some(Split { start: 1, first: 3, shown: 4, deep: false }));
+    }
+
+    #[test]
+    fn a_draw_is_the_interfaces_only_where_nothing_holds_it_to_the_picture() {
+        use sb4_gx::frame::Clear;
+        let over = 1 | 1 << 3 | 4 << 8 | 5 << 5;
+        let draw = |blend, depth, ztex| {
+            let state = RenderState { blend, depth, depth_from_texture: ztex, ..Default::default() };
+            Command::Draw(Draw {
+                source: 0,
+                topology: Topology::Triangles,
+                first_index: 0,
+                index_count: 3,
+                blocks: Blocks::default(),
+                state,
+                textures: Default::default(),
+                geometry: 0,
+                six_bits: false,
+            })
+        };
+        let clear = |color, depth| Command::Clear(Clear { rect: Rect::default(), color: [0; 4], clear_color: color, clear_alpha: false, depth });
+        let present = Command::Present { source: Rect::default(), filter: CopyFilter::default(), gamma: 1.0 };
+        let copy = TextureCopy {
+            id: 1,
+            source: Rect::default(),
+            format: 0,
+            half: false,
+            intensity: false,
+            depth: false,
+            alpha: false,
+            width: 1,
+            height: 1,
+            filter: CopyFilter::default(),
+            detail: CopyDetail::Internal,
+        };
+        let mut frame = Frame::default();
+        frame.commands = vec![
+            draw(over, 0, false),                   // the interface, no depth test
+            draw(over, 1 | 7 << 1, false),          // the test always passes, nothing is written
+            draw(over, 1 | 3 << 1, false),          // held against depth
+            draw(over, 1 | 7 << 1 | 1 << 4, false), // writes depth
+            draw(over, 0, true),                    // gives its own depth
+            draw(1 << 4 | 1, 0, false),             // alpha only: the picture's
+            draw(0, 1 | 1 << 4, false),             // writes depth and no colour
+            draw(0, 1, false),                      // writes nothing
+            clear(false, Some(1.0)),
+            clear(true, None),
+            Command::CopyToTexture(copy),
+            present,
+        ];
+        use Part::*;
+        let hud = [2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 1];
+        assert_eq!(interface_parts(&frame, &hud), [Interface, Interface, Deep, Deep, Marked, Picture, Depth, Nothing, Nothing, Picture, Takes, Shown]);
+        // Not marked as the interface (a draw in the world), it is the picture's.
+        assert_eq!(interface_parts(&frame, &[0; 12])[..2], [Picture, Picture]);
     }
 
     #[test]
