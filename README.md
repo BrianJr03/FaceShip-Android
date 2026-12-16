@@ -46,15 +46,16 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; the game not yet run on a Mac |
+| Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | DLSS, FSR 3, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | no |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | not yet |
-| HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | on the Mac's GPU, through Metal |
+| HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
 | VR | yes | not tried with a headset | no |
 
-All need a GPU with Vulkan 1.3 (on macOS through MoltenVK).
+The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
+on Windows and Linux, and with Metal on macOS.
 
 ## Bring your own game
 
@@ -189,8 +190,8 @@ target/release/sb4 sdl                            # SDL3.dll beside the game (fr
 
 ### macOS
 
-The macOS port is new. The tools build and run on a Mac, but the full game has not been run on
-one yet, so expect rough edges. It needs an Apple Silicon Mac, a recent stable Rust and
+The macOS port is new. It was built and run on an Apple Silicon Mac with a stand-in for the
+game's generated code, but the full game has not been run on one yet, so expect rough edges. It needs an Apple Silicon Mac, a recent stable Rust and
 [Homebrew](https://brew.sh)'s Vulkan loader and MoltenVK (which draws Vulkan through Metal).
 SDL 3 is optional, for gamepad motion, touchpad and vibration. The macOS archive has no builder
 built in it, so the first command below is needed:
@@ -276,9 +277,9 @@ What is different from Windows:
 - **Sound.** The game and the launcher play on the device chosen in the settings, or follow the
   desktop's default device. The console's surround goes to rear speakers where the device has
   them.
-- **VR.** OpenXR runtimes are found the Linux way:
-  `~/.config/openxr/1/active_runtime.json`, then `/etc/xdg/openxr/1/`. For example, Monado or
-  SteamVR. It has not been tried with a headset.
+- **VR.** OpenXR runtimes are found the Linux way: the file `XR_RUNTIME_JSON` names, else
+  `active_runtime.x86_64.json` or `active_runtime.json` in `~/.config/openxr/1/`, then in
+  `/etc/xdg/openxr/1/`. For example, Monado or SteamVR. It has not been tried with a headset.
 
 ## Playing
 
@@ -316,7 +317,8 @@ See [launcher/README.md](launcher/README.md), "Updates".
 been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
 measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
 built and run under WSL), but it has not yet been run with a window, a GPU and sound. The macOS
-port builds its tools, but the game itself has not yet run on a Mac. Expect rough edges on both.
+port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
+yet run on a Mac. Expect rough edges on both.
 Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance

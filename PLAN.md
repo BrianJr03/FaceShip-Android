@@ -3282,6 +3282,23 @@ Known risks to look at there:
 - A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
   overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
 
+## macOS
+
+The macOS port (Apple Silicon) came in on its own branch, `macos-port`, whose commit says what
+it does. The game draws with Vulkan through MoltenVK (the loader found where Homebrew and the
+Vulkan SDK put it, or `SB4_VULKAN_LIB`), in a winit window with a Metal layer. The launcher draws
+with Metal through wgpu, which has no Vulkan there: the one place the port is not Vulkan only.
+Sound goes through CoreAudio (cpal), gamepads through SDL 3 (`libSDL3.dylib`) or gilrs, and the
+HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray tracing), the
+upscaler kits and frame generation, Reflex, VR, exclusive fullscreen and, for now, HDR.
+
+**What was tried.** By that commit, the game, the launcher and the tools were built and run on
+an Apple Silicon Mac with a stand-in for the generated code only, there being no disc on that
+Mac; `crates/render/examples` (`gpu_probe`, `window_smoke`), `crates/audio/examples/sound_probe`
+and `crates/input/examples/pads_probe` check the Vulkan device, the window, the sound and SDL
+without the game's files. The full game, the HD pack builder and the launcher's update have not
+been run on a Mac.
+
 ## Phase 4: what exists (runtime core)
 
 `crates/hw` is the console behind the recompiled code. Run it with
