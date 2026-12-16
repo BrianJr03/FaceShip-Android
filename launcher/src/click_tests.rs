@@ -234,8 +234,9 @@ fn home_menu_opens_the_right_screens() {
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(4));
     assert_eq!(h.state.screen, Screen::Updates);
-    // Back is the last line of the Updates menu: Check, Update Now, the three settings, Back.
-    h.click(Id::new("updates_menu").with(5usize));
+    // Back is the last line of the Updates menu: Check, Update Now, the three settings, the two
+    // things an update builds, Back.
+    h.click(Id::new("updates_menu").with(7usize));
     assert_eq!(h.state.screen, Screen::Home);
     assert!(!h.state.want_play);
     h.click(home(0));
@@ -354,6 +355,48 @@ fn the_updates_settings_are_changed_from_the_menu_and_saved_with_the_rest() {
 }
 
 #[test]
+fn what_an_update_builds_is_chosen_from_the_menu_and_kept_in_the_checkout() {
+    use sb4_hd::choices::{Choices, Part};
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let mut h = updates_harness("updates-choices", "uptodate");
+    // A checkout of its own, so that nothing is written into the real one.
+    let checkout = h.game.join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    h.state.updates.checkout = Ok(checkout.clone());
+    h.state.updates.choices = Choices::default();
+    h.frame(vec![]);
+    // Nothing made: the HD texture pack is off, as an update has always left it. Turning it on is
+    // kept in the checkout, where the build command reads it.
+    assert!(!h.state.updates.wanted().hd);
+    h.click(line(5));
+    assert!(h.state.updates.wanted().hd);
+    assert_eq!(Choices::read(&checkout).hd, Some(true));
+    h.click(line(5));
+    assert!(!h.state.updates.wanted().hd);
+    assert_eq!(Choices::read(&checkout).hd, Some(false));
+    // DLSS the same way, and the other parts are not touched.
+    let before = h.state.updates.wanted().dlss;
+    h.click(line(6));
+    assert_eq!(h.state.updates.wanted().dlss, !before);
+    let kept = Choices::read(&checkout);
+    assert_eq!((kept.dlss, kept.hd, kept.fsr, kept.xess), (Some(!before), Some(false), None, None));
+    assert!(h.state.updates.choices_error.is_none());
+    // The window draws what it says (and NVIDIA's words are there where DLSS is chosen).
+    assert!(h.frame(vec![]) > 0);
+    // While an update runs, they are not changed.
+    assert!(crate::updates::pretend(&mut h.state.updates, "updating"));
+    h.state.updates.checkout = Ok(checkout.clone());
+    h.frame(vec![]);
+    h.click(line(5));
+    assert_eq!(Choices::read(&checkout).hd, Some(false));
+    // Asked for again, a change somewhere else (the build command's own question at a terminal)
+    // is taken in.
+    Choices { hd: Some(true), ..Choices::read(&checkout) }.write(&checkout).unwrap();
+    h.state.updates.reread_choices();
+    assert!(h.state.updates.wanted().get(Part::Hd));
+}
+
+#[test]
 fn the_updates_keys_move_through_the_menu_and_back_goes_home() {
     let mut h = updates_harness("updates-keys", "available");
     h.pointer_away();
@@ -399,7 +442,7 @@ fn closing_during_an_update_asks_first_and_the_restart_can_be_stopped() {
     h.frame(vec![]);
     h.frame(vec![]);
     // The menu does not hear presses behind the question.
-    h.click(Id::new("updates_menu").with(5usize));
+    h.click(Id::new("updates_menu").with(7usize));
     assert_eq!(h.state.screen, Screen::Updates);
     h.click(Id::new("update_quit_keep"));
     assert!(!h.state.updates.ask_quit && !h.state.want_quit);

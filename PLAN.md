@@ -1406,13 +1406,19 @@ With no upscaler the default picture is drawn as before.
     in the menu: with DLSS chosen (and able to run), the Graphics page, in the launcher and the
     F2 menu alike, notes under the Upscaler row "While DLSS is on, NVIDIA's driver updater runs
     at each start and contacts NVIDIA." (`Kits::upscaler_note` in `crates/look`).
-- **Kits** (`tools/hd-pack/src/kits.rs`; `sb4-hd-pack kits`; a step of `sb4 build`, skipped
-  with `--no-kits`, whose failure leaves the game built without the kit): each kit is fetched
-  into `hd/kits/<kit>/` (git ignores `hd/`, so the makers' programs are never in the
-  repository), every file checked against its pin and kept only if it matches, and `kit.txt`
-  written last. `sb4 build` fetches the kits the game has bindings for (all three); `--all`
-  every one. All three were fetched on 2026-12-14 and matched their pins (Streamline's on the
-  user's yes for its 276 MB).
+- **Kits** (`crates/kits`, shared by `sb4` and `sb4-hd-pack`; `sb4 kits`; a step of `sb4 build`
+  that runs beside the launcher's and the game's compile, whose failure leaves the game built
+  without the kit): each kit is fetched into `hd/kits/<kit>/` (git ignores `hd/`, so the makers'
+  programs are never in the repository), every file checked against its pin and kept only if it
+  matches, and `kit.txt` written last. Fetching them used to be `sb4-hd-pack kits`, which built the
+  pack builder's whole neural network stack (about 5 minutes) to download files; it is a crate of
+  its own now, and `sb4-hd-pack kits` is the same code. Which kits `sb4 build` fetches is the
+  player's choice (`--fsr`, `--xess`, `--dlss` and their `--no-` forms; see "Build choices"
+  below); `sb4 kits --all` fetches every one. All three were fetched on 2026-12-14 and matched
+  their pins (Streamline's on the user's yes for its 276 MB). Fetching DLSS's 276 MB archive
+  (and unpacking it) was not tried again after the move into the crate: the code is the same
+  but no network was used in testing, which went through the pins' checks on local files, the
+  unpacking of a made-up archive, and local servers for the download limits.
   - AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling for Vulkan; MIT): `amd_fidelityfx_loader_vk.dll`,
     `amd_fidelityfx_upscaler_vk.dll` and `license.md`, from the repository at the tag v2.4.0
     (the release has no downloads of its own), each by its git blob id and size. Its frame
@@ -2261,6 +2267,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   checkout and built there with `sb4 build` from the player's own game files, since the game's
   program holds code made from the disc and can never be a release. Releases are annotated tags
   `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
+  What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
+  the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
   (`C:\dev\sb4-test\upd`): following releases, `--check-updates` said no release has been
   published yet; following nightly, it named the new commit, and `--install-update` went
@@ -2589,6 +2597,74 @@ target/release/sb4 recompile extracted            # writes game/code (generated,
 cd game && cargo build --release                  # compiles the generated crates + sb4-game
 cd game && target/release/sb4-game                # opens the game window (from game/)
 ```
+
+### Build choices and build speed
+
+`sb4 build` builds and fetches what the player chose: the HD texture pack (`--hd`/`--no-hd`; an
+hour or more on the graphics card) and each upscaler kit (`--dlss`, `--fsr`, `--xess` and their
+`--no-` forms; 276, 73 and 77 MB). The choices are kept in `hd/choices.txt` (`crates/hd/src/choices.rs`;
+git ignores `hd/`), written by `sb4 build` once it can begin and by the launcher's Updates screen
+(the *HD Texture Pack* and *NVIDIA DLSS* rows). A part with no line is not chosen yet: on a
+terminal the first build asks about each plainly, with what it is for, its size or time and a
+default; with no terminal (the launcher's update, a script) nothing is asked and a part not chosen
+is the HD pack where one is finished or begun (updates always went on with it, and do not start one
+the player never asked for), a kit where it is fetched already, FSR and XeSS (any card), and DLSS only
+on a PC with an NVIDIA card (`reg query` of the display adapters; elsewhere the NVIDIA driver's
+folder). Where DLSS is chosen (the question, the launcher's rows) NVIDIA's words are said: its
+licences are kept with it in `hd/kits/dlss`, its driver updater runs at each start of the game and
+contacts NVIDIA, and it needs a GeForce RTX card. Turning a part off never removes anything: a
+finished pack stays in use and untouched, a kit stays fetched; turning the pack on goes on in
+`hd/pack.next` where its last build stopped. The update passes the build command each choice that
+was made, so what the launcher shows is what is built. `sb4 build` says at its end what was
+installed and what not, and how to add it; `--dry-run` says what it would build.
+
+Before a long build starts `sb4 build` checks what has a plain remedy: cargo (also found in
+`~/.cargo/bin` when the terminal's path lacks it), the game files, room on the drive for what is not on it yet (a
+clean build of the three workspaces came to 3.3 GB, so 3.7 with a margin; 1 GB for a rebuild or an
+update; each kit and the pack add theirs, 4 GB for the pack, only while they are missing), a folder shallow enough for Windows' 260 characters (the longest file path of the
+checkout's own folders, with a short folder for cargo's files when the checkout is deeper than
+110), and the launcher or game not running (their program files cannot be replaced). A cargo
+step that fails anyway is read for the same causes (a full drive, a running program, a path too
+long, no C++ build tools, no network) and the error says what to do.
+
+**What a build does at the same time.** `sb4 build` fetches the kits in the process itself (the
+shared `sb4-kits` crate; a step that built the pack builder's whole neural network stack, 4,082
+CPU seconds, to download files), then builds the launcher (a quarter of the cores) and the game
+(the rest; fewer when the free memory would not hold one compiler per core: 1 GB each, 0.85 GB
+was the most seen) side by side with the kits downloading, writes both icons with the launcher as
+built (not through `cargo run`, which would build it first), and builds both again, which is nothing
+where an icon is as it was. Building the game's code crates alone first (`--exclude sb4-game`) left
+its renderer and interface crates to the last step, serially: 88 s of a 250 s build; the game is
+built whole instead. The game's build script ran `git status` without `--no-optional-locks`, which
+writes the refreshed index back, a change in a file the script watches: the game's program was
+compiled and linked again (10 s) at the next build after any change to a file. `game/code`
+keeps a note of the game file, configuration and `sb4` it was made from, and a build with the
+same ones skips the recompiler (1 to 5 s). `--sequential`, or fewer than six cores, builds one
+program at a time; `SB4_BUILD_SEQUENTIAL` does the same.
+
+Measured on this PC (Ryzen 7 5800X3D, 16 threads, shared with other builds, so the wall times
+are padded and the CPU seconds, the user and kernel time of the whole process tree, are what to
+compare), HD pack off, DLSS off:
+
+| | before (main 6750e67) | after |
+|---|---|---|
+| tools (`cargo build -p sb4`), clean | 51 s, 332 CPU s | 112 s, 405 CPU s (+ `sb4-hd`, `zip`) |
+| kits, 2 already fetched, through `cargo run` of the pack builder, clean | 587 s, 4,082 CPU s | 0.2 s |
+| launcher, clean | 181 s, 851 CPU s | beside the game |
+| game, clean | 291 s, 1,800 CPU s | beside the launcher |
+| icons, and the programs again for them | 20 s, 47 CPU s (the launcher only) | 27 s (both programs, side by side) |
+| everything above, clean | 1,142 s, 7,113 CPU s | 419 s, 3,160 CPU s |
+| `sb4 build` after a change in `sb4-look` | about 70 s, 207 CPU s (+ 10 s the next time) | 52 s, 205 CPU s |
+| `sb4 build`, nothing changed | 13 s | 6 s |
+
+Tried and left as it was: `opt-level = 1` for the whole game (a clean build: 1,564 CPU s against 1,800, 13% less; but the game thread's busy time, the route from the title to the Starship with `-x`, was 5.68 ms against 5.30 ms per game frame, 7% more, one run each on a quiet PC: the generated code is the game's hot path, so the profile stays `opt-level = 2`; `codegen-units` was not tried, as the 97 code crates already fill the cores until the last 54 s, the renderer and the program itself); `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
+877 CPU s against 851, no gain); `rust-lld` (`rust-lld.exe` links the game here, with no `LIB`
+set, 5.9 to 7.6 s against 7.3 to 8.2 s for the relink of the game's program with `link.exe`:
+1.5 s; set as the target's linker it rebuilds every crate once, as it does build scripts, 844
+CPU s for the launcher, so it was left out, and no fallback is needed); combining the tools' and the
+launcher's `cargo build` (8 small crates are built twice, not the launcher's graphics stack);
+one target folder for both workspaces (the game's flags, `target-cpu=x86-64-v3`, and its profile are
+not the launcher's, so nothing is shared).
 
 Game options for development: `--headless` (no window; frame-numbered presses, `--point`,
 `--stick`, `--trace-gx`, `--trace-panes` and `--dump-frames` need the window and are refused

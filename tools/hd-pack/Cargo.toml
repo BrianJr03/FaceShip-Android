@@ -19,10 +19,9 @@ half = "2"
 intel_tex_2 = "0.5"
 png = "0.17"
 sha2 = "0.10"
-# The upscaler kits: git blob ids, and the one that comes as a zip archive.
-sha1 = "0.10"
-zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
-ureq = "3"
+# Fetching the upscaler kits and the models (its own crate, so `sb4 build` can fetch the kits
+# without building this one).
+sb4-kits = { path = "../../crates/kits" }
 sb4-assets = { path = "../../crates/assets" }
 sb4-gx = { path = "../../crates/gx" }
 sb4-hd = { path = "../../crates/hd" }

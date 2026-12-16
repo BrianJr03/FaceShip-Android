@@ -300,8 +300,8 @@ pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &K
     if generation != FrameGeneration::Off && !kits.offers_frame_generation(generation) {
         match generation {
             // (The kit is offered only where there is an NVIDIA card too.)
-            FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build` fetches it) and an NVIDIA RTX card: shown without it.",
-            _ => "Its kit was not fetched (`sb4 build` fetches it): shown without it.",
+            FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
+            _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): shown without it.",
         }
     } else if generation != FrameGeneration::Off && !kits.offers(graphics.upscaler) {
         "The upscaler's kit is not there, so neither is frame generation: shown without it."
@@ -1384,7 +1384,11 @@ impl Pages<'_> {
             }
             let graphics = &self.settings.graphics;
             let note = if !host.kits.offers(graphics.upscaler) {
-                "Its kit was not fetched (`sb4 build` fetches it): drawn without it."
+                match graphics.upscaler {
+                    Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
+                    Upscaler::Dlss => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
+                    _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): drawn without it.",
+                }
             } else if upscaling {
                 "The upscaler sets the resolution and is the anti-aliasing while it is on."
             } else {
@@ -1522,7 +1526,7 @@ impl Pages<'_> {
         }
         page::switch_row(ui, cx, rows, "HD textures", "hd_textures", &mut graphics.hd_textures);
         let hd_note = match (host.hd_pack, graphics.hd_textures) {
-            (false, _) => "The HD texture pack is not built yet: `sb4 build` makes it.",
+            (false, _) => "The HD texture pack is not built yet: `sb4 build --hd` makes it.",
             (true, true) => "The game's textures, upscaled 4x per side from your own game files.",
             (true, false) => "The game's own textures, as the console shows them.",
         };
@@ -2943,7 +2947,7 @@ mod tests {
         assert!(kits.offers_frame_generation(FrameGeneration::Off) && !kits.offers_frame_generation(FrameGeneration::Dlss));
         graphics.frame_generation = FrameGeneration::Fsr;
         let no_fsr = Kits { fsr_frame_generation: false, ..kits };
-        assert!(frame_generation_note(&graphics, &no_fsr).starts_with("Its kit was not fetched"));
+        assert!(frame_generation_note(&graphics, &no_fsr).starts_with("Its kit was not fetched (`sb4 build --fsr`"));
     }
 
     #[test]

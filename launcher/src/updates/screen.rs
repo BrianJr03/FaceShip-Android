@@ -1,4 +1,4 @@
-//! The Updates screen: the menu at the left (check, install, the three settings, back) and a
+//! The Updates screen: the menu at the left (check, install, the settings, back) and a
 //! framed window at the right with the installed version, the state of things and the settings;
 //! the questions asked over any screen (closing during an update, the restart that is about to
 //! happen); and the words for them. Drawn with the launcher's own kit like the other screens.
@@ -12,6 +12,7 @@ use crate::state::{Focus, Screen, State};
 use crate::ui::widgets::{self, Kind, MenuItem, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
 use eframe::egui::{Color32, Id, Rect, Ui, pos2, vec2};
+use sb4_hd::choices::{DLSS_DOWNLOAD, DLSS_NOTICE, HD_TIME, Part};
 use sb4_look::page;
 use sb4_look::settings::{message_box, message_rect};
 use sb4_settings::UpdateFollow;
@@ -27,6 +28,9 @@ enum Act {
     CheckAtStart,
     InstallByItself,
     Follow,
+    /// What an update builds and fetches: the HD texture pack, and NVIDIA's DLSS kit.
+    HdPack,
+    Dlss,
     Back,
 }
 
@@ -66,6 +70,11 @@ impl State {
         entries.push((Act::CheckAtStart, MenuItem::new("Check at Start").value(on_off(settings.check_at_start))));
         entries.push((Act::InstallByItself, MenuItem::new("Install by Itself").value(on_off(settings.install_by_itself))));
         entries.push((Act::Follow, MenuItem::new("Follow").value(settings.follow.label())));
+        // What an update builds and fetches. Not while one runs: it has begun with what was chosen.
+        let wanted = u.wanted();
+        let choosable = can && !u.updating();
+        entries.push((Act::HdPack, MenuItem::new("HD Texture Pack").value(on_off(wanted.hd)).enabled(choosable)));
+        entries.push((Act::Dlss, MenuItem::new("NVIDIA DLSS").value(on_off(wanted.dlss)).enabled(choosable)));
         entries.push((Act::Back, MenuItem::new("Back").back()));
         entries.into_iter().unzip()
     }
@@ -97,6 +106,8 @@ impl State {
                         self.updates.status = Status::Idle;
                     }
                 }
+                Act::HdPack => self.updates.toggle(Part::Hd),
+                Act::Dlss => self.updates.toggle(Part::Dlss),
                 Act::Back => self.go(Screen::Home, cx.time),
             }
         }
@@ -178,6 +189,29 @@ impl State {
         };
         wrapped(ui, cx, rows, follow, color::DIM);
         wrapped(ui, cx, rows, "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist.", color::FAINT);
+        if u.can_update() {
+            rows.space(8.0);
+            rows.heading(ui, cx, "What an update builds");
+            let wanted = u.wanted();
+            pair(ui, cx, rows, "HD texture pack", on_off(wanted.hd), color::TEXT);
+            let hd = if wanted.hd {
+                format!("An update makes the HD texture pack too, or finishes it: {HD_TIME}.")
+            } else {
+                "An update leaves the HD texture pack alone: one already made stays in use. Turn it on to make it at the next update; a pack left half made is gone on with.".to_string()
+            };
+            wrapped(ui, cx, rows, &hd, color::DIM);
+            pair(ui, cx, rows, "NVIDIA DLSS", on_off(wanted.dlss), color::TEXT);
+            let dlss = if wanted.dlss {
+                format!("An update fetches NVIDIA's DLSS kit once ({DLSS_DOWNLOAD}): DLSS upscaling with Ray Reconstruction, frame generation and Reflex, for GeForce RTX cards.")
+            } else {
+                format!("An update does not fetch NVIDIA's DLSS kit ({DLSS_DOWNLOAD}: DLSS upscaling with Ray Reconstruction, frame generation and Reflex, for GeForce RTX cards). A kit already fetched stays in use.")
+            };
+            wrapped(ui, cx, rows, &dlss, color::DIM);
+            wrapped(ui, cx, rows, DLSS_NOTICE, color::FAINT);
+            if let Some(error) = &u.choices_error {
+                wrapped(ui, cx, rows, error, color::BAD);
+            }
+        }
         // NVIDIA's licence asks that DLSS be credited where it is used: only where its files are.
         if self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) {
             rows.space(8.0);

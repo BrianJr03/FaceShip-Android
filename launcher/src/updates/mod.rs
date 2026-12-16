@@ -24,6 +24,7 @@ pub mod update;
 use crate::state::State;
 use git::{Checked, Found, Git, Installed, UpdateError};
 use logic::{Follow, Progress};
+use sb4_hd::choices::{Choices, Part, Wanted};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
@@ -69,6 +70,14 @@ pub struct Updates {
     pub installed: Option<Installed>,
     /// Why it could not be told what is installed.
     pub unread: Option<UpdateError>,
+    /// What the player chose to have built and fetched (the HD texture pack, the kits), as the
+    /// checkout keeps it; the build command reads the same file.
+    pub choices: Choices,
+    /// Why a choice could not be kept.
+    pub choices_error: Option<String>,
+    /// Whether this PC has an NVIDIA graphics card, found on a thread of its own (it asks
+    /// Windows), which decides what DLSS is when it has not been chosen.
+    nvidia: std::sync::Arc<std::sync::OnceLock<bool>>,
     /// The launcher's program as it was when it started, to start it again after an update.
     pub exe: PathBuf,
     channel: Option<Receiver<Message>>,
@@ -99,12 +108,24 @@ impl Updates {
             Some(saved) => Status::Interrupted(saved),
             None => Status::Idle,
         };
+        let checkout = git::find_checkout(&exe);
+        let choices = checkout.as_deref().map(Choices::read).unwrap_or_default();
+        let nvidia = std::sync::Arc::new(std::sync::OnceLock::new());
+        if choices.dlss.is_none() && checkout.is_ok() {
+            let answer = nvidia.clone();
+            std::thread::spawn(move || {
+                let _ = answer.set(sb4_hd::choices::nvidia_card());
+            });
+        }
         Updates {
-            checkout: git::find_checkout(&exe),
+            checkout,
             files,
             status,
             installed: None,
             unread: None,
+            choices,
+            choices_error: None,
+            nvidia,
             exe,
             channel: None,
             want_check: false,
@@ -124,6 +145,38 @@ impl Updates {
     /// This copy can offer to update itself.
     pub fn can_update(&self) -> bool {
         self.checkout.is_ok()
+    }
+
+    /// What an update builds and fetches: what the player chose, and for the rest what is there
+    /// already (a pack made or begun, a kit fetched) or the default.
+    pub fn wanted(&self) -> Wanted {
+        match &self.checkout {
+            Ok(dir) => self.choices.wanted(dir, self.nvidia.get().copied().unwrap_or(false)),
+            Err(_) => Wanted::default(),
+        }
+    }
+
+    /// Reads the choices again from the checkout, which `sb4 build` at a terminal may have changed.
+    pub fn reread_choices(&mut self) {
+        if let Ok(dir) = &self.checkout {
+            self.choices = Choices::read(dir);
+        }
+    }
+
+    /// Turns a part of the build on or off, and keeps the choice in the checkout for the build
+    /// command and the next update. Turning one off removes nothing that is built.
+    pub fn toggle(&mut self, part: Part) {
+        let Ok(dir) = self.checkout.clone() else { return };
+        self.reread_choices();
+        let mut chosen = self.choices;
+        chosen.set(part, !self.wanted().get(part));
+        match chosen.write(&dir) {
+            Ok(()) => {
+                self.choices = chosen;
+                self.choices_error = None;
+            }
+            Err(e) => self.choices_error = Some(format!("Could not keep the choice in {}: {e}", Choices::path(&dir).display())),
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -219,13 +272,15 @@ impl Updates {
         }
     }
 
-    fn start_install(&mut self, settings: &sb4_settings::Settings, hd_pack: bool, resume: Option<Saved>, settings_path: &Path) {
+    fn start_install(&mut self, settings: &sb4_settings::Settings, resume: Option<Saved>, settings_path: &Path) {
         let Ok(dir) = self.checkout.clone() else { return };
         if self.busy() {
             return;
         }
+        self.reread_choices();
+        let (choices, wanted) = (self.choices, self.wanted());
         let plan = Updates::extracted(settings)
-            .and_then(|extracted| Plan::for_checkout(&dir, settings.updates.follow, settings_path, &extracted, !hd_pack))
+            .and_then(|extracted| Plan::for_checkout(&dir, settings.updates.follow, settings_path, &extracted, &choices, &wanted))
             .map(|mut plan| {
                 plan.resume = resume.clone();
                 if let Some(commands) = &self.commands_override {
@@ -383,8 +438,7 @@ impl State {
                 Status::Interrupted(saved) => Some(saved.clone()),
                 _ => None,
             };
-            let hd_pack = u.checkout.as_deref().is_ok_and(sb4_hd::is_wanted);
-            u.start_install(&settings, hd_pack, resume, &settings_path);
+            u.start_install(&settings, resume, &settings_path);
         }
         if std::mem::take(&mut u.want_undo) && u.idle() {
             u.start_undo(&settings_path);
@@ -522,8 +576,9 @@ pub fn run_from_command_line(settings_path: &Path, install: bool) -> i32 {
     if !install {
         return 0;
     }
-    let hd_pack = sb4_hd::is_wanted(&checkout);
-    let plan = Updates::extracted(&settings).and_then(|extracted| Plan::for_checkout(&checkout, settings.updates.follow, settings_path, &extracted, !hd_pack));
+    let choices = Choices::read(&checkout);
+    let wanted = choices.wanted(&checkout, choices.dlss.is_none() && sb4_hd::choices::nvidia_card());
+    let plan = Updates::extracted(&settings).and_then(|extracted| Plan::for_checkout(&checkout, settings.updates.follow, settings_path, &extracted, &choices, &wanted));
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {

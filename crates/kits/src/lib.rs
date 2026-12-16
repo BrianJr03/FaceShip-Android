@@ -1,11 +1,13 @@
 //! The upscaler kits the game can load (see `crates/render/src/upscale.rs`): their makers' own
-//! programs, fetched when the game is built, checked against the exact files this tool was
+//! programs, fetched when the game is built, checked against the exact files this code was
 //! written for, and kept in `<checkout>/hd/kits/<kit>/`, never in the repository. A file that
 //! does not match is never used. Each kit is optional: without it the game offers no such
 //! upscaler and draws as ever.
 //!
-//! `sb4 build` fetches only the kits the game has bindings for ([`Kit::used`]); `sb4-hd-pack
-//! kits --all` fetches every one, to write bindings against.
+//! This is a crate of its own, used by `sb4` and by `sb4-hd-pack`, so that fetching the kits
+//! costs no build of the HD pack builder (its neural network stack takes minutes to compile).
+//! `sb4 build` fetches the kits the player chose ([`Kit::used`] says which the game has bindings
+//! for); `sb4 kits --all` fetches every one, to write bindings against.
 //!
 //! NVIDIA DLSS comes through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
 //! in it: its super resolution, Ray Reconstruction (the path tracer's denoiser), and its frame
@@ -21,6 +23,8 @@
 //!
 //! Not here, and why (see PLAN.md, "Upscalers"): Intel's frame generation and XeLL, which have
 //! no Vulkan path.
+
+pub mod net;
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -159,6 +163,21 @@ pub fn find(id: &str) -> Option<&'static Kit> {
     KITS.iter().find(|k| k.id == id)
 }
 
+impl Kit {
+    /// How many bytes a first fetch downloads.
+    pub fn download_size(&self) -> u64 {
+        match &self.source {
+            Source::Files(files) => files.iter().map(|f| f.size).sum(),
+            Source::Archive { archive, .. } => archive.size,
+        }
+    }
+
+    /// The download in plain words, in megabytes.
+    pub fn download_words(&self) -> String {
+        format!("{} MB", (self.download_size() as f64 / 1e6).round() as u64)
+    }
+}
+
 /// Largest file accepted from the network.
 const MAX_DOWNLOAD: u64 = 1 << 30;
 
@@ -229,6 +248,8 @@ pub fn ensure(kit: &Kit, kits: &Path) -> Result<PathBuf, String> {
     let dir = kits.join(kit.id);
     let stamp = dir.join(STAMP);
     let stamped = std::fs::read_to_string(&stamp).ok();
+    // (The words are the ones kit folders were stamped with before this was a crate of its own:
+    // a kit already fetched stays whole.)
     let text = format!("# {}, fetched by sb4-hd-pack kits.\nid = \"{}\"\nabout = \"{}\"\n", kit.id, kit.id, kit.about);
     match &kit.source {
         Source::Files(files) => {
@@ -287,7 +308,7 @@ fn unpack(zip: &Path, take: &[&str], dir: &Path) -> Result<(), String> {
         let to = dir.join(name);
         let part = dir.join(format!("{name}.part"));
         let mut out = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-        std::io::copy(&mut (&mut entry).take(MAX_DOWNLOAD), &mut out).map_err(|e| format!("{}: {e}", part.display()))?;
+        std::io::copy(&mut (&mut entry).take(MAX_DOWNLOAD), &mut out).map_err(|e| net::file_error(&part, &e))?;
         out.sync_all().map_err(|e| e.to_string())?;
         drop(out);
         std::fs::rename(&part, &to).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -295,10 +316,60 @@ fn unpack(zip: &Path, take: &[&str], dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// As the models are: with the same limits, a server that does not answer or a download that
-/// stops moving is given up on.
+/// A server that does not answer, or a download that stops moving, is given up on.
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    crate::models::download(url, to)
+    net::download(url, to)
+}
+
+/// What `sb4 kits` and `sb4-hd-pack kits` take.
+pub const COMMAND_USAGE: &str = "  kits [--dir <dir>] [--all | <kit>...] [--list]
+        Fetch the upscaler kits the game has bindings for (default folder: hd/kits), or with
+        --all every kit, or those named; each file is checked against its pin and kept only if
+        it matches. --list lists the kits and what each downloads";
+
+/// The `kits` command: fetches upscaler kits into `--dir` (default `hd/kits`), those the game
+/// uses, every one with `--all`, or those named; `--list` lists them.
+pub fn command(args: &[String]) -> Result<(), String> {
+    let mut dir = PathBuf::from("hd").join("kits");
+    let (mut all, mut list, mut named) = (false, false, Vec::new());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--dir" => dir = PathBuf::from(rest.next().ok_or("--dir needs a folder")?),
+            "--all" => all = true,
+            "--list" => list = true,
+            id if !id.starts_with("--") => named.push(find(id).ok_or_else(|| format!("no kit named {id}"))?),
+            other => return Err(format!("unknown argument {other}\n\n{COMMAND_USAGE}")),
+        }
+    }
+    if list {
+        for kit in KITS {
+            let used = if kit.used { "" } else { " (the game has no bindings for it yet)" };
+            println!("{:<6} {}, {} to download{used}", kit.id, kit.about, kit.download_words());
+        }
+        return Ok(());
+    }
+    let wanted: Vec<&Kit> = if !named.is_empty() { named } else { KITS.iter().filter(|k| all || k.used).collect() };
+    for kit in KITS.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
+        eprintln!("[kits] {} not fetched{}", kit.id, if kit.used { "" } else { ": the game has no bindings for it yet" });
+    }
+    fetch(&wanted, &dir)
+}
+
+/// Fetches each of `kits` into `dir`, whichever failed before it; fails with the names of those
+/// that could not be had, each already told of with its reason.
+pub fn fetch(kits: &[&Kit], dir: &Path) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for kit in kits {
+        match ensure(kit, dir) {
+            Ok(at) => eprintln!("[kits] {} is in {}", kit.id, at.display()),
+            Err(e) => {
+                eprintln!("[kits] {}: {e}", kit.id);
+                failed.push(kit.id);
+            }
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("could not fetch {}", failed.join(", "))) }
 }
 
 #[cfg(test)]
@@ -358,6 +429,14 @@ mod tests {
         }
     }
 
+    /// What the launcher says of the DLSS kit's size is what the table downloads.
+    #[test]
+    fn the_size_the_launcher_names_is_the_kits() {
+        assert_eq!(find("dlss").unwrap().download_words(), sb4_hd::choices::DLSS_DOWNLOAD);
+        assert_eq!(find("xess").unwrap().download_words(), "77 MB");
+        assert_eq!(find("fsr").unwrap().download_words(), "73 MB");
+    }
+
     #[test]
     fn every_kit_is_pinned_and_fetched_over_https() {
         for kit in KITS {
@@ -374,5 +453,167 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A server on this machine that answers each request with the file of that path from
+    /// `files`, and counts them: the kit fetching is tried against it, never against a maker's.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0u8; 2048];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let first = String::from_utf8_lossy(&request[..n]).lines().next().unwrap_or("").to_string();
+                let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match files.iter().find(|(name, _)| path == format!("/{name}")) {
+                    Some((_, body)) => {
+                        let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                        let _ = stream.write_all(body);
+                    }
+                    None => {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            }
+        });
+        (base, count)
+    }
+
+    /// A SHA-256 that no file has.
+    const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sb4-kits-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A zip archive with these files in it, as the makers' releases are (deflated).
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut out);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in files {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        out.into_inner()
+    }
+
+    fn kit_of(id: &'static str, source: Source) -> Kit {
+        Kit { id, about: "a kit made for the tests", source, used: true }
+    }
+
+    fn leak<T>(items: Vec<T>) -> &'static [T] {
+        Box::leak(items.into_boxed_slice())
+    }
+
+    #[test]
+    fn a_kit_is_fetched_once_checked_stamped_and_not_fetched_again() {
+        let body = b"a program of a maker".to_vec();
+        // The git blob id of the body, as `git hash-object` makes it.
+        let pin = {
+            let mut sha1 = Sha1::new();
+            sha1.update(format!("blob {}\0", body.len()).as_bytes());
+            sha1.update(&body);
+            hex(&sha1.finalize())
+        };
+        let (base, count) = serve(vec![("program.dll", body.clone())]);
+        let url: &'static str = Box::leak(format!("{base}/program.dll").into_boxed_str());
+        let pin: &'static str = Box::leak(pin.into_boxed_str());
+        let kit = kit_of("test-files", Source::Files(leak(vec![File { name: "program.dll", url, size: body.len() as u64, check: Check::GitBlob(pin) }])));
+        let kits = folder("files");
+        let dir = ensure(&kit, &kits).unwrap();
+        assert_eq!(std::fs::read(dir.join("program.dll")).unwrap(), body);
+        assert!(sb4_hd::kit_fetched(&kits, "test-files"), "the stamp is there, written last");
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Whole already: nothing is asked of the server.
+        ensure(&kit, &kits).unwrap();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A file that was changed is fetched again.
+        std::fs::write(dir.join("program.dll"), b"damaged").unwrap();
+        ensure(&kit, &kits).unwrap();
+        assert_eq!((std::fs::read(dir.join("program.dll")).unwrap(), count.load(std::sync::atomic::Ordering::SeqCst)), (body, 2));
+        let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    #[test]
+    fn a_file_that_is_not_the_pinned_one_is_never_kept() {
+        let (base, _) = serve(vec![("program.dll", b"not what was pinned".to_vec())]);
+        let url: &'static str = Box::leak(format!("{base}/program.dll").into_boxed_str());
+        let kit = kit_of("test-bad", Source::Files(leak(vec![File { name: "program.dll", url, size: 19, check: Check::Sha256(ZEROS) }])));
+        let kits = folder("bad");
+        let error = ensure(&kit, &kits).unwrap_err();
+        assert!(error.contains("is not the file it was pinned to"), "{error}");
+        let dir = kits.join("test-bad");
+        assert!(!dir.join("program.dll").exists() && !dir.join("program.dll.part").exists() && !sb4_hd::kit_fetched(&kits, "test-bad"));
+        // A server that does not have it says so.
+        let missing = kit_of("test-missing", Source::Files(leak(vec![File { name: "gone.dll", url: Box::leak(format!("{base}/gone.dll").into_boxed_str()), size: 1, check: Check::Sha256(ZEROS) }])));
+        assert!(ensure(&missing, &kits).is_err());
+        assert!(!sb4_hd::kit_fetched(&kits, "test-missing"));
+        let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    #[test]
+    fn a_kit_from_an_archive_takes_its_files_and_puts_itself_together_again_from_the_kept_archive() {
+        let archive = zip_of(&[("bin/x64/one.dll", b"program one"), ("bin/x64/development/one.dll", b"a development copy"), ("license.txt", b"terms"), ("other/file.bin", b"not taken")]);
+        let sum = hex(&Sha256::digest(&archive));
+        let (base, count) = serve(vec![("kit.zip", archive.clone())]);
+        let url: &'static str = Box::leak(format!("{base}/kit.zip").into_boxed_str());
+        let sum: &'static str = Box::leak(sum.into_boxed_str());
+        let kit = kit_of(
+            "test-archive",
+            Source::Archive { archive: File { name: "kit.zip", url, size: archive.len() as u64, check: Check::Sha256(sum) }, take: &["bin/x64/one.dll", "license.txt"] },
+        );
+        let kits = folder("archive");
+        let dir = ensure(&kit, &kits).unwrap();
+        // The release program, not the development one beside it, and only what is named.
+        assert_eq!(std::fs::read(dir.join("one.dll")).unwrap(), b"program one");
+        assert_eq!(std::fs::read(dir.join("license.txt")).unwrap(), b"terms");
+        assert!(!dir.join("file.bin").exists() && kits.join("downloads").join("kit.zip").is_file());
+        assert!(sb4_hd::kit_fetched(&kits, "test-archive"));
+        // A file gone from the kit comes back from the archive kept, with no download.
+        std::fs::remove_file(dir.join("license.txt")).unwrap();
+        ensure(&kit, &kits).unwrap();
+        assert_eq!((std::fs::read(dir.join("license.txt")).unwrap(), count.load(std::sync::atomic::Ordering::SeqCst)), (b"terms".to_vec(), 1));
+        // A name the archive does not have is a pin that needs looking at, not a half kit.
+        let wrong = kit_of(
+            "test-wrong",
+            Source::Archive { archive: File { name: "kit.zip", url, size: archive.len() as u64, check: Check::Sha256(sum) }, take: &["bin/x64/two.dll"] },
+        );
+        let error = ensure(&wrong, &kits).unwrap_err();
+        assert!(error.contains("has 0 files at bin/x64/two.dll"), "{error}");
+        assert!(!sb4_hd::kit_fetched(&kits, "test-wrong"));
+        let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    #[test]
+    fn a_kit_that_cannot_be_fetched_does_not_stop_the_others() {
+        let body = b"ok".to_vec();
+        let (base, _) = serve(vec![("good.dll", body.clone())]);
+        let pin: &'static str = Box::leak(hex(&Sha256::digest(&body)).into_boxed_str());
+        let good = kit_of("test-good", Source::Files(leak(vec![File { name: "good.dll", url: Box::leak(format!("{base}/good.dll").into_boxed_str()), size: 2, check: Check::Sha256(pin) }])));
+        let bad = kit_of("test-gone", Source::Files(leak(vec![File { name: "gone.dll", url: Box::leak(format!("{base}/gone.dll").into_boxed_str()), size: 2, check: Check::Sha256(pin) }])));
+        let kits = folder("several");
+        let error = fetch(&[&bad, &good], &kits).unwrap_err();
+        assert_eq!(error, "could not fetch test-gone");
+        assert!(sb4_hd::kit_fetched(&kits, "test-good") && !sb4_hd::kit_fetched(&kits, "test-gone"));
+        let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    #[test]
+    fn the_kits_command_refuses_what_it_does_not_know() {
+        assert!(command(&["--list".to_string()]).is_ok());
+        assert!(command(&["nonsense".to_string()]).unwrap_err().contains("no kit named nonsense"));
+        assert!(command(&["--wrong".to_string()]).unwrap_err().contains("unknown argument --wrong"));
+        assert!(command(&["--dir".to_string()]).unwrap_err().contains("--dir needs a folder"));
     }
 }
