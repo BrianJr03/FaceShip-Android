@@ -7596,16 +7596,22 @@ impl Renderer {
     /// What must be done before the program ends, whether or not the renderer's objects are given
     /// back one by one: the compiling threads stopped, the pipeline cache written (it takes the
     /// next start less time), frame generation's presents done, the graphics card idle, and the
-    /// frame log written.
-    pub fn settle_for_exit(&mut self) {
+    /// frame log written. `leaving`: the program ends right after, without the renderer's objects
+    /// given back, and does not wait for pipelines half made.
+    pub fn settle_for_exit(&mut self, leaving: bool) {
         let d = self.gpu.device.clone();
         if let Some(upscale) = &mut self.upscale {
             upscale.let_go_of_warming();
         }
         if let Some(mut compiler) = self.compiler.take() {
-            compiler.stop();
-            while let Ok(done) = compiler.done.try_recv() {
-                self.finish(done);
+            if leaving {
+                // (The caches can be read while a thread still adds to its own.)
+                compiler.leave(Duration::from_millis(100));
+            } else {
+                compiler.stop();
+                while let Ok(done) = compiler.done.try_recv() {
+                    self.finish(done);
+                }
             }
         }
         if !self.compiler_caches.is_empty()
@@ -7643,7 +7649,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        self.settle_for_exit();
+        self.settle_for_exit(false);
         let d = self.gpu.device.clone();
         unsafe {
             for (_, p) in self.pipelines.drain() {

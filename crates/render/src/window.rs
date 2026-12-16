@@ -1186,7 +1186,7 @@ fn shutdown(code: i32) -> ! {
             // be taken while it finishes what must not be cut off.
             app.frames = sync_channel(1).1;
             let saving = host.cloned().map(|host| std::thread::spawn(move || host.before_exit()));
-            app.renderer.settle_for_exit();
+            app.renderer.settle_for_exit(true);
             if let Some(saving) = saving {
                 let _ = saving.join();
             }

@@ -197,15 +197,31 @@ impl Pool {
 
     /// Drops the jobs not yet started and waits for those under way.
     pub fn stop(&mut self) {
-        {
-            let mut queue = self.shared.queue.lock().unwrap();
-            queue.stop = true;
-            queue.jobs.clear();
-        }
-        self.shared.wake.notify_all();
+        self.drop_jobs();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+    }
+
+    /// Drops the jobs not yet started and waits for those under way for `most` at most, as the
+    /// program ends right after: one pipeline can take a driver many seconds, and the game stayed on
+    /// the screen's list of programs for as long, or its restart waited for it.
+    pub fn leave(mut self, most: std::time::Duration) {
+        self.drop_jobs();
+        let until = std::time::Instant::now() + most;
+        while self.threads.iter().any(|t| !t.is_finished()) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // (What they are at goes with the program.)
+        self.threads.clear();
+    }
+
+    fn drop_jobs(&self) {
+        let mut queue = self.shared.queue.lock().unwrap();
+        queue.stop = true;
+        queue.jobs.clear();
+        drop(queue);
+        self.shared.wake.notify_all();
     }
 }
 

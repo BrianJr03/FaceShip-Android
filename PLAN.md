@@ -2835,6 +2835,13 @@ cd game && cargo build --release                  # compiles the generated crate
 cd game && target/release/sb4-game                # opens the game window (from game/)
 ```
 
+**Closing does not wait for shaders half made** (16 Dec, the stress run with the game drawn as ever:
+"did not close"): the compile threads were waited for, 7.2 s in one run, as one pipeline can take the
+driver many seconds, and a restart waited with them. Where the program ends right after
+(`Renderer::settle_for_exit(true)`) they get a tenth of a second (`Pool::leave`); what they are at goes
+with the process. The pipeline cache is written all the same: it may be read while they add to theirs.
+From "the window is closing" to the save whole on disk: 7,192 ms before, 114 ms after.
+
 ### Build choices and build speed
 
 `sb4 build` builds and fetches what the player chose: the HD texture pack (`--hd`/`--no-hd`; an
