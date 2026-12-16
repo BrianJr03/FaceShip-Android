@@ -2556,6 +2556,45 @@ checkout's own folders, with a short folder for cargo's files when the checkout 
 step that fails anyway is read for the same causes (a full drive, a running program, a path too
 long, no C++ build tools, no network) and the error says what to do.
 
+**What a build does at the same time.** `sb4 build` fetches the kits in the process itself (the
+shared `sb4-kits` crate; a step that built the pack builder's whole neural network stack, 4,082
+CPU seconds, to download files), then builds the launcher (a quarter of the cores) and the game
+(the rest; fewer when the free memory would not hold one compiler per core: 1 GB each, 0.85 GB
+was the most seen) side by side with the kits downloading, writes both icons with the launcher as
+built (not through `cargo run`, which would build it first), and builds both again, which is nothing
+where an icon is as it was. Building the game's code crates alone first (`--exclude sb4-game`) left
+its renderer and interface crates to the last step, serially: 88 s of a 250 s build; the game is
+built whole instead. The game's build script ran `git status` without `--no-optional-locks`, which
+writes the refreshed index back, a change in a file the script watches: the game's program was
+compiled and linked again (10 s) at the next build after any change to a file. `game/code`
+keeps a note of the game file, configuration and `sb4` it was made from, and a build with the
+same ones skips the recompiler (1 to 5 s). `--sequential`, or fewer than six cores, builds one
+program at a time; `SB4_BUILD_SEQUENTIAL` does the same.
+
+Measured on this PC (Ryzen 7 5800X3D, 16 threads, shared with other builds, so the wall times
+are padded and the CPU seconds, the user and kernel time of the whole process tree, are what to
+compare), HD pack off, DLSS off:
+
+| | before (main 6750e67) | after |
+|---|---|---|
+| tools (`cargo build -p sb4`), clean | 51 s, 332 CPU s | 112 s, 405 CPU s (+ `sb4-hd`, `zip`) |
+| kits, 2 already fetched, through `cargo run` of the pack builder, clean | 587 s, 4,082 CPU s | 0.2 s |
+| launcher, clean | 181 s, 851 CPU s | beside the game |
+| game, clean | 291 s, 1,800 CPU s | beside the launcher |
+| icons, and the programs again for them | 20 s, 47 CPU s (the launcher only) | 27 s (both programs, side by side) |
+| everything above, clean | 1,142 s, 7,113 CPU s | 419 s, 3,160 CPU s |
+| `sb4 build` after a change in `sb4-look` | about 70 s, 207 CPU s (+ 10 s the next time) | 52 s, 205 CPU s |
+| `sb4 build`, nothing changed | 13 s | 6 s |
+
+Tried and left as it was: `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
+877 CPU s against 851, no gain); `rust-lld` (`rust-lld.exe` links the game here, with no `LIB`
+set, 5.9 to 7.6 s against 7.3 to 8.2 s for the relink of the game's program with `link.exe`:
+1.5 s; set as the target's linker it rebuilds every crate once, as it does build scripts, 844
+CPU s for the launcher, so it was left out, and no fallback is needed); combining the tools' and the
+launcher's `cargo build` (8 small crates are built twice, not the launcher's graphics stack);
+one target folder for both workspaces (the game's flags, `target-cpu=x86-64-v3`, and its profile are
+not the launcher's, so nothing is shared).
+
 Game options for development: `--headless` (no window; frame-numbered presses, `--point`,
 `--stick`, `--trace-gx`, `--trace-panes` and `--dump-frames` need the window and are refused
 with it), `--scale <0.25-8>`
