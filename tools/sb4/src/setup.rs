@@ -16,7 +16,7 @@
 //! in a small window (`gui.rs`), which runs this, with the answers as options and `--yes` for the
 //! installs agreed to there, and shows how far it has got.
 
-use crate::build::command;
+use crate::build::{OLDEST_RUST, RustVersion, command, oldest_rust_text};
 use crate::{AnyResult, Args, build, build_options, checkout_root, is_checkout, require_game};
 use sb4_disc::{DiscHeader, PartitionInfo, PartitionKind, PartitionReader, load_key_file, open_image, read_partition_table};
 use sb4_hd::choices::{Choices, Part};
@@ -51,10 +51,6 @@ pub(crate) const RUST_GB: f64 = 1.5;
 /// Microsoft's licence for its C++ build tools, which installing them accepts.
 #[cfg(any(windows, feature = "gui"))]
 pub(crate) const MICROSOFT_LICENCE: &str = "https://visualstudio.microsoft.com/license-terms/";
-
-/// The oldest Rust that builds Faceship: its dependencies need 1.95 (the HD pack builder's), and
-/// its own code the 2024 edition's `let` chains.
-const OLDEST_RUST: (u32, u32) = (1, 95);
 
 /// Where text is wrapped.
 const WIDTH: usize = 96;
@@ -923,33 +919,27 @@ fn rust_program(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Rust's version as `rustc --version` says it, `rustc 1.95.0 (…)`.
-fn rust_version(text: &str) -> Option<(u32, u32)> {
-    let mut numbers = text.split_whitespace().nth(1)?.split('.');
-    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
-}
-
-fn installed_rust() -> Option<(u32, u32)> {
+fn installed_rust() -> Option<RustVersion> {
     let out = command(rust_program("rustc")?).arg("--version").output().ok()?;
-    rust_version(&String::from_utf8_lossy(&out.stdout))
+    build::rust_version(&String::from_utf8_lossy(&out.stdout))
 }
 
 fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
-    let (major, minor) = OLDEST_RUST;
+    let oldest = oldest_rust_text();
     if build::cargo_found() {
         let Some(version) = installed_rust().filter(|version| *version < OLDEST_RUST) else {
             println!("Rust: found.");
             return Ok(None);
         };
-        println!("Rust {}.{} is here, and Faceship needs {major}.{minor} or newer.", version.0, version.1);
+        println!("Rust {} is here, and Faceship needs {oldest} or newer.", build::rust_version_text(version));
         let Some(rustup) = rust_program("rustup") else {
             return Err(format!(
-                "this Rust is too old and did not come with rustup: remove it (your system's Rust package), then run setup again to install Rust {major}.{minor} or newer through rustup"
+                "this Rust is too old and did not come with rustup: remove it (your system's Rust package), then run setup again to install Rust {oldest} or newer through rustup"
             )
             .into());
         };
         if !ask.install("Update Rust now (rustup update stable)?") {
-            return Err(format!("Rust {major}.{minor} or newer is needed: run `rustup update stable`, then run setup again").into());
+            return Err(format!("Rust {oldest} or newer is needed: run `rustup update stable`, then run setup again").into());
         }
         return Ok(Some(Install::RustUpdate { rustup }));
     }
@@ -1017,11 +1007,10 @@ fn check_rust() -> AnyResult<()> {
     if !build::cargo_found() {
         return Err("Rust's cargo was not found: install Rust from https://rustup.rs (or open a new window), then run setup again".into());
     }
-    let (major, minor) = OLDEST_RUST;
     if let Some(version) = installed_rust()
         && version < OLDEST_RUST
     {
-        return Err(format!("Rust {}.{} is here, and Faceship needs {major}.{minor} or newer: run `rustup update stable`, then run setup again", version.0, version.1).into());
+        return Err(format!("Rust {} is here, and Faceship needs {} or newer: run `rustup update stable`, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
     }
     Ok(())
 }
@@ -1437,15 +1426,6 @@ mod tests {
         assert_eq!(sha256_in(&format!("{}  ./rustup-init", hash.to_ascii_uppercase())), Some(hash));
         assert_eq!(sha256_in("<html>Not Found</html>"), None);
         assert_eq!(sha256_in(""), None);
-    }
-
-    #[test]
-    fn rust_versions_are_read_and_compared() {
-        assert_eq!(rust_version("rustc 1.100.1 (3acc79c0c 2026-11-05)"), Some((1, 100)));
-        assert_eq!(rust_version("rustc 1.75.0"), Some((1, 75)));
-        assert_eq!(rust_version("rustc 1.95.0-nightly (abc 2026-01-01)"), Some((1, 95)));
-        assert_eq!(rust_version(""), None);
-        assert!((1, 75) < OLDEST_RUST && (1, 100) >= OLDEST_RUST && (2, 0) >= OLDEST_RUST);
     }
 
     #[test]
