@@ -15,8 +15,8 @@ use crate::gpu::{Allocator, Gpu, HostBuffer, Image, Result, barrier};
 use crate::painter::{MenuFrame, Page, Painter};
 use art::{ATLAS_LEVELS, ATLAS_SIZE, Art};
 use ash::vk;
-use layout::{Info, Instance, View};
-use sb4_perf::stats::{Frame, FrameStats};
+use layout::{Generation, Info, Instance, View};
+use sb4_perf::stats::{Frame, FrameStats, generated_flags};
 use sb4_settings::PerformanceOverlay;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -75,11 +75,19 @@ pub struct Overlay {
     state: State,
     stats: FrameStats,
     last_present_us: Option<u64>,
+    /// Pictures drawn since the last one counted as shown: the screen's count (frame generation's)
+    /// can run a picture or two behind what was handed over, and is then caught up with.
+    drawn_unshown: u32,
+    /// The maker of the frame generation at work ("FSR", "DLSS"), if there is one.
+    generator: Option<&'static str>,
     refresh_ms: Option<f32>,
     /// Draws and triangles of the frame drawn last.
     counts: (u32, u64),
     info: Info,
     text: Vec<Instance>,
+    /// The graph drawn last, kept until the numbers are read again while frame generation is at
+    /// work.
+    graph: Vec<Instance>,
     shown: Option<(View, PerformanceOverlay)>,
     refreshed: Instant,
     vram: Option<(u64, u64)>,
@@ -121,10 +129,13 @@ impl Overlay {
             state: State::Idle,
             stats: FrameStats::default(),
             last_present_us: None,
+            drawn_unshown: 0,
+            generator: None,
             refresh_ms: refresh_hz.filter(|hz| *hz > 0).map(|hz| 1000.0 / hz as f32),
             counts: (0, 0),
             info: Info::default(),
             text: Vec::new(),
+            graph: Vec::new(),
             shown: None,
             refreshed: Instant::now(),
             vram: None,
@@ -227,20 +238,34 @@ impl Overlay {
 
     /// Records that a frame was presented, having taken `cpu_ms` of the render thread's work and
     /// `wait_ms` of its waiting, and drew `draws` draws of `triangles` triangles. `pictures`: the
-    /// pictures the screen gets for it, 2 with frame generation (one made between this frame and
-    /// the one before), counted each with its share of the time since.
+    /// pictures the screen has been given since the one counted last, 2 with frame generation (one
+    /// made between this frame and the one before) and none when its count has not caught up
+    /// yet. They are counted each with its share of the time since, and the newest of them is
+    /// the one drawn here.
     pub fn presented(&mut self, cpu_ms: f32, wait_ms: f32, draws: u32, triangles: u64, pictures: u32) {
         let now = sb4_perf::now_us();
+        self.counts = (draws, triangles);
+        self.drawn_unshown += 1;
+        if pictures == 0 {
+            // Counted with the next report, over the time between.
+            return;
+        }
         if let Some(before) = self.last_present_us {
-            let pictures = pictures.max(1);
             let interval_ms = (now - before) as f32 / 1000.0 / pictures as f32;
-            for n in (0..pictures).rev() {
-                let at_us = now - (f64::from(n) * f64::from(interval_ms) * 1000.0) as u64;
-                self.stats.push(Frame { at_us, interval_ms, cpu_ms, wait_ms });
+            let flags = generated_flags(pictures, self.drawn_unshown);
+            for (n, generated) in flags.into_iter().enumerate().rev() {
+                let behind = pictures as usize - 1 - n;
+                let at_us = now - (behind as f64 * f64::from(interval_ms) * 1000.0) as u64;
+                self.stats.push(Frame { at_us, interval_ms, cpu_ms, wait_ms, generated });
             }
         }
+        self.drawn_unshown = 0;
         self.last_present_us = Some(now);
-        self.counts = (draws, triangles);
+    }
+
+    /// Frame generation by `maker` is at work, or `None` where there is none.
+    pub fn set_generator(&mut self, maker: Option<&'static str>) {
+        self.generator = maker;
     }
 
     /// The graphics card's time on a frame presented at `at_us`.
@@ -330,8 +355,14 @@ impl Overlay {
         }
         // Windows' own per-process figure where it has one, else the card's busy time over wall time.
         let gpu_usage = system.gpu_usage.or_else(|| self.stats.gpu_busy_share(now, 2_000_000).map(|s| s * 100.0));
+        let generation = match self.generator {
+            None => Generation::Off,
+            Some(maker) if summary.generated_share > 0.05 && summary.drawn_fps > 0.0 => Generation::On(maker, summary.fps_now / summary.drawn_fps),
+            Some(maker) => Generation::Paused(maker),
+        };
         self.info = Info {
             summary,
+            generation,
             game_fps,
             game_ms: mean(|g| g.busy_us),
             blocked_ms: mean(|g| g.blocked_us),
@@ -384,6 +415,7 @@ impl Overlay {
     fn record_performance(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas, view: View, facts: &Facts) -> Result<()> {
         if self.shown != Some((view, self.mode)) || self.refreshed.elapsed() >= REFRESH {
             self.refresh(gpu, facts);
+            self.graph.clear();
             self.refreshed = Instant::now();
             self.shown = Some((view, self.mode));
             let State::Ready(drawer) = &self.state else { return Ok(()) };
@@ -394,12 +426,20 @@ impl Overlay {
             };
         }
         let State::Ready(drawer) = &mut self.state else { return Ok(()) };
-        let graph = if self.mode == PerformanceOverlay::Dev {
-            layout::dev_graph(&drawer.art, &view, &self.stats.last_intervals(GRAPH_FRAMES), self.refresh_ms)
-        } else {
-            Vec::new()
-        };
-        drawer.draw(gpu, cmd, slot, canvas, [&self.text, &graph, &[]])
+        // The graph moves a bar along with every picture shown. Frame generation makes the pictures
+        // between from what the game's two pictures hold, graph and all, and would draw its bars
+        // twice, blended; so while it generates the graph is made once with the numbers and kept
+        // as it is, the same in both pictures it is made from (and in the one made between).
+        let hold = matches!(self.info.generation, Generation::On(..));
+        if !hold || self.graph.is_empty() {
+            self.graph = if self.mode == PerformanceOverlay::Dev {
+                layout::dev_graph(&drawer.art, &view, &self.stats.last_intervals(GRAPH_FRAMES), self.refresh_ms)
+            } else {
+                Vec::new()
+            };
+        }
+        let graph = &self.graph;
+        drawer.draw(gpu, cmd, slot, canvas, [&self.text, graph, &[]])
     }
 
     /// Draws the settings menu, if open, over the whole of `canvas` (the game's picture on the

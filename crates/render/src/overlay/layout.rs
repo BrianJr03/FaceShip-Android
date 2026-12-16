@@ -45,10 +45,39 @@ pub struct View {
     pub picture: [f32; 4],
 }
 
+/// Frame generation, as the last second shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Generation {
+    /// None is set up.
+    #[default]
+    Off,
+    /// Set up by this maker, but no picture was made in the last second (a menu has no picture
+    /// from the upscaler to make one from).
+    Paused(&'static str),
+    /// At work: the maker, and how many pictures are shown for each the game draws.
+    On(&'static str, f32),
+}
+
+impl Generation {
+    /// What the developer panel says: "FSR x2", "DLSS x2", "FSR idle" or "off".
+    pub fn words(self) -> String {
+        match self {
+            Generation::Off => "off".to_string(),
+            Generation::Paused(maker) => format!("{maker} idle"),
+            Generation::On(maker, times) => {
+                // A whole number when it is as near as the clock's jitter makes it (1.94 is 2).
+                let whole = times.round();
+                if (times - whole).abs() < 0.1 { format!("{maker} x{whole:.0}") } else { format!("{maker} x{times:.1}") }
+            }
+        }
+    }
+}
+
 /// What the overlay shows, measured. Refreshed a few times a second.
 #[derive(Clone, Debug, Default)]
 pub struct Info {
     pub summary: Summary,
+    pub generation: Generation,
     /// Game frames a second, and per game frame the time the game thread worked and the time
     /// its hand-over waited for the renderer, in milliseconds.
     pub game_fps: f32,
@@ -212,7 +241,7 @@ pub struct Geometry {
 const PAD: f32 = 0.5;
 const RULE: f32 = 0.5;
 const GRAPH: f32 = 3.4;
-const PANEL_ROWS: f32 = 2.0 * PAD + 4.0 + GRAPH + 0.3 + 2.0 + RULE + 5.0 + RULE + 2.0;
+const PANEL_ROWS: f32 = 2.0 * PAD + 5.0 + GRAPH + 0.3 + 2.0 + RULE + 5.0 + RULE + 2.0;
 /// Panel width in rows, with the room kept at the plot's right for the reference lines' labels.
 const PANEL_WIDTH: f32 = 22.5;
 const PLOT_LABELS: f32 = 2.6;
@@ -230,7 +259,7 @@ impl Geometry {
         let width = (PANEL_WIDTH * row).round().min(pw - 2.0 * margin);
         let height = (PANEL_ROWS * row).round();
         let top = top.min(py1 - margin - height).max(py0 + margin);
-        let plot_top = top + (PAD + 4.0) * row;
+        let plot_top = top + (PAD + 5.0) * row;
         let inner = row * 0.7;
         Geometry {
             row,
@@ -336,6 +365,8 @@ pub fn dev_panel(art: &Art, view: &View, info: &Info) -> Vec<Instance> {
     pair(&mut q, &mut y, ("1% low", one(s.low_1), LABEL), ("0.1% low", one(s.low_01), LABEL));
     pair(&mut q, &mut y, ("Frame", ms(s.ms_now), LABEL), ("Worst", ms(s.ms_worst), LABEL));
     pair(&mut q, &mut y, ("Speed", percent(info.game_fps / 60.0 * 100.0), LABEL), ("Game fps", one(info.game_fps), LABEL));
+    // What the renderer draws, apart from what frame generation adds to the screen's rate.
+    pair(&mut q, &mut y, ("Drawn", one(s.drawn_fps), LABEL), ("Frame gen", info.generation.words(), LABEL));
     // The graph goes here; its labels are drawn with it.
     y += (GRAPH + 0.3) * row;
 
@@ -458,6 +489,8 @@ mod tests {
                 frames: 800,
                 fps_now: 1234.5,
                 fps_average: 1234.5,
+                drawn_fps: 1234.5,
+                generated_share: 0.5,
                 low_1: 1000.0,
                 low_01: 999.9,
                 ms_now: 123.4,
@@ -467,6 +500,7 @@ mod tests {
                 wait_ms: 8.0,
                 gpu_ms: 99.9,
             },
+            generation: Generation::Paused("DLSS"),
             game_fps: 59.9,
             game_ms: 99.9,
             blocked_ms: 99.9,
@@ -573,6 +607,33 @@ mod tests {
             assert!(spans[..3].windows(2).all(|p| p[0] == p[1]), "the label moves with the number: {spans:?}");
             assert!(spans[3] > spans[2], "a fourth digit has room of its own: {spans:?}");
         }
+    }
+
+    #[test]
+    fn frame_generation_is_named_plainly() {
+        assert_eq!(Generation::Off.words(), "off");
+        assert_eq!(Generation::On("FSR", 2.0).words(), "FSR x2");
+        assert_eq!(Generation::On("DLSS", 1.98).words(), "DLSS x2");
+        assert_eq!(Generation::On("FSR", 1.94).words(), "FSR x2");
+        assert_eq!(Generation::On("DLSS", 3.0).words(), "DLSS x3");
+        // Part of the time paused: shown with a tenth, as it is.
+        assert_eq!(Generation::On("FSR", 1.5).words(), "FSR x1.5");
+        assert_eq!(Generation::Paused("FSR").words(), "FSR idle");
+    }
+
+    #[test]
+    fn the_panel_says_what_is_drawn_and_what_makes_the_rest() {
+        let art = fake_art();
+        let v = view(1280.0, 720.0);
+        let mut a = info();
+        a.generation = Generation::On("FSR", 2.0);
+        // The panel has one row more than without them, and the graph moved down by it.
+        let rows = dev_panel(&art, &v, &a).len();
+        let mut b = a.clone();
+        b.generation = Generation::Off;
+        assert!(rows > dev_panel(&art, &v, &b).len(), "\"FSR x2\" has more letters than \"off\"");
+        let g = Geometry::dev(&v);
+        assert!(g.plot[1] > g.top + 5.0 * (v.height / 58.0).round().max(13.0), "the graph starts under five rows");
     }
 
     #[test]

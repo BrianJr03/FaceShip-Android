@@ -21,6 +21,8 @@ pub struct Frame {
     /// Time the render thread spent waiting (for the GPU to finish an older frame, for a
     /// swapchain image, for the screen).
     pub wait_ms: f32,
+    /// Made by frame generation between two pictures the game drew, not drawn by the renderer.
+    pub generated: bool,
 }
 
 /// A ring of the last frames shown, and of the graphics card's time on the last frames it
@@ -56,6 +58,12 @@ pub struct Summary {
     pub fps_now: f32,
     /// Frames a second over the whole window.
     pub fps_average: f32,
+    /// Pictures a second the renderer drew over the last [`RECENT_US`] (those frame generation
+    /// made between them left out): what the screen gets when nothing is generated.
+    pub drawn_fps: f32,
+    /// The share of the pictures shown over the last [`RECENT_US`] that frame generation made, 0
+    /// to 1.
+    pub generated_share: f32,
     /// See [`low_fps`]: the average frame rate of the slowest 1% and 0.1% of frames.
     pub low_1: f32,
     pub low_01: f32,
@@ -81,6 +89,21 @@ pub fn low_fps(sorted_ms: &[f32], share: f32) -> f32 {
     let worst = &sorted_ms[sorted_ms.len() - count..];
     let mean = worst.iter().sum::<f32>() / count as f32;
     if mean > 0.0 { 1000.0 / mean } else { 0.0 }
+}
+
+/// Which of the `pictures` shown since the last report are the renderer's own, when it drew
+/// `drawn` pictures in that time (at least one if it drew any): the drawn ones are spread evenly
+/// among them, the last of all being the newest, which is drawn whenever anything was.
+/// `true` marks a generated picture.
+pub fn generated_flags(pictures: u32, drawn: u32) -> Vec<bool> {
+    let drawn = drawn.min(pictures);
+    let mut flags = vec![true; pictures as usize];
+    for k in 0..drawn {
+        // The k-th drawn picture is the last of its share of the pictures.
+        let at = ((u64::from(k) + 1) * u64::from(pictures)).div_ceil(u64::from(drawn)) - 1;
+        flags[at as usize] = false;
+    }
+    flags
 }
 
 impl FrameStats {
@@ -132,6 +155,9 @@ impl FrameStats {
         let recent: Vec<Frame> = window.iter().copied().filter(|f| f.at_us + RECENT_US >= last.at_us).collect();
         let recent: Vec<Frame> = if recent.len() > 1 { recent } else { window.clone() };
         s.fps_now = span(&recent);
+        let drawn: Vec<Frame> = recent.iter().copied().filter(|f| !f.generated).collect();
+        s.drawn_fps = span(&drawn);
+        s.generated_share = recent.iter().filter(|f| f.generated).count() as f32 / recent.len() as f32;
         s.ms_now = last.interval_ms;
         s.ms_average = window.iter().map(|f| f.interval_ms).sum::<f32>() / window.len() as f32;
         s.ms_worst = window.iter().map(|f| f.interval_ms).fold(0.0, f32::max);
@@ -173,7 +199,7 @@ mod tests {
         let mut at = 1_000_000u64;
         for &m in ms {
             at += (m * 1000.0) as u64;
-            stats.push(Frame { at_us: at, interval_ms: m, cpu_ms: m / 2.0, wait_ms: m / 4.0 });
+            stats.push(Frame { at_us: at, interval_ms: m, cpu_ms: m / 2.0, wait_ms: m / 4.0, ..Frame::default() });
         }
         stats
     }
@@ -219,6 +245,65 @@ mod tests {
         // The slowest 1% is ten frames: the hitch and nine 5 ms frames.
         assert!((s.low_1 - 1000.0 / ((80.0 + 45.0) / 10.0)).abs() < 0.1, "{s:?}");
         assert!(s.low_01 < s.low_1 && s.low_1 < s.fps_average);
+    }
+
+    #[test]
+    fn generated_pictures_are_told_from_drawn_ones() {
+        // Nothing generated: every picture is drawn.
+        assert_eq!(generated_flags(1, 1), [false]);
+        assert_eq!(generated_flags(3, 3), [false, false, false]);
+        // One generated between two drawn: the drawn one is the newest.
+        assert_eq!(generated_flags(2, 1), [true, false]);
+        assert_eq!(generated_flags(4, 2), [true, false, true, false]);
+        // The screen's count ran behind the renderer's for a frame: two drawn, three shown.
+        let flags = generated_flags(3, 2);
+        assert_eq!(flags.iter().filter(|g| !**g).count(), 2);
+        assert!(!flags[2]);
+        // More drawn than shown cannot be: the shown ones are all drawn.
+        assert_eq!(generated_flags(1, 2), [false]);
+        assert!(generated_flags(0, 1).is_empty());
+    }
+
+    /// Frames at `ms` apart, every second one made by frame generation when `generating`.
+    fn shown(ms: f32, count: usize, generating: bool) -> FrameStats {
+        let mut stats = FrameStats::default();
+        let mut at = 1_000_000u64;
+        for i in 0..count {
+            at += (ms * 1000.0) as u64;
+            stats.push(Frame { at_us: at, interval_ms: ms, generated: generating && i % 2 == 0, ..Frame::default() });
+        }
+        stats
+    }
+
+    #[test]
+    fn frame_generation_doubles_what_is_shown_and_not_what_is_drawn() {
+        // 60 pictures a second drawn, 120 shown, a generated one before each drawn one.
+        let stats = shown(1000.0 / 120.0, 480, true);
+        let now = 1_000_000 + 480 * 8_333;
+        let s = stats.summary(now);
+        assert!((s.fps_now - 120.0).abs() < 0.5 && (s.fps_average - 120.0).abs() < 0.5, "{s:?}");
+        assert!((s.drawn_fps - 60.0).abs() < 0.5, "{s:?}");
+        assert!((s.generated_share - 0.5).abs() < 0.01, "{s:?}");
+        // The frame time, the lows and the graph are of the pictures shown: 8.3 ms, not 16.7.
+        assert!((s.ms_average - 1000.0 / 120.0).abs() < 0.01 && (s.low_1 - 120.0).abs() < 0.5, "{s:?}");
+        // Without it the two are the same.
+        let s = shown(1000.0 / 60.0, 240, false).summary(1_000_000 + 240 * 16_666);
+        assert!((s.fps_now - 60.0).abs() < 0.5 && (s.drawn_fps - 60.0).abs() < 0.5 && s.generated_share == 0.0, "{s:?}");
+    }
+
+    #[test]
+    fn frame_generation_pausing_shows_in_the_share() {
+        // A second of generated pictures, then a menu: only the game's own, 60 a second.
+        let mut stats = shown(1000.0 / 120.0, 120, true);
+        let mut at = 1_000_000 + 120 * 8_333;
+        for _ in 0..120 {
+            at += 16_666;
+            stats.push(Frame { at_us: at, interval_ms: 16.666, ..Frame::default() });
+        }
+        let s = stats.summary(at);
+        assert!((s.fps_now - 60.0).abs() < 0.5 && (s.drawn_fps - 60.0).abs() < 0.5 && s.generated_share == 0.0, "{s:?}");
+        // The average over the window still has both.
+        assert!(s.fps_average > 60.0 && s.fps_average < 120.0, "{s:?}");
     }
 
     #[test]

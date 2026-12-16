@@ -4787,7 +4787,7 @@ impl Renderer {
             if let Some(streamline) = &self.streamline {
                 streamline.mark(crate::kits::dlss::Marker::PresentEnd);
             }
-            let pictures = self.framegen.as_mut().map_or(1, |framegen| framegen.presented(generated));
+            let pictures = self.framegen.as_mut().map_or(1, |framegen| framegen.presented(sc, generated));
             if sc.low_latency && let Some(low_latency) = &self.gpu.low_latency {
                 let info = vk::SetLatencyMarkerInfoNV::default().present_id(sc.presented).marker(vk::LatencyMarkerNV::PRESENT_END);
                 unsafe { low_latency.set_latency_marker(sc.handle, &info) };
@@ -4814,6 +4814,8 @@ impl Renderer {
             }
             if let Some(started) = started {
                 let total = started.elapsed();
+                let generator = self.framegen.as_ref().filter(|f| f.working(self.swapchain.as_ref())).map(crate::framegen::FrameGen::maker);
+                self.overlay.set_generator(generator);
                 self.overlay.presented(total.saturating_sub(waited).as_secs_f32() * 1000.0, waited.as_secs_f32() * 1000.0, draws, triangles, pictures);
                 self.frames[f].timed_at = (queries != vk::QueryPool::null()).then(sb4_perf::now_us);
             }
