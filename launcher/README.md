@@ -152,7 +152,8 @@ An update cannot be a download, because the game's program holds code translated
 player's own disc. So an update gets the new **source** into the checkout the launcher runs from
 and **builds it on this PC** with the project's own command, from the player's own game files.
 A launcher that is not inside a checkout of the project (no `game/`, `tools/sb4` and `.git`
-above its program) says so and does not offer updating.
+above its program) says so and does not offer updating: a folder the setup program made is
+updated by running a newer setup program (`tools/sb4/src/setup.rs`).
 
 Releases are annotated git tags `vMAJOR.MINOR.PATCH` on `main`, the tag's message being the
 release's notes (shown in the window as rows). The newest is the highest number, not the last

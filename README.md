@@ -70,29 +70,62 @@ let the tools do it:
 target/release/sb4 extract <disc image> --out extracted
 ```
 
-or use the launcher's Extract Disc, or Dolphin (right-click the game, Properties, Filesystem,
-Extract Entire Disc). WIA and RVZ images need nothing else. WBFS, ISO and CISO images are
-encrypted: they also need the Wii's common key, which you supply as a file with
-`--common-key <file>`.
+or let the setup program do it (see [Installing](#installing)), or use the launcher's Extract
+Disc, or Dolphin (right-click the game, Properties, Filesystem, Extract Entire Disc). WIA and RVZ
+images need nothing else. WBFS, ISO and CISO images are encrypted: they also need the Wii's
+common key, which you supply as a file with `--common-key <file>` (the setup program finds a
+small file with "key" in its name beside the image, or asks for it).
 
 The recompiler reads the extracted folder and generates the game's code into `game/code`. That
 folder, the extracted files, saves (`game/nand`), the HD pack and build output are all
 git-ignored and stay on your machine.
 
-## Getting it
+## Installing
 
-From the repository's Releases page, download the archive for your system:
+The simplest way is the setup program, one file that does everything. From the repository's
+Releases page, download the one for your system:
 
-- `Starship-v1.0.0-windows-x64.zip`
-- `Starship-v1.0.0-linux-x86_64.tar.gz` (experimental)
-- `Starship-v1.0.0-macos.tar.gz` (experimental)
+- Windows 10 and 11: `Starship-Setup-v1.0.0-windows-x64.exe`
+- Linux, x86-64 (experimental): `Starship-Setup-v1.0.0-linux-x86_64`
+- macOS, Apple Silicon (experimental): `Starship-Setup-v1.0.0-macos-arm64`
 
-Each holds the source at the release, and the Windows and Linux ones also hold the builder,
-`target/release/sb4`, already built, so the first command under [Building](#building) can be
-skipped. `SHA256SUMS.txt` lists the archives' checksums.
+Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
+or Documents folder, and start it:
 
-Or clone the repository with git. The launcher's updates need a git checkout: they fetch the new
-source and build it from your game files (see [Updates](#updates)).
+- **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
+  PC": choose More info, then Run anyway.
+- **Linux:** make it runnable (`chmod +x Starship-Setup-v1.0.0-linux-x86_64`), then double-click
+  it (it opens a terminal) or run it in a terminal.
+- **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
+  `xattr -d com.apple.quarantine Starship-Setup-v1.0.0-macos-arm64`, then
+  `chmod +x Starship-Setup-v1.0.0-macos-arm64` and `./Starship-Setup-v1.0.0-macos-arm64`.
+
+It asks all its questions first: where Starship goes (a `Starship` folder in your home folder,
+unless you choose another), which copy of the game, the Wii's common key if your image is
+encrypted, which optional parts you want (see [Building](#building)), and on Windows whether to
+put Starship on the desktop and in the Start menu. Then it works on its own:
+
+1. It installs what building needs where it is missing, each only on your yes: Rust (from
+   rust-lang.org, checked against its checksum); on Windows, Microsoft's C++ build tools
+   (through winget); on Linux, the system's packages (with sudo); on macOS, Apple's command
+   line tools and Homebrew's packages (Homebrew itself must be installed).
+2. It unpacks Starship's source, which it carries, into its folder.
+3. It extracts your game into `extracted/` there.
+4. It builds the launcher and the game from your game's files, as `sb4 build` does.
+5. It adds the shortcuts and starts the launcher.
+
+The first time takes about 15 minutes on a recent PC: more when Rust or the build tools are
+installed first, and about 50 minutes more on a fast GPU for the HD texture pack. Nothing of the
+game is downloaded. To update, run a newer setup program: it updates the same folder and keeps
+your game's files, your choices and the HD pack. `SHA256SUMS.txt` on the release lists the
+programs' checksums. The setup program is `sb4` with the release's source in it, so it takes
+`sb4`'s commands too: `Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>`
+does the same without asking where.
+
+Or clone the repository with git (or take the source of a release from its page) and build it
+as [Building](#building) says. In a checkout, `target/release/sb4 setup` does all of the above
+but the unpacking, with the checkout's own source. The launcher's updates need a git checkout:
+they fetch the new source and build it from your game files (see [Updates](#updates)).
 
 ## Building
 
@@ -102,7 +135,7 @@ Windows (or macOS: see [macOS](#macos); or x86-64 Linux: see
 rustup offers to install).
 
 ```
-cargo build --release -p sb4                      # the tools (already built in a release archive)
+cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
@@ -191,10 +224,10 @@ target/release/sb4 sdl                            # SDL3.dll beside the game (fr
 ### macOS
 
 The macOS port is new. It was built and run on an Apple Silicon Mac with a stand-in for the
-game's generated code, but the full game has not been run on one yet, so expect rough edges. It needs an Apple Silicon Mac, a recent stable Rust and
-[Homebrew](https://brew.sh)'s Vulkan loader and MoltenVK (which draws Vulkan through Metal).
-SDL 3 is optional, for gamepad motion, touchpad and vibration. The macOS archive has no builder
-built in it, so the first command below is needed:
+game's generated code, but the full game has not been run on one yet, so expect rough edges.
+It needs an Apple Silicon Mac, a recent stable Rust and [Homebrew](https://brew.sh)'s Vulkan
+loader and MoltenVK (which draws Vulkan through Metal). SDL 3 is optional, for gamepad motion,
+touchpad and vibration. The setup program installs these; by hand:
 
 ```
 brew install vulkan-loader molten-vk sdl3
@@ -256,8 +289,7 @@ sh sb4.sh build                                   # builds the tools, then every
 ```
 
 `sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
-the same (in the Linux release archive the builder is already built, so `target/release/sb4 build`
-alone is enough). On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
+the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
 frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher

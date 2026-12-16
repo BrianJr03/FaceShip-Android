@@ -61,6 +61,11 @@ impl Ask {
         }
     }
 
+    /// A yes to install something on this PC: only from a person, never a default.
+    fn install(&self, question: &str) -> bool {
+        self.can && self.yes(question, true)
+    }
+
     fn yes(&self, question: &str, default: bool) -> bool {
         let hint = if default { "[Y/n]" } else { "[y/N]" };
         loop {
@@ -535,7 +540,7 @@ fn rust(ask: &Ask) -> AnyResult<()> {
         "Rust, the language Starship is written in, is needed to build it. Its installer, rustup, comes from \
          rust-lang.org and puts Rust in your user folder (about 1 GB).",
     );
-    if !ask.yes("Install Rust now?", true) {
+    if !ask.install("Install Rust now?") {
         return Err("Rust is needed to build the game: install it from https://rustup.rs and run setup again".into());
     }
     let target = rustup_target().ok_or("rustup has no installer for this system: install Rust from https://rustup.rs and run setup again")?;
@@ -603,7 +608,7 @@ fn windows_build_tools(ask: &Ask) -> AnyResult<()> {
          and the Windows SDK, about 5 GB). They are free, under Microsoft's licence, and are installed by Windows' own \
          winget; Windows asks to let the installer make changes.",
     );
-    if !ask.yes("Install them now?", true) {
+    if !ask.install("Install them now?") {
         return Err(format!("the C++ build tools are needed: install Visual Studio Build Tools with \"Desktop development with C++\" from {PAGE}, then run setup again").into());
     }
     if Command::new("winget").arg("--version").stdout(Stdio::null()).status().is_err() {
@@ -668,7 +673,7 @@ fn linux_packages(ask: &Ask) {
         return;
     };
     println!("They come with:\n  sudo {program} {}\n  sudo {program} {}", base.join(" "), sdl.join(" "));
-    if !ask.yes("Run those now? (sudo asks for your password)", true) {
+    if !ask.install("Run those now? (sudo asks for your password)") {
         say("The build goes on without them, and stops if they are needed.");
         return;
     }
@@ -714,7 +719,7 @@ fn mac_packages(ask: &Ask) -> AnyResult<()> {
         println!("Homebrew's packages: found.");
         return Ok(());
     }
-    if ask.yes(&format!("Starship needs Homebrew's {}. Install them now (brew install {})?", missing.join(", "), missing.join(" ")), true) {
+    if ask.install(&format!("Starship needs Homebrew's {}. Install them now (brew install {})?", missing.join(", "), missing.join(" "))) {
         let ok = Command::new(&brew).arg("install").args(&missing).status().is_ok_and(|s| s.success());
         if !ok {
             println!("`brew install {}` did not succeed.", missing.join(" "));

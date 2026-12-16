@@ -1194,9 +1194,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("GitHub took too long to answer. Try again in a moment.", "GitHub a mis trop de temps à répondre. Réessayez dans un instant.", "GitHub ha tardado demasiado en responder. Inténtalo de nuevo en un momento."),
     (
-        "This copy of the launcher is not inside a checkout of the project, so it cannot update itself.",
-        "Cette copie du lanceur n'est pas dans une copie de travail du projet : elle ne peut pas se mettre à jour.",
-        "Esta copia del lanzador no está dentro de una copia de trabajo del proyecto, así que no puede actualizarse.",
+        "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer Starship setup program.",
+        "Cette copie du lanceur n'est pas dans une copie de travail git du projet : elle ne peut pas se mettre à jour. Pour la mettre à jour, lancez un programme d'installation de Starship plus récent.",
+        "Esta copia del lanzador no está dentro de una copia de trabajo de git del proyecto, así que no puede actualizarse. Para actualizarla, ejecuta un programa de instalación de Starship más reciente.",
     ),
     (
         "This copy of the project has no GitHub address, so it cannot update itself.",

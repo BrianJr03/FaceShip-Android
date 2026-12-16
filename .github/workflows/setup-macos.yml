@@ -1,0 +1,51 @@
+# Builds the macOS setup program of a release (sb4 with the release's source in it; see
+# tools/sb4/src/setup.rs) and adds it, with its checksum, to that release's files. macOS programs
+# cannot be built on Windows, where the Windows and Linux setup programs are made, so this one is
+# built here: started by hand (Actions, "macOS setup program", Run workflow) with the release's tag.
+name: macOS setup program
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, such as v1.0.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Build the setup program, with the release's source in it
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          export SB4_SETUP_SOURCE="$RUNNER_TEMP/source.zip"
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Starship"
+          cargo build --release --locked -p sb4
+          strip target/release/sb4
+          FILE="Starship-Setup-$TAG-macos-arm64"
+          cp target/release/sb4 "$FILE"
+          echo "FILE=$FILE" >> "$GITHUB_ENV"
+
+      - name: Add it, and its line in SHA256SUMS.txt, to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern SHA256SUMS.txt --output sums.txt || touch sums.txt
+          grep -v "  $FILE\$" sums.txt > SHA256SUMS.txt || true
+          shasum -a 256 "$FILE" >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" "$FILE" SHA256SUMS.txt --clobber
