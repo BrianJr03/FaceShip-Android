@@ -101,7 +101,11 @@ fn sanitize(name: &str) -> String {
         .collect();
     match cleaned.as_str() {
         "" | "." | ".." => "_".into(),
-        _ => cleaned,
+        // Windows drops the dots and spaces that end a name, so `.. ` would be `..` there.
+        _ => match cleaned.trim_end_matches(['.', ' ']).len() {
+            kept if kept == cleaned.len() => cleaned,
+            kept => format!("{}{}", &cleaned[..kept], "_".repeat(cleaned.len() - kept)),
+        },
     }
 }
 
@@ -136,6 +140,9 @@ mod tests {
     #[test]
     fn sanitizes_traversal() {
         assert_eq!(sanitize(".."), "_");
+        assert_eq!(sanitize(".. "), "___", "Windows would read this as a way up");
+        assert_eq!(sanitize("a. "), "a__");
+        assert_eq!(sanitize(". ."), "___");
         assert_eq!(sanitize("a/b"), "a_b");
         assert_eq!(sanitize("ok.arc"), "ok.arc");
     }

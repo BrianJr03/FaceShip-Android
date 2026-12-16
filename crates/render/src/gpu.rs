@@ -359,9 +359,17 @@ impl HostBuffer {
         HostBuffer { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), size: 0, ptr: std::ptr::null_mut() }
     }
 
+    /// Whether `len` bytes from `offset` lie inside the buffer. (A sum that overflows is not
+    /// inside: in a release build it would wrap to a small number and pass.)
+    fn holds(&self, offset: usize, len: usize) -> bool {
+        offset.checked_add(len).is_some_and(|end| end as u64 <= self.size)
+    }
+
     /// Copies `data` to the start of the buffer, which must be large enough.
     pub fn write(&mut self, offset: usize, data: &[u8]) {
-        assert!(offset + data.len() <= self.size as usize);
+        assert!(self.holds(offset, data.len()), "a write of {} bytes at {offset} is outside the buffer", data.len());
+        // SAFETY: the range is inside the mapping (checked above), and `data` is host memory
+        // that cannot overlap the GPU's mapping.
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(offset), data.len()) };
     }
 
@@ -370,7 +378,7 @@ impl HostBuffer {
     /// bandwidth.
     pub fn write_many(&mut self, copies: &[(usize, &[u8])]) {
         for &(offset, data) in copies {
-            assert!(offset + data.len() <= self.size as usize);
+            assert!(self.holds(offset, data.len()), "a write of {} bytes at {offset} is outside the buffer", data.len());
         }
         let total: usize = copies.iter().map(|c| c.1.len()).sum();
         let threads = (total / PER_THREAD).clamp(1, MAX_THREADS);
@@ -386,6 +394,7 @@ impl HostBuffer {
         unsafe impl Sync for Target {}
         impl Target {
             fn write(&self, offset: usize, data: &[u8]) {
+                // SAFETY: inside the mapping (see above); the ranges the threads write do not overlap.
                 unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.0.add(offset), data.len()) };
             }
         }
@@ -406,14 +415,21 @@ impl HostBuffer {
     }
 
     pub fn read(&self, len: usize) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, len.min(self.size as usize)) }
+        let len = len.min(self.size as usize);
+        // (A buffer that was never made has no mapping: a null pointer is not a slice, not even
+        // an empty one.)
+        if len == 0 || self.ptr.is_null() {
+            return &[];
+        }
+        // SAFETY: inside the mapping, which lives as long as the buffer.
+        unsafe { std::slice::from_raw_parts(self.ptr, len) }
     }
 
     /// `words` 32-bit words of the buffer from byte `offset` (a multiple of four) on, to be
     /// written: the buffer must be large enough. This is the GPU's memory, which may be slow to
     /// read back and to write out of order: write each word once, in order, and read none.
     pub fn words_mut(&mut self, offset: usize, words: usize) -> &mut [u32] {
-        assert!(offset % 4 == 0 && offset + 4 * words <= self.size as usize);
+        assert!(offset % 4 == 0 && words.checked_mul(4).is_some_and(|bytes| self.holds(offset, bytes)));
         if words == 0 {
             return &mut [];
         }
@@ -2346,6 +2362,17 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buffer_never_made_reads_as_empty_and_takes_no_write_that_overflows() {
+        let mut none = HostBuffer::null();
+        assert!(none.read(16).is_empty());
+        assert!(none.holds(0, 0) && !none.holds(0, 1));
+        // The sum wraps to 0 in a release build, which the old check let through.
+        assert!(!none.holds(usize::MAX, 1) && !none.holds(1, usize::MAX));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| none.write(usize::MAX, &[1])));
+        assert!(caught.is_err(), "a write past the end must be refused");
+    }
 
     #[test]
     fn swapchain_asks_for_one_image_over_the_least_unless_it_is_to_be_the_fewest() {

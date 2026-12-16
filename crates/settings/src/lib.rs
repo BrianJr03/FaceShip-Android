@@ -10,6 +10,7 @@
 //! settings.graphics.msaa = 4;
 //! settings.save().unwrap();
 //! ```
+#![forbid(unsafe_code)]
 
 mod bindings;
 mod play;
@@ -27,6 +28,9 @@ use std::path::{Path, PathBuf};
 
 /// Game ID the tools and the launcher accept.
 pub const GAME_ID: &str = "SB4E01";
+
+/// The most a settings file is read to be: they are a few kilobytes, so more is not one.
+const MOST_SETTINGS_BYTES: u64 = 8 << 20;
 
 /// Folder name under the per-user configuration directory.
 pub const APP_DIR_NAME: &str = "sb4-recomp";
@@ -207,7 +211,13 @@ impl Settings {
 
     /// Reads `path`, reporting why it could not be used.
     pub fn load_from(path: &Path) -> Result<Self, SettingsError> {
-        let text = std::fs::read_to_string(path)?;
+        use std::io::Read;
+        // A settings file is a few kilobytes: one far larger is not one, and is not read whole.
+        let mut text = String::new();
+        std::fs::File::open(path)?.take(MOST_SETTINGS_BYTES + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > MOST_SETTINGS_BYTES {
+            return Err(SettingsError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "the file is too large to be a settings file")));
+        }
         Self::from_toml(&text)
     }
 
@@ -2681,6 +2691,15 @@ mod tests {
         mine.vr = VrSettings::default();
         mine.sanitize();
         assert_eq!(read, mine);
+    }
+
+    #[test]
+    fn a_file_far_larger_than_any_settings_file_is_refused_unread() {
+        let path = temp_file("huge");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_len(MOST_SETTINGS_BYTES + 1).unwrap();
+        assert!(matches!(Settings::load_from(&path), Err(SettingsError::Io(_))));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     #[test]
