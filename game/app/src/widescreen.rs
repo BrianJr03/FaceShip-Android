@@ -120,6 +120,14 @@ static LAYOUT_WIDTH: AtomicU32 = AtomicU32::new(NATIVE_WIDTH);
 /// The HUD's anchors stay where they spread to, at the edges of a wider picture.
 static HUD_AT_EDGES: AtomicBool = AtomicBool::new(false);
 
+/// How far outside the picture a thing may be, in the game's units, and still be drawn: 0 as the
+/// console has it.
+static CULL_MARGIN: AtomicU32 = AtomicU32::new(0);
+
+/// The margin with path tracing on: a thing just outside the picture casts its shadow into it and
+/// lights what is in it. (Mario is about 170 units tall; most of what stands about is under 1000.)
+const TRACED_MARGIN: u32 = 2000;
+
 /// Development aid: print every layout pane's placement while set.
 static TRACE: AtomicBool = AtomicBool::new(false);
 
@@ -145,6 +153,8 @@ unsafe extern "Rust" {
     safe fn orig_fn_805a7390(c: &mut Cpu);
     /// Sets the camera's vertical field of view (f1) and rebuilds its projection.
     safe fn orig_fn_8001cf00(c: &mut Cpu);
+    /// Makes the planes things are culled by, out to a distance (f1), at `r4`.
+    safe fn orig_fn_80231210(c: &mut Cpu);
     /// The prologue actor's `init(this, placement)`: makes its models and layouts.
     safe fn orig_fn_80141060(c: &mut Cpu);
     /// nw4r `Pane::Draw(this, drawInfo)`: if the pane is visible, the pane itself (`DrawSelf`,
@@ -265,6 +275,15 @@ pub fn set_hud_at_edges(on: bool) {
     HUD_AT_EDGES.store(on, Ordering::Relaxed);
 }
 
+/// With path tracing on, what is a little outside the picture is drawn too (and so moves), as its
+/// shadow may be inside: the game leaves it out, and the shadow came and went at the picture's edge
+/// with the thing itself. Read every frame, so it can change while the game runs.
+pub fn set_path_tracing(on: bool) {
+    // (`SB4_CULL_MARGIN`: development aid, another margin.)
+    let margin = std::env::var("SB4_CULL_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(TRACED_MARGIN);
+    CULL_MARGIN.store(if on { margin } else { 0 }, Ordering::Relaxed);
+}
+
 /// How much wider than 16:9 the picture is.
 fn widening() -> f32 {
     LAYOUT_WIDTH.load(Ordering::Relaxed) as f32 / NATIVE_WIDTH as f32
@@ -358,6 +377,21 @@ pub fn hle_cull_aspect(c: &mut Cpu) {
     fn_8001c5f0(c);
     let height = f64::from(c.r[3]);
     c.f[1] = Ps::s(f64::from(LAYOUT_WIDTH.load(Ordering::Relaxed)) / height);
+}
+
+/// The six planes the game culls by (`r4`: for each, the way in and how far along it the plane
+/// is), for one of its eight distances (`f1`). Each moves out by the margin.
+#[unsafe(no_mangle)]
+pub fn hle_cull_frustum(c: &mut Cpu) {
+    let planes = c.r[4];
+    orig_fn_80231210(c);
+    let margin = CULL_MARGIN.load(Ordering::Relaxed);
+    if margin > 0 {
+        for plane in 0..6 {
+            let distance = planes + plane * 16 + 12;
+            c.mem.wf32(distance, c.mem.rf32(distance) - margin as f32);
+        }
+    }
 }
 
 /// The circle that fades out Mario's shadow towards the edge of the square it is drawn in, 160

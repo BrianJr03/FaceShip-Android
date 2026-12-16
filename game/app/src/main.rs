@@ -937,6 +937,7 @@ impl sb4_render::MenuHost for MenuHost {
         if after.display.hud != before.display.hud {
             widescreen::set_hud_at_edges(after.display.hud == sb4_settings::HudPlacement::Edges);
         }
+        widescreen::set_path_tracing(after.graphics.path_tracing);
         let sound = |s: &sb4_settings::Settings| (s.audio.master_volume, s.audio.effects_volume, s.audio.output_device.clone());
         if sound(after) != sound(before) {
             self.sound.apply(&after.audio);
@@ -1588,6 +1589,7 @@ fn main() -> ExitCode {
     let display = if options.headless {
         None
     } else {
+        widescreen::set_path_tracing(settings.graphics.path_tracing);
         let render_options = sb4_render::Options {
             title: "Starship".into(),
             settings: sb4_render::Settings {

@@ -947,6 +947,14 @@ ledges and characters grainy, shadows that come in late, edges with a second out
   else; on a PC busy with other work the drawing thread waited for one of them 62 and 118 seconds.
   They take their turn with it while it waits (`Pool::hurry`).
 
+**What stands just outside the picture.** The game leaves out what its camera does not see (a
+sphere round each thing against six planes, at one of eight distances: `80231210`), and what is left
+out is not in the traced scene either, so a shadow came and went at the picture's edge with the thing
+that cast it. With path tracing on, `hook 80231210 cull_frustum` moves the six planes out by 2000
+units (Mario is about 170 tall): nearer than that, a thing is drawn, and moves, though only its shadow
+is seen. It changes with the setting while the game runs. `SB4_CULL_MARGIN` sets another distance, 0
+the console's.
+
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 
 Asked for: the launcher's Now playing screen, which ran at a few frames a second, smooth; the game's
