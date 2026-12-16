@@ -955,6 +955,7 @@ impl Gpu {
             None => unsafe { entry.create_instance(&info, None) }.map_err(vk_err("create Vulkan instance"))?,
         };
 
+        sb4_perf::milestone("Vulkan instance made");
         let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
         let win32 = ash::khr::win32_surface::Instance::new(&entry, &instance);
         let surface_info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance);
@@ -966,6 +967,7 @@ impl Gpu {
             Some(host) => vec![host.physical_device(&instance)?],
             None => unsafe { instance.enumerate_physical_devices() }.map_err(vk_err("list GPUs"))?,
         };
+        sb4_perf::milestone("window surface made, graphics cards listed");
         let mut best: Option<(vk::PhysicalDevice, u32, i32)> = None;
         let mut device_names = Vec::new();
         for &pd in &devices {
@@ -1456,6 +1458,7 @@ impl Gpu {
             .map_err(vk_err("read surface formats"))?;
         let modes = unsafe { self.surface_fn.get_physical_device_surface_present_modes(self.physical, self.surface) }
             .map_err(vk_err("read present modes"))?;
+        sb4_perf::milestone("surface asked what it offers");
         let scrgb_first = scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
         let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
         // (DLSS frame generation's pacer takes a mailbox for vsync, which it does not have on
@@ -1541,6 +1544,7 @@ impl Gpu {
             }
             (_, None) => (unsafe { self.swapchain_fn.create_swapchain(&info, None) }.map_err(vk_err("create swapchain"))?, None),
         };
+        sb4_perf::milestone("swapchain created by the driver");
         let mut reflex_on = false;
         if let (Some(boost), Some(low_latency)) = (reflex, &self.low_latency) {
             // No least interval: the window's own frame-rate cap paces the frames.

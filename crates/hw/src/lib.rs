@@ -355,6 +355,13 @@ pub fn finish_saving() {
     }
 }
 
+/// For a game that is about to end for a restart, after [`finish_saving`]: holds the game still, so
+/// that it starts no save, and lets go of the save's storage, which the next game takes at once.
+pub fn hand_over_saves() {
+    clock::set_held(true);
+    nand::release();
+}
+
 /// Sends every frame the game finishes to `sink` (a renderer). Without a sink, draws are
 /// parsed and counted but nothing is built for display.
 pub fn set_frame_sink(sink: gx::FrameSink) {

@@ -1177,6 +1177,10 @@ fn shutdown(code: i32) -> ! {
             // The end the game sends its frames to goes, so the game does not wait for a frame to
             // be taken while it finishes what must not be cut off.
             app.frames = sync_channel(1).1;
+            // The window is gone from the screen at once, not when the system has taken the
+            // process apart (a tenth of a second and more, with the card's memory in it).
+            // SAFETY: the window is this thread's, and the call only changes whether it shows.
+            unsafe { ShowWindow(app.hwnd, SW_HIDE) };
             let saving = host.cloned().map(|host| std::thread::spawn(move || host.before_exit()));
             app.renderer.settle_for_exit();
             if let Some(saving) = saving {

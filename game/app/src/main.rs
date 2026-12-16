@@ -932,6 +932,32 @@ fn process_runs(_id: u32) -> bool {
     false
 }
 
+/// Tells the launcher `launcher` that this game is to be started again and has written all it
+/// has to (see [`sb4_settings::restart_event_name`]). A launcher that does not look for it is not
+/// harmed: it sees the process end.
+#[cfg(windows)]
+fn announce_leaving(launcher: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut std::ffi::c_void;
+        fn SetEvent(handle: *mut std::ffi::c_void) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    let name: Vec<u16> = sb4_settings::restart_event_name(launcher).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the name ends in a zero, and the handle is used only while it is open.
+    unsafe {
+        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if !event.is_null() {
+            SetEvent(event);
+            CloseHandle(event);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn announce_leaving(_launcher: u32) {}
+
 impl sb4_render::MenuHost for MenuHost {
     fn apply(&self, before: &sb4_settings::Settings, after: &sb4_settings::Settings) {
         if after.display.hud != before.display.hud {
@@ -1020,8 +1046,12 @@ impl sb4_render::MenuHost for MenuHost {
     }
 
     fn restart(&self) -> i32 {
-        if self.from_launcher.is_some_and(process_runs) {
+        if let Some(launcher) = self.from_launcher.filter(|&launcher| process_runs(launcher)) {
             eprintln!("restarting: the launcher starts the game again");
+            // Everything is on disk (`before_exit` came before): the launcher need not wait for
+            // the system to be done with this process.
+            sb4_hw::hand_over_saves();
+            announce_leaving(launcher);
             return sb4_settings::RESTART_EXIT_CODE;
         }
         // Started on its own, or the launcher has been closed since: the same program with

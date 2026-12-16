@@ -211,10 +211,18 @@ pub fn prepare(root: &Path, title_dir: &str) -> io::Result<()> {
     make("title/00000001/00000002/data/setting.txt", |b| b.len() == 0x100 && b.iter().any(|&b| b != 0), build_setting_txt)
 }
 
+/// The file that holds the storage (see [`take`]).
+static TAKEN: std::sync::Mutex<Option<fs::File>> = std::sync::Mutex::new(None);
+
+/// Lets go of the storage, for a game that is started again at once and whose save is whole: the
+/// next one would otherwise wait for the system to be done with this process.
+pub fn release() {
+    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Takes the storage for this game alone, until the program ends: two games at once would write
 /// the same save over each other. The file it is taken by stays, and means nothing by itself.
 pub fn take(root: &Path) -> io::Result<()> {
-    static TAKEN: std::sync::OnceLock<fs::File> = std::sync::OnceLock::new();
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -225,7 +233,7 @@ pub fn take(root: &Path) -> io::Result<()> {
     for tries in 0.. {
         match options.open(root.join(".in-use")) {
             Ok(file) => {
-                let _ = TAKEN.set(file);
+                *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
                 break;
             }
             // ERROR_SHARING_VIOLATION: another game has it, or a virus scanner for a moment, or a
@@ -265,6 +273,20 @@ mod tests {
         assert_eq!(&data[second + 1..second + 7], b"IPL.AR");
         assert_eq!(data[second + 7], 1);
         assert!(offset(count) < SYSCONF_SIZE - 4);
+    }
+
+    #[test]
+    fn a_storage_let_go_of_is_taken_at_once_by_the_next_game() {
+        let root = std::env::temp_dir().join(format!("sb4-nand-let-go-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        take(&root).unwrap();
+        release();
+        // The next game does not wait for this process to end, as it did while it was held.
+        let began = std::time::Instant::now();
+        take(&root).unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_millis(200));
+        release();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

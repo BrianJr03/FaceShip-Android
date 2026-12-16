@@ -922,6 +922,13 @@ fn is_program(path: &Path, exe: &Path) -> bool {
 /// that was closed, which a second one would share its save with.
 #[cfg(windows)]
 pub fn process_running(exe: &Path) -> Option<u32> {
+    process_running_besides(exe, None)
+}
+
+/// The same, not counting the process `leaving` (a game that has told the launcher that it is to
+/// be started again, and is being ended by the system meanwhile).
+#[cfg(windows)]
+pub fn process_running_besides(exe: &Path, leaving: Option<u32>) -> Option<u32> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     let path_of = |pid: u32| -> Option<PathBuf> {
@@ -942,11 +949,17 @@ pub fn process_running(exe: &Path) -> Option<u32> {
     let wanted = fs::canonicalize(exe).ok()?;
     processes_named(&exe.file_name()?.to_string_lossy())
         .into_iter()
+        .filter(|&pid| Some(pid) != leaving)
         .find(|&pid| path_of(pid).and_then(|path| fs::canonicalize(path).ok()).is_some_and(|path| is_program(&path, &wanted)))
 }
 
 #[cfg(not(windows))]
 pub fn process_running(_exe: &Path) -> Option<u32> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn process_running_besides(_exe: &Path, _leaving: Option<u32>) -> Option<u32> {
     None
 }
 
@@ -2122,6 +2135,8 @@ mod tests {
         {
             let me = std::env::current_exe().unwrap();
             assert_eq!(process_running(&me), Some(std::process::id()));
+            // A game that is leaving (to be started again) is not counted.
+            assert_eq!(process_running_besides(&me, Some(std::process::id())), None);
             let twin = Folder::new("twin");
             let copy = twin.0.join(me.file_name().unwrap());
             fs::write(&copy, b"x").unwrap();

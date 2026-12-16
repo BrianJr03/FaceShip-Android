@@ -9,6 +9,15 @@ pub const RESTART_EXIT_CODE: i32 = 64;
 /// that the game knows to leave a restart to it (while it is still there).
 pub const FROM_LAUNCHER: &str = "--from-launcher";
 
+/// The name of the event the launcher makes for the game it runs, and the game raises when it is
+/// to be started again and everything it had to write is on disk: the launcher then starts it
+/// again at once, without waiting for the system to be done with the old process (a tenth of a
+/// second to half a second, longer the more the graphics card holds). `launcher` is the
+/// launcher's process id.
+pub fn restart_event_name(launcher: u32) -> String {
+    format!("Local\\sb4-restart-{launcher}")
+}
+
 /// What the game does while its window is not the one in use (or, in a headset, while the
 /// player is in the headset's own menu).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
