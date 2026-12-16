@@ -1960,7 +1960,7 @@ cargo workspace, for its GPU inference stack) finds every texture in `extracted/
 TPL layout pictures, BRFNT font sheets, JPA particles, BTI files, inside Yaz0/RARC/U8
 archives, and the parts of Mii faces), 3,553 distinct ones. Every one with a picture in it gets
 a copy four times as large each way (recipe 8): 3,399 copies, and 99 more for textures with
-painted mip levels, 1.31 GB, about 80 minutes on an RTX 5090. The 154 without are of one colour
+painted mip levels, 1.31 GB, about 50 minutes on a Radeon RX 7900 XT (80 before the builder was made faster, see *Build speed* below). The 154 without are of one colour
 (78) or would be the same picture (76), see *What has no copy*. Until recipe 6, 257 textures were left as the originals because their copies were bad
 and 25 because they were small; all of them have copies now.
 
@@ -1977,6 +1977,33 @@ and 25 because they were small; all of them have copies now.
   16 of padding that follows each texture's wrap mode (clamp, repeat, mirror), so tiles and
   repeating edges meet without seams. Alpha is upscaled on its own; cut-out alpha stays cut-out.
   Intensity and gray textures go through once.
+- **Build speed**: nearly all of the time is the graphics card's, in the networks (the checks, the
+  mip levels and the cleaning are about a twentieth; BC7 compression runs on other threads), and
+  DAT, the surface network, is about half of it. What makes it quicker, all of it without
+  changing the recipe (a pack half built by the older builder goes on with this one, and the
+  stamp is the same): the networks run in half precision where the card supports it (the two
+  ESRGANs and the transparency network wholly; DAT in the layers that hold its work, with the
+  norms, the sums over a whole image and the stream that runs through its blocks in full
+  precision, because every part of it in half precision draws noise), checked at the start of the
+  build by drawing a test picture both ways (a card or driver whose half precision differs is
+  run in full precision, as is a build with `--full-precision`; and a tile that comes out of half
+  precision with values that are not numbers is drawn again in full precision); the networks' drawings of a
+  texture are kept when its copy is made again gentler, so they are not drawn twice; and two
+  textures are made at once, so the card has the next one's tiles queued while the first one's
+  checks and mip levels are on the processor, within a budget of texels in the making
+  (`pack::TEXELS_AT_ONCE`) that keeps large textures from filling the memory. A copy in half
+  precision differs from one in full precision by under 1/255 in 99.97% of its texels (6 at
+  most), and all 36 copies of a test slice came out the same way (network, gentle, smooth).
+  Measured on the Radeon RX 7900 XT with other work running on the card, the old and the new
+  builder back to back on slices of 28 and 47 textures (0.7 and 1.3 M texels), five pairs: the
+  copies took 1.6 to 2.7 times less time (the middle one 2.0), about 9k texels a second before
+  and about 18k after. The model start-up is longer by the half-precision check (35 to 90 s with
+  the card busy), which a build of the whole pack does not notice. From that, the whole pack
+  takes about 50 minutes there, against 80.
+  Not done: persisting the tuning of the card's kernels between runs (the library needs a new
+  crate for that), fewer distinct tile shapes (square tiles would cost a fifth more work), and
+  tiles of small textures in one run (the card's per-run cost shows on the 64-texel ones, about
+  a tenth of the time).
 - **Which model**: four share the work (`tools/hd-pack/src/upscale.rs`, `Upscaler::make`).
   Alpha channels and the letter sheets of fonts go through 4xHDcube-Alpha. Colour is drawn by
   three: the faithful 4xHDcube3, 4x-PBRify_UpscalerV4 (made for material surfaces) and
@@ -2082,11 +2109,11 @@ and 25 because they were small; all of them have copies now.
   built with different ones starts over (every copy of recipe 7 differs from
   recipe 6's). Recipe 8 only adds to recipe 7 (the Mii face parts and the copies for painted
   mip levels), so a recipe 7 pack is brought up to it in place: `sb4 build` keeps its 3,160
-  copies and makes the 320 textures' worth that recipe 8 adds, about 8 minutes on an RTX 5090. A texture left without a copy leaves an empty `<key>.original` file, so a
+  copies and makes the 320 textures' worth that recipe 8 adds, about 8 minutes (measured before the builder was made faster). A texture left without a copy leaves an empty `<key>.original` file, so a
   repeated build does not make it again. A build that only adds to a pack, or makes some of it
   again (*A change to the list*, below), works in its folder and keeps its manifest meanwhile. A pack
   that has to start over (another recipe, layout or models) is built beside a finished one, in
-  `hd/pack.next`, so the old one stays in use for the hour or more it takes and after a build that
+  `hd/pack.next`, so the old one stays in use for the hour or so it takes and after a build that
   breaks off; a build cut off there is picked up when its stamp fits, else cleared. When it is
   finished `hd/pack` is renamed to `hd/pack.old`, `pack.next` to `pack`, and the old one deleted.
   A rename refused (a running game has a file open) leaves the finished `pack.next`, and the next
@@ -2728,7 +2755,7 @@ drawing ever more of a frame with both finds the first draw that differs.
 | 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
-| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 8 gives every texture with a picture in it a copy (3,399, the Mii face parts among them; 78 of one colour and 76 that would be the same picture keep the game's own), and the 95 of them with painted mip levels a copy for each way their levels are painted (99), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 80 minutes on an RTX 5090 (1.31 GB), and a recipe 7 pack is brought up to recipe 8 in place in about 8; game and launcher load it, and the switch turns it off for both |
+| 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 8 gives every texture with a picture in it a copy (3,399, the Mii face parts among them; 78 of one colour and 76 that would be the same picture keep the game's own), and the 95 of them with painted mip levels a copy for each way their levels are painted (99), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 50 minutes on a Radeon RX 7900 XT (1.31 GB), and a recipe 7 pack is brought up to recipe 8 in place in about 8; game and launcher load it, and the switch turns it off for both |
 
 Honest scale: phases 1–3 are tooling and can move quickly. Phases 4–6 are the bulk of the work —
 on the order of an emulator's high-level layer for this one game. Phases 7–8 build on a working
@@ -2748,8 +2775,8 @@ cd game && target/release/sb4-game                # opens the game window (from 
 
 ### Build choices and build speed
 
-`sb4 build` builds and fetches what the player chose: the HD texture pack (`--hd`/`--no-hd`; an
-hour or more on the graphics card) and each upscaler kit (`--dlss`, `--fsr`, `--xess` and their
+`sb4 build` builds and fetches what the player chose: the HD texture pack (`--hd`/`--no-hd`;
+about 50 minutes on a fast graphics card) and each upscaler kit (`--dlss`, `--fsr`, `--xess` and their
 `--no-` forms; 276, 73 and 77 MB). The choices are kept in `hd/choices.txt` (`crates/hd/src/choices.rs`;
 git ignores `hd/`), written by `sb4 build` once it can begin and by the launcher's Updates screen
 (the *HD Texture Pack* and *NVIDIA DLSS* rows). A part with no line is not chosen yet: on a

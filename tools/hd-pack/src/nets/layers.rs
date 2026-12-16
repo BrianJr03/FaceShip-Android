@@ -95,7 +95,7 @@ impl BatchNorm {
         let n = gamma.len();
         let scale: Vec<f32> = (0..n).map(|i| gamma[i] / (var[i] + 1e-5).sqrt()).collect();
         let shift: Vec<f32> = (0..n).map(|i| beta[i] - mean[i] * scale[i]).collect();
-        let make = |v: Vec<f32>| Tensor::<4>::from_data(burn::tensor::TensorData::new(v, [1, n, 1, 1]), device);
+        let make = |v: Vec<f32>| Tensor::<4>::from_data(burn::tensor::TensorData::new(v, [1, n, 1, 1]), device).cast(w.float_dtype());
         Ok(BatchNorm { scale: make(scale), shift: make(shift) })
     }
 

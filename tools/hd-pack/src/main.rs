@@ -26,6 +26,7 @@ sb4-hd-pack — HD texture pack builder
 USAGE:
   sb4-hd-pack build <game-folder> [--pack <dir>] [--models <dir>] [--model <name>] [--drawn-model <name>]
                     [--alpha-model <name>] [--agreeing-model <name>] [--limit <n>] [--only <text,...>]
+                    [--full-precision]
                          Build the HD texture pack (default folders: hd/pack and hd/models).
                          --drawn-model is the faithful model that draws strong lines; finer
                          detail is kept where it, --model (made for material surfaces) and
@@ -33,6 +34,9 @@ USAGE:
                          font glyph sheets.
                          Downloads the models the first time and checks their SHA-256.
                          Resumes where an earlier build stopped; does nothing when up to date.
+                         The models run in half precision on a graphics card that can, as long
+                         as they draw what they do in full precision on a test picture;
+                         --full-precision runs them in full precision all the same (slower).
                          --limit and --only (file or texture names containing any of the texts)
                          build part of the pack, for trying things out
   sb4-hd-pack audit <game-folder> [--pack <dir>] [--worst <n>] [--min-detail <0-255>] [--sheets <out-folder>] [--by-excess] [--spread] [--only <text,...>]
@@ -512,10 +516,12 @@ fn build(args: &[String]) -> Result<(), String> {
     let mut agreeing_id = models::DEFAULT_AGREEING.to_string();
     let mut limit = usize::MAX;
     let mut only: Vec<String> = Vec::new();
+    let mut full_precision = false;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
+            "--full-precision" => full_precision = true,
             "--pack" => pack_dir = value()?,
             "--models" => models_dir = value()?,
             "--model" => model_id = value()?,
@@ -558,12 +564,18 @@ fn build(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
     }
+    let loading = Instant::now();
     let device = vulkan();
     let load = |m: &models::Model| -> Result<nets::Net, String> {
         let weights = models::ensure(m, Path::new(&models_dir))?;
-        load_net(&weights.to_string_lossy(), &device)
+        let started = Instant::now();
+        let w = weights::Weights::load(&weights)?;
+        let (net, precision) = if full_precision { (nets::Net::load(&w, &device)?, nets::Precision::Full) } else { nets::Net::load_fast(&w, &device)? };
+        eprintln!("{}: {} {}x, {precision:?} precision, {:.0} s", weights.display(), net.kind(), net.scale(), started.elapsed().as_secs_f64());
+        Ok(net)
     };
     let (net, drawn_net, alpha_net, agreeing_net) = (load(set.surface)?, load(set.drawn)?, load(set.alpha)?, load(set.agreeing)?);
+    eprintln!("[hd-pack] models ready in {:.0} s", loading.elapsed().as_secs_f64());
     if [&drawn_net, &alpha_net, &agreeing_net].iter().any(|other| other.scale() != net.scale()) || net.scale() != sb4_hd::SCALE as usize {
         return Err(format!("{} does not upscale every texture {} times", set.label(), sb4_hd::SCALE));
     }

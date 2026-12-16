@@ -12,7 +12,7 @@
 
 use crate::clean::{self, Treatment};
 use crate::nets::Net;
-use burn::tensor::{Device, Tensor, TensorData};
+use burn::tensor::Device;
 use sb4_assets::textures::{GameTexture, Wrap};
 
 /// 8-bit RGBA pixels, rows top to bottom.
@@ -266,8 +266,7 @@ impl<'a> Upscaler<'a> {
                         }
                     }
                 }
-                let x = Tensor::<4>::from_data(TensorData::new(input, [1, 3, th as usize, tw as usize]), self.device);
-                let y: Vec<f32> = net.forward(x).into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 output");
+                let y = net.draw(&input, th as usize, tw as usize, self.device);
                 let (yw, yh) = (tw * s, th * s);
                 for oy in 0..ch * s {
                     for ox in 0..cw * s {
@@ -325,6 +324,18 @@ impl<'a> Upscaler<'a> {
         }
     }
 
+    /// [`Self::raw`], drawn once: later asks for the same network's drawing of the colour or the
+    /// alpha get the one kept in `raws`.
+    fn raw_kept(&self, raws: &mut Vec<(usize, bool, Vec<f32>)>, net: &Net, alpha: bool, originals: &[Vec<f32>], w: u32, h: u32, wrap: (Wrap, Wrap)) -> Vec<f32> {
+        let id = net as *const Net as usize;
+        if let Some((_, _, kept)) = raws.iter().find(|(n, a, _)| *n == id && *a == alpha) {
+            return kept.clone();
+        }
+        let drawn = self.raw(net, originals, w, h, wrap);
+        raws.push((id, alpha, drawn.clone()));
+        drawn
+    }
+
     /// One copy of the planes from what each network drew of them (`copies`, see [`Self::raw`]):
     /// what they agree on when there are several, the smooth enlargement alone when there is
     /// none, held to what the treatment lets a copy add to the original (see [`crate::clean`]).
@@ -380,7 +391,15 @@ impl<'a> Upscaler<'a> {
     /// the treatment (see [`crate::clean`]). Colour or transparency that is noise from texel to
     /// texel is enlarged smoothly and no more.
     pub fn make(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap), how: Make) -> Rgba {
-        let source = self.source(img, kind, wrap);
+        self.make_with(img, kind, wrap, how, &mut Drawn::default())
+    }
+
+    /// [`Self::make`], keeping in `drawn` what the networks drew of this texture: a copy made
+    /// again gentler is the same drawings held closer to the original, so they are not drawn
+    /// again.
+    pub fn make_with(&self, img: &Rgba, kind: Kind, wrap: (Wrap, Wrap), how: Make, drawn: &mut Drawn) -> Rgba {
+        let Drawn { source, raws } = drawn;
+        let source = &*source.get_or_insert_with(|| self.source(img, kind, wrap));
         let (w, h) = (img.width, img.height);
         let gate = match how {
             Make::Network => self.treatment.gate,
@@ -404,13 +423,13 @@ impl<'a> Upscaler<'a> {
         let rgb = if how == Make::Smooth || noise(&source.colours) {
             held.settled(Vec::new(), &source.colours, w, h, wrap, false)
         } else if kind.glyphs {
-            held.settled(vec![self.raw(self.alpha_net, &source.colours, w, h, wrap)], &source.colours, w, h, wrap, false)
+            held.settled(vec![self.raw_kept(raws, self.alpha_net, false, &source.colours, w, h, wrap)], &source.colours, w, h, wrap, false)
         } else {
             let mut nets = nets_after(self.drawn_net, true);
             if kind.intensity && !nets.iter().any(|have| std::ptr::eq(*have, self.alpha_net)) {
                 nets.push(self.alpha_net);
             }
-            let copies = nets.iter().map(|net| self.raw(net, &source.colours, w, h, wrap)).collect();
+            let copies = nets.iter().map(|net| self.raw_kept(raws, net, false, &source.colours, w, h, wrap)).collect();
             held.settled(copies, &source.colours, w, h, wrap, true)
         };
         // Transparency the same way, its strong lines (a cut-out's edge) the transparency
@@ -419,7 +438,7 @@ impl<'a> Upscaler<'a> {
         // it is the slowest by far.
         let alpha = source.alpha.as_ref().map(|a| {
             let plane = std::slice::from_ref(a);
-            let copies = if how == Make::Smooth || noise(plane) { Vec::new() } else { nets_after(self.alpha_net, false).iter().map(|net| self.raw(net, plane, w, h, wrap)).collect() };
+            let copies = if how == Make::Smooth || noise(plane) { Vec::new() } else { nets_after(self.alpha_net, false).iter().map(|net| self.raw_kept(raws, net, true, plane, w, h, wrap)).collect() };
             held.settled(copies, plane, w, h, wrap, true)
         });
         self.put_together(img, kind, &rgb, alpha.as_deref())
@@ -523,6 +542,15 @@ impl<'a> Upscaler<'a> {
         }
         Rgba { width: img.width * s, height: img.height * s, pixels: out }
     }
+}
+
+/// What was made of one texture so far: its planes and what each network drew of them (see
+/// [`Upscaler::make_with`]).
+#[derive(Default)]
+pub struct Drawn {
+    source: Option<Source>,
+    /// By network (its address) and whether it drew the alpha plane or the colour ones.
+    raws: Vec<(usize, bool, Vec<f32>)>,
 }
 
 /// A texture's planes as the networks are given them (see [`Upscaler::source`]).
