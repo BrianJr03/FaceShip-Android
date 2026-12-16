@@ -19,7 +19,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    # Apple Silicon (macos-latest is arm64; checked below).
+    runs-on: macos-latest
     steps:
       - name: Check the tag's name
         env:
@@ -37,6 +38,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          [ "$(uname -m)" = arm64 ] || { echo "not an Apple Silicon runner: $(uname -m)"; exit 1; }
           git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
           rustup toolchain install stable --profile minimal
           rustup default stable
