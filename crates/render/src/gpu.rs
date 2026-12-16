@@ -549,6 +549,13 @@ pub struct FsrChain {
 }
 
 impl FsrChain {
+    /// How many pictures the swapchain has handed to the screen so far, those it made with the
+    /// game's (the count the log at the end gives); `swapchain` is its stand-in handle.
+    pub(crate) fn shown(&self, swapchain: vk::SwapchainKHR) -> Option<u64> {
+        // SAFETY: the function is the swapchain's own, given by FidelityFX for this handle.
+        self.functions.shown.map(|shown| unsafe { shown(swapchain) })
+    }
+
     /// Waits until the swapchain has shown all it was given (before the frame generation made
     /// for it is let go).
     pub(crate) fn wait_for_presents(&self) {

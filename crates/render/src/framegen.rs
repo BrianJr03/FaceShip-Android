@@ -104,12 +104,22 @@ impl FrameGen {
         }
     }
 
-    /// After the picture was presented, with one `generated` before it or not: how many
-    /// pictures the screen was given for it.
-    pub(crate) fn presented(&mut self, generated: bool) -> u32 {
+    /// After the picture was presented on `sc`, with one `generated` before it or not: how many
+    /// pictures the screen has been given since the last report. For FSR's that is what its
+    /// swapchain counts (it can be none while the count runs behind, and more than two after);
+    /// where it gives no count, what was asked for.
+    pub(crate) fn presented(&mut self, sc: &crate::gpu::Swapchain, generated: bool) -> u32 {
         match self {
-            FrameGen::Fsr(_) => 1 + u32::from(generated),
+            FrameGen::Fsr(fsr) => fsr.presented(sc, generated),
             FrameGen::Dlss(nv) => nv.presented(generated),
+        }
+    }
+
+    /// Whose frame generation it is.
+    pub(crate) fn maker(&self) -> &'static str {
+        match self {
+            FrameGen::Fsr(_) => "FSR",
+            FrameGen::Dlss(_) => "DLSS",
         }
     }
 
@@ -209,6 +219,21 @@ impl Drop for DlssGen {
     }
 }
 
+/// The pictures a swapchain's count of those shown went up by since it was `last` read, with
+/// `count` as now read: `asked` where there is no count, nothing to go by (the first reading, or
+/// a count that went back, as when the swapchain was made again), or a jump past what a picture
+/// can have brought (a pause in the thread that counts).
+pub(crate) fn pictures_since(last: &mut Option<u64>, count: Option<u64>, asked: u32) -> u32 {
+    let Some(count) = count else {
+        *last = None;
+        return asked;
+    };
+    match last.replace(count) {
+        Some(before) if count >= before && count - before <= 8 => (count - before) as u32,
+        _ => asked,
+    }
+}
+
 /// The frame generation context, made for the window's size and kind of picture.
 struct Made {
     context: Context,
@@ -230,6 +255,8 @@ pub(crate) struct Fsr {
     debug: bool,
     /// The picture about to be presented was readied for frame generation.
     prepared: bool,
+    /// The swapchain's count of pictures shown when last read, for the pictures since.
+    last_shown: Option<u64>,
 }
 
 impl Fsr {
@@ -238,7 +265,7 @@ impl Fsr {
     fn load(loader: &std::path::Path, debug: bool) -> Result<Fsr, String> {
         let ffx = Arc::new(Ffx::load(loader)?);
         eprintln!("[render] frame generation: AMD FSR 3");
-        Ok(Fsr { ffx, made: None, generator: None, frame_id: 0, failed: false, debug, prepared: false })
+        Ok(Fsr { ffx, made: None, generator: None, frame_id: 0, failed: false, debug, prepared: false, last_shown: None })
     }
 
     /// See [`FrameGen::prepare`]; the context is made where there is none for `sc`'s size and
@@ -303,6 +330,13 @@ impl Fsr {
         }
     }
 
+    fn presented(&mut self, sc: &crate::gpu::Swapchain, generated: bool) -> u32 {
+        let asked = 1 + u32::from(generated);
+        let count = sc.fsr.as_ref().and_then(|chain| chain.shown(sc.handle));
+        let pictures = pictures_since(&mut self.last_shown, count, asked);
+        pictures
+    }
+
     fn presenting(&mut self, sc: &crate::gpu::Swapchain) -> bool {
         let prepared = std::mem::take(&mut self.prepared);
         if !prepared {
@@ -324,6 +358,7 @@ impl Fsr {
     /// presents waited for, and the GPU done with it: before the swapchain is made again or let
     /// go, and at the end.
     fn release(&mut self, gpu: &crate::gpu::Gpu, sc: Option<&crate::gpu::Swapchain>) {
+        self.last_shown = None;
         if self.made.is_none() {
             return;
         }
@@ -338,5 +373,32 @@ impl Fsr {
             self.ffx.destroy(made.context);
         }
         self.generator = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pictures_since;
+
+    #[test]
+    fn the_screens_count_gives_the_pictures_since_it_was_read() {
+        let mut last = None;
+        // The first reading has nothing to go by: what was asked for.
+        assert_eq!(pictures_since(&mut last, Some(10), 2), 2);
+        // Two a frame while it generates, one when it does not, none while its count is late
+        // and then three to catch up.
+        assert_eq!(pictures_since(&mut last, Some(12), 2), 2);
+        assert_eq!(pictures_since(&mut last, Some(13), 1), 1);
+        assert_eq!(pictures_since(&mut last, Some(13), 2), 0);
+        assert_eq!(pictures_since(&mut last, Some(16), 2), 3);
+        // A count that went back (the swapchain was made again), or leapt: what was asked for,
+        // and the next reading goes from there.
+        assert_eq!(pictures_since(&mut last, Some(2), 2), 2);
+        assert_eq!(pictures_since(&mut last, Some(4), 2), 2);
+        assert_eq!(pictures_since(&mut last, Some(400), 2), 2);
+        // No count at all (the swapchain gives none): what was asked for, and no memory of one.
+        assert_eq!(pictures_since(&mut last, None, 1), 1);
+        assert_eq!(last, None);
+        assert_eq!(pictures_since(&mut last, Some(7), 2), 2);
     }
 }

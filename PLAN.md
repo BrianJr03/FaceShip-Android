@@ -858,6 +858,24 @@ looked wrong, frame interpolation going off, and path tracing coming on late.
 - **The sky's seams** (Yoshi Star Galaxy's flyover, looking up): the same in the raster picture,
   with HD textures off too (`C:\dev\sb4-test\ptlook\ys-seam*.png`): how the game's sky model is drawn,
   not the light. The black bar is the flyover's own letterbox.
+  Looked into on 16 December at 3141x1346 (21:9), in raster and with path tracing, HD textures on
+  and off, Yoshi Star's flyover and the Starship hub (walked round and under the ship), with the
+  draws of a picture skipped or their textures unbound one by one (a development hook, not kept):
+  the sky is two draws of one dome (Yoshi Star: 860 vertices in 540 triangles, a draw's 1620
+  indices; the hub: draw 11 of the picture, 1548), both textures read in it (unit 0 clamped down,
+  repeated across, unit 1 a projected layer: texture generation from the position through a
+  matrix, `STQ`, whose `q` is 100000 minus the height, so below zero on all of the dome). Its
+  faint straight-edged patches (3 to 4 levels of 255, seen with the contrast raised 4 times) follow
+  the dome's own triangle edges and are gone when unit 1 is sampled without its mip levels, so
+  they are the level of detail of that layer, which the game paints (see *Painted mip levels*)
+  and which here changes from one flat facet of the dome to the next; they do not change with
+  anisotropy 1 against 16, multisampling 1 against 4, or HD textures. The wedges of the dome
+  also each have their own texture coordinates for unit 0 (the same place has others in the next
+  wedge), which meet only where the texture's clamped edge is one colour. What was not found: a
+  line as strong as the one in the user's picture (a vertical step, left lighter), in the hub or in
+  Yoshi Star's flyover at any of the 20 or so views looked at, and no change was made for it. Not
+  tried: making the level of detail of a projected layer smooth across the facets (from the
+  dome's own curve rather than each flat triangle).
 - **Frame interpolation goes off with path tracing**: by design (`window.rs`, `Pace::keep_up`):
   frames between take three pictures a game frame, so they need a picture in under 4.7 ms at 60;
   at the user's settings one takes 6.1 ms (the log: "drawing falls behind the game (6.1 ms a
@@ -1735,7 +1753,8 @@ With no upscaler the default picture is drawn as before.
     game picture) is shown alone. The game's picture is handed back in
     `SHADER_READ_ONLY_OPTIMAL`, as AMD's swapchain reads it in shaders. Reflex, present-wait and
     the half-rate hold are off with it (the stand-in is not Vulkan's handle; it paces itself).
-    The FPS counter counts the pictures the screen gets.
+    The FPS counter counts the pictures the screen gets: FSR's swapchain's own count of
+    those shown, not the pictures asked for (see *Performance overlay*).
   - Checked on the RTX 5090 with the validation layer, windowed: 2,074 drawn, 4,148 shown, through
     three window resizes; HDR10 (A2B10G10R10) and vsync (FIFO) the same, two shown for each drawn.
     What the layer still reports is AMD's: its output shader writes three components into a
@@ -3440,7 +3459,9 @@ render thread's time a frame.
   four times a second.
 - `dev`: a panel at the left with the frame rate now and on average, the 1% and 0.1% lows (the
   average frame rate of the slowest 1% and 0.1% of the frames of the last 8 seconds, at least one
-  frame; `crates/perf/src/stats.rs`), game speed (game frames a second against 60), frame time now,
+  frame; `crates/perf/src/stats.rs`), game speed (game frames a second against 60), the pictures
+  the renderer draws a second (*Drawn*) and what makes the rest where there is frame generation
+  (*Frame gen*: `FSR x2`, `DLSS x2`, `FSR idle` while it makes no pictures, `off`), frame time now,
   on average and worst, a graph of the last frame times with lines at 16.7 ms and at the display's
   refresh interval (the top of the axis is printed), where the time goes per frame (the game thread, its hand-over waiting for room in
   the renderer's queue, the render thread, the GPU), processor use of the process and of its
@@ -3455,6 +3476,32 @@ render thread's time a frame.
   (the busiest engine, as Task Manager shows), or those timestamps over wall time where Windows
   has none. Memory budget is `VK_EXT_memory_budget`. Processor, memory and graphics counters are read
   twice a second by a thread that runs only while the overlay is on.
+- **With frame generation** (see *Frame generation*): everything but *Drawn* and the game's own
+  speed counts the pictures the screen is given, the generated ones too: the rate, the average,
+  the lows, the frame time and the graph (a generated picture is half the time between two drawn
+  ones, so the frame time reads 8.3 ms for 60 drawn, not 16.7). *Drawn* is the renderer's own
+  pictures, those between game frames from Starship's interpolation counted (each is shown).
+  Which pictures were generated comes from what the swapchain says it has shown since the last:
+  FSR's swapchain gives a running count of the pictures it has handed on, generated ones with the
+  game's (`FsrChain::shown`; the count the log at the end gives), read after each present; where
+  the count runs a picture behind, the next report is for two, and the time between is shared out
+  between the pictures (`generated_flags`, `FrameGen::presented`), so a frame generation that
+  pauses (no picture from the upscaler, as with the settings menu open) is one picture a frame
+  again at once and is said so (`FSR idle`). DLSS's is Streamline's own count. Frame generation
+  that fails shows `off`. The count is of pictures handed to FSR's own presenting thread, which
+  paces them: what the screen finally shows of them cannot be asked of it, and no counter of the
+  operating system's was read. While frame generation makes pictures, the graph is drawn once
+  with the numbers (four times a second) and not moved with every picture, as the picture made
+  between two others from their pictures would carry the bars twice, blended.
+  Checked on the RX 7900 XT, 1700x720, FSR with FSR frame generation, the hub, 100 s
+  (`--frame-log`): the panel read 120.6 shown, 59.4 drawn, `FSR x2`, and the log's own last
+  second 59.5 drawn; the average over its 8 seconds 116.4 against 2 x 58.2 from the log, and the
+  log at the end 9,296 shown for 4,683 drawn. Without it `Drawn` and the rate agree and the share
+  generated is 0. Not seen: the generated pictures themselves (a frame dump has the game's pictures
+  only, and the runs are on a hidden desktop), so that the overlay stays sharp and does not ghost in
+  them is by its design (it is left unmoved between two numbers' readings), not by looking; the
+  proper way, composing the interface over the generated picture in FSR's present callback, is not
+  done.
 
 ### Still open in phase 5
 
