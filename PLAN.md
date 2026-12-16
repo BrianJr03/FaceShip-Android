@@ -856,6 +856,24 @@ looked wrong, frame interpolation going off, and path tracing coming on late.
 - **The sky's seams** (Yoshi Star Galaxy's flyover, looking up): the same in the raster picture,
   with HD textures off too (`C:\dev\sb4-test\ptlook\ys-seam*.png`): how the game's sky model is drawn,
   not the light. The black bar is the flyover's own letterbox.
+  Looked into on 16 December at 3141x1346 (21:9), in raster and with path tracing, HD textures on
+  and off, Yoshi Star's flyover and the Starship hub (walked round and under the ship), with the
+  draws of a picture skipped or their textures unbound one by one (a development hook, not kept):
+  the sky is two draws of one dome (Yoshi Star: 860 vertices in 540 triangles, a draw's 1620
+  indices; the hub: draw 11 of the picture, 1548), both textures read in it (unit 0 clamped down,
+  repeated across, unit 1 a projected layer: texture generation from the position through a
+  matrix, `STQ`, whose `q` is 100000 minus the height, so below zero on all of the dome). Its
+  faint straight-edged patches (3 to 4 levels of 255, seen with the contrast raised 4 times) follow
+  the dome's own triangle edges and are gone when unit 1 is sampled without its mip levels, so
+  they are the level of detail of that layer, which the game paints (see *Painted mip levels*)
+  and which here changes from one flat facet of the dome to the next; they do not change with
+  anisotropy 1 against 16, multisampling 1 against 4, or HD textures. The wedges of the dome
+  also each have their own texture coordinates for unit 0 (the same place has others in the next
+  wedge), which meet only where the texture's clamped edge is one colour. What was not found: a
+  line as strong as the one in the user's picture (a vertical step, left lighter), in the hub or in
+  Yoshi Star's flyover at any of the 20 or so views looked at, and no change was made for it. Not
+  tried: making the level of detail of a projected layer smooth across the facets (from the
+  dome's own curve rather than each flat triangle).
 - **Frame interpolation goes off with path tracing**: by design (`window.rs`, `Pace::keep_up`):
   frames between take three pictures a game frame, so they need a picture in under 4.7 ms at 60;
   at the user's settings one takes 6.1 ms (the log: "drawing falls behind the game (6.1 ms a
