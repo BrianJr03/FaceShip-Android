@@ -2588,7 +2588,7 @@ compare), HD pack off, DLSS off:
 | `sb4 build` after a change in `sb4-look` | about 70 s, 207 CPU s (+ 10 s the next time) | 52 s, 205 CPU s |
 | `sb4 build`, nothing changed | 13 s | 6 s |
 
-Tried and left as it was: `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
+Tried and left as it was: `opt-level = 1` for the whole game (a clean build: 1,564 CPU s against 1,800, 13% less; but the game thread's busy time, the route from the title to the Starship with `-x`, was 5.68 ms against 5.30 ms per game frame, 7% more, one run each on a quiet PC: the generated code is the game's hot path, so the profile stays `opt-level = 2`; `codegen-units` was not tried, as the 97 code crates already fill the cores until the last 54 s, the renderer and the program itself); `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
 877 CPU s against 851, no gain); `rust-lld` (`rust-lld.exe` links the game here, with no `LIB`
 set, 5.9 to 7.6 s against 7.3 to 8.2 s for the relink of the game's program with `link.exe`:
 1.5 s; set as the target's linker it rebuilds every crate once, as it does build scripts, 844
