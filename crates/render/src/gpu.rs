@@ -634,7 +634,9 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
         places.push(dir.join("libvulkan.1.dylib"));
         places.push(dir.join("libvulkan.dylib"));
-        places.push(dir.join("../Frameworks/libvulkan.1.dylib"));
+    }
+    if let Some(frameworks) = frameworks_dir() {
+        places.push(frameworks.join("libvulkan.1.dylib"));
     }
     if let Some(sdk) = std::env::var_os("VULKAN_SDK").filter(|v| !v.is_empty()) {
         places.push(PathBuf::from(sdk).join("lib/libvulkan.1.dylib"));
@@ -644,22 +646,165 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     places
 }
 
+/// The app's `Frameworks` folder (`Starship.app/Contents/Frameworks`, beside the program's own
+/// `MacOS` folder), where the bundle keeps its Vulkan loader, MoltenVK and SDL.
+#[cfg(target_os = "macos")]
+fn frameworks_dir() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("../Frameworks"))
+}
+
+/// The signature of a driver's `vk_icdGetInstanceProcAddr`.
+#[cfg(target_os = "macos")]
+type DriverProcAddr = unsafe extern "system" fn(vk::Instance, *const c_char) -> vk::PFN_vkVoidFunction;
+
+/// MoltenVK's `vk_icdGetInstanceProcAddr`, which [`bundled_proc_addr`] passes the loader's calls to.
+#[cfg(target_os = "macos")]
+static BUNDLED_PROC_ADDR: OnceLock<DriverProcAddr> = OnceLock::new();
+
+/// What a driver given to the loader directly answers when the loader asks which version of the
+/// driver interface it speaks. MoltenVK 1.4.2 says 5 and the loader 1.4.363 refuses a driver
+/// given directly below 7. Rendering was checked to work with 7 claimed; what versions 6 and 7
+/// ask of a driver beyond that was not. Check again when MoltenVK or the loader changes.
+#[cfg(target_os = "macos")]
+unsafe extern "system" fn negotiated(version: *mut u32) -> vk::Result {
+    const DIRECT_LOADING: u32 = 7;
+    // SAFETY: the loader passes a pointer to its own version number.
+    unsafe {
+        *version = (*version).min(DIRECT_LOADING);
+    }
+    vk::Result::SUCCESS
+}
+
+/// The entry point the loader is given in place of MoltenVK's own: the same, but for the answer
+/// to the version question ([`negotiated`]).
+#[cfg(target_os = "macos")]
+unsafe extern "system" fn bundled_proc_addr(instance: vk::Instance, name: *const c_char) -> vk::PFN_vkVoidFunction {
+    // SAFETY: a name is a C string.
+    if unsafe { CStr::from_ptr(name) } == c"vk_icdNegotiateLoaderICDInterfaceVersion" {
+        let answer: unsafe extern "system" fn(*mut u32) -> vk::Result = negotiated;
+        // SAFETY: a Vulkan function pointer is cast to the generic one, as the loader expects.
+        return Some(unsafe { std::mem::transmute::<unsafe extern "system" fn(*mut u32) -> vk::Result, unsafe extern "system" fn()>(answer) });
+    }
+    BUNDLED_PROC_ADDR.get().and_then(|driver| unsafe { driver(instance, name) })
+}
+
+/// MoltenVK from the app's own `Frameworks` folder, given to the Vulkan loader found beside it
+/// (VK_LUNARG_direct_driver_loading), so that the loader needs no driver list from the player's
+/// system: no environment variable and no Homebrew. The loader is given this driver alone, and
+/// so does not open the one Homebrew may have (two MoltenVKs in one program do not agree).
+#[cfg(target_os = "macos")]
+struct BundledDriver {
+    get_instance_proc_addr: DriverProcAddr,
+}
+
+#[cfg(target_os = "macos")]
+impl BundledDriver {
+    /// Opens `libMoltenVK.dylib` in `frameworks` and finds its entry point. The library stays
+    /// open for the rest of the run: the loader calls into it for as long as the instance lives.
+    fn open(frameworks: &std::path::Path) -> std::result::Result<BundledDriver, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = frameworks.join("libMoltenVK.dylib");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: a library's own initializers run here, as for any dlopen; the name is a C string.
+        let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if library.is_null() {
+            let why = unsafe { CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
+            return Err(format!("{}: {why}", path.display()));
+        }
+        let symbol = unsafe { libc::dlsym(library, c"vk_icdGetInstanceProcAddr".as_ptr()) };
+        if symbol.is_null() {
+            return Err(format!("{} has no vk_icdGetInstanceProcAddr", path.display()));
+        }
+        // SAFETY: the symbol is the driver's entry point, which has this signature.
+        let get_instance_proc_addr = unsafe { std::mem::transmute::<*mut c_void, DriverProcAddr>(symbol) };
+        BUNDLED_PROC_ADDR.get_or_init(|| get_instance_proc_addr);
+        Ok(BundledDriver { get_instance_proc_addr })
+    }
+
+    /// One of the driver's own functions that need no instance, as the type `F` it has.
+    ///
+    /// # Safety
+    /// `F` must be the function pointer type of the function `name`.
+    unsafe fn global<F: Copy>(&self, name: &CStr) -> Option<F> {
+        // SAFETY: a null instance asks for a function that needs none.
+        let function = unsafe { (self.get_instance_proc_addr)(vk::Instance::null(), name.as_ptr()) }?;
+        // SAFETY: the caller says `F` is the function's type; both are function pointers.
+        Some(unsafe { std::mem::transmute_copy::<unsafe extern "system" fn(), F>(&function) })
+    }
+
+    /// The highest Vulkan version the driver has: asked of it, since the loader would open every
+    /// driver on the system to tell.
+    fn instance_version(&self) -> u32 {
+        // SAFETY: the type is that of vkEnumerateInstanceVersion.
+        let ask = unsafe { self.global::<vk::PFN_vkEnumerateInstanceVersion>(c"vkEnumerateInstanceVersion") };
+        let mut version = 0u32;
+        match ask {
+            Some(ask) if unsafe { ask(&mut version) } == vk::Result::SUCCESS => version,
+            _ => vk::API_VERSION_1_0,
+        }
+    }
+
+    /// The instance extensions to choose from: the driver's own, and the two the loader has
+    /// itself that are used with it. The loader is not asked, since it would open every driver
+    /// on the system to list theirs.
+    fn instance_extensions(&self) -> Vec<vk::ExtensionProperties> {
+        let mut found = Vec::new();
+        // SAFETY: the type is that of vkEnumerateInstanceExtensionProperties.
+        let list = unsafe { self.global::<vk::PFN_vkEnumerateInstanceExtensionProperties>(c"vkEnumerateInstanceExtensionProperties") };
+        if let Some(list) = list {
+            let mut count = 0u32;
+            // SAFETY: the usual two calls: the count, then that many records.
+            unsafe {
+                if list(std::ptr::null(), &mut count, std::ptr::null_mut()) == vk::Result::SUCCESS {
+                    found = vec![vk::ExtensionProperties::default(); count as usize];
+                    if list(std::ptr::null(), &mut count, found.as_mut_ptr()) < vk::Result::SUCCESS {
+                        count = 0;
+                    }
+                    found.truncate(count as usize);
+                }
+            }
+        }
+        for name in [ash::khr::portability_enumeration::NAME, vk::LUNARG_DIRECT_DRIVER_LOADING_NAME] {
+            let mut extension = vk::ExtensionProperties::default();
+            for (to, from) in extension.extension_name.iter_mut().zip(name.to_bytes()) {
+                *to = *from as c_char;
+            }
+            found.push(extension);
+        }
+        found
+    }
+}
+
+/// The Vulkan loader, and on macOS the driver that goes with it when the loader is the app's own.
+struct Loader {
+    entry: ash::Entry,
+    #[cfg(target_os = "macos")]
+    driver: Option<BundledDriver>,
+}
+
 /// Loads the Vulkan loader. macOS does not look in Homebrew's folder by itself, so the places
 /// a loader is usually found are tried first.
-fn load_vulkan() -> Result<ash::Entry> {
+fn load_vulkan() -> Result<Loader> {
     #[cfg(target_os = "macos")]
     {
+        let frameworks_loader = frameworks_dir().map(|dir| dir.join("libvulkan.1.dylib"));
         for place in loader_places() {
             if let Ok(entry) = unsafe { ash::Entry::load_from(&place) } {
-                return Ok(entry);
+                // A loader the app brought is given the MoltenVK it brought too.
+                let frameworks = frameworks_loader.as_ref().filter(|own| **own == place).and_then(|own| own.parent());
+                let driver = frameworks.filter(|dir| dir.join("libMoltenVK.dylib").is_file()).and_then(|dir| {
+                    BundledDriver::open(dir).inspect_err(|e| eprintln!("[render] the app's MoltenVK could not be opened ({e}): the loader looks for a driver itself")).ok()
+                });
+                return Ok(Loader { entry, driver });
             }
         }
         unsafe { ash::Entry::load() }
+            .map(|entry| Loader { entry, driver: None })
             .map_err(|e| format!("the Vulkan loader (libvulkan.1.dylib) is not available: {e}; install it with: brew install vulkan-loader molten-vk"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))
+        unsafe { ash::Entry::load() }.map(|entry| Loader { entry }).map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))
     }
 }
 
@@ -992,8 +1137,12 @@ impl Gpu {
         kit: Option<&dyn KitNeeds>,
         fg_queues: bool,
     ) -> Result<Gpu> {
-        let entry = load_vulkan()?;
-        let version = unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0);
+        let Loader { entry, #[cfg(target_os = "macos")] driver } = load_vulkan()?;
+        #[cfg(target_os = "macos")]
+        let own_version = driver.as_ref().map(BundledDriver::instance_version);
+        #[cfg(not(target_os = "macos"))]
+        let own_version = None;
+        let version = own_version.unwrap_or_else(|| unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0));
         if version < vk::API_VERSION_1_3 {
             return Err(format!(
                 "Vulkan 1.3 is required; this system's Vulkan loader reports {}.{}",
@@ -1007,7 +1156,11 @@ impl Gpu {
             .engine_name(c"sb4-render")
             .api_version(vk::API_VERSION_1_3);
         // Surface capabilities 2 is what full-screen exclusive control needs of the instance.
-        let instance_exts = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let own_exts = driver.as_ref().map(BundledDriver::instance_extensions);
+        #[cfg(not(target_os = "macos"))]
+        let own_exts = None;
+        let instance_exts = own_exts.unwrap_or_else(|| unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default());
         let offered = |name: &CStr| instance_exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name);
         let caps2 = offered(ash::khr::get_surface_capabilities2::NAME);
         let mut extensions = vec![ash::khr::surface::NAME.as_ptr()];
@@ -1082,6 +1235,16 @@ impl Gpu {
         if set_fast_math {
             extensions.push(ash::ext::layer_settings::NAME.as_ptr());
         }
+        // The app's own MoltenVK, as the only driver: the loader has no other to offer where the
+        // Mac has no Homebrew, and with one it is still the app's that plays.
+        #[cfg(target_os = "macos")]
+        let drivers = driver.as_ref().map(|_| [vk::DirectDriverLoadingInfoLUNARG::default().pfn_get_instance_proc_addr(Some(bundled_proc_addr))]);
+        #[cfg(target_os = "macos")]
+        let mut driver_list = drivers.as_ref().map(|d| vk::DirectDriverLoadingListLUNARG::default().mode(vk::DirectDriverLoadingModeLUNARG::EXCLUSIVE).drivers(d));
+        #[cfg(target_os = "macos")]
+        if driver_list.is_some() {
+            extensions.push(vk::LUNARG_DIRECT_DRIVER_LOADING_NAME.as_ptr());
+        }
         let mut info = vk::InstanceCreateInfo::default()
             .application_info(&app)
             .enabled_extension_names(&extensions)
@@ -1089,6 +1252,10 @@ impl Gpu {
             .flags(instance_flags);
         if set_fast_math {
             info = info.push_next(&mut layer_settings);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(list) = driver_list.as_mut() {
+            info = info.push_next(list);
         }
         let instance = match host {
             Some(host) => host.create_instance(&entry, &info)?,

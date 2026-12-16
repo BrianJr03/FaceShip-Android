@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod build;
+#[cfg(target_os = "macos")]
+mod bundle;
 mod sdl;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
@@ -44,7 +46,8 @@ USAGE:
                                                   kits, build the launcher and the game, each with its
                                                   icon from the game's files (default folder:
                                                   extracted), and put SDL's library (SDL3.dll, or
-                                                  libSDL3.dylib on macOS) beside the game. The kits
+                                                  libSDL3.dylib on macOS) beside the game; on macOS
+                                                  last the app, target/release/Starship.app. The kits
                                                   and the icons are for Windows: macOS skips them.
                                                   The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
@@ -56,6 +59,12 @@ USAGE:
                                                   fetches no kit this time only; --sequential builds
                                                   one program at a time; --dry-run says what would be
                                                   built and builds nothing
+  sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Starship.app,
+                                                  from the launcher and the game as built: both
+                                                  programs, the Vulkan loader, MoltenVK and SDL from
+                                                  Homebrew (brew install vulkan-loader molten-vk
+                                                  sdl3), and the ship from the game's files as the
+                                                  icon (default folder: extracted); signed ad hoc
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes
@@ -202,6 +211,16 @@ fn run(raw: &[String]) -> AnyResult<()> {
             } else {
                 build::build(&root, &game, &build_options(&args)?)
             }
+        }
+        "app" => {
+            #[cfg(target_os = "macos")]
+            {
+                let root = checkout_root()?;
+                let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
+                Ok(bundle::make(&root, &game)?)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Err("the app is made on macOS only".into())
         }
         "sdl" => {
             if !build::SDL_BESIDE_GAME {

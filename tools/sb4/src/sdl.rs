@@ -103,10 +103,7 @@ pub fn place(_cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
 /// Homebrew's `libSDL3.dylib`, with its links followed, when SDL 3 is installed.
 #[cfg(target_os = "macos")]
 fn homebrew_dylib() -> Option<PathBuf> {
-    let asked = std::process::Command::new("brew").args(["--prefix", "sdl3"]).output().ok().filter(|o| o.status.success());
-    let prefix = asked.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).filter(|p| p.is_dir());
-    let prefix = prefix.unwrap_or_else(|| PathBuf::from("/opt/homebrew/opt/sdl3"));
-    std::fs::canonicalize(prefix.join("lib").join(DLL)).ok()
+    crate::bundle::homebrew_library("sdl3", DLL)
 }
 
 /// Nothing is placed where the game has no SDL 3 to look for.
