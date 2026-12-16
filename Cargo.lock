@@ -3070,7 +3070,10 @@ dependencies = [
 name = "sb4"
 version = "1.0.0"
 dependencies = [
+ "eframe",
  "miniz_oxide 0.8.9",
+ "png 0.17.16",
+ "rfd",
  "sb4-disc",
  "sb4-dol",
  "sb4-hd",
@@ -3079,6 +3082,7 @@ dependencies = [
  "sb4-recomp",
  "sha2",
  "windows-sys 0.59.0",
+ "winit",
  "zip",
 ]
 

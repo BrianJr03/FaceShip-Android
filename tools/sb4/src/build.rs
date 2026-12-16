@@ -39,10 +39,32 @@ pub fn hd_note(error: &dyn Error) -> String {
     format!("note: {error}; {HD_NOT_MADE}")
 }
 
+/// A program to start, as every program this tool starts is made: where this process has no
+/// console (the setup program's window, on Windows), the program gets none either, so that no
+/// console window opens for it; what it prints still comes where this process's output goes.
+pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
+    #[allow(unused_mut)] // set only on Windows
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The processes on this process's console: none when it has no console at all (a
+        // windowed program), which is not the same as a console with no window (a hidden one).
+        let mut first = 0u32;
+        // SAFETY: room for one process id is given, and its size.
+        let attached = unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(&mut first, 1) };
+        if attached == 0 {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+    }
+    command
+}
+
 /// Runs a program in `dir`, with its output going where this program's does, failing with
 /// `what` if it does not succeed.
 pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr]) -> AnyResult<()> {
-    let mut command = std::process::Command::new(program);
+    let mut command = command(program);
     command.args(args).current_dir(dir);
     for (name, value) in child_env(dir, program) {
         command.env(name, value);
@@ -189,7 +211,7 @@ impl Tail {
 /// of the build's own say what to do about it.
 fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString], extra_env: &[(&str, String)]) -> Result<(), String> {
     use std::process::Stdio;
-    let mut command = std::process::Command::new(program);
+    let mut command = command(program);
     command.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (name, value) in child_env(dir, program) {
         command.env(name, value);
@@ -427,7 +449,7 @@ pub fn longest_path(root: &Path) -> usize {
 /// the game's files, room on the drive, the folder's depth, and programs of the checkout that
 /// are still running. Fails with what to do; says what to be careful about otherwise.
 pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
-    let cargo = std::process::Command::new("cargo").arg("--version").envs(child_env(root, "cargo")).output();
+    let cargo = command("cargo").arg("--version").envs(child_env(root, "cargo")).output();
     if !cargo.is_ok_and(|out| out.status.success()) {
         return Err("cargo was not found. Install Rust from https://rustup.rs (the default choices are right), open a new terminal so that it is on the path, and run `sb4 build` again".into());
     }
@@ -870,7 +892,7 @@ fn icons(
     let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
         // The program as it was built, not through cargo: cargo would build it again first.
         let args = [OsStr::new(flag), game.as_os_str(), icon.as_os_str()];
-        let status = std::process::Command::new(&launcher_exe).args(args).current_dir(root).status();
+        let status = command(&launcher_exe).args(args).current_dir(root).status();
         match status {
             Ok(status) if status.success() => true,
             other => {

@@ -44,7 +44,7 @@ jobs:
           rustup default stable
           export SB4_SETUP_SOURCE="$RUNNER_TEMP/source.zip"
           export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Starship"
-          cargo build --release --locked -p sb4
+          cargo build --release --locked -p sb4 --features gui
           strip target/release/sb4
           mkdir -p out
           cp target/release/sb4 "out/Starship-Setup-$TAG-macos-arm64"

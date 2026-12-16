@@ -1,4 +1,9 @@
 //! `sb4`: command-line front end for the recompilation tools.
+//!
+//! Built with the `gui` feature (the release's setup programs), it is a windowed program on
+//! Windows: started with nothing it opens setup's window, and given a command it writes to the
+//! terminal it was started from.
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 use sb4_disc::{
     BootInfo, DiscHeader, Fst, PartitionInfo, PartitionKind, PartitionReader,
@@ -15,6 +20,8 @@ mod build;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod bundle;
+#[cfg(feature = "gui")]
+mod gui;
 mod sdl;
 mod setup;
 
@@ -67,7 +74,7 @@ USAGE:
                                                   one program at a time; --dry-run says what would be
                                                   built and builds nothing
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
-            [--no-start] [build's options]
+            [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
                                                   system's build tools where they are missing, put
                                                   the game's files in extracted/ (from a disc image,
@@ -77,7 +84,9 @@ USAGE:
                                                   the launcher. The release's setup program (sb4 with
                                                   the release's source in it) does this when started
                                                   with nothing, first unpacking Starship into a folder
-                                                  (default: Starship in the home folder; --out)
+                                                  (default: Starship in the home folder; --out).
+                                                  --yes agrees beforehand to the installs it would
+                                                  ask about
   sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Starship.app,
                                                   from the launcher and the game as built: both
                                                   programs, the Vulkan loader, MoltenVK and SDL from
@@ -107,7 +116,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-start"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-start", "yes"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -164,8 +173,25 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(all(windows, feature = "gui"))]
+    if !raw.is_empty() {
+        // A windowed program has no console: what a command says goes to the terminal it was
+        // started from, if any (its programs' output too: they share it).
+        // SAFETY: takes a constant, and only attaches.
+        unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    }
     if raw.is_empty() && setup::is_setup_program() {
-        // The setup program, started with nothing: by a double-click, most often.
+        // The setup program, started with nothing: by a double-click, most often. Its window,
+        // where it can open one; else the questions in a terminal.
+        #[cfg(feature = "gui")]
+        if gui::run() {
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(all(windows, feature = "gui"))]
+        // SAFETY: takes nothing; a console of its own, for the questions.
+        unsafe {
+            windows_sys::Win32::System::Console::AllocConsole();
+        }
         #[cfg(target_os = "linux")]
         if !build::on_a_terminal() && setup::reopen_in_terminal() {
             return ExitCode::SUCCESS;

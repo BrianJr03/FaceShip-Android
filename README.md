@@ -97,27 +97,30 @@ or Documents folder, and start it:
 
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
-- **Linux:** in a terminal, in the folder it was downloaded to:
-  `chmod +x Starship-Setup-v1.0.0-linux-x86_64`, then `./Starship-Setup-v1.0.0-linux-x86_64`.
-  (Where the file manager runs it on a double-click, it opens a terminal for itself.)
+- **Linux:** allow it to run as a program (in the file manager's Properties, or
+  `chmod +x Starship-Setup-v1.0.0-linux-x86_64` in a terminal), then double-click it or start it
+  from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
 - **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
   `xattr -d com.apple.quarantine Starship-Setup-v1.0.0-macos-arm64`, then
   `chmod +x Starship-Setup-v1.0.0-macos-arm64` and `./Starship-Setup-v1.0.0-macos-arm64`.
 
-It asks all its questions first: where Starship goes (a `Starship` folder in your home folder,
-unless you choose another), which copy of the game, the Wii's common key if your image is
-encrypted, whether to install what building needs where it is missing, which optional parts you
-want (see [Building](#building)), and on Windows whether to put Starship on the desktop and in
-the Start menu. It checks that the drive has room for all of it. Then it works on its own:
+A small window opens, with everything on one page: your game (found by itself, or chosen with
+a button or dropped on the window), the Wii's common key if your image is encrypted, where
+Starship goes (a `Starship` folder in your home folder, unless you choose another), the optional
+parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
+what it installs first and how much room it needs. Press Install, and it works on its own,
+showing how far it has got:
 
-1. It installs what you agreed to: Rust (from rust-lang.org, checked against its checksum, and
-   added to your PATH); on Windows, Microsoft's C++ build tools (through winget, about 5 GB); on
-   Linux, the system's packages (with sudo, which asks for your password); on macOS, Homebrew's
-   packages.
+1. It installs what building needs where it is missing: Rust (from rust-lang.org, checked
+   against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
+   (through winget, about 5 GB); on Linux, the system's packages (the desktop asks for your
+   password); on macOS, Homebrew's packages.
 2. It unpacks Starship's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there.
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
-5. It adds the shortcuts and starts the launcher.
+5. It adds the shortcuts. Then Play starts the launcher.
+
+What it printed is kept in `setup-log.txt` in Starship's folder.
 
 What each system needs first:
 
@@ -136,10 +139,12 @@ click the game, Convert File), which needs none.
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
 files, your choices and the HD pack. To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
-`sb4` with the release's source in it, so it takes `sb4`'s commands too:
-`Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>` does the same without
-asking where (`--common-key <file>`, `--no-shortcuts`, `--no-start` and `sb4 build`'s options
-also work).
+`sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
+`Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
+installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
+so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
+the terminal to wait for it.
 
 Or clone the repository with git (or take the source of a release from its page) and build it
 as [Building](#building) says. In a checkout, `target/release/sb4 setup` does all of the above

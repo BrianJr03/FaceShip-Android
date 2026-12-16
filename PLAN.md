@@ -2635,10 +2635,14 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   Each release on GitHub also carries a setup program for each system and `SHA256SUMS.txt`
   (GitHub adds the source at the tag itself). A setup program is `sb4` built with
   `SB4_SETUP_SOURCE` naming a zip of the tag's source (`git archive --format=zip`, so only what git
-  tracks), which `tools/sb4/build.rs` puts inside it: started with nothing it asks its questions
-  first, installs what building needs on the player's yes (Rust through rustup, its installer
-  checked against rust-lang.org's `.sha256`; on Windows the C++ build tools through winget; on
-  Linux the system's packages with sudo; on macOS Homebrew's), unpacks the source into a folder
+  tracks), which `tools/sb4/build.rs` puts inside it. Built with the `gui` feature (as the
+  setup programs are), started with nothing it opens a small window (egui, drawn with Vulkan, Metal
+  on macOS; `tools/sb4/src/gui.rs`) that asks everything on one page and says what it installs
+  first, then runs itself out of sight as `sb4 setup --yes ...` and shows how far that has got;
+  where no window can open, it asks in a terminal. It installs what building needs (Rust through
+  rustup, its installer checked against rust-lang.org's `.sha256`; on Windows the C++ build tools
+  through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
+  Homebrew's), unpacks the source into a folder
   (`~/Starship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
   is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git

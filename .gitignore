@@ -3,6 +3,7 @@
 /extracted.partial
 /extracted.old-*
 /.setup-files
+/setup-log.txt
 /generated
 *.wbfs
 *.iso
