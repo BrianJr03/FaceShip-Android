@@ -5,7 +5,9 @@ Vulkan renderer and its own launcher. Every PowerPC function in the game's execu
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
-**Version 1.0.0.** Windows is the main platform. The Linux and macOS ports are experimental.
+**Version 1.0.0.** Windows is the main platform, and the one the game has been played on. The
+Linux and macOS ports are experimental: they build, but the game has not yet been run on a Linux
+PC with a GPU or on a Mac.
 
 ## What it does
 
@@ -19,8 +21,8 @@ console: no emulator core, no interpreter, no JIT.
   uncapped or up to a cap, so the picture moves at your screen's rate.
 - **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
-  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS, plus
-  NVIDIA Reflex.
+  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS. NVIDIA
+  Reflex on Windows, and on Linux where NVIDIA's driver offers it.
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
   reflections, on any GPU with Vulkan ray tracing. NVIDIA cards can use DLSS Ray Reconstruction
   as the denoiser; other cards use the port's own.
@@ -30,7 +32,7 @@ console: no emulator core, no interpreter, no JIT.
 - **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation and Switch pads through SDL 3
   (pointing by turning the pad or by its touchpad, a shake for the spin, vibration). Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
-  pad or the mouse (Co-Star Mode).
+  pad, the mouse or a VR headset's controllers (Co-Star Mode).
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept.
 - **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
@@ -44,13 +46,13 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| The game and the launcher | yes | yes | yes |
-| Path tracing | yes | yes, with the port's own denoiser | no (MoltenVK has no ray tracing) |
+| Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; the game not yet run on a Mac |
+| Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | DLSS, FSR 3, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | no |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | not yet |
+| HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | on the Mac's GPU, through Metal |
 | VR | yes | not tried with a headset | no |
-| Tested | played through | built and tested; little play | the tools; the game not yet run on a Mac |
 
 All need a GPU with Vulkan 1.3 (on macOS through MoltenVK).
 
@@ -283,8 +285,8 @@ What is different from Windows:
 Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
 `sb4 build` on Linux also puts in the desktop's app menu as Starship Launcher), pick your game
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
-launcher stays open while you play. The game can also be started on its own from `game/` with
-`target/release/sb4-game`; [PLAN.md](PLAN.md) lists its options.
+launcher stays open while you play. The game can also be started on its own: from `game/`, run
+`target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
 
 In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
 game's own options, and Quit Game. Settings are kept in one file the launcher and the game share
@@ -311,14 +313,17 @@ See [launcher/README.md](launcher/README.md), "Updates".
 ## Status
 
 1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
-been visited, with every option above. The Linux port builds and passes its tests, but has had
-little play on a Linux PC. The macOS port builds its tools, but the game itself has not yet run on
-a Mac. Known gaps:
+been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
+measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
+built and run under WSL), but it has not yet been run with a window, a GPU and sound. The macOS
+port builds its tools, but the game itself has not yet run on a Mac. Expect rough edges on both.
+Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux, VR has not been tried with a headset, and HDR needs KDE Plasma 6 on Wayland or
-  gamescope.
+- On Linux, the window, drawing, sound and pads have not yet been seen on a PC with a GPU; the
+  HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
+  tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
 - On macOS there is no path tracing, upscaler, Reflex, VR or HDR.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
