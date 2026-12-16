@@ -367,6 +367,11 @@ impl Plan {
                 env.push(("PATH".into(), with.to_string_lossy().into_owned()));
             }
         }
+        // From inside the app the update must make the app again, or it restarts from the old one.
+        #[cfg(target_os = "macos")]
+        if std::env::current_exe().is_ok_and(|exe| sb4_settings::app_bundle(&exe).is_some()) {
+            env.push(("SB4_APP_REQUIRED".to_string(), "1".to_string()));
+        }
         if long_checkout(checkout) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
             env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
         }

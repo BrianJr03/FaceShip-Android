@@ -260,6 +260,34 @@ pub fn find_game_exe(launcher_dir: &std::path::Path) -> PathBuf {
     }
 }
 
+/// The folder the launcher's program counts as being in, to find what lies beside it or in its
+/// checkout (the HD texture pack, the kits, the extracted game). For a program in an app bundle
+/// that is the folder that holds the bundle (`target/release` for the one `sb4 build` makes),
+/// since nothing is kept inside a signed bundle.
+pub fn launcher_dir() -> Option<PathBuf> {
+    program_dir(&std::env::current_exe().ok()?)
+}
+
+fn program_dir(exe: &std::path::Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") && let Some(app) = sb4_settings::app_bundle(exe) {
+        return app.parent().map(PathBuf::from);
+    }
+    exe.parent().map(PathBuf::from)
+}
+
+/// The folder a new extraction of the game is made in: beside the launcher, or for an app bundle
+/// outside a checkout (in `/Applications`, say, where nothing can be written) the folder of the
+/// settings.
+pub fn extraction_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = program_dir(&exe)?;
+    let in_checkout = dir.parent().and_then(std::path::Path::parent).is_some_and(|root| root.join("game").join("Cargo.toml").is_file());
+    if cfg!(target_os = "macos") && sb4_settings::app_bundle(&exe).is_some() && !in_checkout {
+        return Some(Settings::default_dir());
+    }
+    Some(dir)
+}
+
 /// The finished HD texture pack: `hd/pack` beside the launcher, else in the development checkout
 /// it was built in (the launcher being in `target/<profile>`).
 pub fn find_hd_pack(launcher_dir: &std::path::Path) -> Option<PathBuf> {
@@ -308,6 +336,7 @@ impl State {
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
+        let launcher_dir = launcher_dir().unwrap_or_else(|| exe_dir.clone());
         let game_exe = find_game_exe(&exe_dir);
         let monitors = crate::monitors::enumerate();
         // Written with the next change, or as the game is started.
@@ -361,11 +390,11 @@ impl State {
             dialog: None,
             game_built: game_exe.is_file(),
             game_exe,
-            hd_pack: find_hd_pack(&exe_dir),
+            hd_pack: find_hd_pack(&launcher_dir),
             texture_pack_files: None,
             texture_pack_count: None,
             texture_dump,
-            kits: find_kits(&exe_dir),
+            kits: find_kits(&launcher_dir),
             look_loading: false,
             screen_changed: 0.0,
             game_running: false,
@@ -387,12 +416,7 @@ impl State {
         if self.settings.game.source().is_some() {
             return;
         }
-        let Some(dir) = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        else {
-            return;
-        };
+        let Some(dir) = launcher_dir() else { return };
         if let Some(folder) = find_checkout_game_folder(&dir) {
             self.set_path(PathTarget::ExtractedDir, Some(folder));
         }
@@ -582,7 +606,7 @@ impl State {
             return;
         }
         let Some(image) = self.settings.game.disc_image.clone() else { return };
-        let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else {
+        let Some(dir) = extraction_dir() else {
             self.show_modal("Couldn't extract the game", vec!["The launcher's own folder can't be told.".into()]);
             return;
         };
@@ -699,10 +723,8 @@ impl State {
             }
         }
         self.game_built = self.game_exe.is_file();
-        self.hd_pack = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().and_then(find_hd_pack));
-        self.kits = std::env::current_exe().ok().and_then(|p| p.parent().and_then(find_kits));
+        self.hd_pack = launcher_dir().and_then(|dir| find_hd_pack(&dir));
+        self.kits = launcher_dir().and_then(|dir| find_kits(&dir));
     }
 
     /// Draws the launcher's pictures from the HD texture pack, when there is one.
@@ -1052,6 +1074,17 @@ mod tests {
         s.set_path(PathTarget::ExtractedDir, None);
         assert_eq!(s.path(PathTarget::ExtractedDir), None);
         assert!(s.dirty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_launcher_in_an_app_bundle_looks_from_the_folder_that_holds_the_bundle() {
+        let bundle = std::path::Path::new("/code/target/release/Starship.app");
+        assert_eq!(program_dir(&bundle.join("Contents/MacOS/sb4-launcher")), Some(PathBuf::from("/code/target/release")));
+        assert_eq!(program_dir(std::path::Path::new("/code/target/release/sb4-launcher")), Some(PathBuf::from("/code/target/release")));
+        // The game it starts is the one in the bundle, whose folder is the launcher's own.
+        let own = bundle.join("Contents/MacOS");
+        assert_eq!(find_game_exe(&own), own.join(game_exe_name()));
     }
 
     #[test]

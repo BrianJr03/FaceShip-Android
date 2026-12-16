@@ -20,14 +20,16 @@ sb4-launcher [options]: the Starship launcher
   --dump-prompts <folder> <out> [<pack folder>]
                                  write every button prompt picture on one sheet (PNG), at the
                                  game's size and, with a built HD texture pack, at the pack's
-  --write-icon <folder> <out.ico>
+  --write-icon <folder> <out.ico | out.icns>
                                  write the game's picture of the player's ship as a Windows
-                                 icon; saved as launcher/icon.ico it becomes the program
-                                 file's icon the next time the launcher is built
-  --write-game-icon <folder> <out.ico>
+                                 icon, or as a macOS one for a name ending in .icns; saved as
+                                 launcher/icon.ico it becomes the program file's icon the next
+                                 time the launcher is built, and `sb4 app` puts the .icns in
+                                 the app as its icon
+  --write-game-icon <folder> <out.ico | out.icns>
                                  write the game's own icon (its save file's: Mario and a Luma)
-                                 as a Windows icon; saved as game/app/icon.ico it becomes the
-                                 game program's icon the next time the game is built
+                                 the same way; saved as game/app/icon.ico it becomes the game
+                                 program's icon the next time the game is built
 
   --check-updates                ask GitHub (through git) for a new version and say what was found
   --install-update               the same, and then install it as the Updates screen does: get the
@@ -176,7 +178,7 @@ fn run() -> Result<(), String> {
                 let out = PathBuf::from(value(&mut i, "--dump-prompts")?);
                 // From the HD texture pack too, when one is named or built beside the program.
                 let named = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from);
-                let exe_dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+                let exe_dir = sb4_launcher::state::launcher_dir();
                 let pack = named.or_else(|| exe_dir.as_deref().and_then(sb4_launcher::state::find_hd_pack));
                 sb4_launcher::formats::hd::use_pack(pack.as_deref());
                 let written = assets::dump_prompts(&game, &out).map_err(|e| e.to_string())?;
@@ -188,7 +190,7 @@ fn run() -> Result<(), String> {
                 let game = game_dir(&value(&mut i, flag)?)?;
                 let out = PathBuf::from(value(&mut i, flag)?);
                 // From the HD texture pack's copy of the picture, when the pack is built.
-                let exe_dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+                let exe_dir = sb4_launcher::state::launcher_dir();
                 let pack = exe_dir.as_deref().and_then(sb4_launcher::state::find_hd_pack);
                 sb4_launcher::formats::hd::use_pack(pack.as_deref());
                 let picture = match flag {
@@ -200,8 +202,12 @@ fn run() -> Result<(), String> {
                     return Err("the icon picture is not square".into());
                 }
                 let pixels = picture.sharpest();
-                sb4_launcher::util::write_ico(&out, pixels.width, &pixels.rgba)
-                    .map_err(|e| format!("{}: {e}", out.display()))?;
+                let written = if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("icns")) {
+                    sb4_launcher::icns::write_icns(&out, pixels.width, &pixels.rgba)
+                } else {
+                    sb4_launcher::util::write_ico(&out, pixels.width, &pixels.rgba)
+                };
+                written.map_err(|e| format!("{}: {e}", out.display()))?;
                 println!("wrote {}", out.display());
                 return Ok(());
             }

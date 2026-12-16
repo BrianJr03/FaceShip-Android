@@ -31,6 +31,16 @@ pub const GAME_ID: &str = "SB4E01";
 /// Folder name under the per-user configuration directory.
 pub const APP_DIR_NAME: &str = "sb4-recomp";
 
+/// The app bundle (`Starship.app`) that the program `exe` runs from, when it is one of the
+/// programs in the bundle's `Contents/MacOS` folder.
+pub fn app_bundle(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    (named(macos, "MacOS") && named(contents, "Contents") && app.extension().is_some_and(|e| e == "app")).then_some(app)
+}
+
 /// File name of the settings file inside [`APP_DIR_NAME`].
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
@@ -156,6 +166,12 @@ impl Settings {
     /// The settings file: `settings.toml` in [`Settings::default_dir`].
     pub fn default_path() -> PathBuf {
         Self::default_dir().join(SETTINGS_FILE_NAME)
+    }
+
+    /// The console's storage (the game's saves) of a program that runs from an app bundle:
+    /// `nand` in [`Settings::default_dir`], since the bundle is signed and may be read-only.
+    pub fn bundle_nand_dir() -> PathBuf {
+        Self::default_dir().join("nand")
     }
 
     /// Where the game writes its textures when `graphics.dump_textures` is on: `texture-dump`
@@ -2119,6 +2135,18 @@ impl Default for UpdateSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_in_an_app_bundle_is_told_from_one_beside_it() {
+        let bundle = Path::new("/Applications/Starship.app");
+        assert_eq!(app_bundle(&bundle.join("Contents/MacOS/sb4-game")), Some(bundle));
+        assert_eq!(app_bundle(Path::new("/code/target/release/Starship.app/Contents/MacOS/sb4-launcher")), Some(Path::new("/code/target/release/Starship.app")));
+        // Beside the bundle, in a folder that only looks like one, or too near the root.
+        assert_eq!(app_bundle(Path::new("/code/target/release/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/Applications/Starship.app/Contents/Resources/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/Applications/Starship/Contents/MacOS/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/sb4-game")), None);
+    }
 
     #[test]
     fn vsync_reads_the_old_switch_and_the_three_choices() {

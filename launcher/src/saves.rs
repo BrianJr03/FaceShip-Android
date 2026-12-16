@@ -516,9 +516,13 @@ impl Place {
     }
 }
 
-/// The console's storage as the game program finds it: in a checkout (the program being in
-/// `game/target/<profile>`) `game/nand`, else `nand` beside the program.
+/// The console's storage as the game program finds it: for a program in an app bundle the
+/// `nand` folder of the settings (nothing is kept inside the signed bundle), in a checkout (the
+/// program being in `game/target/<profile>`) `game/nand`, else `nand` beside the program.
 pub fn find_nand(game_exe: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") && sb4_settings::app_bundle(game_exe).is_some() {
+        return sb4_settings::Settings::bundle_nand_dir();
+    }
     let beside = game_exe.parent();
     let checkout = beside.and_then(Path::parent).and_then(Path::parent);
     if let Some(game) = checkout
@@ -2752,6 +2756,16 @@ mod tests {
         assert_eq!(backups_beside(Path::new("/a/b/settings.toml")), PathBuf::from("/a/b/saves"));
         let place = Place { nand: PathBuf::from("n"), backups: PathBuf::from("b") };
         assert_eq!(place.save_file(), PathBuf::from("n/title/00010000/53423445/data/GameData.bin"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_game_in_an_app_bundle_keeps_its_saves_in_the_settings_folder() {
+        let in_checkout = Path::new("/code/target/release/Starship.app/Contents/MacOS/sb4-game");
+        let moved = Path::new("/Applications/Starship.app/Contents/MacOS/sb4-game");
+        for game in [in_checkout, moved] {
+            assert_eq!(find_nand(game), sb4_settings::Settings::default_dir().join("nand"));
+        }
     }
 
     #[test]

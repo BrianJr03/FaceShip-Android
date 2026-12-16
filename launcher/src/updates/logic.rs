@@ -163,11 +163,12 @@ pub const OWN_STEPS: u32 = 3;
 /// Steps of the project's own build command, with and without the HD texture pack: recompiling,
 /// the launcher with the game's code, the icons and the game (the upscaler kits are fetched
 /// during the second; macOS has neither the kits nor the icons, nor the game built again with
-/// them), and, on Windows and macOS, one more at the end: SDL beside the game.
+/// them), on Windows and macOS one more: SDL beside the game, and on macOS the last: the app.
 pub const BUILD_STEPS_WITH_HD: u32 = BUILD_STEPS_WITHOUT_HD + 1;
-pub const BUILD_STEPS_WITHOUT_HD: u32 = 2 + ICON_STEPS + SDL_STEP;
+pub const BUILD_STEPS_WITHOUT_HD: u32 = 2 + ICON_STEPS + SDL_STEP + APP_STEP;
 const ICON_STEPS: u32 = if cfg!(target_os = "macos") { 0 } else { 2 };
 const SDL_STEP: u32 = cfg!(any(windows, target_os = "macos")) as u32;
+const APP_STEP: u32 = cfg!(target_os = "macos") as u32;
 
 impl Progress {
     pub fn new(no_hd: bool) -> Progress {
@@ -457,9 +458,9 @@ bbbb\trefs/heads/other
         // Something that only looks like a heading is news.
         assert!(matches!(parse_build_line("==> [x/5] nope"), BuildLine::News(_)));
 
-        // Without the HD pack, the build has 4 steps, 5 on Windows (SDL3.dll last), and 3 on
-        // macOS (no icons, libSDL3.dylib last).
-        let without_hd = if cfg!(windows) { 8 } else if cfg!(target_os = "macos") { 6 } else { 7 };
+        // Without the HD pack, the build has 4 steps, 5 on Windows (SDL3.dll last); on macOS
+        // there are no icons, but libSDL3.dylib and the app.
+        let without_hd = if cfg!(windows) { 8 } else { 7 };
         let mut progress = Progress::new(true);
         assert_eq!((progress.step, progress.steps), (0, without_hd));
         progress.at(3, "Building the tools");
@@ -475,7 +476,7 @@ bbbb\trefs/heads/other
         progress.feed(&parse_build_line("==> [5/5] Building the game"));
         assert_eq!((progress.step, progress.steps), (8, 8));
         assert!((progress.fraction() - 7.0 / 8.0).abs() < 1e-6);
-        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 9 } else if cfg!(target_os = "macos") { 7 } else { 8 });
+        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 9 } else { 8 });
         assert_eq!(Progress::default().fraction(), 0.0);
     }
 
