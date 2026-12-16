@@ -2214,6 +2214,21 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn the_system_is_asked_where_documents_are_and_what_dolphin_was_told() {
+        // Where the system has put the Documents folder (OneDrive moves it from the user's
+        // folder), not where it would be by default.
+        let documents = windows_folders::documents().expect("the system knows the folder");
+        assert!(documents.is_dir(), "{documents:?}");
+        // Dolphin's own registry entry is there only if it was told to keep its files elsewhere;
+        // asking for what is not there is not an error.
+        if let Some(folder) = windows_folders::dolphin_configured() {
+            assert!(!folder.as_os_str().is_empty());
+        }
+        assert!(dolphin_roots().iter().all(|root| root.is_dir()));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_save_another_program_holds_open_says_so() {
         use std::os::windows::fs::OpenOptionsExt;
         let folder = Folder::new("held");
