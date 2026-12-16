@@ -7,6 +7,14 @@
 //! when the queue drifts, so the two clocks never meet in a gap or a pile-up. If the queue runs
 //! dry (the game stalled) the sound fades out and resumes once the queue has refilled.
 //!
+//! Sound the game has made is never thrown away to keep the delay short. When the device was
+//! away for a while (its thread was not run, the stream was lost and opened again), what the
+//! game made meanwhile waits in the queue and is caught up with afterwards: stretches of
+//! silence in it are cut out first, and what is left is played a little faster until the delay
+//! is back to normal. A sound that starts while the device is away is heard from its first
+//! sample. Only more than a second of waiting sound (the game going on for seconds with nobody
+//! listening) is cut, and then silence first and the oldest sound last.
+//!
 //! The game's own sound (and the remote's) can be hushed ([`Output::hush`]): it fades to
 //! nothing within what is queued, and back in when the hush ends. That is how the game goes
 //! quiet when it is held still for the settings menu, whose sounds play on, and how it is
@@ -76,8 +84,43 @@ impl Queue {
         let back = rear.iter().copied().chain(std::iter::repeat([0, 0]));
         let frames = samples.iter().zip(back).map(|(s, b)| [s[0], s[1], b[0], b[1]].map(|v| v as f32 / 32768.0));
         self.compress.process(frames, rate, &mut self.frames);
+        // Too much waiting: silence goes first, and only then the oldest sound.
         let excess = self.frames.len().saturating_sub(self.limit());
+        let excess = excess.saturating_sub(self.cut_silence(excess));
         self.frames.drain(..excess);
+    }
+
+    /// Cuts stretches of silence in the waiting sound down to a few milliseconds each, until
+    /// `wanted` frames are gone or none is left to cut. Returns how many went. Nothing heard
+    /// changes: what is cut is nothing, between two parts of the sound that stay as they were.
+    pub fn cut_silence(&mut self, wanted: usize) -> usize {
+        let frames = self.frames.make_contiguous();
+        let silent = |f: &GameFrame| f.iter().all(|v| v.abs() <= SILENT);
+        // Where to cut: the end of each long enough stretch, so that its start is kept.
+        let mut cuts: Vec<(usize, usize)> = Vec::new();
+        let mut cut = 0;
+        let mut at = 0;
+        while at < frames.len() && cut < wanted {
+            let run = frames[at..].iter().take_while(|f| silent(f)).count();
+            if run >= CUT_MIN {
+                let take = (run - CUT_KEEP).min(wanted - cut);
+                cuts.push((at + run - take, take));
+                cut += take;
+            }
+            at += run.max(1);
+        }
+        if cuts.is_empty() {
+            return 0;
+        }
+        let mut kept: Vec<GameFrame> = Vec::with_capacity(frames.len() - cut);
+        let mut from = 0;
+        for (start, len) in cuts {
+            kept.extend_from_slice(&frames[from..start]);
+            from = start + len;
+        }
+        kept.extend_from_slice(&frames[from..]);
+        self.frames = kept.into();
+        cut
     }
 
     /// The game runs at `speed` times its own from here on (1: its own): its sound comes that
@@ -105,6 +148,8 @@ pub(crate) struct Feeder {
     playing: bool,
     /// Queue length, smoothed over about half a second.
     average: f64,
+    /// The lean on top of the normal one that catches up with sound that piled up.
+    catch_up: f64,
     /// Frames of fade-out left after a gap, and the level they fade from.
     fade: (usize, GameFrame),
     /// The last frame of the game's sound handed to the device.
@@ -138,6 +183,23 @@ pub fn fold_rear(front: &[[i16; 2]], rear: &[[i16; 2]]) -> Vec<[i16; 2]> {
 }
 /// Most the playback speed leans to follow the queue.
 const MAX_LEAN: f64 = 0.005;
+/// Most the playback speed leans more, to play out sound that waited while the device was
+/// away: an eighth, two semitones at most, for the few seconds that takes.
+const MAX_CATCH_UP: f64 = 0.12;
+/// How much the lean grows for each target's worth of sound waiting beyond [`CATCH_UP_FROM`].
+const CATCH_UP_PER_TARGET: f64 = 0.04;
+/// Waiting sound counts as piled up (to be caught up with) beyond this many seconds more than
+/// the queue's target. The queue swings by a block or so in normal play, which is not it.
+const CATCH_UP_FROM: f64 = 0.030;
+/// How much of the way to the lean wanted it moves in each fill (about 10 ms apart): its pace is
+/// that of the queue's length over some 200 ms, not of each block that comes in.
+const CATCH_UP_SMOOTH: f64 = 0.05;
+/// A frame is silent when all its channels are within two steps of a 16-bit sample of nothing;
+/// a stretch of silence is cut only if it is at least `CUT_MIN` frames long, and then shortened
+/// to `CUT_KEEP` (about 3 ms and 1.5 ms at the console's rate).
+const SILENT: f32 = 2.0 / 32768.0;
+const CUT_MIN: usize = 96;
+const CUT_KEEP: usize = 48;
 /// Most the gain moves in one frame towards a new volume: the whole way in about 10 ms, so a
 /// volume slider being moved makes no clicks.
 const VOLUME_STEP: f32 = 1.0 / 512.0;
@@ -156,6 +218,7 @@ impl Feeder {
             wanted_volume: volume,
             playing: false,
             average: 0.0,
+            catch_up: 0.0,
             fade: (0, [0.0; 4]),
             last: [0.0; 4],
             gaps: 0,
@@ -225,16 +288,23 @@ impl Feeder {
         if !self.playing {
             self.playing = true;
             self.average = queued;
+            self.catch_up = 0.0;
             self.resampler.reset();
         }
-        // After the device itself stalled, catch up instead of playing old sound.
-        if queued > target * 4.0 + queue.rate as f64 * 0.1 {
-            let drop = queue.frames.len() - target as usize;
-            queue.frames.drain(..drop);
-            self.average = target;
+        // Sound that piled up while the device was away is caught up with, not thrown away:
+        // its silence is cut out, and what is left is played a little faster.
+        let piled_from = target + queue.rate as f64 * CATCH_UP_FROM;
+        if queued > piled_from + target {
+            let cut = queue.cut_silence((queued - piled_from) as usize);
+            self.average = (self.average - cut as f64).max(target);
         }
-        self.average += (queue.frames.len() as f64 - self.average) * 0.02;
-        let lean = ((self.average - target) / target).clamp(-1.0, 1.0) * MAX_LEAN;
+        let waiting = queue.frames.len() as f64;
+        self.average += (waiting - self.average) * 0.02;
+        // The queue swings by a block as blocks come in, which must not be heard as the pitch
+        // swinging with it: the lean to catch up with follows it slowly.
+        let wanted = ((waiting - piled_from) / target * CATCH_UP_PER_TARGET).clamp(0.0, MAX_CATCH_UP);
+        self.catch_up += (wanted - self.catch_up) * CATCH_UP_SMOOTH;
+        let lean = ((self.average - target) / target).clamp(-1.0, 1.0) * MAX_LEAN + self.catch_up;
         let step = queue.rate as f64 / self.device_rate as f64 * (1.0 + lean);
         let written = self.resampler.process(step, &mut || queue.frames.pop_front(), out);
         let hush_step = 1.0 / (self.device_rate as f32 * HUSH_SECONDS).max(1.0);
@@ -303,6 +373,12 @@ impl Shared {
     /// Drops everything waiting to be played: the game's sound, the remote's and the sounds over them.
     pub fn drop_waiting(&self) {
         self.queue.lock().unwrap().frames.clear();
+        self.drop_stale();
+    }
+
+    /// Drops the sounds that would come late: the remote's and the ones played over the game's.
+    /// The game's own sound waits (up to a second of it): it is caught up with, not lost.
+    pub fn drop_stale(&self) {
         self.sounds.lock().unwrap().clear();
         self.speakers.iter().for_each(|speaker| speaker.lock().unwrap().clear());
     }
@@ -902,6 +978,149 @@ mod tests {
             }
         }
         assert!(plain.gaps > 0 && heard);
+    }
+
+    /// The game's sound as numbered blocks: `silent_blocks` of silence, then blocks that are each
+    /// a level of their own (`FIRST`, one more, ...), made at the console's pace, for a device that wakes
+    /// every 10 ms, except between `away.0` and `away.1` seconds, when its thread is not run
+    /// (the machine busy, the stream lost and opened again). Returns what the device was given
+    /// (with the time it was given at, in seconds) and the queue's length as it woke.
+    fn play_while_away(silent_blocks: usize, away: (f64, f64), seconds: f64) -> (Vec<(f64, Frame)>, Vec<(f64, usize)>) {
+        let mut queue = Queue::default();
+        let mut feeder = Feeder::new(DEVICE, 1.0);
+        let block_time = BLOCK as f64 / RATE as f64;
+        let period_time = PERIOD as f64 / DEVICE as f64;
+        let (mut next_block, mut next_period) = (0.0, 0.0);
+        let mut made = 0;
+        let (mut heard, mut lengths) = (Vec::new(), Vec::new());
+        let mut out = vec![[0.0f32; 2]; PERIOD];
+        while next_period < seconds {
+            if next_block <= next_period {
+                let level = if made < silent_blocks { 0 } else { (made - silent_blocks) as i16 + FIRST };
+                queue.push(&block(level), RATE);
+                made += 1;
+                next_block += block_time;
+            } else {
+                if !(away.0..away.1).contains(&next_period) {
+                    lengths.push((next_period, queue.frames.len()));
+                    feeder.fill(&mut queue, &mut out);
+                    heard.extend(out.iter().map(|&f| (next_period, f)));
+                }
+                next_period += period_time;
+            }
+        }
+        (heard, lengths)
+    }
+
+    /// The level of the first block of `play_while_away`'s sound: above what counts as silence.
+    const FIRST: i16 = 10;
+
+    /// The number of the block a frame of `play_while_away`'s sound is from (0: silence).
+    fn block_of(frame: Frame) -> usize {
+        ((frame[0] * 32768.0).round() as usize + 1).saturating_sub(FIRST as usize)
+    }
+
+    /// How many frames of the device each block of the sound (by number) took.
+    fn frames_per_block(heard: &[(f64, Frame)]) -> Vec<usize> {
+        let mut counts = Vec::new();
+        for &(_, f) in heard {
+            let b = block_of(f);
+            counts.resize(counts.len().max(b + 1), 0);
+            counts[b] += 1;
+        }
+        counts
+    }
+
+    #[test]
+    fn a_sound_that_starts_while_the_device_is_away_is_heard_from_its_first_sample() {
+        // A second of silence, then the sound, and the device away for half a second from
+        // just before the sound's first block to well after it: the queue holds what the game
+        // made meanwhile, more than the old rule let it keep (a quarter of a second).
+        let silent_blocks = 60;
+        let start = silent_blocks as f64 * BLOCK as f64 / RATE as f64;
+        let (heard, lengths) = play_while_away(silent_blocks, (start - 0.02, start + 0.5), 12.0);
+        let counts = frames_per_block(&heard);
+        let frames_of = |n: usize| counts.get(n).copied().unwrap_or(0);
+        // Every block of the sound is heard whole, from the first to the last. (A frame or two
+        // between the silence and the sound are in between: not counted.)
+        let last = (1..2000).take_while(|&n| frames_of(n) > 100).last().unwrap();
+        assert!(last > 600, "the sound went on: {last}");
+        assert!((1..last).all(|n| frames_of(n) > 700), "a block was lost or cut short");
+        // Played faster than it was made while it caught up: a block takes fewer than 840 frames
+        // of the device's, which is the 560 of it at the pace it was made at, down to a
+        // seventh fewer. Then its own pace again.
+        assert!((1..100).any(|n| frames_of(n) < 790), "caught up by playing faster");
+        assert!((1..last).all(|n| frames_of(n) >= 745), "by at most an eighth");
+        assert!((835..=842).contains(&frames_of(last - 1)), "its own pace again in the end: {} frames", frames_of(last - 1));
+        // And back to the normal delay within seconds.
+        let target = 1240;
+        let late = lengths.iter().filter(|&&(t, _)| t > 9.0).map(|&(_, l)| l);
+        assert!(late.max().unwrap() < target + 1400, "the queue is back to its target");
+    }
+
+    #[test]
+    fn a_device_away_for_long_loses_the_oldest_after_a_second_only() {
+        // Away for two seconds: the queue keeps its second, and the sound that starts first in
+        // it is the oldest of that second, not of the two.
+        let (heard, _) = play_while_away(10, (0.1, 2.1), 14.0);
+        // (A frame or two between the silence and the sound are in between: not counted.)
+        let counts = frames_per_block(&heard);
+        let frames_of = |n: usize| counts.get(n).copied().unwrap_or(0);
+        let first = (1..200).find(|&n| frames_of(n) > 100).unwrap();
+        let made_by_then = ((2.1 * RATE as f64) / BLOCK as f64) as usize - 10;
+        let kept = RATE as usize / BLOCK;
+        assert!(first >= made_by_then - kept - 1 && first <= made_by_then - kept + 2, "first heard {first}, made by then {made_by_then}");
+    }
+
+    #[test]
+    fn waiting_silence_is_cut_and_the_sound_around_it_is_left_alone() {
+        let mut queue = Queue::default();
+        queue.push(&block(7), RATE);
+        queue.push(&vec![[0, 0]; 3000], RATE);
+        queue.push(&block(9), RATE);
+        queue.push(&vec![[0, 0]; 60], RATE);
+        queue.push(&block(11), RATE);
+        let total = queue.frames.len();
+        // Wanted more than there is to cut: the long stretch goes down to what is kept of it, the
+        // short one stays.
+        let cut = queue.cut_silence(10_000);
+        assert_eq!(cut, 3000 - CUT_KEEP);
+        assert_eq!(queue.frames.len(), total - cut);
+        let levels: Vec<usize> = queue.frames.iter().map(|f| (f[0] * 32768.0).round() as usize).collect();
+        let runs: Vec<(usize, usize)> = levels.iter().fold(Vec::new(), |mut runs, &l| match runs.last_mut() {
+            Some((last, n)) if *last == l => {
+                *n += 1;
+                runs
+            }
+            _ => {
+                runs.push((l, 1));
+                runs
+            }
+        });
+        assert_eq!(runs, [(7, BLOCK), (0, CUT_KEEP), (9, BLOCK), (0, 60), (11, BLOCK)]);
+        // Only as much as is wanted.
+        let mut queue = Queue::default();
+        queue.push(&vec![[0, 0]; 3000], RATE);
+        assert_eq!(queue.cut_silence(1000), 1000);
+        assert_eq!(queue.frames.len(), 2000);
+        // Sound that is quiet but not silent is never cut.
+        let mut queue = Queue::default();
+        queue.push(&vec![[3, 0]; 3000], RATE);
+        assert_eq!(queue.cut_silence(1000), 0);
+        assert_eq!(queue.frames.len(), 3000);
+    }
+
+    #[test]
+    fn silence_that_piled_up_is_cut_not_played_faster() {
+        // The device away for half a second while the game made only silence: afterwards the
+        // queue is back to its target at once, the sound that follows played at its own pitch.
+        let (heard, lengths) = play_while_away(100, (0.5, 1.0), 6.0);
+        let after = lengths.iter().find(|&&(t, _)| t > 1.05).unwrap().1;
+        assert!(after < 1240 + 4000, "{after} frames waiting just after");
+        // The sound (blocks of 560 frames at 32 kHz make 840 at 48 kHz) at its own speed.
+        let counts = frames_per_block(&heard);
+        let frames_of = |n: usize| counts.get(n).copied().unwrap_or(0);
+        assert!((834..=842).contains(&frames_of(30)), "{} frames", frames_of(30));
     }
 
     #[test]

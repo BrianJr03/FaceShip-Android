@@ -613,7 +613,7 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                             }
                             Ok(new) => {
                                 eprintln!("[audio] moving from {} to {}", stream.name, new.name);
-                                shared.drop_waiting();
+                                shared.drop_stale();
                                 next = Some(new);
                             }
                             Err(e) => {
@@ -624,8 +624,9 @@ pub fn run(shared: Arc<Shared>, settings: Settings, ready: Sender<Result<String,
                         },
                         Ended::Lost(e) => {
                             eprintln!("[audio] lost {}: {e}; opening it again", stream.name);
-                            // Start the new stream from current sound, not what piled up.
-                            shared.drop_waiting();
+                            // The sound the game makes meanwhile waits for the new stream, which
+                            // catches up with it; the small sounds that would come late are let go.
+                            shared.drop_stale();
                             std::thread::sleep(Duration::from_millis(300));
                         }
                     }

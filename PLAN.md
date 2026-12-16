@@ -3567,7 +3567,14 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
 - **Output** (`crates/audio/src/output.rs`, `wasapi.rs`): WASAPI shared mode on its own thread,
   event driven, 32-bit float stereo at the device's own rate with a 20 ms buffer. A queue of
   about 40 ms absorbs the 17.5 ms bursts, and playback leans up to 0.5 % faster or slower to
-  keep that queue level, so the console's clock and the device's never meet in a gap. The
+  keep that queue level, so the console's clock and the device's never meet in a gap. Sound the
+  game has made is not thrown away to keep the delay short: where the device was away (its
+  thread not run for a while, the stream lost and opened again) the sound made meanwhile waits
+  in the queue, up to a second of it, and is caught up with afterwards (stretches of silence
+  in it are cut out first, then it is played up to an eighth faster until the delay is
+  normal again). Before, a backlog of more than a quarter of a second was cut down to its
+  newest 40 ms at once, which took the start off a sound that began while the device was away
+  (measured under "Sound lost while the device is away" below). The
   launcher's master volume and output device apply (the default device if the named one is
   missing or does not take the sound). Every two seconds it looks, on a thread of its own, whether the
   sound belongs on another device, because another was made the system's default or the named one is
@@ -3628,6 +3635,41 @@ last place.
   60 % of their level and noise); they start once 27 ms are queued (in a run the packets were up to 14 ms apart) and
   the queue never holds more than 80 ms. The effects and the master volume apply; `--dump-audio` also keeps
   what the game sends, at 6000 Hz with silence for the pauses, in the `.speaker.wav` file.
+
+**Sound lost while the device is away** (the report: the first half second of the sound is missing
+when Starship Mario loads, from the file select and back from a world map or a level, with path
+tracing and FSR, where the drawing thread stalls at exactly that load). Everything up to the audio
+interface was checked and is whole whatever the drawing does: with a tap on the DSP's voices, the
+music's stream voices (PCM16 at ratio 0x0FFC, one for each side) start at the stream file's first
+sample, with the same first frames in a raster run, a warm path-traced one and a path-traced one
+with the driver's cache cold (a pipeline compiled for 1 to 2 s). The DSP runs in frames of its own
+count, not the host's clock; a buffer the game did not queue in time is silence in its place and
+what it queues late plays one slot later, nothing is overwritten. The one place where finished sound
+was thrown away is the output's catch-up rule (more than a quarter of a second waiting was cut to
+its newest 40 ms) and the two `drop_waiting` calls where the stream was lost or moved, and in
+runs with the machine busy it did go off: 218, 416 and 434 ms of sound in two of six runs, in which
+the thread that stood in for the device was not run for that long (those runs also wrote a lot of
+log, which may have held it up). To see what that does to a
+sound, a stand-in device (a debugging tap, not kept: the real feeder on a thread woken every 10 ms,
+a 20 ms buffer, what it hands over written to a WAV) was kept from running for 400 ms every 6 s
+from the eighth, along the title, file select and Starship route, path tracing on, 100 s, three
+runs each. Before: 6.3, 6.6 and 6.3 s of the game's sound thrown away, and at all 44 stalls that
+could be matched against the DSP's own dump the device came back at the content 0.39 s on (all of
+what was made while it was away but the newest 40 ms was gone). After: nothing thrown away (20,000
+to 27,000 frames of silence cut), and at all 41 stalls the device came back at the content where
+the stall began (0.01 to 0.04 s before it), played up to 5 % faster for some seconds. Without a
+stall the device's sound is the game's as before (one run: 0.99 to 1.00 of its energy in each ten seconds,
+no cut). The same on the way into a level (Yoshi Star, 140 s, 19 and 21 stalls): 8.7 s thrown away and
+the device back at the content 0.38 to 0.41 s on before, nothing thrown away and back at the stall's
+start after. The fix is in `output.rs` (catch up by cutting silence and leaning up to an eighth faster,
+never by throwing sound away below a second's worth; tests `a_sound_that_starts_while_the_device_is_away_is_heard_from_its_first_sample`,
+`silence_that_piled_up_is_cut_not_played_faster` and the others beside them) and `wasapi.rs` (a
+lost or moved stream keeps the game's sound waiting). Not shown: that this is what the player's
+half second is. The real WASAPI path was not run (every run here is muted), and with the stand-in
+thread at the audio class's priority a cold-cache run had no wake-up later than 25 ms; what starves
+the real thread on the player's machine at a load (a lock held by a preempted thread, a device
+reset when the display mode changes) is not known. The 17.5 ms of silence put where the game
+queued late (up to ten a minute in a loaded run) are as they were.
 
 Checked against the game's own files: in a dumped run the title music (the stream
 `AudioRes/Stream/SMG2_title_strm.ast`, PCM at 32 kHz) plays in order without skips, at the
