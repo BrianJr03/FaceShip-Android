@@ -930,6 +930,16 @@ fn fills_depth(state: &RenderState) -> bool {
     state.blend >> 3 & 3 == 0 && z & 1 != 0 && z >> 1 & 7 == 7 && z >> 4 & 1 != 0
 }
 
+/// Whether a draw cuts the picture so far to what some volumes left in the framebuffer's alpha: over
+/// all of it, its colour blended by a copy of that alpha and its depth written whatever is there. The
+/// path of Haunty Halls, and what else shows itself only near the player, is drawn first, whole, then
+/// the volumes it is to be seen in, as the shadows' are ([`shadow_volume`]); then this takes away the
+/// rest, and the scene is drawn after it.
+fn cuts_by_alpha(state: &RenderState) -> bool {
+    let (b, z) = (state.blend, state.depth);
+    b & 1 != 0 && b >> 3 & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (4, 5) && z & 1 != 0 && z >> 1 & 7 == 7 && z >> 4 & 1 != 0
+}
+
 /// Whether a draw is blended by the framebuffer's alpha (as one of its factors), which is how
 /// what volumes left there is used: [`shadow_darkening`], or the game's other volumes, such as
 /// the line on the ground under Yoshi's aiming arrow (its colour added by that alpha).
@@ -946,14 +956,24 @@ fn reads_framebuffer_alpha(state: &RenderState) -> bool {
 /// that alpha into alpha alone, between a shadow's volumes, is part of the shadow's making.) A
 /// darkening after such a line is a shadow's all the same: its volumes, drawn before the line,
 /// change nothing that is seen without it.
-fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> Vec<usize> {
+///
+/// And the draw that cuts what came before it to its volumes ([`cuts_by_alpha`]), if there is one:
+/// those volumes are no shadows.
+fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> (Vec<usize>, Option<usize>) {
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
     let mut any = false;
+    let mut cut = None;
     for (i, s) in draws {
         if shadow_volume(s) {
             volumes.push(i);
             any = true;
+        } else if cuts_by_alpha(s) {
+            if any {
+                cut = Some(i);
+            }
+            volumes.clear();
+            any = false;
         } else if reads_framebuffer_alpha(s) {
             if shadow_darkening(s) && any {
                 shadows.append(&mut volumes);
@@ -963,7 +983,7 @@ fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> Ve
             }
         }
     }
-    shadows
+    (shadows, cut)
 }
 
 /// Which lights from afar (with no fall-off with distance or angle: see `light_from_afar` in
@@ -6790,7 +6810,7 @@ impl Renderer {
         // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
         // as they are, with the colour added by their alpha: taking them for shadows, the line
         // under Yoshi's aiming arrow was added over the whole of its box.)
-        let shadows = game_shadows(frame.commands.iter().enumerate().filter_map(|(i, c)| match c {
+        let (shadows, cut) = game_shadows(frame.commands.iter().enumerate().filter_map(|(i, c)| match c {
             Command::Draw(draw) => Some((i, &draw.state)),
             _ => None,
         }));
@@ -6864,6 +6884,7 @@ impl Renderer {
                 _ if see_through => trace::SEE_THROUGH,
                 _ if glow => trace::GLOWS,
                 _ if !solid || centred => trace::SKY,
+                _ if cut.is_some_and(|cut| i < cut) => trace::CUT_OFF,
                 _ if s.cull == 0 => trace::TWO_SIDED,
                 _ => trace::ONE_SIDED,
             };
@@ -6871,7 +6892,7 @@ impl Renderer {
             // `chan_has_lights`.)
             let has_lights = |c: u32| c & 2 != 0 && (c >> 2 & 15 | c >> 11 & 15) != 0;
             let lit = xf(0x0E).is_some_and(has_lights) || xf(0x0F).is_some_and(has_lights);
-            if part == trace::ONE_SIDED || part == trace::TWO_SIDED {
+            if matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF) {
                 let triangles = u64::from(draw.index_count / 3);
                 match cameras.iter_mut().find(|c| c.0 == camera) {
                     Some(c) => c.1 += triangles,
@@ -6885,7 +6906,7 @@ impl Renderer {
         let [across, down] = self.efb_scale;
         let aspect = self.settings.aspect as f32;
         let native_x = across * aspect.min(16.0 / 9.0) / aspect;
-        let mut parts: [Vec<trace::Record>; 5] = Default::default();
+        let mut parts: [Vec<trace::Record>; trace::PARTS] = Default::default();
         let mut views: Vec<vk::ImageView> = vec![self.white.view];
         let mut samplers: Vec<vk::Sampler> = Vec::new();
         let mut view_slots: FastMap<vk::ImageView, u32> = FastMap::default();
@@ -6999,7 +7020,9 @@ impl Renderer {
         // largest surface's were taken, whichever that was: as one thing went out of sight and
         // another came in, every shadow on the level turned at once, and back.)
         let mut lights: Vec<(u64, u64, u32, u32)> = Vec::new();
-        for r in (0..counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED]).filter(|&r| records[r as usize].flags & trace::LIT != 0) {
+        let total = records.len() as u32;
+        let solids = (0..counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED]).chain(total - counts[trace::CUT_OFF]..total);
+        for r in solids.filter(|&r| records[r as usize].flags & trace::LIT != 0) {
             let (key, corners) = (far_lights(&records[r as usize].blocks, consts, blended), records[r as usize].corners);
             match lights.iter_mut().find(|l| l.0 == key) {
                 Some(l) => {
@@ -7023,7 +7046,7 @@ impl Renderer {
                 *t = Traced::No;
             }
         }
-        if counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED] == 0 {
+        if counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED] + counts[trace::CUT_OFF] == 0 {
             return Ok(None);
         }
         for &i in &shadows {
@@ -7954,7 +7977,7 @@ mod tests {
         let states = |frame: &[(usize, u32, u32)]| -> Vec<(usize, RenderState)> {
             frame.iter().map(|&(i, blend, depth)| (i, RenderState { blend, depth, ..Default::default() })).collect()
         };
-        let found = |draws: &[(usize, RenderState)]| game_shadows(draws.iter().map(|(i, s)| (*i, s)));
+        let found = |draws: &[(usize, RenderState)]| game_shadows(draws.iter().map(|(i, s)| (*i, s))).0;
         let yoshi = states(&frame);
         assert_eq!(found(&yoshi), [216, 217, 219, 220]);
         // The arrow's line alone: none, and no darkening with no shadow before it.
@@ -7979,6 +8002,26 @@ mod tests {
             (186, 0x156f9, 0xe),
         ]);
         assert_eq!(found(&fleet), [142, 143, 182, 183, 185, 186]);
+        // Haunty Halls: its path, the volumes it is to be seen in, what they left blurred through
+        // smaller copies, the cut by it, the scene, then Mario's shadow.
+        let halls = states(&[
+            (1, 0x3118, 0x17),
+            (30, 0x3135, 0xd),
+            (31, 0x3815, 0xd),
+            (92, 0x10010, 0xe),
+            (94, 0x10131, 0xe),
+            (98, 0x104b9, 0xe),
+            (99, 0x154a9, 0x1f),
+            (100, 0x311c, 0x17),
+            (160, 0x154b9, 0xf),
+            (165, 0x5611, 0xe),
+            (167, 0x5131, 0x7),
+            (168, 0x5931, 0x7),
+            (171, 0x56f1, 0xe),
+            (172, 0x156f9, 0xe),
+        ]);
+        assert_eq!(game_shadows(halls.iter().map(|(i, s)| (*i, s))), (vec![167, 168, 171, 172], Some(99)));
+        assert_eq!(game_shadows(fleet.iter().map(|(i, s)| (*i, s))).1, None);
     }
 
     #[test]

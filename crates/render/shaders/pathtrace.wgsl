@@ -175,6 +175,8 @@ const MASK_SEE_THROUGH: u32 = 8u;
 const MASK_SCENE: u32 = MASK_SOLID | MASK_CUT | MASK_SEE_THROUGH;
 const MASK_SOLIDS: u32 = MASK_SOLID | MASK_CUT;
 const MASK_GLOWS: u32 = 16u;
+// Solid surfaces the game cuts to what stands in some volumes once drawn: seen, and not met else.
+const MASK_CUT_OFF: u32 = 32u;
 const FRAME_BUFFER: u32 = 16u;
 
 // How far a bounced ray looks for surfaces (game units: Mario is some 150 tall): past it, it is
@@ -1431,7 +1433,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     shadow_mask = select(MASK_SCENE, MASK_SOLIDS, (skip & 4u) != 0u);
     light_point = even_pair(id.xy, 1u);
 
-    let hit = shoot(vec3<f32>(0.0), dir, 1e30, select(RAY_FLAG_CULL_BACK_FACING, RAY_FLAG_NONE, debug == 2u) | select(0u, 1u, (skip & 8192u) != 0u), MASK_SOLID | MASK_CUT, 0.0);
+    let hit = shoot(vec3<f32>(0.0), dir, 1e30, select(RAY_FLAG_CULL_BACK_FACING, RAY_FLAG_NONE, debug == 2u) | select(0u, 1u, (skip & 8192u) != 0u), MASK_SOLID | MASK_CUT | MASK_CUT_OFF, 0.0);
     let guides = (trace.flags & 32u) != 0u;
     // (In front of the sky too.)
     var layer = vec4<f32>(0.0);

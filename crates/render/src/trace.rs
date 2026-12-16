@@ -119,13 +119,17 @@ pub const FRAME_BUFFER: u32 = GEOMETRY_BUFFERS as u32;
 /// drawn on both, the sky, what is seen through (blended by its alpha over what is behind, not
 /// written to depth: grass cards, leaves, smoke, particles), which hides what is behind it where
 /// its alpha is half or more, and the game's glows (added to what is behind, not written to
-/// depth: a lamp's halo, sparkles), which hide nothing and light what is near them.
+/// depth: a lamp's halo, sparkles), which hide nothing and light what is near them. Last, solid
+/// surfaces the game cuts to what stands in some volumes after it has drawn them (see
+/// `renderer::cuts_by_alpha`): lit as the others where they are seen, but met by no other ray, as
+/// what is cut off them is not there.
 pub const ONE_SIDED: usize = 0;
 pub const TWO_SIDED: usize = 1;
 pub const SKY: usize = 2;
 pub const SEE_THROUGH: usize = 3;
 pub const GLOWS: usize = 4;
-const PARTS: usize = 5;
+pub const CUT_OFF: usize = 5;
+pub const PARTS: usize = 6;
 
 /// [`Record::flags`]: the draw's alpha test cuts its shape out; its faces are the other way round;
 /// where it was in the picture before is in its blocks.
@@ -234,7 +238,8 @@ pub struct LightViews {
 /// The frame's scene, as the renderer found it.
 pub struct Scene {
     /// Its draws: those of [`ONE_SIDED`], then [`TWO_SIDED`], then [`SKY`], then
-    /// [`SEE_THROUGH`], then [`GLOWS`], each list's corners following on from the one before's.
+    /// [`SEE_THROUGH`], then [`GLOWS`], then [`CUT_OFF`], each list's corners following on from the
+    /// one before's.
     pub records: Vec<Record>,
     /// How many of each.
     pub parts: [u32; PARTS],
@@ -1044,6 +1049,7 @@ impl Tracer {
                     TWO_SIDED => (1, vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE),
                     SKY => (4, vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE),
                     SEE_THROUGH => (8, vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE),
+                    CUT_OFF => (32, vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE),
                     _ => (16, vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE),
                 };
                 instances.push(vk::AccelerationStructureInstanceKHR {

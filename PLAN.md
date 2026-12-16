@@ -963,6 +963,14 @@ all from 1400 units on (`ROOF`): what stands in a cave has its shadow, and the r
 on lava (a dark red with no green or blue, `glows_by_color`) is not shaded either, as its bright
 cracks were not: Melty Monster's planets had a black patch under each other.
 
+**What the game shows only near the player.** Haunty Halls draws its whole path first, then volumes
+into the framebuffer's alpha (as its shadows' are drawn), copies and blurs that alpha, and cuts away all
+of the path the volumes do not hold (`cuts_by_alpha`: over the whole picture, blended by the copy,
+depth written whatever is there), then draws the rest of the scene. With path tracing on, the volumes
+were taken for shadows and left out, as the next darkening by alpha was a shadow's, and the whole path
+was seen. They are drawn now; what is cut is lit where it is seen and is met by no other ray
+(`trace::CUT_OFF`), so that the part that is not there casts no shadow.
+
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 
 Asked for: the launcher's Now playing screen, which ran at a few frames a second, smooth; the game's
