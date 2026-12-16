@@ -63,7 +63,7 @@ impl Part {
 
 /// What must be said where DLSS is chosen: NVIDIA's own terms, and what its programs do at each
 /// start of the game (see PLAN.md, "Upscalers").
-pub const DLSS_NOTICE: &str = "NVIDIA's programs come under NVIDIA's own licences, which come with them in hd/kits/dlss. While DLSS is on in the game, NVIDIA's driver updater runs at each start and contacts NVIDIA. It needs a GeForce RTX graphics card.";
+pub const DLSS_NOTICE: &str = "NVIDIA's programs come under NVIDIA's own licences, which come with them in hd/kits/dlss. While DLSS is on in the game, NVIDIA's driver updater runs at each start and contacts NVIDIA.";
 
 /// What the DLSS kit downloads, for the launcher to say (`sb4-kits` has a test that it is what the
 /// kit's table says).

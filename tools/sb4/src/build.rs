@@ -105,10 +105,59 @@ fn may_run_together(options: &Options) -> bool {
     !options.sequential && std::env::var_os("SB4_BUILD_SEQUENTIAL").is_none() && std::thread::available_parallelism().map_or(1, |n| n.get()) >= 6
 }
 
-/// The cores a build uses, and how many of them the launcher's compiler may take while the
-/// game's code compiles beside it.
+/// The cores a build uses.
 fn cores() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// The memory, in gigabytes, one compiler of the game's generated code takes at its most (see
+/// PLAN.md, "Build choices and build speed"): the crates are large, and a PC with many cores and
+/// little memory fills it with as many of them as it has cores, and then crawls or fails.
+const GAME_GB_PER_JOB: f64 = 2.0;
+
+/// The memory free now, in gigabytes; none where it cannot be told.
+pub fn free_memory_gb() -> Option<f64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: `status` is a valid, initialised structure with its length set, as the call needs.
+        let status = unsafe {
+            let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+            status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            (GlobalMemoryStatusEx(&mut status) != 0).then_some(status)
+        }?;
+        Some(status.ullAvailPhys as f64 / 1e9)
+    }
+    #[cfg(not(windows))]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        Some(line.split_whitespace().nth(1)?.parse::<f64>().ok()? / 1e6)
+    }
+}
+
+/// How many compilers of the game's code to run: as many as there are cores, unless the memory
+/// free would not hold them (at least two, and never more than the cores). A job count the
+/// player set in `CARGO_BUILD_JOBS` is theirs.
+pub fn game_jobs(cores: usize, free_gb: Option<f64>) -> usize {
+    match free_gb {
+        Some(gb) => ((gb / GAME_GB_PER_JOB) as usize).clamp(2, cores.max(2)),
+        None => cores,
+    }
+}
+
+/// The environment that limits the jobs of a cargo that builds the game, where memory is short.
+fn game_jobs_env(cores: usize) -> Vec<(&'static str, String)> {
+    if std::env::var_os("CARGO_BUILD_JOBS").is_some() {
+        return Vec::new();
+    }
+    let jobs = game_jobs(cores, free_memory_gb());
+    if jobs < cores {
+        println!("note: {:.0} GB of memory is free, so the game's code is compiled {jobs} at a time instead of {cores}", free_memory_gb().unwrap_or(0.0));
+        vec![("CARGO_BUILD_JOBS", jobs.to_string())]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The lines a program printed last, kept to tell why it failed.
@@ -209,6 +258,21 @@ pub fn describe(part: Part) -> String {
     }
 }
 
+/// `text` broken into lines of at most `width` characters, at the spaces.
+pub fn wrap(text: &str, width: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.len() + 1 + word.len() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.join("\n")
+}
+
 /// Asks about each part in `parts` that is not decided, taking the answers from `input`: yes or
 /// no, or nothing for the default (`defaults`). A line that is neither is asked again, and the
 /// end of the input answers with the default.
@@ -220,7 +284,7 @@ pub fn ask(parts: &[Part], defaults: &Wanted, input: &mut dyn BufRead, out: &mut
     let _ = writeln!(out, "\nWhat should be built and fetched? Each can be added later with `sb4 build --{}` and the like, and your answers are kept in hd/choices.txt.", parts[0].id());
     for &part in parts {
         let default = defaults.get(part);
-        let _ = writeln!(out, "\n{}", describe(part));
+        let _ = writeln!(out, "\n{}", wrap(&describe(part), 78));
         let answer = loop {
             let _ = write!(out, "{}? {} ", if part == Part::Hd { "Build it now" } else { "Fetch it" }, if default { "[Y/n]" } else { "[y/N]" });
             let _ = out.flush();
@@ -603,23 +667,24 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     let mut kits_failed: Vec<String> = Vec::new();
     let mut launcher_built: Result<(), String> = Ok(());
     let mut code_built: Result<(), String> = Ok(());
+    // The launcher is the smaller job: beside the game's code it takes a share of the cores, so
+    // that the game's code, which is not, keeps most of them.
+    let launcher_env = if together { vec![("CARGO_BUILD_JOBS", (cores() / 4).max(2).to_string())] } else { Vec::new() };
+    let game_env = game_jobs_env(cores());
     if together {
-        // The launcher is the smaller job: it takes a share of the cores so that the game's
-        // code, which is, keeps most of them.
-        let launcher_jobs = (cores() / 4).max(2).to_string();
         std::thread::scope(|scope| {
-            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &[("CARGO_BUILD_JOBS", launcher_jobs.clone())]));
+            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env));
             let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
-            code_built = run_tagged("game", "building the game's code", &game_dir, "cargo", &code_args, &[]);
+            code_built = run_tagged("game", "building the game's code", &game_dir, "cargo", &code_args, &game_env);
             launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             if let Some(fetch) = fetch {
                 kits_failed = fetch.join().unwrap_or_default();
             }
         });
     } else {
-        launcher_built = run_step("building the launcher", root, "cargo", &launcher_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+        launcher_built = run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env);
         if launcher_built.is_ok() {
-            code_built = run_step("building the game's code", &game_dir, "cargo", &code_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+            code_built = run_tagged("game", "building the game's code", &game_dir, "cargo", &code_args, &game_env);
         }
         kits_failed = fetch_kits(root, &kits);
     }
@@ -667,17 +732,16 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     let mut relaunched: Result<(), String> = Ok(());
     let built: Result<(), String>;
     if together && launcher_icon {
-        let launcher_jobs = (cores() / 4).max(2).to_string();
         built = std::thread::scope(|scope| {
-            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &[("CARGO_BUILD_JOBS", launcher_jobs.clone())]));
-            let built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &[]);
+            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env));
+            let built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
             relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             built
         });
     } else {
-        built = run_step("building the game", &game_dir, "cargo", &game_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+        built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
         if launcher_icon {
-            relaunched = run_step("building the launcher again", root, "cargo", &launcher_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+            relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env);
         }
     }
     if let Err(e) = relaunched {
@@ -766,6 +830,15 @@ mod tests {
     }
 
     #[test]
+    fn the_questions_are_broken_into_lines_a_terminal_shows_whole() {
+        let wrapped = wrap(&describe(Part::Dlss), 78);
+        assert!(wrapped.lines().count() > 3 && wrapped.lines().all(|line| line.len() <= 78), "{wrapped}");
+        assert_eq!(wrapped.split_whitespace().collect::<Vec<_>>(), describe(Part::Dlss).split_whitespace().collect::<Vec<_>>(), "no word lost");
+        assert_eq!(wrap("", 78), "");
+        assert_eq!(wrap("one-long-word-that-does-not-fit", 5), "one-long-word-that-does-not-fit");
+    }
+
+    #[test]
     fn nothing_is_asked_where_nobody_is_typing_and_the_choices_are_kept_only_when_made() {
         let root = dir("settle");
         let none = Options::default();
@@ -842,6 +915,33 @@ mod tests {
         assert!(explain_failure("error: failed to download `x`\n  Could not resolve host: index.crates.io").unwrap().contains("network"));
         assert!(explain_failure("error: linker `link.exe` not found").unwrap().contains("Build Tools"));
         assert_eq!(explain_failure("error[E0308]: mismatched types"), None);
+    }
+
+    /// A program that prints on both its outputs and ends with `code`.
+    fn shell(script: &str) -> (&'static str, Vec<OsString>) {
+        if cfg!(windows) { ("cmd", vec!["/C".into(), script.into()]) } else { ("sh", vec!["-c".into(), script.into()]) }
+    }
+
+    #[test]
+    fn a_program_run_beside_others_is_taken_in_line_by_line_and_its_failure_explained() {
+        let here = std::env::temp_dir();
+        let (program, args) = shell("echo first line& echo second line 1>&2& exit 0");
+        let script = if cfg!(windows) { args } else { shell("echo first line; echo second line >&2").1 };
+        assert!(run_tagged("test", "a step", &here, program, &script, &[]).is_ok());
+        // Failing, with what a full drive prints: the error says what to do.
+        let (program, args) = if cfg!(windows) { shell("echo error: No space left on device (os error 112) 1>&2& exit 3") } else { shell("echo 'error: No space left on device (os error 28)' >&2; exit 3") };
+        let error = run_tagged("test", "building the game", &here, program, &args, &[]).unwrap_err();
+        assert!(error.starts_with("building the game failed") && error.contains("drive is full"), "{error}");
+        // Failing for another reason: no advice that does not fit.
+        let (program, args) = if cfg!(windows) { shell("echo error[E0308]: mismatched types 1>&2& exit 1") } else { shell("echo 'error[E0308]: mismatched types' >&2; exit 1") };
+        let error = run_tagged("test", "building the launcher", &here, program, &args, &[]).unwrap_err();
+        assert!(error.starts_with("building the launcher failed") && !error.contains("Free some") && !error.contains("close the launcher"), "{error}");
+        // A program that is not there.
+        let error = run_tagged("test", "a step", &here, "sb4-no-such-program", &[], &[]).unwrap_err();
+        assert!(error.contains("could not start sb4-no-such-program"), "{error}");
+        // What it is given in its environment reaches it.
+        let (program, args) = if cfg!(windows) { shell("if \"%SB4_TEST_JOBS%\"==\"3\" (exit 0) else (exit 9)") } else { shell("test \"$SB4_TEST_JOBS\" = 3") };
+        assert!(run_tagged("test", "a step", &here, program, &args, &[("SB4_TEST_JOBS", "3".to_string())]).is_ok());
     }
 
     #[test]
@@ -921,6 +1021,20 @@ mod tests {
             assert_eq!(running_programs(&root), [exe.clone()]);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_game_is_compiled_as_many_at_a_time_as_the_memory_holds() {
+        // Plenty of memory: one per core. Little: fewer, never below two, never above the cores.
+        assert_eq!(game_jobs(16, Some(64.0)), 16);
+        assert_eq!(game_jobs(16, Some(16.0)), 8);
+        assert_eq!(game_jobs(16, Some(3.0)), 2);
+        assert_eq!(game_jobs(4, Some(64.0)), 4);
+        assert_eq!(game_jobs(1, Some(0.5)), 2, "two at least");
+        assert_eq!(game_jobs(12, None), 12, "not told: as before");
+        if cfg!(windows) {
+            assert!(free_memory_gb().is_some_and(|gb| gb > 0.0));
+        }
     }
 
     #[test]
