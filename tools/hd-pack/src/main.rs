@@ -16,7 +16,7 @@ mod upscale;
 mod weights;
 
 use burn::tensor::{Device, DeviceKind, Tensor, TensorData};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 

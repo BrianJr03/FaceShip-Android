@@ -25,7 +25,13 @@ const LIMITS: Limits = Limits { connect: Duration::from_secs(20), response: Dura
 /// Downloads `url` to `to`, giving up on a server that does not answer or a download that stops
 /// moving.
 pub fn download(url: &str, to: &Path) -> Result<(), String> {
-    download_within(url, to, &LIMITS)
+    download_within(url, to, &LIMITS, MAX_DOWNLOAD)
+}
+
+/// Like `download`, for a file that is known to be small: one that comes in larger than `max`
+/// bytes stops the download there, with the file written so far left for the caller to remove.
+pub fn download_capped(url: &str, to: &Path, max: u64) -> Result<(), String> {
+    download_within(url, to, &LIMITS, max)
 }
 
 /// What a failed request says: the cause in words, and what to do about it.
@@ -50,11 +56,11 @@ pub fn file_error(path: &Path, error: &std::io::Error) -> String {
     }
 }
 
-fn download_within(url: &str, to: &Path, limits: &Limits) -> Result<(), String> {
+fn download_within(url: &str, to: &Path, limits: &Limits, max: u64) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(limits.connect)).timeout_recv_response(Some(limits.response)).build().into();
     let response = agent.get(url).call().map_err(|e| explain(url, &e))?;
     let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    let mut reader = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
+    let mut reader = response.into_body().into_with_config().limit(max).reader();
     let mut file = std::fs::File::create(to).map_err(|e| file_error(to, &e))?;
     // The body is read on a thread of its own, so that a read that never returns can be given up
     // on (the thread ends with the program).
@@ -138,13 +144,13 @@ mod tests {
         assert!(full.contains("no room left on the drive") && full.contains("free some space"), "{full}");
         assert_eq!(file_error(Path::new("x"), &std::io::Error::from(std::io::ErrorKind::NotFound)).starts_with("x: "), true);
         // A server that is not there, and one that says no.
-        let gone = download_within("http://127.0.0.1:1/model", &part("gone"), &limits(400)).unwrap_err();
+        let gone = download_within("http://127.0.0.1:1/model", &part("gone"), &limits(400), MAX_DOWNLOAD).unwrap_err();
         // (Windows keeps trying a refused connection for a while: the short limit may end it first.)
         assert!(gone.contains("check the"), "{gone}");
         let url = serve_once(|mut stream| {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
         });
-        let missing = download_within(&url, &part("missing"), &limits(400)).unwrap_err();
+        let missing = download_within(&url, &part("missing"), &limits(400), MAX_DOWNLOAD).unwrap_err();
         assert!(missing.contains("answered 404") && missing.contains("try again later"), "{missing}");
         let _ = std::fs::remove_file(part("gone"));
         let _ = std::fs::remove_file(part("missing"));
@@ -154,7 +160,7 @@ mod tests {
     fn a_server_that_says_nothing_is_given_up_on() {
         let url = serve_once(|_stream| std::thread::sleep(Duration::from_secs(3)));
         let started = std::time::Instant::now();
-        let error = download_within(&url, &part("silent"), &limits(400)).unwrap_err();
+        let error = download_within(&url, &part("silent"), &limits(400), MAX_DOWNLOAD).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(2) && error.contains("did not answer in time"), "{error}");
         let _ = std::fs::remove_file(part("silent"));
     }
@@ -165,7 +171,7 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc");
             std::thread::sleep(Duration::from_secs(3));
         });
-        let error = download_within(&url, &part("stalled"), &limits(400)).unwrap_err();
+        let error = download_within(&url, &part("stalled"), &limits(400), MAX_DOWNLOAD).unwrap_err();
         assert!(error.contains("the download stopped: nothing arrived for 400ms, after 0 MB") && error.contains("check the connection"), "{error}");
         let _ = std::fs::remove_file(part("stalled"));
     }
@@ -182,8 +188,27 @@ mod tests {
             }
         });
         let to = part("slow");
-        download_within(&url, &to, &limits(400)).unwrap();
+        download_within(&url, &to, &limits(400), MAX_DOWNLOAD).unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), b"xxxxxxxxxxxx");
+        let _ = std::fs::remove_file(&to);
+    }
+
+    #[test]
+    fn a_file_larger_than_it_should_be_stops_the_download_early() {
+        // A server that would send a megabyte; the cap is 1 KB, and not more than a little of it is kept.
+        let url = serve_once(|mut stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n");
+            let chunk = [b'x'; 4096];
+            for _ in 0..256 {
+                if stream.write_all(&chunk).is_err() {
+                    return;
+                }
+            }
+        });
+        let to = part("capped");
+        let error = download_within(&url, &to, &limits(2000), 1024).unwrap_err();
+        assert!(error.contains("limit") || error.contains("exceed") || error.contains("larger"), "{error}");
+        assert!(std::fs::metadata(&to).map_or(0, |m| m.len()) <= 1024 + (1 << 20), "the file was not written whole");
         let _ = std::fs::remove_file(&to);
     }
 }

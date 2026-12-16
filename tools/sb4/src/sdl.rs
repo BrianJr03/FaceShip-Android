@@ -39,11 +39,8 @@ fn release(cache: &Path) -> Result<Vec<u8>, String> {
     // With the limits every download of the build has: a server that does not answer, or one that
     // stops sending, is given up on, and what went wrong is told with what to do about it.
     let part = cache.join(format!("{FILE}.part"));
-    let fetched = sb4_kits::net::download(URL, &part).and_then(|()| {
+    let fetched = sb4_kits::net::download_capped(URL, &part, MAX_DOWNLOAD).and_then(|()| {
         let bytes = std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-        if bytes.len() as u64 > MAX_DOWNLOAD {
-            return Err(format!("the downloaded {FILE} is larger than the {MAX_DOWNLOAD} bytes it should be; it was not used"));
-        }
         let got = sha256(&bytes);
         if got != SHA256 {
             return Err(format!("the downloaded {FILE} has SHA-256 {got}, expected {SHA256}; it was not used"));
