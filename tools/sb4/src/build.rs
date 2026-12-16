@@ -3,9 +3,8 @@
 //! What it builds is the player's choice (the HD texture pack, and each upscaler kit: see
 //! `sb4_hd::choices`), given on the command line, asked once on a terminal, and kept in the
 //! checkout for the next build and for the launcher's updates. The slow parts that do not
-//! depend on each other run together: the launcher and the game's code crates compile side by
-//! side while the kits download, and the launcher's second build (with its icon) goes beside the
-//! game's last one.
+//! depend on each other run together: the launcher and the game compile side by side while the
+//! kits download, and the second builds (each with its icon) go side by side too.
 
 use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, sdl};
 use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, Part, Wanted};
@@ -110,10 +109,11 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
-/// The memory, in gigabytes, one compiler of the game's generated code takes at its most (see
-/// PLAN.md, "Build choices and build speed"): the crates are large, and a PC with many cores and
-/// little memory fills it with as many of them as it has cores, and then crawls or fails.
-const GAME_GB_PER_JOB: f64 = 2.0;
+/// The memory, in gigabytes, one compiler of the game takes at its most: 0.85 GB was the largest
+/// seen over a clean build (see PLAN.md, "Build choices and build speed"), and the rest is
+/// room. A PC with many cores and little memory would otherwise fill it with as many compilers as
+/// it has cores, and then crawl or fail.
+const GAME_GB_PER_JOB: f64 = 1.5;
 
 /// The memory free now, in gigabytes; none where it cannot be told.
 pub fn free_memory_gb() -> Option<f64> {
@@ -136,7 +136,7 @@ pub fn free_memory_gb() -> Option<f64> {
     }
 }
 
-/// How many compilers of the game's code to run: as many as there are cores, unless the memory
+/// How many compilers of the game to run: as many as there are cores, unless the memory
 /// free would not hold them (at least two, and never more than the cores). A job count the
 /// player set in `CARGO_BUILD_JOBS` is theirs.
 pub fn game_jobs(cores: usize, free_gb: Option<f64>) -> usize {
@@ -153,7 +153,7 @@ fn game_jobs_env(cores: usize) -> Vec<(&'static str, String)> {
     }
     let jobs = game_jobs(cores, free_memory_gb());
     if jobs < cores {
-        println!("note: {:.0} GB of memory is free, so the game's code is compiled {jobs} at a time instead of {cores}", free_memory_gb().unwrap_or(0.0));
+        println!("note: {:.0} GB of memory is free, so the game is compiled {jobs} at a time instead of {cores}", free_memory_gb().unwrap_or(0.0));
         vec![("CARGO_BUILD_JOBS", jobs.to_string())]
     } else {
         Vec::new()
@@ -507,7 +507,7 @@ fn seconds(duration: Duration) -> String {
 }
 
 /// The number of steps (headings) a build with these choices prints: recompiling, the HD pack,
-/// the launcher and the game's code, the icons, the game, and on Windows SDL.
+/// the launcher and the game, the icons, both again with them, and on Windows SDL.
 pub fn step_count(wanted: &Wanted) -> usize {
     4 + usize::from(wanted.hd) + usize::from(cfg!(windows))
 }
@@ -549,7 +549,7 @@ pub fn plan_lines(wanted: &Wanted, root: &Path, parallel: bool) -> Vec<String> {
         };
         lines.push(line(part, wanted.get(part), why));
     }
-    lines.push(format!("  {:<16} {}", "Run together", if parallel { "yes (the launcher beside the game's code)" } else { "no" }));
+    lines.push(format!("  {:<16} {}", "Run together", if parallel { "yes (the launcher beside the game)" } else { "no" }));
     lines
 }
 
@@ -653,29 +653,30 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         timings.add("HD texture pack", t);
     }
 
-    // The launcher comes before the game: it is the program that writes both icons, and each
-    // program takes its icon in as it is built. Its first build runs beside the game's code
-    // crates (nearly all of the game's compile time), and the upscaler kits are fetched meanwhile
-    // too: their makers' programs, never kept in the repository, each optional, so the game is
-    // built without one that cannot be fetched.
-    heading("Building the launcher and the game's code (target/release, game/target/release)");
+    // The launcher is the program that writes both icons, and each program takes its icon in as
+    // it is built. So the game is built first without a new icon, beside the launcher's first
+    // build (nearly all of its compile time is in this step), and once the icons are written
+    // each is built again, which is nothing to do where the icon is the one it had. The upscaler
+    // kits are fetched meanwhile too: their makers' programs, never kept in the repository, each
+    // optional, so the game is built without one that cannot be fetched.
+    heading("Building the launcher and the game (target/release, game/target/release)");
     let t = Instant::now();
     let launcher_args: Vec<OsString> = vec![os("build"), os("--release"), os("-p"), os("sb4-launcher")];
     let game_dir = root.join("game");
-    let code_args: Vec<OsString> = vec![os("build"), os("--release"), os("--workspace"), os("--exclude"), os("sb4-game")];
+    let game_args: Vec<OsString> = vec![os("build"), os("--release")];
     let kits = wanted_kits(&wanted);
     let mut kits_failed: Vec<String> = Vec::new();
     let mut launcher_built: Result<(), String> = Ok(());
     let mut code_built: Result<(), String> = Ok(());
-    // The launcher is the smaller job: beside the game's code it takes a share of the cores, so
-    // that the game's code, which is not, keeps most of them.
+    // The launcher is the smaller job: beside the game it takes a share of the cores, so
+    // that the game, which is not, keeps most of them.
     let launcher_env = if together { vec![("CARGO_BUILD_JOBS", (cores() / 4).max(2).to_string())] } else { Vec::new() };
     let game_env = game_jobs_env(cores());
     if together {
         std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env));
             let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
-            code_built = run_tagged("game", "building the game's code", &game_dir, "cargo", &code_args, &game_env);
+            code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
             launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             if let Some(fetch) = fetch {
                 kits_failed = fetch.join().unwrap_or_default();
@@ -684,7 +685,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     } else {
         launcher_built = run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env);
         if launcher_built.is_ok() {
-            code_built = run_tagged("game", "building the game's code", &game_dir, "cargo", &code_args, &game_env);
+            code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
         }
         kits_failed = fetch_kits(root, &kits);
     }
@@ -693,7 +694,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     }
     launcher_built?;
     code_built?;
-    timings.add("launcher and the game's code", t);
+    timings.add("launcher and game", t);
 
     // Each program's icon is a picture from the player's game files (its HD copy when the pack
     // is built): the ship for the launcher, the save file's icon for the game. A program whose
@@ -726,9 +727,8 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     // icon, and then there is nothing to build), beside the game's own last build. If it fails (a
     // launcher left open cannot be written over), the game is still built, and the launcher keeps
     // the program file it has.
-    heading("Building the game (game/target/release)");
+    heading("Building the game and the launcher again, with their icons");
     let t = Instant::now();
-    let game_args: Vec<OsString> = vec![os("build"), os("--release")];
     let mut relaunched: Result<(), String> = Ok(());
     let built: Result<(), String>;
     if together && launcher_icon {
@@ -748,7 +748,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         println!("note: {e}; the launcher's program file keeps the icon it had");
     }
     built?;
-    timings.add("the game and the launcher's icon", t);
+    timings.add("with their icons", t);
 
     // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
     // fails (no network, say) leaves the build done.
@@ -1027,8 +1027,8 @@ mod tests {
     fn the_game_is_compiled_as_many_at_a_time_as_the_memory_holds() {
         // Plenty of memory: one per core. Little: fewer, never below two, never above the cores.
         assert_eq!(game_jobs(16, Some(64.0)), 16);
-        assert_eq!(game_jobs(16, Some(16.0)), 8);
-        assert_eq!(game_jobs(16, Some(3.0)), 2);
+        assert_eq!(game_jobs(16, Some(12.0)), 8);
+        assert_eq!(game_jobs(16, Some(2.0)), 2, "at least two");
         assert_eq!(game_jobs(4, Some(64.0)), 4);
         assert_eq!(game_jobs(1, Some(0.5)), 2, "two at least");
         assert_eq!(game_jobs(12, None), 12, "not told: as before");
