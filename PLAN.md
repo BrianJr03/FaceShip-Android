@@ -1551,10 +1551,12 @@ With no upscaler the default picture is drawn as before.
     one build differ from run to run (2.7 levels on average, a build against itself), so those
     cannot be compared so.
   - Not tried: DLSS (no NVIDIA card here); the Vulkan validation layer (not installed on this
-    machine); the pause menu and a dialogue box (the scripted `+` press did not open the pause menu
-    in the hub or a level here); a window being resized or its quality changed with the interface
-    split (the size checks leave a picture to the old way until the upscaler has pictures of the
-    new size).
+    machine).
+  - Tried since: the pause menu over Yoshi Star with path tracing and FSR at 3424x1346 (30 pictures,
+    the game held still: 0.87 to 1.54 levels of change a picture on its panels and buttons before,
+    with 2.1 to 2.9% of their pixels jumping by over 12, and 0.007 to 0.014 and none now); speech
+    bubbles in a dozen galaxies; the window resized, maximised, minimised and moved between two
+    monitors with it on (`stressrun.sh`).
 - **Where things were**: `interpolate::Pairing` pairs each draw with the same draw of the game
   frame before. With interpolation the picture shown before was some way between two game
   frames (`Pace::shown_at`, a game frame further back each time one arrives), and
