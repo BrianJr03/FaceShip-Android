@@ -240,7 +240,7 @@ pub struct Host<'a> {
     /// In the game: its picture is being shown in HDR, so the HDR calibration's test patches
     /// can be. Never in the launcher, whose own window is not HDR: it has the game show them.
     pub hdr_active: bool,
-    /// In the game: what Windows says of the screen its window is on, kept up by the window, so
+    /// In the game: what the system says of the screen its window is on, kept up by the window, so
     /// that drawing the pages never has to ask. `None` in the launcher, which asks about the
     /// screen the settings choose.
     pub screen: Option<Option<crate::hdr::Screen>>,
@@ -1095,13 +1095,14 @@ impl Pages<'_> {
         let s = cx.s;
         rows.space(4.0);
         rows.heading(ui, cx, "HDR");
-        if cfg!(target_os = "macos") {
-            // HDR is off on macOS: the game draws in SDR whatever is set, so nothing is offered.
-            rows.note(ui, cx, crate::hdr::why_not(None).unwrap_or_default(), color::FAINT);
+        let screen = hdr_screen(host.screen, &self.settings.display, host.monitors);
+        if cfg!(target_os = "macos") && !screen.is_some_and(|s| s.capable) {
+            // A Mac's screen that cannot show HDR has the game draw in SDR whatever is set, so
+            // nothing is offered.
+            rows.note(ui, cx, crate::hdr::why_not(screen).unwrap_or_default(), color::FAINT);
             self.color_depth_rows(ui, cx, rows, host, true);
             return;
         }
-        let screen = hdr_screen(host.screen, &self.settings.display, host.monitors);
         let display = &mut self.settings.display;
         page::switch_row(ui, cx, rows, "HDR", "hdr", &mut display.hdr);
         let on = display.hdr;
@@ -1111,23 +1112,33 @@ impl Pages<'_> {
             (false, _) => rows.note(ui, cx, "The picture is shown as an ordinary screen shows it. The settings below are kept for when HDR is on.", color::FAINT),
         }
         host.next_start(ui, cx, rows, |r| r.display.hdr != on, "HDR changes the next time the game starts.");
-        let signals = HdrSignal::ALL;
-        let labels: Vec<&str> = signals.iter().map(|k| k.label()).collect();
-        let current = signals.iter().position(|k| *k == display.hdr_signal);
-        if let Some(i) = page::choice_row(ui, cx, rows, "HDR format", "hdr_signal", &labels, current, true) {
-            display.hdr_signal = signals[i];
+        if cfg!(target_os = "macos") {
+            // A Mac has the one format, which its brightness setting works with.
+            rows.note(
+                ui,
+                cx,
+                "On a Mac the picture goes to the screen as extended dynamic range (EDR). 203 nits stands for the white of the Mac's own windows, and max brightness for how far above it the screen reaches now, which follows the brightness setting.",
+                color::FAINT,
+            );
+        } else {
+            let signals = HdrSignal::ALL;
+            let labels: Vec<&str> = signals.iter().map(|k| k.label()).collect();
+            let current = signals.iter().position(|k| *k == display.hdr_signal);
+            if let Some(i) = page::choice_row(ui, cx, rows, "HDR format", "hdr_signal", &labels, current, true) {
+                display.hdr_signal = signals[i];
+            }
+            let signal = display.hdr_signal;
+            rows.note(
+                ui,
+                cx,
+                match signal {
+                    HdrSignal::Hdr10 => "HDR10: what HDR screens take.",
+                    HdrSignal::ScRgb => "scRGB: the same picture in Windows' own format, for a screen or driver that shows HDR10 wrongly.",
+                },
+                color::FAINT,
+            );
+            host.next_start(ui, cx, rows, |r| r.display.hdr_signal != signal, "The HDR format changes the next time the game starts.");
         }
-        let signal = display.hdr_signal;
-        rows.note(
-            ui,
-            cx,
-            match signal {
-                HdrSignal::Hdr10 => "HDR10: what HDR screens take.",
-                HdrSignal::ScRgb => "scRGB: the same picture in Windows' own format, for a screen or driver that shows HDR10 wrongly.",
-            },
-            color::FAINT,
-        );
-        host.next_start(ui, cx, rows, |r| r.display.hdr_signal != signal, "The HDR format changes the next time the game starts.");
         hdr_sliders(ui, cx, rows, "hdr", display, screen, true, [true; 5]);
         if let Some(over) = over_the_peak(display, screen) {
             rows.note(ui, cx, over, color::WARN);
@@ -2272,8 +2283,8 @@ impl Pages<'_> {
 // HDR: the brightness settings, and the calibration screen
 // ---------------------------------------------------------------------------------------------
 
-/// What Windows says of the HDR of the screen `display` is on: the chosen monitor, found by
-/// what it is rather than by its device name, which Windows may have given another screen since
+/// What the system says of the HDR of the screen `display` is on: the chosen monitor, found by
+/// what it is rather than by its device name, which the system may have given another screen since
 /// the settings were written. Asked at most once a second.
 fn hdr_screen(known: Option<Option<crate::hdr::Screen>>, display: &DisplaySettings, monitors: &[Monitor]) -> Option<crate::hdr::Screen> {
     if let Some(screen) = known {
@@ -2293,7 +2304,7 @@ fn over_the_peak(display: &DisplaySettings, screen: Option<crate::hdr::Screen>) 
 /// HDR's brightness settings as slider rows, those `which` says, in this order: max
 /// brightness, paper white, midpoint, highlights, saturation. Their ids start with `id`, so the
 /// Display page's and the calibration's are told apart. Max brightness and paper white have
-/// "automatic" one step under their lowest: the screen's own peak and the brightness Windows
+/// "automatic" one step under their lowest: the screen's own peak and the brightness the system
 /// shows its own windows at, from `screen`; the first step up from automatic is to that value.
 #[allow(clippy::too_many_arguments)]
 fn hdr_sliders(ui: &Ui, cx: &Cx, rows: &mut Rows, id: &str, display: &mut DisplaySettings, screen: Option<crate::hdr::Screen>, enabled: bool, which: [bool; 5]) {
@@ -2485,10 +2496,18 @@ fn glow_row(ui: &Ui, cx: &Cx, rows: &mut Rows, id: &str, display: &mut DisplaySe
     }
 }
 
-/// What Windows says of the screen, for the calibration: the numbers the automatic settings
+/// What the system says of the screen, for the calibration: the numbers the automatic settings
 /// come from.
 fn screen_says(screen: Option<crate::hdr::Screen>) -> String {
     let nits = |n: Option<f32>| n.map_or("?".to_string(), |n| format!("{n:.0} nits"));
+    if cfg!(target_os = "macos") {
+        // A Mac says no nits, only how many times the white of its own windows the screen shows
+        // (see `hdr::edr_screen`).
+        return match screen.and_then(|s| s.peak) {
+            Some(peak) => format!("macOS says: the screen shows up to {:.1} times the white of its own windows now.", peak / crate::hdr::EDR_WHITE),
+            None => "macOS did not say what this screen can show.".into(),
+        };
+    }
     let Some(screen) = screen else {
         return "Windows did not say what this screen can show.".into();
     };
@@ -2524,8 +2543,8 @@ fn reset_step(display: &mut DisplaySettings, step: usize) {
 /// 1. Max brightness: a box as bright as an HDR signal can say (brighter than any screen goes)
 ///    with a star as bright as the setting. While the setting is above what the screen can
 ///    show, box and star are the same brightest white and the star cannot be seen. Beside it,
-///    what Windows says the screen shows.
-/// 2. Paper white: a box of the interface's white, beside one of Windows' own white.
+///    what the system says the screen shows.
+/// 2. Paper white: a box of the interface's white, beside one of the system's own white.
 /// 3. Shadows: stars from very dark to dark grey on the world's black, shown as the world is.
 /// 4. The world: midpoint, highlights, saturation and glow, seen on the game's picture, with
 ///    the picture as without HDR beside it to compare.
@@ -2597,6 +2616,7 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
                 hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, true, false, false, false]);
                 match over_the_peak(display, screen) {
                     Some(over) => rows.note(ui, cx, over, color::WARN),
+                    None if cfg!(target_os = "macos") => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as macOS shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
                     None => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
                 }
             }
@@ -2632,7 +2652,7 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
                     let peak = display.max_brightness(screen.and_then(|s| s.peak));
                     patches.push(HdrPatch { rect: patch, levels: [peak, 10_000.0], signal: false, compare: false });
                 }
-                // The interface's white, and beside it Windows' own (where it says).
+                // The interface's white, and beside it the system's own (where it says).
                 1 => {
                     cx.theme.fill(painter, patch, Color32::WHITE);
                     if let Some(white) = screen.and_then(|s| s.sdr_white) {

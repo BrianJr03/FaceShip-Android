@@ -178,6 +178,11 @@ impl Shell {
         }
     }
 
+    /// The display number of the monitor the window is on (see [`Platform::monitor_device`]).
+    fn device(&self) -> String {
+        self.window.current_monitor().map_or_else(String::new, |m| m.native_id().to_string())
+    }
+
     /// What the desktop is made of, to see it change: for each monitor, its identity, size,
     /// place and scale.
     fn desktop(&self) -> Vec<(u32, (u32, u32), (i32, i32), u32)> {
@@ -211,9 +216,10 @@ impl Platform {
         self.shell.window.set_visible(false);
     }
 
-    /// The monitor's name for the HDR query. HDR is off on macOS, so there is none.
+    /// The monitor's name for the HDR query: its display number, which the monitor list has as its
+    /// `device`. None where the window has no monitor, which the query takes as the primary one.
     pub(super) fn monitor_device(&self) -> String {
-        String::new()
+        self.shell.device()
     }
 
     /// The refresh rate of the monitor the window is on now, in Hz, if the system says.
@@ -708,12 +714,15 @@ impl Display {
     }
 
     /// Looks at the desktop, about once a second: a window that covers a monitor covers it again
-    /// as the desktop is now (the monitor may have another size, or have gone).
+    /// as the desktop is now (the monitor may have another size, or have gone). The screens' HDR
+    /// is read then too: AppKit answers only here, on the main thread, and the thread that asks
+    /// the system about the window's screen (see `ScreenWatch`) is given what was read.
     fn follow_desktop(&mut self, shell: &Shell, seen: &mut (Instant, Vec<(u32, (u32, u32), (i32, i32), u32)>)) {
         if seen.0.elapsed() < MONITORS_EVERY {
             return;
         }
         seen.0 = Instant::now();
+        sb4_look::hdr::refresh();
         let now = shell.desktop();
         if now == seen.1 {
             return;
@@ -810,8 +819,8 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     shell.size_changed.set(false);
     let refresh_rate = shell.window.current_monitor().and_then(|m| refresh_rate(&m));
     let framed = options.display.window_mode == WindowMode::Windowed;
-    // (No device: HDR is off here, and an empty name has the screen say nothing.)
-    let made = finish_create(&options, Platform { shell: shell.clone() }, framed, false, refresh_rate, "")?;
+    let device = shell.device();
+    let made = finish_create(&options, Platform { shell: shell.clone() }, framed, false, refresh_rate, &device)?;
     display.aspect = made.aspect;
     display.refresh_rate = refresh_rate;
     Ok((display, made.sink))

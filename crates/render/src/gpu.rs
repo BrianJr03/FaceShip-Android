@@ -486,7 +486,9 @@ pub enum Signal {
     Sdr,
     /// HDR10: PQ (SMPTE ST 2084) in BT.2020 primaries, 10 bits a channel.
     Hdr10,
-    /// scRGB: linear light in BT.709 primaries, 1 for each 80 nits, half floats.
+    /// scRGB: linear light in BT.709 primaries, 1 for each 80 nits, half floats. On a Mac, where
+    /// it is EDR (`EXTENDED_SRGB_LINEAR`), 1 is the white of the Mac's own windows (see
+    /// [`crate::hdr::scrgb_nits`]).
     ScRgb,
 }
 
@@ -579,6 +581,72 @@ impl FsrChain {
                 Ok(images)
             }
             e => Err(e),
+        }
+    }
+}
+
+/// What a `CAMetalLayer` is set to, for seeing what MoltenVK made of it for a swapchain.
+#[cfg(target_os = "macos")]
+pub(crate) mod layer {
+    use objc2::encode::{Encoding, RefEncode};
+    use objc2::msg_send;
+    use objc2_quartz_core::CAMetalLayer;
+    use std::ffi::{CStr, c_char, c_void};
+
+    /// A `CGColorSpaceRef`'s target, which only has to be told from other pointers.
+    #[repr(C)]
+    struct ColorSpace {
+        _private: [u8; 0],
+    }
+
+    // SAFETY: the encoding of `CGColorSpace`, which the layer's `colorspace` returns a pointer to.
+    unsafe impl RefEncode for ColorSpace {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColorSpace", &[]));
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGColorSpaceCopyName(space: *const ColorSpace) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(text: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+
+    /// What the layer draws with.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct State {
+        /// The `MTLPixelFormat`'s number.
+        pub pixel_format: usize,
+        /// The colour space's name (`kCGColorSpaceExtendedLinearSRGB`), or `none`.
+        pub color_space: String,
+        /// The layer shows extended dynamic range content: values over 1 are brighter than white.
+        pub edr: bool,
+    }
+
+    /// The state of `layer`, a `CAMetalLayer` that is alive.
+    pub fn state(layer: *mut c_void) -> State {
+        // SAFETY: the caller's layer is alive; these are property reads, and the colour space's
+        // name is a copy that is let go as CoreFoundation says.
+        unsafe {
+            let layer = &*layer.cast::<CAMetalLayer>();
+            let space: *const ColorSpace = msg_send![layer, colorspace];
+            let mut color_space = "none".to_string();
+            if !space.is_null() {
+                let name = CGColorSpaceCopyName(space);
+                color_space = "unnamed".to_string();
+                if !name.is_null() {
+                    let mut buffer = [0 as c_char; 128];
+                    // (UTF-8: 0x08000100.)
+                    if CFStringGetCString(name, buffer.as_mut_ptr(), buffer.len() as isize, 0x0800_0100) != 0 {
+                        color_space = CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned();
+                    }
+                    CFRelease(name);
+                }
+            }
+            State { pixel_format: layer.pixelFormat().0, color_space, edr: layer.wantsExtendedDynamicRangeContent() }
         }
     }
 }
@@ -1555,12 +1623,22 @@ impl Gpu {
         props.optimal_tiling_features.contains(features)
     }
 
+    /// What the window's `CAMetalLayer` is set to now (after MoltenVK made a swapchain for it).
+    #[cfg(target_os = "macos")]
+    pub fn layer_state(&self) -> layer::State {
+        let NativeWindow::Metal { layer } = self.window;
+        layer::state(layer)
+    }
+
     /// Tells the screen what the HDR picture on `swapchain` is made for: BT.2020 primaries and
     /// brightness up to `peak` nits, `paper` on average. Screens that map tones themselves go
     /// by it; where the GPU cannot say, nothing is done.
     pub fn set_hdr_metadata(&self, swapchain: &Swapchain, tone: &crate::hdr::Tone) {
         let Some(metadata) = &self.hdr_metadata else { return };
-        if swapchain.signal == Signal::Sdr {
+        // Not on a Mac: the picture's nits there are in units of the Mac's white, not light the
+        // screen shows (see `crate::hdr::scrgb_nits`), so metadata in nits would say what is not
+        // so, and EDR already keeps the picture to what the screen reaches.
+        if swapchain.signal == Signal::Sdr || cfg!(target_os = "macos") {
             return;
         }
         let xy = |x: f32, y: f32| vk::XYColorEXT { x, y };
@@ -1623,7 +1701,9 @@ impl Gpu {
         let modes = unsafe { self.surface_fn.get_physical_device_surface_present_modes(self.physical, self.surface) }
             .map_err(vk_err("read present modes"))?;
         sb4_perf::milestone("surface asked what it offers");
-        let scrgb_first = scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
+        // A Mac's HDR is EDR, which is made for the extended linear colour space: its 1 is the
+        // white of the Mac's own windows, which follows the brightness setting, as PQ's nits do not.
+        let scrgb_first = cfg!(target_os = "macos") || scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
         let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
         // (DLSS frame generation's pacer takes a mailbox for vsync, which it does not have on
         // Vulkan: at once, as its guide has it. So does FSR's, which presents from a thread of its
