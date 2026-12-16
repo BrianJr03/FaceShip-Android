@@ -2160,9 +2160,10 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   (Graphics, Texture pack, 60 s in): the picture after the menu closed had the whole pack, as
   with it from the start; switched off again 3.5 s later: the one without a pack, as at the
   start. Names with capitals, and the other way of sampling, are in unit
-  tests. Not tried: a BC7 file of the player's in the game (a built copy's file reads the same in a
-  test), the F2 menu's Read Again with a pack being changed (tried on 15 Dec), a pack larger than
-  the card's share of memory.
+  tests. With both packs and `SB4_HD_MEMORY=24` the log said once that the copies had reached
+  24 MiB and the game went on through the run (4,400 pictures, no error). Not tried: a BC7 file of
+  the player's in the game (a built copy's file reads the same in a test), the F2 menu's Read
+  Again with a pack being changed (tried on 15 Dec).
 
 ## Launcher contract
 
