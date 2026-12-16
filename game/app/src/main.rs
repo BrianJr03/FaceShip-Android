@@ -555,7 +555,7 @@ fn game_files_in(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The game workspace this program was built in (`<checkout>/game`, the program being
-/// `game/target/<profile>/sb4-game.exe`), when it runs from there.
+/// `game/target/<profile>/sb4-game`, with `.exe` on Windows), when it runs from there.
 fn checkout_game_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let game = exe.parent()?.parent()?.parent()?;
@@ -927,7 +927,15 @@ fn process_runs(id: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// Whether the process `id` is still running: signal 0 only asks, and a process of another
+/// user answers that it is there but may not be signalled.
+#[cfg(unix)]
+fn process_runs(id: u32) -> bool {
+    // SAFETY: signal 0 sends nothing; the call only checks that the process can be signalled.
+    unsafe { libc::kill(id as libc::pid_t, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn process_runs(_id: u32) -> bool {
     false
 }

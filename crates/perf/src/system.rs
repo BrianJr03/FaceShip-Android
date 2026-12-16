@@ -41,6 +41,11 @@ pub fn latest() -> Snapshot {
 pub fn name_render_thread() {
     #[cfg(windows)]
     windows::RENDER_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: the name is a NUL-terminated string that is copied; it sets the calling thread's.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_setname_np(c"render".as_ptr());
+    }
 }
 
 /// Starts the sampler thread if it is not running yet. It does nothing unless the full overlay
@@ -48,6 +53,183 @@ pub fn name_render_thread() {
 pub fn start_sampler() {
     #[cfg(windows)]
     windows::start();
+    #[cfg(target_os = "macos")]
+    mac::start();
+}
+
+/// The sampler on macOS. The system counts a process's processor time and its threads' without
+/// a graphics card's share of it, which it keeps no per-process figure of: that stays unknown
+/// (the renderer then estimates it).
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{LATEST, Snapshot};
+    use std::collections::HashMap;
+    use std::sync::Once;
+    use std::time::{Duration, Instant};
+
+    type Port = u32;
+
+    unsafe extern "C" {
+        static mach_task_self_: Port;
+        fn mach_host_self() -> Port;
+        fn mach_port_deallocate(task: Port, name: Port) -> i32;
+    }
+
+    /// `TASK_VM_INFO`, and what of its structure is read: it ends at `phys_footprint`, which
+    /// is the bytes the process holds (what Activity Monitor calls its memory), and the kernel
+    /// fills as much of the structure as is given.
+    const TASK_VM_INFO: u32 = 22;
+    #[repr(C)]
+    #[derive(Default)]
+    struct TaskVmInfo {
+        before: [u64; 2],
+        resident_size: u64,
+        between: [u64; 15],
+        phys_footprint: u64,
+    }
+
+    pub fn start() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let _ = std::thread::Builder::new().name("perf-sampler".into()).spawn(run);
+        });
+    }
+
+    fn micros(t: libc::time_value_t) -> u64 {
+        t.seconds.max(0) as u64 * 1_000_000 + t.microseconds.max(0) as u64
+    }
+
+    /// The processor time the process has used, in microseconds, the threads that have ended
+    /// included.
+    fn process_micros() -> Option<u64> {
+        // SAFETY: the structure is plain data the call fills in.
+        let usage = unsafe {
+            let mut usage: libc::rusage = std::mem::zeroed();
+            (libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0).then_some(usage)?
+        };
+        let both = |a: libc::timeval, b: libc::timeval| (a.tv_sec.max(0) as u64 + b.tv_sec.max(0) as u64) * 1_000_000 + (a.tv_usec.max(0) + b.tv_usec.max(0)) as u64;
+        Some(both(usage.ru_utime, usage.ru_stime))
+    }
+
+    /// Per-thread processor time, read through the process's list of threads.
+    #[derive(Default)]
+    struct Threads {
+        /// For each thread of this process by its system-wide number: its name, and its processor
+        /// time at the last sample.
+        known: HashMap<u64, (String, u64)>,
+    }
+
+    impl Threads {
+        fn name(thread: Port, id: u64) -> String {
+            let mut text = [0 as libc::c_char; 64];
+            // SAFETY: the buffer is as long as said; the pthread is looked up by the thread's port.
+            let named = unsafe {
+                let pthread = libc::pthread_from_mach_thread_np(thread);
+                pthread != 0 && libc::pthread_getname_np(pthread, text.as_mut_ptr(), text.len()) == 0
+            };
+            // SAFETY: the name is NUL-terminated within the buffer, or empty.
+            let name = if named { unsafe { std::ffi::CStr::from_ptr(text.as_ptr()) }.to_string_lossy().into_owned() } else { String::new() };
+            if name.is_empty() { format!("thread {id}") } else { name }
+        }
+
+        /// The busiest thread's use of one processor over `wall_micros`, and its name.
+        fn busiest(&mut self, wall_micros: u64) -> Option<(f32, String)> {
+            let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+            let mut count: libc::mach_msg_type_number_t = 0;
+            // SAFETY: the task is this one; the list the call makes is given back below.
+            if unsafe { libc::task_threads(mach_task_self_, &mut list, &mut count) } != 0 {
+                return None;
+            }
+            let mut best: Option<(f32, String)> = None;
+            let mut seen = HashMap::new();
+            for i in 0..count as usize {
+                // SAFETY: the list has `count` ports, which are given back as they are done with.
+                let thread = unsafe { *list.add(i) };
+                let (mut basic, mut identity): (libc::thread_basic_info, libc::thread_identifier_info) = unsafe { std::mem::zeroed() };
+                let (mut basic_count, mut identity_count) = (libc::THREAD_BASIC_INFO_COUNT, libc::THREAD_IDENTIFIER_INFO_COUNT);
+                // SAFETY: the structures are live locals of the sizes passed.
+                let read = unsafe {
+                    libc::thread_info(thread, libc::THREAD_BASIC_INFO as u32, (&mut basic as *mut libc::thread_basic_info).cast(), &mut basic_count) == 0
+                        && libc::thread_info(thread, libc::THREAD_IDENTIFIER_INFO as u32, (&mut identity as *mut libc::thread_identifier_info).cast(), &mut identity_count) == 0
+                };
+                if read {
+                    let (id, total) = (identity.thread_id, micros(basic.user_time) + micros(basic.system_time));
+                    let name = match self.known.get(&id) {
+                        Some((name, _)) => name.clone(),
+                        None => Self::name(thread, id),
+                    };
+                    if let Some((_, before)) = self.known.get(&id) {
+                        let share = total.saturating_sub(*before) as f32 * 100.0 / wall_micros.max(1) as f32;
+                        if best.as_ref().is_none_or(|(b, _)| share > *b) {
+                            best = Some((share.min(100.0), name.clone()));
+                        }
+                    }
+                    seen.insert(id, (name, total));
+                }
+                // SAFETY: the port was handed over by `task_threads`.
+                unsafe { mach_port_deallocate(mach_task_self_, thread) };
+            }
+            // SAFETY: the list was made by `task_threads` in this task, with this many ports.
+            unsafe { libc::vm_deallocate(mach_task_self_, list as usize, count as usize * size_of::<Port>()) };
+            self.known = seen;
+            best
+        }
+    }
+
+    /// The memory the process holds and keeps in RAM, and the machine's in use and in all.
+    fn memory() -> (Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
+        let mut footprint = TaskVmInfo::default();
+        let mut count = (size_of::<TaskVmInfo>() / size_of::<u32>()) as libc::mach_msg_type_number_t;
+        // SAFETY: the structure is a live local of the size passed.
+        let process = unsafe { libc::task_info(mach_task_self_, TASK_VM_INFO, (&mut footprint as *mut TaskVmInfo).cast(), &mut count) } == 0;
+        let mut total = 0u64;
+        let mut size = size_of::<u64>();
+        // SAFETY: the name is NUL-terminated; the answer is a `u64` of the size passed.
+        let total_known = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut total as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+        // SAFETY: the structure is a live local of the size passed.
+        let (pages, used) = unsafe {
+            let mut stats: libc::vm_statistics64 = std::mem::zeroed();
+            let mut count = libc::HOST_VM_INFO64_COUNT;
+            // (Each asking for the host's port is a hold on it, let go after.)
+            let host = mach_host_self();
+            let ok = libc::host_statistics64(host, libc::HOST_VM_INFO64, (&mut stats as *mut libc::vm_statistics64).cast(), &mut count) == 0;
+            mach_port_deallocate(mach_task_self_, host);
+            (libc::sysconf(libc::_SC_PAGESIZE).max(1) as u64, ok.then_some(stats))
+        };
+        // As Activity Monitor counts what is used: the programs' own pages (not the ones that
+        // can be given up at once), what the system keeps in place, and what it has squeezed.
+        let system_used = used.map(|s| (u64::from(s.internal_page_count).saturating_sub(u64::from(s.purgeable_count)) + u64::from(s.wire_count) + u64::from(s.compressor_page_count)) * pages);
+        (process.then_some(footprint.phys_footprint), process.then_some(footprint.resident_size), system_used, total_known.then_some(total))
+    }
+
+    fn run() {
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        let mut threads = Threads::default();
+        let mut last: Option<(Instant, u64)> = None;
+        loop {
+            if crate::mode() != crate::DEV {
+                // Counters measure since the last reading, so start afresh when the overlay comes back.
+                last = None;
+                threads.known.clear();
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            let now = Instant::now();
+            let cpu_micros = process_micros();
+            let mut snapshot = Snapshot::default();
+            if let (Some((then, before)), Some(total)) = (last, cpu_micros) {
+                let wall_micros = (now.duration_since(then).as_secs_f64() * 1_000_000.0) as u64;
+                snapshot.process_cpu = Some((total.saturating_sub(before) as f64 / wall_micros.max(1) as f64 * 100.0 / processors).clamp(0.0, 100.0) as f32);
+                snapshot.busiest_thread = threads.busiest(wall_micros);
+            } else {
+                threads.busiest(1);
+            }
+            last = cpu_micros.map(|t| (now, t));
+            (snapshot.process_private, snapshot.process_working_set, snapshot.system_used, snapshot.system_total) = memory();
+            *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
 }
 
 #[cfg(windows)]

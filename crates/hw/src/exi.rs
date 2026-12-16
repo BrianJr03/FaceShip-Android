@@ -44,7 +44,20 @@ fn local_offset() -> i64 {
     -i64::from(bias) * 60
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn local_offset() -> i64 {
+    // SAFETY: `localtime_r` fills the structure it is given and keeps no pointer to it.
+    unsafe {
+        let now = libc::time(core::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut local).is_null() {
+            return 0;
+        }
+        i64::from(local.tm_gmtoff)
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn local_offset() -> i64 {
     0
 }

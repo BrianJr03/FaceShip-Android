@@ -257,12 +257,49 @@ mod keys {
         })
     }
 
+    /// The keys held, by their place on the keyboard, after `events`: what each key does on the
+    /// player's layout does not matter to the game, which reads their places. Every key
+    /// event names its place (`physical_key`), and a press that does not is taken as typed.
+    /// Nothing is held as the window loses the keyboard or has it back (what was let go of in
+    /// between was not told), and a key pressed with Command is not held at all: the system
+    /// tells of no letting go of it.
+    #[cfg(target_os = "macos")]
+    pub(super) fn track(held: &mut Vec<egui::Key>, events: &[egui::Event]) {
+        for event in events {
+            match event {
+                egui::Event::Key { key, physical_key, pressed, modifiers, .. } => {
+                    let key = physical_key.unwrap_or(*key);
+                    held.retain(|k| *k != key);
+                    if *pressed && !modifiers.mac_cmd {
+                        held.push(key);
+                    }
+                }
+                egui::Event::WindowFocused(_) => held.clear(),
+                _ => {}
+            }
+        }
+    }
+
     /// Keys and mouse buttons held right now, as far as the windowing layer reports them.
     /// Left and right modifier keys cannot be told apart here, so the left one is reported.
     pub fn held(ctx: &egui::Context) -> Vec<InputBind> {
+        // On macOS the keys are taken by their place, from the key events (egui's own list is
+        // by what they type). A key pressed with Command is never let go of as far as the
+        // system tells, and Command is not a key the game binds, so none count while it is down.
+        #[cfg(target_os = "macos")]
+        let places: Vec<egui::Key> = {
+            let id = egui::Id::new("held_keys_by_place");
+            let mut held: Vec<egui::Key> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+            ctx.input(|i| track(&mut held, &i.raw.events));
+            ctx.data_mut(|d| d.insert_temp(id, held.clone()));
+            if ctx.input(|i| i.modifiers.mac_cmd) { Vec::new() } else { held }
+        };
         ctx.input(|i| {
-            let mut out: Vec<InputBind> = i
-                .keys_down
+            #[cfg(target_os = "macos")]
+            let down = &places;
+            #[cfg(not(target_os = "macos"))]
+            let down = &i.keys_down;
+            let mut out: Vec<InputBind> = down
                 .iter()
                 .filter_map(|k| map_key(*k))
                 .map(InputBind::Key)
@@ -629,6 +666,30 @@ mod tests {
                 assert_eq!(sb4_input::scancode::key(place as u8, false), Some(key));
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_are_told_by_their_place_on_the_mac() {
+        use eframe::egui::{Event, Key as E, Modifiers};
+        let key = |key, physical_key, pressed| Event::Key { key, physical_key, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let mut held = Vec::new();
+        // On a French layout the key in A's place types Q.
+        keys::track(&mut held, &[key(E::Q, Some(E::A), true), key(E::Space, None, true)]);
+        assert_eq!(held, [E::A, E::Space]);
+        keys::track(&mut held, &[key(E::Q, Some(E::A), false)]);
+        assert_eq!(held, [E::Space]);
+        keys::track(&mut held, &[Event::WindowFocused(false)]);
+        assert!(held.is_empty());
+        // A key held as the window lost the keyboard and let go of elsewhere is not held when it
+        // comes back.
+        keys::track(&mut held, &[key(E::W, Some(E::W), true)]);
+        keys::track(&mut held, &[Event::WindowFocused(true)]);
+        assert!(held.is_empty());
+        // Cmd+H: no letting go of the H comes, so it is never held.
+        let with_command = Event::Key { key: E::H, physical_key: Some(E::H), pressed: true, repeat: false, modifiers: Modifiers::MAC_CMD };
+        keys::track(&mut held, &[with_command]);
+        assert!(held.is_empty());
     }
 
     #[test]

@@ -176,6 +176,7 @@ fn spawn_guest_thread(id: u64, context: u32, mem: Mem) {
         .name(format!("guest-{id}"))
         .stack_size(GUEST_THREAD_STACK)
         .spawn(move || {
+            crate::start_thread();
             HOST_ID.set(id);
             let sched = &machine().sched;
             {

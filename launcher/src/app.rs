@@ -1,8 +1,10 @@
 //! The launcher window: owns the audio, the gamepads and the look, runs the background jobs,
 //! and draws the screens with their overlays (drop-down lists, prompts, messages).
 //!
-//! The window has no system frame: its title strip, its minimise, maximise and close buttons
-//! and its edges are drawn and handled here, from the game's pieces. It draws with Vulkan only.
+//! On Windows the window has no system frame: its title strip, its minimise, maximise and close
+//! buttons and its edges are drawn and handled here, from the game's pieces. On macOS the system
+//! keeps its own title bar buttons and edges, and the title strip is drawn under them. The
+//! launcher draws with Vulkan, or with Metal on macOS.
 //!
 //! The launcher has no look of its own, so no window is opened until the game's look has been
 //! read from the game files. If there is no usable game folder yet, the operating system's own
@@ -240,12 +242,34 @@ fn startup_look(state: &mut State, interactive: bool) -> Result<Option<ThemeAsse
     }
 }
 
-/// The renderer: wgpu on Vulkan, and nothing else.
-fn vulkan_only() -> eframe::egui_wgpu::WgpuConfiguration {
+/// The graphics API the launcher draws with: Vulkan, or Metal on macOS, where eframe's wgpu has
+/// no Vulkan.
+fn renderer_backends() -> eframe::wgpu::Backends {
+    if cfg!(target_os = "macos") {
+        eframe::wgpu::Backends::METAL
+    } else {
+        eframe::wgpu::Backends::VULKAN
+    }
+}
+
+/// The renderer: wgpu on that one API, and nothing else.
+fn renderer_config() -> eframe::egui_wgpu::WgpuConfiguration {
     eframe::egui_wgpu::WgpuConfiguration {
-        supported_backends: eframe::wgpu::Backends::VULKAN,
+        supported_backends: renderer_backends(),
         ..Default::default()
     }
+}
+
+/// The room on the primary monitor without the menu bar and the Dock, in points.
+#[cfg(target_os = "macos")]
+fn desktop_size() -> Option<(f32, f32)> {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::MainThreadMarker;
+    // The window is made on the main thread, and so is this asked.
+    let screen = NSScreen::mainScreen(MainThreadMarker::new()?)?;
+    let size = screen.visibleFrame().size;
+    let size = (size.width as f32, size.height as f32);
+    (size.0 >= 320.0 && size.1 >= 240.0).then_some(size)
 }
 
 /// The window's size at the start and the smallest it can be made, in points, on a desktop with
@@ -275,7 +299,7 @@ fn desktop_size() -> Option<(f32, f32)> {
     (ok != 0 && size.0 >= 320.0 && size.1 >= 240.0).then_some(size)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn desktop_size() -> Option<(f32, f32)> {
     None
 }
@@ -319,16 +343,25 @@ pub fn run(options: Options) -> Result<(), String> {
         },
         None => egui::IconData::default(),
     };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size([width, height])
+        .with_min_inner_size([smallest.0, smallest.1])
+        .with_icon(Arc::new(icon));
+    // On Windows the title strip and edges are the launcher's own, drawn from the game's pieces.
+    #[cfg(not(target_os = "macos"))]
+    let viewport = viewport.with_decorations(false);
+    // On macOS the system's own buttons and edges stay, over the title strip: the window's
+    // content reaches up under a title bar that shows nothing but its buttons.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(WINDOW_TITLE)
-            .with_inner_size([width, height])
-            .with_min_inner_size([smallest.0, smallest.1])
-            // The title strip and edges are the launcher's own, drawn from the game's pieces.
-            .with_decorations(false)
-            .with_icon(Arc::new(icon)),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
-        wgpu_options: vulkan_only(),
+        wgpu_options: renderer_config(),
         vsync: true,
         // Where Windows would put it, its lower edge can be off a small screen.
         centered: true,
@@ -343,9 +376,15 @@ pub fn run(options: Options) -> Result<(), String> {
         }),
     )
     .map_err(|e| match e {
+        #[cfg(not(target_os = "macos"))]
         eframe::Error::Wgpu(e) => format!(
             "The launcher draws with Vulkan, and no Vulkan graphics driver could be used ({e}). \
              Installing your graphics card maker's current driver usually fixes this."
+        ),
+        #[cfg(target_os = "macos")]
+        eframe::Error::Wgpu(e) => format!(
+            "The launcher draws with Metal, and no Metal graphics device could be used ({e}). \
+             Updating macOS usually fixes this."
         ),
         e => e.to_string(),
     })
@@ -453,15 +492,18 @@ impl LauncherApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         round_window(cc);
         state.game_running = options.pretend_running;
-        // The graphics cards the game can be told to draw with: the ones Vulkan lists here, but
-        // not a driver that draws on the processor (the game passes over those).
+        // The graphics cards the game can be told to draw with: the ones the renderer lists here
+        // (Metal's names are the ones MoltenVK gives the game), but not a driver that draws on
+        // the processor (the game passes over those).
         if let Some(render) = &cc.wgpu_render_state {
             for adapter in render.available_adapters.iter() {
                 let info = adapter.get_info();
                 let card = info.device_type != eframe::wgpu::DeviceType::Cpu;
-                if info.backend == eframe::wgpu::Backend::Vulkan && card && !state.gpus.contains(&info.name) {
+                let listed = info.backend == if cfg!(target_os = "macos") { eframe::wgpu::Backend::Metal } else { eframe::wgpu::Backend::Vulkan };
+                if listed && card && !state.gpus.contains(&info.name) {
+                    // MoltenVK has no ray tracing, whatever Metal says of the card.
                     let rays = eframe::wgpu::Features::RAY_QUERY | eframe::wgpu::Features::RAY_TRACING_ACCELERATION_STRUCTURE;
-                    state.ray_tracing |= adapter.features().contains(rays);
+                    state.ray_tracing |= !cfg!(target_os = "macos") && adapter.features().contains(rays);
                     state.gpus.push(info.name);
                 }
             }
@@ -478,7 +520,7 @@ impl LauncherApp {
             state.screen = screen;
             if let Some(tab) = tab {
                 state.tab = tab;
-                state.cursors[2] = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+                state.cursors[2] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap_or(0);
             }
         }
         state.want_reload_look = false;
@@ -949,8 +991,11 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
                 let alpha = (1.0 - since / 0.25) * 0.5;
                 cx.theme.fill(ui.painter(), area, fade(color::NIGHT_BOTTOM, alpha));
             }
-            window_border(ui, cx);
-            window_edges(ui, cx);
+            // macOS draws its own edge and resizes from it.
+            if !cfg!(target_os = "macos") {
+                window_border(ui, cx);
+                window_edges(ui, cx);
+            }
         });
     draw_overlays(state, ctx, cx);
     // Last, so nothing set earlier in the frame brings the system pointer back.
@@ -973,18 +1018,24 @@ fn shade(ui: &egui::Ui, cx: &Cx, screen: Rect) {
     cx.theme.fill_v(painter, bottom, night(0.0), night(0.6));
 }
 
+/// How far from the window's left edge the macOS title bar buttons reach, in points at the
+/// launcher's smallest scale: the room the title strip leaves for them.
+const TRAFFIC_LIGHTS: f32 = 76.0;
+
 /// The window's own title strip: the launcher's name on the left, the window buttons on the
 /// right (the HOME Menu's minus, the world map's frame, the guidance cross), straight over the
 /// sky with nothing dividing it from the rest of the window. Dragging it moves the window; a
-/// double click maximises it.
+/// double click maximises it. On macOS the system's buttons sit over the strip's left end, so
+/// the launcher's name starts after them and it has none of its own.
 fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     let s = cx.s;
     let painter = ui.painter();
 
     // The game's picture of the player's ship beside the launcher's name.
     let side = strip.height() * sb4_look::settings::SHIP_SHARE;
+    let left = strip.left() + if cfg!(target_os = "macos") { TRAFFIC_LIGHTS * s } else { 0.0 };
     let ship = Rect::from_center_size(
-        pos2(strip.left() + 12.0 * s + side * 0.5, strip.center().y + 1.0 * s),
+        pos2(left + 12.0 * s + side * 0.5, strip.center().y + 1.0 * s),
         vec2(side, side),
     );
     let has_ship = cx
@@ -994,7 +1045,7 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     let name_left = if has_ship {
         ship.right() + 7.0 * s
     } else {
-        strip.left() + 16.0 * s
+        left + 16.0 * s
     };
     cx.theme.text_ink(
         painter,
@@ -1007,13 +1058,14 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
     );
 
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    let mac = cfg!(target_os = "macos");
     let button = vec2(50.0 * s, strip.height());
     let close = Rect::from_min_size(pos2(strip.right() - button.x, strip.top()), button);
     let max = close.translate(vec2(-button.x, 0.0));
     let min = max.translate(vec2(-button.x, 0.0));
 
-    // The strip itself moves the window.
-    let grab = Rect::from_min_max(strip.min, pos2(min.left(), strip.bottom()));
+    // The strip itself moves the window, and a double click on it zooms it.
+    let grab = Rect::from_min_max(strip.min, pos2(if mac { strip.right() } else { min.left() }, strip.bottom()));
     let response = ui.interact(grab, Id::new("title_strip"), Sense::click_and_drag());
     if response.double_clicked() {
         ui.ctx()
@@ -1027,6 +1079,10 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
         (max, "window_maximize", Pic::Square, "o", false),
         (close, "window_close", Pic::Cross, "x", true),
     ] {
+        // The system's own buttons do this on macOS.
+        if mac {
+            break;
+        }
         let id = Id::new(id);
         let response = ui.interact(rect, id, Sense::click());
         if response.hovered() {
@@ -1120,9 +1176,78 @@ fn raise_window_of(pid: u32) -> bool {
     true
 }
 
-#[cfg(not(windows))]
+/// Brings the program of process `pid` to the front. False when there is no such program, or
+/// macOS did not bring it forward. (A program is found by its process, not by a window, so one
+/// that has not opened its window yet is brought forward too.)
+#[cfg(target_os = "macos")]
+fn raise_window_of(pid: u32) -> bool {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // (Before macOS 14 the second flag is what lets the launcher hand the front over.)
+    #[allow(deprecated)]
+    let options = NSApplicationActivationOptions::NSApplicationActivateAllWindows
+        | NSApplicationActivationOptions::NSApplicationActivateIgnoringOtherApps;
+    // SAFETY: both calls are plain requests to the system about a process.
+    unsafe { NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|app| app.activateWithOptions(options)) }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn raise_window_of(_pid: u32) -> bool {
     false
+}
+
+/// Quitting from the system: Cmd+Q, the Dock's menu, logging out. AppKit ends the launcher at
+/// once, past the question closing asks while an update or an extraction runs. While there is
+/// nothing to ask it still does (so a logout goes on); while there is, the system's quit is
+/// turned down and the window is asked to close instead, which asks.
+#[cfg(target_os = "macos")]
+mod system_quit {
+    use eframe::egui::{Context, ViewportCommand};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Sel};
+    use objc2::sel;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::MainThreadMarker;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The launcher's window, once the answer is in place.
+    static WINDOW: OnceLock<Context> = OnceLock::new();
+    /// Closing now would ask first.
+    static ASKS: AtomicBool = AtomicBool::new(false);
+
+    /// `applicationShouldTerminate:`: 0 is "do not quit", 1 "quit now".
+    extern "C" fn should_terminate(_this: &AnyObject, _command: Sel, _app: &AnyObject) -> usize {
+        match WINDOW.get() {
+            Some(window) if ASKS.load(Ordering::Relaxed) => {
+                window.send_viewport_cmd(ViewportCommand::Close);
+                window.request_repaint();
+                0
+            }
+            _ => 1,
+        }
+    }
+
+    /// Every frame, on the main thread: whether closing would ask now; the first time, the
+    /// system's question is answered from here on.
+    pub(super) fn follow(ctx: &Context, asks: bool) {
+        ASKS.store(asks, Ordering::Relaxed);
+        if WINDOW.get().is_some() {
+            return;
+        }
+        let Some(main) = MainThreadMarker::new() else { return };
+        let app = NSApplication::sharedApplication(main);
+        // SAFETY: winit's delegate answers no such message; one is added to its class, on the
+        // main thread, and the delegate set again so the application asks it.
+        unsafe {
+            let Some(delegate) = app.delegate() else { return };
+            let class: &AnyClass = (*Retained::as_ptr(&delegate).cast::<AnyObject>()).class();
+            let imp: unsafe extern "C" fn() = std::mem::transmute(should_terminate as extern "C" fn(&AnyObject, Sel, &AnyObject) -> usize);
+            objc2::ffi::class_addMethod(class as *const AnyClass as *mut _, sel!(applicationShouldTerminate:).as_ptr(), Some(imp), c"Q@:@".as_ptr());
+            app.setDelegate(Some(&delegate));
+        }
+        let _ = WINDOW.set(ctx.clone());
+    }
 }
 
 /// How long one refresh of the screen the window is on takes, in seconds, as the desktop's
@@ -1391,6 +1516,28 @@ fn crash_report_since(dir: &Path, since: std::time::SystemTime) -> Option<PathBu
         .map(|(_, path)| path)
 }
 
+/// The signal that ended the program, where the system tells one apart from an exit code.
+#[cfg(unix)]
+fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+#[cfg(not(unix))]
+fn signal_of(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// Whether a program ended by `signal` crashed: a fault, an abort or a trap.
+#[cfg(unix)]
+fn is_crash_signal(signal: i32) -> bool {
+    [libc::SIGILL, libc::SIGTRAP, libc::SIGABRT, libc::SIGFPE, libc::SIGBUS, libc::SIGSEGV].contains(&signal)
+}
+
+#[cfg(not(unix))]
+fn is_crash_signal(_signal: i32) -> bool {
+    false
+}
+
 /// What to show when the game ends with a failure: its error lines (or, without any, its last
 /// lines), the exit code, the crash report it left (if it left one) and where the full log is.
 fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Option<&Path>) -> Vec<String> {
@@ -1416,7 +1563,13 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Opti
         // One of Windows' own (a crash, a missing DLL), which is known by its hexadecimal form.
         Some(code) if code < 0 => shown.push(format!("Exit code {:#010X}", code as u32)),
         Some(code) => shown.push(format!("Exit code {code}")),
-        None => shown.push("The game was stopped".into()),
+        None => match signal_of(&status) {
+            // A fault, an abort or a trap of the game's own, and not one sent to end it (from
+            // Activity Monitor, say).
+            Some(signal) if is_crash_signal(signal) => shown.push(format!("The game crashed (signal {signal})")),
+            Some(signal) => shown.push(format!("The game was stopped (signal {signal})")),
+            None => shown.push("The game was stopped".into()),
+        },
     }
     if let Some(report) = report {
         shown.push(format!("Crash report: {}", report.display()));
@@ -1708,6 +1861,8 @@ impl eframe::App for LauncherApp {
         }
         // Closing while an update runs asks first, however it was asked for.
         let scripted = self.options.screenshot.is_some();
+        #[cfg(target_os = "macos")]
+        system_quit::follow(ctx, !scripted && self.state.would_ask_to_quit());
         if !scripted && ctx.input(|i| i.viewport().close_requested()) && !self.state.may_quit() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
@@ -1759,6 +1914,18 @@ mod tests {
             assert!(lines(0xC000_0135).contains("Exit code 0xC0000135"), "{}", lines(0xC000_0135));
             assert!(lines(1).contains("Exit code 1 "), "{}", lines(1));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_is_told_by_its_signal_where_there_is_no_exit_code() {
+        use std::os::unix::process::ExitStatusExt;
+        let lines = |raw: i32| game_failure_lines(Path::new("no-such.log"), std::process::ExitStatus::from_raw(raw), None).join(" ");
+        assert!(lines(11).contains("The game crashed (signal 11)"), "{}", lines(11));
+        // Ended from outside (SIGTERM, SIGKILL), it did not crash.
+        assert!(lines(15).contains("The game was stopped (signal 15)"), "{}", lines(15));
+        assert!(lines(9).contains("The game was stopped (signal 9)"), "{}", lines(9));
+        assert!(lines(101 << 8).contains("Exit code 101"), "{}", lines(101 << 8));
     }
 
     #[test]
@@ -1819,9 +1986,10 @@ mod tests {
     }
 
     #[test]
-    fn the_renderer_is_vulkan_only() {
-        let config = vulkan_only();
-        assert_eq!(config.supported_backends, eframe::wgpu::Backends::VULKAN);
+    fn the_renderer_draws_with_the_graphics_api_of_the_system() {
+        let config = renderer_config();
+        let expected = if cfg!(target_os = "macos") { eframe::wgpu::Backends::METAL } else { eframe::wgpu::Backends::VULKAN };
+        assert_eq!(config.supported_backends, expected);
     }
 
     #[test]

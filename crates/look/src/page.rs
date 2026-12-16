@@ -599,6 +599,12 @@ pub struct VrPage<'a> {
 pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     let VrPage { vr, popup, picked, toast, recenter, mode_note } = page;
     let s = cx.s;
+    if cfg!(target_os = "macos") {
+        // (The page is not offered there; this is for a program that shows it anyway.)
+        rows.heading(ui, cx, "VR theater");
+        rows.note(ui, cx, "VR is not available on macOS.", color::FAINT);
+        return;
+    }
     rows.heading(ui, cx, "VR theater");
     switch_row(ui, cx, rows, "VR mode", "vr_enabled", &mut vr.enabled);
     rows.note(

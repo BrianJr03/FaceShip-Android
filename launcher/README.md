@@ -2,8 +2,9 @@
 
 The launcher for **Starship**, the PC recompilation of SB4E01. It picks the game files, edits
 every setting the runtime reads, rebinds controls, plays the game's music, and starts the game.
-It writes `%APPDATA%\sb4-recomp\settings.toml` (the schema is the `sb4-settings` crate in
-`crates/settings`).
+It writes `%APPDATA%\sb4-recomp\settings.toml`, on macOS
+`~/Library/Application Support/sb4-recomp/settings.toml` (the schema is the `sb4-settings` crate
+in `crates/settings`).
 
 ## Screens and navigation
 
@@ -12,7 +13,9 @@ name and minimize / maximize / close buttons (the game's own marks) sit straight
 at the top, with no band or line dividing them
 from the rest. Drag along the top to move the window; double-click there to maximize; drag any
 edge or corner to resize. On Windows 11 the window has rounded corners and a thin edge in
-the blue of the sky.
+the blue of the sky. On macOS the window keeps the system's own close, minimize and zoom
+buttons at the top left, over the sky, in place of the game's marks, and resizes as any Mac
+window does.
 
 Below it, the game's logo sits top left. A large menu in white lettering runs down the left:
 the game's white select button, with its cyan glow round it, sits under the item the pointer
@@ -49,6 +52,7 @@ Settings save themselves 0.6 s after the last change, and as the launcher closes
 in at the right of the page's title band.
 
 The renderer is wgpu with **Vulkan only** (no Direct3D, OpenGL or fallback), as is the game.
+On macOS, where wgpu has no Vulkan, it is Metal.
 If no Vulkan driver is present the launcher says so, in a message box of the system's when it was
 not started from a terminal, and exits.
 
@@ -203,7 +207,7 @@ made with "create new" and kept fresh by a thread of the running update (a lock 
 of a process that is gone, is a dead launcher's and is taken over). Closing the launcher during an update asks first (Keep
 Updating by default; left and right choose Close Anyway on keys and gamepad), and closing for
 real removes the lock; the build
-is ended with it (Windows job object), and `update-state.toml` records what it was going from
+is ended with it (a Windows job object; on macOS, the build's process groups), and `update-state.toml` records what it was going from
 and to, so that the next start shows "Continue Update" and "Go Back" (`git reset --keep` and the
 old programs back).
 

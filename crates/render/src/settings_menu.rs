@@ -1004,7 +1004,9 @@ mod tests {
     use super::*;
     use sb4_look::monitors::Mode;
     use sb4_look::ui::Silent;
-    use sb4_settings::{Action, Key, PadButton, ScreenCurve, VR_SCREEN_WIDTH, VrSettings, VrTheme};
+    use sb4_settings::{Action, Key, PadButton, ScreenCurve, VR_SCREEN_WIDTH};
+    #[cfg(not(target_os = "macos"))]
+    use sb4_settings::{VrSettings, VrTheme};
 
     const SHAPE: Shape = Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.5 };
 
@@ -1143,6 +1145,8 @@ mod tests {
         assert!(!sb4_look::settings::calibrating(&menu.ctx));
     }
 
+    // HDR is off on macOS, with none of its settings on the page.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_display_pages_hdr_settings_change_with_hdr_off() {
         let mut menu = menu(false, "hdr-off");
@@ -1174,6 +1178,30 @@ mod tests {
         for name in ["peak", "paper", "midpoint", "highlights", "saturation", "glow", "signal"] {
             assert!(moved.contains(name), "{name} cannot be changed with HDR off: {moved:?}");
         }
+    }
+
+    /// On macOS the Display page has no HDR settings: moving every row changes none of them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_display_page_has_no_hdr_settings_on_macos() {
+        let mut menu = menu(false, "hdr-mac");
+        let current = Settings::default();
+        let mut at = Instant::now();
+        open(&mut menu, &mut at, &current);
+        press(&mut menu, ACCEPT, &mut at, &current);
+        let mut rows = 0;
+        for _ in 0..60 {
+            for (before, after) in changes(&press(&mut menu, RIGHT, &mut at, &current)) {
+                let mut hdr = after.display.clone();
+                (hdr.hdr_peak, hdr.hdr_paper_white, hdr.hdr_midpoint) = (before.display.hdr_peak, before.display.hdr_paper_white, before.display.hdr_midpoint);
+                (hdr.hdr_highlights, hdr.hdr_saturation, hdr.hdr_glow, hdr.hdr_signal) =
+                    (before.display.hdr_highlights, before.display.hdr_saturation, before.display.hdr_glow, before.display.hdr_signal);
+                assert_eq!(hdr, after.display, "row {} changed an HDR setting", menu.screen.row);
+                rows += 1;
+            }
+            press(&mut menu, DOWN, &mut at, &current);
+        }
+        assert!(rows > 0, "the page's other rows still change something");
     }
 
     #[test]
@@ -1551,6 +1579,8 @@ mod tests {
         assert_eq!((changed[0].1.display.width, changed[0].1.display.height), (2560, 1440), "the list's first line: the largest");
     }
 
+    // A headset is never used on macOS, which has no VR runtime.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn in_a_headset_it_opens_on_the_vr_pages_place_and_changes_it_at_once() {
         let mut menu = menu(true, "place");
@@ -1570,6 +1600,8 @@ mod tests {
         assert!(menu.screen.saved_at.is_some(), "saved, and the window says so");
     }
 
+    // A headset is never used on macOS, which has no VR runtime.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn down_and_right_move_the_screen_width_in_the_launchers_steps() {
         let mut menu = menu(true, "width");
@@ -1586,6 +1618,8 @@ mod tests {
         assert_eq!(menu.settings.vr.screen_width, VR_SCREEN_WIDTH.1);
     }
 
+    // A headset is never used on macOS, which has no VR runtime.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_held_direction_repeats_after_a_pause() {
         let mut menu = menu(true, "repeat");
@@ -1923,6 +1957,8 @@ mod tests {
         assert!(changes.iter().any(|(_, after)| after.graphics.dump_textures), "row {}: {:?}", menu.screen.row, update.effects.len());
     }
 
+    // A headset is never used on macOS, which has no VR runtime.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn reset_keeps_the_mode_and_recenter_is_asked_for() {
         let mut menu = menu(true, "reset");

@@ -32,6 +32,16 @@ pub struct Options {
 /// What `sb4 build` says of the HD texture pack when it could not be made.
 pub const HD_NOT_MADE: &str = "the one from before, if there is one, stays in use; run `sb4 hd-pack` to try again";
 
+/// The upscaler kits are Windows libraries and the programs' icons Windows resources: a build on
+/// macOS has neither.
+pub const WINDOWS_EXTRAS: bool = !cfg!(target_os = "macos");
+
+/// Whether the game takes SDL 3 from a file beside its program: it does on Windows and on macOS.
+pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
+
+/// The file name SDL 3 has beside the game on this system.
+const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
+
 /// The note printed where the pack step failed and the build goes on.
 pub fn hd_note(error: &dyn Error) -> String {
     format!("note: {error}; {HD_NOT_MADE}")
@@ -327,7 +337,8 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
             choices.set(part, on);
         }
     }
-    let undecided = choices.undecided();
+    // (A Mac is not asked about the kits, which it cannot use.)
+    let undecided: Vec<Part> = choices.undecided().into_iter().filter(|part| WINDOWS_EXTRAS || !part.is_kit()).collect();
     // What a part is where nobody says: DLSS only where there is an NVIDIA card (asked once, and
     // only when DLSS is left to the default).
     let card = choices.dlss.is_none() && nvidia();
@@ -339,7 +350,7 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
         }
     }
     let mut wanted = choices.wanted(root, card);
-    if options.no_kits {
+    if options.no_kits || !WINDOWS_EXTRAS {
         wanted.fsr = false;
         wanted.xess = false;
         wanted.dlss = false;
@@ -533,9 +544,10 @@ fn seconds(duration: Duration) -> String {
 }
 
 /// The number of steps (headings) a build with these choices prints: recompiling, the HD pack,
-/// the launcher and the game, the icons, both again with them, and on Windows SDL.
+/// the launcher and the game, the icons and both again with them (but on macOS), and on Windows
+/// and macOS SDL.
 pub fn step_count(wanted: &Wanted) -> usize {
-    4 + usize::from(wanted.hd) + usize::from(cfg!(windows))
+    2 + 2 * usize::from(WINDOWS_EXTRAS) + usize::from(wanted.hd) + usize::from(SDL_BESIDE_GAME)
 }
 
 /// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
@@ -566,7 +578,7 @@ pub fn plan_lines(wanted: &Wanted, root: &Path, parallel: bool) -> Vec<String> {
     let line = |part: Part, on: bool, why: &str| format!("  {:<16} {}{why}", part.title(), if on { "yes" } else { "no" });
     let pack_done = sb4_hd::is_complete(&sb4_hd::pack_dir_in_checkout(root));
     lines.push(line(Part::Hd, wanted.hd, if wanted.hd { "" } else if pack_done { " (the pack already made stays in use)" } else { "" }));
-    for part in [Part::Dlss, Part::Fsr, Part::Xess] {
+    for part in [Part::Dlss, Part::Fsr, Part::Xess].into_iter().filter(|_| WINDOWS_EXTRAS) {
         let fetched = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
         let why = match (wanted.get(part), fetched) {
             (true, true) => " (already fetched)",
@@ -594,7 +606,7 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         None => format!("no. Add it with `sb4 build --hd` ({HD_TIME_SHORT})"),
     };
     lines.push(format!("  {:<18} {hd}", Part::Hd.title()));
-    for part in [Part::Dlss, Part::Fsr, Part::Xess] {
+    for part in [Part::Dlss, Part::Fsr, Part::Xess].into_iter().filter(|_| WINDOWS_EXTRAS) {
         let kit = sb4_kits::find(part.id());
         let there = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
         let state = if there {
@@ -606,11 +618,12 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         };
         lines.push(format!("  {:<18} {state}", part.title()));
     }
-    if cfg!(windows) {
-        let there = root.join("game").join("target").join("release").join("SDL3.dll").is_file();
+    if SDL_BESIDE_GAME {
+        let there = root.join("game").join("target").join("release").join(SDL_FILE).is_file();
         let state = match (there, sdl_failed) {
             (true, _) => "yes",
             (false, true) => "no (it could not be fetched): run `sb4 sdl` to try again",
+            (false, false) if cfg!(target_os = "macos") => "no: brew install sdl3, then run `sb4 sdl`",
             (false, false) => "no",
         };
         lines.push(format!("  {:<18} {state}", "Gamepad motion"));
@@ -724,70 +737,75 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
 
     // Each program's icon is a picture from the player's game files (its HD copy when the pack
     // is built): the ship for the launcher, the save file's icon for the game. A program whose
-    // icon cannot be written is built all the same.
-    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
-    let t = Instant::now();
-    let launcher_exe = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
-    let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
-        // The program as it was built, not through cargo: cargo would build it again first.
-        let args = [OsStr::new(flag), game.as_os_str(), icon.as_os_str()];
-        let status = std::process::Command::new(&launcher_exe).args(args).current_dir(root).status();
-        match status {
-            Ok(status) if status.success() => true,
-            other => {
-                let why = match other {
-                    Ok(status) => format!("writing the icon failed ({status})"),
-                    Err(e) => format!("writing the icon: could not start {}: {e}", launcher_exe.display()),
-                };
-                let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
-                println!("note: {why}; {program} {kept}");
-                false
+    // icon cannot be written is built all the same. The icons are Windows resources: a build on
+    // macOS is done here, but for SDL.
+    if WINDOWS_EXTRAS {
+        heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
+        let t = Instant::now();
+        let launcher_exe = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
+        let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
+            // The program as it was built, not through cargo: cargo would build it again first.
+            let args = [OsStr::new(flag), game.as_os_str(), icon.as_os_str()];
+            let status = std::process::Command::new(&launcher_exe).args(args).current_dir(root).status();
+            match status {
+                Ok(status) if status.success() => true,
+                other => {
+                    let why = match other {
+                        Ok(status) => format!("writing the icon failed ({status})"),
+                        Err(e) => format!("writing the icon: could not start {}: {e}", launcher_exe.display()),
+                    };
+                    let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
+                    println!("note: {why}; {program} {kept}");
+                    false
+                }
+            }
+        };
+        write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
+        let launcher_icon = write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher");
+        timings.add("icons", t);
+
+        // The launcher is built again for its icon (the file is left alone when it holds the same
+        // icon, and then there is nothing to build), beside the game's own last build. If it fails (a
+        // launcher left open cannot be written over), the game is still built, and the launcher keeps
+        // the program file it has.
+        heading("Building the game and the launcher again, with their icons");
+        let t = Instant::now();
+        let mut relaunched: Result<(), String> = Ok(());
+        let built: Result<(), String>;
+        if together && launcher_icon {
+            built = std::thread::scope(|scope| {
+                let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env));
+                let built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+                relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
+                built
+            });
+        } else {
+            built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+            if launcher_icon {
+                relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env);
             }
         }
-    };
-    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
-    let launcher_icon = write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher");
-    timings.add("icons", t);
-
-    // The launcher is built again for its icon (the file is left alone when it holds the same
-    // icon, and then there is nothing to build), beside the game's own last build. If it fails (a
-    // launcher left open cannot be written over), the game is still built, and the launcher keeps
-    // the program file it has.
-    heading("Building the game and the launcher again, with their icons");
-    let t = Instant::now();
-    let mut relaunched: Result<(), String> = Ok(());
-    let built: Result<(), String>;
-    if together && launcher_icon {
-        built = std::thread::scope(|scope| {
-            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env));
-            let built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
-            relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
-            built
-        });
-    } else {
-        built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
-        if launcher_icon {
-            relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env);
+        if let Err(e) = relaunched {
+            println!("note: {e}; the launcher's program file keeps the icon it had");
         }
+        built?;
+        timings.add("with their icons", t);
     }
-    if let Err(e) = relaunched {
-        println!("note: {e}; the launcher's program file keeps the icon it had");
-    }
-    built?;
-    timings.add("with their icons", t);
 
-    // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
-    // fails (no network, say) leaves the build done.
+    // Optional: a game without SDL 3 beside it reads gamepads as it always has, so a download
+    // that fails (no network, say) leaves the build done.
     let mut sdl_failed = false;
-    if cfg!(windows) {
-        heading(&format!("Gamepad motion, touchpad and vibration (SDL {} beside the game)", sdl::VERSION));
+    if SDL_BESIDE_GAME {
+        // (On macOS the one Homebrew has is copied, whatever its version.)
+        let version = if cfg!(windows) { sdl::VERSION } else { "3" };
+        heading(&format!("Gamepad motion, touchpad and vibration (SDL {version} beside the game)"));
         let t = Instant::now();
         if let Err(e) = sdl::place(&root.join("sdl"), &crate::sdl_dirs(root)) {
-            let release = root.join("game").join("target").join("release").join("SDL3.dll");
+            let release = root.join("game").join("target").join("release").join(SDL_FILE);
             let kept = if release.is_file() {
-                "the game keeps the SDL3.dll it has"
+                format!("the game keeps the {SDL_FILE} it has")
             } else {
-                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
+                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration".to_string()
             };
             println!("note: {e}; {kept}");
             sdl_failed = true;
@@ -864,6 +882,8 @@ mod tests {
         assert_eq!(wrap("one-long-word-that-does-not-fit", 5), "one-long-word-that-does-not-fit");
     }
 
+    // (The kits are for Windows: a Mac asks nothing of them; see the test after.)
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn nothing_is_asked_where_nobody_is_typing_and_the_choices_are_kept_only_when_made() {
         let root = dir("settle");
@@ -895,6 +915,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A Mac has no use for the kits: nothing is asked of them, none is wanted whatever is kept or
+    /// given, and neither the plan nor the account names them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_is_asked_nothing_of_the_kits_and_fetches_none() {
+        let root = dir("mac-kits");
+        let mut given = Options::default();
+        given.given.set(Part::Dlss, true);
+        let mut out = Vec::new();
+        let (_, wanted, _) = settle(&root, &given, true, &mut "n\n".as_bytes(), &mut out, &|| true);
+        assert!(!wanted.any_kit(), "{wanted:?}");
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains("HD texture pack") && !shown.contains("FSR") && !shown.contains("XeSS") && !shown.contains("DLSS"), "only the pack is asked: {shown}");
+        let said = [summary(&root, &wanted, false, &[], false), plan_lines(&wanted, &root, true)].concat().join("\n");
+        assert!(!said.contains("FSR") && !said.contains("XeSS") && !said.contains("DLSS") && said.contains("Gamepad motion"), "{said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn turning_the_pack_off_asks_nothing_of_it_and_touches_nothing_of_it() {
         let root = dir("hd-off");
@@ -917,6 +955,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // (A Mac's account names no kit: see the test above.)
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_account_says_what_was_installed_and_what_was_not_and_how_to_add_it() {
         let root = dir("summary");
@@ -1068,7 +1108,8 @@ mod tests {
         let exe = release.join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&exe, b"x").unwrap();
         assert!(running_programs(&root).is_empty(), "a file that can be written is not running");
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             // Windows holds a running program's file; opening it without sharing does the same.
             use std::os::windows::fs::OpenOptionsExt;
             let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();

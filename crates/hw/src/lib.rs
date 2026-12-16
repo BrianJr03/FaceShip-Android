@@ -206,8 +206,39 @@ fn raise_timer_resolution() {
     }
 }
 
-#[cfg(not(windows))]
+/// Keeps macOS from napping the process or coalescing its timers while the game runs: the
+/// video field and the audio frames are timed in milliseconds.
+#[cfg(target_os = "macos")]
+fn raise_timer_resolution() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
+    static ACTIVITY: OnceLock<usize> = OnceLock::new();
+    ACTIVITY.get_or_init(|| {
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("The game is running"));
+        // The token ends the activity when it is released, so it is kept for the whole process.
+        objc2::rc::Retained::into_raw(token).cast::<()>() as usize
+    });
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn raise_timer_resolution() {}
+
+/// What the timer thread and the threads that run the game's code do first: where the system
+/// has a way to ask, they are scheduled ahead of background work, as they must keep their pace
+/// (macOS), and they are given a stack to report a fault from.
+pub(crate) fn start_thread() {
+    crash::prepare_thread();
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+        }
+        /// `QOS_CLASS_USER_INTERACTIVE`.
+        const USER_INTERACTIVE: u32 = 0x21;
+        // SAFETY: the call only sets the scheduling class of the thread it is made on.
+        unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) };
+    }
+}
 
 /// Reads the running title's identity from the extracted disc and prepares internal storage.
 fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
@@ -307,6 +338,7 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
     std::thread::Builder::new()
         .name("timers".into())
         .spawn(move || {
+            start_thread();
             m.timers.run(|event, due| match event {
                 Event::Decrementer => m.irq.fire_decrementer(),
                 Event::VideoField => {
@@ -419,6 +451,7 @@ pub fn play_recording(recording: &gx::record::Recording) {
 /// Runs the guest from `entry` on the calling host thread, which becomes the guest's first
 /// thread. Returns if the entry point returns.
 pub fn run_main_thread(entry: u32) {
+    start_thread();
     diag::install_crash_report(machine().mem);
     let mut cpu = Cpu::new(machine().mem);
     sched::adopt_main_thread(&cpu);

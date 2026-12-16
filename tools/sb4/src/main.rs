@@ -43,7 +43,9 @@ USAGE:
                                                   game, make the HD texture pack, fetch the upscaler
                                                   kits, build the launcher and the game, each with its
                                                   icon from the game's files (default folder:
-                                                  extracted), and put SDL's SDL3.dll beside the game.
+                                                  extracted), and put SDL's library (SDL3.dll, or
+                                                  libSDL3.dylib on macOS) beside the game. The kits
+                                                  and the icons are for Windows: macOS skips them.
                                                   The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
                                                   276 MB; AMD FSR; Intel XeSS) are the player's choice:
@@ -63,7 +65,8 @@ USAGE:
   sb4 sdl                                         Put SDL3.dll beside the game alone (Windows): the
                                                   official SDL release, downloaded once into sdl/,
                                                   for PlayStation and Switch pads' motion, touchpad
-                                                  and vibration
+                                                  and vibration. On macOS it copies Homebrew's
+                                                  libSDL3.dylib (brew install sdl3) instead
 
 Disc images may be ISO, WBFS, CISO, WIA or RVZ. The common key file holds the 16-byte Wii
 common key (raw bytes or 32 hex digits). It is not included with these tools; WIA and RVZ
@@ -201,8 +204,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
         }
         "sdl" => {
-            if !cfg!(windows) {
-                return Err("SDL3.dll is for the Windows game; elsewhere the game reads gamepads without it".into());
+            if !build::SDL_BESIDE_GAME {
+                return Err("SDL is placed for the Windows and macOS games; elsewhere the game reads gamepads without it".into());
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
@@ -280,7 +283,7 @@ fn build_options(args: &Args) -> AnyResult<build::Options> {
     Ok(options)
 }
 
-/// Where the game's program is built: `SDL3.dll` goes beside it in each (the debug folder only
+/// Where the game's program is built: SDL's library goes beside it in each (the debug folder only
 /// when there is one).
 pub(crate) fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     let target = root.join("game").join("target");
