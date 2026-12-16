@@ -323,6 +323,12 @@ pub(crate) struct Upscale {
     whole: bool,
     between: Option<MovedPass>,
     moved: Option<Image>,
+    /// The depth of the last picture the kit made (`kept_for`: of how much of the image), for what
+    /// is in sight now and was hidden then to be told by.
+    kept_depth: Option<Image>,
+    kept_for: Option<vk::Extent2D>,
+    /// Pictures may be made between the kit's (see [`Upscale::plan`]).
+    may: bool,
     /// Development aid (`SB4_UPSCALE_EVERY=<n>`): every nth picture goes through the kit, whatever
     /// the time, in dumped frames too; and how many there were.
     every: Option<u32>,
@@ -373,6 +379,9 @@ impl Upscale {
             whole: true,
             between: None,
             moved: None,
+            kept_depth: None,
+            kept_for: None,
+            may: false,
             every: std::env::var("SB4_UPSCALE_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0),
             planned: 0,
             kit_output: None,
@@ -429,8 +438,9 @@ impl Upscale {
     /// than the game drawn at the window's own size.
     pub(crate) fn plan(&mut self, may: bool, refresh_rate: Option<u32>) {
         self.planned = self.planned.wrapping_add(1);
+        self.may = may;
         self.whole = match self.every {
-            _ if !may || self.reset || !self.uses_kit() || self.engine_sizes.is_none() => true,
+            _ if !may || self.reset || !self.uses_kit() || self.engine_sizes.is_none() || self.kept_for.is_none() => true,
             Some(every) => self.planned % every == 0,
             None => self.last.is_none_or(|last| last.elapsed() >= kit_interval(refresh_rate)),
         };
@@ -443,7 +453,7 @@ impl Upscale {
 
     /// This picture was drawn to go between two of the kit's, and can.
     pub(crate) fn goes_between(&self) -> bool {
-        !self.whole && !self.reset && self.uses_kit() && self.output.is_some()
+        !self.whole && !self.reset && self.uses_kit() && self.output.is_some() && self.kept_for.is_some()
     }
 
     /// Whether the kit can denoise the path tracer's light as it upscales (DLSS Ray
@@ -488,13 +498,42 @@ impl Upscale {
         Ok(())
     }
 
+    /// Keeps the depth of the picture the kit was just given (`drawn` of it, from the corner), where
+    /// pictures may be made between it and the next: see [`crate::moved`]. `depth` is taken and
+    /// left as the render target's.
+    pub(crate) fn keep_depth(&mut self, gpu: &Gpu, alloc: &mut Allocator, cmd: vk::CommandBuffer, depth: &Image, drawn: vk::Extent2D, garbage: &mut Vec<Image>) {
+        use vk::ImageUsageFlags as U;
+        self.kept_for = None;
+        if !self.may || !self.uses_kit() {
+            return;
+        }
+        let aspect = vk::ImageAspectFlags::DEPTH;
+        if self.kept_depth.as_ref().is_none_or(|k| k.extent != depth.extent || k.format != depth.format) {
+            match gpu.create_image(alloc, depth.format, depth.extent, 1, U::TRANSFER_DST | U::SAMPLED, aspect) {
+                Ok(made) => garbage.extend(self.kept_depth.replace(made)),
+                // (Every picture goes through the kit then.)
+                Err(_) => return,
+            }
+        }
+        let Some(kept) = &self.kept_depth else { return };
+        let written = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        let read = (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ);
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(aspect).layer_count(1);
+        let region = vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(vk::Extent3D { width: drawn.width, height: drawn.height, depth: 1 });
+        barriers(&gpu.device, cmd, &[(depth.image, aspect, DEPTH_ATTACHMENT, SRC_READ), (kept.image, aspect, before, written)]);
+        unsafe { gpu.device.cmd_copy_image(cmd, depth.image, SRC_READ.0, kept.image, written.0, &[region]) };
+        barriers(&gpu.device, cmd, &[(depth.image, aspect, SRC_READ, DEPTH_ATTACHMENT), (kept.image, aspect, written, read)]);
+        self.kept_for = Some(drawn);
+    }
+
     /// Records a picture between two of the kit's: the last of those moved to where `motion` says
     /// things are in `picture` now, into [`Upscale::moved`], which is left ready to be copied from.
     /// The images are taken and left as by [`Upscale::record`]; `signal`, see [`crate::moved`].
     /// Called outside a render pass, after [`Upscale::fit_between`].
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_between(&self, gpu: &Gpu, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, motion: &MotionTargets, drawn: vk::Extent2D, signal: f32) {
-        let (Some(pass), Some(last), Some(moved)) = (&self.between, &self.output, &self.moved) else { return };
+    pub(crate) fn record_between(&self, gpu: &Gpu, cmd: vk::CommandBuffer, picture: &Image, depth: &Image, motion: &MotionTargets, drawn: vk::Extent2D, signal: f32, camera: Camera) {
+        let (Some(pass), Some(last), Some(moved), Some(last_depth)) = (&self.between, &self.output, &self.moved, &self.kept_depth) else { return };
         let color = vk::ImageAspectFlags::COLOR;
         let read = (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_READ);
         let written = (vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE);
@@ -509,7 +548,7 @@ impl Upscale {
         ];
         let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, held, read));
         barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, before, written)]);
-        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, drawn, signal }, moved);
+        pass.record(gpu, cmd, &moved::Inputs { picture, depth, motion: &motion.motion, mask: &motion.reactive, last, last_depth, drawn, signal, camera }, moved);
         let [a, b, c, e, g] = held.map(|(image, aspect, held)| (image.image, aspect, read, held));
         barriers(&gpu.device, cmd, &[a, b, c, e, g, (moved.image, color, written, SRC_READ)]);
     }
@@ -1007,7 +1046,7 @@ impl Upscale {
         if let Some(pass) = self.between.take() {
             pass.destroy(&gpu.device);
         }
-        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kit_output.take()).chain(self.exposure.take());
+        let images = std::mem::take(&mut self.inputs).into_iter().flatten().chain(self.output.take()).chain(self.moved.take()).chain(self.kept_depth.take()).chain(self.kit_output.take()).chain(self.exposure.take());
         for image in images {
             gpu.destroy_image(alloc, &image);
         }

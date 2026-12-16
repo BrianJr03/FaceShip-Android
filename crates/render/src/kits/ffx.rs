@@ -427,6 +427,16 @@ pub(crate) struct Ffx {
     _library: Library,
 }
 
+/// What FSR 3.1 is set to (`FfxApiConfigureUpscaleKey`, by number), apart from how it comes. As it
+/// comes, it trusts the pictures before in full again three pictures after something has moved
+/// off a place: what moved there left a trail of its outlines behind it, four or five of them, and
+/// the edges of all that moved were cut into steps (XeSS and FSR 2 have neither, given the same
+/// pictures). So: how much its own measure of a changed colour counts (2: 30 times as much); how
+/// much of its trust it has back each picture (3: a tenth, not a third); and with how little it
+/// begins again where something has moved off (4: none). A still picture is as steady as before
+/// (it changes by 0.69 of 255 from picture to picture, against 0.64; with XeSS, 1.33).
+const SETTINGS: [(u64, f32); 3] = [(2, 30.0), (3, 0.1), (4, -1.0)];
+
 impl Ffx {
     pub(crate) fn load(path: &std::path::Path) -> Result<Ffx, String> {
         let library = Library::open(path)?;
@@ -486,9 +496,16 @@ impl Ffx {
         // Which of its upscalers FidelityFX picked for this card.
         let mut provider = QueryProviderVersion { header: Header::of(QUERY_PROVIDER_VERSION), version_id: 0, version_name: std::ptr::null() };
         let code = unsafe { (self.query)(context.raw(), &mut provider.header) };
+        let mut settings: &[(u64, f32)] = &[];
         if code == RETURN_OK && !provider.version_name.is_null() {
             let name = unsafe { std::ffi::CStr::from_ptr(provider.version_name) }.to_string_lossy();
             eprintln!("[render] FSR: FidelityFX upscaler {name}, {}x{} drawn, {}x{} shown", max_render.width, max_render.height, max_upscale.width, max_upscale.height);
+            if name.starts_with("3.1") {
+                settings = &SETTINGS;
+            }
+        }
+        for &(key, value) in settings {
+            self.configure(&mut context, key, value);
         }
         // Development aid: `SB4_FSR_SET=<key>=<value>,...` sets its settings by number.
         for (key, value) in std::env::var("SB4_FSR_SET").iter().flat_map(|all| all.split(',')).filter_map(|one| one.split_once('=')) {

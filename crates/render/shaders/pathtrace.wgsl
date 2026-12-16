@@ -5,9 +5,11 @@
 // The scene is what the game drew this frame of its 3D world: the solid surfaces in the main
 // camera's view, in that camera's eye space (x right, y up, looking down -z, the camera at the
 // origin). `cs_scene` puts each draw's triangles there for the acceleration structure, which is
-// built anew each frame; `cs_sky` makes a picture of the sky all round the camera; `cs_trace` works
-// out the light that falls on what each pixel shows, which the raster pass multiplies the
-// surface's own colour by (`traced_light` in uber.wgsl).
+// built anew each frame; `cs_sky` makes a picture of the sky all round the camera; `cs_direct`
+// finds what each pixel shows and how much of the game's lights reaches it (every pixel, every
+// picture: shadows are where things are now); `cs_bounce` traces the light from around, for one
+// pixel in four of them each picture where the game's own denoiser fills in the rest. The raster
+// pass multiplies the surface's own colour by the light both find (`traced_light` in uber.wgsl).
 //
 // The driver puts all of a function's code at each place it is called (kept as calls, functions
 // lost the graphics device on an RTX 5090 at the first level, slow up to then): the functions
@@ -71,7 +73,7 @@ struct Trace {
     // How wide a pixel is, in radians at the centre of the picture.
     pixel_angle: f32,
     // The record whose lights light the surfaces the game does not light (their light is in
-    // their colours: see `cs_trace`), or NO_RECORD.
+    // their colours: see `cs_bounce`), or NO_RECORD.
     light_record: u32,
     // The shift of the picture before, as `jitter_x` and `jitter_y`.
     jitter_before_x: f32,
@@ -80,6 +82,10 @@ struct Trace {
     paths: u32,
     // The first of the game's glows in `records` (they are the last), or `records` if none.
     glow_record: u32,
+    // The light from around is traced for one pixel of each `rate` by `rate` of them, 1 or 2: the
+    // `phase`th (across, then down), another each picture.
+    rate: u32,
+    phase: u32,
 }
 
 const NO_RECORD: u32 = 0xFFFFFFFFu;
@@ -103,10 +109,10 @@ struct Words {
 // length), then each texture coordinate it makes (three floats each). Made by `cs_scene` for
 // `surface` and `stages_color`.
 @group(0) @binding(19) var<storage, read_write> made: array<f32>;
-// The light each pixel's surface takes in: diffuse, which its colour multiplies, and specular,
-// added; and the surface's normal (xyz, in eye space) and distance in front of the camera (w,
-// 0 where no surface is), for the denoiser.
-@group(0) @binding(8) var out_diffuse: texture_storage_2d<rgba16float, write>;
+// The light each pixel's surface takes in: that of the game's lights, which its colour multiplies
+// (with the light from around: `out_around`), and specular, added; and the surface's normal (xyz,
+// in eye space) and distance in front of the camera (w, 0 where no surface is), for the denoiser.
+@group(0) @binding(8) var out_direct: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var out_specular: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var out_guide: texture_storage_2d<rgba16float, write>;
 // The sky all round the camera, in linear light (octahedral: see `octahedron`).
@@ -126,6 +132,19 @@ struct Words {
 // as a part of its light in the open (rgb), and its distance in front of the camera (a, 0 where
 // there is none).
 @group(0) @binding(18) var out_see_through: texture_storage_2d<rgba16float, write>;
+// The light from around, as a part of the light in the open, of the pixels `cs_bounce` traces (a:
+// 1 where one is); as `out_specular`, a picture of those pixels alone.
+@group(0) @binding(20) var out_around: texture_storage_2d<rgba16float, write>;
+// What each pixel shows, from `cs_direct` for `cs_bounce`: the record (or NO_RECORD) and triangle
+// met, the place in it (`pack2x16unorm`), and the ambient light's part of the light in the open
+// (`Shares::around`, ten bits a colour).
+struct Met {
+    record: u32,
+    prim: u32,
+    bary: u32,
+    around: u32,
+}
+@group(0) @binding(21) var<storage, read_write> met: array<Met>;
 
 // The texture units of the draw being shaded: their textures and samplers.
 var<private> unit_tex: array<u32, 8>;
@@ -178,6 +197,39 @@ fn rand() -> f32 {
     return f32(seed >> 8u) / 16777216.0;
 }
 
+// Where a pixel comes along a Hilbert curve through its block of 64 by 64: pixels close by come
+// close together.
+fn along_curve(p: vec2<u32>) -> u32 {
+    var x = p.x & 63u;
+    var y = p.y & 63u;
+    var index = 0u;
+    for (var side = 32u; side > 0u; side >>= 1u) {
+        let right = select(0u, 1u, (x & side) != 0u);
+        let down = select(0u, 1u, (y & side) != 0u);
+        index += side * side * ((3u * right) ^ down);
+        if (down == 0u) {
+            if (right == 1u) {
+                x = 63u - x;
+                y = 63u - y;
+            }
+            let t = x;
+            x = y;
+            y = t;
+        }
+    }
+    return index;
+}
+
+// Two numbers (0-1) for pixel `p` this frame that fill the square evenly, over the pixels around
+// it and over the frames: the additive sequence of the plastic number (R2, M. Roberts), walked
+// along a Hilbert curve and on a stride each frame, as Intel's XeGTAO does. Rays sent by them are
+// spread evenly where random ones bunch, so their average settles in far fewer, and what is left
+// is fine grain, which the denoiser takes out, not blotches. `which` picks another such pair.
+fn even_pair(p: vec2<u32>, which: u32) -> vec2<f32> {
+    let n = along_curve(p) + 288u * (trace.frame & 63u);
+    return fract(vec2<f32>(0.5) + f32(n) * vec2<f32>(0.7548776662, 0.5698402909) + f32(which) * vec2<f32>(0.3819660113, 0.7236067977));
+}
+
 // Two directions at right angles to unit vector `n` (Duff and others, "Building an Orthonormal
 // Basis, Revisited").
 fn tangent(n: vec3<f32>) -> vec3<f32> {
@@ -194,19 +246,19 @@ fn bitangent(n: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(b, s + n.y * n.y * a, -n.y);
 }
 
-// A direction about `n`, more of them the nearer they are to it (as diffuse light falls).
-fn cosine_dir(n: vec3<f32>) -> vec3<f32> {
-    let u = rand();
-    let v = rand();
-    let r = sqrt(u);
-    let phi = 6.2831853 * v;
-    return normalize(tangent(n) * (r * cos(phi)) + bitangent(n) * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u)));
+// A direction about `n`, more of them the nearer they are to it (as diffuse light falls), picked
+// by two numbers.
+fn cosine_dir(n: vec3<f32>, by: vec2<f32>) -> vec3<f32> {
+    let r = sqrt(by.x);
+    let phi = 6.2831853 * by.y;
+    return normalize(tangent(n) * (r * cos(phi)) + bitangent(n) * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - by.x)));
 }
 
-// A direction within `angle` radians of `d` (a light's width, which softens its shadows).
-fn cone_dir(d: vec3<f32>, angle: f32) -> vec3<f32> {
-    let r = angle * sqrt(rand());
-    let phi = 6.2831853 * rand();
+// A direction within `angle` radians of `d` (a light's width, which softens its shadows), picked
+// by two numbers.
+fn cone_dir(d: vec3<f32>, angle: f32, by: vec2<f32>) -> vec3<f32> {
+    let r = angle * sqrt(by.x);
+    let phi = 6.2831853 * by.y;
     return normalize(d + (tangent(d) * cos(phi) + bitangent(d) * sin(phi)) * r);
 }
 
@@ -980,6 +1032,9 @@ struct Direct {
     open: vec3<f32>,
 }
 
+// What picks the point of each light its shadow ray goes to (`cone_dir`).
+var<private> light_point: vec2<f32>;
+
 // Whether `direct_light` takes only the lights that light from afar (no fall-off with distance
 // or angle): see `scene_light`.
 var<private> far_lights_only: bool = false;
@@ -1044,7 +1099,7 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
         }
         let color = to_linear(rgba(word(b + 3u)).rgb) * trace.light_gain;
         out.open += color * f;
-        let dir = cone_dir(to_light / dist, 0.02);
+        let dir = cone_dir(to_light / dist, 0.02, fract(light_point + f32(i) * vec2<f32>(0.3819660113, 0.7236067977)));
         // (What is near the light does not shade it: see `LIGHT_RADIUS`. A thin surface, seen
         // through, lets the light behind it through, and is not shaded by others: a column of
         // smoke shaded itself grey, where the game draws it white.)
@@ -1087,7 +1142,7 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
 }
 
 // The light of the scene's main lights (`trace.light_record`'s) on surface `s` of record `r`,
-// which the game does not light, and their ambient light (in `.open`'s place, see `cs_trace`).
+// which the game does not light, and their ambient light (in `.open`'s place, see `cs_bounce`).
 // Only those that light from afar: a light that falls off is an object's own (a Luma's glow,
 // Mario's lamp in a dark level), which the game's levels were never lit by; it would cast its
 // object's shadow on them, as Mario's of a Luma's yellow light, a blue streak on Sky Station.
@@ -1098,7 +1153,7 @@ const MOST_RATIO: f32 = 1.2;
 
 // How a surface is lit, as parts of its light in the open (the game's lights with nothing in the
 // way, and its ambient light): `.direct`, the part of the lights that reaches it; `.around`, the
-// ambient light's part, which stands for the light from around (see `cs_trace`). `.open` is that
+// ambient light's part, which stands for the light from around (see `cs_bounce`). `.open` is that
 // light in the open, `.ambient` the ambient light. A surface the game does not light is lit by
 // the scene's main lights (see `scene_light`); one that is lit by nothing, not even an ambient
 // light, has all of its look from around.
@@ -1146,13 +1201,13 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
 }
 
 // How a path's light from around, and how far from the open light its first surface is lit, set
-// the chance it goes on past that surface (see `cs_trace`): one that carries half of it, from a
+// the chance it goes on past that surface (see `cs_bounce`): one that carries half of it, from a
 // surface lit a quarter less (or more) than in the open, always does; one has a quarter of that
 // chance at least.
 const ROULETTE: f32 = 8.0;
 const ROULETTE_LEAST: f32 = 0.25;
 
-// Of a surface the game does not light, the colour past which it glows (see `cs_trace`), if its
+// Of a surface the game does not light, the colour past which it glows (see `cs_bounce`), if its
 // light in the open is less: three quarters of white.
 const GLOW_FROM: f32 = 0.75;
 
@@ -1230,23 +1285,38 @@ fn cs_sky(@builtin(global_invocation_id) id: vec3<u32>) {
 // Each pixel's light.
 // ---------------------------------------------------------------------------------------------
 
+// The way through the centre of pixel `p`, as the raster pass sees it: through the viewport and the
+// projection back from Vulkan's framebuffer (y down) to the game's eye space, less this picture's
+// shift.
+fn camera_ray(p: vec2<u32>) -> vec3<f32> {
+    let ndc = (vec2<f32>(p) + 0.5 - vec2<f32>(trace.view_x, trace.view_y)) / vec2<f32>(trace.view_w, trace.view_h) * 2.0 - 1.0
+        - vec2<f32>(trace.jitter_x, trace.jitter_y);
+    return normalize(vec3<f32>((ndc.x + trace.p1) / trace.p0, (-ndc.y + trace.p3) / trace.p2, -1.0));
+}
+
+// What each pixel shows, and how much of the game's lights reaches it, as a part of its light in
+// the open (see `Shares`). The picture is the surface's colour as the console lights it times that
+// part and the light from around's (`cs_bounce`; see `traced_light` in uber.wgsl): in the open its
+// look is the game's, and shadows, what stands close and the surfaces around change it. (Lit as
+// the light traced, the game's objects came out darker or brighter than the game draws them: its
+// lights and ambient colours are made for the console's way of lighting.)
+//
+// This is done for every pixel of every picture, and apart from the light from around: all but
+// the soft edges of shadows is free of noise, so the denoiser need not gather it over the frames
+// before, and a shadow is where the thing that casts it is, now. (Gathered with the light from
+// around, over 32 frames, shadows came in late and trailed behind what moved.)
 @compute @workgroup_size(8, 8)
-fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= trace.width || id.y >= trace.height) {
         return;
     }
-    seed = pcg(id.x + pcg(id.y + pcg(trace.frame)));
-    // The ray through the pixel's centre, as the raster pass sees it: through the viewport and
-    // the projection back from Vulkan's framebuffer (y down) to the game's eye space, less this
-    // picture's shift.
-    let ndc = (vec2<f32>(id.xy) + 0.5 - vec2<f32>(trace.view_x, trace.view_y)) / vec2<f32>(trace.view_w, trace.view_h) * 2.0 - 1.0
-        - vec2<f32>(trace.jitter_x, trace.jitter_y);
-    let dir = normalize(vec3<f32>((ndc.x + trace.p1) / trace.p0, (-ndc.y + trace.p3) / trace.p2, -1.0));
+    let dir = camera_ray(id.xy);
     let debug = trace.flags & 15u;
     // (What to leave out, to time it: the layer seen through, the glows, what is seen through
     // in shadow rays. See `trace::Options::debug`.)
     let skip = trace.flags >> 8u;
     shadow_mask = select(MASK_SCENE, MASK_SOLIDS, (skip & 4u) != 0u);
+    light_point = even_pair(id.xy, 1u);
 
     let hit = shoot(vec3<f32>(0.0), dir, 1e30, select(RAY_FLAG_CULL_BACK_FACING, RAY_FLAG_NONE, debug == 2u) | select(0u, 1u, (skip & 8192u) != 0u), MASK_SOLID | MASK_CUT, 0.0);
     let guides = (trace.flags & 32u) != 0u;
@@ -1256,9 +1326,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         layer = see_through_light(dir, select(1e30, hit.t, hit.found));
     }
     textureStore(out_see_through, id.xy, layer);
+    let at = id.y * trace.width + id.x;
     if (!hit.found) {
-        textureStore(out_diffuse, id.xy, vec4<f32>(0.0));
-        textureStore(out_specular, id.xy, vec4<f32>(0.0));
+        met[at].record = NO_RECORD;
+        textureStore(out_direct, id.xy, vec4<f32>(0.0));
         textureStore(out_guide, id.xy, vec4<f32>(0.0));
         textureStore(out_motion, id.xy, vec4<f32>(0.0));
         if (guides) {
@@ -1269,10 +1340,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    let width = hit.t * trace.pixel_angle;
     let colored = (debug == 6u || guides) && (skip & 1024u) == 0u;
     wants_before = true;
-    let s = surface(hit.record, hit.prim, hit.bary, dir, width, colored);
+    let s = surface(hit.record, hit.prim, hit.bary, dir, hit.t * trace.pixel_angle, colored);
     wants_before = false;
     textureStore(out_guide, id.xy, vec4<f32>(s.normal, -s.position.z));
     if (guides) {
@@ -1293,34 +1363,81 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         motion = vec4<f32>(was - (vec2<f32>(id.xy) + 0.5), s.before.z, 1.0);
     }
     textureStore(out_motion, id.xy, motion);
-    let view = -dir;
 
-    // How much light reaches the surface, as a part of its light in the open (see `Shares`):
-    // the part of the game's lights that reaches it, and the light from around, which the
-    // game's ambient light stands for. The picture is the surface's colour as the console lights
-    // it times that part (see `traced_light` in uber.wgsl): in the open its look is the game's,
-    // and shadows, what stands close and the surfaces around change it. (Lit as the light
-    // traced, the game's objects came out darker or brighter than the game draws them: its
-    // lights and ambient colours are made for the console's way of lighting.)
     if ((skip & 2048u) != 0u) {
         shadow_reach = 0.0;
     }
-    let here = shares(s, view, hit.record);
-    let ambient = here.ambient;
+    let here = shares(s, -dir, hit.record);
+    let around = vec3<u32>(round(clamp(here.around, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0));
+    met[at] = Met(hit.record, hit.prim, pack2x16unorm(hit.bary), around.x | (around.y << 10u) | (around.z << 20u));
+
+    var direct = here.direct;
+    switch debug {
+        case 1u: {
+            direct = s.normal * 0.5 + 0.5;
+        }
+        case 2u: {
+            // Whether the ray tracer takes the triangles that look clockwise, as `cs_scene` gave
+            // them, for front faces: green where it does, red where not.
+            direct = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), hit.front == given);
+        }
+        case 3u: {
+            let k = pcg(hit.record);
+            direct = vec3<f32>(f32(k & 255u), f32((k >> 8u) & 255u), f32((k >> 16u) & 255u)) / 255.0;
+        }
+        case 5u, 9u: {
+            direct = vec3<f32>(0.0);
+        }
+        case 6u: {
+            direct = to_linear(s.color.rgb);
+        }
+        case 8u: {
+            // Red where a surface counts as shiny.
+            direct = select(vec3<f32>(0.0), vec3<f32>(0.25, 0.0, 0.0), s.shiny);
+        }
+        default: {}
+    }
+    textureStore(out_direct, id.xy, vec4<f32>(direct, 1.0));
+}
+
+// The light from around, the game's glows and what shiny surfaces reflect, for one pixel of each
+// `trace.rate` by `trace.rate`, at what `cs_direct` found it shows.
+//
+// The light from around: a path bouncing off diffuse surfaces. Where it leaves into the open,
+// the light is the game's ambient light (all of it: the light from around, in a closed room
+// too); a surface it meets gives that light as much as it is lit itself (as a part of its
+// own light in the open: a wall in shadow gives less) and a little of its colour, and what
+// stands close takes some of it. (Taken as light, what a surface meets came out much darker
+// than the game draws it in closed rooms and narrow places, the walls giving less than the
+// game's ambient light, which counts them already.)
+@compute @workgroup_size(8, 8)
+fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = id.xy * trace.rate + vec2<u32>(trace.phase % trace.rate, trace.phase / trace.rate);
+    if (p.x >= trace.width || p.y >= trace.height) {
+        // (Past the picture's edge, where its size is odd: none.)
+        textureStore(out_around, id.xy, vec4<f32>(0.0));
+        textureStore(out_specular, id.xy, vec4<f32>(0.0));
+        return;
+    }
+    let hit = met[p.y * trace.width + p.x];
+    if (hit.record == NO_RECORD) {
+        textureStore(out_around, id.xy, vec4<f32>(0.0));
+        textureStore(out_specular, id.xy, vec4<f32>(0.0));
+        return;
+    }
+    seed = pcg(p.x + pcg(p.y + pcg(trace.frame)));
+    let dir = camera_ray(p);
+    let debug = trace.flags & 15u;
+    let skip = trace.flags >> 8u;
+    let bary = unpack2x16unorm(hit.bary);
+    let s = surface(hit.record, hit.prim, bary, dir, 0.0, false);
+    let ambient = s.ambient;
+    let width = length(s.position) * trace.pixel_angle;
+    let around = vec3<f32>(vec3<u32>(hit.around, hit.around >> 10u, hit.around >> 20u) & vec3<u32>(1023u)) / 1023.0;
     shadow_mask = select(MASK_SOLIDS, MASK_SOLID, (skip & 16u) != 0u);
     shadow_reach = select(select(1e30, OPEN_DISTANCE, (skip & 64u) != 0u), 0.0, (skip & 128u) != 0u);
-    // (Highlights of the game's lights are the console's own, from its specular channels: only
-    // reflections are traced.)
-    var specular = vec3<f32>(0.0);
     let origin = s.lifted + s.face * ray_offset(s.position);
 
-    // The light from around: a path bouncing off diffuse surfaces. Where it leaves into the open,
-    // the light is the game's ambient light (all of it: the light from around, in a closed room
-    // too); a surface it meets gives that light as much as it is lit itself (as a part of its
-    // own light in the open: a wall in shadow gives less) and a little of its colour, and what
-    // stands close takes some of it. (Taken as light, what a surface meets came out much darker
-    // than the game draws it in closed rooms and narrow places, the walls giving less than the
-    // game's ambient light, which counts them already.)
     // The light of the game's glows near it (see `glow_light`) and of the surfaces that glow (see
     // below): a light of its own, on top of the game's, which its colour multiplies.
     var glow = vec3<f32>(0.0);
@@ -1336,8 +1453,9 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let paths = clamp(trace.paths, 1u, 4u);
     for (var path = 0u; path < paths; path++) {
         var glowing = vec3<f32>(0.0);
-        var light = here.direct;
-        var weight = here.around;
+        // (The light of the surface's own lights is `cs_direct`'s.)
+        var light = vec3<f32>(0.0);
+        var weight = around;
         var from_here = origin;
         var near = s.near;
         var n = s.normal;
@@ -1361,16 +1479,23 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             // `settled` and `keep` add up the ends taken and the chances: an end here gives
             // `settled + keep * (light + weight)`.
             if (bounce >= 1u && (skip & 256u) == 0u) {
-                let p = clamp(luminance(weight * abs(vec3<f32>(1.0) - lit_there)) * ROULETTE, ROULETTE_LEAST, 1.0);
-                if (p < 1.0) {
-                    if (rand() >= p) {
+                let chance = clamp(luminance(weight * abs(vec3<f32>(1.0) - lit_there)) * ROULETTE, ROULETTE_LEAST, 1.0);
+                if (chance < 1.0) {
+                    if (rand() >= chance) {
                         break;
                     }
-                    settled += keep * (light + weight) * (1.0 - 1.0 / p);
-                    keep /= p;
+                    settled += keep * (light + weight) * (1.0 - 1.0 / chance);
+                    keep /= chance;
                 }
             }
-            var d = cosine_dir(n);
+            // (The first bounce's way is the one that counts for most of the noise: evenly spread.)
+            var by = vec2<f32>(0.0);
+            if (bounce == 0u) {
+                by = even_pair(id.xy, 2u + path);
+            } else {
+                by = vec2<f32>(rand(), rand());
+            }
+            var d = cosine_dir(n, by);
             if (dot(d, face) <= 0.0) {
                 d = d - 2.0 * dot(d, face) * face;
             }
@@ -1389,6 +1514,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             let t = surface(h.record, h.prim, h.bary, d, spread, (skip & 512u) == 0u);
             let c = to_linear(t.color.rgb);
             weight *= tint(c);
+            light_point = vec2<f32>(rand(), rand());
             let there = shares(t, -d, h.record);
             // A surface the game does not light that is brighter than all the light that reaches it
             // (lava, a lit window) glows: what it shows past that light is its own, and lights what
@@ -1417,59 +1543,35 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     shadow_flags = RAY_FLAG_NONE;
     // (Light that is added, as reflections are: a surface the game draws dark is lit by it too.)
     if (any(glow > vec3<f32>(0.0))) {
-        var color = s.color;
-        if (!colored) {
-            color = surface(hit.record, hit.prim, hit.bary, dir, width, true).color;
-        }
-        glow *= to_linear(color.rgb);
+        glow *= to_linear(candidate_color(Hit(true, length(s.position), hit.record, hit.prim, bary, true), dir, 0.0).rgb);
     }
 
-    // A shiny surface also reflects what is around it.
+    // A shiny surface also reflects what is around it. (Highlights of the game's lights are the
+    // console's own, from its specular channels: only reflections are traced.)
+    var specular = vec3<f32>(0.0);
     if (s.shiny && (skip & 4096u) == 0u) {
         let r = reflect(dir, s.normal);
-        let d = cone_dir(r, GLOSS_ANGLE);
+        let d = cone_dir(r, GLOSS_ANGLE, even_pair(id.xy, 7u));
         if (dot(d, s.face) > 0.0) {
             let h = shoot_off(origin, d, 1e30, RAY_FLAG_NONE, MASK_SCENE, width, s.near);
-            specular += fresnel(dot(s.normal, view)) * s.shine * at_most(light_along(h, d, width + h.t * trace.pixel_angle, ambient), MOST_LIGHT);
+            light_point = vec2<f32>(rand(), rand());
+            specular += fresnel(dot(s.normal, -dir)) * s.shine * at_most(light_along(h, d, width + h.t * trace.pixel_angle, ambient), MOST_LIGHT);
         }
     }
 
     switch debug {
-        case 1u: {
-            diffuse = s.normal * 0.5 + 0.5;
+        case 1u, 2u, 3u, 4u, 6u: {
+            // (`cs_direct` shows these.)
+            diffuse = vec3<f32>(0.0);
             specular = vec3<f32>(0.0);
         }
-        case 2u: {
-            // Whether the ray tracer takes the triangles that look clockwise, as `cs_scene` gave
-            // them, for front faces: green where it does, red where not.
-            diffuse = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), hit.front == given);
-            specular = vec3<f32>(0.0);
-        }
-        case 3u: {
-            let k = pcg(hit.record);
-            diffuse = vec3<f32>(f32(k & 255u), f32((k >> 8u) & 255u), f32((k >> 16u) & 255u)) / 255.0;
-            specular = vec3<f32>(0.0);
-        }
-        case 4u: {
-            // The part of the game's lights that reaches it.
-            diffuse = here.direct;
-        }
-        case 5u: {
-            // The part of the light from around.
-            diffuse = diffuse - here.direct;
-            specular = vec3<f32>(0.0);
-        }
-        case 6u: {
-            diffuse = to_linear(s.color.rgb);
-            specular = vec3<f32>(0.0);
-        }
-        case 7u: {
-            // No reflections.
+        case 5u, 7u: {
+            // The part of the light from around alone; no reflections.
             specular = vec3<f32>(0.0);
         }
         case 8u: {
-            // The reflections alone, red where a surface counts as shiny.
-            diffuse = select(vec3<f32>(0.0), vec3<f32>(0.25, 0.0, 0.0), s.shiny);
+            // The reflections alone.
+            diffuse = vec3<f32>(0.0);
         }
         case 9u: {
             // The light of the game's glows alone.
@@ -1480,6 +1582,6 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             specular += glow;
         }
     }
-    textureStore(out_diffuse, id.xy, vec4<f32>(diffuse, 1.0));
+    textureStore(out_around, id.xy, vec4<f32>(diffuse, 1.0));
     textureStore(out_specular, id.xy, vec4<f32>(specular, 1.0));
 }

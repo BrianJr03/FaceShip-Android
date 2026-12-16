@@ -3,6 +3,7 @@
 //! [`crate::upscale::Upscale::plan`] for when).
 
 use crate::gpu::{Gpu, Image, vk_err};
+use crate::upscale::Camera;
 use ash::vk;
 
 static SHADER: &[u8] = include_bytes!("../shaders/moved.spv");
@@ -14,6 +15,8 @@ struct Params {
     shown: [f32; 2],
     drawn: [f32; 2],
     detail: f32,
+    near: f32,
+    far: f32,
     unused: f32,
 }
 
@@ -26,9 +29,13 @@ pub(crate) struct Inputs<'a> {
     /// How little to trust the pictures before (see `motion_out` in the uber shader).
     pub mask: &'a Image,
     pub last: &'a Image,
+    /// The depth of the last upscaled picture, as it was drawn.
+    pub last_depth: &'a Image,
     pub drawn: vk::Extent2D,
     /// The colour channels hold the signal times this.
     pub signal: f32,
+    /// What the depths are of.
+    pub camera: Camera,
 }
 
 pub(crate) struct MovedPass {
@@ -61,7 +68,7 @@ impl MovedPass {
     fn make(&mut self, d: &ash::Device) -> Result<(), String> {
         let fragment = vk::ShaderStageFlags::FRAGMENT;
         let binding = |n: u32, kind| vk::DescriptorSetLayoutBinding::default().binding(n).descriptor_type(kind).descriptor_count(1).stage_flags(fragment);
-        let bindings = [0, 1, 2, 3, 4, 5].map(|n| binding(n, if n == 4 { vk::DescriptorType::SAMPLER } else { vk::DescriptorType::SAMPLED_IMAGE }));
+        let bindings = [0, 1, 2, 3, 4, 5, 6].map(|n| binding(n, if n == 4 { vk::DescriptorType::SAMPLER } else { vk::DescriptorType::SAMPLED_IMAGE }));
         let pushed = vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR;
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().flags(pushed).bindings(&bindings), None) }
             .map_err(vk_err("create the moved picture's descriptor set layout"))?;
@@ -122,7 +129,7 @@ impl MovedPass {
             .store_op(vk::AttachmentStoreOp::STORE)];
         let info = vk::RenderingInfo::default().render_area(whole).layer_count(1).color_attachments(&color);
         let read = |image: &Image| [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: image.view, image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL }];
-        let images = [inputs.picture, inputs.depth, inputs.motion, inputs.last, inputs.mask].map(read);
+        let images = [inputs.picture, inputs.depth, inputs.motion, inputs.last, inputs.mask, inputs.last_depth].map(read);
         let sampler = [vk::DescriptorImageInfo { sampler: self.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
         let image = |binding: u32, n: usize| vk::WriteDescriptorSet::default().dst_binding(binding).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&images[n]);
         let writes = [
@@ -132,9 +139,10 @@ impl MovedPass {
             image(3, 3),
             vk::WriteDescriptorSet::default().dst_binding(4).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler),
             image(5, 4),
+            image(6, 5),
         ];
         let size = |e: vk::Extent2D| [e.width as f32, e.height as f32];
-        let params = Params { shown: size(target.extent), drawn: size(inputs.drawn), detail: DETAIL * inputs.signal, unused: 0.0 };
+        let params = Params { shown: size(target.extent), drawn: size(inputs.drawn), detail: DETAIL * inputs.signal, near: inputs.camera.near, far: inputs.camera.far, unused: 0.0 };
         let bytes: &[u8] = unsafe { std::slice::from_raw_parts((&params as *const Params).cast(), size_of::<Params>()) };
         unsafe {
             d.cmd_begin_rendering(cmd, &info);

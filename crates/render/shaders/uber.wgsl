@@ -1485,6 +1485,8 @@ struct Shaded {
 
 // Set for a surface lit by the path tracer (`traced_light`): the `fs_traced` entry points.
 var<private> traced: bool = false;
+// How much further from the camera the surface is a pixel on, for `traced_light`.
+var<private> traced_slope: f32 = 0.0;
 
 fn main_out(in: Varyings) -> FragOut {
     let s = shade(in);
@@ -1503,6 +1505,7 @@ fn fs_main(in: Varyings) -> FragOut {
 @fragment
 fn fs_traced(in: Varyings) -> FragOut {
     traced = true;
+    traced_slope = abs(dpdx(in.here.z)) + abs(dpdy(in.here.z));
     return main_out(in);
 }
 
@@ -1583,6 +1586,7 @@ fn fs_main_motion(in: Varyings) -> FragOutMotion {
 @fragment
 fn fs_traced_motion(in: Varyings) -> FragOutMotion {
     traced = true;
+    traced_slope = abs(dpdx(in.here.z)) + abs(dpdy(in.here.z));
     return main_motion_out(in);
 }
 
@@ -1670,6 +1674,7 @@ fn fs_cutout(inside: InsideVaryings) -> FragOutCutout {
 @fragment
 fn fs_traced_cutout(inside: InsideVaryings) -> FragOutCutout {
     traced = true;
+    traced_slope = abs(dpdx(inside.here.z)) + abs(dpdy(inside.here.z));
     return cutout_out(inside);
 }
 
@@ -2058,7 +2063,7 @@ fn to_signal(light: vec3<f32>) -> vec3<f32> {
 
 //#if !PATHTRACE
 // Path tracing: the surface's colour `a` as the console lights it, times the part of the light
-// there would be in the open that reaches it, as traced (see `cs_trace`), plus what it reflects.
+// there would be in the open that reaches it, as traced (see `cs_direct`), plus what it reflects.
 // The colour of a surface the game does not light is its light (baked into it), all of it
 // multiplied; run again with the lit channels black, the stages give what a lit surface shows
 // of itself (a glow, a constant colour added), which the light does not multiply. Light adds up
@@ -2072,14 +2077,39 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         let dark1 = select(in.color1, vec4<f32>(0.0, 0.0, 0.0, in.color1.a), lit1);
         b = tev_combine(dark0, dark1);
     }
-    let at = vec2<i32>(in.position.xy);
-    var diffuse = textureLoad(traced_diffuse, at, 0).rgb;
-    var specular = textureLoad(traced_specular, at, 0).rgb;
+    // The light traced at the pixel is that of what its centre shows; at the edge of a thing (one
+    // sample of several, or a picture moved a little since it was traced) that is another, or the
+    // sky, with no light at all: its edge came out with specks and dark or bright steps. So the
+    // light says how far away its surface is, and where that is not this one, the nearest to it of
+    // the pixels round it is taken; with none like it, the surface is lit as in the open.
+    var at = vec2<i32>(in.position.xy);
+    var light = textureLoad(traced_diffuse, at, 0);
+    let far = in.here.z;
+    let give = far * 0.01 + 2.0 * min(traced_slope, far * 0.1) + 0.5;
+    if ((pc.native_lod & 0x100000u) == 0u && (light.a <= 0.0 || abs(light.a - far) > give)) {
+        var best = give * 2.0;
+        let middle = at;
+        light = vec4<f32>(1.0);
+        at = vec2<i32>(-1);
+        for (var i = 0; i < 9; i++) {
+            let q = clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
+            let l = textureLoad(traced_diffuse, q, 0);
+            if (l.a > 0.0 && abs(l.a - far) < best) {
+                best = abs(l.a - far);
+                light = l;
+                at = q;
+            }
+        }
+    }
+    var diffuse = light.rgb;
+    var specular = vec3<f32>(0.0);
+    if (at.x >= 0) {
+        specular = textureLoad(traced_specular, at, 0).rgb;
+    }
     if ((pc.native_lod & 0x100000u) != 0u) {
         // Seen through (bit 20): lit as the nearest surface seen through there, if this is it
         // (as far in front of the camera: `here.z` is w), else as in the open.
         let layer = textureLoad(traced_see_through, at, 0);
-        let far = in.here.z;
         diffuse = select(vec3<f32>(1.0), layer.rgb, layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5);
         specular = vec3<f32>(0.0);
     }

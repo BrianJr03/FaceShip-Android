@@ -180,6 +180,21 @@ impl Pool {
         queue.jobs.len() < before
     }
 
+    /// The threads take their turn with the drawing thread's (`on`: it waits for what one of them
+    /// is making), or step back behind it again. (A step below everything else, on a PC busy with
+    /// other work, a thread got no processor for a minute at a time, and the game stood still for
+    /// as long, waiting for its one pipeline.)
+    pub fn hurry(&self, on: bool) {
+        #[cfg(windows)]
+        for thread in &self.threads {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL};
+            unsafe { SetThreadPriority(thread.as_raw_handle(), if on { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL }) };
+        }
+        #[cfg(not(windows))]
+        let _ = on;
+    }
+
     /// Drops the jobs not yet started and waits for those under way.
     pub fn stop(&mut self) {
         {

@@ -811,6 +811,29 @@ fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> Ve
     shadows
 }
 
+/// Which lights from afar (with no fall-off with distance or angle: see `light_from_afar` in
+/// pathtrace.wgsl) light a draw's first colour channel that has lights: a number the same for the
+/// same lights, by their colours and, roughly, where they stand.
+fn far_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u64 {
+    let channel = [0x0E, 0x0F].into_iter().filter_map(|at| xf_word(blocks, consts, blended, at)).find(|c| c & 2 != 0 && (c >> 2 & 15 | c >> 11 & 15) != 0);
+    let Some(c) = channel else { return 0 };
+    let mut key = 0xCBF2_9CE4_8422_2325u64;
+    for i in (0..8).filter(|i| (c >> 2 & 15 | (c >> 11 & 15) << 4) & 1 << i != 0) {
+        let at = |k: u32| word_at(consts, blended, blocks.lights + i * 16 + k).unwrap_or(0);
+        let f = |k: u32| f32::from_bits(at(k));
+        if c >> 9 & 3 == 3 && [5, 6, 8, 9].into_iter().any(|k| f(k) != 0.0) {
+            continue;
+        }
+        let length = (f(10) * f(10) + f(11) * f(11) + f(12) * f(12)).sqrt().max(1e-6);
+        // (An eighth of the way round a direction's cube, and the colour to a sixteenth.)
+        let towards = [10, 11, 12].map(|k| ((f(k) / length * 4.0).round() as i32 + 8) as u64);
+        for part in [u64::from(i), u64::from(at(3) >> 8 & 0xF0_F0F0), towards[0], towards[1], towards[2]] {
+            key = (key ^ part).wrapping_mul(0x100_0000_01B3);
+        }
+    }
+    key
+}
+
 /// Whether an alpha test (its register, BP 0xF3) can drop a pixel: any but one that always
 /// passes.
 fn alpha_test_drops(test: u32) -> bool {
@@ -1398,6 +1421,8 @@ pub struct Renderer {
     tracer: Option<trace::Tracer>,
     trace_broken: bool,
     traced_views: Option<trace::LightViews>,
+    /// Which lights were the traced scene's main ones in the picture before (see [`far_lights`]).
+    main_lights: Option<u64>,
     /// This frame's light was traced for DLSS Ray Reconstruction to denoise: the upscaler is
     /// given the tracer's guides.
     traced_for_reconstruction: bool,
@@ -2431,6 +2456,7 @@ impl Renderer {
             tracer: None,
             trace_broken: false,
             traced_views: None,
+            main_lights: None,
             traced_for_reconstruction: false,
             generation_paused: false,
             metadata_due: None,
@@ -3026,10 +3052,16 @@ impl Renderer {
     /// Waits for a pipeline the background threads are to make. `None` if they cannot.
     fn wait_for(&mut self, key: PipelineKey) -> Option<vk::Pipeline> {
         self.turn_to(Stage::PipelineWait);
+        let hurry = |r: &Self, on| r.compiler.iter().for_each(|c| c.hurry(on));
+        hurry(self, true);
         while !self.pipelines.contains_key(&key) && !self.failed.contains(&key) {
-            let done = self.compiler.as_ref().and_then(|c| c.done.recv().ok())?;
+            let Some(done) = self.compiler.as_ref().and_then(|c| c.done.recv().ok()) else {
+                hurry(self, false);
+                return None;
+            };
             self.finish(done);
         }
+        hurry(self, false);
         self.turn_to(Stage::Recording);
         self.pipelines.get(&key).copied()
     }
@@ -3830,7 +3862,7 @@ impl Renderer {
             match fitted {
                 Ok(()) => {
                     let signal = if self.color == Color::Hdr { 1.0 / hdr::HEADROOM } else { 1.0 };
-                    upscale.record_between(&self.gpu, cmd, drawn, &self.efb_depth, motion, src.extent, signal);
+                    upscale.record_between(&self.gpu, cmd, drawn, &self.efb_depth, motion, src.extent, signal, self.camera.unwrap_or(upscale::SOME_CAMERA));
                     return Ok(upscale.moved().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })));
                 }
                 Err(e) => eprintln!("[render] upscaler: {e}"),
@@ -3852,6 +3884,11 @@ impl Renderer {
             }
         };
         upscale.record(&self.gpu.device, cmd, drawn, &self.efb_depth, motion, &job, &mut then);
+        if src.offset == vk::Offset2D::default() {
+            let mut garbage = Vec::new();
+            upscale.keep_depth(&self.gpu, &mut self.alloc, cmd, &self.efb_depth, src.extent, &mut garbage);
+            self.frames[f].garbage.extend(garbage);
+        }
         Ok(upscale.output().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })))
     }
 
@@ -4012,7 +4049,9 @@ impl Renderer {
         let one_of_many = game && show && std::mem::take(&mut self.between_allowed);
         if game && show {
             // (Frame generation makes its pictures from what the kit is given: each goes through it.)
-            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
+            // (Nor while path tracing, whose light is gathered by the same motion, from the picture
+            // before: the kit costs little beside it.)
+            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames() && !self.tracing_wanted();
             let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
             self.upscaled_last = self.upscale.is_none();
             if let Some(upscale) = &mut self.upscale {
@@ -4273,7 +4312,7 @@ impl Renderer {
         }
         // Path tracing: the scene's light, traced before its surfaces are drawn lit by it (no scene
         // is kept while it is: see the key).
-        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref()) } else { Vec::new() };
+        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), show || dump_this) } else { Vec::new() };
         mark("traced", None);
         // Whether the render target is being drawn on (a render pass is open).
         let mut open = !again;
@@ -5914,6 +5953,7 @@ impl Renderer {
         blocks: Option<&[Blocks]>,
         blended: Option<&dyn Blend>,
         before: Option<&[Blocks]>,
+        seen: bool,
     ) -> Vec<Traced> {
         self.traced_views = None;
         self.traced_for_reconstruction = false;
@@ -5926,7 +5966,7 @@ impl Renderer {
         // Denoised by DLSS Ray Reconstruction as it upscales, where it is on and can, else by the
         // game's own denoiser.
         let reconstruct = self.settings.path_tracing.ray_reconstruction && self.upscale.as_ref().is_some_and(upscale::Upscale::denoises);
-        let traced = self.trace_scene(cmd, f, frame, blocks, blended, before, reconstruct);
+        let traced = self.trace_scene(cmd, f, frame, blocks, blended, before, seen, reconstruct);
         if reconstruct && !self.traced_for_reconstruction && !self.trace_broken {
             // Not traced: it goes on with guides that change nothing.
             let extent = self.efb_extent();
@@ -5954,6 +5994,7 @@ impl Renderer {
         blocks: Option<&[Blocks]>,
         blended: Option<&dyn Blend>,
         before: Option<&[Blocks]>,
+        seen: bool,
         reconstruct: bool,
     ) -> Vec<Traced> {
         if self.tracer.is_none() {
@@ -5980,9 +6021,10 @@ impl Renderer {
             Ok(Some((scene, traced))) => {
                 // Development aids, read once: `SB4_PT_DEBUG` (what to show instead of the light),
                 // `SB4_PT_FLIP=0`, `SB4_PT_LIGHT` and `SB4_PT_SKY` (gains), `SB4_PT_DENOISE=0`,
-                // `SB4_PT_PATHS` (paths a pixel, 1 to 4).
-                static AIDS: std::sync::OnceLock<(u32, bool, f32, f32, bool, u32)> = std::sync::OnceLock::new();
-                let &(debug, flip, light_gain, sky_gain, denoise, paths) = AIDS.get_or_init(|| {
+                // `SB4_PT_PATHS` (paths a pixel, 1 to 4), `SB4_PT_RATE=1` (the light from around
+                // traced for every pixel, not one in four).
+                static AIDS: std::sync::OnceLock<(u32, bool, f32, f32, bool, u32, u32)> = std::sync::OnceLock::new();
+                let &(debug, flip, light_gain, sky_gain, denoise, paths, rate) = AIDS.get_or_init(|| {
                     let var = |name: &str| std::env::var(name).ok();
                     (
                         var("SB4_PT_DEBUG").and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -5992,20 +6034,32 @@ impl Renderer {
                         env_f32("SB4_PT_SKY", 0.0),
                         var("SB4_PT_DENOISE").is_none_or(|v| v != "0"),
                         var("SB4_PT_PATHS").and_then(|v| v.parse().ok()).unwrap_or(1),
+                        var("SB4_PT_RATE").and_then(|v| v.parse().ok()).unwrap_or(2).clamp(1, 2),
                     )
                 });
+                let denoise = denoise && !reconstruct;
                 let options = trace::Options {
                     bounces: u32::from(self.settings.path_tracing.bounces.clamp(1, 4)),
                     paths,
+                    // (The game's denoiser fills in the light from around between the pixels traced.)
+                    rate: if denoise { rate } else { 1 },
                     debug,
                     flip,
                     light_gain,
                     sky_gain,
-                    denoise: denoise && !reconstruct,
+                    denoise,
                     guides: reconstruct,
                 };
                 let extent = self.efb_extent();
                 let Some(tracer) = self.tracer.as_mut() else { return Vec::new() };
+                // A picture drawn for its copies alone, which the next one shown may read (the
+                // game's frame, where the pictures between two are shown), is lit by the last light
+                // traced: another of its own cost as much as one shown, and the light gathered over
+                // the pictures shown started over after each (it is not one of them).
+                if !seen && !reconstruct && tracer.extent() == Some(extent) && let Some(views) = tracer.light_views() {
+                    self.traced_views = Some(views);
+                    return traced;
+                }
                 match tracer.record(&self.gpu, &mut self.alloc, cmd, f, &scene, extent, options) {
                     Ok(()) => {
                         self.trace_cut = false;
@@ -6262,11 +6316,28 @@ impl Renderer {
             r.first_made = made;
             made += r.corners * r.made_words;
         }
-        // The scene's main lights: those of its largest surface the game lights.
-        let light_record = (0..counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED])
-            .filter(|&r| records[r as usize].flags & trace::LIT != 0)
-            .max_by_key(|&r| records[r as usize].corners)
-            .unwrap_or(trace::NO_RECORD);
+        // The scene's main lights: those that light the most of it, of the surfaces the game
+        // lights; the same as in the picture before as long as they light a fair part of it. (The
+        // largest surface's were taken, whichever that was: as one thing went out of sight and
+        // another came in, every shadow on the level turned at once, and back.)
+        let mut lights: Vec<(u64, u64, u32, u32)> = Vec::new();
+        for r in (0..counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED]).filter(|&r| records[r as usize].flags & trace::LIT != 0) {
+            let (key, corners) = (far_lights(&records[r as usize].blocks, consts, blended), records[r as usize].corners);
+            match lights.iter_mut().find(|l| l.0 == key) {
+                Some(l) => {
+                    l.1 += u64::from(corners);
+                    if corners > l.3 {
+                        (l.2, l.3) = (r, corners);
+                    }
+                }
+                None => lights.push((key, u64::from(corners), r, corners)),
+            }
+        }
+        let most = lights.iter().max_by_key(|l| l.1).copied();
+        let same = lights.iter().find(|l| Some(l.0) == self.main_lights && most.is_some_and(|m| l.1 * 4 >= m.1)).copied();
+        let main_light = same.or(most);
+        self.main_lights = main_light.map(|l| l.0);
+        let light_record = main_light.map_or(trace::NO_RECORD, |l| l.2);
         // With no lights to relight them by, the surfaces the game does not light are drawn as
         // they are (they still cast shadows and pass light on).
         if light_record == trace::NO_RECORD {
