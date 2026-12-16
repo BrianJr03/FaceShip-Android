@@ -2120,8 +2120,21 @@ impl Renderer {
             }
             _ => None,
         };
+        sb4_perf::milestone("upscaler kit loaded");
         let gpu = Gpu::new(hwnd, hinstance, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
+        sb4_perf::milestone("Vulkan device made");
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
+        // FSR's upscaler takes over a second to make, as long as the rest of the renderer and the
+        // game's own start together: it is made meanwhile, for the sizes the first picture has.
+        let warming = backend.as_ref().filter(|_| gpu.independent_blend).and_then(|backend| {
+            let picture = letterbox(size.0, size.1, settings.aspect);
+            let picture = ((picture.2 - picture.0) as u32, (picture.3 - picture.1) as u32);
+            let internal = internal_scale(&settings, picture.1, Some(settings.upscale_quality.ratio().max(1.0)));
+            let scale = efb_scale(picture.0, picture.1, internal, true, gpu.limits.max_image_dimension2_d);
+            let drawn = vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).round() as u32, height: (PICTURE_LINES as f32 * scale[1]).round() as u32 };
+            let shown = vk::Extent2D { width: picture.0, height: picture.1 };
+            backend.warm_up(&gpu, vk::Extent2D { width: drawn.width.min(shown.width), height: drawn.height.min(shown.height) }, shown, validation)
+        });
         if framegen.is_some() && (gpu.fg_queues.is_none() || backend.is_none() || !gpu.independent_blend) {
             framegen = None;
         }
@@ -2175,6 +2188,7 @@ impl Renderer {
         if let Some(swapchain) = &swapchain {
             gpu.set_hdr_metadata(swapchain, &settings.tone);
         }
+        sb4_perf::milestone("swapchain made");
 
         let pool_info = vk::CommandPoolCreateInfo::default()
             .queue_family_index(gpu.queue_family)
@@ -2225,7 +2239,11 @@ impl Renderer {
 
         // An upscaler is the anti-aliasing while it is on, and sets the internal resolution.
         let (upscale, unused_kit) = match backend {
-            Some(backend) if gpu.independent_blend => (Some(Upscale::new(backend, settings.upscale_quality.ratio(), validation)), None),
+            Some(backend) if gpu.independent_blend => {
+                let mut upscale = Upscale::new(backend, settings.upscale_quality.ratio(), validation);
+                upscale.warming = warming;
+                (Some(upscale), None)
+            }
             Some(backend) => {
                 eprintln!("[render] {} cannot blend motion vectors beside the picture (no independentBlend): drawn without an upscaler", gpu.device_name);
                 (None, Some(backend))
@@ -2324,6 +2342,7 @@ impl Renderer {
                 .map_err(vk_err("create pipeline cache"))
         };
         let cache = new_cache()?;
+        sb4_perf::milestone("pipelines.bin read");
         let spec = match std::env::var("SB4_PIPELINES").as_deref() {
             Ok("wait") => SpecMode::Wait,
             Ok("generic") => SpecMode::Generic,
@@ -2366,6 +2385,7 @@ impl Renderer {
             Self::record_ready_efb(&d, cmd, &efb_color, &efb_depth);
         })?;
 
+        sb4_perf::milestone("renderer set up");
         eprintln!(
             "[render] Vulkan on {}, picture {:.3}:1, internal resolution {}x{}, {}x MSAA, presenting {:?}",
             gpu.device_name,
@@ -6823,9 +6843,16 @@ impl Renderer {
     }
 }
 
-impl Drop for Renderer {
-    fn drop(&mut self) {
+impl Renderer {
+    /// What must be done before the program ends, whether or not the renderer's objects are given
+    /// back one by one: the compiling threads stopped, the pipeline cache written (it takes the
+    /// next start less time), frame generation's presents done, the graphics card idle, and the
+    /// frame log written.
+    pub fn settle_for_exit(&mut self) {
         let d = self.gpu.device.clone();
+        if let Some(upscale) = &mut self.upscale {
+            upscale.let_go_of_warming();
+        }
         if let Some(mut compiler) = self.compiler.take() {
             compiler.stop();
             while let Ok(done) = compiler.done.try_recv() {
@@ -6837,12 +6864,15 @@ impl Drop for Renderer {
         {
             eprintln!("[render] could not put the pipeline caches together: {e}");
         }
+        sb4_perf::closing("compiling threads stopped");
         save_pipeline_cache(&d, self.cache, self.cache_path.as_deref(), self.cache_read);
+        sb4_perf::closing("pipelines.bin written");
         // Frame generation's presents done first (FSR's threads present on queues of their own).
         if let Some(framegen) = &mut self.framegen {
             framegen.release(&self.gpu, self.swapchain.as_ref());
         }
         let _ = self.gpu.wait_idle();
+        sb4_perf::closing("the graphics card is idle");
         for f in 0..FRAMES_IN_FLIGHT {
             self.read_gpu_time(f);
         }
@@ -6852,6 +6882,20 @@ impl Drop for Renderer {
                 Err(e) => eprintln!("[render] could not write the frame log: {e}"),
             }
         }
+    }
+
+    /// The program ends right after [`Renderer::settle_for_exit`], and may leave the rest to the
+    /// system: not where a kit has to be shut down in order (Streamline's frame generation and
+    /// upscaler) or the renderer lives on in a headset.
+    pub fn can_leave_to_exit(&self) -> bool {
+        self.streamline.is_none() && self.unused_kit.is_none() && !matches!(self.upscale.as_ref().map(|u| &u.backend), Some(upscale::Backend::Dlss(_)))
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.settle_for_exit();
+        let d = self.gpu.device.clone();
         unsafe {
             for (_, p) in self.pipelines.drain() {
                 d.destroy_pipeline(p, None);
@@ -6940,6 +6984,7 @@ impl Drop for Renderer {
             d.destroy_command_pool(self.pool, None);
         }
         self.alloc.destroy(&d);
+        sb4_perf::closing("the renderer's objects are destroyed");
     }
 }
 

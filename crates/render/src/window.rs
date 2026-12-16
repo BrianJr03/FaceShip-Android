@@ -612,6 +612,7 @@ impl Menu {
                 // As closing the window does, once this is done: the window is in use here.
                 // To restart, the game is then started again (see `shutdown`).
                 Effect::Quit | Effect::Restart => {
+                    sb4_perf::closing("Quit or Restart chosen");
                     self.leaving = true;
                     RESTART.with(|r| r.set(effect == Effect::Restart));
                     if let Some((window, _)) = WINDOW.get() {
@@ -673,7 +674,13 @@ impl Menu {
             // Read only where something is bound: the gamepads are not asked for nothing.
             (bound && fast_forward_held(input, &sb4_input::held(), pad_held)) || self.vr_fast_forward
         };
-        let speed = if held { self.settings.play.fast_forward_speed.max(1) } else { 1 };
+        let speed = if held {
+            self.settings.play.fast_forward_speed.max(1)
+        } else if crate::booting() {
+            crate::BOOT_SPEED
+        } else {
+            1
+        };
         if speed != self.speed {
             self.speed = speed;
             sb4_runtime::clock::set_speed(speed * sb4_runtime::clock::NORMAL_SPEED);
@@ -1152,19 +1159,50 @@ fn shutdown(code: i32) -> ! {
         }
         std::process::exit(code);
     }
+    sb4_perf::closing("the window is closing");
     sb4_input::stop_rumble();
     placement::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));
     let restart = RESTART.with(|r| r.get());
-    // With it goes the end the game sends its frames to, so the game does not wait for a frame
-    // to be taken while it finishes what must not be cut off. (Where drawing failed, the app is
-    // in use further up and stays.)
-    drop(app);
     let host = HOST.get();
-    if let Some(host) = host {
-        host.before_exit();
+    let mut fast = false;
+    match app {
+        // The program ends here, so the renderer's thousands of objects are not given back one by
+        // one (which took more of a second where a level's textures are in the card): what must be
+        // done is (see `Renderer::settle_for_exit`), beside the wait for a save the game is
+        // writing, and the system takes the rest with the process.
+        Some(mut app) if app.vr.is_none() && app.renderer.can_leave_to_exit() => {
+            // The end the game sends its frames to goes, so the game does not wait for a frame to
+            // be taken while it finishes what must not be cut off.
+            app.frames = sync_channel(1).1;
+            let saving = host.cloned().map(|host| std::thread::spawn(move || host.before_exit()));
+            app.renderer.settle_for_exit();
+            if let Some(saving) = saving {
+                let _ = saving.join();
+            }
+            std::mem::forget(app);
+            fast = true;
+        }
+        app => {
+            // With it goes the end the game sends its frames to, so the game does not wait for a
+            // frame to be taken while it finishes what must not be cut off. (Where drawing
+            // failed, the app is in use further up and stays.)
+            drop(app);
+            sb4_perf::closing("the renderer is let go");
+            if let Some(host) = host {
+                host.before_exit();
+            }
+        }
     }
-    std::process::exit(host.filter(|_| restart).map_or(code, |host| host.restart()));
+    sb4_perf::closing("the save is whole on disk");
+    let code = host.filter(|_| restart).map_or(code, |host| host.restart());
+    if fast {
+        // Everything is on disk, so the libraries are not told that the program ends (the graphics
+        // driver's took a tenth of a second): the process is over at once.
+        // SAFETY: the process ends; nothing runs after it.
+        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), code as u32) };
+    }
+    std::process::exit(code);
 }
 
 pub struct Display {
@@ -2423,6 +2461,12 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
             settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
         }
         let mut aspect = settings.aspect;
+        // The game starts now, beside the renderer's making, where nothing about the picture
+        // can change any more (a headset's has its own shape: the program starts the game then).
+        if let (Some(early), None) = (&options.early_start, &options.vr) {
+            sb4_input::picture_shape(aspect as f32);
+            (early.0)(aspect);
+        }
         let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
         let pace = Pace::new(
             // Dumped frames are the game's own, unless asked to be blended.

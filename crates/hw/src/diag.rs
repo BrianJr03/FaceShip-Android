@@ -4,6 +4,8 @@ use sb4_runtime::{Cpu, Mem};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub use sb4_perf::milestone;
+
 /// 0 = quiet, 1 = notable events, 2 = every hardware register and service call.
 pub static VERBOSITY: AtomicU32 = AtomicU32::new(1);
 
