@@ -1192,11 +1192,11 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
             main_light = dir;
         }
         if ((!afar || i == key) && end > start) {
-            let roofed = select(0.0, openness.roofed, i == key);
-            nearest = roofed > 0.02;
+            nearest = i == key;
             through = light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
             if (nearest && blocked && all(through <= vec3<f32>(0.0))) {
-                through = vec3<f32>(roofed * smoothstep(0.35 * ROOF, ROOF, blocked_t));
+                let round = ROUND_FAR * smoothstep(ROUND_FROM, ROUND_TO, blocked_t);
+                through = vec3<f32>(max(openness.roofed * smoothstep(0.35 * ROOF, ROOF, blocked_t), round));
             }
             nearest = false;
         }
@@ -1212,6 +1212,12 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
 // lights its closed places as if they had no roof, from above: shaded by it, the floor of a cave
 // was as dark as the shade all over, with no shadow of anything in it to be seen.)
 const ROOF: f32 = 1400.0;
+// And out of doors, what is far off shades somewhat less than what is near: up to this much of the
+// light comes round it, from the one distance to the other. (A wall all of which lay in the shadow
+// of something out of sight was as dark as the shade under a ledge.)
+const ROUND_FAR: f32 = 0.5;
+const ROUND_FROM: f32 = 1000.0;
+const ROUND_TO: f32 = 4000.0;
 
 // Towards the main light from the last surface lit, if it is turned to it (else 0).
 var<private> main_light: vec3<f32>;
@@ -1234,7 +1240,7 @@ const LEAST_AROUND: f32 = 0.4;
 const LEAST_AROUND_INSIDE: f32 = 0.75;
 
 fn least_around() -> vec3<f32> {
-    return vec3<f32>(mix(LEAST_AROUND_INSIDE, LEAST_AROUND, smoothstep(0.1, 0.5, openness.open)));
+    return vec3<f32>(mix(LEAST_AROUND_INSIDE, LEAST_AROUND, smoothstep(0.2, 0.75, openness.open)));
 }
 
 // How a surface is lit, as parts of its light in the open (the game's lights with nothing in the

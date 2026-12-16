@@ -998,6 +998,23 @@ With no volume before the cut nothing of it is seen, and it is not in the traced
 Mystery's hidden floor (a Bulb Berry's glow shows it) lies just over its tables, and laid the shadows of
 its panels on them as thin streaks.
 
+**Shade, when much of what is seen lies in it.** The shade's least light goes from `LEAST_AROUND` to
+`LEAST_AROUND_INSIDE` as the part of the picture the game's lights reach goes from three quarters to a
+fifth (`openness.open`; it was from a half to a tenth), and out of doors up to half of the main light
+comes round what stands far off (from 1000 to 4000 units, `ROUND_FAR`): the main light's ray finds the
+nearest thing in its way and not any, which took no more time that could be measured. Chaos Gravity's
+rooms and Flower Highland's cliffs were the darkest against the game's own picture.
+
+**What it comes to** (RX 7900 XT, the player's settings: 3424x1346 in a window, FSR Quality, path
+tracing with four bounces, HDR10, a 175 Hz screen; nothing else on the card; two runs each in the hub,
+one in Yoshi Star): main 6750e67 showed 60.0 pictures a second, 8.55 ms of the card each, as pictures
+between the game's own were off. This shows 175.1, the screen's rate, the game at 60: a traced picture
+takes about 7.9 ms (the 90th of a hundred), one made between them 1.0, and from one picture shown to
+the next it is 5.7 ms in the middle and 7.1 at the 99th. With FSR's frame generation on, each picture is
+traced and the screen gets 120 a second, so it is better left off on such a card. What is left in a
+traced picture is mostly rays: 3.0 ms for the light that comes straight and 2.0 for the light from
+around, at 2283x898.
+
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 
 Asked for: the launcher's Now playing screen, which ran at a few frames a second, smooth; the game's
