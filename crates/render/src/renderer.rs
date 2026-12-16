@@ -27,7 +27,7 @@ use crate::upscale::{self, Camera, MotionTargets, Upscale};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
@@ -803,15 +803,19 @@ fn reads_framebuffer_alpha(state: &RenderState) -> bool {
 /// colour shows to be shadows, by being [`shadow_darkening`]; the darkenings from then on. The
 /// volumes whose alpha is used otherwise are left out: the line on the ground under Yoshi's
 /// aiming arrow is drawn as runs of them, its colour added by their alpha. (What is blended by
-/// that alpha into alpha alone, between a shadow's volumes, is part of the shadow's making.)
+/// that alpha into alpha alone, between a shadow's volumes, is part of the shadow's making.) A
+/// darkening after such a line is a shadow's all the same: its volumes, drawn before the line,
+/// change nothing that is seen without it.
 fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> Vec<usize> {
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
+    let mut any = false;
     for (i, s) in draws {
         if shadow_volume(s) {
             volumes.push(i);
+            any = true;
         } else if reads_framebuffer_alpha(s) {
-            if shadow_darkening(s) && !(volumes.is_empty() && shadows.is_empty()) {
+            if shadow_darkening(s) && any {
                 shadows.append(&mut volumes);
                 shadows.push(i);
             } else if s.blend >> 3 & 1 != 0 {
@@ -6113,6 +6117,11 @@ impl Renderer {
                 }
             }
         }
+        // Development aid (`SB4_PT_LOG`): where pictures stop being traced, and are again.
+        static TRACED: AtomicBool = AtomicBool::new(false);
+        if std::env::var_os("SB4_PT_LOG").is_some() && TRACED.swap(self.traced_views.is_some(), Ordering::Relaxed) != self.traced_views.is_some() {
+            eprintln!("[trace] frame {}: {}", frame.number, if self.traced_views.is_some() { "traced from here on" } else { "not traced from here on" });
+        }
         traced
     }
 
@@ -7413,6 +7422,9 @@ mod tests {
         // The arrow's line alone: none, and no darkening with no shadow before it.
         assert_eq!(found(&yoshi[5..]), [] as [usize; 0]);
         assert_eq!(found(&yoshi[3..5]), [] as [usize; 0]);
+        // The line drawn between a shadow's volumes and the darkenings: they are not drawn.
+        let between = [&yoshi[..3], &yoshi[5..], &yoshi[3..5]].concat();
+        assert_eq!(found(&between), [219, 220]);
         // Island Fleet's: the volumes of a Luma's round shadow (tested the other way), words
         // written to alpha, its alpha multiplied by itself, then another shadow and the
         // darkenings: one shadow-making, all of it hidden but the words written.
