@@ -1,6 +1,8 @@
 //! Makes the game's Vulkan renderer for a layer that belongs to no window, and says what it got.
 //! For checking a Mac's Vulkan setup (MoltenVK) without opening the game: `cargo run -p
-//! sb4-render --example gpu_probe`.
+//! sb4-render --example gpu_probe`. It also makes the swapchain again with low latency off and on,
+//! with vsync on and off, and says each one's images, the layer's drawable count and the present
+//! the next frame waits for. Nothing is presented.
 
 #[cfg(target_os = "macos")]
 fn main() {
