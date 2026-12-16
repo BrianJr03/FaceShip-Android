@@ -400,7 +400,6 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Linear", "Linéaire", "Lineal"),
     ("Native", "Native", "Nativa"),
     ("Ultra performance", "Ultra performance", "Ultra rendimiento"),
-    ("480p, as on the console", "480p, comme sur la console", "480p, como en la consola"),
     ("Performance", "Performance", "Fluido"),
     ("Balanced", "Équilibré", "Mixto"),
     ("Ultra", "Ultra", "Ultra"),

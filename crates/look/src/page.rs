@@ -10,6 +10,7 @@ use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
 use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
 pub const TOAST_SECONDS: f64 = 3.5;
@@ -506,6 +507,16 @@ pub fn panel_content(panel: Rect, s: f32) -> Rect {
     )
 }
 
+/// How far down, in points, a page's rows are scrolled for a scripted screenshot of its lower
+/// part (the launcher's `--scroll`); zero leaves them where the keys and the wheel put them.
+/// Kept as the bits of an `f32`.
+static SHOT_SCROLL: AtomicU32 = AtomicU32::new(0);
+
+/// Holds every page's rows this far down (in points), for scripted screenshots.
+pub fn set_shot_scroll(points: f32) {
+    SHOT_SCROLL.store(points.max(0.0).to_bits(), Ordering::Relaxed);
+}
+
 /// A scrolling area inside `rect` whose rows the keys can move through: `focus` is the row the
 /// keys are on (`None` while they are elsewhere), `scroll_to` brings it into view. Returns how
 /// many rows `draw` laid out.
@@ -528,35 +539,39 @@ pub fn scrolled_rows(
     let widest = ui.ctx().data(|d| d.get_temp::<f32>(widest_key)).unwrap_or(0.0);
     let mut widest_now = 0.0;
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
-        let out = egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt(salt)
             .auto_shrink([false, false])
             // Dragging is the scroll bar's job; dragging the page itself would pull it
             // the other way.
             .drag_to_scroll(false)
             // The scroll position is shown with the game's own pieces instead.
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                let top_left = ui.cursor().min;
-                // Room at the left for the row arrow, at the right for the scroll marker.
-                let area = Rect::from_min_size(
-                    top_left + vec2(26.0 * s, 4.0 * s),
-                    vec2(ui.available_width() - 44.0 * s, 0.0),
-                );
-                let mut rows = Rows::new(area, s).with_focus(focus, nav);
-                rows.fit_width(widest * s);
-                draw(ui, &mut rows);
-                widest_now = rows.widest_label / s;
-                let used = rows.y - top_left.y + 8.0 * s;
-                ui.allocate_rect(
-                    Rect::from_min_size(top_left, vec2(area.width(), used)),
-                    Sense::hover(),
-                );
-                if let (true, Some(row)) = (scroll_to, rows.focused_rect) {
-                    ui.scroll_to_rect(row.expand(30.0 * s), None);
-                }
-                count = Some(rows.count);
-            });
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+        let shot = f32::from_bits(SHOT_SCROLL.load(Ordering::Relaxed));
+        if shot > 0.0 {
+            area = area.vertical_scroll_offset(shot * s);
+        }
+        let out = area.show(ui, |ui| {
+            let top_left = ui.cursor().min;
+            // Room at the left for the row arrow, at the right for the scroll marker.
+            let area = Rect::from_min_size(
+                top_left + vec2(26.0 * s, 4.0 * s),
+                vec2(ui.available_width() - 44.0 * s, 0.0),
+            );
+            let mut rows = Rows::new(area, s).with_focus(focus, nav);
+            rows.fit_width(widest * s);
+            draw(ui, &mut rows);
+            widest_now = rows.widest_label / s;
+            let used = rows.y - top_left.y + 8.0 * s;
+            ui.allocate_rect(
+                Rect::from_min_size(top_left, vec2(area.width(), used)),
+                Sense::hover(),
+            );
+            if let (true, Some(row)) = (scroll_to, rows.focused_rect) {
+                ui.scroll_to_rect(row.expand(30.0 * s), None);
+            }
+            count = Some(rows.count);
+        });
         widgets::scroll_marker(ui, cx, &out);
     });
     if widest_now != widest {

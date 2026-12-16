@@ -46,6 +46,8 @@ Options for scripted screenshots:
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
+  --scroll <points>              scroll the screen's rows this far down (past their end shows
+                                 nothing)
   --pointer <x>,<y>              draw the pointer at this position
   --pointer-held                 draw it closed, as while the mouse button is held
   --nand <folder>                keep the game's save in this storage folder
@@ -131,6 +133,13 @@ fn run() -> Result<(), String> {
                     .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
                 options.size = Some(
                     parsed.ok_or_else(|| format!("--size wants <width>x<height>, got `{text}`"))?,
+                );
+            }
+            "--scroll" => {
+                let text = value(&mut i, "--scroll")?;
+                let points = text.parse::<f32>().ok().filter(|p| p.is_finite() && *p >= 0.0);
+                sb4_look::page::set_shot_scroll(
+                    points.ok_or_else(|| format!("--scroll wants a number of points, got `{text}`"))?,
                 );
             }
             "--pointer" => {

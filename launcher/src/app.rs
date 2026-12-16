@@ -1150,7 +1150,7 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Opti
 /// The options of a run with a window (see `main.rs`) that take a value, and whether that
 /// value names a file or folder: a restarted launcher, started in its own folder, would
 /// otherwise look for it there.
-const VALUE_OPTIONS: [(&str, bool); 11] = [
+const VALUE_OPTIONS: [(&str, bool); 12] = [
     ("--settings", true),
     ("--screenshot", true),
     ("--nand", true),
@@ -1161,6 +1161,7 @@ const VALUE_OPTIONS: [(&str, bool); 11] = [
     ("--open-list", false),
     ("--save-list", false),
     ("--size", false),
+    ("--scroll", false),
     ("--pointer", false),
 ];
 
@@ -1289,6 +1290,23 @@ fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
 impl eframe::App for LauncherApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
+    }
+
+    /// A scripted screenshot shows the page untouched, wherever the real mouse is: its moves,
+    /// clicks and wheel are left out, and it counts as off the window.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.options.screenshot.is_some() {
+            raw_input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::MouseMoved(_)
+                )
+            });
+            raw_input.events.push(egui::Event::PointerGone);
+        }
     }
 
     /// However the launcher is closed, a change made just before is written.

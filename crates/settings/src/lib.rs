@@ -1127,7 +1127,7 @@ impl InternalResolution {
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Native",
-            Self::P480 => "480p, as on the console",
+            Self::P480 => "480p",
             Self::P720 => "720p",
             Self::P1080 => "1080p",
             Self::P1440 => "1440p",
