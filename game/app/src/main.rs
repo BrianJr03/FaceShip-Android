@@ -18,8 +18,8 @@ use sb4_hw::{GuestOs, Paths, boot};
 use sb4_runtime::{Mem, install_functions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Guest calls nest as host calls, so the guest's first thread gets a deep host stack.
@@ -109,6 +109,19 @@ impl Options {
     /// A second player is scripted (`--point2`, `--hold2`).
     fn second_player(&self) -> bool {
         !self.points2.is_empty() || !self.holds2.is_empty()
+    }
+
+    /// The run is meant to go the same, frame for frame, each time it is made (scripted, sent to a
+    /// level, traced or dumped): the game's start then runs at its own speed, whose frames are
+    /// counted by the time they take.
+    fn frames_matter(&self) -> bool {
+        self.scripted()
+            || self.stage.is_some()
+            || !self.places.is_empty()
+            || self.trace_mario.is_some()
+            || self.trace_gx.is_some()
+            || self.trace_panes.is_some()
+            || self.render.dump.is_some()
     }
 
     /// The run is scripted: only what its options say is pressed, pointed at and held counts.
@@ -1133,6 +1146,177 @@ fn fail(message: String) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Frames of the game's start before one shows anything (its black screens and loading draw 2 to
+/// 4 things): from a frame with more on, the game is out of its start and runs at its own speed.
+const BOOT_DRAWS: usize = 10;
+/// The longest start, in game frames, which runs fast whatever it draws.
+const BOOT_FRAMES: u64 = 600;
+
+/// The frames the game hands over before the renderer exists, which come to the renderer in
+/// order once it does: the game starts while the window and Vulkan are being made.
+struct Late {
+    /// The renderer's sink is there.
+    ready: AtomicBool,
+    sink: Mutex<Option<sb4_hw::gx::FrameSink>>,
+    held_for_it: Condvar,
+    /// Frames handed to the thread that passes them on and not yet passed.
+    pending: AtomicUsize,
+    /// The game's clock is held until the renderer is there (see [`Late::watch`]).
+    holding: AtomicBool,
+}
+
+impl Late {
+    /// The renderer is there: its sink takes the frames from now on.
+    fn install(&self, sink: sb4_hw::gx::FrameSink) {
+        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        self.ready.store(true, Ordering::Release);
+        self.held_for_it.notify_all();
+        if self.holding.swap(false, Ordering::AcqRel) {
+            sb4_hw::set_held(false);
+        }
+    }
+
+    /// Passes the frames kept from before the renderer was there to its sink, once it is, in
+    /// order (on a thread of its own: it may have to wait for room in the renderer's queue, and
+    /// the game, held by a frame it waits for the answer to, must not be the one waiting).
+    fn pass_on(&self, kept: std::sync::mpsc::Receiver<sb4_hw::gx::Frame>) {
+        for frame in kept {
+            let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+            while sink.is_none() {
+                sink = self.held_for_it.wait(sink).unwrap_or_else(|e| e.into_inner());
+            }
+            if let Some(send) = sink.as_mut() {
+                send(frame);
+            }
+            drop(sink);
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// The game's thread hands over a frame: to the renderer's sink where it is there and every
+    /// frame before has gone to it, else kept (see [`Late::pass_on`]).
+    fn hand_over(&self, kept: &std::sync::mpsc::Sender<sb4_hw::gx::Frame>, frame: sb4_hw::gx::Frame) {
+        if self.ready.load(Ordering::Acquire) && self.pending.load(Ordering::Acquire) == 0 {
+            if let Some(send) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                send(frame);
+            }
+        } else {
+            self.pending.fetch_add(1, Ordering::AcqRel);
+            let _ = kept.send(frame);
+        }
+    }
+
+    /// Whether the game's start is over: a frame shows something, or enough have gone. It runs at
+    /// its own speed again from there, and where the renderer is not there yet the title that
+    /// follows waits for it (held still), so that its first moments are not seen skipped.
+    fn start_over(&self, frame: &sb4_hw::gx::Frame) -> bool {
+        let draws = frame.commands.iter().filter(|c| matches!(c, sb4_hw::gx::Command::Draw(_))).count();
+        if draws < BOOT_DRAWS && frame.picture < BOOT_FRAMES {
+            return false;
+        }
+        sb4_render::boot_fast(false);
+        if !self.ready.load(Ordering::Acquire) {
+            self.holding.store(true, Ordering::Release);
+            sb4_hw::set_held(true);
+            // (It may have come meanwhile, which nobody would let go of.)
+            if self.ready.load(Ordering::Acquire) && self.holding.swap(false, Ordering::AcqRel) {
+                sb4_hw::set_held(false);
+            }
+        }
+        true
+    }
+}
+
+/// What starting the game takes once the window's shape is known, done once: from the window's
+/// creation, beside the renderer's making, or after it where the shape is the headset's.
+struct Start {
+    mem: Mem,
+    entry: u32,
+    hud_at_edges: bool,
+    /// The game's files, for the pictures and texts that follow the controller in use.
+    files: PathBuf,
+    /// Not from a recording (`--replay`), which has no game to run.
+    guest: bool,
+    /// A window and a renderer take the game's frames.
+    window: bool,
+    /// Run at speed until something is drawn (not in dumped frames, which come the same each time).
+    fast_start: bool,
+    hd_pack_dir: Option<PathBuf>,
+    hd_keys: Option<Arc<std::collections::HashSet<u64>>>,
+    texture_pack: Mutex<Option<Arc<sb4_hd::community::Pack>>>,
+    texture_dump: Mutex<Option<Arc<sb4_hd::dump::Dumper>>>,
+    trace_gx: Option<std::ops::RangeInclusive<u64>>,
+    shown: Arc<AtomicU64>,
+    late: Arc<Late>,
+    once: std::sync::Once,
+    guest_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Start {
+    fn run(self: &Arc<Self>, aspect: f64) {
+        self.once.call_once(|| self.begin(aspect));
+    }
+
+    fn begin(self: &Arc<Self>, aspect: f64) {
+        sb4_hw::diag::milestone("window shape known");
+        if self.window {
+            // The game's button pictures become those of the controller in use, and the text that
+            // speaks of the Wii Remote, that of the controller.
+            if self.guest {
+                sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(self.files.clone(), self.hd_pack_dir.clone())));
+                messages::start(self.files.clone());
+            }
+            if let Some(keys) = &self.hd_keys {
+                sb4_hw::set_hd_pack(Some(keys.clone()));
+            }
+            sb4_hw::set_community_pack(self.texture_pack.lock().unwrap_or_else(|e| e.into_inner()).take());
+            sb4_hw::set_texture_dump(self.texture_dump.lock().unwrap_or_else(|e| e.into_inner()).take());
+            // The frames go to the renderer once it is made, and meanwhile are kept in order.
+            let (early, kept) = std::sync::mpsc::channel::<sb4_hw::gx::Frame>();
+            let late = self.late.clone();
+            std::thread::Builder::new().name("early-frames".into()).spawn(move || late.pass_on(kept)).expect("spawn thread for the early frames");
+            let (late, shown) = (self.late.clone(), self.shown.clone());
+            let mut booting = self.fast_start && self.guest;
+            sb4_hw::set_frame_sink(Box::new(move |mut frame| {
+                shown.store(frame.picture, Ordering::Relaxed);
+                frame.due = sb4_hw::next_field();
+                if booting && late.start_over(&frame) {
+                    booting = false;
+                }
+                late.hand_over(&early, frame);
+            }));
+            // (`SB4_FIELD_GATE=off`: development aid, the frames waited for as they are handed
+            // over instead; `=2`, the field held only while two wait, as it was.)
+            if std::env::var_os("SB4_FIELD_GATE").is_none_or(|v| v != "off") {
+                sb4_hw::set_field_gate(sb4_render::frames_full);
+            }
+            if let Some(frames) = self.trace_gx.clone() {
+                sb4_hw::trace_frames(frames);
+            }
+        }
+        // The game reads its layout width while it starts, so this comes before it runs.
+        widescreen::configure(&self.mem, aspect, self.hud_at_edges);
+        if !self.guest {
+            return;
+        }
+        if self.window && self.fast_start {
+            sb4_render::boot_fast(true);
+        }
+        let entry = self.entry;
+        let guest = std::thread::Builder::new()
+            .name("guest-main".into())
+            .stack_size(MAIN_THREAD_STACK)
+            .spawn(move || {
+                sb4_hw::diag::milestone("game code starts");
+                sb4_hw::run_main_thread(entry);
+                eprintln!("the guest entry point returned");
+                sb4_render::exit(0);
+            })
+            .expect("spawn guest thread");
+        *self.guest_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(guest);
+    }
+}
+
 fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
@@ -1142,6 +1326,7 @@ fn main() -> ExitCode {
         }
     };
     sb4_hw::diag::VERBOSITY.store(options.verbosity, std::sync::atomic::Ordering::Relaxed);
+    sb4_hw::diag::milestone("arguments read");
 
     // Controls and the game folder come from the launcher's settings (its default file unless
     // one is named).
@@ -1159,6 +1344,7 @@ fn main() -> ExitCode {
     // and an error the program ends itself over (the game's files are not there, the renderer
     // cannot go on). The guest's memory is added to it once it exists.
     let settings_file = options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path);
+    sb4_hw::diag::milestone("settings read");
     sb4_hw::crash::install(
         sb4_hw::crash::Config {
             dir: settings_file.with_file_name("crashes"),
@@ -1244,6 +1430,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(e.to_string()),
     };
 
+    sb4_hw::diag::milestone("game program and boot files read");
     let mem = Mem::new();
     sb4_hw::crash::attach_memory(mem);
     sb4_hw::crash::crash_on_request();
@@ -1281,10 +1468,12 @@ fn main() -> ExitCode {
         dol.entry
     );
 
+    sb4_hw::diag::milestone("console set up");
     let sound = match start_sound(&options, &settings.audio) {
         Ok(sound) => sound,
         Err(e) => return fail(e),
     };
+    sb4_hw::diag::milestone("sound opened");
 
     if let Some(seconds) = options.timeout {
         std::thread::spawn(move || {
@@ -1329,6 +1518,7 @@ fn main() -> ExitCode {
         None => {}
     }
 
+    sb4_hw::diag::milestone("HD texture pack listed");
     // The player's own texture pack (in the Dolphin emulator's format), when the settings name
     // one: its pictures come before the HD pack's copies.
     let mut texture_pack_files = None;
@@ -1367,6 +1557,33 @@ fn main() -> ExitCode {
         }
     };
 
+    sb4_hw::diag::milestone("texture packs read");
+    // What starting the game takes, once the window's shape is known (see `Start`).
+    let hud_at_edges = settings.display.hud == sb4_settings::HudPlacement::Edges;
+    let start = Arc::new(Start {
+        mem,
+        entry: dol.entry,
+        hud_at_edges,
+        files: disc.join("files"),
+        guest: options.replay.is_none(),
+        window: !options.headless,
+        fast_start: !options.frames_matter() && std::env::var_os("SB4_FAST").is_none() && !options.hdr_calibration,
+        hd_pack_dir: hd_pack.as_ref().map(|(dir, _)| dir.clone()),
+        hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
+        texture_pack: Mutex::new(texture_pack.clone()),
+        texture_dump: Mutex::new(texture_dump),
+        trace_gx: options.trace_gx.clone(),
+        shown,
+        late: Arc::new(Late {
+            ready: AtomicBool::new(false),
+            sink: Mutex::new(None),
+            held_for_it: Condvar::new(),
+            pending: AtomicUsize::new(0),
+            holding: AtomicBool::new(false),
+        }),
+        once: std::sync::Once::new(),
+        guest_thread: Mutex::new(None),
+    });
     // The window belongs to this (the process's main) thread; the guest runs on its own.
     let display = if options.headless {
         None
@@ -1429,47 +1646,28 @@ fn main() -> ExitCode {
                 hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
             }))),
             hdr_calibration: options.hdr_calibration,
+            // The game starts beside the renderer's making, where it can.
+            early_start: options.replay.is_none().then(|| {
+                let start = start.clone();
+                sb4_render::EarlyStart(Arc::new(move |aspect| start.run(aspect)))
+            }),
         };
         match sb4_render::create(render_options) {
-            // (Only the HDR calibration: the game runs, silent and hearing nothing, so that its
-            // title screen is seen beside the calibration, until that is closed, which ends the
-            // program.)
-            Ok((display, mut sink)) => {
-                // The game's button pictures become those of the controller in use.
-                let pack = hd_pack.as_ref().map(|(dir, _)| dir.clone());
-                if options.replay.is_none() {
-                    sb4_hw::set_texture_replacements(Some(sb4_render::prompts::PromptTextures::start(disc.join("files"), pack)));
-                    // And the text that speaks of the Wii Remote, that of the controller.
-                    messages::start(disc.join("files"));
-                }
-                if let Some((_, keys)) = hd_pack {
-                    sb4_hw::set_hd_pack(Some(keys));
-                }
-                sb4_hw::set_community_pack(texture_pack);
-                sb4_hw::set_texture_dump(texture_dump);
-                sb4_hw::set_frame_sink(Box::new(move |mut frame| {
-                    shown.store(frame.picture, Ordering::Relaxed);
-                    frame.due = sb4_hw::next_field();
-                    sink(frame)
-                }));
-                // (`SB4_FIELD_GATE=off`: development aid, the frames waited for as they are handed
-                // over instead; `=2`, the field held only while two wait, as it was.)
-                if std::env::var_os("SB4_FIELD_GATE").is_none_or(|v| v != "off") {
-                    sb4_hw::set_field_gate(sb4_render::frames_full);
-                }
-                if let Some(frames) = options.trace_gx.clone() {
-                    sb4_hw::trace_frames(frames);
-                }
+            Ok((display, sink)) => {
+                // (Where the game could not start before, it does now.)
+                start.run(display.aspect());
+                start.late.install(sink);
                 Some(display)
             }
             Err(e) => return fail(e),
         }
     };
+    sb4_hw::diag::milestone("window and renderer ready");
 
-    // The game reads its layout width while it starts, so this comes before it runs.
-    let aspect = display.as_ref().map_or(fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT), |d| d.aspect());
-    widescreen::configure(&mem, aspect, settings.display.hud == sb4_settings::HudPlacement::Edges);
-
+    // (A headless run has no window to take the shape from.)
+    if display.is_none() {
+        start.run(fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT));
+    }
     if let (Some(recordings), true) = (&options.replay, display.is_some()) {
         let recordings = recordings.clone();
         std::thread::spawn(move || replay(&recordings));
@@ -1479,24 +1677,58 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let entry = dol.entry;
-    let guest = std::thread::Builder::new()
-        .name("guest-main".into())
-        .stack_size(MAIN_THREAD_STACK)
-        .spawn(move || {
-            sb4_hw::run_main_thread(entry);
-            eprintln!("the guest entry point returned");
-            sb4_render::exit(0);
-        })
-        .expect("spawn guest thread");
     if let Some(display) = display {
         display.run();
     }
-    match guest.join() {
-        Ok(()) => {
+    let guest = start.guest_thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match guest.map(|guest| guest.join()) {
+        Some(Ok(())) | None => {
             eprintln!("the guest entry point returned");
             ExitCode::SUCCESS
         }
-        Err(_) => ExitCode::FAILURE,
+        Some(Err(_)) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn late() -> Arc<Late> {
+        Arc::new(Late {
+            ready: AtomicBool::new(false),
+            sink: Mutex::new(None),
+            held_for_it: Condvar::new(),
+            pending: AtomicUsize::new(0),
+            holding: AtomicBool::new(false),
+        })
+    }
+
+    #[test]
+    fn frames_handed_over_before_the_renderer_is_there_come_to_it_in_order() {
+        let late = late();
+        let (kept_tx, kept_rx) = std::sync::mpsc::channel();
+        let passing = {
+            let late = late.clone();
+            std::thread::spawn(move || late.pass_on(kept_rx))
+        };
+        let frame = |number: u64| {
+            let mut frame = sb4_hw::gx::Frame::default();
+            frame.number = number;
+            frame
+        };
+        for n in 1..=5 {
+            late.hand_over(&kept_tx, frame(n));
+        }
+        // The renderer arrives with frames still waiting, and the game goes on handing over.
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen = got.clone();
+        late.install(Box::new(move |frame| seen.lock().unwrap().push(frame.number)));
+        for n in 6..=60 {
+            late.hand_over(&kept_tx, frame(n));
+        }
+        drop(kept_tx);
+        passing.join().unwrap();
+        assert_eq!(*got.lock().unwrap(), (1..=60).collect::<Vec<_>>());
     }
 }

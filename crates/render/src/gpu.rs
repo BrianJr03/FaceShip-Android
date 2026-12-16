@@ -1648,6 +1648,8 @@ impl Gpu {
     /// Hands `info`'s image of `sc` to the screen from the game's queue: whether the swapchain
     /// should be made again (suboptimal).
     pub fn present(&self, sc: &Swapchain, info: &vk::PresentInfoKHR) -> std::result::Result<bool, vk::Result> {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| sb4_perf::milestone("first picture handed to the screen"));
         match &sc.fsr {
             Some(chain) => match unsafe { (chain.functions.queue_present)(self.queue, info) } {
                 vk::Result::SUCCESS => Ok(false),

@@ -295,14 +295,23 @@ pub fn missing_files(game: &GameDir) -> Option<String> {
         Ok(fst) => fst,
         Err(e) => return Some(format!("The disc's file list (sys/fst.bin) is damaged ({e}). Extract the game again.")),
     };
-    let wrong: Vec<&str> = fst
-        .files
-        .iter()
-        // Not there, or shorter than the disc's list says: the game reads zeros for what is
-        // missing. A longer file is read up to the list's size, as a changed file may be.
-        .filter(|file| game.file_size(&file.path).is_none_or(|len| len < file.size as u64))
-        .map(|file| file.path.as_str())
-        .collect();
+    // Not there, or shorter than the disc's list says: the game reads zeros for what is
+    // missing. A longer file is read up to the list's size, as a changed file may be. A few
+    // thousand files are asked about, which several threads do in a fraction of the time (this
+    // is waited for when Play is pressed).
+    fn cut_short<'a>(game: &GameDir, files: &'a [sb4_disc::FstFile]) -> Vec<&'a str> {
+        files
+            .iter()
+            .filter(|file| game.file_size(&file.path).is_none_or(|len| len < file.size as u64))
+            .map(|file| file.path.as_str())
+            .collect()
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+    let share = fst.files.len().div_ceil(threads).max(1);
+    let wrong: Vec<&str> = std::thread::scope(|scope| {
+        let parts: Vec<_> = fst.files.chunks(share).map(|files| scope.spawn(|| cut_short(game, files))).collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap_or_default()).collect()
+    });
     let first = wrong.first()?;
     let all = fst.files.len();
     Some(match wrong.len() {
@@ -526,6 +535,40 @@ mod tests {
         let mut list = [entry(true, 0, 0, 4), entry(true, 0, 0, 4), entry(false, 11, 0x1000, 1), entry(false, 17, 0x2000, 10)].concat();
         list.extend(b"LayoutData\0A.arc\0b.arc\0");
         list
+    }
+
+    #[test]
+    fn many_files_are_looked_at_by_several_threads_and_the_first_missing_one_is_named() {
+        let dir = scratch("many-files");
+        let root = dir.join("game");
+        make_extracted(&root, b"SB4E01", true);
+        // A list of 300 files, 10 bytes each, in the order of their names.
+        let count = 300u32;
+        let entry = |dir: bool, name: u32, offset: u32, size: u32| {
+            let mut e = (name | if dir { 1 << 24 } else { 0 }).to_be_bytes().to_vec();
+            e.extend(offset.to_be_bytes());
+            e.extend(size.to_be_bytes());
+            e
+        };
+        let mut list = [entry(true, 0, 0, count + 2), entry(true, 0, 0, count + 2)].concat();
+        let mut names = b"LayoutData\0".to_vec();
+        for i in 0..count {
+            list.extend(entry(false, names.len() as u32, 0x1000 + i * 16, 10));
+            names.extend(format!("f{i:03}.arc\0").bytes());
+            write(&root.join(format!("files/LayoutData/f{i:03}.arc")), &[b"0123456789"]);
+        }
+        list.extend(names);
+        write(&root.join("sys/fst.bin"), &[&list]);
+        let game = GameDir::locate(&root).unwrap();
+        assert_eq!(missing_files(&game), None);
+        // Two gone, far apart: counted both, and the first in the list's order named.
+        std::fs::remove_file(root.join("files/LayoutData/f250.arc")).unwrap();
+        std::fs::remove_file(root.join("files/LayoutData/f007.arc")).unwrap();
+        assert_eq!(
+            missing_files(&game).as_deref(),
+            Some("2 of the disc's 300 files are missing or cut short, such as LayoutData/f007.arc. Extract the game again.")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

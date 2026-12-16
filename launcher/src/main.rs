@@ -57,6 +57,8 @@ Options for scripted screenshots:
   --import-save <file>           import this save as if it had been picked
   --own-game-only                before changing the save, do not look for game programs that
                                  were started elsewhere
+  --game-arg <argument>          pass one more argument to the game program when it is started
+                                 (repeat for several, as `--game-arg --mute`)
 ";
 
 /// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
@@ -124,6 +126,7 @@ fn run() -> Result<(), String> {
             "--nand" => options.nand = Some(PathBuf::from(value(&mut i, "--nand")?)),
             "--dolphin" => options.dolphin = Some(PathBuf::from(value(&mut i, "--dolphin")?)),
             "--own-game-only" => options.own_game_only = true,
+            "--game-arg" => options.game_args.push(value(&mut i, "--game-arg")?),
             "--save-list" => options.save_list = Some(value(&mut i, "--save-list")?),
             "--import-save" => options.import_save = Some(PathBuf::from(value(&mut i, "--import-save")?)),
             "--size" => {

@@ -356,9 +356,11 @@ Two things to know before measuring:
   the screen, minimises the window or remakes the swapchain. Composing costs about 5% of the
   frame rate at 5120×2160. A framed window is left to the driver, because there the flag only
   slows presenting. Fullscreen at the desktop's own mode does not switch modes.
-- **Launcher**: each frame waits for the desktop's next refresh, because a driver setting can
-  turn vsync off (it drew 5,500 frames a second). Minimised (behind the game), it checks four
-  times a second instead of drawing continuously.
+- **Launcher**: frames are given their times from the desktop's refresh, because a driver setting
+  can turn vsync off (it drew 5,500 frames a second). Minimised, or with none of its window
+  showing (covered by the game's), it checks four times a second instead of drawing; shown beside
+  the game (on another monitor, or in what the game's window leaves of the screen) it draws the
+  Now playing screen smoothly. See *Eighth pass*.
 
 Before → after, windowed 1920×1080 with the HD pack (3 and 2 runs), and 5120×2160 borderless:
 
@@ -944,6 +946,92 @@ ledges and characters grainy, shadows that come in late, edges with a second out
 - **A pipeline waited for a minute**: the threads that make pipelines run a step below everything
   else; on a PC busy with other work the drawing thread waited for one of them 62 and 118 seconds.
   They take their turn with it while it waits (`Pool::hurry`).
+
+### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
+
+Asked for: the launcher's Now playing screen, which ran at a few frames a second, smooth; the game's
+start, from Play to the title, and Restart Game, as fast as they can be, with nothing lost. The
+machine was shared with other work (compiles, other helpers' games), so figures come from runs one
+after the other on the card alone (`g.sh -x`), 2 to 6 of each, and the spread is said; the
+processor was not alone, and a run beside a compile is two to three times slower. `[start]` and
+`[closing]` lines in the game's log say when each step came, in milliseconds after the process was
+created (the launcher writes its own, `[start] launcher:`, first).
+
+- **Now playing** (`launcher/src/app.rs`, `drawing`): the cause was a deliberate throttle. While a
+  game ran and the launcher's window was not the one in front, it drew four times a second, to
+  leave the card to the game. But the window is often not covered (another monitor, or the part
+  of the screen the game's window leaves), and there it showed the screen at four frames a second.
+  Now the launcher asks Windows whether any of its window is seen (`window_in_view`: not
+  minimised or on another desktop, and at one of 54 points over it the window on top is its own;
+  four times a second at most) and draws smoothly where it is, as it always did in front.
+  Beside a running game every frame it draws takes some of the card from the game: hub with path
+  tracing, the game's GPU time a frame 14.8 ms alone (14.9, 14.6), 15.4 ms with the launcher at
+  175 frames a second (+4.5%), 15.2 ms at 60 (+2.7%). So where a game runs, the frames come an
+  even share of the refreshes apart that leaves 60 a second or more (`refreshes_per_frame`: a
+  screen of 144 gets 72, 175 gets 87, 120 gets 60). The game's frame rate was 59.9 in all of
+  them (that scene is held at 60 by the game's own frames, with 1.3 ms to spare), so the cost shows
+  in the card's time, not in the rate there; in a scene that fills the card it is about that share.
+  Measured through the launcher starting the game: beside its small window 60.0 frames a second,
+  under its big window (covered) 4.3, and minimised only the clock is read. Frames are given their
+  times from `DwmGetCompositionTimingInfo` and `request_repaint_after`, not by waiting in
+  `DwmFlush`, which does not return while the desktop does not compose (a locked screen; the
+  hidden test desktop) and held the launcher's whole window thread: it saw the game end seconds
+  late. The launcher also wakes at once when the game ends (a thread waits on the process,
+  `wake_when_ended`), where it looked every quarter second behind the game.
+- **The start, in order** (warm, FSR and path tracing as played, 3424x1346). Before: arguments
+  40, settings 45, game program and boot files 50, console 70, HD pack listed (3,057 files) 80,
+  upscaler kit 180, Vulkan device 370, swapchain 840 (its one call to the driver), `pipelines.bin`
+  890, renderer 1150, **game code starts 1160**; its first frame at 1500, FSR's upscaler made on
+  the drawing thread for it (0.3 s warm, 1.7 s when the driver has not seen the program), **first
+  picture 1300 to 3300**; then the game's black screens and loading, 70 frames of real time,
+  **the title at 2700 to 4800**. The game's start was the longest wait there is, and it waited
+  for nothing but the clock.
+- **What was changed.** The game starts as soon as the window's shape is known (`Start`,
+  `sb4_render::EarlyStart`, 90 ms), in the middle of the renderer's making; its frames are kept in
+  order until the renderer is there (`Late`, passed on by a thread of its own, since a frame may
+  wait for the renderer's answer). Its black screens and loading (frames with fewer than 10
+  draws; there are 2 to 4) run at 8 times its speed (`sb4_render::boot_fast`, the fast-forward's
+  clock; there is no sound to speed); from the first frame that draws something it is at its own
+  speed, and the title waits (the clock held) for the renderer, so that nothing a player is to see
+  is skipped. A run that must come the same each time (scripted, `--stage`, dumped, traced) starts
+  at its own speed. At 8 times the speed the game's start takes more frames (the first title
+  frame is 170, not 71: what it waits for, like loading, takes the same real time). FSR's upscaler
+  is made on a thread of its own from the device on (`Upscale::warming`, for the sizes the first
+  picture has, checked when it is used). The launcher counts the game's files on a thread
+  (`State::check`; at Play it waits for it, with 8 threads: 140 to 600 ms before) and no longer
+  lists the sound devices before its first picture (about 0.3 s; the Settings screen does it).
+- **Measured, warm, the game alone, same program, taking turns** (milliseconds after process
+  creation): first picture 1639, 1313, 747 before; 1060, 576, 688 after; the title's first
+  picture 3040, 2723, 1970 before; 1515, 790, 896 after. **Cold** (the program under a name the
+  driver has not seen, no `pipelines.bin`; the first start of a build; 2 each): first picture
+  6976, 3943 before; 2583, 2511 after (FSR's 3.3 s of shaders made from nothing now beside the
+  start); the title 16471, 5883 before; 5582, 5368 after: the title then waits for the pipelines
+  the driver compiles, which the start does not shorten. In the first second of the title the
+  frame rate is lower than before while those compile (20 frames in 650 ms against 350).
+- **Restart Game** (F2, Restart, Yes; exit code 64, the launcher starts the game again), the
+  launcher running it, shutdown to the new first picture, quiet machine: 891, 1075, 923 ms before;
+  741, 1145, 720, 783, 959, 1241 after: a median of the same size, since the first picture was
+  not the slow part when warm; the title is (above). What moved: the game's own close, from the
+  choice to the end of its work (compile threads stopped, `pipelines.bin` written, the card idle,
+  the save), 65 ms (130 to 1,190 under load) to 13 ms; the launcher's work before it starts the
+  game again, 55 to 85 ms to 25 to 40 (the files are not counted again); seeing the old game end,
+  up to a quarter second late, to the process itself; the new game's first picture, 700 ms to
+  600. The renderer's objects are not given back one by one at the end any more
+  (`Renderer::settle_for_exit`; not where Streamline's DLSS has to be shut down in order, nor in
+  a headset) and the process ends with `TerminateProcess` once the save is whole (`before_exit`
+  runs beside the pipeline cache's writing): the work of giving the card's memory back goes to
+  the system, which takes 95 ms of it in the title and 260 to 430 ms in the hub, where the old end
+  took 197 ms in one run and 1,041 in another (2 each: the whole end is no quicker on the
+  median, but it no longer grows with what is in the card). Nothing is lost: the save and
+  `pipelines.bin` are written before the process ends, the settings by the menu as it closes.
+  Not done: the launcher starting the game while the old one is still being taken apart by the
+  system (about 100 ms, but two games would be alive for it, the save being whole before).
+- **The launcher's own start** (hidden desktop, warm): 100 ms of state, 160 for the game's look, 540
+  for the window and Vulkan (eframe), 330 to 980 for the sound devices (gone from the way), the
+  first update 1,100 ms after it begins; the first picture comes at the end of that. Not changed:
+  the look is still read before the window opens (it could be read beside the window's making).
+- **`--game-arg <argument>`** gives the game one more argument when the launcher starts it, and the
+  launcher's `--nand` is now the game's too (it was only the Game Files screen's).
 
 ## Graphics API
 
@@ -2501,9 +2589,9 @@ overrides.
   keys and clicks. Quit Game, last, in the window and in a headset, asks "Quit the game?"
   (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
   the game as closing its window does. Restart Game, above it, asks the same way and then starts
-  the game again from its beginning: the window closes and the renderer lets go of the GPU as
-  for quitting, then, started by the launcher (which passes `--from-launcher` and its process
-  id), the game ends with exit code 64 and the launcher starts it again, staying behind it as it
+  the game again from its beginning: the window closes and the renderer is settled as for
+  quitting (the pipeline cache written, the card idle; its objects are left to the system),
+  then, started by the launcher (which passes `--from-launcher` and its process id), the game ends with exit code 64 and the launcher starts it again, staying behind it as it
   was, after taking in what the game's menu last wrote to the settings file; started on its
   own, or with the launcher closed since, it starts itself again with the options it was given
   (`MenuHost::restart`). Tried on 15 Dec by posting the menu's keys to the game's window: with

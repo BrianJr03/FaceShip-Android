@@ -76,6 +76,40 @@ pub struct Options {
     /// whatever the settings say, the settings menu opens on the calibration, and the program
     /// ends when that is closed.
     pub hdr_calibration: bool,
+    /// Called once, with the picture's aspect ratio, as soon as the window's shape is known and
+    /// before the renderer is made (which takes a second), so that the game can start meanwhile.
+    /// Not called in a headset, whose picture has its own shape; the program starts the game
+    /// itself after [`create`] then.
+    pub early_start: Option<EarlyStart>,
+}
+
+/// The program's start of the game, to run before the renderer exists (see [`Options::early_start`]).
+#[derive(Clone)]
+pub struct EarlyStart(pub std::sync::Arc<dyn Fn(f64) + Send + Sync>);
+
+impl std::fmt::Debug for EarlyStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EarlyStart")
+    }
+}
+
+/// How many times its own speed the game runs while it starts: its black screens and loading,
+/// before anything is drawn, with no sound (see [`boot_fast`]).
+pub const BOOT_SPEED: u32 = 8;
+
+static BOOTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs the game at [`BOOT_SPEED`] times its own speed, or at its own again. The window keeps it
+/// so, as it does a held fast-forward, until it is told otherwise; the caller sets the game's
+/// clock at the same moment, which does not wait for the window's next look.
+pub fn boot_fast(on: bool) {
+    BOOTING.store(on, std::sync::atomic::Ordering::Relaxed);
+    sb4_runtime::clock::set_speed(if on { BOOT_SPEED } else { 1 } * sb4_runtime::clock::NORMAL_SPEED);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn booting() -> bool {
+    BOOTING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What the game's settings menu (F2) asks of the program the window is part of: the window

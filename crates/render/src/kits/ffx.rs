@@ -461,7 +461,9 @@ impl Ffx {
         version.header.next = &mut backend.header;
         // FSR 3.1 by name, where FidelityFX has several: left to itself it takes the newest the
         // card can run, which on recent Radeons is FSR 4, a network that takes a multiple of the time.
+        let began = std::time::Instant::now();
         let versions = self.versions(&mut backend);
+        let found = began.elapsed();
         let wanted = std::env::var("SB4_FSR").unwrap_or_else(|_| "3.".into());
         let mut chosen = OverrideVersion { header: Header::of(OVERRIDE_VERSION), version_id: 0 };
         if let Some((id, _)) = versions.iter().find(|(_, name)| name.starts_with(&wanted)) {
@@ -488,7 +490,15 @@ impl Ffx {
         let code = unsafe { (self.query)(context.raw(), &mut provider.header) };
         if code == RETURN_OK && !provider.version_name.is_null() {
             let name = unsafe { std::ffi::CStr::from_ptr(provider.version_name) }.to_string_lossy();
-            eprintln!("[render] FSR: FidelityFX upscaler {name}, {}x{} drawn, {}x{} shown", max_render.width, max_render.height, max_upscale.width, max_upscale.height);
+            eprintln!(
+                "[render] FSR: FidelityFX upscaler {name}, {}x{} drawn, {}x{} shown (versions asked in {} ms, made in {} ms)",
+                max_render.width,
+                max_render.height,
+                max_upscale.width,
+                max_upscale.height,
+                found.as_millis(),
+                (began.elapsed() - found).as_millis()
+            );
         }
         // Development aid: `SB4_FSR_SET=<key>=<value>,...` sets its settings by number.
         for (key, value) in std::env::var("SB4_FSR_SET").iter().flat_map(|all| all.split(',')).filter_map(|one| one.split_once('=')) {

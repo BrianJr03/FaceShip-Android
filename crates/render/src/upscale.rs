@@ -37,7 +37,7 @@ pub(crate) enum Backend {
     /// Development aid: the picture stretched to the window's size, nothing more.
     Stretch,
     /// AMD FSR 3.1, through the FidelityFX SDK's loader.
-    Fsr(ffx::Ffx),
+    Fsr(std::sync::Arc<ffx::Ffx>),
     /// Intel XeSS.
     Xess(xess::Xess),
     /// NVIDIA DLSS, through NVIDIA Streamline (shared with its frame generation, which is
@@ -70,7 +70,7 @@ impl Backend {
             return None;
         };
         let loaded = match upscaler {
-            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program).map(Backend::Fsr),
+            sb4_settings::Upscaler::Fsr => ffx::Ffx::load(&program).map(|ffx| Backend::Fsr(std::sync::Arc::new(ffx))),
             sb4_settings::Upscaler::Xess => xess::Xess::load(&program).map(Backend::Xess),
             _ => dlss::Dlss::load(&program, dlss_generation).map(|d| Backend::Dlss(std::rc::Rc::new(d))),
         };
@@ -90,10 +90,23 @@ impl Backend {
     pub(crate) fn needs(&self) -> Option<&dyn crate::gpu::KitNeeds> {
         match self {
             Backend::Xess(xess) => Some(xess),
-            Backend::Fsr(ffx) => Some(ffx),
+            Backend::Fsr(ffx) => Some(ffx.as_ref()),
             Backend::Dlss(dlss) => Some(dlss.as_ref()),
             Backend::Stretch => None,
         }
+    }
+
+    /// With FSR, starts making its upscaler for pictures drawn at `input` and shown at `output`
+    /// on a thread of its own: it takes more than a second, which the game's first picture would
+    /// otherwise wait for (see [`Warming`]).
+    pub(crate) fn warm_up(&self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, debug: bool) -> Option<Warming> {
+        let Backend::Fsr(ffx) = self else { return None };
+        let (ffx, instance, device, physical) = (ffx.clone(), gpu.instance.clone(), gpu.device.handle(), gpu.physical);
+        let made = std::thread::Builder::new()
+            .name("fsr-start".into())
+            .spawn(move || ffx.upscaler(&instance, device, physical, input, output, debug))
+            .ok()?;
+        Some(Warming { sizes: (input, output), made })
     }
 
     /// Shuts the kit down for good, where it has to be before the device goes (Streamline,
@@ -305,6 +318,12 @@ struct Given<'a> {
     held: (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2),
 }
 
+/// FSR's upscaler being made before the first picture asks for it, with the sizes it is made for.
+pub(crate) struct Warming {
+    sizes: (vk::Extent2D, vk::Extent2D),
+    made: std::thread::JoinHandle<Result<ffx::Context, String>>,
+}
+
 /// An upscaler at work: its backend, the images it takes and makes, and where it is in its
 /// jitter.
 pub(crate) struct Upscale {
@@ -344,6 +363,8 @@ pub(crate) struct Upscale {
     exposure: Option<Image>,
     exposure_set: std::cell::Cell<bool>,
     engine: Option<Engine>,
+    /// FSR's upscaler, made ahead for the sizes the first picture is expected to have.
+    pub(crate) warming: Option<Warming>,
     /// The kits check what they are given, and say (with the validation layer).
     debug: bool,
     /// The kit is at work: its backend is a kit's, it has not failed, and it takes these sizes.
@@ -393,6 +414,7 @@ impl Upscale {
             exposure: None,
             exposure_set: std::cell::Cell::new(false),
             engine: None,
+            warming: None,
             debug,
             active,
             failed: false,
@@ -730,7 +752,19 @@ impl Upscale {
         let made = match &self.backend {
             Backend::Stretch => Ok(()),
             Backend::Fsr(ffx) => {
-                let context = ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug)?;
+                // The one made ahead, if it is for these sizes (else let go of).
+                let ahead = self.warming.take().and_then(|warming| match (warming.made.join(), warming.sizes == (input, output)) {
+                    (Ok(Ok(context)), true) => Some(context),
+                    (Ok(Ok(context)), false) => {
+                        ffx.destroy(context);
+                        None
+                    }
+                    _ => None,
+                });
+                let context = match ahead {
+                    Some(context) => context,
+                    None => ffx.upscaler(&gpu.instance, device, physical, input, output, self.debug)?,
+                };
                 self.engine = Some(Engine::Fsr(context));
                 Ok(())
             }
@@ -761,8 +795,18 @@ impl Upscale {
         };
         if made.is_ok() {
             eprintln!("[render] {} ready in {} ms", self.backend.label(), started.elapsed().as_millis());
+            sb4_perf::milestone("upscaler ready");
         }
         made
+    }
+
+    /// Waits for the upscaler that is being made ahead, if one is, and lets go of it: the program
+    /// ends before the first picture used it.
+    pub(crate) fn let_go_of_warming(&mut self) {
+        let Some(warming) = self.warming.take() else { return };
+        if let (Ok(Ok(context)), Backend::Fsr(ffx)) = (warming.made.join(), &self.backend) {
+            ffx.destroy(context);
+        }
     }
 
     /// Lets go of the kit's upscaler, once the GPU is done with it.

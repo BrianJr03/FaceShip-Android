@@ -56,6 +56,46 @@ pub fn measuring() -> bool {
     mode() == DEV || logging()
 }
 
+/// How long ago the process was created, as the system counts it: the time the program took to
+/// load before its first line ran is in it. Where that cannot be asked, since the first call.
+pub fn since_process_start() -> Duration {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let mut now = zero;
+        // SAFETY: both calls only fill in the structures they are given.
+        let ok = unsafe {
+            GetSystemTimeAsFileTime(&mut now);
+            GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user)
+        };
+        let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        if ok != 0 && ticks(&now) >= ticks(&created) {
+            // In steps of 100 nanoseconds.
+            return Duration::from_nanos((ticks(&now) - ticks(&created)) * 100);
+        }
+    }
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed()
+}
+
+/// Says in the log how far the program's start has come: `what` is done, this long after the
+/// process was created. The lines make a timeline of the start (the launcher's Play to the
+/// first picture), where nothing else says when anything happened.
+pub fn milestone(what: &str) {
+    eprintln!("[start] {what}: {} ms", since_process_start().as_millis());
+}
+
+/// Says in the log how far the program's end has come: `what` is done, this long after the first
+/// such line (the choice to end it). The lines show what the end waits for.
+pub fn closing(what: &str) {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    eprintln!("[closing] {what}: {} ms", FIRST.get_or_init(Instant::now).elapsed().as_millis());
+}
+
 /// One hand-over of a frame by the game thread, for the frame log.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HandoverRow {
