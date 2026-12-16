@@ -489,8 +489,12 @@ pub fn free_space_gb(dir: &Path) -> Option<f64> {
     }
     #[cfg(not(windows))]
     {
-        let _ = dir;
-        None
+        // POSIX `df`: the fourth column of its second line is what is free, in 1024-byte blocks.
+        let existing = std::path::absolute(dir).ok()?.ancestors().find(|d| d.is_dir())?.to_path_buf();
+        let out = std::process::Command::new("df").arg("-Pk").arg(existing).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let blocks: f64 = text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
+        Some(blocks * 1024.0 / 1e9)
     }
 }
 
@@ -1269,8 +1273,6 @@ mod tests {
     #[test]
     fn the_free_space_of_a_drive_is_told() {
         let free = free_space_gb(&std::env::temp_dir().join("not-made-yet").join("deeper"));
-        if cfg!(windows) {
-            assert!(free.is_some_and(|gb| gb > 0.0));
-        }
+        assert!(free.is_some_and(|gb| gb > 0.0));
     }
 }

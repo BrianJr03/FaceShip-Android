@@ -2,17 +2,19 @@
 //!
 //! Built with a release's source inside it (`SB4_SETUP_SOURCE` when it is compiled: see
 //! `build.rs`), `sb4` is that release's setup program, and started with nothing (a double-click)
-//! it runs this. It asks where Starship goes and where the game is (a disc image or an extracted
-//! folder, found by itself beside the program or in the usual folders), gets what building needs
-//! (Rust; on Windows Microsoft's C++ build tools; on Linux and macOS the system's packages),
-//! unpacks the source, extracts the disc, asks the build's questions, builds everything with
-//! `sb4 build`, adds shortcuts and starts the launcher. Every question comes before the long work,
-//! so that nobody has to wait by it. Run again, or a newer one, it updates the same folder and
-//! keeps the game's files, the choices and the HD pack. In a checkout, `sb4 setup` does the same
-//! with the checkout's own source.
+//! it runs this. Every question comes first, so that nobody has to wait by it: where Starship goes,
+//! which copy of the game (a disc image or an extracted folder, found by itself beside the program
+//! or in the usual folders), the Wii's common key for an encrypted image (checked against the
+//! disc), what building needs that is missing (Rust; on Windows Microsoft's C++ build tools; on
+//! Linux and macOS the system's packages), the optional parts and the shortcuts. Then it works on
+//! its own: it installs what was agreed to, unpacks the source, puts the game's files in
+//! `extracted/`, builds everything as `sb4 build` does, adds shortcuts and starts the launcher.
+//! Run again, or a newer one, it updates the same folder and keeps the game's files, the choices
+//! and the HD pack. In a checkout, `sb4 setup` does the same with the checkout's own source.
 
 use crate::{AnyResult, Args, build, build_options, checkout_root, is_checkout, require_game};
-use sb4_disc::{DiscHeader, load_key_file, open_image};
+use sb4_disc::{DiscHeader, PartitionInfo, PartitionKind, PartitionReader, load_key_file, open_image, read_partition_table};
+use sb4_hd::choices::{Choices, Part};
 use std::collections::BTreeSet;
 use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -38,10 +40,21 @@ const IMAGE_EXTENSIONS: &[&str] = &["iso", "wbfs", "ciso", "wia", "rvz"];
 /// What the extracted game takes on the drive (1.3 GB), with a margin.
 const GAME_GB: f64 = 2.0;
 
+/// What a first install of Rust takes (the minimal profile and the build's caches), with a margin.
+const RUST_GB: f64 = 1.5;
+
+/// The oldest Rust that builds Starship: its dependencies need 1.95 (the HD pack builder's), and
+/// its own code the 2024 edition's `let` chains.
+const OLDEST_RUST: (u32, u32) = (1, 95);
+
 /// Where text is wrapped.
 const WIDTH: usize = 96;
 
-/// A person typing at this program, or nobody: then every question takes its default.
+/// Files a file manager leaves in folders, which do not make a folder kept.
+const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// A person typing at this program, or nobody: then every question takes its default, and
+/// nothing is installed.
 struct Ask {
     can: bool,
 }
@@ -61,11 +74,6 @@ impl Ask {
         }
     }
 
-    /// A yes to install something on this PC: only from a person, never a default.
-    fn install(&self, question: &str) -> bool {
-        self.can && self.yes(question, true)
-    }
-
     fn yes(&self, question: &str, default: bool) -> bool {
         let hint = if default { "[Y/n]" } else { "[y/N]" };
         loop {
@@ -73,6 +81,19 @@ impl Ask {
             match answer.to_ascii_lowercase().as_str() {
                 "" => return default,
                 "y" | "yes" => return true,
+                "n" | "no" => return false,
+                _ => println!("Please answer y or n."),
+            }
+        }
+    }
+
+    /// A yes to install something on this PC: only from a person who answers (Enter is yes, as
+    /// the question shows), never from nobody or the end of the input.
+    fn install(&self, question: &str) -> bool {
+        loop {
+            let Some(answer) = self.line(&format!("{question} [Y/n]")) else { return false };
+            match answer.to_ascii_lowercase().as_str() {
+                "" | "y" | "yes" => return true,
                 "n" | "no" => return false,
                 _ => println!("Please answer y or n."),
             }
@@ -95,6 +116,30 @@ enum Game {
     Image(PathBuf),
 }
 
+/// Something to install before building, agreed to while the questions were asked.
+#[derive(Debug)]
+enum Install {
+    /// Visual Studio Build Tools with the C++ workload, through winget.
+    #[cfg(windows)]
+    BuildTools,
+    /// The C++ tools added to the Visual Studio at this path, by its installer.
+    #[cfg(windows)]
+    CppIntoVisualStudio { path: String, workload: &'static str },
+    /// The system's packages, with sudo: the program, then each command's arguments.
+    #[cfg(target_os = "linux")]
+    Packages { program: &'static str, commands: [&'static [&'static str]; 2] },
+    /// Apple's command line tools: macOS installs them in a window of its own.
+    #[cfg(target_os = "macos")]
+    AppleTools,
+    /// Homebrew's packages.
+    #[cfg(target_os = "macos")]
+    Brew { brew: PathBuf, names: Vec<&'static str> },
+    /// Rust, through rustup's installer.
+    Rust,
+    /// A newer Rust, through the rustup already there.
+    RustUpdate { rustup: PathBuf },
+}
+
 /// Everything, as the module says. `alone` is a start with no arguments (a double-click).
 pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     let ask = Ask { can: build::on_a_terminal() };
@@ -102,16 +147,16 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     println!();
     say(
         "This builds Starship on this PC from your own copy of the game: nothing of the game is downloaded, and \
-         everything stays in one folder. The questions come first; then it works on its own, for about 15 minutes \
-         the first time (longer if Rust or the build tools are installed first, and about 50 minutes more for the \
-         HD texture pack if you choose it).",
+         everything stays in one folder. Rust, the build's libraries and any optional parts you choose come from the \
+         internet. The questions come first; then it works on its own, for about 15 minutes the first time (longer if \
+         Rust or the build tools are installed first, and about 50 minutes more for the HD texture pack).",
     );
     if alone && !ask.can {
-        say("Nobody can answer questions here, so every question takes its default.");
+        say("Nobody can answer questions here, so every question takes its default, and nothing is installed.");
     }
 
     heading("Where Starship goes");
-    let (root, unpack) = place(args, &ask)?;
+    let (root, unpack, remember) = place(args, &ask)?;
     println!("Folder: {}", root.display());
 
     heading("Your game");
@@ -122,36 +167,74 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     };
 
     heading("What building needs");
-    tools(&ask)?;
-
-    if unpack {
-        heading("Starship's source");
-        unpack_source(&root)?;
-    }
+    let installs = plan_installs(&ask)?;
 
     heading("Optional parts");
     let options = build_options(args)?;
-    let (mut choices, _, mut changed) = build::settle(&root, &options, ask.can, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
-    if !changed {
+    let had_choices = Choices::path(&root).is_file();
+    let (mut choices, mut wanted, mut changed) =
+        build::settle(&root, &options, ask.can, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
+    if had_choices && !changed {
         // Chosen at an earlier setup: kept, unless the player wants to change them (to add the
         // HD texture pack, say).
         println!("As chosen before (kept in hd/choices.txt).");
         if ask.yes("Change which optional parts are built?", false) {
-            let parts: Vec<_> = sb4_hd::choices::Part::ALL.into_iter().filter(|part| build::KITS || !part.is_kit()).collect();
-            let defaults = choices.wanted(&root, sb4_hd::choices::nvidia_card());
-            for (part, on) in build::ask(&parts, &defaults, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
+            let parts: Vec<Part> = Part::ALL.into_iter().filter(|part| build::KITS || !part.is_kit()).collect();
+            for (part, on) in build::ask(&parts, &wanted, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
                 choices.set(part, on);
             }
+            wanted = choices.wanted(&root, sb4_hd::choices::nvidia_card());
             changed = true;
+        }
+    } else if !changed {
+        let parts: Vec<String> = Part::ALL
+            .into_iter()
+            .filter(|part| build::KITS || !part.is_kit())
+            .map(|part| format!("{}: {}", part.title(), if wanted.get(part) { "yes" } else { "no" }))
+            .collect();
+        println!("Built as they come: {}.", parts.join("; "));
+    }
+    let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Starship on the desktop and in the Start menu?", true);
+
+    // Room for all of it, before any of it starts.
+    let mut need = build::needed_gb(&root, &wanted);
+    if !matches!(&game, Game::Folder(dir) if dir.starts_with(root.join("extracted"))) {
+        need += GAME_GB;
+    }
+    if installs.iter().any(|install| matches!(install, Install::Rust)) {
+        need += RUST_GB;
+    }
+    if let Some(free) = build::free_space_gb(&root)
+        && free < need
+    {
+        return Err(format!(
+            "there is not enough room on the drive: {free:.1} GB free, and this needs about {need:.1} GB. Free some space, or choose a folder on another drive, and run setup again"
+        )
+        .into());
+    }
+
+    println!();
+    say("That is all the questions. The rest works on its own.");
+    std::fs::create_dir_all(&root)?;
+
+    if !installs.is_empty() {
+        heading("Installing what building needs");
+        for install in &installs {
+            install.run()?;
+        }
+    }
+    check_rust()?;
+
+    if unpack {
+        heading("Starship's source");
+        unpack_source(&root)?;
+        if remember {
+            remember_folder(&root);
         }
     }
     if changed && let Err(e) = choices.write(&root) {
         println!("note: your choices could not be kept ({e}); the build asks again");
     }
-    let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Starship on the desktop and in the Start menu?", true);
-
-    println!();
-    say("That is all the questions. The rest works on its own.");
 
     heading("The game's files");
     let folder = put_game(&root, &game, key.as_ref())?;
@@ -164,12 +247,21 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     }
     heading("Done");
     let launcher = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
-    println!("The launcher: {}", launcher.display());
+    let later = if cfg!(windows) && shortcuts {
+        "the Starship shortcut on the desktop or in the Start menu, or "
+    } else if cfg!(target_os = "linux") && !args.flags.contains_key("no-desktop") {
+        "Starship Launcher in the desktop's app menu, or "
+    } else {
+        ""
+    };
+    println!("To play later, start {later}{}", launcher.display());
     say(
-        "To update Starship later, run a newer setup program: it keeps your game's files, your choices and the HD pack. \
-         To add or leave out an optional part, run this one again and change them.",
+        "To update Starship, run a newer setup program and choose this folder: it keeps your game's files, your choices \
+         and the HD pack. To add or leave out an optional part, run this one again and change them.",
     );
-    if launcher.is_file() && !args.flags.contains_key("no-start") {
+    if let Some(missing) = missing_to_play(&root) {
+        say(&format!("The launcher is not started: {missing}"));
+    } else if launcher.is_file() && !args.flags.contains_key("no-start") {
         start_launcher(&launcher, &root);
     }
     Ok(())
@@ -179,7 +271,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 /// does not close before what it says is read.
 pub fn pause() {
     if build::on_a_terminal() {
-        print!("\nPress Enter to close this window.");
+        print!("\nPress Enter to finish.");
         let _ = std::io::stdout().flush();
         let _ = std::io::stdin().lock().read_line(&mut String::new());
     }
@@ -189,40 +281,53 @@ pub fn pause() {
 // Where Starship goes
 // ---------------------------------------------------------------------------------------------
 
-/// The folder Starship goes in, and whether this program's source is to be unpacked there.
-fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool)> {
+/// The folder Starship goes in, whether this program's source is to be unpacked there, and
+/// whether the folder was chosen here (and so is remembered for the next setup).
+fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     if SOURCE.is_none() {
+        if args.flags.contains_key("out") {
+            return Err("--out is for the setup program: a checkout is built where it is".into());
+        }
         let root = checkout_root()?;
         println!("This checkout's own source is built.");
-        return Ok((root, false));
+        return Ok((root, false, false));
     }
-    let mut root = match args.flags.get("out") {
-        Some(dir) => absolute(Path::new(dir)),
+    let (mut root, remember) = match args.flags.get("out") {
+        Some(dir) => (absolute(Path::new(dir)), false),
         None => {
-            // Beside this program when it is in a Starship folder already.
+            // Beside this program when it is in a Starship folder already, else where the last
+            // setup put it, else Starship in the home folder.
             let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-            let suggested = here.filter(|dir| is_install(dir)).unwrap_or_else(|| home().join("Starship"));
-            match ask.line(&format!("Starship goes in {}.\nPress Enter for that, or type (or drag in) another folder:", suggested.display())) {
-                Some(typed) if !typed.is_empty() => absolute(Path::new(&unquote(&typed))),
-                _ => suggested,
+            let suggested = here
+                .filter(|dir| is_install(dir))
+                .or_else(|| remembered_folder().filter(|dir| is_install(dir)))
+                .unwrap_or_else(|| home().join("Starship"));
+            let typed = ask.line(&format!("Starship goes in {}.\nPress Enter for that, or type (or drag in) another folder:", suggested.display()));
+            match typed {
+                Some(typed) if !typed.is_empty() => (absolute(Path::new(&unquote(&typed))), true),
+                _ => (suggested, ask.can),
             }
         }
     };
-    if root.join(".git").exists() {
-        println!("That is a git checkout: its own source is built, and nothing is unpacked into it.");
-        return Ok((root, false));
+    if root.join(".git").exists() && is_checkout(&root) {
+        println!("That is a git checkout of Starship: its own source is built, and nothing is unpacked into it.");
+        return Ok((root, false, false));
     }
     // A folder with other things in it gets Starship in a folder of its own.
     if root.is_dir() && !is_install(&root) && std::fs::read_dir(&root)?.next().is_some() {
         root = root.join("Starship");
+        if root.is_dir() && !is_install(&root) && std::fs::read_dir(&root)?.next().is_some() {
+            return Err(format!("{} has other things in it: choose another folder", root.display()).into());
+        }
     }
     if root.is_file() {
         return Err(format!("{} is a file, not a folder: choose a folder for Starship", root.display()).into());
     }
-    Ok((root, true))
+    Ok((root, true, remember))
 }
 
-/// A folder Starship was put in before, by setup or as a checkout.
+/// A folder Starship was put in before, by setup (even an unpacking that was stopped) or as a
+/// checkout.
 fn is_install(dir: &Path) -> bool {
     is_checkout(dir) || dir.join(MANIFEST).is_file()
 }
@@ -230,6 +335,30 @@ fn is_install(dir: &Path) -> bool {
 fn home() -> PathBuf {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The file where setup keeps the folder it put Starship in, beside the settings.
+fn remembered_file() -> Option<PathBuf> {
+    let dir = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?)
+    } else if cfg!(target_os = "macos") {
+        home().join("Library").join("Application Support")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
+    };
+    Some(dir.join("sb4-recomp").join("setup-folder.txt"))
+}
+
+fn remembered_folder() -> Option<PathBuf> {
+    let text = std::fs::read_to_string(remembered_file()?).ok()?;
+    Some(PathBuf::from(text.trim())).filter(|p| p.is_absolute())
+}
+
+fn remember_folder(root: &Path) {
+    if let Some(file) = remembered_file() {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, root.to_string_lossy().as_bytes());
+    }
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -327,9 +456,12 @@ fn found_games() -> Vec<PathBuf> {
 
 fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Game> {
     let have = root.join("extracted");
-    if identify(&have) == Ok(Game::Folder(have.clone())) {
+    // The game's files where setup puts them, as setup put them or as Dolphin did (`DATA`).
+    if let Ok(Game::Folder(dir)) = identify(&have)
+        && dir.starts_with(&have)
+    {
         println!("Your game's files are in {} already.", have.display());
-        return Ok(Game::Folder(have));
+        return Ok(Game::Folder(dir));
     }
     if let Some(given) = args.positional.first() {
         let game = identify(&absolute(Path::new(given)))?;
@@ -378,16 +510,45 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Game> {
     }
 }
 
+/// Whether `key` opens the image's game partition: opening it checks the decrypted data against
+/// the partition's own header, so a wrong key is told at once, not half way through extracting.
+fn key_opens(image: &Path, key: &[u8; 16]) -> bool {
+    let check = || -> Result<(), sb4_disc::Error> {
+        let mut disc = open_image(image)?;
+        let header = DiscHeader::read(disc.as_mut())?;
+        let entries = read_partition_table(disc.as_mut())?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.kind == PartitionKind::Data)
+            .ok_or_else(|| sb4_disc::Error::Format("no game data partition".into()))?;
+        let info = PartitionInfo::read(disc.as_mut(), *entry)?;
+        PartitionReader::open(disc.as_mut(), &header, &info, Some(key))?;
+        Ok(())
+    };
+    check().is_ok()
+}
+
+/// What to do about an encrypted image with no key.
+const NO_KEY: &str = "this disc image is encrypted and needs the Wii's common key, which Starship does not include. Put the key file \
+    beside the image (with \"key\" in its name) and run setup again, or give it as --common-key <file>. Or make an RVZ \
+    image of the game with Dolphin (right-click it, Convert File): an RVZ image needs no key";
+
 /// The Wii's common key, for an image that keeps the game encrypted (ISO, WBFS, CISO): given,
-/// found beside the image or this program (a small file with "key" in its name), or dragged in.
+/// found beside the image or this program (a small file with "key" in its name that opens the
+/// disc), or dragged in.
 fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> {
     let mut disc = open_image(image)?;
     let header = DiscHeader::read(disc.as_mut())?;
     if header.encryption_disabled || disc.keeps_decrypted() {
         return Ok(None);
     }
+    drop(disc);
     if let Some(file) = args.flags.get("common-key") {
-        return Ok(Some(load_key_file(Path::new(file))?));
+        let key = load_key_file(Path::new(file))?;
+        if !key_opens(image, &key) {
+            return Err(format!("the key in {file} does not open this disc image: it is not the Wii's common key").into());
+        }
+        return Ok(Some(key));
     }
     let mut places: Vec<PathBuf> = image.parent().map(Path::to_path_buf).into_iter().collect();
     places.extend(std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)));
@@ -400,6 +561,7 @@ fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> 
             if small
                 && name.contains("key")
                 && let Ok(key) = load_key_file(&path)
+                && key_opens(image, &key)
             {
                 println!("The common key: {}", path.display());
                 return Ok(Some(key));
@@ -412,13 +574,14 @@ fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> 
     );
     loop {
         let Some(typed) = ask.line("Drag the key file (16 bytes, or 32 hex digits in a text file) into this window, then press Enter:") else {
-            return Err("this disc image is encrypted and needs the Wii's common key: put the key file beside the image (with \"key\" in its name), or give it as --common-key <file>".into());
+            return Err(NO_KEY.into());
         };
         if typed.is_empty() {
-            return Err("setup stopped: no common key was given".into());
+            return Err(NO_KEY.into());
         }
         match load_key_file(&absolute(Path::new(&unquote(&typed)))) {
-            Ok(key) => return Ok(Some(key)),
+            Ok(key) if key_opens(image, &key) => return Ok(Some(key)),
+            Ok(_) => println!("That key does not open this disc image: it is not the Wii's common key. Try again, or press Enter alone to stop."),
             Err(e) => println!("That key file can't be used: {e}. Try again, or press Enter alone to stop."),
         }
     }
@@ -428,9 +591,11 @@ fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> 
 /// `.partial` folder first, which becomes `extracted` once whole.
 fn put_game(root: &Path, game: &Game, key: Option<&[u8; 16]>) -> AnyResult<PathBuf> {
     let dest = root.join("extracted");
-    if *game == Game::Folder(dest.clone()) {
+    if let Game::Folder(dir) = game
+        && dir.starts_with(&dest)
+    {
         println!("Already there.");
-        return Ok(dest);
+        return Ok(dir.clone());
     }
     if dest.exists() {
         // Something that is not a whole game folder: kept, under another name.
@@ -440,13 +605,8 @@ fn put_game(root: &Path, game: &Game, key: Option<&[u8; 16]>) -> AnyResult<PathB
         } else {
             let aside = (1..).map(|n| root.join(format!("extracted.old-{n}"))).find(|p| !p.exists()).expect("a free name");
             std::fs::rename(&dest, &aside)?;
-            println!("{} was not a whole game folder: it is kept as {}.", dest.display(), aside.display());
+            println!("{} was not a whole game folder: it is kept as {} (yours to delete).", dest.display(), aside.display());
         }
-    }
-    if let Some(free) = build::free_space_gb(root)
-        && free < GAME_GB
-    {
-        return Err(format!("there is not enough room on the drive: {free:.1} GB free, and the game's files need about {GAME_GB:.0} GB. Free some space and run setup again").into());
     }
     let partial = root.join("extracted.partial");
     let marker = partial.join(".sb4-setup-partial");
@@ -513,14 +673,89 @@ fn list_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 // What building needs
 // ---------------------------------------------------------------------------------------------
 
-fn tools(ask: &Ask) -> AnyResult<()> {
+/// What is missing for the build, each install asked about now and done once every question is
+/// answered. A missing part that nobody agrees to install stops setup here, before anything is
+/// done, where the build could not go without it.
+fn plan_installs(ask: &Ask) -> AnyResult<Vec<Install>> {
+    let mut installs = Vec::new();
     #[cfg(windows)]
-    windows_build_tools(ask)?;
+    installs.extend(plan_build_tools(ask)?);
     #[cfg(target_os = "linux")]
-    linux_packages(ask);
+    installs.extend(plan_packages(ask));
     #[cfg(target_os = "macos")]
-    mac_packages(ask)?;
-    rust(ask)
+    installs.extend(plan_mac(ask)?);
+    installs.extend(plan_rust(ask)?);
+    Ok(installs)
+}
+
+impl Install {
+    fn run(&self) -> AnyResult<()> {
+        match self {
+            #[cfg(windows)]
+            Install::BuildTools => {
+                let workload = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+                let status = Command::new("winget")
+                    .args(["install", "--id", "Microsoft.VisualStudio.2022.BuildTools", "--exact", "--source", "winget"])
+                    .args(["--accept-package-agreements", "--accept-source-agreements", "--override", workload])
+                    .status();
+                if let Err(e) = status {
+                    return Err(format!("winget could not start: {e}. {}", cpp_by_hand()).into());
+                }
+                if !msvc_found() {
+                    return Err(format!("the C++ build tools were not installed. {}", cpp_by_hand()).into());
+                }
+                println!("Microsoft C++ build tools: installed.");
+            }
+            #[cfg(windows)]
+            Install::CppIntoVisualStudio { path, workload } => {
+                let status = Command::new(vs_installer_dir().join("setup.exe"))
+                    .args(["modify", "--installPath", path, "--add", workload, "--includeRecommended", "--passive", "--norestart"])
+                    .status();
+                if let Err(e) = status {
+                    return Err(format!("the Visual Studio Installer could not start: {e}. {}", cpp_by_hand()).into());
+                }
+                if !msvc_found() {
+                    return Err(format!("the C++ tools were not added to Visual Studio. {}", cpp_by_hand()).into());
+                }
+                println!("Microsoft C++ build tools: added.");
+            }
+            #[cfg(target_os = "linux")]
+            Install::Packages { program, commands } => {
+                for args in commands {
+                    let ok = Command::new("sudo").arg(program).args(*args).status().is_ok_and(|s| s.success());
+                    if !ok {
+                        println!("`sudo {program} {}` did not succeed.", args.join(" "));
+                    }
+                }
+                if !linux_library("libSDL3.so.0") {
+                    say(
+                        "SDL 3 is still missing (Ubuntu 24.04 and older have no package of it). The game needs SDL 3.2 or \
+                         newer: build it from https://github.com/libsdl-org/SDL/releases and install it. The build goes on.",
+                    );
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Install::AppleTools => {
+                let _ = Command::new("xcode-select").arg("--install").status();
+                return Err("macOS is installing Apple's command line tools in a window of its own: once that is done, run setup again".into());
+            }
+            #[cfg(target_os = "macos")]
+            Install::Brew { brew, names } => {
+                let ok = Command::new(brew).arg("install").args(names).status().is_ok_and(|s| s.success());
+                if !ok {
+                    return Err(format!("`brew install {}` did not succeed: run it in Terminal, then run setup again", names.join(" ")).into());
+                }
+            }
+            Install::Rust => install_rust()?,
+            Install::RustUpdate { rustup } => {
+                let ok = Command::new(rustup).args(["update", "stable"]).status().is_ok_and(|s| s.success());
+                if !ok {
+                    return Err("`rustup update stable` did not succeed: run it in a terminal, then run setup again".into());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The host's name for rustup's installer.
@@ -542,104 +777,180 @@ fn sha256_in(text: &str) -> Option<String> {
     (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then_some(word)
 }
 
-/// Rust, installed by rustup from rust-lang.org where cargo is not found.
-fn rust(ask: &Ask) -> AnyResult<()> {
+/// A program of Rust's: on the path, or in rustup's own folder (`~/.cargo/bin`).
+fn rust_program(name: &str) -> Option<PathBuf> {
+    build::find_on_path(name, std::env::var_os("PATH").as_deref()).or_else(|| {
+        let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cargo"));
+        build::find_on_path(name, Some(home.join("bin").as_os_str()))
+    })
+}
+
+/// Rust's version as `rustc --version` says it, `rustc 1.95.0 (…)`.
+fn rust_version(text: &str) -> Option<(u32, u32)> {
+    let mut numbers = text.split_whitespace().nth(1)?.split('.');
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
+fn installed_rust() -> Option<(u32, u32)> {
+    let out = Command::new(rust_program("rustc")?).arg("--version").output().ok()?;
+    rust_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
+    let (major, minor) = OLDEST_RUST;
     if build::cargo_found() {
-        println!("Rust: found.");
-        return Ok(());
+        let Some(version) = installed_rust().filter(|version| *version < OLDEST_RUST) else {
+            println!("Rust: found.");
+            return Ok(None);
+        };
+        println!("Rust {}.{} is here, and Starship needs {major}.{minor} or newer.", version.0, version.1);
+        let Some(rustup) = rust_program("rustup") else {
+            return Err(format!(
+                "this Rust is too old and did not come with rustup: remove it (your system's Rust package), then run setup again to install Rust {major}.{minor} or newer through rustup"
+            )
+            .into());
+        };
+        if !ask.install("Update Rust now (rustup update stable)?") {
+            return Err(format!("Rust {major}.{minor} or newer is needed: run `rustup update stable`, then run setup again").into());
+        }
+        return Ok(Some(Install::RustUpdate { rustup }));
     }
     say(
-        "Rust, the language Starship is written in, is needed to build it. Its installer, rustup, comes from \
-         rust-lang.org and puts Rust in your user folder (about 1 GB).",
+        "Rust, the language Starship is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
+         it puts Rust in your user folder (about 1 GB) and adds it to your PATH.",
     );
     if !ask.install("Install Rust now?") {
         return Err("Rust is needed to build the game: install it from https://rustup.rs and run setup again".into());
     }
-    let target = rustup_target().ok_or("rustup has no installer for this system: install Rust from https://rustup.rs and run setup again")?;
+    rustup_target().ok_or("rustup has no installer for this system: install Rust from https://rustup.rs and run setup again")?;
+    Ok(Some(Install::Rust))
+}
+
+/// Rust, installed by rustup's installer from rust-lang.org, checked against the checksum
+/// rust-lang.org gives for it. It is downloaded into a new folder of its own (made new, and on
+/// Linux and macOS only for this user, so that nobody else can swap the file), and run from there.
+fn install_rust() -> AnyResult<()> {
+    let target = rustup_target().ok_or("rustup has no installer for this system")?;
     let file = format!("rustup-init{}", std::env::consts::EXE_SUFFIX);
     let url = format!("https://static.rust-lang.org/rustup/dist/{target}/{file}");
-    let dir = std::env::temp_dir().join(format!("starship-setup-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let (init, sums) = (dir.join(&file), dir.join(format!("{file}.sha256")));
-    println!("Downloading {url} ...");
-    let fetched = sb4_kits::net::download_capped(&format!("{url}.sha256"), &sums, 4096).and_then(|()| sb4_kits::net::download_capped(&url, &init, 64 << 20));
-    if let Err(e) = fetched {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(format!("{e}\nOr install Rust from https://rustup.rs and run setup again").into());
-    }
-    let want = std::fs::read_to_string(&sums).ok().and_then(|text| sha256_in(&text));
-    let got = {
-        use sha2::{Digest, Sha256};
-        let bytes = std::fs::read(&init)?;
-        Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>()
-    };
-    if want.as_deref() != Some(got.as_str()) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err("the Rust installer did not match the checksum rust-lang.org gives for it, so it was not run: try again, or install Rust from https://rustup.rs".into());
-    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("starship-setup-{}-{nanos}", std::process::id()));
+    #[allow(unused_mut)] // the folder is set to this user only where there are such modes
+    let mut folder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o755))?;
+        use std::os::unix::fs::DirBuilderExt;
+        folder.mode(0o700);
     }
-    let status = Command::new(&init).args(["-y", "--profile", "minimal", "--default-toolchain", "stable"]).status();
+    folder.create(&dir).map_err(|e| format!("a folder for the Rust installer could not be made ({}): {e}", dir.display()))?;
+    let result = (|| -> AnyResult<()> {
+        let (init, sums) = (dir.join(&file), dir.join(format!("{file}.sha256")));
+        println!("Downloading {url} ...");
+        sb4_kits::net::download_capped(&format!("{url}.sha256"), &sums, 4096)?;
+        sb4_kits::net::download_capped(&url, &init, 64 << 20)?;
+        let want = std::fs::read_to_string(&sums).ok().and_then(|text| sha256_in(&text));
+        let got = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(std::fs::read(&init)?).iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        if want.as_deref() != Some(got.as_str()) {
+            return Err("the Rust installer did not match the checksum rust-lang.org gives for it, so it was not run: try again, or install Rust from https://rustup.rs".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let status = Command::new(&init).args(["-y", "--profile", "minimal", "--default-toolchain", "stable"]).status();
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("the Rust installer stopped ({status}): install Rust from https://rustup.rs and run setup again").into()),
+            Err(e) => Err(format!("the Rust installer could not start: {e}").into()),
+        }
+    })();
     let _ = std::fs::remove_dir_all(&dir);
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => return Err(format!("the Rust installer stopped ({status}): install Rust from https://rustup.rs and run setup again").into()),
-        Err(e) => return Err(format!("the Rust installer could not start: {e}").into()),
-    }
-    if !build::cargo_found() {
-        return Err("Rust was installed, but its cargo was not found: open a new window and run setup again".into());
-    }
+    result?;
     println!("Rust: installed.");
     Ok(())
+}
+
+/// After the installs: cargo, and a new enough Rust, are there.
+fn check_rust() -> AnyResult<()> {
+    if !build::cargo_found() {
+        return Err("Rust's cargo was not found: install Rust from https://rustup.rs (or open a new window), then run setup again".into());
+    }
+    let (major, minor) = OLDEST_RUST;
+    if let Some(version) = installed_rust()
+        && version < OLDEST_RUST
+    {
+        return Err(format!("Rust {}.{} is here, and Starship needs {major}.{minor} or newer: run `rustup update stable`, then run setup again", version.0, version.1).into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn vs_installer_dir() -> PathBuf {
+    let programs = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    programs.join("Microsoft Visual Studio").join("Installer")
+}
+
+/// What vswhere says of the newest Visual Studio with `requires` (none: any), as asked.
+#[cfg(windows)]
+fn vswhere(requires: Option<&str>, property: &str) -> Option<String> {
+    let mut command = Command::new(vs_installer_dir().join("vswhere.exe"));
+    command.args(["-latest", "-products", "*"]);
+    if let Some(component) = requires {
+        command.args(["-requires", component]);
+    }
+    let out = command.args(["-property", property]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !text.is_empty()).then_some(text)
 }
 
 /// Whether Microsoft's C++ build tools (the compiler, the linker and the Windows SDK, which
 /// Rust needs on Windows) are installed, as the Visual Studio Installer's vswhere reports.
 #[cfg(windows)]
 fn msvc_found() -> bool {
-    let programs = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
-    let vswhere = programs.join(r"Microsoft Visual Studio\Installer\vswhere.exe");
-    Command::new(vswhere)
-        .args(["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"])
-        .output()
-        .is_ok_and(|out| out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty())
+    vswhere(Some("Microsoft.VisualStudio.Component.VC.Tools.x86.x64"), "installationPath").is_some()
 }
 
 #[cfg(windows)]
-fn windows_build_tools(ask: &Ask) -> AnyResult<()> {
-    const PAGE: &str = "https://visualstudio.microsoft.com/visual-cpp-build-tools/";
+fn cpp_by_hand() -> &'static str {
+    "Install Visual Studio Build Tools with \"Desktop development with C++\" from https://visualstudio.microsoft.com/visual-cpp-build-tools/, then run setup again"
+}
+
+#[cfg(windows)]
+fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
     if msvc_found() {
         println!("Microsoft C++ build tools: found.");
-        return Ok(());
+        return Ok(None);
     }
-    say(
-        "The game is compiled with Microsoft's C++ build tools (Visual Studio Build Tools: the compiler, the linker \
-         and the Windows SDK, about 5 GB). They are free, under Microsoft's licence, and are installed by Windows' own \
-         winget; Windows asks to let the installer make changes.",
-    );
+    const LICENCE: &str = "Saying yes accepts Microsoft's licence for them (https://visualstudio.microsoft.com/license-terms/).";
+    // A Visual Studio without its C++ tools: they are added to it, by its own installer.
+    if let Some(path) = vswhere(None, "installationPath") {
+        let build_tools = vswhere(None, "productId").is_some_and(|id| id.ends_with("BuildTools"));
+        let workload = if build_tools { "Microsoft.VisualStudio.Workload.VCTools" } else { "Microsoft.VisualStudio.Workload.NativeDesktop" };
+        say(&format!(
+            "Visual Studio is installed ({path}) without its C++ tools, which the game is compiled with. Its installer can add \
+             them (\"Desktop development with C++\", a few GB); Windows asks to let it make changes. {LICENCE}"
+        ));
+        if !ask.install("Add them now?") {
+            return Err(cpp_by_hand().into());
+        }
+        return Ok(Some(Install::CppIntoVisualStudio { path, workload }));
+    }
+    say(&format!(
+        "The game is compiled with Microsoft's C++ build tools (Visual Studio Build Tools: the compiler, the linker and the \
+         Windows SDK, about 5 GB), free and installed by Windows' own winget; Windows asks to let the installer make \
+         changes. {LICENCE}"
+    ));
     if !ask.install("Install them now?") {
-        return Err(format!("the C++ build tools are needed: install Visual Studio Build Tools with \"Desktop development with C++\" from {PAGE}, then run setup again").into());
+        return Err(cpp_by_hand().into());
     }
     if Command::new("winget").arg("--version").stdout(Stdio::null()).status().is_err() {
-        return Err(format!("winget is not on this PC: install Visual Studio Build Tools with \"Desktop development with C++\" from {PAGE}, then run setup again").into());
+        return Err(format!("winget is not on this PC. {}", cpp_by_hand()).into());
     }
-    let workload = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
-    for id in ["Microsoft.VisualStudio.2022.BuildTools", "Microsoft.VisualStudio.BuildTools"] {
-        let status = Command::new("winget")
-            .args(["install", "--id", id, "--exact", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements", "--override", workload])
-            .status();
-        if msvc_found() {
-            println!("Microsoft C++ build tools: installed.");
-            return Ok(());
-        }
-        if let Err(e) = status {
-            return Err(format!("winget could not start: {e}").into());
-        }
-    }
-    Err(format!("the C++ build tools were not installed: install Visual Studio Build Tools with \"Desktop development with C++\" from {PAGE}, then run setup again").into())
+    Ok(Some(Install::BuildTools))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -647,78 +958,89 @@ fn on_path(name: &str) -> Option<PathBuf> {
     build::find_on_path(name, std::env::var_os("PATH").as_deref())
 }
 
-/// What the build and the game need from the system's packages, with the command that installs
-/// them, run (with sudo) on the player's yes.
 #[cfg(target_os = "linux")]
-fn linux_packages(ask: &Ask) {
-    let library = |name: &str| {
-        ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
-            .iter()
-            .any(|dir| Path::new(dir).join(name).exists())
-    };
+fn linux_library(name: &str) -> bool {
+    ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/local/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
+        .iter()
+        .any(|dir| Path::new(dir).join(name).exists())
+}
+
+/// What the build and the game need from the system's packages, with the commands that install
+/// them, run (with sudo) on the player's yes. Without them the build goes on, and stops if they
+/// are needed.
+#[cfg(target_os = "linux")]
+fn plan_packages(ask: &Ask) -> Option<Install> {
     let udev = || Command::new("pkg-config").args(["--exists", "libudev"]).status().is_ok_and(|s| s.success());
     let checks: [(&str, bool); 5] = [
         ("a C compiler", on_path("cc").is_some()),
         ("pkg-config", on_path("pkg-config").is_some()),
-        ("libudev's development files", udev()),
-        ("the Vulkan loader", library("libvulkan.so.1")),
-        ("SDL 3", library("libSDL3.so.0")),
+        ("libudev's development files", on_path("pkg-config").is_some() && udev()),
+        ("the Vulkan loader", linux_library("libvulkan.so.1")),
+        ("SDL 3", linux_library("libSDL3.so.0")),
     ];
     let missing: Vec<&str> = checks.iter().filter(|(_, there)| !there).map(|(what, _)| *what).collect();
     if missing.is_empty() {
         println!("System packages: found.");
-        return;
+        return None;
     }
     println!("Not found: {}.", missing.join(", "));
-    type Commands = (&'static str, &'static [&'static str], &'static [&'static str]);
-    let manager: Option<Commands> = if on_path("apt-get").is_some() {
-        Some(("apt-get", &["install", "-y", "build-essential", "pkg-config", "libudev-dev", "libvulkan1", "mesa-vulkan-drivers"], &["install", "-y", "libsdl3-0"]))
+    let (program, commands): (&'static str, [&'static [&'static str]; 2]) = if on_path("apt-get").is_some() {
+        ("apt-get", [&["install", "-y", "build-essential", "pkg-config", "libudev-dev", "libvulkan1", "mesa-vulkan-drivers"], &["install", "-y", "libsdl3-0"]])
     } else if on_path("dnf").is_some() {
-        Some(("dnf", &["install", "-y", "gcc", "pkgconf-pkg-config", "systemd-devel", "vulkan-loader", "mesa-vulkan-drivers"], &["install", "-y", "SDL3"]))
+        ("dnf", [&["install", "-y", "gcc", "pkgconf-pkg-config", "systemd-devel", "vulkan-loader", "mesa-vulkan-drivers"], &["install", "-y", "SDL3"]])
     } else if on_path("pacman").is_some() {
-        Some(("pacman", &["-S", "--needed", "--noconfirm", "base-devel", "systemd-libs", "vulkan-icd-loader"], &["-S", "--needed", "--noconfirm", "sdl3"]))
+        ("pacman", [&["-S", "--needed", "--noconfirm", "base-devel", "systemd-libs", "vulkan-icd-loader"], &["-S", "--needed", "--noconfirm", "sdl3"]])
     } else {
-        None
+        say("Install them with your system's packages (README.md, \"Building on Linux\", lists them). The build goes on, and stops if they are needed.");
+        return None;
     };
-    let Some((program, base, sdl)) = manager else {
-        say("Install them with your system's packages (README.md, \"Building on Linux\", lists them); the build goes on, and stops if they are needed.");
-        return;
-    };
-    println!("They come with:\n  sudo {program} {}\n  sudo {program} {}", base.join(" "), sdl.join(" "));
-    if !ask.install("Run those now? (sudo asks for your password)") {
+    println!("They come with:");
+    for args in commands {
+        println!("  sudo {program} {}", args.join(" "));
+    }
+    if !ask.install("Run those now? (sudo asks for your password when the work starts)") {
         say("The build goes on without them, and stops if they are needed.");
-        return;
+        return None;
     }
-    for args in [base, sdl] {
-        let ok = Command::new("sudo").arg(program).args(args).status().is_ok_and(|s| s.success());
-        if !ok {
-            println!("`sudo {program} {}` did not succeed.", args.join(" "));
-        }
-    }
-    if !library("libSDL3.so.0") {
-        say(
-            "SDL 3 is still missing (Ubuntu 24.04 and older have no package of it). The game needs SDL 3.2 or newer for its \
-             window: build it from https://github.com/libsdl-org/SDL/releases and install it, or put its libSDL3.so.0 \
-             beside the game (game/target/release).",
-        );
-    }
+    Some(Install::Packages { program, commands })
 }
 
 /// Apple's command line tools and Homebrew's Vulkan loader, MoltenVK and SDL 3.
 #[cfg(target_os = "macos")]
-fn mac_packages(ask: &Ask) -> AnyResult<()> {
+fn plan_mac(ask: &Ask) -> AnyResult<Vec<Install>> {
     let tools = Command::new("xcode-select").arg("-p").output().is_ok_and(|out| out.status.success());
     if !tools {
-        say("Apple's command line tools (the compiler and the linker) are needed. macOS now offers to install them: finish that, then run setup again.");
-        let _ = Command::new("xcode-select").arg("--install").status();
-        return Err("run setup again once Apple's command line tools are installed".into());
+        say("Apple's command line tools (the compiler and the linker) are needed. macOS installs them in a window of its own; setup then stops, to be run again once they are in.");
+        if !ask.install("Install them now?") {
+            return Err("Apple's command line tools are needed: run `xcode-select --install` in Terminal, then run setup again".into());
+        }
+        return Ok(vec![Install::AppleTools]);
     }
-    let brew = on_path("brew").or_else(|| ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].iter().map(PathBuf::from).find(|p| p.is_file()));
-    let Some(brew) = brew else {
+    let Some(brew) = homebrew() else {
         say("Homebrew is needed for the Vulkan loader, MoltenVK and SDL 3. Install it as https://brew.sh says, then run setup again.");
         return Err("install Homebrew (https://brew.sh), then run setup again".into());
     };
-    let prefix = Command::new(&brew)
+    let missing = missing_brew(&brew);
+    if missing.is_empty() {
+        println!("Homebrew's packages: found.");
+        return Ok(Vec::new());
+    }
+    let names = missing.join(" ");
+    if !ask.install(&format!("Starship needs Homebrew's {}. Install them now (brew install {names})?", missing.join(", "))) {
+        return Err(format!("run `brew install {names}` in Terminal, then run setup again").into());
+    }
+    Ok(vec![Install::Brew { brew, names: missing }])
+}
+
+#[cfg(target_os = "macos")]
+fn homebrew() -> Option<PathBuf> {
+    on_path("brew").or_else(|| ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].iter().map(PathBuf::from).find(|p| p.is_file()))
+}
+
+/// Homebrew's packages the game needs that are not installed.
+#[cfg(target_os = "macos")]
+fn missing_brew(brew: &Path) -> Vec<&'static str> {
+    let prefix = Command::new(brew)
         .arg("--prefix")
         .output()
         .ok()
@@ -726,18 +1048,31 @@ fn mac_packages(ask: &Ask) -> AnyResult<()> {
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| PathBuf::from("/opt/homebrew"));
     let packages = [("vulkan-loader", "libvulkan.1.dylib"), ("molten-vk", "libMoltenVK.dylib"), ("sdl3", "libSDL3.dylib")];
-    let missing: Vec<&str> = packages.iter().filter(|(_, lib)| !prefix.join("lib").join(lib).exists()).map(|(name, _)| *name).collect();
-    if missing.is_empty() {
-        println!("Homebrew's packages: found.");
-        return Ok(());
-    }
-    if ask.install(&format!("Starship needs Homebrew's {}. Install them now (brew install {})?", missing.join(", "), missing.join(" "))) {
-        let ok = Command::new(&brew).arg("install").args(&missing).status().is_ok_and(|s| s.success());
-        if !ok {
-            println!("`brew install {}` did not succeed.", missing.join(" "));
+    packages.iter().filter(|(_, lib)| !prefix.join("lib").join(lib).exists()).map(|(name, _)| *name).collect()
+}
+
+/// What the game cannot start without that is still missing, said as what to do; `None` when
+/// nothing is.
+fn missing_to_play(root: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let beside = root.join("game").join("target").join("release").join("libSDL3.so.0");
+        if !linux_library("libSDL3.so.0") && !beside.exists() {
+            return Some("the game needs SDL 3.2 or newer, which is not installed. Install it (README.md, \"Building on Linux\"), then start the launcher.".into());
+        }
+        if !linux_library("libvulkan.so.1") {
+            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages, then start the launcher.".into());
         }
     }
-    Ok(())
+    #[cfg(target_os = "macos")]
+    if let Some(brew) = homebrew() {
+        let missing = missing_brew(&brew);
+        if !missing.is_empty() {
+            return Some(format!("Homebrew's {} is not installed: run `brew install {}`, then start the launcher.", missing.join(" and "), missing.join(" ")));
+        }
+    }
+    let _ = root;
+    None
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -749,9 +1084,37 @@ fn inside(rel: &Path) -> bool {
     rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Whether a folder on the way from `root` to `path` is a link (a symlink or a junction), which a
+/// removal would follow out of Starship's folder.
+fn through_link(root: &Path, path: &Path) -> bool {
+    path.ancestors().skip(1).take_while(|dir| *dir != root).any(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()))
+        || std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// The key a name is compared by where the drive tells no capitals apart (Windows, macOS): a file
+/// renamed only in its capitals is the same file there, not one to remove.
+fn same_name(name: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.to_string() }
+}
+
+/// Removes `dir` if nothing but a file manager's litter is left in it.
+fn remove_if_empty(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let names: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
+    if !names.iter().all(|name| LITTER.iter().any(|litter| name.as_os_str() == *litter)) {
+        return false;
+    }
+    for name in &names {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    std::fs::remove_dir(dir).is_ok()
+}
+
 /// Writes the source this program carries into `root`: files that are the same already are left
 /// as they are (so that cargo does not build them again), and the files the last setup wrote that
-/// this release no longer has are removed, with folders that are left empty.
+/// this release no longer has are removed, with folders that are left empty. The list of what it
+/// writes goes first (with the old one's), so that an unpacking stopped half way leaves a folder
+/// the next setup knows as its own.
 fn unpack_source(root: &Path) -> AnyResult<()> {
     let Some(source) = SOURCE else { return Ok(()) };
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(source))?;
@@ -759,6 +1122,17 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
     let manifest = root.join(MANIFEST);
     let old: BTreeSet<String> = std::fs::read_to_string(&manifest).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
     let mut new = BTreeSet::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        if let Some(rel) = entry.enclosed_name().filter(|_| !entry.is_dir()) {
+            new.insert(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    let write_list = |names: &BTreeSet<String>| -> std::io::Result<()> {
+        let list: Vec<&str> = names.iter().map(String::as_str).collect();
+        std::fs::write(&manifest, list.join("\n") + "\n")
+    };
+    write_list(&old.union(&new).cloned().collect())?;
     let (mut written, mut same) = (0, 0);
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
@@ -779,27 +1153,29 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
             std::fs::write(&path, &data).map_err(|e| sb4_kits::net::file_error(&path, &e))?;
             written += 1;
         }
-        new.insert(rel.to_string_lossy().replace('\\', "/"));
     }
+    let kept: BTreeSet<String> = new.iter().map(|name| same_name(name)).collect();
     let mut removed = 0;
     for gone in old.difference(&new) {
         let rel = Path::new(gone);
-        if !inside(rel) {
+        if !inside(rel) || kept.contains(&same_name(gone)) {
             continue;
         }
         let path = root.join(rel);
+        if through_link(root, &path) {
+            continue;
+        }
         if path.is_file() && std::fs::remove_file(&path).is_ok() {
             removed += 1;
             // Folders left empty: an empty crate folder would stop the workspace from loading.
             for dir in path.ancestors().skip(1).take_while(|dir| *dir != root) {
-                if std::fs::remove_dir(dir).is_err() {
+                if !remove_if_empty(dir) {
                     break;
                 }
             }
         }
     }
-    let list: Vec<&str> = new.iter().map(String::as_str).collect();
-    std::fs::write(&manifest, list.join("\n") + "\n")?;
+    write_list(&new)?;
     println!("Written: {written} files ({same} were the same already{}).", if removed > 0 { format!(", {removed} old ones removed") } else { String::new() });
     Ok(())
 }
@@ -872,6 +1248,7 @@ fn start_launcher(launcher: &Path, root: &Path) {
 
 /// Where a Linux desktop started this program with no terminal (a double-click in a file
 /// manager): opens it again in one, so that it can ask its questions. False when none is found.
+/// The copy it opens has a terminal, so it never opens another.
 #[cfg(target_os = "linux")]
 pub fn reopen_in_terminal() -> bool {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -918,6 +1295,15 @@ mod tests {
     }
 
     #[test]
+    fn rust_versions_are_read_and_compared() {
+        assert_eq!(rust_version("rustc 1.100.1 (3acc79c0c 2026-11-05)"), Some((1, 100)));
+        assert_eq!(rust_version("rustc 1.75.0"), Some((1, 75)));
+        assert_eq!(rust_version("rustc 1.95.0-nightly (abc 2026-01-01)"), Some((1, 95)));
+        assert_eq!(rust_version(""), None);
+        assert!((1, 75) < OLDEST_RUST && (1, 100) >= OLDEST_RUST && (2, 0) >= OLDEST_RUST);
+    }
+
+    #[test]
     fn every_system_built_for_has_a_rust_installer() {
         assert!(rustup_target().is_some());
     }
@@ -928,6 +1314,19 @@ mod tests {
         assert!(!inside(Path::new("../outside.txt")));
         assert!(!inside(Path::new("/etc/passwd")));
         assert!(!inside(Path::new("crates/../../x")));
+    }
+
+    #[test]
+    fn a_folder_with_litter_only_is_removed() {
+        let dir = std::env::temp_dir().join(format!("sb4-setup-litter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".DS_Store"), b"x").unwrap();
+        std::fs::write(dir.join("Thumbs.db"), b"x").unwrap();
+        assert!(remove_if_empty(&dir) && !dir.exists());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        assert!(!remove_if_empty(&dir) && dir.join("notes.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

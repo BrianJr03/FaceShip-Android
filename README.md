@@ -47,6 +47,7 @@ has no use for.
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
 | Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
+| Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | DLSS, FSR 3, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | no |
@@ -73,8 +74,9 @@ target/release/sb4 extract <disc image> --out extracted
 or let the setup program do it (see [Installing](#installing)), or use the launcher's Extract
 Disc, or Dolphin (right-click the game, Properties, Filesystem, Extract Entire Disc). WIA and RVZ
 images need nothing else. WBFS, ISO and CISO images are encrypted: they also need the Wii's
-common key, which you supply as a file with `--common-key <file>` (the setup program finds a
-small file with "key" in its name beside the image, or asks for it).
+common key, which you supply as a file with `--common-key <file>` (the setup program looks for a
+small file with "key" in its name beside the image or itself, checks it against the disc, and
+otherwise asks for it).
 
 The recompiler reads the extracted folder and generates the game's code into `game/code`. That
 folder, the extracted files, saves (`game/nand`), the HD pack and build output are all
@@ -94,33 +96,48 @@ or Documents folder, and start it:
 
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
-- **Linux:** make it runnable (`chmod +x Starship-Setup-v1.0.0-linux-x86_64`), then double-click
-  it (it opens a terminal) or run it in a terminal.
+- **Linux:** in a terminal, in the folder it was downloaded to:
+  `chmod +x Starship-Setup-v1.0.0-linux-x86_64`, then `./Starship-Setup-v1.0.0-linux-x86_64`.
+  (Where the file manager runs it on a double-click, it opens a terminal for itself.)
 - **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
   `xattr -d com.apple.quarantine Starship-Setup-v1.0.0-macos-arm64`, then
   `chmod +x Starship-Setup-v1.0.0-macos-arm64` and `./Starship-Setup-v1.0.0-macos-arm64`.
 
 It asks all its questions first: where Starship goes (a `Starship` folder in your home folder,
 unless you choose another), which copy of the game, the Wii's common key if your image is
-encrypted, which optional parts you want (see [Building](#building)), and on Windows whether to
-put Starship on the desktop and in the Start menu. Then it works on its own:
+encrypted, whether to install what building needs where it is missing, which optional parts you
+want (see [Building](#building)), and on Windows whether to put Starship on the desktop and in
+the Start menu. It checks that the drive has room for all of it. Then it works on its own:
 
-1. It installs what building needs where it is missing, each only on your yes: Rust (from
-   rust-lang.org, checked against its checksum); on Windows, Microsoft's C++ build tools
-   (through winget); on Linux, the system's packages (with sudo); on macOS, Apple's command
-   line tools and Homebrew's packages (Homebrew itself must be installed).
+1. It installs what you agreed to: Rust (from rust-lang.org, checked against its checksum, and
+   added to your PATH); on Windows, Microsoft's C++ build tools (through winget, about 5 GB); on
+   Linux, the system's packages (with sudo, which asks for your password); on macOS, Homebrew's
+   packages.
 2. It unpacks Starship's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there.
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
 5. It adds the shortcuts and starts the launcher.
 
+What each system needs first:
+
+- **Windows:** nothing; the setup program installs the rest.
+- **Linux:** SDL 3.2 or newer, which Ubuntu 24.04 and older have no package of (see
+  [Building on Linux](#building-on-linux)); without it the game builds but cannot start.
+- **macOS:** [Homebrew](https://brew.sh). Where Apple's command line tools are missing, the setup
+  program starts their install, which macOS does in a window of its own; then run it again.
+
 The first time takes about 15 minutes on a recent PC: more when Rust or the build tools are
-installed first, and about 50 minutes more on a fast GPU for the HD texture pack. Nothing of the
-game is downloaded. To update, run a newer setup program: it updates the same folder and keeps
-your game's files, your choices and the HD pack. `SHA256SUMS.txt` on the release lists the
-programs' checksums. The setup program is `sb4` with the release's source in it, so it takes
+installed first, and about 50 minutes more on a fast GPU for the HD texture pack. Your game is
+never downloaded; the internet is needed for Rust, the build's libraries and the optional parts.
+If your image is encrypted and you have no key file, make an RVZ image of it with Dolphin (right-
+click the game, Convert File), which needs none.
+
+To update, run a newer setup program: it offers the folder it used last, and keeps your game's
+files, your choices and the HD pack. To add or leave out an optional part, run it again and
+change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is `sb4` with the release's source in it, so it takes
 `sb4`'s commands too: `Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>`
-does the same without asking where.
+does the same without asking where (`--common-key <file>`, `--no-shortcuts`, `--no-start` and
+`sb4 build`'s options also work).
 
 Or clone the repository with git (or take the source of a release from its page) and build it
 as [Building](#building) says. In a checkout, `target/release/sb4 setup` does all of the above
@@ -336,7 +353,8 @@ repository.
 
 ## Updates
 
-In a git checkout, the launcher looks for a new version as it starts (Settings, Updates). It
+A copy made by the setup program is updated by running a newer setup program (its Updates screen
+says so). In a git checkout, the launcher looks for a new version as it starts (Settings, Updates). It
 follows releases (`vMAJOR.MINOR.PATCH` tags on `main`, whose notes it shows), or every new commit
 of `main` if you choose nightly. An update fetches the new source into the checkout and builds it
 with `sb4 build` from your own game files, keeping your choices of the optional parts. The
@@ -350,7 +368,9 @@ been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) ha
 measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
 built and run under WSL), but it has not yet been run with a window, a GPU and sound. The macOS
 port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
-yet run on a Mac. Expect rough edges on both.
+yet run on a Mac. Expect rough edges on both. The Windows setup program was run from a disc's
+files to a built launcher; the Linux one was run under WSL up to the build; the macOS one is
+built by GitHub Actions and has not yet been run.
 Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance

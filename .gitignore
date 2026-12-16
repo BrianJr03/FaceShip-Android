@@ -1,5 +1,8 @@
 /target
 /extracted
+/extracted.partial
+/extracted.old-*
+/.setup-files
 /generated
 *.wbfs
 *.iso

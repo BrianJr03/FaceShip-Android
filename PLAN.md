@@ -2632,12 +2632,22 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   checkout and built there with `sb4 build` from the player's own game files, since the game's
   program holds code made from the disc and can never be a release. Releases are annotated tags
   `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
-  Each release on GitHub also carries archives of the source at its tag, made with `git archive`
-  (so only what git tracks): a Windows zip and a Linux tar.gz with the builder `sb4` already built
-  in `target/release`, a macOS tar.gz of the source alone (its builder cannot be built on
-  Windows), and `SHA256SUMS.txt`. Never the game's program, the HD pack, the kits, the icons or
-  anything else made from the game's files. 1.0.0's Linux builder was built under WSL 1
-  (Ubuntu 24.04), so it needs glibc 2.39 or newer.
+  Each release on GitHub also carries a setup program for each system and `SHA256SUMS.txt`
+  (GitHub adds the source at the tag itself). A setup program is `sb4` built with
+  `SB4_SETUP_SOURCE` naming a zip of the tag's source (`git archive --format=zip`, so only what git
+  tracks), which `tools/sb4/build.rs` puts inside it: started with nothing it asks its questions
+  first, installs what building needs on the player's yes (Rust through rustup, its installer
+  checked against rust-lang.org's `.sha256`; on Windows the C++ build tools through winget; on
+  Linux the system's packages with sudo; on macOS Homebrew's), unpacks the source into a folder
+  (`~/Starship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
+  is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
+  shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
+  checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
+  Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
+  needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
+  folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
+  started by hand with the tag. Never the game's program, the HD pack, the kits, the icons or
+  anything else made from the game's files.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
