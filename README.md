@@ -5,22 +5,101 @@ Vulkan renderer and its own launcher. Every PowerPC function in the game's execu
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
+**Version 1.0.0.** Windows is the main platform. The Linux and macOS ports are experimental.
+
+## What it does
+
+- **The whole game.** Every one of the 250 missions and the eight world maps has been visited on
+  Windows, with the game's music and sound (the Wii Remote speaker's sounds come from the PC's
+  speakers), its three languages (English, French, Spanish) and its saves.
+- **Any screen.** Any aspect ratio (16:9, 21:9, 32:9 or custom) with the 3D view widened, not
+  stretched, and the menus covering the whole width. Windowed, borderless or exclusive
+  fullscreen, on any screen.
+- **Any frame rate.** The game keeps its own 60 ticks a second, and frames are drawn between them,
+  uncapped or up to a cap, so the picture moves at your screen's rate.
+- **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
+  scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
+  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS, plus
+  NVIDIA Reflex.
+- **Path tracing.** The whole game can be path traced: light, shadows, light from around and
+  reflections, on any GPU with Vulkan ray tracing. NVIDIA cards can use DLSS Ray Reconstruction
+  as the denoiser; other cards use the port's own.
+- **HD textures.** An optional pack of the game's own textures upscaled 4x per side, made on your
+  PC from your game files. Texture packs in the Dolphin emulator's format work too, and the
+  game can dump its textures to make one.
+- **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation and Switch pads through SDL 3
+  (pointing by turning the pad or by its touchpad, a shake for the spin, vibration). Every action
+  can be rebound, with button prompts for the pad in use. A second player can join on a second
+  pad or the mouse (Co-Star Mode).
+- **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
+  saves kept with backups, and crash reports that are kept.
+- **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
+- **The launcher.** Dressed in the game's own graphics, music and sounds (read from your files
+  at run time), with every setting, the controls, the game files, the saves and updates.
+
+Left out on purpose: the Wii Remote wrist-strap warning at boot and the HOME menu, which a PC game
+has no use for.
+
+## Platforms
+
+| | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
+|---|---|---|---|
+| The game and the launcher | yes | yes | yes |
+| Path tracing | yes | yes, with the port's own denoiser | no (MoltenVK has no ray tracing) |
+| DLSS, FSR 3, XeSS, frame generation | yes | no | no |
+| NVIDIA Reflex | yes | where NVIDIA's driver offers it | no |
+| HDR | yes | KDE Plasma 6 on Wayland, or gamescope | not yet |
+| VR | yes | not tried with a headset | no |
+| Tested | played through | built and tested; little play | the tools; the game not yet run on a Mac |
+
+All need a GPU with Vulkan 1.3 (on macOS through MoltenVK).
+
 ## Bring your own game
 
-This repository holds no game code, data, assets or console keys. You need your own copy of the
-game, extracted to a folder: for example with Dolphin (right-click the game, Properties,
-Filesystem, Extract Entire Disc) into `extracted/` in the checkout. The recompiler reads it and
-generates the game's code into `game/code`. That folder, the extracted files, saves (`game/nand`)
-and build output are all git-ignored and stay on your machine. The launcher's look and sound also
-come from your extracted files, read at run time.
+This repository and its releases hold no game code, data, assets or console keys. The game's
+program is made on your PC from your own copy of the game, so it is never in a release. The
+launcher's look and sound also come from your game files, read at run time.
+
+You need your own copy of the game, extracted to a folder: `extracted/` in the checkout. Either
+let the tools do it:
+
+```
+target/release/sb4 extract <disc image> --out extracted
+```
+
+or use the launcher's Extract Disc, or Dolphin (right-click the game, Properties, Filesystem,
+Extract Entire Disc). WIA and RVZ images need nothing else. WBFS, ISO and CISO images are
+encrypted: they also need the Wii's common key, which you supply as a file with
+`--common-key <file>`.
+
+The recompiler reads the extracted folder and generates the game's code into `game/code`. That
+folder, the extracted files, saves (`game/nand`), the HD pack and build output are all
+git-ignored and stay on your machine.
+
+## Getting it
+
+From the repository's Releases page, download the archive for your system:
+
+- `Starship-v1.0.0-windows-x64.zip`
+- `Starship-v1.0.0-linux-x86_64.tar.gz` (experimental)
+- `Starship-v1.0.0-macos.tar.gz` (experimental)
+
+Each holds the source at the release, and the Windows and Linux ones also hold the builder,
+`target/release/sb4`, already built, so the first command under [Building](#building) can be
+skipped. `SHA256SUMS.txt` lists the archives' checksums.
+
+Or clone the repository with git. The launcher's updates need a git checkout: they fetch the new
+source and build it from your game files (see [Updates](#updates)).
 
 ## Building
 
 Windows (or macOS: see [macOS](#macos); or x86-64 Linux: see
-[Building on Linux](#building-on-linux)), a Vulkan 1.3 GPU and a recent stable Rust.
+[Building on Linux](#building-on-linux)), a Vulkan 1.3 GPU and a recent stable Rust
+([rustup](https://rustup.rs); on Windows with the Visual Studio Build Tools' C++ workload, which
+rustup offers to install).
 
 ```
-cargo build --release -p sb4                      # the tools
+cargo build --release -p sb4                      # the tools (already built in a release archive)
 target/release/sb4 build                          # everything, from extracted/
 ```
 
@@ -29,7 +108,8 @@ target/release/sb4 build                          # everything, from extracted/
 icons from your game's files (the ship for the launcher, the save file's icon for the game), and
 fetches what you chose of the optional parts below. Each step skips what is already up to date,
 and the launcher and the game build side by side (`--sequential` builds one at a time).
-At the end it lists what was installed, what was not, and how to add it.
+At the end it lists what was installed, what was not, and how to add it. The first build takes
+a few minutes for the programs, and about 50 minutes more on a fast GPU if you choose the HD pack.
 
 **Optional parts.** Each is your choice: `--hd` or `--no-hd` for the HD texture pack, `--dlss`,
 `--fsr` and `--xess` (or `--no-...`) for the upscaler kits. The first build on a terminal asks
@@ -110,7 +190,8 @@ target/release/sb4 sdl                            # SDL3.dll beside the game (fr
 The macOS port is new. The tools build and run on a Mac, but the full game has not been run on
 one yet, so expect rough edges. It needs an Apple Silicon Mac, a recent stable Rust and
 [Homebrew](https://brew.sh)'s Vulkan loader and MoltenVK (which draws Vulkan through Metal).
-SDL 3 is optional, for gamepad motion, touchpad and vibration:
+SDL 3 is optional, for gamepad motion, touchpad and vibration. The macOS archive has no builder
+built in it, so the first command below is needed:
 
 ```
 brew install vulkan-loader molten-vk sdl3
@@ -172,8 +253,9 @@ sh sb4.sh build                                   # builds the tools, then every
 ```
 
 `sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
-the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their frame
-generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
+the same (in the Linux release archive the builder is already built, so `target/release/sb4 build`
+alone is enough). On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
+frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
 is in the desktop's app menu as Starship Launcher, and the game's window has its name and icon.
@@ -198,10 +280,15 @@ What is different from Windows:
 
 ## Playing
 
-Start `target/release/sb4-launcher.exe` (on Linux `target/release/sb4-launcher`, which `sb4
-build` also puts in the desktop's app menu as Starship Launcher), pick your extracted game folder
-if it does not find it on its own, set your controls, and press Play. The game can also be started on its own from
-`game/` with `target/release/sb4-game`; [PLAN.md](PLAN.md) lists its options.
+Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
+`sb4 build` on Linux also puts in the desktop's app menu as Starship Launcher), pick your game
+folder or disc image if it does not find it on its own, set your controls, and press Play. The
+launcher stays open while you play. The game can also be started on its own from `game/` with
+`target/release/sb4-game`; [PLAN.md](PLAN.md) lists its options.
+
+In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
+game's own options, and Quit Game. Settings are kept in one file the launcher and the game share
+(on Windows in `%APPDATA%\sb4-recomp`).
 
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures
@@ -212,18 +299,33 @@ each texture it shows to `texture-dump` beside the settings file), or write them
 dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the
 repository.
 
+## Updates
+
+In a git checkout, the launcher looks for a new version as it starts (Settings, Updates). It
+follows releases (`vMAJOR.MINOR.PATCH` tags on `main`, whose notes it shows), or every new commit
+of `main` if you choose nightly. An update fetches the new source into the checkout and builds it
+with `sb4 build` from your own game files, keeping your choices of the optional parts. The
+launcher holds no password or token: it goes through the git program, signed in as you are.
+See [launcher/README.md](launcher/README.md), "Updates".
+
 ## Status
 
-The game boots, plays its opening with its music and sound (the sounds the Wii Remote's speaker
-makes come from the PC's speakers), runs its menus and reaches the first galaxy with keyboard,
-mouse or an XInput gamepad. It widens to any aspect ratio (21:9, 32:9 or custom) with menus that
-cover the whole width, and draws frames between the game's own 60 a second, uncapped or up to a
-cap, with MSAA. Left out on purpose: the Wii Remote wrist-strap warning at boot and the HOME
-menu, which a PC game has no use for.
-[PLAN.md](PLAN.md) has the phases, what exists and what is open.
+1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
+been visited, with every option above. The Linux port builds and passes its tests, but has had
+little play on a Linux PC. The macOS port builds its tools, but the game itself has not yet run on
+a Mac. Known gaps:
+
+- In the HD pack, the textures whose smaller mip levels are painted to change with distance
+  (cloud layers, lava, some grass) still show their originals.
+- On Linux, VR has not been tried with a headset, and HDR needs KDE Plasma 6 on Wayland or
+  gamescope.
+- On macOS there is no path tracing, upscaler, Reflex, VR or HDR.
+
+[PLAN.md](PLAN.md) has the design, the measurements and what is open.
 
 ## License
 
 Starship's own code is free software under the GNU General Public License, version 3 or (at your
 option) any later version; see [LICENSE](LICENSE). It covers this project's code only. The game,
-its code and its assets belong to their owners and are not part of this repository.
+its code and its assets belong to their owners and are not part of this repository or its
+releases.

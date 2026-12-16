@@ -1622,11 +1622,11 @@ dependencies = [
 
 [[package]]
 name = "sb4-assets"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "sb4-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "sb4-runtime",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-disc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bzip2",
  "liblzma",
@@ -2419,11 +2419,11 @@ dependencies = [
 
 [[package]]
 name = "sb4-dol"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "sb4-formats"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sb4-assets",
  "sb4-hd",
@@ -2431,7 +2431,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-game"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "sb4-audio",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-gx"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sb4-hd",
  "sb4-runtime",
@@ -2457,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-hd"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bcdec_rs",
  "png",
@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-hw"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -2482,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-input"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gilrs",
  "libloading",
@@ -2493,14 +2493,14 @@ dependencies = [
 
 [[package]]
 name = "sb4-j3d"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sb4-assets",
 ]
 
 [[package]]
 name = "sb4-look"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "egui",
  "objc2 0.6.5",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-perf"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ash",
  "bytemuck",
@@ -2558,21 +2558,21 @@ dependencies = [
 
 [[package]]
 name = "sb4-runtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sb4-sdl"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "sb4-settings"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "toml",
@@ -2580,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-xr"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ash",
  "libloading",
