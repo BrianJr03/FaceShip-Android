@@ -1997,6 +1997,12 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   Sixteen lower-case hex digits each; the format is the console's number in decimal. A pack
   may put `$` for the palette hash (any palette) or for the texture hash (any texture with that
   palette); a file is looked for by the exact name first, then those two, as Dolphin does.
+  Then, which Dolphin does not do, the same two as the other way of sampling would name the
+  texture (`_m` taken off or put on: one texture is drawn both ways by different models, and a
+  pack made by hand holds one picture of it, which would otherwise show in some places and the
+  built pack's copy or the original in others), and last the wildcard for any texture of the
+  size (not carried over to the other name: too broad). Capitals in a file's name make no
+  difference (a pack made on Windows may have its hashes in capitals).
 - **A pack** (`crates/hd/src/community.rs`) is a folder with any folders inside it: every
   `tex1_*.png` and `tex1_*.dds` is a texture's picture, of any size. Where two files have one
   name the first by path is used. PNG of any kind (palette, grey, 16-bit) is read as RGBA8.

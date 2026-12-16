@@ -750,9 +750,18 @@ mod tests {
         assert_ne!(any_tlut, any_texture);
         assert_eq!(pack.find(&name(3, Some(7))), Some(any_tlut));
         assert_eq!(pack.find(&name(55, Some(8))), None);
-        // Another size, or without the mipmap marker, is another texture.
-        assert_eq!(pack.find(&TextureName { mipmapped: false, ..name(1, None) }), None);
+        // Another size is another texture. Sampled without a mipmap filter, a texture is the
+        // same one as the file with the marker names (see `TextureName::other_filtering`), unless
+        // a file names it without the marker, which comes first.
         assert_eq!(pack.find(&TextureName { width: 16, ..name(1, None) }), None);
+        assert_eq!(pack.find(&TextureName { mipmapped: false, ..name(1, None) }), Some(plain));
+        // (A file for any texture of a size and palette is not carried over: it is too broad.)
+        assert_eq!(pack.find(&TextureName { mipmapped: false, ..name(55, Some(7)) }), None);
+        png(dir.join("tex1_8x8_0000000000000001_14.png"));
+        let pack = Pack::scan(&dir);
+        let unmarked = pack.find(&TextureName { mipmapped: false, ..name(1, None) }).unwrap();
+        assert_eq!(pack.file(unmarked).unwrap().path, dir.join("tex1_8x8_0000000000000001_14.png"));
+        assert_eq!(pack.find(&name(1, None)).map(|file| pack.file(file).unwrap().path.clone()), Some(dir.join("tex1_8x8_m_0000000000000001_14.png")));
         assert!(Pack::scan(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }

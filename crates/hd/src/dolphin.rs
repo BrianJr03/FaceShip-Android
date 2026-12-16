@@ -64,9 +64,21 @@ impl TextureName {
         format!("{}_${}_{}", self.base(), self.tlut_part(), self.format)
     }
 
-    /// The names a pack's file for this texture can have, in the order Dolphin looks for them.
-    pub fn candidates(&self) -> [String; 3] {
-        [self.full(), self.any_tlut(), self.any_texture()]
+    /// The names a pack's file for this texture can have, the most particular first: the name
+    /// itself and the one for any palette, as Dolphin looks for them; then, which Dolphin does not
+    /// do, those two as the other way of sampling would name it (see
+    /// [`TextureName::other_filtering`]); last the one for any texture of its size.
+    pub fn candidates(&self) -> [String; 5] {
+        let other = self.other_filtering();
+        [self.full(), self.any_tlut(), other.full(), other.any_tlut(), self.any_texture()]
+    }
+
+    /// The same texture as a draw that samples it the other way (with a mipmap filter, or
+    /// without) would name it. One texture is drawn both ways by different models, and a pack
+    /// made by hand holds one picture of it: under the other name the texture would show that
+    /// picture in some places and the built pack's or the original in the rest.
+    pub fn other_filtering(&self) -> TextureName {
+        TextureName { mipmapped: !self.mipmapped, ..self.clone() }
     }
 
     /// The file one level of the texture is dumped to: `_arb` marks a texture whose smaller
@@ -117,8 +129,11 @@ fn used_indices(format: u32, data: &[u8]) -> Option<(usize, usize)> {
 /// What a file of a pack is, from its name without the extension: the name it stands for (see
 /// [`TextureName::candidates`]) and whether it is marked `_arb`; `None` for a file that is not
 /// a texture's largest level (another prefix, or a `_mip<n>` file, which belongs to the file
-/// named without it).
+/// named without it). Capitals are taken as small letters, as the file system of the player's
+/// machine takes them (a pack made on Windows may have its hashes in capitals).
 pub fn pack_file(stem: &str) -> Option<(String, bool)> {
+    let stem = stem.to_ascii_lowercase();
+    let stem = stem.as_str();
     if !stem.starts_with(PREFIX) {
         return None;
     }
@@ -155,6 +170,12 @@ mod tests {
         assert_eq!(mipped.full(), format!("tex1_64x32_m_{:016x}_14", xxh64(&data, 0)));
         assert_eq!(mipped.any_tlut(), format!("tex1_64x32_m_{:016x}_$_14", xxh64(&data, 0)));
         assert_eq!(mipped.any_texture(), "tex1_64x32_m_$_14");
+        // A file for the other way of sampling stands in before one for any texture of the size.
+        assert_eq!(
+            mipped.candidates(),
+            [mipped.full(), mipped.any_tlut(), name.full(), name.any_tlut(), mipped.any_texture()].map(String::from)
+        );
+        assert_eq!(name.other_filtering(), TextureName { mipmapped: true, ..name.clone() });
         assert_eq!(name.dump_file(0, false), format!("{}.png", name.full()));
         assert_eq!(name.dump_file(2, true), format!("{}_arb_mip2.png", name.full()));
         // A hash with leading zeros keeps its sixteen digits.
@@ -201,6 +222,9 @@ mod tests {
         // Smaller levels belong to the file named without `_mip<n>`.
         assert_eq!(pack_file("tex1_64x64_m_0123456789abcdef_14_mip1"), None);
         assert_eq!(pack_file("tex1_64x64_m_0123456789abcdef_14_arb_mip12"), None);
+        // Capitals in a name (the hash's digits, the marks) make no difference.
+        assert_eq!(pack_file("TEX1_64x64_M_0123456789ABCDEF_14_ARB"), Some(("tex1_64x64_m_0123456789abcdef_14".into(), true)));
+        assert_eq!(pack_file("Tex1_64x64_0123456789ABCDEF_14_MIP2"), None);
         // Other things Dolphin dumps or a folder holds.
         assert_eq!(pack_file("efb1_n000001_640x528_6"), None);
         assert_eq!(pack_file("readme"), None);
