@@ -86,13 +86,25 @@ pub fn since_process_start() -> Duration {
 /// process was created. The lines make a timeline of the start (the launcher's Play to the
 /// first picture), where nothing else says when anything happened.
 pub fn milestone(what: &str) {
-    eprintln!("[start] {what}: {} ms", since_process_start().as_millis());
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    let since = since_process_start();
+    // The first line also says when, by the clock on the wall, that is: a log of the game that
+    // ended and one of the game that started in its place can then be put on one line of time.
+    FIRST.call_once(|| eprintln!("[start] the process was created at {} (unix ms)", unix_ms().saturating_sub(since.as_millis() as u64)));
+    eprintln!("[start] {what}: {} ms", since.as_millis());
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Says in the log how far the program's end has come: `what` is done, this long after the first
 /// such line (the choice to end it). The lines show what the end waits for.
 pub fn closing(what: &str) {
     static FIRST: OnceLock<Instant> = OnceLock::new();
+    if FIRST.get().is_none() {
+        eprintln!("[closing] the first of these lines came at {} (unix ms)", unix_ms());
+    }
     eprintln!("[closing] {what}: {} ms", FIRST.get_or_init(Instant::now).elapsed().as_millis());
 }
 

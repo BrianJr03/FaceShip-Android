@@ -860,6 +860,13 @@ impl State {
             return;
         }
         self.devices_checked = now;
+        self.list_devices(devices);
+    }
+
+    /// Starts looking for the monitors and sound devices on a thread (see [`State::refresh_devices`],
+    /// which takes what it finds). The launcher does so as it starts, beside its first picture, so
+    /// that the sound devices are listed before anyone opens the settings.
+    pub fn list_devices(&mut self, devices: fn() -> Vec<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send((crate::monitors::enumerate(), devices()));
@@ -985,6 +992,21 @@ mod tests {
         wait(&mut s, 2.2);
         assert_eq!(s.audio_devices, ["New headset"]);
         assert!(!s.monitors.is_empty());
+    }
+
+    #[test]
+    fn devices_listed_at_the_start_are_there_before_the_settings_are_opened() {
+        let mut s = state("devices-at-start");
+        s.list_devices(|| vec!["Speakers".to_string()]);
+        for _ in 0..500 {
+            // (On the home screen, which looks for nothing itself.)
+            s.refresh_devices(1.0, || Vec::new());
+            if s.devices_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(s.audio_devices, ["Speakers"]);
     }
 
     #[test]

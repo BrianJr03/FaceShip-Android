@@ -1004,7 +1004,12 @@ created (the launcher writes its own, `[start] launcher:`, first).
   `DwmFlush`, which does not return while the desktop does not compose (a locked screen; the
   hidden test desktop) and held the launcher's whole window thread: it saw the game end seconds
   late. The launcher also wakes at once when the game ends (a thread waits on the process,
-  `wake_when_ended`), where it looked every quarter second behind the game.
+  `wake_when_ended`), where it looked every quarter second behind the game. (The frame rates of
+  this bullet were counted with a line per drawn frame in the launcher and a switch back to the old
+  behaviour, which were in the working copy only and are not in the repository: they cannot be
+  repeated from it. What the repository has is the choice itself, `drawing`, `window_in_view` and
+  `refreshes_per_frame`, with tests; the desktop's own composing, a real screen, was not tried
+  with the launcher beside a game, only on the hidden desktop.)
 - **The start, in order** (warm, FSR and path tracing as played, 3424x1346). Before: arguments
   40, settings 45, game program and boot files 50, console 70, HD pack listed (3,057 files) 80,
   upscaler kit 180, Vulkan device 370, swapchain 840 (its one call to the driver), `pipelines.bin`
@@ -1025,16 +1030,34 @@ created (the launcher writes its own, `[start] launcher:`, first).
   frame is 170, not 71: what it waits for, like loading, takes the same real time). FSR's upscaler
   is made on a thread of its own from the device on (`Upscale::warming`, for the sizes the first
   picture has, checked when it is used). The launcher counts the game's files on a thread
-  (`State::check`; at Play it waits for it, with 8 threads: 140 to 600 ms before) and no longer
-  lists the sound devices before its first picture (about 0.3 s; the Settings screen does it).
+  (`State::check`; at Play it waits for it, with 8 threads: 140 to 600 ms before) and lists the
+  sound devices on a thread beside its start (`State::list_devices`) and no longer before its
+  first picture (0.3 s and more); the list is there before the Settings screen is opened. A
+  scripted screenshot waits for the list, so that it shows the same each time.
 - **Measured, warm, the game alone, same program, taking turns** (milliseconds after process
   creation): first picture 1639, 1313, 747 before; 1060, 576, 688 after; the title's first
   picture 3040, 2723, 1970 before; 1515, 790, 896 after. **Cold** (the program under a name the
   driver has not seen, no `pipelines.bin`; the first start of a build; 2 each): first picture
   6976, 3943 before; 2583, 2511 after (FSR's 3.3 s of shaders made from nothing now beside the
   start); the title 16471, 5883 before; 5582, 5368 after: the title then waits for the pipelines
-  the driver compiles, which the start does not shorten. In the first second of the title the
-  frame rate is lower than before while those compile (20 frames in 650 ms against 350).
+  the driver compiles, which the start does not shorten.
+- **The title's first seconds ran at half the game's pace, and no longer do.** After the faster
+  start the title's opening came at 27 to 29 game frames a second for about 1.5 seconds and took
+  2.25 s to reach 60 (game frames after each 250 ms from the title's first picture, the window's
+  frame log, alone on the card: 8, 15, 22, 30, 37, 46, 56, 69, 82, 97; at 60 a second it is 15 for
+  each). It was not the compiling of pipelines, as first guessed. The cause: the window starts
+  drawing towards a game frame as long after its time as nearly all of the latest 120 came
+  (`Pace::start_time`, so that the picture moves evenly), and the 170 frames of the start, kept
+  until the renderer was there (`Late`) and taken from it long after their time, were among those
+  120: every frame after them was held 50 ms (the most there is) before it was drawn, a frame
+  waiting for its turn holds the display's next field back (`frames_full`), and the game ran at
+  half pace until the 120 had gone by. Now the frames that waited for the renderer have no time
+  to be shown at (`Late::hand_over` takes it from them; they are drawn at once, as they were),
+  and frames that come while the game runs at another speed than its own (the start's 8 times, or
+  a held fast-forward, which did the same on letting go) are not counted (`Pace::start_time`).
+  After: 16, 31, 46, 61, 75, 90, 105, 120, 135, 150 (3 runs, the first 4 steps equal in all, 15 to
+  16 each step): 60 a second from the first moment, the title's first picture at 197 to 214 ms
+  after the first picture.
 - **Restart Game** (F2, Restart, Yes; exit code 64, the launcher starts the game again), the
   launcher running it, shutdown to the new first picture, quiet machine: 891, 1075, 923 ms before;
   741, 1145, 720, 783, 959, 1241 after: a median of the same size, since the first picture was
@@ -1051,14 +1074,59 @@ created (the launcher writes its own, `[start] launcher:`, first).
   took 197 ms in one run and 1,041 in another (2 each: the whole end is no quicker on the
   median, but it no longer grows with what is in the card). Nothing is lost: the save and
   `pipelines.bin` are written before the process ends, the settings by the menu as it closes.
-  Not done: the launcher starting the game while the old one is still being taken apart by the
-  system (about 100 ms, but two games would be alive for it, the save being whole before).
+- **The new game starts while the old one is taken apart.** The system's taking of the old
+  process apart (the card's memory, the windows) takes 120 ms or more in the title and 120 ms to a
+  second in the hub (median 270 there, from the save being whole to the process being gone), and
+  the launcher used to wait for it. Now the game raises an event the launcher made
+  (`sb4_settings::restart_event_name`, from the launcher's process id; the launcher's thread waits
+  on it and the process) once everything is on disk: the save whole (`before_exit`), the pipeline
+  cache written, the game held still so that it starts no save (`sb4_hw::hand_over_saves`), and the
+  save's storage let go (`nand::release`: its `.in-use` file, which keeps two games out, would
+  otherwise be held until the process is gone, and the next game would wait for it in steps of 250
+  ms). The launcher then starts the game again at once, not counting the process that is leaving
+  (`process_running_besides`); a launcher that does not look for the event sees the process end, as
+  before. The window is hidden when the closing begins, so that it is gone from the screen at once.
+  Measured in the hub (the F2 menu opened there by a script, path tracing, FSR, HDR; 10 each,
+  taking turns, the machine shared with other work, so the tails are long), from the choice to
+  the new game's first picture: median 1082 ms, mean 1183, range 823 to 2023 before; median
+  878, mean 998, range 730 to 1711 after. The new game's process is created 281 ms after the choice
+  (median) before and 89 ms after. In the title the gain is not to be seen (12 each: median 969
+  before, 1096 after, created 176 and 80 ms after the choice): a close that takes 100 ms is the
+  first part of a start that takes longer while it is going on, as the new process's own start-up
+  and the old one's end share the processor and the driver. The cost of the first picture itself
+  is the new game's start (below). The game's log of the game that ended is kept beside the new
+  one as `game.previous.log` (the first of its `[closing]` lines, and the first `[start]` line of
+  the new log, say when by the wall clock, so that the two can be put on one line of time).
+- **Where the new game's 650 ms go** (warm, alone on the card; the `[start]` lines): arguments and
+  settings 25, the game's files and the console 75, the window's shape known 75 (the game starts
+  there), the Vulkan instance 280 (200 ms in the driver's first instance of the program), device 310,
+  **the swapchain 590 (280 ms in `vkCreateSwapchainKHR`; the surface's questions before it take
+  nothing)**, `pipelines.bin` 630, the rest of the renderer 650, the first picture 675 to 695.
+  Tried and left: making an instance on a thread from the program's start and letting go of it (to
+  have the driver loaded when the renderer's own is made): the second instance still took 55 ms and
+  the first was ready as late as the renderer would have made its own (instance made 277 to 287 ms
+  against 277 before), since the window's shape is known only 50 ms after the start. Making the
+  renderer's own instance there and passing it on would save at most those 50 ms. The swapchain's
+  call is one call to the driver, with nothing in the renderer's set-up after it that does not
+  need it, but the 40 ms of reading `pipelines.bin`. The new gpu lines (`Vulkan instance made`,
+  `surface asked what it offers`, `swapchain created by the driver`) are there for the next try.
 - **The launcher's own start** (hidden desktop, warm): 100 ms of state, 160 for the game's look, 540
   for the window and Vulkan (eframe), 330 to 980 for the sound devices (gone from the way), the
   first update 1,100 ms after it begins; the first picture comes at the end of that. Not changed:
-  the look is still read before the window opens (it could be read beside the window's making).
+  the look is still read before the window opens, because the window's icon is made from it (a
+  window opened with another icon and given this one later would flash the system's), and the
+  swapchain (about 250 ms, one call to the driver) is still made before the rest of the window's
+  setup, which holds nothing for it to be made beside.
 - **`--game-arg <argument>`** gives the game one more argument when the launcher starts it, and the
   launcher's `--nand` is now the game's too (it was only the Game Files screen's).
+- **Tests.** The updater's tests (`updates::`) wait up to 4,000 ticks of 10 ms or more for a git
+  clone and a build script, and fail with "the update never finished" when the machine is loaded
+  with other builds and games (two did, once, while the card was shared); nothing of the updater
+  was changed here, and they passed in all of the full runs on a quieter machine (4 runs, 171 to
+  172 tests). New: the drawing choice and pacing, `window_in_view`, the files count, the order of
+  the frames kept for the renderer (and that they carry no time), the pace not counting
+  fast-forwarded frames, the devices listed at the start, the event of a game that is leaving, the
+  storage let go of.
 
 ## Graphics API
 

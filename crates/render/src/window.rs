@@ -1041,7 +1041,9 @@ impl Pace {
     /// frames: a frame said to be due much later (its clock running ahead) would otherwise
     /// hold the picture still that long.
     fn start_time(&mut self, frame: &Frame, received: Instant) -> Instant {
-        let (Some(due), None) = (frame.due, self.fixed) else { return received };
+        // (Fast-forwarded, the game's frames come at another pace than the usual: counted, they
+        // would hold the frames after it back, as they went past the 120, for seconds.)
+        let (Some(due), None, false) = (frame.due, self.fixed, self.fast) else { return received };
         let lead = match due.checked_duration_since(received) {
             Some(early) => early.as_secs_f64(),
             None => -received.duration_since(due).as_secs_f64(),
@@ -1185,6 +1187,10 @@ fn shutdown(code: i32) -> ! {
             // The end the game sends its frames to goes, so the game does not wait for a frame to
             // be taken while it finishes what must not be cut off.
             app.frames = sync_channel(1).1;
+            // The window is gone from the screen at once, not when the system has taken the
+            // process apart (a tenth of a second and more, with the card's memory in it).
+            // SAFETY: the window is this thread's, and the call only changes whether it shows.
+            unsafe { ShowWindow(app.hwnd, SW_HIDE) };
             let saving = host.cloned().map(|host| std::thread::spawn(move || host.before_exit()));
             app.renderer.settle_for_exit(true);
             if let Some(saving) = saving {
@@ -2910,6 +2916,32 @@ mod tests {
         let mut pace = Pace::new(true, None, None);
         frame.due = None;
         assert_eq!(pace.start_time(&frame, at), at);
+    }
+
+    /// Frames that came while the game ran at another speed than its own say nothing of how soon
+    /// the next come: they are not counted, or the first frames at its own speed after a
+    /// fast-forward (or the game's start, which runs at one) would be held back for seconds.
+    #[test]
+    fn game_frames_that_came_fast_forwarded_do_not_hold_back_those_after() {
+        let ms = |n: f64| Duration::from_secs_f64(n / 1000.0);
+        let at = Instant::now();
+        let mut pace = Pace::new(true, None, None);
+        let mut frame = Frame::default();
+        pace.fast = true;
+        for n in 0..200u32 {
+            let due = at + ms(2.0 * f64::from(n));
+            frame.due = Some(due);
+            // Each came a tenth of a second after its time, as frames do that were kept waiting.
+            let received = due + ms(100.0);
+            assert_eq!(pace.start_time(&frame, received), received);
+        }
+        pace.fast = false;
+        for n in 0..10u32 {
+            let due = at + ms(1000.0 + 16.7 * f64::from(n));
+            frame.due = Some(due);
+            let start = pace.start_time(&frame, due - ms(12.0));
+            assert!(start <= due - ms(11.9), "frame {n} would be held back for the ones before it");
+        }
     }
 
     /// The game frame last drawn as it came is kept once, where the settings menu finds it to

@@ -388,6 +388,51 @@ pub struct LauncherApp {
     ctx: egui::Context,
     /// Whether any of it could be seen when last looked, and when that was (`ui time`).
     seen: Seen,
+    /// Raised by a game that is to be started again, once its work is on disk.
+    leaving: Leaving,
+    /// The game that raised it, and is being ended by the system meanwhile: not one that runs.
+    leaving_pid: Option<u32>,
+}
+
+/// The event a game raises when it is to be started again and has written everything it had to
+/// (see [`sb4_settings::restart_event_name`]). Made once, and kept until the launcher ends.
+struct Leaving {
+    #[cfg(windows)]
+    event: isize,
+}
+
+impl Leaving {
+    #[cfg(windows)]
+    fn new() -> Leaving {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let name: Vec<u16> = sb4_settings::restart_event_name(std::process::id()).encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the name ends in a zero; the handle is kept for as long as the program runs.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        Leaving { event: event as isize }
+    }
+
+    #[cfg(not(windows))]
+    fn new() -> Leaving {
+        Leaving {}
+    }
+
+    /// A game is about to start: what an earlier one raised is over.
+    fn clear(&self) {
+        #[cfg(windows)]
+        // SAFETY: the handle is the event's, or null, which the call refuses.
+        unsafe {
+            windows_sys::Win32::System::Threading::ResetEvent(self.event as _);
+        }
+    }
+
+    /// A game has said that it is to be started again.
+    fn raised(&self) -> bool {
+        #[cfg(windows)]
+        // SAFETY: as above.
+        return unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.event as _, 0) == 0 };
+        #[cfg(not(windows))]
+        false
+    }
 }
 
 /// What the launcher last found out about whether anyone can see it.
@@ -437,6 +482,13 @@ impl LauncherApp {
             }
         }
         state.want_reload_look = false;
+        // The sound devices are listed beside the start (it takes a third of a second or more),
+        // which a screenshot waits for instead, so that it shows the same list every time.
+        if options.screenshot.is_some() {
+            state.audio_devices = Audio::output_devices();
+        } else {
+            state.list_devices(Audio::output_devices);
+        }
 
         let audio = Audio::new(&state.settings.audio.output_device, options.silent);
         let music_seconds = look.music.as_ref().map_or(0.0, Music::seconds);
@@ -471,6 +523,8 @@ impl LauncherApp {
             pacer: Pacer::default(),
             ctx: cc.egui_ctx.clone(),
             seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
+            leaving: Leaving::new(),
+            leaving_pid: None,
         })
     }
 
@@ -623,12 +677,18 @@ impl LauncherApp {
         // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
             let ended = child.try_wait();
-            if !matches!(ended, Ok(None)) {
+            // A game to be started again says so when everything is on disk, before the system
+            // is done with its process (which takes a tenth of a second and more).
+            let leaving = matches!(ended, Ok(None)) && self.leaving.raised();
+            if leaving {
+                self.leaving_pid = Some(child.id());
+            }
+            if !matches!(ended, Ok(None)) || leaving {
                 self.child = None;
                 self.state.game_running = false;
                 // Restart Game, chosen in the game's settings menu: started again from here,
                 // the launcher staying behind it as it was.
-                let restart = matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
+                let restart = leaving || matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
                 if restart {
                     self.start_game(now, false, true);
                     if self.child.is_some() {
@@ -678,7 +738,7 @@ impl LauncherApp {
         let prepared = began.elapsed();
         // Nor a second one beside a game that an earlier launcher started: both would write the
         // same save.
-        if let Some(pid) = crate::saves::process_running(&exe) {
+        if let Some(pid) = crate::saves::process_running_besides(&exe, self.leaving_pid) {
             let shown = raise_window_of(pid);
             self.state.show_toast(
                 if shown { "The game is already running." } else { "The game is already running, but its window isn't open yet." },
@@ -714,7 +774,12 @@ impl LauncherApp {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        if let Ok(mut log) = std::fs::File::create(game_log_path(&self.state.settings_path))
+        let log_path = game_log_path(&self.state.settings_path);
+        if again {
+            // The end of the game that is started again stays to be read beside the new one's log.
+            let _ = std::fs::rename(&log_path, log_path.with_file_name("game.previous.log"));
+        }
+        if let Ok(mut log) = std::fs::File::create(&log_path)
             && let Ok(err) = log.try_clone()
         {
             // How long Play took before the game's program began: its own lines say when each
@@ -727,6 +792,7 @@ impl LauncherApp {
             );
             command.stdout(log).stderr(err);
         }
+        self.leaving.clear();
         let spawned = command.spawn();
         match spawned {
             Ok(child) => {
@@ -734,7 +800,7 @@ impl LauncherApp {
                     self.audio.play(sound, 1.0);
                 }
                 // The launcher never closes itself: it waits behind the game, saying so.
-                wake_when_ended(child.id(), self.ctx.clone());
+                wake_when_ended(child.id(), &self.leaving, self.ctx.clone());
                 self.child = Some(child);
                 self.game_started = std::time::SystemTime::now();
                 self.state.game_running = true;
@@ -1087,19 +1153,22 @@ fn refresh_period(_window: Option<isize>) -> Option<f64> {
 /// launcher it looks only now and then, and a game that is to be started again (Restart Game)
 /// would wait for that look.
 #[cfg(windows)]
-fn wake_when_ended(pid: u32, ctx: egui::Context) {
+fn wake_when_ended(pid: u32, leaving: &Leaving, ctx: egui::Context) {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, WaitForMultipleObjects};
     // The right to wait for the process to end.
     const SYNCHRONIZE: u32 = 0x0010_0000;
+    let event = leaving.event;
     let _ = std::thread::Builder::new().name("game-ends".into()).spawn(move || {
-        // SAFETY: the handle is used only here, and closed after the wait.
+        // SAFETY: the process handle is used only here, and closed after the wait; the event
+        // is the launcher's, which stays until the program ends.
         unsafe {
             let process = OpenProcess(SYNCHRONIZE, 0, pid);
             if process.is_null() {
                 return;
             }
-            WaitForSingleObject(process, INFINITE);
+            // Either: the process ends, or it says that it is to be started again.
+            WaitForMultipleObjects(2, [process, event as _].as_ptr(), 0, INFINITE);
             CloseHandle(process);
         }
         ctx.request_repaint();
@@ -1108,7 +1177,7 @@ fn wake_when_ended(pid: u32, ctx: egui::Context) {
 
 /// Elsewhere the launcher's own looks do (at most a quarter of a second late).
 #[cfg(not(windows))]
-fn wake_when_ended(_pid: u32, _ctx: egui::Context) {}
+fn wake_when_ended(_pid: u32, _leaving: &Leaving, _ctx: egui::Context) {}
 
 /// The window's handle, as a number, for [`window_in_view`].
 #[cfg(windows)]
@@ -1839,6 +1908,28 @@ mod tests {
             assert!(!lines.iter().any(|l| l.starts_with("Crash report")), "{lines:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a game does to say that it is to be started again (see `announce_leaving` in the
+    /// game's program): opens the event by its name and raises it.
+    #[cfg(windows)]
+    #[test]
+    fn a_game_that_is_to_start_again_says_so_and_the_launcher_hears_it() {
+        use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent};
+        let leaving = Leaving::new();
+        assert!(!leaving.raised());
+        let name: Vec<u16> = sb4_settings::restart_event_name(std::process::id()).encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the name ends in a zero; the handle is not used after the call.
+        unsafe {
+            let event = OpenEventW(0x0002, 0, name.as_ptr());
+            assert!(!event.is_null(), "the launcher's event is there to be opened by name");
+            SetEvent(event);
+            windows_sys::Win32::Foundation::CloseHandle(event);
+        }
+        assert!(leaving.raised());
+        // The next game that starts begins with it down.
+        leaving.clear();
+        assert!(!leaving.raised());
     }
 
     #[test]
