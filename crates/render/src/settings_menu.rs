@@ -1180,10 +1180,11 @@ mod tests {
         }
     }
 
-    /// On macOS the Display page has no HDR settings: moving every row changes none of them.
+    /// On macOS the Display page has no HDR settings until the screen has said that it can show
+    /// EDR: moving every row changes none of them.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_display_page_has_no_hdr_settings_on_macos() {
+    fn the_display_page_has_no_hdr_settings_until_the_screen_says_it_can() {
         let mut menu = menu(false, "hdr-mac");
         let current = Settings::default();
         let mut at = Instant::now();
@@ -1202,6 +1203,45 @@ mod tests {
             press(&mut menu, DOWN, &mut at, &current);
         }
         assert!(rows > 0, "the page's other rows still change something");
+    }
+
+    /// On macOS the HDR settings are on the Display page where the screen can show EDR, as on
+    /// Windows but for the format (a Mac's is always the same), and not where it cannot.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_display_pages_hdr_settings_follow_what_a_macs_screen_can_show() {
+        for (screen, shown) in [(sb4_look::hdr::edr_screen(16.0, 4.0), true), (sb4_look::hdr::edr_screen(1.0, 1.0), false)] {
+            let mut menu = menu(false, "hdr-mac-screen");
+            menu.set_screen(Some(screen));
+            let current = Settings::default();
+            let mut at = Instant::now();
+            open(&mut menu, &mut at, &current);
+            press(&mut menu, ACCEPT, &mut at, &current);
+            let mut moved = std::collections::HashSet::new();
+            for _ in 0..60 {
+                for (before, after) in changes(&press(&mut menu, RIGHT, &mut at, &current)) {
+                    let (b, a) = (&before.display, &after.display);
+                    for (name, changed) in [
+                        ("peak", b.hdr_peak != a.hdr_peak),
+                        ("paper", b.hdr_paper_white != a.hdr_paper_white),
+                        ("midpoint", b.hdr_midpoint != a.hdr_midpoint),
+                        ("highlights", b.hdr_highlights != a.hdr_highlights),
+                        ("saturation", b.hdr_saturation != a.hdr_saturation),
+                        ("glow", b.hdr_glow != a.hdr_glow),
+                        ("signal", b.hdr_signal != a.hdr_signal),
+                    ] {
+                        if changed {
+                            moved.insert(name);
+                        }
+                    }
+                }
+                press(&mut menu, DOWN, &mut at, &current);
+            }
+            for name in ["peak", "paper", "midpoint", "highlights", "saturation", "glow"] {
+                assert_eq!(moved.contains(name), shown, "{name}, on a screen that can show EDR: {shown}; moved {moved:?}");
+            }
+            assert!(!moved.contains("signal"), "a Mac has no HDR format to choose");
+        }
     }
 
     #[test]

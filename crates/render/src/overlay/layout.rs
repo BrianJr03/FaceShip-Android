@@ -374,11 +374,14 @@ pub fn dev_panel(art: &Art, view: &View, info: &Info) -> Vec<Instance> {
     pair(&mut q, &mut y, ("Game", ms(info.game_ms), LIGHT_RED), ("Waiting", ms(info.blocked_ms), LIGHT_PURPLE));
     pair(&mut q, &mut y, ("Render", ms(s.cpu_ms), CYAN), ("GPU", ms(s.gpu_ms), YELLOW));
     rule(&mut q, &mut y);
+    // (The load a Mac tells is the whole GPU's, and no one program's; the estimate made where it
+    // tells none is the game's own.)
+    let gpu_load = if cfg!(target_os = "macos") && info.system.gpu_usage.is_some() { "GPU (all)" } else { "GPU" };
     pair(
         &mut q,
         &mut y,
         ("CPU", info.system.process_cpu.map_or_else(dash, percent), LABEL),
-        ("GPU", info.gpu_usage.map_or_else(dash, percent), LABEL),
+        (gpu_load, info.gpu_usage.map_or_else(dash, percent), LABEL),
     );
     let busiest = info.system.busiest_thread.as_ref().map_or_else(dash, |(share, name)| format!("{name} {share:.0}%"));
     single(&mut q, &mut y, "Busiest thread", &busiest);
@@ -388,7 +391,7 @@ pub fn dev_panel(art: &Art, view: &View, info: &Info) -> Vec<Instance> {
         (Some(used), Some(total)) => format!("{} / {} GB", gigabytes(used), gigabytes(total)),
         _ => dash(),
     };
-    single(&mut q, &mut y, "PC memory", &system);
+    single(&mut q, &mut y, if cfg!(target_os = "macos") { "Mac memory" } else { "PC memory" }, &system);
     rule(&mut q, &mut y);
     single(&mut q, &mut y, &format!("{}x{}", info.internal.0, info.internal.1), &format!("{}x MSAA, {}", info.msaa, info.present));
     pair(&mut q, &mut y, ("Draws", count(u64::from(info.draws)), LABEL), ("Triangles", count(info.triangles), LABEL));

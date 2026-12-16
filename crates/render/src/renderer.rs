@@ -2445,6 +2445,9 @@ impl Renderer {
         let d = gpu.device.clone();
         let mut alloc = Allocator::new();
         let color = Self::color_for(&gpu, &settings, host.is_some());
+        // A Mac's screen says how far above white it reaches now only to a program that shows it
+        // an EDR picture (see `sb4_look::hdr::set_showing_edr`).
+        sb4_look::hdr::set_showing_edr(color == Color::Hdr);
         let signal_wanted = match color {
             Color::Eight => Wanted::Sdr8,
             Color::Ten => Wanted::Sdr10,
@@ -7818,6 +7821,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        sb4_look::hdr::set_showing_edr(false);
         self.settle_for_exit(false);
         let d = self.gpu.device.clone();
         unsafe {

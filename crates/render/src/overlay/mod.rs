@@ -353,7 +353,8 @@ impl Overlay {
             self.vram = gpu.vram_usage();
             self.vram_read = Some(Instant::now());
         }
-        // Windows' own per-process figure where it has one, else the card's busy time over wall time.
+        // The system's own figure where it has one (Windows' is the game's, a Mac's the whole
+        // card's), else the card's busy time for the game over wall time.
         let gpu_usage = system.gpu_usage.or_else(|| self.stats.gpu_busy_share(now, 2_000_000).map(|s| s * 100.0));
         let generation = match self.generator {
             None => Generation::Off,

@@ -531,6 +531,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_displays_of_this_mac_are_listed_in_pixels() {
+        // A screen that sleeps is not active, and is not listed: then there is nothing to check.
+        if objc2_core_graphics::CGDisplayIsAsleep(objc2_core_graphics::CGMainDisplayID()) {
+            eprintln!("the main display is asleep: no display is active to list");
+            return;
+        }
         let monitors = platform::enumerate();
         assert!(!monitors.is_empty());
         assert_eq!(monitors.iter().filter(|m| m.primary).count(), 1, "{monitors:?}");

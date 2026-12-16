@@ -17,51 +17,6 @@ const ENTRIES: [(&[u8; 4], u32); 8] = [
     (b"ic10", 1024),
 ];
 
-/// `rgba` (a square picture `side` across) resized to `to` across: averaged when made smaller,
-/// blended between pixels when made larger. Colour is weighted by opacity so edges stay clean.
-fn resize(rgba: &[u8], side: u32, to: u32) -> Vec<u8> {
-    let (side, to) = (side as usize, to as usize);
-    let scale = side as f32 / to as f32;
-    let at = |x: usize, y: usize| {
-        let p = &rgba[(y.min(side - 1) * side + x.min(side - 1)) * 4..][..4];
-        let a = p[3] as f32;
-        [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a]
-    };
-    let mut out = vec![0u8; to * to * 4];
-    for y in 0..to {
-        for x in 0..to {
-            let mut sum = [0f32; 4];
-            let mut weight = 0f32;
-            if scale > 1.0 {
-                let (x0, x1) = ((x as f32 * scale) as usize, (((x + 1) as f32 * scale).ceil() as usize).min(side));
-                let (y0, y1) = ((y as f32 * scale) as usize, (((y + 1) as f32 * scale).ceil() as usize).min(side));
-                for sy in y0..y1.max(y0 + 1) {
-                    for sx in x0..x1.max(x0 + 1) {
-                        let p = at(sx, sy);
-                        (0..4).for_each(|k| sum[k] += p[k]);
-                        weight += 1.0;
-                    }
-                }
-            } else {
-                let (fx, fy) = (((x as f32 + 0.5) * scale - 0.5).max(0.0), ((y as f32 + 0.5) * scale - 0.5).max(0.0));
-                let (x0, y0) = (fx as usize, fy as usize);
-                let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-                for (sx, sy, w) in [(x0, y0, (1.0 - tx) * (1.0 - ty)), (x0 + 1, y0, tx * (1.0 - ty)), (x0, y0 + 1, (1.0 - tx) * ty), (x0 + 1, y0 + 1, tx * ty)] {
-                    let p = at(sx, sy);
-                    (0..4).for_each(|k| sum[k] += p[k] * w);
-                }
-                weight = 1.0;
-            }
-            let o = (y * to + x) * 4;
-            if sum[3] > 0.0 {
-                (0..3).for_each(|k| out[o + k] = (sum[k] / sum[3]).round().clamp(0.0, 255.0) as u8);
-            }
-            out[o + 3] = (sum[3] / weight).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-    out
-}
-
 /// The bytes of an `.icns` file holding a square picture, `rgba` (`side` pixels across).
 pub fn icns_bytes(side: u32, rgba: &[u8]) -> std::io::Result<Vec<u8>> {
     if side == 0 || rgba.len() != (side as usize) * (side as usize) * 4 {
@@ -69,7 +24,7 @@ pub fn icns_bytes(side: u32, rgba: &[u8]) -> std::io::Result<Vec<u8>> {
     }
     let mut body = Vec::new();
     for (kind, size) in ENTRIES {
-        let pixels = resize(rgba, side, size);
+        let pixels = sb4_look::util::resize_square(rgba, side, size);
         let mut png_bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut png_bytes, size, size);
         encoder.set_color(png::ColorType::Rgba);
@@ -139,10 +94,10 @@ mod tests {
     fn transparent_edges_keep_their_colour_and_a_flat_picture_stays_flat() {
         // One opaque red pixel beside a clear one: the clear one's colour must not tint the edge.
         let picture = [255, 0, 0, 255, 0, 255, 0, 0, 255, 0, 0, 255, 0, 255, 0, 0];
-        let big = resize(&picture, 2, 8);
+        let big = sb4_look::util::resize_square(&picture, 2, 8);
         assert!(big.chunks_exact(4).all(|p| p[3] == 0 || (p[0] == 255 && p[1] == 0)), "no green in what is seen");
         let flat: Vec<u8> = [10, 20, 30, 255].repeat(64 * 64);
-        assert!(resize(&flat, 64, 16).chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
+        assert!(sb4_look::util::resize_square(&flat, 64, 16).chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
     }
 
     #[test]

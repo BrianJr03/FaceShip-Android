@@ -788,7 +788,8 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(!h.state.settings.graphics.ray_reconstruction);
 }
 
-/// A Mac offers no upscaler, frame generation, Reflex or path tracing, whatever it has beside it.
+/// A Mac offers no upscaler, frame generation or path tracing, whatever it has beside it, and its
+/// own Low latency in the place of Reflex.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_offers_no_upscaler_and_no_path_tracing() {
@@ -804,12 +805,15 @@ fn a_mac_offers_no_upscaler_and_no_path_tracing() {
     h.open_settings(Tab::Graphics);
     assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
     assert!(h.ctx.read_response(Id::new("path_tracing").with(1usize)).is_none(), "no path tracing");
+    assert!(h.ctx.read_response(Id::new("reflex").with(0usize)).is_some(), "the Low latency row");
     assert!(!crate::state::settings_tabs().contains(&Tab::Vr));
 }
 
 #[test]
 fn display_page_lists_and_choices_work() {
     let mut h = Harness::new("display");
+    // The same monitors whatever this machine has (none, while its screen sleeps).
+    test_devices(&mut h.state);
     h.open_settings(Tab::Display);
 
     h.click(Id::new("window_mode").with(0usize));
@@ -837,8 +841,9 @@ fn display_page_lists_and_choices_work() {
     // With the keys: Left and Right change the first number, and after Enter the second.
     h.pointer_away();
     h.state.enter_panel();
-    // A listed monitor brings five rows above it, four on macOS (no refresh rate to choose).
-    let ratio_row = if h.state.monitors.is_empty() { 2 } else if cfg!(target_os = "macos") { 6 } else { 7 };
+    // Below the window mode, a listed monitor's five rows (monitor, resolution, width, height and
+    // refresh rate), then the aspect ratio.
+    let ratio_row = 7;
     h.state.row = ratio_row;
     h.frame(vec![]);
     h.key(Key::ArrowRight);
@@ -874,7 +879,7 @@ fn display_page_lists_and_choices_work() {
 
     // Clicking outside an open list closes it without changing anything.
     let before = h.state.settings.display.clone();
-    h.click(Id::new(if cfg!(target_os = "macos") { "monitor" } else { "refresh" }));
+    h.click(Id::new("refresh"));
     assert!(h.state.popup.is_some());
     h.click_at(Pos2::new(SCREEN.right() - 30.0, SCREEN.bottom() - 30.0));
     assert!(h.state.popup.is_none());

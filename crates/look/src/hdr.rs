@@ -42,6 +42,30 @@ pub fn refresh() {
     platform::refresh();
 }
 
+/// The program shows an EDR picture from now (its swapchain is HDR), or no longer. A Mac raises
+/// a screen's headroom above 1 only for a program that shows one, so until then a screen is taken
+/// at the most it can reach (see [`edr_screen_unasked`]): the launcher, which never shows one,
+/// and the game in SDR. Nothing elsewhere.
+pub fn set_showing_edr(showing: bool) {
+    #[cfg(target_os = "macos")]
+    platform::set_showing_edr(showing);
+    #[cfg(not(target_os = "macos"))]
+    let _ = showing;
+}
+
+/// Whether a Mac's screen is still to be taken as not asked for EDR: while the program shows no
+/// EDR picture (`showing_for` is `None`), and for [`UNASKED_FOR`] after it begins to, unless the
+/// screen has said more than 1 since (`said_more`). A screen that still says 1 after that has no
+/// room above white at its brightness.
+#[cfg(any(target_os = "macos", test))]
+fn unasked(showing_for: Option<std::time::Duration>, said_more: bool) -> bool {
+    showing_for.is_none_or(|showing_for| !said_more && showing_for < UNASKED_FOR)
+}
+
+/// How long a screen that says 1 is given to show more once the program shows EDR on it.
+#[cfg(any(target_os = "macos", test))]
+const UNASKED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How many times the white of a Mac's own windows each of its screens can reach, as the screen
 /// numbered `device` says: its most (`maximumPotentialExtendedDynamicRangeColorComponentValue`)
 /// and what it reaches now (`maximumExtendedDynamicRangeColorComponentValue`). For tools that
@@ -437,19 +461,17 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{Screen, edr_screen, edr_screen_unasked};
+    use super::{Screen, edr_screen, edr_screen_unasked, unasked};
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
     use objc2_foundation::{NSNumber, NSString};
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-
-    /// How long a screen that says 1 is given to show more once the game asks for EDR on it.
-    const UNASKED_FOR: Duration = Duration::from_secs(10);
+    use std::time::Instant;
 
     /// What one screen said: its display number (the monitor list's `device`), the most it
-    /// reaches and what it reaches now, and whether it may still be one that was not asked for
-    /// EDR yet (it has said 1 only, and for less than [`UNASKED_FOR`]).
+    /// reaches and what it reaches now, and whether it is still taken as not asked for EDR (see
+    /// [`unasked`]).
+
     #[derive(Clone, Copy)]
     struct Reading {
         display: u32,
@@ -458,8 +480,23 @@ mod platform {
         unasked: bool,
     }
 
-    /// When each screen was first read, and whether it has said more than 1 since.
-    static SEEN: Mutex<Vec<(u32, Instant, bool)>> = Mutex::new(Vec::new());
+    /// Each screen that has said more than 1 since the program began to show EDR.
+    static SEEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    /// Since when the program has shown an EDR picture, if it does.
+    static SHOWING: Mutex<Option<Instant>> = Mutex::new(None);
+
+    pub fn set_showing_edr(showing: bool) {
+        let mut since = SHOWING.lock().unwrap_or_else(|e| e.into_inner());
+        match showing {
+            true => *since = since.or(Some(Instant::now())),
+            false => {
+                *since = None;
+                // What the screens said while they were shown EDR no longer holds.
+                SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
+        }
+    }
 
     /// What the main thread last read, the primary screen (the one with the menu bar) first.
     static READ: Mutex<Vec<Reading>> = Mutex::new(Vec::new());
@@ -475,16 +512,12 @@ mod platform {
                 let display = number.unsignedIntValue();
                 let potential = screen.maximumPotentialExtendedDynamicRangeColorComponentValue();
                 let current = screen.maximumExtendedDynamicRangeColorComponentValue();
+                let showing_for = SHOWING.lock().unwrap_or_else(|e| e.into_inner()).map(|since| since.elapsed());
                 let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-                let at = match seen.iter().position(|s| s.0 == display) {
-                    Some(at) => at,
-                    None => {
-                        seen.push((display, Instant::now(), false));
-                        seen.len() - 1
-                    }
-                };
-                seen[at].2 |= current > 1.0 + super::EDR_LEAST;
-                let unasked = !seen[at].2 && seen[at].1.elapsed() < UNASKED_FOR;
+                if showing_for.is_some() && current > 1.0 + super::EDR_LEAST && !seen.contains(&display) {
+                    seen.push(display);
+                }
+                let unasked = unasked(showing_for, seen.contains(&display));
                 Some(Reading { display, potential, current, unasked })
             })
             .collect()
@@ -527,6 +560,18 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launcher and the game in SDR show a Mac's screen no EDR, so it is taken at its most;
+    /// the game in HDR is told what the screen reaches now, once the screen has had the time to
+    /// raise it.
+    #[test]
+    fn a_macs_screen_is_taken_at_its_most_until_the_game_shows_it_edr() {
+        let s = std::time::Duration::from_secs;
+        assert!(unasked(None, false) && unasked(None, true));
+        assert!(unasked(Some(s(2)), false), "the screen is still raising its headroom");
+        assert!(!unasked(Some(s(2)), true), "it has said more than 1");
+        assert!(!unasked(Some(s(11)), false), "it says 1 at its brightness");
+    }
 
     #[test]
     fn the_reason_names_what_is_missing() {

@@ -6,6 +6,14 @@ It writes `%APPDATA%\sb4-recomp\settings.toml`, on macOS
 `~/Library/Application Support/sb4-recomp/settings.toml` (the schema is the `sb4-settings` crate
 in `crates/settings`).
 
+On macOS it is usually started as `Starship.app`, which `sb4 build` makes with the game beside
+it. Run from the app, the game's saves are in `~/Library/Application Support/sb4-recomp/nand`
+(not in the app), and the Game Files screen uses that folder. An app inside the checkout finds
+the checkout, and an update makes the app again (an update whose app cannot be made fails, and
+the old version is put back). An app moved elsewhere uses the game folder the settings name,
+extracts a disc into `~/Library/Application Support/sb4-recomp/game-files`, and says that updates
+need a checkout.
+
 ## Screens and navigation
 
 The window has no Windows title bar: the game's picture of the player's ship, the launcher's
