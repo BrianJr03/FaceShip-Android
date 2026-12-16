@@ -76,7 +76,7 @@ Mii library's own file, which the builder does not read, and put together while 
 In the game a few more still show their originals: the hundred or so textures whose smaller
 mip levels are painted to change with distance (cloud layers, lava, some grass), whose copies
 are not finished, and any texture while a draw reads it as numbers and not as a picture (warp
-maps, depth). The first build takes about an hour on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted
+maps, depth). The first build takes about 50 minutes on a fast GPU; `sb4 hd-pack` makes or finishes it alone and picks up where an interrupted
 run stopped. The models' weights are downloaded once into `hd/models` and checked against a pinned
 SHA-256. The game and the launcher both draw from the pack by default; Settings, Graphics, HD
 textures turns it off for both. Like the rest of your game's files, the pack is git-ignored. Four models share

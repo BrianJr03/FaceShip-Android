@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub struct Weights {
-    tensors: HashMap<String, (Vec<usize>, Vec<f32>)>,
+    tensors: std::sync::Arc<HashMap<String, (Vec<usize>, Vec<f32>)>>,
+    /// Tensors are made in half precision.
+    half: bool,
 }
 
 impl Weights {
@@ -18,7 +20,17 @@ impl Weights {
             Some("safetensors") => read_safetensors(path).map_err(|e| format!("{name}: {e}"))?,
             _ => read_pytorch(path).map_err(|e| format!("{name}: {e}"))?,
         };
-        Ok(Weights { tensors })
+        Ok(Weights { tensors: std::sync::Arc::new(tensors), half: false })
+    }
+
+    /// The same weights, made into tensors of half the precision or not.
+    pub fn with_half(&self, half: bool) -> Weights {
+        Weights { tensors: std::sync::Arc::clone(&self.tensors), half }
+    }
+
+    /// The type tensors made from these weights, and what is computed with them, have.
+    pub fn float_dtype(&self) -> burn::tensor::FloatDType {
+        if self.half { burn::tensor::FloatDType::F16 } else { burn::tensor::FloatDType::F32 }
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -39,7 +51,8 @@ impl Weights {
         if shape.len() != D {
             return Err(format!("`{key}` has {} dimensions, expected {D}", shape.len()));
         }
-        Ok(Tensor::from_data(TensorData::new(values.clone(), shape.clone()), device))
+        let t: Tensor<D> = Tensor::from_data(TensorData::new(values.clone(), shape.clone()), device);
+        Ok(t.cast(self.float_dtype()))
     }
 
     /// An integer tensor (stored as floats here; indices are small enough to be exact).

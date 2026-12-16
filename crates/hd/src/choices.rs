@@ -70,10 +70,10 @@ pub const DLSS_NOTICE: &str = "NVIDIA's programs come under NVIDIA's own licence
 pub const DLSS_DOWNLOAD: &str = "276 MB";
 
 /// How long the HD texture pack takes, in a few words.
-pub const HD_TIME_SHORT: &str = "about an hour on a fast graphics card, much longer on a slow one";
+pub const HD_TIME_SHORT: &str = "about 50 minutes on a fast graphics card, much longer on a slow one";
 
 /// How long the HD texture pack takes, as a player is told before choosing it.
-pub const HD_TIME: &str = "it upscales every texture on the graphics card: about an hour on a fast card and much longer on a slow one, and it goes on where it stopped if it is interrupted";
+pub const HD_TIME: &str = "it upscales every texture on the graphics card: about 50 minutes on a fast card and much longer on a slow one, and it goes on where it stopped if it is interrupted";
 
 /// What the player has chosen, part by part: `None` is not chosen yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -44,7 +44,7 @@ USAGE:
                                                   kits, build the launcher and the game, each with its
                                                   icon from the game's files (default folder:
                                                   extracted), and put SDL's SDL3.dll beside the game.
-                                                  The HD pack (an hour or more on the graphics card)
+                                                  The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
                                                   276 MB; AMD FSR; Intel XeSS) are the player's choice:
                                                   give it as above, or answer once when asked on a

@@ -846,7 +846,7 @@ mod tests {
         assert!(shown.contains("[y/N]") && shown.contains("[Y/n]"), "the default is shown: {shown}");
         assert!(shown.contains("Please answer y or n."), "{shown}");
         // What each is for, how long or how big, and NVIDIA's words where DLSS is chosen.
-        assert!(shown.contains("takes") || shown.contains("about an hour"), "{shown}");
+        assert!(shown.contains("takes") || shown.contains("about 50 minutes"), "{shown}");
         assert!(shown.contains("276 MB") && shown.contains("Ray Reconstruction") && shown.contains("driver updater runs at each start"), "{shown}");
         assert!(shown.contains("sb4 build --hd"), "how to add it later: {shown}");
         // The end of the input answers with the defaults.

@@ -8,9 +8,29 @@
 use super::layers::{BatchNorm, Conv, LayerNorm, Linear, leaky_relu, pixel_shuffle};
 use crate::weights::Weights;
 use burn::tensor::activation::{gelu, relu, sigmoid, softmax};
-use burn::tensor::{Device, Tensor, TensorData};
-use std::cell::RefCell;
+use burn::tensor::{Device, FloatDType, Tensor, TensorData};
+use std::sync::Mutex;
 use std::collections::HashMap;
+
+/// Where half precision is used: the sums over a whole image (a token's norm, a channel's mean),
+/// the residual stream through the blocks and the convolutions that add to it (its values grow
+/// past what half precision holds, and a network that does the whole in it draws noise) are
+/// kept in full precision, and the layers (matrix products, the gates' convolutions) run in
+/// half. With `half` false everything is in full precision and these do nothing.
+#[derive(Clone, Copy)]
+struct Prec {
+    half: bool,
+}
+
+impl Prec {
+    fn lo<const D: usize>(self, t: Tensor<D>) -> Tensor<D> {
+        if self.half { t.cast(FloatDType::F16) } else { t }
+    }
+
+    fn hi<const D: usize>(self, t: Tensor<D>) -> Tensor<D> {
+        if self.half { t.cast(FloatDType::F32) } else { t }
+    }
+}
 
 const RGB_MEAN: [f32; 3] = [0.4488, 0.4371, 0.4040];
 
@@ -71,11 +91,12 @@ impl WindowAttention {
     fn load(w: &Weights, prefix: &str, dim: usize, heads: usize, hs: usize, ws: usize, device: &Device) -> Result<Self, String> {
         // DynamicPosBias (residual = false): pos3(pos2(pos1(pos_proj(biases)))), each step a
         // LayerNorm, ReLU and Linear.
-        let biases: Tensor<2> = w.tensor(&format!("{prefix}.rpe_biases"), device)?;
+        let full = w.with_half(false);
+        let biases: Tensor<2> = full.tensor(&format!("{prefix}.rpe_biases"), device)?;
         let pos = |name: &str| -> Result<(LayerNorm, Linear), String> {
-            Ok((LayerNorm::load(w, &format!("{prefix}.pos.{name}.0"), device)?, Linear::load(w, &format!("{prefix}.pos.{name}.2"), device)?))
+            Ok((LayerNorm::load(&full, &format!("{prefix}.pos.{name}.0"), device)?, Linear::load(&full, &format!("{prefix}.pos.{name}.2"), device)?))
         };
-        let proj = Linear::load(w, &format!("{prefix}.pos.pos_proj"), device)?;
+        let proj = Linear::load(&full, &format!("{prefix}.pos.pos_proj"), device)?;
         let mut p = proj.forward(biases);
         for name in ["pos1", "pos2", "pos3"] {
             let (norm, lin) = pos(name)?;
@@ -84,7 +105,7 @@ impl WindowAttention {
         // p: [(2hs-1)(2ws-1), heads]; pick the entry for each pair of tokens in a window.
         let n = hs * ws;
         let index = w.int_tensor::<2>(&format!("{prefix}.relative_position_index"), device)?.reshape([n * n]);
-        let bias = p.select(0, index).reshape([n, n, heads]).permute([2, 0, 1]).reshape([1, heads, n, n]);
+        let bias = p.select(0, index).reshape([n, n, heads]).permute([2, 0, 1]).reshape([1, heads, n, n]).cast(w.float_dtype());
         let head_dim = dim / heads;
         Ok(WindowAttention { hs, ws, heads, scale: (head_dim as f64).powf(-0.5), bias })
     }
@@ -122,6 +143,7 @@ impl WindowAttention {
 
 /// The gates shared by both attention kinds.
 struct Interaction {
+    prec: Prec,
     dwconv: Conv,
     dw_bn: BatchNorm,
     ci1: Conv,
@@ -135,6 +157,7 @@ struct Interaction {
 impl Interaction {
     fn load(w: &Weights, p: &str, device: &Device) -> Result<Interaction, String> {
         Ok(Interaction {
+            prec: Prec { half: w.float_dtype() == FloatDType::F16 },
             dwconv: Conv::load_depthwise(w, &format!("{p}.dwconv.0"), device)?,
             dw_bn: BatchNorm::load(w, &format!("{p}.dwconv.1"), device)?,
             ci1: Conv::load(w, &format!("{p}.channel_interaction.1"), device)?,
@@ -153,7 +176,7 @@ impl Interaction {
     /// AdaptiveAvgPool2d(1), 1x1 conv, BatchNorm, GELU, 1x1 conv: `[B, C, 1, 1]`.
     fn channel_map(&self, x: Tensor<4>) -> Tensor<4> {
         let [b, c, h, w] = x.dims();
-        let pooled = x.reshape([b, c, h * w]).mean_dim(2).reshape([b, c, 1, 1]);
+        let pooled = self.prec.lo(self.prec.hi(x).reshape([b, c, h * w]).mean_dim(2).reshape([b, c, 1, 1]));
         self.ci2.forward(gelu(self.ci_bn.forward(self.ci1.forward(pooled))))
     }
 
@@ -173,8 +196,9 @@ struct SpatialAttention {
     /// Whether this block shifts its windows by half a window.
     shifted: bool,
     /// Shift masks by padded image size, `[nW, 1, N, N]` for each branch.
-    masks: RefCell<HashMap<(usize, usize), [Tensor<4>; 2]>>,
+    masks: Mutex<HashMap<(usize, usize), [Tensor<4>; 2]>>,
     device: Device,
+    dtype: FloatDType,
 }
 
 impl SpatialAttention {
@@ -191,22 +215,23 @@ impl SpatialAttention {
             gates: Interaction::load(w, p, device)?,
             split,
             shifted: (rg % 2 == 0 && bi > 0 && (bi - 2) % 4 == 0) || (rg % 2 != 0 && bi % 4 == 0),
-            masks: RefCell::new(HashMap::new()),
+            masks: Mutex::new(HashMap::new()),
             device: device.clone(),
+            dtype: w.float_dtype(),
         })
     }
 
     fn masks(&self, h: usize, w: usize) -> [Tensor<4>; 2] {
-        if let Some(m) = self.masks.borrow().get(&(h, w)) {
+        if let Some(m) = self.masks.lock().unwrap().get(&(h, w)) {
             return m.clone();
         }
         let [s0, s1] = self.split;
         let (h0, h1) = (s0 / 2, s1 / 2);
         let m = [
-            shift_mask(h, w, (s0, s1), (h0, h1), &self.device),
-            shift_mask(h, w, (s1, s0), (h1, h0), &self.device),
+            shift_mask(h, w, (s0, s1), (h0, h1), &self.device).cast(self.dtype),
+            shift_mask(h, w, (s1, s0), (h1, h0), &self.device).cast(self.dtype),
         ];
-        self.masks.borrow_mut().insert((h, w), m.clone());
+        self.masks.lock().unwrap().insert((h, w), m.clone());
         m
     }
 
@@ -302,6 +327,7 @@ fn shift_mask(h: usize, w: usize, size: (usize, usize), shift: (usize, usize), d
 
 /// `Adaptive_Channel_Attention`.
 struct ChannelAttention {
+    prec: Prec,
     qkv: Linear,
     proj: Linear,
     heads: usize,
@@ -313,6 +339,7 @@ impl ChannelAttention {
     fn load(w: &Weights, p: &str, heads: usize, device: &Device) -> Result<Self, String> {
         let t: Tensor<3> = w.tensor(&format!("{p}.temperature"), device)?;
         Ok(ChannelAttention {
+            prec: Prec { half: w.float_dtype() == FloatDType::F16 },
             qkv: Linear::load(w, &format!("{p}.qkv"), device)?,
             proj: Linear::load(w, &format!("{p}.proj"), device)?,
             heads,
@@ -332,8 +359,10 @@ impl ChannelAttention {
         let (q, k, v) = (take(0), take(1), take(2));
         let v_img = v.clone().reshape([b, c, h, w]);
         let normalize = |t: Tensor<4>| -> Tensor<4> {
+            // (The sum is over every token of the image.)
+            let t = self.prec.hi(t);
             let norm = t.clone().square().sum_dim(3).sqrt().clamp_min(1e-12);
-            t / norm
+            self.prec.lo(t / norm)
         };
         let attn = normalize(q).matmul(normalize(k).swap_dims(2, 3)) * self.temperature.clone();
         let attened = softmax(attn, 3).matmul(v); // [B, heads, hd, N]
@@ -355,6 +384,7 @@ enum Attention {
 
 /// `DATB` with its `SGFN` feed-forward.
 struct Block {
+    prec: Prec,
     norm1: LayerNorm,
     attn: Attention,
     norm2: LayerNorm,
@@ -365,20 +395,23 @@ struct Block {
 }
 
 impl Block {
+    /// `x` is the residual stream, in full precision; the layers on it run in `prec`'s.
     fn forward(&self, x: Tensor<3>, h: usize, w: usize) -> Tensor<3> {
-        let y = self.norm1.forward(x.clone());
+        let p = self.prec;
+        let y = p.lo(self.norm1.forward(x.clone()));
         let y = match &self.attn {
             Attention::Spatial(a) => a.forward(y, h, w),
             Attention::Channel(a) => a.forward(y, h, w),
         };
-        let x = x + y;
+        let x = x + p.hi(y);
         // SGFN: fc1, GELU, spatial gate (half the channels gate the other half), fc2.
-        let y = gelu(self.fc1.forward(self.norm2.forward(x.clone())));
+        let n2 = p.lo(self.norm2.forward(x.clone()));
+        let y = gelu(self.fc1.forward(n2));
         let hidden = y.dims()[2];
         let x1 = y.clone().slice_dim(2, 0..hidden / 2);
         let x2 = y.slice_dim(2, hidden / 2..hidden);
-        let x2 = to_tokens(self.sg_conv.forward(to_image(self.sg_norm.forward(x2), h, w)));
-        x + self.fc2.forward(x1 * x2)
+        let x2 = to_tokens(self.sg_conv.forward(to_image(p.lo(self.sg_norm.forward(p.hi(x2))), h, w)));
+        x + p.hi(self.fc2.forward(x1 * x2))
     }
 }
 
@@ -395,6 +428,7 @@ enum Tail {
 }
 
 pub struct Dat {
+    prec: Prec,
     first: Conv,
     before_norm: LayerNorm,
     groups: Vec<Group>,
@@ -411,6 +445,9 @@ impl Dat {
     }
 
     pub fn load(w: &Weights, device: &Device) -> Result<Dat, String> {
+        // The normalisations are always in full precision (see [`Prec`]).
+        let full = w.with_half(false);
+        let prec = Prec { half: w.float_dtype() == FloatDType::F16 };
         let dim = w.shape("conv_first.weight").ok_or("no first layer")?[0];
         let in_ch = w.shape("conv_first.weight").ok_or("no first layer")?[1];
         if in_ch != 3 {
@@ -440,17 +477,18 @@ impl Dat {
                     Attention::Channel(ChannelAttention::load(w, &a, heads, device)?)
                 };
                 blocks.push(Block {
-                    norm1: LayerNorm::load(w, &format!("{p}.norm1"), device)?,
+                    prec,
+                    norm1: LayerNorm::load(&full, &format!("{p}.norm1"), device)?,
                     attn,
-                    norm2: LayerNorm::load(w, &format!("{p}.norm2"), device)?,
+                    norm2: LayerNorm::load(&full, &format!("{p}.norm2"), device)?,
                     fc1: Linear::load(w, &format!("{p}.ffn.fc1"), device)?,
-                    sg_norm: LayerNorm::load(w, &format!("{p}.ffn.sg.norm"), device)?,
+                    sg_norm: LayerNorm::load(&full, &format!("{p}.ffn.sg.norm"), device)?,
                     sg_conv: Conv::load_depthwise(w, &format!("{p}.ffn.sg.conv"), device)?,
                     fc2: Linear::load(w, &format!("{p}.ffn.fc2"), device)?,
                 });
                 bi += 1;
             }
-            groups.push(Group { blocks, conv: ResiConv::load(w, &format!("layers.{rg}.conv"), device)? });
+            groups.push(Group { blocks, conv: ResiConv::load(&full, &format!("layers.{rg}.conv"), device)? });
             rg += 1;
         }
         let (tail, scale) = if w.has("conv_before_upsample.0.weight") {
@@ -476,14 +514,15 @@ impl Dat {
             return Err("3x DAT models are not supported".into());
         }
         Ok(Dat {
+            prec,
             first: Conv::load(w, "conv_first", device)?,
-            before_norm: LayerNorm::load(w, "before_RG.1", device)?,
+            before_norm: LayerNorm::load(&full, "before_RG.1", device)?,
             groups,
-            norm: LayerNorm::load(w, "norm", device)?,
+            norm: LayerNorm::load(&full, "norm", device)?,
             after_body: ResiConv::load(w, "conv_after_body", device)?,
             tail,
             scale,
-            mean: Tensor::from_data(TensorData::new(RGB_MEAN.to_vec(), [1, 3, 1, 1]), device),
+            mean: Tensor::<4>::from_data(TensorData::new(RGB_MEAN.to_vec(), [1, 3, 1, 1]), device),
         })
     }
 
@@ -493,8 +532,9 @@ impl Dat {
 
     pub fn forward(&self, x: Tensor<4>) -> Tensor<4> {
         let [_, _, h, w] = x.dims();
-        let x = self.first.forward(x - self.mean.clone());
-        let mut t = self.before_norm.forward(to_tokens(x.clone()));
+        let p = self.prec;
+        let x = self.first.forward(p.lo(x - self.mean.clone()));
+        let mut t = self.before_norm.forward(to_tokens(p.hi(x.clone())));
         for group in &self.groups {
             let res = t.clone();
             for block in &group.blocks {
@@ -502,7 +542,7 @@ impl Dat {
             }
             t = res + to_tokens(group.conv.forward(to_image(t, h, w)));
         }
-        let features = to_image(self.norm.forward(t), h, w);
+        let features = to_image(p.lo(self.norm.forward(t)), h, w);
         let x = self.after_body.forward(features) + x;
         let y = match &self.tail {
             Tail::PixelShuffle { before, ups, last } => {
@@ -514,6 +554,6 @@ impl Dat {
             }
             Tail::Direct(conv) => pixel_shuffle(conv.forward(x), self.scale),
         };
-        y + self.mean.clone()
+        p.hi(y) + self.mean.clone()
     }
 }

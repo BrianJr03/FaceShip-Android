@@ -9,8 +9,9 @@ use crate::upscale::{self, Rgba, Upscaler};
 use sb4_assets::textures::GameTexture;
 use sb4_hd::dds::{self, Format, Texture};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 /// Records the models, layout and recipe a pack folder is being built with.
@@ -312,8 +313,9 @@ pub fn top_level(level0: &Rgba, kind: upscale::Kind, wrap: (sb4_assets::textures
         Make::Gentle => &[(Make::Gentle, Made::Gentle)],
         Make::Smooth => &[],
     };
+    let mut drawn = upscale::Drawn::default();
     for &(make, made) in steps {
-        if let Ok(top) = fidelity::true_to(&cleaned, up.make(level0, kind, wrap, make), kind, wrap) {
+        if let Ok(top) = fidelity::true_to(&cleaned, up.make_with(level0, kind, wrap, make, &mut drawn), kind, wrap) {
             return (top, made);
         }
     }
@@ -586,6 +588,118 @@ fn prepare(pack: &Path, stamp: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How many textures are made at once (see [`build`]): enough that the graphics card has one's
+/// work queued while another's is on the processor.
+const MAKERS: usize = 2;
+
+/// The most texels (of the original textures) in the making at once, so that large textures do
+/// not fill the memory when several are under way: a texture's copies, the networks' drawings
+/// of it and its checks take about a kilobyte for each of its texels. One texture is always let
+/// through, however large.
+const TEXELS_AT_ONCE: u64 = 1_500_000;
+
+/// A count of texels in the making that waits when there are too many (see [`TEXELS_AT_ONCE`]).
+struct Room {
+    left: Mutex<u64>,
+    freed: Condvar,
+    most: u64,
+}
+
+struct Held<'a> {
+    room: &'a Room,
+    texels: u64,
+}
+
+impl Room {
+    fn new(most: u64) -> Room {
+        Room { left: Mutex::new(most), freed: Condvar::new(), most }
+    }
+
+    /// Waits for room for `texels` and holds it until the result is dropped.
+    fn take(&self, texels: u64) -> Held<'_> {
+        let texels = texels.min(self.most);
+        let mut left = self.left.lock().unwrap();
+        while *left < texels {
+            left = self.freed.wait(left).unwrap();
+        }
+        *left -= texels;
+        Held { room: self, texels }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        *self.room.left.lock().unwrap() += self.texels;
+        self.room.freed.notify_all();
+    }
+}
+
+/// What the textures made so far add up to, and where the build writes how they were made.
+struct Progress {
+    summary: Summary,
+    made_log: std::fs::File,
+    texels_done: u64,
+    last_report: Instant,
+}
+
+/// Makes the copy of one texture of the build's list and hands it to the compression threads.
+fn make_one(
+    f: &Found,
+    up: &Upscaler,
+    asked: &std::collections::HashMap<u64, Asked>,
+    made_before: &std::collections::HashMap<u64, Made>,
+    painted_only: &std::collections::HashSet<u64>,
+    pack: &Path,
+    sender: &mpsc::SyncSender<Job>,
+    progress: &Mutex<Progress>,
+) -> Result<(), String> {
+    let t = &f.texture;
+    let level0 = upscale::decode_level(t, 0);
+    let word = asked[&f.key];
+    let record = |made: Made| {
+        use std::io::Write;
+        let path = pack.join(MADE);
+        writeln!(progress.lock().unwrap().made_log, "{:016x} {made:?} {word:?}", f.key).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    if !worth_upscaling(t, &level0) {
+        progress.lock().unwrap().summary.skipped += 1;
+        return Ok(());
+    }
+    // (None: the game reads its texels as numbers, and it keeps the original.)
+    // A copy made before keeps the way it was made, which its painted copies follow.
+    let how = match made_before.get(&f.key) {
+        Some(&made) if painted_only.contains(&f.key) && made != Made::Same => Some(made.how()),
+        _ => word.how(),
+    };
+    let stopped = "the compression threads stopped";
+    match how.map(|how| hd_levels(f, &level0, up, how)) {
+        Some((Some(chains), _)) if painted_only.contains(&f.key) => {
+            progress.lock().unwrap().summary.painted += chains.painted.len();
+            sender.send(Job { key: f.key, levels: None, painted: chains.painted }).map_err(|_| stopped)?;
+        }
+        // Its copy stays as it was made.
+        _ if painted_only.contains(&f.key) => {}
+        Some((Some(chains), made)) => {
+            {
+                let summary = &mut progress.lock().unwrap().summary;
+                summary.painted += chains.painted.len();
+                summary.written += 1;
+                summary.gentle += usize::from(made == Made::Gentle);
+                summary.smooth += usize::from(made == Made::Smooth);
+            }
+            sender.send(Job { key: f.key, levels: Some(chains.usual), painted: chains.painted }).map_err(|_| stopped)?;
+            record(made)?;
+        }
+        _ => {
+            let marker = left_out_marker(pack, f.key);
+            std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
+            progress.lock().unwrap().summary.left += 1;
+            record(Made::Same)?;
+        }
+    }
+    Ok(())
+}
+
 struct Job {
     key: u64,
     /// The usual copy; none when only the painted ones are made (see [`painted_missing`]).
@@ -722,72 +836,64 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
         .collect();
 
     let started = Instant::now();
-    let mut last_report = Instant::now();
-    let mut texels_done = 0u64;
     // How each copy came to be made, added to `made.txt` in the pack as it is made (a build
     // stopped half-way keeps what it found out): the groups are made alike by it.
     let made_before: std::collections::HashMap<u64, Made> = read_made(pack).into_iter().map(|(key, (made, _))| (key, made)).collect();
     let made_path = pack.join(MADE);
-    let mut made_log = std::fs::OpenOptions::new().create(true).append(true).open(&made_path).map_err(|e| format!("{}: {e}", made_path.display()))?;
-    for (i, f) in todo.iter().enumerate() {
-        if let Some(e) = failure.lock().unwrap().clone() {
-            drop(sender);
-            return Err(e);
-        }
-        let t = &f.texture;
-        let level0 = upscale::decode_level(t, 0);
-        let word = asked[&f.key];
-        let mut record = |made: Made| {
-            use std::io::Write;
-            writeln!(made_log, "{:016x} {made:?} {word:?}", f.key).map_err(|e| format!("{}: {e}", made_path.display()))
-        };
-        if !worth_upscaling(t, &level0) {
-            summary.skipped += 1;
-        } else {
-            // (None: the game reads its texels as numbers, and it keeps the original.)
-            // A copy made before keeps the way it was made, which its painted copies follow.
-            let how = match made_before.get(&f.key) {
-                Some(&made) if painted_only.contains(&f.key) && made != Made::Same => Some(made.how()),
-                _ => word.how(),
-            };
-            match how.map(|how| hd_levels(f, &level0, up, how)) {
-                Some((Some(chains), _)) if painted_only.contains(&f.key) => {
-                    summary.painted += chains.painted.len();
-                    sender.send(Job { key: f.key, levels: None, painted: chains.painted }).map_err(|_| "the compression threads stopped")?;
+    let made_log = std::fs::OpenOptions::new().create(true).append(true).open(&made_path).map_err(|e| format!("{}: {e}", made_path.display()))?;
+    // Several textures are made at once: while one is on the graphics card, the others' work on
+    // the processor (cleaning, the checks, the mip levels) goes on, and the card never waits for it.
+    let progress = Mutex::new(Progress { summary, made_log, texels_done: 0, last_report: Instant::now() });
+    let next = AtomicUsize::new(0);
+    let room = Room::new(TEXELS_AT_ONCE);
+    let stop = AtomicBool::new(false);
+    let first_error: Mutex<Option<String>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..MAKERS {
+            scope.spawn(|| {
+                let sender = sender.clone();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= todo.len() || stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(e) = failure.lock().unwrap().clone() {
+                        first_error.lock().unwrap().get_or_insert(e);
+                        stop.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    let f = todo[i];
+                    let texels = f.texture.width as u64 * f.texture.height as u64;
+                    let _held = room.take(texels);
+                    let result = make_one(f, up, &asked, &made_before, &painted_only, pack, &sender, &progress);
+                    let mut progress = progress.lock().unwrap();
+                    progress.texels_done += texels;
+                    if progress.last_report.elapsed().as_secs_f64() >= 5.0 || progress.texels_done == total_texels {
+                        progress.last_report = Instant::now();
+                        let elapsed = started.elapsed().as_secs_f64();
+                        let left = elapsed * (total_texels - progress.texels_done) as f64 / progress.texels_done.max(1) as f64;
+                        eprintln!(
+                            "[hd-pack] {:.1}/{:.1} M texels, {} so far, about {} left",
+                            progress.texels_done as f64 / 1e6,
+                            total_texels as f64 / 1e6,
+                            minutes(elapsed),
+                            minutes(left)
+                        );
+                    }
+                    if let Err(e) = result {
+                        first_error.lock().unwrap().get_or_insert(e);
+                        stop.store(true, Ordering::Relaxed);
+                        return;
+                    }
                 }
-                // Its copy stays as it was made.
-                _ if painted_only.contains(&f.key) => {}
-                Some((Some(chains), made)) => {
-                    summary.painted += chains.painted.len();
-                    sender.send(Job { key: f.key, levels: Some(chains.usual), painted: chains.painted }).map_err(|_| "the compression threads stopped")?;
-                    summary.written += 1;
-                    summary.gentle += usize::from(made == Made::Gentle);
-                    summary.smooth += usize::from(made == Made::Smooth);
-                    record(made)?;
-                }
-                _ => {
-                    let marker = left_out_marker(pack, f.key);
-                    std::fs::write(&marker, b"").map_err(|e| format!("{}: {e}", marker.display()))?;
-                    summary.left += 1;
-                    record(Made::Same)?;
-                }
-            }
+            });
         }
-        texels_done += t.width as u64 * t.height as u64;
-        if last_report.elapsed().as_secs_f64() >= 5.0 || i + 1 == todo.len() {
-            last_report = Instant::now();
-            let elapsed = started.elapsed().as_secs_f64();
-            let left = if texels_done > 0 { elapsed * (total_texels - texels_done) as f64 / texels_done as f64 } else { 0.0 };
-            eprintln!(
-                "[hd-pack] {}/{} textures, {:.1}/{:.1} M texels, {} so far, about {} left",
-                i + 1,
-                todo.len(),
-                texels_done as f64 / 1e6,
-                total_texels as f64 / 1e6,
-                minutes(elapsed),
-                minutes(left)
-            );
-        }
+    });
+    let Progress { summary, made_log, .. } = progress.into_inner().unwrap();
+    let mut summary = summary;
+    if let Some(e) = first_error.into_inner().unwrap() {
+        drop(sender);
+        return Err(e);
     }
     drop(sender);
     for h in handles {
@@ -1137,6 +1243,25 @@ mod tests {
         assert!(is(&pack).as_deref() == Some("A") && sb4_hd::is_complete(&pack) && !root.join("pack.old").exists());
         assert!(is(&root.join("pack.next")).as_deref() == Some("B"), "the build in progress is kept");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn textures_in_the_making_wait_for_room_and_one_large_one_always_gets_it() {
+        let room = Room::new(100);
+        let big = room.take(1_000_000);
+        assert_eq!(*room.left.lock().unwrap(), 0, "a texture larger than the room takes all of it");
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let _held = room.take(60);
+                *room.left.lock().unwrap()
+            });
+            // It cannot start before the large one is done.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!waiting.is_finished());
+            drop(big);
+            assert_eq!(waiting.join().unwrap(), 40);
+        });
+        assert_eq!(*room.left.lock().unwrap(), 100, "everything is given back");
     }
 
     #[test]
