@@ -1,11 +1,13 @@
 //! The upscaler kits the game can load (see `crates/render/src/upscale.rs`): their makers' own
-//! programs, fetched when the game is built, checked against the exact files this tool was
+//! programs, fetched when the game is built, checked against the exact files this code was
 //! written for, and kept in `<checkout>/hd/kits/<kit>/`, never in the repository. A file that
 //! does not match is never used. Each kit is optional: without it the game offers no such
 //! upscaler and draws as ever.
 //!
-//! `sb4 build` fetches only the kits the game has bindings for ([`Kit::used`]); `sb4-hd-pack
-//! kits --all` fetches every one, to write bindings against.
+//! This is a crate of its own, used by `sb4` and by `sb4-hd-pack`, so that fetching the kits
+//! costs no build of the HD pack builder (its neural network stack takes minutes to compile).
+//! `sb4 build` fetches the kits the player chose ([`Kit::used`] says which the game has bindings
+//! for); `sb4 kits --all` fetches every one, to write bindings against.
 //!
 //! NVIDIA DLSS comes through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
 //! in it: its super resolution, Ray Reconstruction (the path tracer's denoiser), and its frame
@@ -21,6 +23,8 @@
 //!
 //! Not here, and why (see PLAN.md, "Upscalers"): Intel's frame generation and XeLL, which have
 //! no Vulkan path.
+
+pub mod net;
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -159,6 +163,21 @@ pub fn find(id: &str) -> Option<&'static Kit> {
     KITS.iter().find(|k| k.id == id)
 }
 
+impl Kit {
+    /// How many bytes a first fetch downloads.
+    pub fn download_size(&self) -> u64 {
+        match &self.source {
+            Source::Files(files) => files.iter().map(|f| f.size).sum(),
+            Source::Archive { archive, .. } => archive.size,
+        }
+    }
+
+    /// The download in plain words, in megabytes.
+    pub fn download_words(&self) -> String {
+        format!("{} MB", (self.download_size() as f64 / 1e6).round() as u64)
+    }
+}
+
 /// Largest file accepted from the network.
 const MAX_DOWNLOAD: u64 = 1 << 30;
 
@@ -229,6 +248,8 @@ pub fn ensure(kit: &Kit, kits: &Path) -> Result<PathBuf, String> {
     let dir = kits.join(kit.id);
     let stamp = dir.join(STAMP);
     let stamped = std::fs::read_to_string(&stamp).ok();
+    // (The words are the ones kit folders were stamped with before this was a crate of its own:
+    // a kit already fetched stays whole.)
     let text = format!("# {}, fetched by sb4-hd-pack kits.\nid = \"{}\"\nabout = \"{}\"\n", kit.id, kit.id, kit.about);
     match &kit.source {
         Source::Files(files) => {
@@ -295,10 +316,60 @@ fn unpack(zip: &Path, take: &[&str], dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// As the models are: with the same limits, a server that does not answer or a download that
-/// stops moving is given up on.
+/// A server that does not answer, or a download that stops moving, is given up on.
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    crate::models::download(url, to)
+    net::download(url, to)
+}
+
+/// What `sb4 kits` and `sb4-hd-pack kits` take.
+pub const COMMAND_USAGE: &str = "  kits [--dir <dir>] [--all | <kit>...] [--list]
+        Fetch the upscaler kits the game has bindings for (default folder: hd/kits), or with
+        --all every kit, or those named; each file is checked against its pin and kept only if
+        it matches. --list lists the kits and what each downloads";
+
+/// The `kits` command: fetches upscaler kits into `--dir` (default `hd/kits`), those the game
+/// uses, every one with `--all`, or those named; `--list` lists them.
+pub fn command(args: &[String]) -> Result<(), String> {
+    let mut dir = PathBuf::from("hd").join("kits");
+    let (mut all, mut list, mut named) = (false, false, Vec::new());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--dir" => dir = PathBuf::from(rest.next().ok_or("--dir needs a folder")?),
+            "--all" => all = true,
+            "--list" => list = true,
+            id if !id.starts_with("--") => named.push(find(id).ok_or_else(|| format!("no kit named {id}"))?),
+            other => return Err(format!("unknown argument {other}\n\n{COMMAND_USAGE}")),
+        }
+    }
+    if list {
+        for kit in KITS {
+            let used = if kit.used { "" } else { " (the game has no bindings for it yet)" };
+            println!("{:<6} {}, {} to download{used}", kit.id, kit.about, kit.download_words());
+        }
+        return Ok(());
+    }
+    let wanted: Vec<&Kit> = if !named.is_empty() { named } else { KITS.iter().filter(|k| all || k.used).collect() };
+    for kit in KITS.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
+        eprintln!("[kits] {} not fetched{}", kit.id, if kit.used { "" } else { ": the game has no bindings for it yet" });
+    }
+    fetch(&wanted, &dir)
+}
+
+/// Fetches each of `kits` into `dir`, whichever failed before it; fails with the names of those
+/// that could not be had, each already told of with its reason.
+pub fn fetch(kits: &[&Kit], dir: &Path) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for kit in kits {
+        match ensure(kit, dir) {
+            Ok(at) => eprintln!("[kits] {} is in {}", kit.id, at.display()),
+            Err(e) => {
+                eprintln!("[kits] {}: {e}", kit.id);
+                failed.push(kit.id);
+            }
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("could not fetch {}", failed.join(", "))) }
 }
 
 #[cfg(test)]
@@ -356,6 +427,14 @@ mod tests {
         for name in [program, "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll"] {
             assert!(take.iter().any(|t| *t == format!("bin/x64/{name}")), "{name}");
         }
+    }
+
+    /// What the launcher says of the DLSS kit's size is what the table downloads.
+    #[test]
+    fn the_size_the_launcher_names_is_the_kits() {
+        assert_eq!(find("dlss").unwrap().download_words(), sb4_hd::choices::DLSS_DOWNLOAD);
+        assert_eq!(find("xess").unwrap().download_words(), "77 MB");
+        assert_eq!(find("fsr").unwrap().download_words(), "73 MB");
     }
 
     #[test]

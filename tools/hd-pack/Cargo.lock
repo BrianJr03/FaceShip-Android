@@ -5440,6 +5440,15 @@ dependencies = [
  "sb4-assets",
  "sb4-gx",
  "sb4-hd",
+ "sb4-kits",
+ "sha2",
+]
+
+[[package]]
+name = "sb4-kits"
+version = "0.1.0"
+dependencies = [
+ "sb4-hd",
  "sha1",
  "sha2",
  "ureq 3.6.0",

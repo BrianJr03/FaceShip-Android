@@ -23,13 +23,35 @@ cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
-`sb4 build` recompiles the game's code into `game/code`, makes the HD texture pack, builds the
-launcher (`target/release/sb4-launcher.exe`) and the game (`game/target/release/sb4-game.exe`),
-and gives each its icon from your game's files: the launcher the game's picture of the ship, the
-game its save file's icon. Each step skips what is already up to date. `sb4 build --no-hd`
-leaves the pack out; if the pack cannot be made, the build says so and goes on, and `sb4 hd-pack`
-tries it again. A pack that has to be made again is built in `hd/pack.next` while the old one
-stays in use, and takes its place when finished.
+`sb4 build` recompiles the game's code into `game/code`, builds the launcher
+(`target/release/sb4-launcher.exe`) and the game (`game/target/release/sb4-game.exe`) with their
+icons from your game's files (the ship for the launcher, the save file's icon for the game), and
+fetches what you chose of the optional parts below. Each step skips what is already up to date,
+and the launcher and the game's code build side by side (`--sequential` builds one at a time).
+At the end it lists what was installed, what was not, and how to add it.
+
+**Optional parts.** Each is your choice: `--hd` or `--no-hd` for the HD texture pack, `--dlss`,
+`--fsr` and `--xess` (or `--no-...`) for the upscaler kits. The first build on a terminal asks
+once what each is for, how long or how big, and its default (DLSS only where there is an NVIDIA
+card); a build with no terminal asks nothing and takes the defaults. The choice is kept in
+`hd/choices.txt` for the next build and for the launcher's updates, whose Updates screen has the
+HD texture pack and NVIDIA DLSS as rows. Turning a part off never removes what is built or
+fetched: a finished pack stays in use, and turning it on again goes on where it stopped.
+`sb4 build --dry-run` says what would be built.
+
+**Upscaler kits.** Each is its maker's own program, fetched from the maker's release page into
+`hd/kits` (never into the repository), checked against a pinned hash, and optional: AMD FSR
+(73 MB; upscaling and frame generation, any graphics card), Intel XeSS (77 MB; any graphics card),
+and NVIDIA DLSS (276 MB; the Streamline kit with Ray Reconstruction, frame generation and Reflex;
+GeForce RTX cards only). NVIDIA's programs come under NVIDIA's own licences, which are kept with
+them in `hd/kits/dlss`, and while DLSS is on in the game, NVIDIA's driver updater runs at each
+start and contacts NVIDIA. `sb4 kits --list` lists the kits; `sb4 kits <kit>` fetches one alone.
+
+If the checkout is deep, the Windows linker can fail with `LNK1104` (paths over 260 characters):
+`sb4 build` then points cargo's intermediate files at a short folder itself, and says when the
+folder is too deep to build in at all. It also stops at once, saying what to do, when cargo or
+the game files are missing, when the drive is too full, or when the launcher or the game is
+still running.
 
 **Gamepads.** Last, `sb4 build` puts `SDL3.dll` beside the game. It is from
 [SDL](https://github.com/libsdl-org/SDL) 3.4.22, the official Windows release, downloaded once
@@ -38,7 +60,7 @@ and Switch pads point by turning and by their touchpad, spin with a shake, and v
 download fails, the build still finishes and those pads are read without these features;
 `sb4 sdl` tries again on its own.
 
-**HD texture pack.** Every texture stored in your game files (models, menus, HUD, fonts, effects)
+**HD texture pack** (optional, as above). Every texture stored in your game files (models, menus, HUD, fonts, effects)
 upscaled 4x per side on your GPU by neural networks, with the game's own mipmaps rebuilt to
 match, and compressed as BC7 into `hd/pack` (about 1.2 GB). The console's dither is taken out
 of each texture first, so the networks do not redraw it as hatching; a copy takes strong lines
@@ -72,7 +94,8 @@ By hand, the same steps are:
 
 ```
 target/release/sb4 recompile extracted            # generates game/code from your files
-target/release/sb4 hd-pack                        # the HD texture pack: hd/pack
+target/release/sb4 hd-pack                        # the HD texture pack: hd/pack (optional)
+target/release/sb4 kits fsr xess dlss             # the upscaler kits: hd/kits (optional)
 cargo build --release -p sb4-launcher             # the launcher: target/release/sb4-launcher.exe
 target/release/sb4-launcher --write-game-icon extracted game/app/icon.ico
 target/release/sb4-launcher --write-icon extracted launcher/icon.ico
@@ -80,10 +103,6 @@ cargo build --release -p sb4-launcher             # the launcher again, now with
 cd game && cargo build --release                  # the game: game/target/release/sb4-game.exe
 target/release/sb4 sdl                            # SDL3.dll beside the game (from the checkout)
 ```
-
-If the checkout sits in a deep folder, the Windows linker can fail with `LNK1104` (paths over 260
-characters). Point cargo's intermediate files somewhere short first, for example
-`set CARGO_BUILD_BUILD_DIR=C:\b\sb4`.
 
 ## Playing
 

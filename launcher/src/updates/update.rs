@@ -5,6 +5,7 @@
 
 use super::git::{self, Found, Git, UpdateError, find_program};
 use super::logic::{self, Aside, BuildLine, Follow, Progress};
+use sb4_hd::choices::{Choices, Part, Wanted};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -276,7 +277,8 @@ pub struct Plan {
     pub checkout: PathBuf,
     pub follow: Follow,
     pub files: Files,
-    /// Without the HD texture pack, which the player has neither built nor begun.
+    /// Without the HD texture pack: the player has not chosen it, or has chosen to go without
+    /// (what is built stays in use then).
     pub no_hd: bool,
     pub commands: Vec<BuildCommand>,
     /// Program files a build writes, which are moved aside when they cannot be written over.
@@ -293,7 +295,12 @@ pub struct Plan {
 impl Plan {
     /// The plan for a checkout: cargo builds the project's build command, which then builds the
     /// launcher and the game from the player's own game files in `extracted`.
-    pub fn for_checkout(checkout: &Path, follow: Follow, settings: &Path, extracted: &Path, no_hd: bool) -> Result<Plan, UpdateError> {
+    ///
+    /// `choices` is what the player chose to build and fetch (the build command is told of each
+    /// choice, so that it builds what the launcher showed), and `wanted` what that comes to with
+    /// the choices not made left to their defaults.
+    pub fn for_checkout(checkout: &Path, follow: Follow, settings: &Path, extracted: &Path, choices: &Choices, wanted: &Wanted) -> Result<Plan, UpdateError> {
+        let no_hd = !wanted.hd;
         let cargo = find_program("cargo", &git::cargo_places()).ok_or(UpdateError::CargoMissing)?;
         let release = checkout.join("target").join("release");
         let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
@@ -316,8 +323,10 @@ impl Plan {
             step: Some((3, "Building the build tool".into())),
         };
         let mut args = vec![OsString::from("build"), extracted.as_os_str().to_os_string()];
-        if no_hd {
-            args.push("--no-hd".into());
+        for part in Part::ALL {
+            if let Some(on) = choices.get(part) {
+                args.push(format!("--{}{}", if on { "" } else { "no-" }, part.id()).into());
+            }
         }
         let build = BuildCommand {
             program: release.join(format!("sb4{}", std::env::consts::EXE_SUFFIX)),
@@ -1094,21 +1103,27 @@ mod tests {
 
     #[test]
     fn the_real_plan_runs_cargo_and_then_the_project_build_command() {
-        let plan = Plan::for_checkout(Path::new("C:/some/checkout"), Follow::Releases, Path::new("C:/data/settings.toml"), Path::new("C:/games/extracted"), true);
+        let (checkout, settings, extracted) = (Path::new("C:/some/checkout"), Path::new("C:/data/settings.toml"), Path::new("C:/games/extracted"));
+        // Nothing chosen: the build command is told nothing and decides as it does by itself.
+        let nothing = Choices::default();
+        let plan = Plan::for_checkout(checkout, Follow::Releases, settings, extracted, &nothing, &Wanted { fsr: true, xess: true, ..Wanted::default() });
         // Cargo is on the PATH of every machine that builds this project, which includes this one.
         let plan = plan.unwrap();
+        assert!(plan.no_hd);
         let cargo: Vec<String> = plan.commands[0].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(cargo, ["build", "--release", "--locked", "-p", "sb4"]);
         assert_eq!(plan.commands[0].step.as_ref().map(|s| s.0), Some(3));
         let build: Vec<String> = plan.commands[1].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(build, ["build", "C:/games/extracted", "--no-hd"]);
-        assert!(plan.commands[1].program.ends_with(format!("target/release/sb4{}", std::env::consts::EXE_SUFFIX)));
+        assert_eq!(build, ["build", "C:/games/extracted"]);
         assert_eq!(plan.files.log, Path::new("C:/data/update.log"));
         assert!(plan.programs.iter().any(|p| p.ends_with(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX))));
         assert!(plan.programs.iter().any(|p| p.ends_with(format!("sb4-game{}", std::env::consts::EXE_SUFFIX))));
-        // With the HD texture pack the build command is asked for it (no switch).
-        let with_hd = Plan::for_checkout(Path::new("C:/some/checkout"), Follow::Releases, Path::new("C:/data/settings.toml"), Path::new("C:/games/extracted"), false).unwrap();
-        assert_eq!(with_hd.commands[1].args.len(), 2);
+        // What the player chose is passed on, part by part, in the build command's own words.
+        let chosen = Choices { hd: Some(true), fsr: None, xess: Some(false), dlss: Some(false) };
+        let with_hd = Plan::for_checkout(checkout, Follow::Releases, settings, extracted, &chosen, &chosen.wanted(Path::new("C:/none"), false)).unwrap();
+        assert!(!with_hd.no_hd);
+        let build: Vec<String> = with_hd.commands[1].args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(build, ["build", "C:/games/extracted", "--hd", "--no-xess", "--no-dlss"]);
         // The build command starts cargo by name: its folder comes first on the PATH given.
         let path = &with_hd.commands[1].env.iter().find(|(name, _)| name == "PATH").unwrap().1;
         assert_eq!(std::env::split_paths(path).next().as_deref(), with_hd.commands[0].program.parent());

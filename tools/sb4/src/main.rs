@@ -11,6 +11,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod build;
 mod sdl;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
@@ -36,13 +37,26 @@ USAGE:
                                                   List instructions whose disassembly contains <text>
   sb4 recompile <main.dol | extracted-dir> [--out <dir>] [--parts <n>] [--config <file>]
                                                   Generate Rust for every function (default out: game/code)
-  sb4 build [extracted-dir] [--model <name>] [--no-hd] [--no-kits]
+  sb4 build [extracted-dir] [--model <name>] [--hd | --no-hd] [--dlss | --no-dlss]
+            [--fsr | --no-fsr] [--xess | --no-xess] [--no-kits] [--sequential] [--dry-run]
                                                   Build everything, from the checkout: recompile the
                                                   game, make the HD texture pack, fetch the upscaler
-                                                  kits the game uses (hd/kits, checked against their
-                                                  pins), build the launcher and the game, each with
-                                                  its icon from the game's files (default folder:
-                                                  extracted), and put SDL's SDL3.dll beside the game
+                                                  kits, build the launcher and the game, each with its
+                                                  icon from the game's files (default folder:
+                                                  extracted), and put SDL's SDL3.dll beside the game.
+                                                  The HD pack (an hour or more on the graphics card)
+                                                  and each kit (NVIDIA DLSS with Ray Reconstruction,
+                                                  276 MB; AMD FSR; Intel XeSS) are the player's choice:
+                                                  give it as above, or answer once when asked on a
+                                                  terminal; it is kept in hd/choices.txt for the next
+                                                  build and the launcher's updates. Turning one off
+                                                  leaves what is built or fetched in use. --no-kits
+                                                  fetches no kit this time only; --sequential builds
+                                                  one program at a time; --dry-run says what would be
+                                                  built and builds nothing
+  sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
+                                                  Fetch the upscaler kits alone (default folder:
+                                                  hd/kits); --list lists them and their sizes
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
@@ -62,7 +76,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["no-hd", "no-kits"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run"];
 
 fn parse_args(raw: &[String]) -> AnyResult<Args> {
     let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
@@ -98,6 +112,9 @@ fn run(raw: &[String]) -> AnyResult<()> {
         println!("{USAGE}");
         return Ok(());
     };
+    if command == "kits" {
+        return Ok(sb4_kits::command(&raw[1..])?);
+    }
     let args = parse_args(&raw[1..])?;
     let pos = |i: usize, what: &str| -> AnyResult<&str> {
         args.positional.get(i).map(String::as_str).ok_or_else(|| format!("missing {what}\n\n{USAGE}").into())
@@ -138,16 +155,14 @@ fn run(raw: &[String]) -> AnyResult<()> {
         }
         "functions" => functions(&load_dol(Path::new(pos(0, "main.dol path")?))?, args.flags.get("list").is_some_and(|v| v == "indirect")),
         "build" | "hd-pack" => {
-            let no_hd = args.flags.contains_key("no-hd");
-            let no_kits = args.flags.contains_key("no-kits");
             let root = checkout_root()?;
             let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
             let model = args.flags.get("model").map(String::as_str);
-            check_game_folder(&game)?;
             if command == "hd-pack" {
-                hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
+                check_game_folder(&game)?;
+                build::hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
             } else {
-                build(&root, &game, model, no_hd, no_kits)
+                build::build(&root, &game, &build_options(&args)?)
             }
         }
         "sdl" => {
@@ -211,149 +226,28 @@ fn check_game_folder(path: &Path) -> AnyResult<()> {
     Ok(())
 }
 
-/// Runs a program, failing with `what` if it does not succeed.
-fn run_step(what: &str, dir: &Path, program: &str, args: &[&std::ffi::OsStr]) -> AnyResult<()> {
-    let mut command = std::process::Command::new(program);
-    command.args(args).current_dir(dir);
-    if program == "cargo" && long_checkout(dir) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-        // Cargo's own files for a crate sit about 120 characters below the build folder, and
-        // the linker cannot open paths past Windows' 260: from a deep checkout they go to a short
-        // folder of each workspace's own, under Cargo's home. The programs stay in `target`.
-        command.env("CARGO_BUILD_BUILD_DIR", "{cargo-cache-home}/build/{workspace-path-hash}");
-    }
-    let status = command.status().map_err(|e| format!("{what}: could not start {program}: {e}"))?;
-    if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})").into()) }
-}
-
-/// A checkout deep enough that Cargo's files in its `target` folder (and in
-/// `tools/hd-pack/target`) would pass Windows' 260-character path limit.
-fn long_checkout(dir: &Path) -> bool {
-    cfg!(windows) && std::path::absolute(dir).map_or(dir.as_os_str().len(), |p| p.as_os_str().len()) > 110
-}
-
-/// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
-/// pack is up to date and resumes where an earlier run stopped.
-fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -> AnyResult<()> {
-    let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
-    let (pack, models) = (root.join("hd").join("pack"), root.join("hd").join("models"));
-    use std::ffi::OsStr;
-    let mut args: Vec<&OsStr> = ["run", "--release", "--quiet", "--manifest-path"].into_iter().map(OsStr::new).collect();
-    args.extend([manifest.as_os_str(), OsStr::new("--"), OsStr::new("build"), game.as_os_str()]);
-    args.extend([OsStr::new("--pack"), pack.as_os_str(), OsStr::new("--models"), models.as_os_str()]);
-    if let Some(model) = model {
-        args.extend([OsStr::new("--model"), OsStr::new(model)]);
-    }
-    if let Some(limit) = limit {
-        args.extend([OsStr::new("--limit"), OsStr::new(limit)]);
-    }
-    run_step("the HD texture pack", root, "cargo", &args)
-}
-
-/// What `sb4 build` says of the HD texture pack when it could not be made.
-const HD_NOT_MADE: &str = "the one from before, if there is one, stays in use; run `sb4 hd-pack` to try again";
-
-/// The note printed where the pack step failed and the build goes on.
-fn hd_note(error: &dyn Error) -> String {
-    format!("note: {error}; {HD_NOT_MADE}")
-}
-
-/// `sb4 build`: everything, in order, from the player's extracted game files.
-fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bool) -> AnyResult<()> {
-    let started = std::time::Instant::now();
-    let steps = 4 + usize::from(!no_hd) + usize::from(!no_kits) + usize::from(cfg!(windows));
-    let mut step = 0;
-    let mut heading = |what: &str| {
-        step += 1;
-        println!("\n==> [{step}/{steps}] {what}");
-    };
-    let os = |s: &'static str| -> &std::ffi::OsStr { s.as_ref() };
-
-    heading("Recompiling the game's code (game/code)");
-    recompile(&load_dol(game)?, &root.join("game").join("code"), 96, &root.join("game").join("sb4.cfg"))?;
-
-    // The pack is optional: when it cannot be made, the launcher and the game are built all the same.
-    let mut hd_failed = false;
-    if !no_hd {
-        heading("HD texture pack (hd/pack)");
-        if let Err(e) = hd_pack(root, game, model, None) {
-            println!("{}", hd_note(&*e));
-            hd_failed = true;
+/// What the command line asks of a build: the model, and each part chosen or left out.
+fn build_options(args: &Args) -> AnyResult<build::Options> {
+    use sb4_hd::choices::Part;
+    let mut options = build::Options { model: args.flags.get("model").cloned(), ..Default::default() };
+    for part in Part::ALL {
+        let (yes, no) = (args.flags.contains_key(part.id()), args.flags.contains_key(&format!("no-{}", part.id())));
+        if yes && no {
+            return Err(format!("--{id} and --no-{id} together: choose one", id = part.id()).into());
+        }
+        if yes || no {
+            options.given.set(part, yes);
         }
     }
-
-    // The upscaler kits are their makers' programs, fetched here and never kept in the
-    // repository; each is optional, so the game is built without one that cannot be fetched.
-    if !no_kits {
-        heading("Upscaler kits (hd/kits)");
-        let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
-        let kits = root.join("hd").join("kits");
-        let args = [os("run"), os("--release"), os("--quiet"), os("--manifest-path"), manifest.as_os_str(), os("--"), os("kits"), os("--dir"), kits.as_os_str()];
-        if let Err(e) = run_step("fetching the upscaler kits", root, "cargo", &args) {
-            println!("note: {e}; the game is built without the kits it could not fetch");
-        }
-    }
-
-    // The launcher comes before the game: it is the program that writes both icons, and each
-    // program takes its icon in as it is built.
-    let build_launcher = || run_step("building the launcher", root, "cargo", &[os("build"), os("--release"), os("-p"), os("sb4-launcher")]);
-    heading("Building the launcher (target/release)");
-    build_launcher()?;
-
-    // Each program's icon is a picture from the player's game files (its HD copy when the pack
-    // is built): the ship for the launcher, the save file's icon for the game. A program whose
-    // icon cannot be written is built all the same.
-    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
-    let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
-        let args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os(flag), game.as_os_str(), icon.as_os_str()];
-        match run_step("writing the icon", root, "cargo", &args) {
-            Ok(()) => true,
-            Err(e) => {
-                let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
-                println!("note: {e}; {program} {kept}");
-                false
-            }
-        }
-    };
-    // The game's first: once the launcher's own icon is there, Cargo builds the launcher again
-    // before running it.
-    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
-    if write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher") {
-        // Building again puts the icon in the launcher's program file. The launcher is built
-        // already: if this fails (a launcher left open cannot be written over), the game is
-        // still built, and the launcher keeps the program file it has.
-        if let Err(e) = build_launcher() {
-            println!("note: {e}; the launcher's program file keeps the icon it had");
-        }
-    }
-
-    heading("Building the game (game/target/release)");
-    run_step("building the game", &root.join("game"), "cargo", &[os("build"), os("--release")])?;
-
-    // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
-    // fails (no network, say) leaves the build done.
-    if cfg!(windows) {
-        heading(&format!("Gamepad motion, touchpad and vibration (SDL {} beside the game)", sdl::VERSION));
-        if let Err(e) = sdl::place(&root.join("sdl"), &sdl_dirs(root)) {
-            let release = root.join("game").join("target").join("release").join("SDL3.dll");
-            let kept = if release.is_file() {
-                "the game keeps the SDL3.dll it has"
-            } else {
-                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
-            };
-            println!("note: {e}; {kept}");
-        }
-    }
-
-    println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
-    if hd_failed {
-        println!("The HD texture pack is not finished: {HD_NOT_MADE}");
-    }
-    Ok(())
+    options.no_kits = args.flags.contains_key("no-kits");
+    options.sequential = args.flags.contains_key("sequential");
+    options.dry_run = args.flags.contains_key("dry-run");
+    Ok(options)
 }
 
 /// Where the game's program is built: `SDL3.dll` goes beside it in each (the debug folder only
 /// when there is one).
-fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     let target = root.join("game").join("target");
     let mut dirs = vec![target.join("release")];
     if target.join("debug").is_dir() {
@@ -705,7 +599,7 @@ mod tests {
 
     #[test]
     fn the_pack_step_says_how_to_try_again() {
-        let note = hd_note(&*Box::<dyn Error>::from("the HD texture pack failed (exit code: 1)"));
+        let note = build::hd_note(&*Box::<dyn Error>::from("the HD texture pack failed (exit code: 1)"));
         assert!(note.starts_with("note: the HD texture pack failed") && note.contains("`sb4 hd-pack`"), "{note}");
     }
 
@@ -718,5 +612,34 @@ mod tests {
         assert_eq!(args.flags["model"], "hdcube3");
         assert!(parse_args(&["--no-hd".to_string()]).is_ok(), "last on the line");
         assert!(parse_args(&["--model".to_string()]).is_err(), "a flag with no value");
+    }
+
+    fn options(line: &[&str]) -> AnyResult<build::Options> {
+        let raw: Vec<String> = line.iter().map(|s| s.to_string()).collect();
+        build_options(&parse_args(&raw)?)
+    }
+
+    #[test]
+    fn each_part_is_chosen_on_the_command_line_by_name() {
+        use sb4_hd::choices::{Choices, Part};
+        let none = options(&["extracted"]).unwrap();
+        assert_eq!(none.given, Choices::default());
+        assert!(!none.no_kits && !none.sequential && !none.dry_run);
+        let some = options(&["--no-hd", "--dlss", "--no-fsr", "--model", "hdcube3", "--sequential", "--dry-run", "--no-kits"]).unwrap();
+        assert_eq!(some.given, Choices { hd: Some(false), fsr: Some(false), xess: None, dlss: Some(true) });
+        assert_eq!(some.model.as_deref(), Some("hdcube3"));
+        assert!(some.no_kits && some.sequential && some.dry_run);
+        assert_eq!(options(&["--hd", "--xess"]).unwrap().given, Choices { hd: Some(true), xess: Some(true), ..Choices::default() });
+        let both = options(&["--dlss", "--no-dlss"]).unwrap_err().to_string();
+        assert!(both.contains("--dlss and --no-dlss together"), "{both}");
+        assert!(Part::ALL.iter().all(|p| USAGE.contains(&format!("--no-{}", p.id()))), "each part is in the usage");
+    }
+
+    #[test]
+    fn the_kits_command_lists_what_it_would_fetch_without_fetching() {
+        // `--list` prints the kits and their sizes; a name that is no kit is refused at once.
+        assert!(run(&["kits".to_string(), "--list".to_string()]).is_ok());
+        let refused = run(&["kits".to_string(), "nonsense".to_string()]).unwrap_err().to_string();
+        assert!(refused.contains("no kit named nonsense"), "{refused}");
     }
 }

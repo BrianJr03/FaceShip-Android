@@ -4,7 +4,6 @@ mod audit;
 mod clean;
 mod export;
 mod fidelity;
-mod kits;
 mod models;
 mod nets;
 mod pack;
@@ -159,7 +158,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("audit") => audit_command(args),
         Some("export") => export::command(args),
         Some("build") => build(args),
-        Some("kits") => kits_command(args),
+        Some("kits") => sb4_kits::command(&args[1..]),
         Some("models") => {
             for m in models::MODELS {
                 let default = match m.id {
@@ -198,50 +197,6 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
     }
-}
-
-/// `kits`: fetches upscaler kits into `--dir` (default `hd/kits`), those the game uses, every
-/// one with `--all`, or those named; `--list` lists them.
-fn kits_command(args: &[String]) -> Result<(), String> {
-    let mut dir = PathBuf::from("hd").join("kits");
-    let (mut all, mut list, mut named) = (false, false, Vec::new());
-    let mut rest = args[1..].iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--dir" => dir = PathBuf::from(rest.next().ok_or("--dir needs a folder")?),
-            "--all" => all = true,
-            "--list" => list = true,
-            id if !id.starts_with("--") => named.push(kits::find(id).ok_or_else(|| format!("no kit named {id}"))?),
-            other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
-        }
-    }
-    if list {
-        for kit in kits::KITS {
-            let used = if kit.used { "" } else { " (the game has no bindings for it yet)" };
-            println!("{:<6} {}{used}", kit.id, kit.about);
-        }
-        return Ok(());
-    }
-    let wanted: Vec<&kits::Kit> = if !named.is_empty() {
-        named
-    } else {
-        kits::KITS.iter().filter(|k| all || k.used).collect()
-    };
-    for kit in kits::KITS.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
-        eprintln!("[kits] {} not fetched{}", kit.id, if kit.used { "" } else { ": the game has no bindings for it yet" });
-    }
-    // Each kit is tried, whichever failed before it.
-    let mut failed = Vec::new();
-    for kit in wanted {
-        match kits::ensure(kit, &dir) {
-            Ok(at) => eprintln!("[kits] {} is in {}", kit.id, at.display()),
-            Err(e) => {
-                eprintln!("[kits] {}: {e}", kit.id);
-                failed.push(kit.id);
-            }
-        }
-    }
-    if failed.is_empty() { Ok(()) } else { Err(format!("could not fetch {}", failed.join(", "))) }
 }
 
 /// Upscales the textures `samples.txt` names with each model, and writes the results side by side

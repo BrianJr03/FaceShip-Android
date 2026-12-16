@@ -35,7 +35,7 @@ movements never pile sounds up.
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Import Save, Save Options, Back | The three paths with Browse and Clear, what was read from the game, and "Save data": where the save is, when it was last written, its three files and its backups (on the two save items it comes first) |
 | Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
-| Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, Back | The version installed, the state of updating, and the three settings |
+| Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, HD Texture Pack, NVIDIA DLSS, Back | The version installed, the state of updating, the three settings, and what an update builds |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
@@ -174,7 +174,10 @@ checkout.
    discarded, forced, reset hard or cleaned.
 2. It moves forward only (`merge --ff-only`) to the release, or to `origin/main`.
 3. It builds: `cargo build --release --locked -p sb4`, then `sb4 build <the extracted game
-   folder of the settings>` (with `--no-hd` when no HD pack has been built or begun), at a lower priority so
+   folder of the settings>`, told what the player chose on the Updates screen (HD Texture Pack,
+   NVIDIA DLSS: kept in `hd/choices.txt` of the checkout, where `sb4 build` reads it too; what is
+   not chosen is an HD pack only where one is made or begun, NVIDIA's kit only where it is
+   fetched or there is an NVIDIA card, and the AMD and Intel kits), at a lower priority so
    that the PC stays usable, every line of output going to `update.log` beside the settings
    file. The window shows the step (`==> [n/N]` headings of `sb4 build`), the latest line
    (`[hd-pack]` progress, Cargo's `Compiling`), a bar and the time taken. Cargo is found on the

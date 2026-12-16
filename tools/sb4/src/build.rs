@@ -1,0 +1,858 @@
+//! `sb4 build`: everything, in order, from the player's extracted game files.
+//!
+//! What it builds is the player's choice (the HD texture pack, and each upscaler kit: see
+//! `sb4_hd::choices`), given on the command line, asked once on a terminal, and kept in the
+//! checkout for the next build and for the launcher's updates. The slow parts that do not
+//! depend on each other run together: the launcher and the game's code crates compile side by
+//! side while the kits download, and the launcher's second build (with its icon) goes beside the
+//! game's last one.
+
+use crate::{AnyResult, check_game_folder, load_dol, recompile, sdl};
+use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, Part, Wanted};
+use std::error::Error;
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// What the player gave on the command line for this build.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// The model the HD pack is made with, over the default.
+    pub model: Option<String>,
+    /// The choices given as `--hd`, `--no-dlss` and the like.
+    pub given: Choices,
+    /// `--no-kits`: no kit this time, whatever was chosen (nothing is kept of it).
+    pub no_kits: bool,
+    /// `--sequential`: one program at a time.
+    pub sequential: bool,
+    /// `--dry-run`: say what would be built, and build nothing.
+    pub dry_run: bool,
+}
+
+/// What `sb4 build` says of the HD texture pack when it could not be made.
+pub const HD_NOT_MADE: &str = "the one from before, if there is one, stays in use; run `sb4 hd-pack` to try again";
+
+/// The note printed where the pack step failed and the build goes on.
+pub fn hd_note(error: &dyn Error) -> String {
+    format!("note: {error}; {HD_NOT_MADE}")
+}
+
+/// Runs a program in `dir`, with its output going where this program's does, failing with
+/// `what` if it does not succeed.
+pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr]) -> AnyResult<()> {
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(dir);
+    for (name, value) in child_env(dir, program) {
+        command.env(name, value);
+    }
+    let status = command.status().map_err(|e| format!("{what}: could not start {program}: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("{what} failed ({status})").into()) }
+}
+
+/// What a build's programs are started with beyond what they inherit: the short build folder
+/// for a checkout in a deep folder, and cargo's own folder on the path where cargo is not
+/// found on it.
+fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
+    let mut env = Vec::new();
+    if program == "cargo" {
+        if long_checkout(dir) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+            // Cargo's own files for a crate sit about 120 characters below the build folder, and
+            // the linker cannot open paths past Windows' 260: from a deep checkout they go to a
+            // short folder of each workspace's own, under Cargo's home. The programs stay in
+            // `target`.
+            env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
+        }
+        if let Some(path) = path_with_cargo() {
+            env.push(("PATH".into(), path));
+        }
+    }
+    env
+}
+
+/// The path with cargo's own folder (`~/.cargo/bin`) added, when cargo is not found on the path
+/// as it is but is there: a terminal opened before Rust was installed has no such entry.
+fn path_with_cargo() -> Option<OsString> {
+    if find_on_path("cargo", std::env::var_os("PATH").as_deref()).is_some() {
+        return None;
+    }
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")))?;
+    let bin = home.join("bin");
+    find_on_path("cargo", Some(bin.as_os_str()))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).ok()
+}
+
+/// The program `name` in one of the folders of `path`.
+fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(path?).map(|dir| dir.join(&file)).find(|candidate| candidate.is_file())
+}
+
+/// A checkout deep enough that Cargo's files in its `target` folder (and in
+/// `tools/hd-pack/target`) would pass Windows' 260-character path limit.
+pub fn long_checkout(dir: &Path) -> bool {
+    cfg!(windows) && std::path::absolute(dir).map_or(dir.as_os_str().len(), |p| p.as_os_str().len()) > 110
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running programs together
+// ---------------------------------------------------------------------------------------------
+
+/// Whether programs may run at the same time here: with the cores for it (the launcher's and
+/// the game's compilers each want several) and not told otherwise.
+fn may_run_together(options: &Options) -> bool {
+    !options.sequential && std::env::var_os("SB4_BUILD_SEQUENTIAL").is_none() && std::thread::available_parallelism().map_or(1, |n| n.get()) >= 6
+}
+
+/// The cores a build uses, and how many of them the launcher's compiler may take while the
+/// game's code compiles beside it.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// The lines a program printed last, kept to tell why it failed.
+#[derive(Default)]
+struct Tail(Vec<String>);
+
+impl Tail {
+    fn push(&mut self, line: String) {
+        if self.0.len() >= 60 {
+            self.0.remove(0);
+        }
+        self.0.push(line);
+    }
+
+    fn text(&self) -> String {
+        self.0.join("\n")
+    }
+}
+
+/// Runs a program as `run_step` does, but with its output taken in line by line and printed
+/// with `tag` before each, so that programs run together stay readable; on failure the words
+/// of the build's own say what to do about it.
+fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString], extra_env: &[(&str, String)]) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (name, value) in child_env(dir, program) {
+        command.env(name, value);
+    }
+    // Two programs drawing a progress bar each would write over one another.
+    command.env("CARGO_TERM_PROGRESS_WHEN", "never");
+    for (name, value) in extra_env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().map_err(|e| format!("{what}: could not start {program}: {e}"))?;
+    let tail = std::sync::Mutex::new(Tail::default());
+    std::thread::scope(|scope| {
+        let relay = |stream: Box<dyn std::io::Read + Send>| {
+            let tail = &tail;
+            scope.spawn(move || {
+                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                    println!("[{tag}] {line}");
+                    tail.lock().unwrap().push(line);
+                }
+            });
+        };
+        relay(Box::new(child.stdout.take().expect("piped")));
+        relay(Box::new(child.stderr.take().expect("piped")));
+    });
+    let status = child.wait().map_err(|e| format!("{what}: {e}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let tail = tail.into_inner().unwrap().text();
+    let hint = explain_failure(&tail).map(|hint| format!(". {hint}")).unwrap_or_default();
+    Err(format!("{what} failed ({status}){hint}"))
+}
+
+/// What to do about a build that failed, from the last of what it printed: the usual reasons a
+/// build fails on a player's PC, which is not the code's fault. None for any other.
+pub fn explain_failure(output: &str) -> Option<&'static str> {
+    let has = |needles: &[&str]| needles.iter().any(|n| output.contains(n));
+    if has(&["No space left", "not enough space", "os error 112", "There is not enough space on the disk"]) {
+        Some("The drive is full: free some space on it (a build needs about 12 GB, more with the HD texture pack) and run `sb4 build` again")
+    } else if has(&["Access is denied", "os error 5)", "os error 32", "being used by another process"]) {
+        Some("A program of this checkout is still running, so its file cannot be replaced: close the launcher and the game, then run `sb4 build` again")
+    } else if has(&["LNK1104", "path too long", "os error 206", "filename or extension is too long"]) {
+        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Starship")
+    } else if has(&["link.exe` not found", "linker `link.exe`", "LNK1181"]) {
+        Some("The C++ build tools are missing: install the Visual Studio Build Tools with its \"Desktop development with C++\" part, then run `sb4 build` again")
+    } else if has(&["failed to download", "failed to get", "Could not resolve host", "unable to update registry", "spurious network error", "failed to fetch"]) {
+        Some("Cargo could not get its crates: check the network connection, then run `sb4 build` again (what was downloaded is kept)")
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Questions
+// ---------------------------------------------------------------------------------------------
+
+/// What the player is told of one part before choosing it.
+pub fn describe(part: Part) -> String {
+    match part {
+        Part::Hd => format!("HD texture pack: every texture upscaled four times in each direction; {HD_TIME}."),
+        Part::Dlss => {
+            let size = sb4_kits::find("dlss").map(|k| k.download_words()).unwrap_or_default();
+            format!("NVIDIA DLSS ({size} to download): DLSS upscaling with Ray Reconstruction (the path tracer's denoiser), frame generation and Reflex, from NVIDIA's Streamline kit, for GeForce RTX cards only. {DLSS_NOTICE}")
+        }
+        Part::Fsr => {
+            let size = sb4_kits::find("fsr").map(|k| k.download_words()).unwrap_or_default();
+            format!("AMD FSR ({size} to download): FSR 3.1 upscaling and FSR 3 frame generation, which run on any graphics card.")
+        }
+        Part::Xess => {
+            let size = sb4_kits::find("xess").map(|k| k.download_words()).unwrap_or_default();
+            format!("Intel XeSS ({size} to download): XeSS upscaling, which runs on any graphics card.")
+        }
+    }
+}
+
+/// Asks about each part in `parts` that is not decided, taking the answers from `input`: yes or
+/// no, or nothing for the default (`defaults`). A line that is neither is asked again, and the
+/// end of the input answers with the default.
+pub fn ask(parts: &[Part], defaults: &Wanted, input: &mut dyn BufRead, out: &mut dyn Write) -> Vec<(Part, bool)> {
+    let mut answers = Vec::new();
+    if parts.is_empty() {
+        return answers;
+    }
+    let _ = writeln!(out, "\nWhat should be built and fetched? Each can be added later with `sb4 build --{}` and the like, and your answers are kept in hd/choices.txt.", parts[0].id());
+    for &part in parts {
+        let default = defaults.get(part);
+        let _ = writeln!(out, "\n{}", describe(part));
+        let answer = loop {
+            let _ = write!(out, "{}? {} ", if part == Part::Hd { "Build it now" } else { "Fetch it" }, if default { "[Y/n]" } else { "[y/N]" });
+            let _ = out.flush();
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = writeln!(out);
+                    break default;
+                }
+                Ok(_) => match line.trim().to_ascii_lowercase().as_str() {
+                    "" => break default,
+                    "y" | "yes" => break true,
+                    "n" | "no" => break false,
+                    _ => {
+                        let _ = writeln!(out, "Please answer y or n.");
+                    }
+                },
+            }
+        };
+        answers.push((part, answer));
+    }
+    answers
+}
+
+/// Whether the build may ask: only where a person is typing at it.
+fn on_a_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// The choices for this build: what is kept, over which the command line has its say, and for
+/// the parts still undecided the answers of a person at a terminal (kept too) or else the
+/// defaults. Returns what is kept (to write) and what the build does about each part.
+pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn BufRead, out: &mut dyn Write, nvidia: &dyn Fn() -> bool) -> (Choices, Wanted, bool) {
+    let mut choices = Choices::read(root);
+    let mut changed = false;
+    for part in Part::ALL {
+        if let Some(on) = options.given.get(part) {
+            changed |= choices.get(part) != Some(on);
+            choices.set(part, on);
+        }
+    }
+    let undecided = choices.undecided();
+    // What a part is where nobody says: DLSS only where there is an NVIDIA card (asked once, and
+    // only when DLSS is left to the default).
+    let card = choices.dlss.is_none() && nvidia();
+    let defaults = choices.wanted(root, card);
+    if can_ask && !undecided.is_empty() {
+        for (part, on) in ask(&undecided, &defaults, input, out) {
+            choices.set(part, on);
+            changed = true;
+        }
+    }
+    let mut wanted = choices.wanted(root, card);
+    if options.no_kits {
+        wanted.fsr = false;
+        wanted.xess = false;
+        wanted.dlss = false;
+    }
+    (choices, wanted, changed)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Checks before the long work starts
+// ---------------------------------------------------------------------------------------------
+
+/// What a build needs on the drive, about: the game's programs and their intermediate files
+/// (about 10 GB), the launcher's (1.5 GB), and the kits (up to 0.7 GB).
+const BUILD_GB: f64 = 12.0;
+/// What the HD texture pack adds (the pack, its copy while it is replaced, and the models).
+const PACK_GB: f64 = 4.0;
+
+/// The longest path of a file in the checkout's own folders, with the checkout's path in front:
+/// what Windows has to open.
+pub fn longest_path(root: &Path) -> usize {
+    fn walk(dir: &Path, base: usize, longest: &mut usize, depth: usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let path = entry.path();
+            // Build output and the player's own game files are not the source's.
+            if depth == 0 && ["target", "hd", "extracted", "sdl", ".git", "nand"].iter().any(|skip| name == *skip) {
+                continue;
+            }
+            if name == "target" {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < 12 {
+                    walk(&path, base, longest, depth + 1);
+                }
+            } else {
+                *longest = (*longest).max(path.as_os_str().len() - base);
+            }
+        }
+    }
+    let base = root.as_os_str().len();
+    let mut longest = 0;
+    walk(root, base, &mut longest, 0);
+    base + longest
+}
+
+/// The checks that save a player a long wait for an error that does not say what to do: cargo,
+/// the game's files, room on the drive, the folder's depth, and programs of the checkout that
+/// are still running. Fails with what to do; says what to be careful about otherwise.
+pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
+    let cargo = std::process::Command::new("cargo").arg("--version").envs(child_env(root, "cargo")).output();
+    if !cargo.is_ok_and(|out| out.status.success()) {
+        return Err("cargo was not found. Install Rust from https://rustup.rs (the default choices are right), open a new terminal so that it is on the path, and run `sb4 build` again".into());
+    }
+    if !game.is_dir() {
+        return Err(format!(
+            "there is no game folder at {}. Extract your game first (the launcher's Game Files screen does it, or `sb4 extract <disc image>`), then run `sb4 build <folder>`; the folder holds `sys` and `files`",
+            game.display()
+        )
+        .into());
+    }
+    check_game_folder(game)?;
+    if let Err(e) = load_dol(game) {
+        return Err(format!("{e}: the folder must be your extracted game (it holds `sys/main.dol`); extract the disc again with `sb4 extract <disc image>` or the launcher's Game Files screen").into());
+    }
+    let longest = longest_path(root);
+    if longest > 255 {
+        return Err(format!(
+            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\Starship and run `sb4 build` there"
+        )
+        .into());
+    }
+    let needed = BUILD_GB + if wanted.hd { PACK_GB } else { 0.0 };
+    if let Some(free) = free_space_gb(root).filter(|free| *free < needed) {
+        return Err(format!(
+            "there is not enough room on the drive: {free:.1} GB free, and this build needs about {needed:.0} GB{}. Free some space, or put the checkout on another drive, and run `sb4 build` again",
+            if wanted.hd { " (turn the HD texture pack off with --no-hd to save about 4)" } else { "" }
+        )
+        .into());
+    }
+    let running = running_programs(root);
+    if !running.is_empty() {
+        let names: Vec<String> = running.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        return Err(format!("{} of this checkout is running, and a running program's file cannot be replaced. Close the launcher and the game, then run `sb4 build` again", names.join(" and ")).into());
+    }
+    Ok(())
+}
+
+/// The programs of this checkout that a build would replace and that cannot be written to, which
+/// is so while they run (the launcher's updater moves them aside first, and finds none).
+pub fn running_programs(root: &Path) -> Vec<PathBuf> {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let programs = [root.join("target").join("release").join(format!("sb4-launcher{suffix}")), root.join("game").join("target").join("release").join(format!("sb4-game{suffix}"))];
+    programs.into_iter().filter(|p| p.is_file() && std::fs::OpenOptions::new().write(true).open(p).is_err()).collect()
+}
+
+/// The free space, in gigabytes, on the drive that holds `dir`; none where it cannot be told.
+pub fn free_space_gb(dir: &Path) -> Option<f64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        // The nearest folder that exists: the drive's free space is the same for all of them.
+        let existing = std::path::absolute(dir).ok()?.ancestors().find(|d| d.is_dir())?.to_path_buf();
+        let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0u64;
+        // SAFETY: `wide` is a null-terminated path and `free` a valid place for the answer; the
+        // other two answers are not asked for.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free as f64 / 1e9)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The build
+// ---------------------------------------------------------------------------------------------
+
+/// How long each step took, for the account at the end.
+#[derive(Default)]
+struct Timings(Vec<(String, Duration)>);
+
+impl Timings {
+    fn add(&mut self, what: &str, started: Instant) {
+        self.0.push((what.to_string(), started.elapsed()));
+    }
+}
+
+fn seconds(duration: Duration) -> String {
+    let s = duration.as_secs_f64();
+    if s >= 120.0 { format!("{} min {:02} s", s as u64 / 60, s as u64 % 60) } else { format!("{s:.0} s") }
+}
+
+/// The number of steps (headings) a build with these choices prints: recompiling, the HD pack,
+/// the launcher and the game's code, the icons, the game, and on Windows SDL.
+pub fn step_count(wanted: &Wanted) -> usize {
+    4 + usize::from(wanted.hd) + usize::from(cfg!(windows))
+}
+
+/// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
+/// pack is up to date and resumes where an earlier run stopped.
+pub fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str>) -> AnyResult<()> {
+    let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
+    let (pack, models) = (root.join("hd").join("pack"), root.join("hd").join("models"));
+    let mut args: Vec<&OsStr> = ["run", "--release", "--quiet", "--manifest-path"].into_iter().map(OsStr::new).collect();
+    args.extend([manifest.as_os_str(), OsStr::new("--"), OsStr::new("build"), game.as_os_str()]);
+    args.extend([OsStr::new("--pack"), pack.as_os_str(), OsStr::new("--models"), models.as_os_str()]);
+    if let Some(model) = model {
+        args.extend([OsStr::new("--model"), OsStr::new(model)]);
+    }
+    if let Some(limit) = limit {
+        args.extend([OsStr::new("--limit"), OsStr::new(limit)]);
+    }
+    run_step("the HD texture pack", root, "cargo", &args)
+}
+
+/// The kits that are wanted, as the table has them.
+fn wanted_kits(wanted: &Wanted) -> Vec<&'static sb4_kits::Kit> {
+    Part::ALL.into_iter().filter(|part| part.is_kit() && wanted.get(*part)).filter_map(|part| sb4_kits::find(part.id())).collect()
+}
+
+/// What the plan says, for `--dry-run` and the start of a build.
+pub fn plan_lines(wanted: &Wanted, root: &Path, parallel: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let line = |part: Part, on: bool, why: &str| format!("  {:<16} {}{why}", part.title(), if on { "yes" } else { "no" });
+    let pack_done = sb4_hd::is_complete(&sb4_hd::pack_dir_in_checkout(root));
+    lines.push(line(Part::Hd, wanted.hd, if wanted.hd { "" } else if pack_done { " (the pack already made stays in use)" } else { "" }));
+    for part in [Part::Dlss, Part::Fsr, Part::Xess] {
+        let fetched = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
+        let why = match (wanted.get(part), fetched) {
+            (true, true) => " (already fetched)",
+            (false, true) => " (the kit already fetched stays in use)",
+            _ => "",
+        };
+        lines.push(line(part, wanted.get(part), why));
+    }
+    lines.push(format!("  {:<16} {}", "Run together", if parallel { "yes (the launcher beside the game's code)" } else { "no" }));
+    lines
+}
+
+/// The account at the end: what was installed, what was not, and how to add it.
+pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[String], sdl_failed: bool) -> Vec<String> {
+    let mut lines = vec!["Installed:".to_string()];
+    let exe = |dir: PathBuf, name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)).is_file();
+    lines.push(format!("  launcher           {}", if exe(root.join("target").join("release"), "sb4-launcher") { "yes: target/release/sb4-launcher" } else { "no" }));
+    lines.push(format!("  game               {}", if exe(root.join("game").join("target").join("release"), "sb4-game") { "yes: game/target/release/sb4-game" } else { "no" }));
+    let pack = sb4_hd::pack_dir_in_checkout(root);
+    let hd = match sb4_hd::read_manifest(&pack) {
+        Some(m) if hd_failed => format!("an earlier pack ({} textures) stays in use; the new one is not finished: run `sb4 hd-pack` to try again", m.textures),
+        Some(m) if wanted.hd => format!("yes ({} textures)", m.textures),
+        Some(m) => format!("not updated; the pack made earlier ({} textures) stays in use. Update it with `sb4 build --hd`", m.textures),
+        None if hd_failed => "not finished: run `sb4 hd-pack` to try again".to_string(),
+        None => format!("no. Add it with `sb4 build --hd` ({HD_TIME})"),
+    };
+    lines.push(format!("  {:<18} {hd}", Part::Hd.title()));
+    for part in [Part::Dlss, Part::Fsr, Part::Xess] {
+        let kit = sb4_kits::find(part.id());
+        let there = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
+        let state = if there {
+            "yes".to_string()
+        } else if kits_failed.iter().any(|id| id == part.id()) {
+            format!("not fetched (it could not be): run `sb4 build --{}` to try again", part.id())
+        } else {
+            format!("no. Add it with `sb4 build --{}` ({} to download)", part.id(), kit.map(|k| k.download_words()).unwrap_or_default())
+        };
+        lines.push(format!("  {:<18} {state}", part.title()));
+    }
+    if cfg!(windows) {
+        let there = root.join("game").join("target").join("release").join("SDL3.dll").is_file();
+        let state = match (there, sdl_failed) {
+            (true, _) => "yes",
+            (false, true) => "no (it could not be fetched): run `sb4 sdl` to try again",
+            (false, false) => "no",
+        };
+        lines.push(format!("  {:<18} {state}", "Gamepad motion"));
+    }
+    lines
+}
+
+/// `sb4 build`.
+pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
+    let started = Instant::now();
+    let can_ask = on_a_terminal() && !options.dry_run;
+    let (choices, wanted, changed) = settle(root, options, can_ask, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
+    if changed && !options.dry_run {
+        if let Err(e) = choices.write(root) {
+            println!("note: your choices could not be kept ({}: {e}); the next build asks again", Choices::path(root).display());
+        }
+    }
+    let together = may_run_together(options);
+    println!("Building with:");
+    for line in plan_lines(&wanted, root, together) {
+        println!("{line}");
+    }
+    if options.dry_run {
+        println!("(a dry run: nothing was built or kept)");
+        return Ok(());
+    }
+    preflight(root, game, &wanted)?;
+
+    let steps = step_count(&wanted);
+    let mut step = 0;
+    let mut heading = |what: &str| {
+        step += 1;
+        println!("\n==> [{step}/{steps}] {what}");
+    };
+    let mut timings = Timings::default();
+    let os = |s: &'static str| -> OsString { s.into() };
+
+    heading("Recompiling the game's code (game/code)");
+    let t = Instant::now();
+    recompile(&load_dol(game)?, &root.join("game").join("code"), 96, &root.join("game").join("sb4.cfg"))?;
+    timings.add("recompile", t);
+
+    // The pack is optional: when it cannot be made, the launcher and the game are built all the
+    // same. A pack that is not wanted is left as it is: a finished one stays in use, and one
+    // begun is gone on with when the player turns the pack on.
+    let mut hd_failed = false;
+    if wanted.hd {
+        heading("HD texture pack (hd/pack)");
+        let t = Instant::now();
+        if let Err(e) = hd_pack(root, game, options.model.as_deref(), None) {
+            println!("{}", hd_note(&*e));
+            hd_failed = true;
+        }
+        timings.add("HD texture pack", t);
+    }
+
+    // The launcher comes before the game: it is the program that writes both icons, and each
+    // program takes its icon in as it is built. Its first build runs beside the game's code
+    // crates (nearly all of the game's compile time), and the upscaler kits are fetched meanwhile
+    // too: their makers' programs, never kept in the repository, each optional, so the game is
+    // built without one that cannot be fetched.
+    heading("Building the launcher and the game's code (target/release, game/target/release)");
+    let t = Instant::now();
+    let launcher_args: Vec<OsString> = vec![os("build"), os("--release"), os("-p"), os("sb4-launcher")];
+    let game_dir = root.join("game");
+    let code_args: Vec<OsString> = vec![os("build"), os("--release"), os("--workspace"), os("--exclude"), os("sb4-game")];
+    let kits = wanted_kits(&wanted);
+    let mut kits_failed: Vec<String> = Vec::new();
+    let mut launcher_built: Result<(), String> = Ok(());
+    let mut code_built: Result<(), String> = Ok(());
+    if together {
+        // The launcher is the smaller job: it takes a share of the cores so that the game's
+        // code, which is, keeps most of them.
+        let launcher_jobs = (cores() / 4).max(2).to_string();
+        std::thread::scope(|scope| {
+            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &[("CARGO_BUILD_JOBS", launcher_jobs.clone())]));
+            let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
+            code_built = run_tagged("game", "building the game's code", &game_dir, "cargo", &code_args, &[]);
+            launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
+            if let Some(fetch) = fetch {
+                kits_failed = fetch.join().unwrap_or_default();
+            }
+        });
+    } else {
+        launcher_built = run_step("building the launcher", root, "cargo", &launcher_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+        if launcher_built.is_ok() {
+            code_built = run_step("building the game's code", &game_dir, "cargo", &code_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+        }
+        kits_failed = fetch_kits(root, &kits);
+    }
+    for id in &kits_failed {
+        println!("note: the {id} kit could not be fetched; the game is built without it");
+    }
+    launcher_built?;
+    code_built?;
+    timings.add("launcher and the game's code", t);
+
+    // Each program's icon is a picture from the player's game files (its HD copy when the pack
+    // is built): the ship for the launcher, the save file's icon for the game. A program whose
+    // icon cannot be written is built all the same.
+    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
+    let t = Instant::now();
+    let launcher_exe = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
+    let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
+        // The program as it was built, not through cargo: cargo would build it again first.
+        let args = [OsStr::new(flag), game.as_os_str(), icon.as_os_str()];
+        let status = std::process::Command::new(&launcher_exe).args(args).current_dir(root).status();
+        match status {
+            Ok(status) if status.success() => true,
+            other => {
+                let why = match other {
+                    Ok(status) => format!("writing the icon failed ({status})"),
+                    Err(e) => format!("writing the icon: could not start {}: {e}", launcher_exe.display()),
+                };
+                let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
+                println!("note: {why}; {program} {kept}");
+                false
+            }
+        }
+    };
+    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
+    let launcher_icon = write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher");
+    timings.add("icons", t);
+
+    // The launcher is built again for its icon (the file is left alone when it holds the same
+    // icon, and then there is nothing to build), beside the game's own last build. If it fails (a
+    // launcher left open cannot be written over), the game is still built, and the launcher keeps
+    // the program file it has.
+    heading("Building the game (game/target/release)");
+    let t = Instant::now();
+    let game_args: Vec<OsString> = vec![os("build"), os("--release")];
+    let mut relaunched: Result<(), String> = Ok(());
+    let built: Result<(), String>;
+    if together && launcher_icon {
+        let launcher_jobs = (cores() / 4).max(2).to_string();
+        built = std::thread::scope(|scope| {
+            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &[("CARGO_BUILD_JOBS", launcher_jobs.clone())]));
+            let built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &[]);
+            relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
+            built
+        });
+    } else {
+        built = run_step("building the game", &game_dir, "cargo", &game_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+        if launcher_icon {
+            relaunched = run_step("building the launcher again", root, "cargo", &launcher_args.iter().map(OsString::as_os_str).collect::<Vec<_>>()).map_err(|e| e.to_string());
+        }
+    }
+    if let Err(e) = relaunched {
+        println!("note: {e}; the launcher's program file keeps the icon it had");
+    }
+    built?;
+    timings.add("the game and the launcher's icon", t);
+
+    // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
+    // fails (no network, say) leaves the build done.
+    let mut sdl_failed = false;
+    if cfg!(windows) {
+        heading(&format!("Gamepad motion, touchpad and vibration (SDL {} beside the game)", sdl::VERSION));
+        let t = Instant::now();
+        if let Err(e) = sdl::place(&root.join("sdl"), &crate::sdl_dirs(root)) {
+            let release = root.join("game").join("target").join("release").join("SDL3.dll");
+            let kept = if release.is_file() {
+                "the game keeps the SDL3.dll it has"
+            } else {
+                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
+            };
+            println!("note: {e}; {kept}");
+            sdl_failed = true;
+        }
+        timings.add("SDL", t);
+    }
+
+    println!("\nBuilt in {}.", seconds(started.elapsed()));
+    for (what, took) in &timings.0 {
+        println!("  {what:<34} {}", seconds(*took));
+    }
+    println!();
+    for line in summary(root, &wanted, hd_failed, &kits_failed, sdl_failed) {
+        println!("{line}");
+    }
+    println!("\nStart the launcher: target/release/sb4-launcher");
+    Ok(())
+}
+
+/// Fetches the kits in `kits` into the checkout's `hd/kits`, each told of as it goes; the names
+/// of those that could not be had.
+fn fetch_kits(root: &Path, kits: &[&sb4_kits::Kit]) -> Vec<String> {
+    let dir = sb4_hd::kits_dir_in_checkout(root);
+    let mut failed = Vec::new();
+    for kit in kits {
+        if sb4_kits::fetch(&[kit], &dir).is_err() {
+            failed.push(kit.id.to_string());
+        }
+    }
+    failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sb4-build-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn asks(parts: &[Part], defaults: &Wanted, typed: &str) -> (Vec<(Part, bool)>, String) {
+        let mut out = Vec::new();
+        let answers = ask(parts, defaults, &mut typed.as_bytes(), &mut out);
+        (answers, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn the_question_tells_what_each_part_is_and_takes_a_yes_or_no_or_the_default() {
+        let defaults = Wanted { hd: false, fsr: true, xess: true, dlss: false };
+        let (answers, shown) = asks(&[Part::Hd, Part::Dlss, Part::Fsr], &defaults, "y\n\nmaybe\nNo\n");
+        // HD yes; DLSS: the empty line is its default, no; FSR: "maybe" asked again, then No.
+        assert_eq!(answers, [(Part::Hd, true), (Part::Dlss, false), (Part::Fsr, false)]);
+        assert!(shown.contains("[y/N]") && shown.contains("[Y/n]"), "the default is shown: {shown}");
+        assert!(shown.contains("Please answer y or n."), "{shown}");
+        // What each is for, how long or how big, and NVIDIA's words where DLSS is chosen.
+        assert!(shown.contains("takes") || shown.contains("about an hour"), "{shown}");
+        assert!(shown.contains("276 MB") && shown.contains("Ray Reconstruction") && shown.contains("driver updater runs at each start"), "{shown}");
+        assert!(shown.contains("sb4 build --hd"), "how to add it later: {shown}");
+        // The end of the input answers with the defaults.
+        let (answers, _) = asks(&[Part::Hd, Part::Fsr], &defaults, "");
+        assert_eq!(answers, [(Part::Hd, false), (Part::Fsr, true)]);
+        assert!(asks(&[], &defaults, "y\n").0.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_asked_where_nobody_is_typing_and_the_choices_are_kept_only_when_made() {
+        let root = dir("settle");
+        let none = Options::default();
+        // Not a terminal: the defaults, and nothing to keep. DLSS follows the card.
+        let (choices, wanted, changed) = settle(&root, &none, false, &mut "y\ny\ny\ny\n".as_bytes(), &mut Vec::new(), &|| true);
+        assert_eq!((choices, changed), (Choices::default(), false));
+        assert_eq!(wanted, Wanted { hd: false, fsr: true, xess: true, dlss: true });
+        let (_, wanted, _) = settle(&root, &none, false, &mut "".as_bytes(), &mut Vec::new(), &|| false);
+        assert!(!wanted.dlss && !wanted.hd);
+        // The command line decides what it names, is kept, and the rest is asked.
+        let mut given = Options::default();
+        given.given.set(Part::Hd, false);
+        given.given.set(Part::Dlss, true);
+        let mut out = Vec::new();
+        let (choices, wanted, changed) = settle(&root, &given, true, &mut "n\nn\n".as_bytes(), &mut out, &|| false);
+        assert!(changed);
+        assert_eq!(choices, Choices { hd: Some(false), fsr: Some(false), xess: Some(false), dlss: Some(true) });
+        assert_eq!(wanted, Wanted { hd: false, fsr: false, xess: false, dlss: true });
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains("AMD FSR") && shown.contains("Intel XeSS") && !shown.contains("HD texture pack") && !shown.contains("NVIDIA DLSS"), "only what is undecided: {shown}");
+        // Kept, and not asked again.
+        choices.write(&root).unwrap();
+        let (again, wanted_again, changed) = settle(&root, &none, true, &mut "y\ny\ny\ny\n".as_bytes(), &mut Vec::new(), &|| false);
+        assert_eq!((again, wanted_again, changed), (choices, wanted, false));
+        // --no-kits leaves every kit out this time, and keeps nothing of it.
+        let (kept, wanted, changed) = settle(&root, &Options { no_kits: true, ..Options::default() }, false, &mut "".as_bytes(), &mut Vec::new(), &|| true);
+        assert!(!wanted.any_kit() && kept == choices && !changed);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn turning_the_pack_off_asks_nothing_of_it_and_touches_nothing_of_it() {
+        let root = dir("hd-off");
+        let pack = sb4_hd::pack_dir_in_checkout(&root);
+        std::fs::create_dir_all(&pack).unwrap();
+        let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures: 7 };
+        std::fs::write(pack.join(sb4_hd::MANIFEST), manifest.to_text()).unwrap();
+        std::fs::write(pack.join("0000000000000001.dds"), b"dds").unwrap();
+        let mut options = Options::default();
+        options.given.set(Part::Hd, false);
+        let (_, wanted, _) = settle(&root, &options, false, &mut "".as_bytes(), &mut Vec::new(), &|| false);
+        assert!(!wanted.hd);
+        assert_eq!(step_count(&wanted) + 1, step_count(&Wanted { hd: true, ..wanted }), "no pack step");
+        let lines = plan_lines(&wanted, &root, true);
+        assert!(lines[0].contains("no") && lines[0].contains("already made stays in use"), "{lines:?}");
+        // The finished pack is as it was, and in use, and the summary says so and how to update it.
+        assert!(sb4_hd::is_complete(&pack) && pack.join("0000000000000001.dds").is_file());
+        let said = summary(&root, &wanted, false, &[], false).join("\n");
+        assert!(said.contains("not updated; the pack made earlier (7 textures) stays in use") && said.contains("sb4 build --hd"), "{said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_account_says_what_was_installed_and_what_was_not_and_how_to_add_it() {
+        let root = dir("summary");
+        let wanted = Wanted { hd: false, fsr: true, xess: true, dlss: false };
+        let kits = sb4_hd::kits_dir_in_checkout(&root);
+        std::fs::create_dir_all(kits.join("fsr")).unwrap();
+        std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"x").unwrap();
+        let said = summary(&root, &wanted, false, &["xess".to_string()], false).join("\n");
+        assert!(said.contains("HD texture pack") && said.contains("no. Add it with `sb4 build --hd`"), "{said}");
+        assert!(said.contains("AMD FSR") && said.contains("yes"), "{said}");
+        assert!(said.contains("Intel XeSS") && said.contains("not fetched (it could not be)") && said.contains("sb4 build --xess"), "{said}");
+        assert!(said.contains("NVIDIA DLSS") && said.contains("sb4 build --dlss") && said.contains("276 MB"), "{said}");
+        assert!(summary(&root, &wanted, true, &[], false).join("\n").contains("sb4 hd-pack"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_build_says_what_to_do() {
+        assert!(explain_failure("error: linking failed\n = note: LINK : fatal error LNK1104: cannot open file").unwrap().contains("too deep"));
+        assert!(explain_failure("error: failed to write: Access is denied. (os error 5)").unwrap().contains("close the launcher and the game"));
+        assert!(explain_failure("error: No space left on device (os error 28)").unwrap().contains("drive is full"));
+        assert!(explain_failure("error: failed to download `x`\n  Could not resolve host: index.crates.io").unwrap().contains("network"));
+        assert!(explain_failure("error: linker `link.exe` not found").unwrap().contains("Build Tools"));
+        assert_eq!(explain_failure("error[E0308]: mismatched types"), None);
+    }
+
+    #[test]
+    fn a_folder_that_is_too_deep_is_found_before_the_build_starts() {
+        let root = dir("deep");
+        let deep = root.join("crates").join("render").join("src");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("some_file.rs"), b"x").unwrap();
+        // Build output and the player's game files are not counted.
+        let output = root.join("target").join("release").join("a-long-name-".repeat(8)).join("another-long-name-".repeat(6));
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(output.join("x"), b"x").unwrap();
+        let longest = longest_path(&root);
+        assert_eq!(longest, root.join("crates").join("render").join("src").join("some_file.rs").as_os_str().len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_missing_game_folder_says_how_to_get_one() {
+        let root = dir("nogame");
+        let wanted = Wanted::default();
+        let error = preflight(&root, &root.join("extracted"), &wanted).unwrap_err().to_string();
+        // (A machine without cargo says that first: both say what to do.)
+        assert!(error.contains("cargo was not found") || (error.contains("no game folder") && error.contains("sb4 extract")), "{error}");
+        std::fs::create_dir_all(root.join("extracted")).unwrap();
+        let error = preflight(&root, &root.join("extracted"), &wanted).unwrap_err().to_string();
+        assert!(error.contains("cargo was not found") || error.contains("sys/main.dol"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_running_program_is_found_before_the_build_starts() {
+        let root = dir("running");
+        let release = root.join("target").join("release");
+        std::fs::create_dir_all(&release).unwrap();
+        let exe = release.join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&exe, b"x").unwrap();
+        assert!(running_programs(&root).is_empty(), "a file that can be written is not running");
+        if cfg!(windows) {
+            // Windows holds a running program's file; opening it without sharing does the same.
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();
+            assert_eq!(running_programs(&root), [exe.clone()]);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_free_space_of_a_drive_is_told() {
+        let free = free_space_gb(&std::env::temp_dir().join("not-made-yet").join("deeper"));
+        if cfg!(windows) {
+            assert!(free.is_some_and(|gb| gb > 0.0));
+        }
+    }
+}
