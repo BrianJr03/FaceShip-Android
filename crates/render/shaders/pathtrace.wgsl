@@ -38,7 +38,8 @@ struct Record {
     units: array<u32, 8>,
     // Bit 0: alpha tested; bit 1: its faces are the other way round (it culls front faces); bit 2:
     // where it was in the picture before is known (`prev_matrices` and `prev_xf` in its blocks);
-    // bit 3: the game's lights light it.
+    // bit 3: the game's lights light it; bits 4 and 5: it is seen through, a glow by its alpha
+    // (see trace.rs); bit 7: its own rays pass it (see `not_by`).
     flags: u32,
 }
 
@@ -145,6 +146,15 @@ struct Met {
     around: u32,
 }
 @group(0) @binding(21) var<storage, read_write> met: array<Met>;
+// How much of what is seen the game's lights reach (see `LEAST_AROUND`): `lit` and `seen` add up
+// over this picture's pixels, one in 64 of them, and `open` is what came of the pictures before.
+struct Openness {
+    lit: atomic<u32>,
+    seen: atomic<u32>,
+    open: f32,
+    known: u32,
+}
+@group(0) @binding(22) var<storage, read_write> openness: Openness;
 
 // The texture units of the draw being shaded: their textures and samplers.
 var<private> unit_tex: array<u32, 8>;
@@ -175,9 +185,10 @@ const NEAR_KEEP: f32 = 0.6;
 const END_AMBIENT: f32 = 0.5;
 // The most light one bounce may bring, against the fireflies of rare bright paths.
 const MOST_LIGHT: f32 = 8.0;
-// How far a ray leaves its surface before it looks for others, against hitting the surface itself.
+// How far a ray leaves its surface before it looks for others, against hitting the surface itself,
+// and the layers the game lays a hair over it.
 fn ray_offset(p: vec3<f32>) -> f32 {
-    return 0.02 + length(p) * 2e-4;
+    return 0.03 + length(p) * 4e-4;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -750,6 +761,12 @@ fn before(t: f32, r: u32, p: u32, h: Hit) -> bool {
     return t < h.t || (t == h.t && (r < h.record || (r == h.record && p < h.prim)));
 }
 
+// The record whose surfaces do not count (NO_RECORD: none): what a ray leaves, where that is a rope
+// or a ribbon the game draws as it goes (bit 7 of its flags). Those come with no normals, and the
+// vine of Honeybloom Galaxy inside out, so that what is seen of it is the far wall of its tube,
+// from within: the rays that left it met the wall before it, and it was black.
+var<private> not_by: u32 = NO_RECORD;
+
 // The surfaces a ray meets between `t_min` and `t_max`: past `since` (where `since.found`), what
 // was met before. The query confirms none of those that are not opaque, and no material code is
 // run while it is open: the caller runs their alpha tests after it, nearest first, each caller in
@@ -768,6 +785,9 @@ fn gather(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, flags: u32,
         }
         let r = c.instance_custom_data + c.geometry_index;
         let p = c.primitive_index;
+        if (r == not_by) {
+            continue;
+        }
         if (since.found && !(before(since.t, since.record, since.prim, Hit(true, c.t, r, p, c.barycentrics, c.front_face)))) {
             continue;
         }
@@ -956,6 +976,11 @@ fn light_through(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
     return through;
 }
 
+// How much what is seen through shades, as a part of what its alpha says: light comes through it and
+// round it from all sides, the more the further off it is (none is left at `OPEN_DISTANCE`). (In full, the thin water over a dungeon's floor shaded the floor black,
+// and a glass dome all that is in it.)
+const SHADE_OF_THIN: f32 = 0.35;
+
 // Whether `surface` is to find where the surface was in the picture before: for what the
 // camera sees, whose motion the upscalers are given, alone.
 var<private> wants_before: bool = false;
@@ -968,6 +993,23 @@ var<private> blocked_t: f32;
 // is passed, its shading not paid for.
 var<private> shadow_flags: u32 = RAY_FLAG_NONE;
 
+// The face of the surface a shadow ray leaves (none: 0), and how close over it what lies flat on it
+// is passed, where it is drawn from below alone: the undersides of things that are seen through
+// from above, as they are culled there, lay dark streaks on the tables of Sweet Mystery Galaxy. (What
+// has another side blocks the light with that.)
+var<private> leaving: vec3<f32> = vec3<f32>(0.0);
+const LID: f32 = 16.0;
+
+fn is_lid(h: Hit) -> bool {
+    if (h.t > LID || !h.front) {
+        return false;
+    }
+    let c = (records[h.record].first_corner + h.prim * 3u) * 3u;
+    let a = vec3<f32>(corners[c], corners[c + 1u], corners[c + 2u]);
+    let n = cross(vec3<f32>(corners[c + 3u], corners[c + 4u], corners[c + 5u]) - a, vec3<f32>(corners[c + 6u], corners[c + 7u], corners[c + 8u]) - a);
+    return abs(dot(n, leaving)) > 0.95 * length(n);
+}
+
 fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, flags: u32) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     blocked = false;
@@ -976,6 +1018,11 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
     var start = t_min;
     for (var n = 0u; n < GATHERS; n++) {
         let g = gather(origin, dir, start, t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT | flags | shadow_flags, mask, since);
+        if (g.solid.found && is_lid(g.solid)) {
+            since.found = false;
+            start = g.solid.t + 0.02;
+            continue;
+        }
         if (g.solid.found) {
             blocked = true;
             blocked_front = g.solid.front;
@@ -988,7 +1035,7 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
             if (alpha_passes(color.a)) {
                 let thin = (rec.flags & 16u) != 0u;
                 if (thin) {
-                    let a = clamp(color.a, 0.0, 1.0);
+                    let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
                     through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
                 }
                 if (!thin || all(through < vec3<f32>(0.01))) {
@@ -1151,6 +1198,17 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
 // The most a surface is lit, as a part of its light in the open.
 const MOST_RATIO: f32 = 1.2;
 
+// The least of a surface's light in the open that comes from around (see `shares`): in the open,
+// and where the game's lights reach next to nothing of what is seen, in a cave or a room, whose
+// roof is in their way. (The game lights its caves as if they had none: all that was not a wall
+// turned to the camera came out in shadow.)
+const LEAST_AROUND: f32 = 0.4;
+const LEAST_AROUND_INSIDE: f32 = 0.75;
+
+fn least_around() -> vec3<f32> {
+    return vec3<f32>(mix(LEAST_AROUND_INSIDE, LEAST_AROUND, smoothstep(0.1, 0.5, openness.open)));
+}
+
 // How a surface is lit, as parts of its light in the open (the game's lights with nothing in the
 // way, and its ambient light): `.direct`, the part of the lights that reaches it; `.around`, the
 // ambient light's part, which stands for the light from around (see `cs_bounce`). `.open` is that
@@ -1195,8 +1253,12 @@ fn shares(s: Surface, view: vec3<f32>, r: u32) -> Shares {
         return out;
     }
     let o = max(out.open, vec3<f32>(1e-3));
-    out.direct = direct.diffuse / o;
-    out.around = out.ambient / o;
+    let around = out.ambient / o;
+    // (The light from around is at least `LEAST_AROUND` of it all, and half of what it is
+    // coloured by: the game's ambient light is often next to none, or of one colour, as its lights
+    // fill a scene from every side with no shadow, and the shade came out black, or blue on wood.)
+    out.around = max(mix(vec3<f32>(luminance(around)), around, 0.5), least_around());
+    out.direct = direct.diffuse / o * min((1.0 - out.around) / max(1.0 - around, vec3<f32>(1e-3)), vec3<f32>(2.0));
     return out;
 }
 
@@ -1258,7 +1320,8 @@ fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
     }
     let s = surface(h.record, h.prim, h.bary, dir, h.t * trace.pixel_angle, false);
     let here = shares(s, -dir, h.record);
-    return vec4<f32>(min(here.direct + here.around, vec3<f32>(MOST_RATIO)), -s.position.z);
+    // (Half of what a solid there would be: smoke is lit through and through.)
+    return vec4<f32>(mix(vec3<f32>(1.0), min(here.direct + here.around, vec3<f32>(MOST_RATIO)), 0.5), -s.position.z);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1267,6 +1330,22 @@ fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
 
 @compute @workgroup_size(8, 8)
 fn cs_sky(@builtin(global_invocation_id) id: vec3<u32>) {
+    // (Once a picture, before its light is traced: how open it is seen to be, from the picture
+    // before, a little at a time, as eyes get used to a room; at once for the first of a scene.)
+    if (id.x == 0u && id.y == 0u) {
+        let seen = atomicExchange(&openness.seen, 0u);
+        let lit = atomicExchange(&openness.lit, 0u);
+        if ((trace.flags & 0x1000000u) != 0u) {
+            openness.known = 0u;
+        }
+        if (seen > 64u) {
+            let now = f32(lit) / 255.0 / f32(seen);
+            openness.open = mix(openness.open, now, select(1.0, 0.04, openness.known > 2u));
+            openness.known = min(openness.known + 1u, 8u);
+        } else if (openness.known == 0u) {
+            openness.open = 1.0;
+        }
+    }
     let size = textureDimensions(sky_out);
     if (id.x >= size.x || id.y >= size.y) {
         return;
@@ -1367,9 +1446,22 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((skip & 2048u) != 0u) {
         shadow_reach = 0.0;
     }
+    not_by = select(NO_RECORD, hit.record, (rec.flags & 128u) != 0u);
+    leaving = s.face;
     let here = shares(s, -dir, hit.record);
+    leaving = vec3<f32>(0.0);
     let around = vec3<u32>(round(clamp(here.around, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0));
     met[at] = Met(hit.record, hit.prim, pack2x16unorm(hit.bary), around.x | (around.y << 10u) | (around.z << 20u));
+
+    // (One pixel in 64: how much of its light in the open reaches it, of what may.)
+    if ((id.x & 7u) == 3u && (id.y & 7u) == 3u) {
+        let may = luminance(vec3<f32>(1.0) - here.around);
+        // (Not what is turned from them all.)
+        if (may > 0.05) {
+            atomicAdd(&openness.lit, u32(round(clamp(luminance(here.direct) / may, 0.0, 1.0) * 255.0)));
+            atomicAdd(&openness.seen, 1u);
+        }
+    }
 
     var direct = here.direct;
     switch debug {
@@ -1437,6 +1529,7 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
     shadow_mask = select(MASK_SOLIDS, MASK_SOLID, (skip & 16u) != 0u);
     shadow_reach = select(select(1e30, OPEN_DISTANCE, (skip & 64u) != 0u), 0.0, (skip & 128u) != 0u);
     let origin = s.lifted + s.face * ray_offset(s.position);
+    not_by = select(NO_RECORD, hit.record, (rec.flags & 128u) != 0u);
 
     // The light of the game's glows near it (see `glow_light`) and of the surfaces that glow (see
     // below): a light of its own, on top of the game's, which its colour multiplies.
@@ -1522,11 +1615,12 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
             // gives back more than it is given. But a level's light is baked into its colours, and
             // the game's lights do not show all of it: only what is past `GLOW_FROM` counts.)
             if (bounce == 0u && !t.lit) {
-                glowing += at_most(max(c - max(there.open, vec3<f32>(GLOW_FROM)), vec3<f32>(0.0)), MOST_LIGHT);
+                glowing += at_most(max(max(c - max(there.open, vec3<f32>(GLOW_FROM)), vec3<f32>(0.0)), c * (0.5 * glows_by_color(c))), MOST_LIGHT);
             }
             light += weight * there.direct;
             weight *= there.around;
             lit_there = there.direct + there.around;
+            not_by = NO_RECORD;
             from_here = t.lifted + t.face * ray_offset(t.position);
             near = t.near;
             n = t.normal;

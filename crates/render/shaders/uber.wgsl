@@ -2061,6 +2061,15 @@ fn to_signal(light: vec3<f32>) -> vec3<f32> {
     return max(light, vec3<f32>(0.0));
 }
 
+// How much a surface the game does not light gives light of its own, by its colour (the display's
+// signal), 0-1: lava and embers, red to orange to yellow with next to no blue, which nothing that
+// is only lit has so bright (wood and sand have a quarter of their red in blue).
+fn glows_by_color(c: vec3<f32>) -> f32 {
+    let green = c.g / max(c.r, 1e-3);
+    let blue = c.b / max(c.r, 1e-3);
+    return smoothstep(0.7, 0.92, c.r) * (1.0 - smoothstep(0.1, 0.22, blue)) * smoothstep(0.06, 0.14, green) * (1.0 - smoothstep(0.88, 0.98, green));
+}
+
 //#if !PATHTRACE
 // Path tracing: the surface's colour `a` as the console lights it, times the part of the light
 // there would be in the open that reaches it, as traced (see `cs_direct`), plus what it reflects.
@@ -2128,6 +2137,10 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         specular = vec3<f32>(0.0);
     }
     let lit = to_linear(vec3<f32>(a.rgb) / 255.0);
+    if (!lit0 && !lit1 && (pc.native_lod & 0x100000u) == 0u) {
+        // (What glows is not shaded: lava under a bridge went dark.)
+        diffuse = mix(diffuse, max(diffuse, vec3<f32>(1.0)), glows_by_color(lit));
+    }
     let own = to_linear(vec3<f32>(b.rgb) / 255.0);
     let signal = to_signal(own + max(lit - own, vec3<f32>(0.0)) * diffuse + specular);
     // What is over white stays with an HDR target, as a framebuffer copy's does (see `outputs`).

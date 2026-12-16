@@ -930,6 +930,17 @@ ledges and characters grainy, shadows that come in late, edges with a second out
   here and a pixel wider there, and, where this pixel stands still, what was there has moved off.
   Colours are held within those of nine pixels, not four, which had cut the upscaler's smooth
   edges back into steps.
+- **All 52 galaxies looked at** (contact sheets, path traced beside raster, in motion), and what
+  came of it: the light from around is at least 0.4 of a surface's light in the open and half of
+  its own colour (shade came out black, or blue on wood), and up to 0.75 where the game's lights
+  reach next to nothing of what is seen (`openness`, counted as it is traced, followed slowly: the
+  game lights its caves as if they had no roof); lava and embers, told by their colour
+  (`glows_by_color`: next to no blue), are not shaded and light what is near them; what is seen
+  through shades a third of what its alpha says and nothing further off than 600 units (thin water
+  made a dungeon's floor black), and smoke is shaded half as much as a solid; ropes and ribbons the
+  game draws as it goes do not shade themselves (`NOT_BY_ITSELF`: Honeybloom's vine is drawn inside
+  out and was black); undersides that lie flat over a surface, culled from above, are passed
+  (`is_lid`).
 - **A pipeline waited for a minute**: the threads that make pipelines run a step below everything
   else; on a PC busy with other work the drawing thread waited for one of them 62 and 118 seconds.
   They take their turn with it while it waits (`Pool::hurry`).

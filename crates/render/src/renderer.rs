@@ -6388,6 +6388,9 @@ impl Renderer {
             if draw.state.cull == 2 {
                 flags |= trace::TURNED;
             }
+            if draw.geometry == 0 && tested && !lit {
+                flags |= trace::NOT_BY_ITSELF;
+            }
             if let Some(was) = before.and_then(|b| b.get(i)) {
                 record_blocks.prev_matrices = was.matrices;
                 record_blocks.prev_xf_regs = was.xf_regs;

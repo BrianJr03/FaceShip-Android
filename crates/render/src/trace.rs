@@ -138,6 +138,9 @@ pub const LIT: u32 = 8;
 pub const SEEN_THROUGH: u32 = 16;
 /// A glow (see [`GLOWS`]) added by its alpha (else as it is).
 pub const GLOW_BY_ALPHA: u32 = 32;
+/// A rope or a ribbon the game draws as it goes: it does not shade itself (pathtrace.wgsl's
+/// `not_by`).
+pub const NOT_BY_ITSELF: u32 = 128;
 
 /// No record (see [`Scene::light_record`]).
 pub const NO_RECORD: u32 = u32::MAX;
@@ -459,12 +462,16 @@ pub struct Tracer {
     frame: u64,
     /// The last frame was traced (its pictures hold light).
     last: bool,
+    /// The last frame was traced, whoever denoised it.
+    went_on: bool,
     /// The pictures of the light shown (`Targets::shown`) hold a frame's.
     shown: bool,
     /// The last frame's shift (see [`Scene::jitter`]).
     jitter_before: [f32; 2],
     /// A small buffer in the place of geometry buffers there are none of.
     stand_in: Buffer,
+    /// How much of what is seen the game's lights reach (pathtrace.wgsl's `openness`).
+    openness: Buffer,
     /// Development aid (`SB4_TRACE_TIMER`): the card's time for each of the passes.
     timer: Option<Timer>,
 }
@@ -621,6 +628,7 @@ impl Tracer {
             binding(19, T::STORAGE_BUFFER, 1),
             binding(20, T::STORAGE_IMAGE, 1),
             binding(21, T::STORAGE_BUFFER, 1),
+            binding(22, T::STORAGE_BUFFER, 1),
         ];
         let partly = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
         let flags = bindings.map(|b| if b.binding == 5 || b.binding == 6 { partly } else { vk::DescriptorBindingFlags::empty() });
@@ -634,7 +642,7 @@ impl Tracer {
             .map_err(vk_err("create pipeline layout"))?;
         let f = FRAMES_IN_FLIGHT as u32;
         let sizes = [
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (5 + 2 * geometry) },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (6 + 2 * geometry) },
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: f },
             vk::DescriptorPoolSize { ty: T::SAMPLED_IMAGE, descriptor_count: f * (TRACED_TEXTURES + 1) },
             vk::DescriptorPoolSize { ty: T::SAMPLER, descriptor_count: f * (TRACED_SAMPLERS + 1) },
@@ -686,6 +694,7 @@ impl Tracer {
         }
         .map_err(vk_err("create sampler"))?;
         let stand_in = Buffer::new(gpu, 256, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let openness = Buffer::new(gpu, 16, vk::BufferUsageFlags::STORAGE_BUFFER)?;
         // (Last: nothing after it can fail and leave the thread with the device.)
         let device = d.clone();
         let compiling = std::thread::Builder::new()
@@ -723,9 +732,11 @@ impl Tracer {
             garbage: Vec::new(),
             frame: 0,
             last: false,
+            went_on: false,
             shown: false,
             jitter_before: [0.0; 2],
             stand_in,
+            openness,
             timer: Timer::new(gpu),
         })
     }
@@ -779,7 +790,7 @@ impl Tracer {
 
     /// Forgets the light of frames before (a cut: a new scene, the camera somewhere else).
     pub fn forget(&mut self) {
-        self.last = false;
+        (self.last, self.went_on) = (false, false);
     }
 
     /// For a frame not traced (no 3D scene, or the pipelines still compiling) while DLSS Ray
@@ -1119,6 +1130,7 @@ impl Tracer {
         let direct_info = storage(&targets.direct);
         let around_info = storage(&targets.around);
         let met_info = buffer(targets.met.buffer);
+        let openness_info = buffer(self.openness.buffer);
         let specular_info = storage(&targets.specular);
         let see_through_info = storage(&targets.see_through);
         let guide_info = storage(&targets.guide[self.this()]);
@@ -1150,6 +1162,7 @@ impl Tracer {
             write(19, T::STORAGE_BUFFER).buffer_info(&made_info),
             write(20, T::STORAGE_IMAGE).image_info(&around_info),
             write(21, T::STORAGE_BUFFER).buffer_info(&met_info),
+            write(22, T::STORAGE_BUFFER).buffer_info(&openness_info),
         ];
         let mut tlas_desc = write(2, T::ACCELERATION_STRUCTURE_KHR).push_next(&mut tlas_write);
         tlas_desc.descriptor_count = 1;
@@ -1202,6 +1215,11 @@ impl Tracer {
         if scene.parts[GLOWS] > 0 {
             flags |= 128;
         }
+        // (Another scene, or the first: how open the one before was says nothing of it.)
+        if !self.went_on || !scene.continued {
+            flags |= 1 << 24;
+        }
+        self.went_on = true;
         let constants = Constants {
             view: scene.view,
             projection: scene.projection,
@@ -1454,6 +1472,7 @@ impl Tracer {
             b.destroy(gpu);
         }
         self.stand_in.destroy(gpu);
+        self.openness.destroy(gpu);
         for a in self.blas.iter_mut().filter_map(Option::take).chain(self.tlas.take()) {
             a.destroy(gpu);
         }
