@@ -970,6 +970,9 @@ depth written whatever is there), then draws the rest of the scene. With path tr
 were taken for shadows and left out, as the next darkening by alpha was a shadow's, and the whole path
 was seen. They are drawn now; what is cut is lit where it is seen and is met by no other ray
 (`trace::CUT_OFF`), so that the part that is not there casts no shadow.
+With no volume before the cut nothing of it is seen, and it is not in the traced scene at all: Sweet
+Mystery's hidden floor (a Bulb Berry's glow shows it) lies just over its tables, and laid the shadows of
+its panels on them as thin streaks.
 
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 

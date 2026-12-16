@@ -957,9 +957,9 @@ fn reads_framebuffer_alpha(state: &RenderState) -> bool {
 /// darkening after such a line is a shadow's all the same: its volumes, drawn before the line,
 /// change nothing that is seen without it.
 ///
-/// And the draw that cuts what came before it to its volumes ([`cuts_by_alpha`]), if there is one:
-/// those volumes are no shadows.
-fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> (Vec<usize>, Option<usize>) {
+/// And the draw that cuts what came before it to its volumes ([`cuts_by_alpha`]), if there is one,
+/// and whether there are any: those volumes are no shadows.
+fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> (Vec<usize>, Option<(usize, bool)>) {
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
     let mut any = false;
@@ -969,9 +969,7 @@ fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> (V
             volumes.push(i);
             any = true;
         } else if cuts_by_alpha(s) {
-            if any {
-                cut = Some(i);
-            }
+            cut = Some((i, any));
             volumes.clear();
             any = false;
         } else if reads_framebuffer_alpha(s) {
@@ -6804,7 +6802,7 @@ impl Renderer {
         let mut found: Vec<(usize, usize, [u32; 8], bool, bool)> = Vec::new();
         let mut cameras: Vec<([u32; 8], u64)> = Vec::new();
         // Development aid (`SB4_PT_LOG`): draws left out, by why.
-        let mut left = [0u32; 6];
+        let mut left = [0u32; 7];
         let mut left_blends: Vec<((u32, u32), u32)> = Vec::new();
         let mut left_copies: Vec<usize> = Vec::new();
         // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
@@ -6814,9 +6812,18 @@ impl Renderer {
             Command::Draw(draw) => Some((i, &draw.state)),
             _ => None,
         }));
+        // (The cut is by a copy of the framebuffer.)
+        let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
+        let cut = cut.filter(|&(i, _)| matches!(&frame.commands[i], Command::Draw(draw) if shows_copy(draw)));
         for (i, command) in frame.commands.iter().enumerate() {
             let Command::Draw(draw) = command else { continue };
             let s = &draw.state;
+            // (All of it is cut off with no volume to be seen in: Sweet Mystery's hidden floor, which
+            // laid the shadows of its panels on the tables it lies over.)
+            if cut.is_some_and(|(cut, any)| i < cut && !any) {
+                left[6] += 1;
+                continue;
+            }
             // (The volumes, shadows or not, draw into alpha only: no colour of the scene.)
             if shadow_volume(s) || shadows.binary_search(&i).is_ok() {
                 left[5] += 1;
@@ -6856,7 +6863,7 @@ impl Renderer {
             }
             // What shows a framebuffer copy (a reflection, a picture of the screen) is drawn as
             // it is.
-            if draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id))) {
+            if shows_copy(draw) {
                 left[3] += 1;
                 left_copies.push(i);
                 continue;
@@ -6884,7 +6891,7 @@ impl Renderer {
                 _ if see_through => trace::SEE_THROUGH,
                 _ if glow => trace::GLOWS,
                 _ if !solid || centred => trace::SKY,
-                _ if cut.is_some_and(|cut| i < cut) => trace::CUT_OFF,
+                _ if cut.is_some_and(|(cut, _)| i < cut) => trace::CUT_OFF,
                 _ if s.cull == 0 => trace::TWO_SIDED,
                 _ => trace::ONE_SIDED,
             };
@@ -7078,7 +7085,7 @@ impl Renderer {
             let lit = traced.iter().filter(|t| **t == Traced::Lit).count();
             let others = found.iter().filter(|x| x.2 != main).count();
             eprintln!(
-                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows)",
+                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off)",
                 counts[0],
                 counts[1],
                 counts[2],
@@ -8020,7 +8027,10 @@ mod tests {
             (171, 0x56f1, 0xe),
             (172, 0x156f9, 0xe),
         ]);
-        assert_eq!(game_shadows(halls.iter().map(|(i, s)| (*i, s))), (vec![167, 168, 171, 172], Some(99)));
+        assert_eq!(game_shadows(halls.iter().map(|(i, s)| (*i, s))), (vec![167, 168, 171, 172], Some((99, true))));
+        // (Sweet Mystery's, with nothing glowing: no volume before the cut.)
+        let mystery = [&halls[..1], &halls[3..]].concat();
+        assert_eq!(game_shadows(mystery.iter().map(|(i, s)| (*i, s))), (vec![167, 168, 171, 172], Some((99, false))));
         assert_eq!(game_shadows(fleet.iter().map(|(i, s)| (*i, s))).1, None);
     }
 
