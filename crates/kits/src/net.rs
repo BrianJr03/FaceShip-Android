@@ -28,15 +28,34 @@ pub fn download(url: &str, to: &Path) -> Result<(), String> {
     download_within(url, to, &LIMITS)
 }
 
+/// What a failed request says: the cause in words, and what to do about it.
+fn explain(url: &str, error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Timeout(_) => format!("{url}: the server did not answer in time ({error}); check the connection and try again"),
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
+            format!("{url}: no connection to the server ({error}); check the network, and any proxy or firewall, and run the build again: what was fetched already is kept")
+        }
+        ureq::Error::StatusCode(code) => format!("{url}: the server answered {code}; the file may have been moved or taken away, or the server is busy: try again later"),
+        _ => format!("{url}: {error}"),
+    }
+}
+
+/// What a failed write of `path` says: a full drive in plain words, with what to do.
+pub fn file_error(path: &Path, error: &std::io::Error) -> String {
+    let full = error.kind() == std::io::ErrorKind::StorageFull || matches!(error.raw_os_error(), Some(112 | 28));
+    if full {
+        format!("{}: there is no room left on the drive; free some space and run the build again: what was fetched already is kept", path.display())
+    } else {
+        format!("{}: {error}", path.display())
+    }
+}
+
 fn download_within(url: &str, to: &Path, limits: &Limits) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(limits.connect)).timeout_recv_response(Some(limits.response)).build().into();
-    let response = agent.get(url).call().map_err(|e| match e {
-        ureq::Error::Timeout(_) => format!("{url}: the server did not answer in time ({e}); check the connection and try again"),
-        e => format!("{url}: {e}"),
-    })?;
+    let response = agent.get(url).call().map_err(|e| explain(url, &e))?;
     let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     let mut reader = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
-    let mut file = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut file = std::fs::File::create(to).map_err(|e| file_error(to, &e))?;
     // The body is read on a thread of its own, so that a read that never returns can be given up
     // on (the thread ends with the program).
     let (sender, chunks) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, String>>(4);
@@ -72,7 +91,7 @@ fn download_within(url: &str, to: &Path, limits: &Limits) -> Result<(), String> 
             }
         };
         let n = buf.len();
-        file.write_all(&buf).map_err(|e| format!("{}: {e}", to.display()))?;
+        file.write_all(&buf).map_err(|e| file_error(to, &e))?;
         done += n as u64;
         if done - shown >= 16 << 20 {
             shown = done;
@@ -111,6 +130,24 @@ mod tests {
 
     fn part(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("sb4-net-{name}-{}.part", std::process::id()))
+    }
+
+    #[test]
+    fn what_fails_is_told_with_what_to_do() {
+        let full = file_error(Path::new("hd/kits/a.part"), &std::io::Error::from_raw_os_error(112));
+        assert!(full.contains("no room left on the drive") && full.contains("free some space"), "{full}");
+        assert_eq!(file_error(Path::new("x"), &std::io::Error::from(std::io::ErrorKind::NotFound)).starts_with("x: "), true);
+        // A server that is not there, and one that says no.
+        let gone = download_within("http://127.0.0.1:1/model", &part("gone"), &limits(400)).unwrap_err();
+        // (Windows keeps trying a refused connection for a while: the short limit may end it first.)
+        assert!(gone.contains("check the"), "{gone}");
+        let url = serve_once(|mut stream| {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        });
+        let missing = download_within(&url, &part("missing"), &limits(400)).unwrap_err();
+        assert!(missing.contains("answered 404") && missing.contains("try again later"), "{missing}");
+        let _ = std::fs::remove_file(part("gone"));
+        let _ = std::fs::remove_file(part("missing"));
     }
 
     #[test]
