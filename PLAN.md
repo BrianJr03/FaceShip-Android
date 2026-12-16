@@ -3672,6 +3672,12 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   (`REFUSED_FOR`). With no device at all when the game starts, one is looked for until there is one.
   None of this has been tried with a device in hand yet. `--headless`, scripted runs and `--mute` play
   nothing; `--dump-audio` writes a WAV.
+- **The device is kept awake** (`Awake`, 16 Dec): its player missed the first half second of the
+  sound as the Starship loads. The sound the game makes is whole there, and its player listens
+  through monitors on DisplayPort and HDMI and over S/PDIF, which commonly mute on a stream of
+  nothing but zeros (a load is silent) and take about half a second to come back. A silence is now
+  given a hiss of a step or two of a 16-bit sample, some 90 dB below full. Not heard to help yet:
+  nothing here can listen to such a device.
 - **Sounds over the game's** (`oneshot.rs`): the settings menu's interface sounds are short
   mono recordings, each played once: resampled to the device's rate (4-point cubic), added to
   both sides after the game's stream has been filled, at the sound's level times the effects

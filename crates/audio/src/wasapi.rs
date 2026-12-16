@@ -526,6 +526,7 @@ impl Stream {
         let mut rear: Vec<Frame> = if self.rear { frames.clone() } else { Vec::new() };
         let mut four: Vec<[f32; 4]> = if self.rear { vec![[0.0; 4]; frames.len()] } else { Vec::new() };
         let mut looked = Instant::now();
+        let mut awake = crate::output::Awake::new();
         let mut asked: Option<Receiver<Option<String>>> = None;
         loop {
             if shared.stop.load(Ordering::Relaxed) {
@@ -564,6 +565,7 @@ impl Stream {
             if feeder.gaps != gaps {
                 eprintln!("[audio] the game's sound arrived late; gap {} in playback", feeder.gaps);
             }
+            awake.over(&mut frames[..free]);
             let mut data = null_mut();
             if let Err(e) = check(get_buffer(self.render.0, free as u32, &mut data), "writing the buffer") {
                 return Ended::Lost(e);

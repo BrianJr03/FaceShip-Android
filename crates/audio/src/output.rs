@@ -20,6 +20,9 @@
 //! quiet when it is held still for the settings menu, whose sounds play on, and how it is
 //! muted while its window is in the background.
 //!
+//! What goes to the device is never a perfect silence ([`Awake`]): many of those a digital link
+//! leads to mute on one, and take half a second to come back.
+//!
 //! The settings menu's interface sounds are added after that, on the same thread
 //! ([`Output::play`], [`crate::oneshot`]): they play whatever the game's stream is doing, and
 //! take no part in its pacing.
@@ -136,6 +139,37 @@ impl Queue {
 }
 
 /// Turns the queue into a steady stream at the device's rate.
+/// Keeps the device awake through the game's silences. Monitors, televisions and receivers at the
+/// end of an HDMI, DisplayPort or S/PDIF link, and wireless headphones, mute when nothing but zeros
+/// comes in, and swallow the first half second or so of what comes next: the sound the game starts
+/// with after a load, as on the way onto the Starship. So a silence is given a hiss a step or two of a
+/// 16-bit sample high (some 90 dB below full, as the dither of a compact disc), far too quiet to hear.
+pub(crate) struct Awake {
+    seed: u32,
+}
+
+/// The highest the hiss goes, and how quiet a sample must be to be given it.
+const HISS: f32 = 1.5 / 32768.0;
+
+impl Awake {
+    pub fn new() -> Awake {
+        Awake { seed: 0x9E37_79B9 }
+    }
+
+    /// Fills the silences of `out`.
+    pub fn over(&mut self, out: &mut [Frame]) {
+        let mut random = || {
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 17;
+            self.seed ^= self.seed << 5;
+            (self.seed >> 8) as f32 / 16_777_216.0
+        };
+        for v in out.iter_mut().flatten().filter(|v| v.abs() < HISS) {
+            *v = (random() - random()) * HISS;
+        }
+    }
+}
+
 pub(crate) struct Feeder {
     resampler: Resampler<4>,
     /// The game's sound for the device, before it is split for the device's channels.
@@ -568,6 +602,24 @@ mod tests {
 
     fn block(value: i16) -> Vec<[i16; 2]> {
         vec![[value, -value]; BLOCK]
+    }
+
+    #[test]
+    fn a_silence_is_never_perfect_and_never_heard() {
+        let mut awake = Awake::new();
+        let mut out = vec![[0.0f32; 2]; 48_000];
+        out[20_000] = [0.5, -0.25];
+        awake.over(&mut out);
+        // Sound is left as it is.
+        assert_eq!(out[20_000], [0.5, -0.25]);
+        out[20_000] = [0.0; 2];
+        // At most a step and a half of a 16-bit sample, with no tone or offset of its own.
+        assert!(out.iter().flatten().all(|v| v.abs() <= 1.5 / 32768.0));
+        let mean = out.iter().map(|f| f[0]).sum::<f32>() / out.len() as f32;
+        assert!(mean.abs() < 0.05 / 32768.0, "{mean}");
+        // Turned into 16-bit samples, no millisecond of it is all zeros for long.
+        let silent = |f: &[[f32; 2]]| f.iter().flatten().all(|v| (v * 32768.0).round() == 0.0);
+        assert!(out.chunks(48).all(|ms| !silent(ms)));
     }
 
     #[test]
