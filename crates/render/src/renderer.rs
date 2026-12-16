@@ -1774,6 +1774,10 @@ pub struct Renderer {
     ui_target: Option<UiTarget>,
     /// The depth attachment its pipelines ask for there, as large as the picture shown.
     ui_depth: Option<Image>,
+    /// The picture the interface is drawn over where the upscaler's kit made it, a copy of its
+    /// own for each frame slot: one image for all would make each picture wait for the one before
+    /// to be shown (its present waits for the screen).
+    ui_pictures: Vec<Option<Image>>,
     readback: HostBuffer,
     /// Development aid, `SB4_DUMP_MOTION`: with dumped frames, the upscaler's motion vectors
     /// and mask beside them, read back here (motion, then mask).
@@ -2784,6 +2788,7 @@ impl Renderer {
             hud_kept: (0, Vec::new()),
             ui_target: None,
             ui_depth: None,
+            ui_pictures: (0..FRAMES_IN_FLIGHT).map(|_| None).collect(),
             readback: HostBuffer::null(),
             motion_dump: std::env::var_os("SB4_DUMP_MOTION").map(|_| HostBuffer::null()),
             read_targets: FastMap::default(),
@@ -3107,7 +3112,19 @@ impl Renderer {
                 eprintln!("[render] upscaler: {e}");
             }
         }
-        upscale.pictures_fit(extent)
+        let Some(format) = upscale.output().filter(|_| upscale.pictures_fit(extent)).map(|o| o.format) else { return false };
+        if self.ui_pictures[f].as_ref().is_none_or(|p| p.extent != extent || p.format != format) {
+            use vk::ImageUsageFlags as U;
+            let usage = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
+            match self.gpu.create_image(&mut self.alloc, format, extent, 1, usage, vk::ImageAspectFlags::COLOR) {
+                Ok(picture) => self.frames[f].garbage.extend(self.ui_pictures[f].replace(picture)),
+                Err(e) => {
+                    eprintln!("[render] no room for a picture to draw the interface over ({e}): it is drawn with the scene");
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Draws the interface's draws `split` names, `hud` having their kinds, in the pass that is open;
@@ -3152,8 +3169,9 @@ impl Renderer {
     /// Draws the interface over `shown`, the picture an upscaler made (ready to be copied from),
     /// at its size: where a console pixel is as many of the picture's as the picture is wide over
     /// the console's picture, with no jitter, one sample, and textures as fine as that size
-    /// asks. Onto the upscaler's [`Upscale::moved`], into which a picture the kit made is copied
-    /// first (the kit's own is the one pictures between its are made of); that picture is left
+    /// asks. Onto the upscaler's [`Upscale::moved`] where `shown` is that, else onto the frame
+    /// slot's own image (`ui_pictures`), into which a picture the kit made is copied first (the
+    /// kit's own is the one pictures between its are made of); that picture is left
     /// ready to be copied from, and returned, with the number its marks were made with (HDR).
     /// With `keep`, the scene is kept and the interface is recorded apart with it, and handed over
     /// again with it.
@@ -3172,7 +3190,12 @@ impl Renderer {
         traced: &[Traced],
         keep: bool,
     ) -> Result<Option<(vk::Image, vk::Rect2D, u32)>> {
-        let (Some(target), Some(depth)) = (self.upscale.as_ref().and_then(Upscale::moved), self.ui_depth.as_ref()) else { return Ok(None) };
+        let moved = self.upscale.as_ref().and_then(Upscale::moved).map(|m| m.image);
+        // A picture between two of the kit's is drawn over where it was made; one the kit made
+        // is copied into the slot's own image, as the one the pictures between are made in may
+        // still be on its way to the window.
+        let target = if moved == Some(shown) { self.upscale.as_ref().and_then(Upscale::moved) } else { self.ui_pictures[f].as_ref() };
+        let (Some(target), Some(depth)) = (target, self.ui_depth.as_ref()) else { return Ok(None) };
         let (image, view, extent, depth_image, depth_view) = (target.image, target.view, target.extent, depth.image, depth.view);
         let d = self.gpu.device.clone();
         let color = vk::ImageAspectFlags::COLOR;
@@ -6480,7 +6503,8 @@ impl Renderer {
             .into_iter()
             .chain(self.efb_resolved.iter().map(|[color, _]| color))
             .chain(self.filtered.as_ref())
-            .chain(self.upscale.iter().flat_map(|u| [u.output(), u.moved()]).flatten());
+            .chain(self.upscale.iter().flat_map(|u| [u.output(), u.moved()]).flatten())
+            .chain(self.ui_pictures.iter().flatten());
         images.into_iter().find(|image| image.image == picture)
     }
 
@@ -7730,7 +7754,8 @@ impl Drop for Renderer {
                 self.gpu.destroy_image(&mut self.alloc, image);
             }
         }
-        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take(), self.hudless.take(), self.ui_depth.take()].into_iter().flatten() {
+        let pictures: Vec<Image> = self.ui_pictures.iter_mut().filter_map(Option::take).collect();
+        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take(), self.hudless.take(), self.ui_depth.take()].into_iter().flatten().chain(pictures) {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
