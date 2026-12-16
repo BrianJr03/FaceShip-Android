@@ -864,8 +864,8 @@ impl State {
     }
 
     /// Starts looking for the monitors and sound devices on a thread (see [`State::refresh_devices`],
-    /// which takes what it finds). The launcher does so once it starts, after its first picture is
-    /// on its way, so that the sound devices are listed before anyone opens the settings.
+    /// which takes what it finds). The launcher does so as it starts, beside its first picture, so
+    /// that the sound devices are listed before anyone opens the settings.
     pub fn list_devices(&mut self, devices: fn() -> Vec<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
