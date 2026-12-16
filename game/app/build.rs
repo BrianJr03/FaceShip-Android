@@ -21,7 +21,9 @@ fn main() {
 /// checkout or without git.
 fn commit() {
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git").args(args).output().ok()?;
+        // No optional locks: `git status` would otherwise write the refreshed index back, which
+        // is a change in a file this script watches, and builds the program again for nothing.
+        let out = std::process::Command::new("git").arg("--no-optional-locks").args(args).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     let Some(name) = git(&["rev-parse", "--short", "HEAD"]).filter(|name| !name.is_empty()) else { return };
