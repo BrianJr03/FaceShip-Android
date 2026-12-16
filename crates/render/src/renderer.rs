@@ -2107,7 +2107,7 @@ impl Renderer {
             && match settings.kits.as_deref() {
                 Some(kits) if sb4_hd::frame_generation_fetched(kits, "dlss") => true,
                 _ => {
-                    eprintln!("[render] DLSS frame generation's programs were not fetched (sb4 build fetches them): shown without frame generation");
+                    eprintln!("[render] DLSS frame generation's programs were not fetched (`sb4 build --dlss` fetches them): shown without frame generation");
                     false
                 }
             };

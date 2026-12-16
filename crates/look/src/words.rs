@@ -155,9 +155,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Necesita el kit de NVIDIA (`sb4 build --dlss` lo descarga) y una tarjeta NVIDIA RTX: se muestra sin él.",
     ),
     (
-        "Its kit was not fetched (`sb4 build` fetches it): shown without it.",
-        "Son kit n'a pas été téléchargé (`sb4 build` le télécharge) : affiché sans.",
-        "Su kit no se ha descargado (`sb4 build` lo descarga): se muestra sin él.",
+        "Its kit was not fetched (`sb4 build --fsr` fetches it): shown without it.",
+        "Son kit n'a pas été téléchargé (`sb4 build --fsr` le télécharge) : affiché sans.",
+        "Su kit no se ha descargado (`sb4 build --fsr` lo descarga): se muestra sin él.",
     ),
     (
         "The upscaler's kit is not there, so neither is frame generation: shown without it.",
@@ -354,9 +354,19 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Upscaler", "Mise à l'échelle", "Escalador"),
     ("Upscaler quality", "Qualité de mise à l'échelle", "Calidad del escalador"),
     (
-        "Its kit was not fetched (`sb4 build` fetches it): drawn without it.",
-        "Son kit n'a pas été téléchargé (`sb4 build` le télécharge) : dessiné sans.",
-        "Su kit no se ha descargado (`sb4 build` lo descarga): se dibuja sin él.",
+        "Its kit was not fetched (`sb4 build --fsr` fetches it): drawn without it.",
+        "Son kit n'a pas été téléchargé (`sb4 build --fsr` le télécharge) : dessiné sans.",
+        "Su kit no se ha descargado (`sb4 build --fsr` lo descarga): se dibuja sin él.",
+    ),
+    (
+        "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
+        "Son kit n'a pas été téléchargé (`sb4 build --xess` le télécharge) : dessiné sans.",
+        "Su kit no se ha descargado (`sb4 build --xess` lo descarga): se dibuja sin él.",
+    ),
+    (
+        "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
+        "Son kit n'a pas été téléchargé (`sb4 build --dlss` le télécharge) : dessiné sans.",
+        "Su kit no se ha descargado (`sb4 build --dlss` lo descarga): se dibuja sin él.",
     ),
     (
         "The upscaler sets the resolution and is the anti-aliasing while it is on.",

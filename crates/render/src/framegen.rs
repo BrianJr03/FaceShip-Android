@@ -31,7 +31,7 @@ pub(crate) fn wanted(wanted: sb4_settings::FrameGeneration, kits: Option<&std::p
         F::Off => None,
         F::Fsr => {
             let Some(loader) = kits.and_then(crate::kits::fsr_frame_generation) else {
-                eprintln!("[render] FSR frame generation's kit is not there (sb4 build fetches it): shown without frame generation");
+                eprintln!("[render] FSR frame generation's kit is not there (`sb4 build --fsr` fetches it): shown without frame generation");
                 return None;
             };
             Fsr::load(&loader, debug).map(FrameGen::Fsr).map_err(|e| eprintln!("[render] {e}: shown without frame generation")).ok()

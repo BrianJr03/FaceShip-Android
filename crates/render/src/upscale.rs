@@ -61,7 +61,12 @@ impl Backend {
             sb4_settings::Upscaler::Dlss => kits.and_then(kits::dlss_program),
         };
         let Some(program) = program else {
-            eprintln!("[render] {} is on in the settings, but its kit was not fetched (sb4 build): drawn without it", upscaler.label());
+            let flag = match upscaler {
+                sb4_settings::Upscaler::Xess => "--xess",
+                sb4_settings::Upscaler::Dlss => "--dlss",
+                _ => "--fsr",
+            };
+            eprintln!("[render] {} is on in the settings, but its kit was not fetched (`sb4 build {flag}` fetches it): drawn without it", upscaler.label());
             return None;
         };
         let loaded = match upscaler {
