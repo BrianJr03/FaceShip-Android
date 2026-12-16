@@ -2332,8 +2332,9 @@ A save copied into the storage by hand with no `banner.bin` beside it (what one 
 Dolphin's folder open) got the same message from the game though it is whole; the game now puts
 a plain picture file of the size it checks beside such a save at its start
 (`hw::nand::stand_in_banner`; one of 0x72A0 bytes holding only `WIBN` was enough in a run), and
-writes the real one at its next save. A `banner.bin` that is there but shorter than 0x72A0 bytes
-is replaced the same way; one of that size or longer is left alone.
+writes the real one at its next save. The game only needs the file to be there: with a `banner.bin` of
+5,000 bytes, and with an empty one, beside a whole save, the game went on to the hub
+as it does with a real one (frame 1380, no corrupt-save question), so a short or empty one is left alone.
 
 **How the game saves, and how that is made safe** (`crates/hw/src/ios/fs.rs`,
 `crates/hw/src/saves.rs`). Seen with file logging (`-v`) on a run that makes a save and saves
