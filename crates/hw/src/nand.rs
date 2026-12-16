@@ -208,7 +208,28 @@ pub fn prepare(root: &Path, title_dir: &str) -> io::Result<()> {
         fs::write(&part, bytes()).and_then(|()| fs::rename(&part, &path))
     };
     make("shared2/sys/SYSCONF", |b| b.len() == SYSCONF_SIZE && b.starts_with(b"SCv0") && b.ends_with(b"SCed"), || build_sysconf(true))?;
-    make("title/00000001/00000002/data/setting.txt", |b| b.len() == 0x100 && b.iter().any(|&b| b != 0), build_setting_txt)
+    make("title/00000001/00000002/data/setting.txt", |b| b.len() == 0x100 && b.iter().any(|&b| b != 0), build_setting_txt)?;
+    stand_in_banner(&root.join(title_dir).join("data"))
+}
+
+/// The size of the picture file the game keeps beside its save.
+const BANNER_SIZE: usize = 0x72A0;
+
+/// A save copied in by hand (`GameData.bin` from a Dolphin folder, say) has no picture file beside
+/// it, and the game calls such a save corrupt and offers to delete it. A plain picture file of
+/// the size the game checks stands in for the real one, which the game writes at its next save.
+/// A folder with no save in it, or a picture file already there, is left alone.
+fn stand_in_banner(data: &Path) -> io::Result<()> {
+    let (save, banner) = (data.join("GameData.bin"), data.join("banner.bin"));
+    if !save.is_file() || banner.exists() {
+        return Ok(());
+    }
+    let mut bytes = b"WIBN".to_vec();
+    bytes.resize(BANNER_SIZE, 0);
+    let part = banner.with_extension("part");
+    fs::write(&part, bytes).and_then(|()| fs::rename(&part, &banner))?;
+    eprintln!("[save] {} has no banner.bin beside it, which the game takes for a corrupt save: a plain one is put there", save.display());
+    Ok(())
 }
 
 /// Takes the storage for this game alone, until the program ends: two games at once would write
@@ -285,6 +306,28 @@ mod tests {
         fs::write(&setting, [0u8; 0x100]).unwrap();
         prepare(&root, "title/a").unwrap();
         assert!(fs::read(&sysconf).unwrap() == whole && fs::read(&setting).unwrap() == txt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_save_copied_in_by_hand_gets_the_picture_file_the_game_wants() {
+        let root = std::env::temp_dir().join(format!("sb4-hw-nand-banner-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let title = "title/00010000/53423445";
+        let data = root.join(title).join("data");
+        // No save: no picture file either.
+        prepare(&root, title).unwrap();
+        assert!(!data.join("banner.bin").exists());
+        // A save with none beside it.
+        fs::write(data.join("GameData.bin"), [1u8; 12448]).unwrap();
+        prepare(&root, title).unwrap();
+        let banner = fs::read(data.join("banner.bin")).unwrap();
+        assert_eq!((banner.len(), &banner[..4]), (0x72A0, &b"WIBN"[..]));
+        assert!(!data.join("banner.part").exists());
+        // The game's own, written at a save, is never put over.
+        fs::write(data.join("banner.bin"), b"the game's").unwrap();
+        prepare(&root, title).unwrap();
+        assert_eq!(fs::read(data.join("banner.bin")).unwrap(), b"the game's");
         let _ = fs::remove_dir_all(&root);
     }
 

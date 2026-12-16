@@ -2264,6 +2264,37 @@ one when there is none. The save is only ever written whole (beside, flushed, re
 a dated copy of what it replaces in `saves` beside the settings file; nothing is changed while any
 `sb4-game` runs.
 
+Saves from elsewhere (checked 16 Dec 2026; no Dolphin save was on this machine, so all with
+made-up files of the real layout, and the PC's own save for the game): a save is found as
+`GameData.bin` anywhere below a folder the player picks (Dolphin's user folder, its `Wii`, a
+portable Dolphin's folder with `User` inside, the title's folder, `data`) or as a file of any
+name; the places the launcher offers as Dolphin's are the registry's `UserConfigPath`, the
+system's Documents folder as the system names it (OneDrive moves it), `%APPDATA%`, and each
+one's `NANDRootPath` from `Config/Dolphin.ini`. A console's `data.bin` (a Wii's SD card,
+`private/wii/title/SB4E`, or exported by Dolphin) has 0xF0C0 locked bytes, then a header of its
+length (0x70) and `Bk`, then locked files: the launcher recognised it by those letters at the
+file's start before, which no real one has, and so called a real one "not a save of this game".
+It cannot be opened without the console's keys, which the repository does not hold, so the
+message names the way round it (Dolphin's Import Wii Save). A save marked read-only (a card's or
+an archive's files come so) could be neither replaced nor deleted by the launcher on Windows; the
+mark now comes off first, the old save being backed up before. Another program holding the file
+open is said so, a zip and a `SYSCONF` are said to be what they are, and an export called
+`GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344A and 5342344B are
+read as the North American game's file is; whether the game takes such a save is not known.
+Tried in the game (16 Dec, file select at 640x360, frames 640 to 1100): the PC's save copied
+from a folder laid out as Dolphin's (`Wii/title/00010000/53423445/data`), from a portable
+Dolphin's (`Dolphin-x64/User/Wii/...`), from the European folder's `GameData.bin`, and from a
+file called `odd-name.bin`, each imported with the launcher's own code into a copy of an empty
+storage, shows file 1 with its name, one star and date, as the storage that has the save from the
+start does, and an empty storage shows none; a save cut to 5,000 bytes, or with one byte
+changed, gets the game's own "The file cannot be used because the data is corrupted. Would you
+like to delete the file?", which is what the launcher says of such a file before it is imported.
+A save copied into the storage by hand with no `banner.bin` beside it (what one does with
+Dolphin's folder open) got the same message from the game though it is whole; the game now puts
+a plain picture file of the size it checks beside such a save at its start
+(`hw::nand::stand_in_banner`; one of 0x72A0 bytes holding only `WIBN` was enough in a run), and
+writes the real one at its next save.
+
 **How the game saves, and how that is made safe** (`crates/hw/src/ios/fs.rs`,
 `crates/hw/src/saves.rs`). Seen with file logging (`-v`) on a run that makes a save and saves
 again: each time, the game creates `/tmp/banner.bin`, writes it, closes it; opens

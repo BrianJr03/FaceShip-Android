@@ -59,6 +59,12 @@ const TIMER_CLOCK: u64 = 60_750_000;
 const UNIX_TO_2000: i64 = 946_684_800;
 /// Files larger than this are not read: a console's exported save is under a megabyte.
 const READ_LIMIT: u64 = 1 << 20;
+/// Where a console's exported `data.bin` has its "Bk" header: after the first 0xF0C0 bytes,
+/// which are the save's title and picture, locked with the console's key. The header is its
+/// length (0x70) and the letters `Bk`; the files of the save follow, locked too.
+const LOCKED_BK_AT: usize = 0xF0C0;
+/// What the first bytes of a console's system settings file (`SYSCONF`) say.
+const SYSCONF_MAGIC: &[u8] = b"SCv0";
 
 // ---------------------------------------------------------------------------------------------
 // Times
@@ -236,6 +242,10 @@ pub enum Problem {
     Encrypted,
     /// The save's picture file, not the save.
     Banner,
+    /// A zip file with something in it, which the launcher does not open.
+    Archive,
+    /// The console's system settings file (`SYSCONF`), not the save.
+    Settings,
     TooShort(usize),
     TooLong(usize),
     NotASave,
@@ -257,6 +267,14 @@ impl Problem {
             ],
             Problem::Banner => vec![
                 "This is the save's picture file (banner.bin), not the save.".into(),
+                format!("The save itself is called {SAVE_FILE}."),
+            ],
+            Problem::Archive => vec![
+                "This is a zip file, which the launcher does not open.".into(),
+                format!("Take {SAVE_FILE} out of it first, then choose that file."),
+            ],
+            Problem::Settings => vec![
+                "This is the console's settings file (SYSCONF), not the save.".into(),
                 format!("The save itself is called {SAVE_FILE}."),
             ],
             Problem::TooShort(n) => vec![
@@ -282,6 +300,8 @@ impl Problem {
             Problem::Empty => "The save file is empty".into(),
             Problem::Encrypted => "This is a console's locked data.bin".into(),
             Problem::Banner => "This is the picture file, not the save".into(),
+            Problem::Archive => "This is a zip file".into(),
+            Problem::Settings => "This is the console's settings file, not the save".into(),
             Problem::TooShort(_) => "The save file is cut short".to_string(),
             Problem::TooLong(_) => "The save file is the wrong size".to_string(),
             Problem::NotASave => "This is not a save of this game".into(),
@@ -360,18 +380,35 @@ fn walk_records(body: &[u8], start: usize, count: usize) -> Option<u32> {
     (at == body.len()).then_some(stars)
 }
 
+/// What a file that is clearly another thing, not a damaged save, is, from how it starts.
+fn foreign(bytes: &[u8]) -> Option<Problem> {
+    if is_locked(bytes) {
+        Some(Problem::Encrypted)
+    } else if bytes.starts_with(b"WIBN") {
+        Some(Problem::Banner)
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        Some(Problem::Archive)
+    } else if bytes.starts_with(SYSCONF_MAGIC) {
+        Some(Problem::Settings)
+    } else {
+        None
+    }
+}
+
+/// Whether `bytes` start a console's exported `data.bin`: its "Bk" header is where the first
+/// 0xF0C0 bytes end, whatever is in them.
+fn is_locked(bytes: &[u8]) -> bool {
+    be32(bytes, LOCKED_BK_AT) == Some(0x70) && bytes.get(LOCKED_BK_AT + 4..LOCKED_BK_AT + 6) == Some(b"Bk")
+}
+
 /// Checks `bytes` as a save the way the game does (size, header, check number, block layout) and
 /// says what each of its three files holds.
 pub fn parse(bytes: &[u8]) -> Result<Summary, Problem> {
     if bytes.is_empty() {
         return Err(Problem::Empty);
     }
-    // A console's exported save: 8 bytes of header size and then "Bk".
-    if bytes.len() >= 8 && &bytes[4..6] == b"Bk" {
-        return Err(Problem::Encrypted);
-    }
-    if bytes.starts_with(b"WIBN") {
-        return Err(Problem::Banner);
+    if let Some(problem) = foreign(bytes) {
+        return Err(problem);
     }
     if bytes.len() < SAVE_SIZE {
         return Err(Problem::TooShort(bytes.len()));
@@ -498,6 +535,20 @@ fn read_whole(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Takes the read-only mark off a file that is about to be replaced or removed. Windows refuses to
+/// do either to a marked file, and one comes from a card or an archive marked so; the player has
+/// asked for the change, and what is there is backed up first.
+fn allow_replacing(path: &Path) {
+    if let Ok(meta) = fs::metadata(path)
+        && meta.permissions().readonly()
+    {
+        let mut permissions = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
 /// Writes `bytes` as the file `path` whole or not at all: beside it, flushed, read back, then
 /// renamed over it.
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -513,6 +564,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
         if fs::read(&beside)? != bytes {
             return Err(io::Error::other("what was written does not read back the same"));
         }
+        allow_replacing(path);
         fs::rename(&beside, path)
     })();
     if written.is_err() {
@@ -737,6 +789,7 @@ fn replace_save(place: &Place, new: Option<&[u8]>, banner: Option<&[u8]>, now: S
             }
         }
         None => {
+            allow_replacing(&save);
             fs::remove_file(&save).map_err(untouched)?;
             let _ = fs::remove_file(place.banner_file());
         }
@@ -775,13 +828,25 @@ pub fn back_up(place: &Place, now: Stamp) -> Result<PathBuf, String> {
     }
 }
 
-/// Copies the save to `dest`.
+/// Copies the save to `dest`. Where the file is to be called as the game calls it, as it must be
+/// to be put in a Dolphin's storage, the picture file the game wants beside its save goes
+/// beside it too, unless there is one there already.
 pub fn export(place: &Place, dest: &Path) -> Result<(), String> {
     match read_whole(&place.save_file()) {
-        Ok(Some(bytes)) => write_whole(dest, &bytes).map_err(|e| format!("The save could not be written there ({e}).")),
-        Ok(None) => Err("There is no save to export yet.".into()),
-        Err(e) => Err(format!("Your save could not be read ({e}).")),
+        Ok(Some(bytes)) => write_whole(dest, &bytes).map_err(|e| format!("The save could not be written there ({e})."))?,
+        Ok(None) => return Err("There is no save to export yet.".into()),
+        Err(e) => return Err(format!("Your save could not be read ({e}).")),
     }
+    if dest.file_name().is_some_and(|name| name == SAVE_FILE) {
+        let beside = dest.with_file_name(BANNER_FILE);
+        if !beside.exists()
+            && let Some(banner) = banner_beside(&place.save_file())
+        {
+            // Nothing depends on it: a failure here leaves the exported save as it is.
+            let _ = write_whole(&beside, &banner);
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -820,13 +885,44 @@ pub struct Candidate {
     pub region: Region,
 }
 
+/// The game's title as a console names its folder on a memory card or in a save archive: four
+/// letters, for each region.
+const CARD_NAMES: [&str; 4] = ["SB4E", "SB4P", "SB4J", "SB4K"];
+
+/// The places a folder may keep the console's storage: itself, the `Wii` folder of a Dolphin
+/// user folder, the port's own `nand`, and the same inside the `User` folder of a Dolphin that
+/// is kept beside its program (portable).
+fn storage_bases(root: &Path) -> Vec<PathBuf> {
+    let user = root.join("User");
+    vec![root.to_path_buf(), root.join("Wii"), root.join("nand"), user.join("Wii"), user]
+}
+
 /// Where a save would be under a Wii-style storage folder.
 fn save_paths_under(root: &Path) -> Vec<PathBuf> {
     let ids = std::iter::once(GAME_ID).chain(OTHER_REGIONS.iter().map(|(id, _)| *id));
     let mut found = vec![root.join(SAVE_FILE), root.join("data").join(SAVE_FILE)];
     for id in ids {
-        for base in [root.to_path_buf(), root.join("Wii"), root.join("nand")] {
-            found.push(base.join("title").join("00010000").join(id).join("data").join(SAVE_FILE));
+        for base in storage_bases(root) {
+            // From the storage's top, from `title`, or from the folder of title 0001 0000.
+            for lead in [&["title", "00010000"][..], &["00010000"], &[]] {
+                let mut path = base.clone();
+                path.extend(lead);
+                found.push(path.join(id).join("data").join(SAVE_FILE));
+            }
+        }
+    }
+    found
+}
+
+/// Where a console's exported save (`data.bin`) would be: in the folder itself, or where a
+/// memory card keeps it (`private/wii/title/SB4E`).
+fn locked_paths_under(root: &Path) -> Vec<PathBuf> {
+    let mut found = vec![root.join("data.bin")];
+    for name in CARD_NAMES {
+        for lead in [&[][..], &["title"], &["wii", "title"], &["private", "wii", "title"]] {
+            let mut path = root.to_path_buf();
+            path.extend(lead);
+            found.push(path.join(name).join("data.bin"));
         }
     }
     found
@@ -840,7 +936,7 @@ pub fn find_save_in(picked: &Path) -> Result<PathBuf, Vec<String>> {
     if let Some(found) = save_paths_under(picked).into_iter().find(|p| p.is_file()) {
         return Ok(found);
     }
-    if picked.join("data.bin").is_file() {
+    if locked_paths_under(picked).iter().any(|p| p.is_file()) {
         return Err(Problem::Encrypted.lines());
     }
     Err(vec![
@@ -849,31 +945,42 @@ pub fn find_save_in(picked: &Path) -> Result<PathBuf, Vec<String>> {
     ])
 }
 
+/// Why a file could not be read, in words for the player.
+fn why_unread(e: &io::Error) -> String {
+    // Windows' "in use by another process" and "another process has locked a part of it".
+    if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) {
+        return "Another program has the file open (Dolphin does while it plays a game). Close it there, then try again.".into();
+    }
+    format!("The file could not be read ({e}).")
+}
+
 /// Reads a save to import and checks it.
 pub fn open_candidate(picked: &Path) -> Result<Candidate, Vec<String>> {
     let file = find_save_in(picked)?;
-    let size = fs::metadata(&file).map_err(|e| vec![format!("The file could not be read ({e}).")])?.len();
-    let read = |limit: u64| -> Result<Vec<u8>, Vec<String>> {
-        let mut bytes = Vec::new();
-        io::Read::read_to_end(&mut io::Read::take(fs::File::open(&file).map_err(|e| vec![e.to_string()])?, limit), &mut bytes)
-            .map_err(|e| vec![format!("The file could not be read ({e}).")])?;
-        Ok(bytes)
-    };
+    let unread = |e: io::Error| vec![why_unread(&e)];
+    let size = fs::metadata(&file).map_err(unread)?.len();
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(fs::File::open(&file).map_err(unread)?, READ_LIMIT), &mut bytes).map_err(unread)?;
     if size > READ_LIMIT {
         // Far too big to be a save: only say what it looks like.
-        let head = read(16)?;
-        return Err(if head.len() >= 8 && &head[4..6] == b"Bk" { Problem::Encrypted } else { Problem::TooLong(size as usize) }.lines());
+        return Err(foreign(&bytes).unwrap_or(Problem::TooLong(size as usize)).lines());
     }
-    let bytes = read(READ_LIMIT)?;
     let summary = parse(&bytes).map_err(|p| p.lines())?;
     let region = region_of(&file);
     Ok(Candidate { file, bytes, summary, region })
 }
 
-/// The places the player's Dolphin keeps its files, where they exist.
+/// The places the player's Dolphin keeps its files, where they exist: the folder it is told to
+/// (in the registry, as the system's settings dialog of Dolphin writes it), the system's
+/// Documents folder, wherever it has been moved to (OneDrive does), and `%APPDATA%`.
 fn dolphin_roots() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut roots = Vec::new();
+    #[cfg(windows)]
+    {
+        roots.extend(windows_folders::dolphin_configured());
+        roots.extend(windows_folders::documents().map(|d| d.join("Dolphin Emulator")));
+    }
     if let Some(appdata) = var("APPDATA") {
         roots.push(appdata.join("Dolphin Emulator"));
     }
@@ -886,15 +993,71 @@ fn dolphin_roots() -> Vec<PathBuf> {
     if let Some(data) = var("XDG_DATA_HOME") {
         roots.push(data.join("dolphin-emu"));
     }
-    roots.into_iter().filter(|r| r.is_dir()).collect()
+    let mut seen = Vec::new();
+    roots.retain(|root| root.is_dir() && !seen.contains(root) && { seen.push(root.clone()); true });
+    roots
+}
+
+/// Where a Dolphin user folder keeps its Wii storage: the folder its settings name
+/// (`NANDRootPath` in `Config/Dolphin.ini`), then `Wii` in it.
+fn dolphin_storages(root: &Path) -> Vec<PathBuf> {
+    let named = fs::read_to_string(root.join("Config").join("Dolphin.ini")).ok().and_then(|ini| {
+        ini.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            let value = value.trim();
+            (key.trim().eq_ignore_ascii_case("NANDRootPath") && !value.is_empty()).then(|| PathBuf::from(value))
+        })
+    });
+    named.into_iter().chain(std::iter::once(root.join("Wii"))).collect()
 }
 
 /// The game's save in the first of these Dolphin user folders that has one.
 pub fn dolphin_save_in(roots: &[PathBuf]) -> Option<PathBuf> {
     roots
         .iter()
-        .map(|root| root.join("Wii").join("title").join("00010000").join(GAME_ID).join("data").join(SAVE_FILE))
+        .flat_map(|root| dolphin_storages(root))
+        .map(|storage| storage.join("title").join("00010000").join(GAME_ID).join("data").join(SAVE_FILE))
         .find(|p| p.is_file())
+}
+
+/// Folders the system knows by number, which can have been moved from where they are by default.
+#[cfg(windows)]
+mod windows_folders {
+    use std::path::PathBuf;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+
+    /// The user's Documents folder where it really is.
+    pub fn documents() -> Option<PathBuf> {
+        // SAFETY: the call gives a string it allocates, copied and freed here.
+        unsafe {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            if SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut text) != 0 || text.is_null() {
+                return None;
+            }
+            let len = (0..).take_while(|i| *text.add(*i) != 0).count();
+            let path = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            CoTaskMemFree(text.cast());
+            Some(PathBuf::from(path))
+        }
+    }
+
+    /// The folder Dolphin keeps its files in when it was told to keep them elsewhere
+    /// (`HKEY_CURRENT_USER\Software\Dolphin Emulator`, `UserConfigPath`).
+    pub fn dolphin_configured() -> Option<PathBuf> {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+        let key: Vec<u16> = "Software\\Dolphin Emulator\0".encode_utf16().collect();
+        let name: Vec<u16> = "UserConfigPath\0".encode_utf16().collect();
+        let mut text = vec![0u16; 1024];
+        let mut bytes = (text.len() * 2) as u32;
+        // SAFETY: the buffer and its size in bytes are the ones passed.
+        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut bytes) };
+        if status != 0 {
+            return None;
+        }
+        let len = text.iter().position(|c| *c == 0).unwrap_or(0);
+        (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&text[..len])))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1861,15 +2024,25 @@ mod tests {
         }
     }
 
+    /// The shape of a console's exported save: 0xF0C0 locked bytes (the title and the picture),
+    /// then the header that starts with its length and "Bk", then the files, locked too.
+    fn locked_export() -> Vec<u8> {
+        let mut locked = vec![0x5A; LOCKED_BK_AT];
+        locked.extend([0, 0, 0, 0x70, b'B', b'k', 0, 1]);
+        locked.extend(vec![0xA5; 44_000]);
+        locked
+    }
+
     #[test]
     fn a_consoles_locked_data_bin_is_recognised_and_explained() {
-        // The header of an exported save: its length, then "Bk", then more, all unreadable.
-        let mut locked = vec![0, 0, 0xF0, 0xC0, b'B', b'k', 0, 1];
-        locked.extend(vec![0x5A; 80_000]);
+        let locked = locked_export();
         assert_eq!(parse(&locked), Err(Problem::Encrypted));
         let text = Problem::Encrypted.lines().join(" ");
         assert!(text.contains("cannot read it") && text.contains("Dolphin") && text.contains("GameData.bin"), "{text}");
-        assert_eq!(parse(b"WIBN\0\0\0\0\0\0\0\0"), Err(Problem::Banner));
+        // The letters are not at the start of the file: a file that has them there is not one.
+        let mut early = vec![0, 0, 0xF0, 0xC0, b'B', b'k', 0, 1];
+        early.extend(vec![0x5A; 80_000]);
+        assert_eq!(parse(&early), Err(Problem::TooLong(early.len())));
 
         // Chosen as a file, and found in a folder.
         let folder = Folder::new("locked");
@@ -1877,9 +2050,49 @@ mod tests {
         fs::write(&file, &locked).unwrap();
         assert_eq!(open_candidate(&file).unwrap_err(), Problem::Encrypted.lines());
         assert_eq!(open_candidate(&folder.0).unwrap_err(), Problem::Encrypted.lines());
-        // A file much too big to be a save is not read whole.
+        // A file much too big to be a save is not read whole, and still said to be what it is.
+        let mut big = locked.clone();
+        big.resize(3 << 20, 1);
+        fs::write(&file, &big).unwrap();
+        assert_eq!(open_candidate(&file).unwrap_err(), Problem::Encrypted.lines());
         fs::write(&file, vec![0u8; 3 << 20]).unwrap();
         assert_eq!(open_candidate(&file).unwrap_err(), Problem::TooLong(3 << 20).lines());
+    }
+
+    #[test]
+    fn a_save_archive_is_found_where_a_memory_card_keeps_it() {
+        let locked = locked_export();
+        for lead in [&["private", "wii", "title", "SB4E"][..], &["wii", "title", "SB4P"], &["title", "SB4J"], &["SB4K"]] {
+            let folder = Folder::new("card");
+            let dir = lead.iter().fold(folder.0.clone(), |p, part| p.join(part));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("data.bin"), &locked).unwrap();
+            // The card's top, and the folder of the title.
+            for picked in [folder.0.clone(), dir.clone()] {
+                assert_eq!(open_candidate(&picked).unwrap_err(), Problem::Encrypted.lines(), "{picked:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn files_that_are_other_things_are_said_to_be() {
+        let mut zip = b"PK\x03\x04".to_vec();
+        zip.resize(20_000, 0);
+        assert_eq!(parse(&zip), Err(Problem::Archive));
+        let mut settings = SYSCONF_MAGIC.to_vec();
+        settings.resize(0x4000, 0);
+        assert_eq!(parse(&settings), Err(Problem::Settings));
+        // The game's own files beside the save, chosen by mistake, and another game's file of
+        // the same size, never pass for a save.
+        let folder = Folder::new("others");
+        for (name, bytes, problem) in [("a.zip", zip, Problem::Archive), ("SYSCONF", settings, Problem::Settings), ("banner.bin", picture(), Problem::Banner)] {
+            fs::write(folder.0.join(name), &bytes).unwrap();
+            assert_eq!(open_candidate(&folder.0.join(name)).unwrap_err(), problem.lines(), "{name}");
+        }
+        let mut wrong = vec![0u8; SAVE_SIZE];
+        wrong[..8].copy_from_slice(b"RMGE01\0\0");
+        fs::write(folder.0.join("other.bin"), &wrong).unwrap();
+        assert!(open_candidate(&folder.0.join("other.bin")).is_err());
     }
 
     #[test]
@@ -1913,6 +2126,124 @@ mod tests {
         assert_eq!(region_of(Path::new("/x/title/00010000/5342344a/data/GameData.bin")), Region::Japan);
         assert_eq!(region_of(Path::new("/x/title/00010000/5342344B/data")), Region::Korea);
         assert_eq!(region_of(Path::new("/somewhere/GameData.bin")), Region::Unknown);
+    }
+
+    #[test]
+    fn a_portable_dolphin_and_other_layouts_are_found() {
+        let save = other();
+        let title = |base: PathBuf, id: &str| base.join("title").join("00010000").join(id).join("data");
+        // A Dolphin kept beside its program has everything in `User`.
+        let folder = Folder::new("portable");
+        let data = title(folder.0.join("Dolphin-x64").join("User").join("Wii"), "53423445");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join(SAVE_FILE), &save).unwrap();
+        for picked in [folder.0.join("Dolphin-x64"), folder.0.join("Dolphin-x64").join("User"), folder.0.join("Dolphin-x64").join("User").join("Wii")] {
+            assert_eq!(open_candidate(&picked).unwrap().bytes, save, "{picked:?}");
+        }
+        // The folders of a title, picked part of the way down.
+        for picked in [data.parent().unwrap().to_path_buf(), data.parent().unwrap().parent().unwrap().to_path_buf(), data.ancestors().nth(3).unwrap().to_path_buf()] {
+            assert_eq!(open_candidate(&picked).unwrap().bytes, save, "{picked:?}");
+        }
+        // A Dolphin told to keep its storage somewhere else says so in its settings.
+        let user = folder.0.join("User");
+        let moved = title(folder.0.join("Elsewhere").join("My Wii"), "53423445");
+        fs::create_dir_all(&moved).unwrap();
+        fs::write(moved.join(SAVE_FILE), &save).unwrap();
+        fs::create_dir_all(user.join("Config")).unwrap();
+        fs::write(user.join("Config").join("Dolphin.ini"), format!("[General]\nNANDRootPath = {}\nOther = 1\n", folder.0.join("Elsewhere").join("My Wii").display())).unwrap();
+        assert_eq!(dolphin_save_in(&[user.clone()]), Some(moved.join(SAVE_FILE)));
+        // Its own `Wii` folder is looked at too, when the settings name another or none.
+        let own = title(user.join("Wii"), "53423445");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(SAVE_FILE), one()).unwrap();
+        fs::remove_dir_all(folder.0.join("Elsewhere")).unwrap();
+        assert_eq!(dolphin_save_in(&[user]), Some(own.join(SAVE_FILE)));
+    }
+
+    #[test]
+    fn a_save_in_a_long_path_with_letters_of_every_script_is_read_and_replaced() {
+        let folder = Folder::new("long");
+        let mut deep = folder.0.clone();
+        for part in ["Résumé de Mario ★ ゲーム", "Mи́р", "ä".repeat(60).as_str(), "x".repeat(60).as_str(), "y".repeat(60).as_str()] {
+            deep = deep.join(part);
+        }
+        assert!(deep.as_os_str().len() > 280, "longer than the old limit of Windows paths");
+        let nand = deep.join("nand");
+        let place = Place { nand: nand.clone(), backups: deep.join("saves") };
+        imp(&place, &one(), at(1)).unwrap();
+        let found = open_candidate(&nand).unwrap();
+        assert_eq!(found.bytes, one());
+        // Replaced, with the backup of the first in the folder beside.
+        let done = imp(&place, &other(), at(2)).unwrap();
+        assert_eq!(fs::read(done.backup.unwrap()).unwrap(), one());
+        assert_eq!(fs::read(place.save_file()).unwrap(), other());
+        let out = deep.join("Exportéd ★.bin");
+        export(&place, &out).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), other());
+    }
+
+    #[test]
+    fn a_save_marked_read_only_is_replaced_and_read_all_the_same() {
+        let folder = Folder::new("readonly");
+        let place = folder.place();
+        imp(&place, &one(), at(1)).unwrap();
+        let mark = |path: &Path, on: bool| {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(on);
+            fs::set_permissions(path, permissions).unwrap();
+        };
+        mark(&place.save_file(), true);
+        // To import from: only read.
+        let source = folder.0.join("theirs").join(SAVE_FILE);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, other()).unwrap();
+        mark(&source, true);
+        assert_eq!(open_candidate(&source).unwrap().bytes, other());
+        // To replace, as an SD card's or a zip's files come: the player asked for it, and the
+        // old one is kept first.
+        let done = imp(&place, &fs::read(&source).unwrap(), at(2)).unwrap();
+        assert_eq!(fs::read(done.backup.unwrap()).unwrap(), one());
+        assert_eq!(folder.saved(), other());
+        assert!(!fs::metadata(place.save_file()).unwrap().permissions().readonly(), "the game must be able to write its save");
+        // And deleted.
+        mark(&place.save_file(), true);
+        delete(&place, at(3)).unwrap();
+        assert!(!place.save_file().exists());
+        mark(&source, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_another_program_holds_open_says_so() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = Folder::new("held");
+        let file = folder.0.join(SAVE_FILE);
+        fs::write(&file, one()).unwrap();
+        // Opened for writing with no sharing, as a program that is running the game may.
+        let _held = fs::OpenOptions::new().write(true).share_mode(0).open(&file).unwrap();
+        let lines = open_candidate(&file).unwrap_err();
+        assert!(lines[0].contains("Another program has the file open"), "{lines:?}");
+    }
+
+    #[test]
+    fn an_export_named_as_the_game_names_it_takes_the_picture_file_along() {
+        let folder = Folder::new("export-banner");
+        let place = folder.place();
+        imp(&place, &one(), at(1)).unwrap();
+        let dolphin = folder.0.join("dolphin-data");
+        fs::create_dir_all(&dolphin).unwrap();
+        export(&place, &dolphin.join(SAVE_FILE)).unwrap();
+        assert_eq!(fs::read(dolphin.join(SAVE_FILE)).unwrap(), one());
+        assert_eq!(fs::read(dolphin.join("banner.bin")).unwrap(), picture());
+        // One already there is left as it is, and a file called otherwise is alone.
+        fs::write(dolphin.join("banner.bin"), b"theirs").unwrap();
+        export(&place, &dolphin.join(SAVE_FILE)).unwrap();
+        assert_eq!(fs::read(dolphin.join("banner.bin")).unwrap(), b"theirs");
+        export(&place, &dolphin.join("mine.bin")).unwrap();
+        assert_eq!(fs::read_dir(&dolphin).unwrap().count(), 3);
+        // What comes back through the launcher's own import is the same save, picture included.
+        let found = open_candidate(&dolphin).unwrap();
+        assert_eq!(found.bytes, one());
     }
 
     #[test]
