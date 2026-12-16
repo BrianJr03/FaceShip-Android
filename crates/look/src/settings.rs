@@ -835,17 +835,9 @@ impl Pages<'_> {
         let top = rows.y;
 
         rows.heading(ui, cx, "Window");
-        // macOS has no exclusive fullscreen (it switches the display's mode): it offers the
-        // window and the borderless one, and a Fullscreen kept from another computer is shown
-        // as the borderless one, which is what it plays as.
-        let modes: &[WindowMode] =
-            if cfg!(target_os = "macos") { &[WindowMode::Windowed, WindowMode::Borderless] } else { &WindowMode::ALL };
+        let modes = &WindowMode::ALL;
         let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
-        let shown = match self.settings.display.window_mode {
-            WindowMode::Fullscreen if cfg!(target_os = "macos") => WindowMode::Borderless,
-            mode => mode,
-        };
-        let current = modes.iter().position(|m| *m == shown);
+        let current = modes.iter().position(|m| *m == self.settings.display.window_mode);
         if let Some(i) =
             page::choice_row(ui, cx, rows, "Window mode", "window_mode", &labels, current, true)
         {
@@ -940,39 +932,37 @@ impl Pages<'_> {
                 (display.width, display.height) = (w.round() as u32, h.round() as u32);
             }
 
-            // The refresh rate is for exclusive fullscreen, which macOS has not.
-            if !cfg!(target_os = "macos") {
-                let rates =
-                    monitor.refresh_rates(self.settings.display.width, self.settings.display.height);
-                let control = rows.labeled(ui, cx, "Refresh rate", true);
-                let keys = rows.keys();
-                let rate = self.settings.display.refresh_rate;
-                let rate_name = |hz: u32| {
-                    if hz == 0 {
-                        "Automatic".to_string()
-                    } else {
-                        format!("{hz} Hz")
-                    }
-                };
-                let mut items = vec![rate_name(0)];
-                items.extend(rates.iter().map(|hz| rate_name(*hz)));
-                let selected = if rate == 0 {
-                    Some(0)
+            // The refresh rate is for fullscreen, which sets the monitor's mode.
+            let rates =
+                monitor.refresh_rates(self.settings.display.width, self.settings.display.height);
+            let control = rows.labeled(ui, cx, "Refresh rate", true);
+            let keys = rows.keys();
+            let rate = self.settings.display.refresh_rate;
+            let rate_name = |hz: u32| {
+                if hz == 0 {
+                    "Automatic".to_string()
                 } else {
-                    rates.iter().position(|hz| *hz == rate).map(|i| i + 1)
-                };
-                if let Some(i) = self.dropdown(
-                    ui,
-                    cx,
-                    control,
-                    Id::new("refresh"),
-                    &rate_name(rate),
-                    items,
-                    selected,
-                    keys,
-                ) {
-                    self.settings.display.refresh_rate = if i == 0 { 0 } else { rates[i - 1] };
+                    format!("{hz} Hz")
                 }
+            };
+            let mut items = vec![rate_name(0)];
+            items.extend(rates.iter().map(|hz| rate_name(*hz)));
+            let selected = if rate == 0 {
+                Some(0)
+            } else {
+                rates.iter().position(|hz| *hz == rate).map(|i| i + 1)
+            };
+            if let Some(i) = self.dropdown(
+                ui,
+                cx,
+                control,
+                Id::new("refresh"),
+                &rate_name(rate),
+                items,
+                selected,
+                keys,
+            ) {
+                self.settings.display.refresh_rate = if i == 0 { 0 } else { rates[i - 1] };
             }
         }
 

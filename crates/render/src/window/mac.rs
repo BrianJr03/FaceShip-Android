@@ -167,13 +167,16 @@ impl Shell {
     }
 
     /// Switches between the window and fullscreen on its monitor, as Ctrl+Cmd+F does in other
-    /// programs.
+    /// programs. A fullscreen game that has switched its monitor's mode gives the desktop's mode
+    /// back for the window, and takes its own again in fullscreen.
     fn toggle_fullscreen(&self) {
         if self.window.fullscreen().is_some() {
             self.windowed_by_player.set(true);
             self.window.set_fullscreen(None);
+            fullscreen::want(false);
         } else {
             self.windowed_by_player.set(false);
+            fullscreen::want(true);
             self.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
         }
     }
@@ -229,8 +232,9 @@ impl Platform {
 
     /// Puts the window where `display` says, as far as a running game can, in the way its `shape`
     /// asks (see [`super::App::place`]): a framed window takes the new size, in the middle of the
-    /// chosen monitor's visible area; the others cover that monitor, as a window in fullscreen
-    /// does (the display mode is never switched). `None` where no monitor is found.
+    /// chosen monitor's visible area; a borderless one covers that monitor as it is; a fullscreen
+    /// one switches that monitor to the settings' mode (see [`fullscreen`]) and covers it, the
+    /// desktop's mode going back on a monitor it leaves. `None` where no monitor is found.
     pub(super) fn place(&self, shape: WindowShape, display: &DisplaySettings) -> Option<Placed> {
         let window = &self.shell.window;
         let monitor = chosen_monitor(window.available_monitors(), window.primary_monitor().or_else(|| window.current_monitor()), display)?;
@@ -243,10 +247,16 @@ impl Platform {
                 put_in_frame(window, &monitor, display.width, display.height);
                 false
             }
-            WindowShape::Covering | WindowShape::Fullscreen => {
+            WindowShape::Covering => {
                 self.shell.windowed_by_player.set(false);
                 window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor.clone()))));
                 true
+            }
+            WindowShape::Fullscreen => {
+                self.shell.windowed_by_player.set(false);
+                fullscreen::switch(&monitor, display, window.has_focus());
+                window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor.clone()))));
+                !fullscreen::is_held()
             }
         };
         Some(Placed { monitor: monitor.name().unwrap_or_else(|| monitor.native_id().to_string()), covers })
@@ -281,9 +291,11 @@ pub(super) fn window_thread() -> Option<std::thread::ThreadId> {
     WINDOW.get().map(|(_, thread)| *thread)
 }
 
-/// The game never switches a monitor's display mode here, so there is none to give back. What it
-/// does hold, the claim that keeps the screen awake, is let go.
+/// Gives the monitor its desktop display mode back if the game switched it, and lets go of the
+/// claim that keeps the screen awake. (A game that ends without this, by a crash, has the mode
+/// given back by the system: see [`fullscreen`].)
 pub(super) fn leave_fullscreen() {
+    fullscreen::leave();
     power::keep_awake(false);
 }
 
@@ -357,8 +369,8 @@ struct Plan {
     proxy: EventLoopProxy<Wake>,
 }
 
-/// Makes the window, hidden, puts it where the settings say and shows it. Fullscreen is asked for
-/// at the end and takes a moment: the caller waits for it.
+/// Makes the window, hidden, puts it where the settings say and shows it. Fullscreen (and
+/// borderless) is asked for at the end and takes a moment: the caller waits for it.
 fn open_window(event_loop: &ActiveEventLoop, plan: &Plan) -> Result<Shell, String> {
     let attributes = Window::default_attributes()
         .with_title(plan.title.clone())
@@ -368,6 +380,13 @@ fn open_window(event_loop: &ActiveEventLoop, plan: &Plan) -> Result<Shell, Strin
     let window = event_loop.create_window(attributes).map_err(|e| format!("create the window: {e}"))?;
     let shell = Shell::new(window, plan.proxy.clone())?;
     let monitor = chosen_monitor(event_loop.available_monitors(), event_loop.primary_monitor(), &plan.display);
+    // Fullscreen switches the monitor first, so that the window is laid out on it as the game
+    // will have it. Where the monitor has no such mode, the window covers it as it is.
+    if plan.display.window_mode == WindowMode::Fullscreen
+        && let Some(monitor) = &monitor
+    {
+        fullscreen::switch(monitor, &plan.display, true);
+    }
     // The size the window goes back to from fullscreen: the settings' own.
     if let Some(monitor) = &monitor {
         put_in_frame(&shell.window, monitor, plan.display.width, plan.display.height);
@@ -479,6 +498,12 @@ impl ApplicationHandler<Wake> for Handler {
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => shutdown(0),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                // The player left native fullscreen with the window's button or the system's
+                // menu: the desktop's mode comes back, as it does with the keyboard.
+                if shell.window.fullscreen().is_none() && fullscreen::is_wanted() && !shell.windowed_by_player.get() {
+                    shell.windowed_by_player.set(true);
+                    fullscreen::want(false);
+                }
                 shell.fit_layer();
                 shell.size_changed.set(true);
                 shell.tell_renderer();
@@ -491,6 +516,8 @@ impl ApplicationHandler<Wake> for Handler {
                 if !focused {
                     self.modifiers = ModifiersState::empty();
                 }
+                // A fullscreen game has the monitor in its own mode only while it is in front.
+                fullscreen::activate(focused);
                 shell.keep_awake(focused);
                 focus(focused);
                 shell.sync_cursor();
@@ -573,6 +600,307 @@ key_table! {
     Semicolon, Quote, Comma, Period, Slash, Backquote,
     Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9,
     NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadDecimal, NumpadEnter,
+}
+
+/// Fullscreen's display mode. The monitor is switched to the mode the settings choose (the one
+/// with their size in pixels and their refresh rate, see [`sb4_look::monitors::choose`]) for this
+/// program only, so the system puts the desktop's mode back if the program ends, however it ends
+/// (a crash included). The game's mode is set while the game is in front and the desktop's is
+/// back while it is not (as the player leaves with Cmd+Tab and returns), when the player leaves
+/// fullscreen with the keyboard, when the monitor or the mode is changed in the settings menu,
+/// and at the end (see [`leave`]). The window covers the monitor as in native fullscreen, as
+/// borderless does: the system keeps the menu bar, the Dock and Cmd+Tab in order, and sizes the
+/// window to the monitor again whenever its mode changes.
+mod fullscreen {
+    use super::*;
+    use sb4_look::monitors::{self, ModeHandle};
+
+    /// A monitor the game has switched. `M` is a mode of the monitor (a [`ModeHandle`]).
+    #[cfg_attr(test, derive(Debug))]
+    struct Held<M> {
+        /// The monitor's display id.
+        display: u32,
+        /// The mode the monitor had before the game switched it.
+        desktop: M,
+        /// The mode the settings choose.
+        game: M,
+        /// The monitor is in the game's mode now.
+        switched: bool,
+        /// The game's mode is wanted while the game is in front. Not so while the player has left
+        /// fullscreen.
+        wanted: bool,
+    }
+
+    impl<M: Clone> Held<M> {
+        /// Takes the monitor, which is in `now`, into `game` (see [`switch`]). `before` is what the
+        /// game held already, and `there` says `now` and `game` show the same picture. `apply`
+        /// sets a mode and says whether the monitor took it. `Ok` is what the game holds after;
+        /// `Err` is `before` given back, where the monitor refused the mode.
+        fn enter(
+            before: Option<Held<M>>,
+            display: u32,
+            now: M,
+            game: M,
+            there: bool,
+            in_front: bool,
+            apply: &mut impl FnMut(u32, &M) -> bool,
+        ) -> Result<Option<Held<M>>, Option<Held<M>>> {
+            // The mode the monitor had before the game: kept while the game keeps the monitor.
+            let desktop = match &before {
+                Some(h) => h.desktop.clone(),
+                None if there => return Ok(None),
+                None => now,
+            };
+            if in_front && !there && !apply(display, &game) {
+                return Err(before);
+            }
+            if !in_front && before.as_ref().is_some_and(|h| h.switched) {
+                apply(display, &desktop);
+            }
+            Ok(Some(Held { display, desktop, game, switched: in_front, wanted: true }))
+        }
+
+        /// Sets the monitor's mode to the game's (`game`) or the desktop's, if it is not in it.
+        fn set(&mut self, game: bool, apply: &mut impl FnMut(u32, &M) -> bool) {
+            if self.switched == game {
+                return;
+            }
+            let mode = if game { &self.game } else { &self.desktop };
+            if apply(self.display, mode) {
+                self.switched = game;
+            }
+        }
+
+        /// The game is in front (`active`) or not: the desktop's mode goes back while it is not,
+        /// and the game's mode comes back when it is, unless the player left fullscreen meanwhile.
+        fn activate(&mut self, active: bool, apply: &mut impl FnMut(u32, &M) -> bool) {
+            self.set(active && self.wanted, apply);
+        }
+
+        /// The player leaves fullscreen (`wanted` false), which gives the desktop's mode back, or
+        /// returns to it, which sets the game's mode again.
+        fn want(&mut self, wanted: bool, apply: &mut impl FnMut(u32, &M) -> bool) {
+            self.wanted = wanted;
+            self.set(wanted, apply);
+        }
+
+        /// Gives the monitor its desktop mode back if the game switched it.
+        fn leave(self, apply: &mut impl FnMut(u32, &M) -> bool) {
+            if self.switched {
+                apply(self.display, &self.desktop);
+            }
+        }
+    }
+
+    /// The monitor switched, if any. Not kept in the window: the program's end gives the mode
+    /// back from wherever it comes (see [`super::leave_fullscreen`]).
+    static HELD: Mutex<Option<Held<ModeHandle>>> = Mutex::new(None);
+
+    fn held() -> std::sync::MutexGuard<'static, Option<Held<ModeHandle>>> {
+        HELD.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sets a mode on a monitor.
+    fn apply(display: u32, mode: &ModeHandle) -> bool {
+        monitors::switch_mode(display, mode)
+    }
+
+    /// Whether a monitor is in a mode of the game's own (or waits for the game to come to the
+    /// front to be).
+    pub(super) fn is_held() -> bool {
+        held().is_some()
+    }
+
+    /// Whether the game has a monitor and wants its own mode on it: not so once the player has
+    /// left fullscreen.
+    pub(super) fn is_wanted() -> bool {
+        held().as_ref().is_some_and(|h| h.wanted)
+    }
+
+    /// Switches `monitor` to the settings' mode, first giving the desktop's mode back on a monitor
+    /// the game left. A monitor in the mode already is left as it is: a switch would black the
+    /// screen out for nothing. That holds where the desktop's mode is a scaled one and the mode
+    /// chosen is the same picture without scaling: the window then keeps the desktop mode's scale
+    /// factor, and only a switch that happens anyway takes the unscaled mode. With `in_front`
+    /// false the mode waits for the game's return. Where the monitor lists no such mode, or will
+    /// not take it, nothing changes (the monitor the game had stays in its mode) and a line says
+    /// so; the caller covers the monitor as borderless does.
+    pub(super) fn switch(monitor: &MonitorHandle, display: &DisplaySettings, in_front: bool) {
+        let id = monitor.native_id();
+        let name = monitor.name().unwrap_or_else(|| id.to_string());
+        if held().as_ref().is_some_and(|h| h.display != id) {
+            leave();
+        }
+        let Some(game) = monitors::find_mode(id, display.width, display.height, display.refresh_rate) else {
+            let rate = if display.refresh_rate == 0 { String::new() } else { format!(" at {} Hz", display.refresh_rate) };
+            eprintln!("[window] {name} lists no {}x{} mode{rate}: using borderless", display.width, display.height);
+            return;
+        };
+        let Some(now) = monitors::desktop_mode(id) else { return };
+        let mut held = held();
+        let there = now.listed.same_picture(&game.listed);
+        let (width, height, rate) = (game.listed.width, game.listed.height, game.listed.rate());
+        match Held::enter(held.take(), id, now, game, there, in_front, &mut apply) {
+            Ok(entered) => {
+                *held = entered;
+                if in_front && !there {
+                    eprintln!("[window] {name} switched to {width}x{height} at {rate} Hz");
+                }
+            }
+            Err(before) => {
+                eprintln!("[window] {name} would not switch to {}x{}: using borderless", display.width, display.height);
+                *held = before;
+            }
+        }
+    }
+
+    /// The game is in front (`active`) or not (see [`Held::activate`]).
+    pub(super) fn activate(active: bool) {
+        if let Some(h) = held().as_mut() {
+            h.activate(active, &mut apply);
+        }
+    }
+
+    /// The player leaves fullscreen or returns to it (see [`Held::want`]). Called with the game
+    /// in front.
+    pub(super) fn want(wanted: bool) {
+        if let Some(h) = held().as_mut() {
+            h.want(wanted, &mut apply);
+        }
+    }
+
+    /// Gives the monitor its desktop mode back if the game switched it, and forgets it.
+    pub(super) fn leave() {
+        if let Some(h) = held().take() {
+            h.leave(&mut apply);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The modes the monitor was set to, in order, and whether it takes the next one.
+        struct Monitor {
+            set: Vec<(u32, &'static str)>,
+            takes: bool,
+        }
+
+        impl Monitor {
+            fn new() -> Monitor {
+                Monitor { set: Vec::new(), takes: true }
+            }
+
+            fn apply(&mut self) -> impl FnMut(u32, &&'static str) -> bool + '_ {
+                |display, mode| {
+                    if self.takes {
+                        self.set.push((display, *mode));
+                    }
+                    self.takes
+                }
+            }
+        }
+
+        fn entered(m: &mut Monitor, before: Option<Held<&'static str>>, there: bool, in_front: bool) -> Result<Option<Held<&'static str>>, Option<Held<&'static str>>> {
+            Held::enter(before, 1, "desktop", "game", there, in_front, &mut m.apply())
+        }
+
+        #[test]
+        fn a_game_in_front_switches_the_monitor() {
+            let mut m = Monitor::new();
+            let h = entered(&mut m, None, false, true).unwrap().unwrap();
+            assert_eq!(m.set, [(1, "game")]);
+            assert!(h.switched && h.wanted);
+            assert_eq!((h.desktop, h.game), ("desktop", "game"));
+        }
+
+        #[test]
+        fn a_monitor_in_the_mode_already_is_left_alone() {
+            let mut m = Monitor::new();
+            assert!(entered(&mut m, None, true, true).unwrap().is_none());
+            assert!(m.set.is_empty());
+        }
+
+        #[test]
+        fn a_game_in_the_background_waits_for_its_turn() {
+            let mut m = Monitor::new();
+            let mut h = entered(&mut m, None, false, false).unwrap().unwrap();
+            assert!(m.set.is_empty() && !h.switched);
+            h.activate(true, &mut m.apply());
+            assert_eq!(m.set, [(1, "game")]);
+            assert!(h.switched);
+        }
+
+        #[test]
+        fn leaving_the_front_and_returning_swaps_the_modes() {
+            let mut m = Monitor::new();
+            let mut h = entered(&mut m, None, false, true).unwrap().unwrap();
+            h.activate(false, &mut m.apply());
+            h.activate(false, &mut m.apply());
+            h.activate(true, &mut m.apply());
+            assert_eq!(m.set, [(1, "game"), (1, "desktop"), (1, "game")]);
+            assert!(h.switched);
+        }
+
+        #[test]
+        fn a_refused_mode_keeps_what_the_game_held() {
+            let mut m = Monitor::new();
+            let before = entered(&mut m, None, false, true).unwrap();
+            m.takes = false;
+            let kept = entered(&mut m, before, false, true).unwrap_err().unwrap();
+            assert!(kept.switched && kept.wanted);
+            assert_eq!(m.set, [(1, "game")]);
+            let mut m = Monitor::new();
+            m.takes = false;
+            assert!(entered(&mut m, None, false, true).unwrap_err().is_none());
+        }
+
+        #[test]
+        fn a_new_mode_on_a_held_monitor_keeps_the_first_desktop_mode() {
+            let mut m = Monitor::new();
+            let before = entered(&mut m, None, false, true).unwrap();
+            // The menu chooses another mode: the monitor is not in the desktop's mode now.
+            let h = Held::enter(before, 1, "game", "other", false, true, &mut m.apply()).unwrap().unwrap();
+            assert_eq!((h.desktop, h.game), ("desktop", "other"));
+            assert_eq!(m.set, [(1, "game"), (1, "other")]);
+        }
+
+        #[test]
+        fn a_mode_change_in_the_background_gives_the_desktop_mode_back() {
+            let mut m = Monitor::new();
+            let before = entered(&mut m, None, false, true).unwrap();
+            let h = Held::enter(before, 1, "game", "other", false, false, &mut m.apply()).unwrap().unwrap();
+            assert!(!h.switched);
+            assert_eq!(m.set, [(1, "game"), (1, "desktop")]);
+        }
+
+        #[test]
+        fn leaving_fullscreen_and_returning_to_it_works_twice() {
+            let mut m = Monitor::new();
+            let mut h = entered(&mut m, None, false, true).unwrap().unwrap();
+            h.want(false, &mut m.apply());
+            assert!(!h.wanted && !h.switched);
+            // Losing and regaining the focus does not bring the game's mode back meanwhile.
+            h.activate(false, &mut m.apply());
+            h.activate(true, &mut m.apply());
+            assert!(!h.switched);
+            h.want(true, &mut m.apply());
+            assert!(h.wanted && h.switched);
+            assert_eq!(m.set, [(1, "game"), (1, "desktop"), (1, "game")]);
+        }
+
+        #[test]
+        fn leaving_gives_the_desktop_mode_back_only_if_the_game_has_the_monitor() {
+            let mut m = Monitor::new();
+            let h = entered(&mut m, None, false, true).unwrap().unwrap();
+            h.leave(&mut m.apply());
+            assert_eq!(m.set, [(1, "game"), (1, "desktop")]);
+            let mut m = Monitor::new();
+            let h = entered(&mut m, None, false, false).unwrap().unwrap();
+            h.leave(&mut m.apply());
+            assert!(m.set.is_empty());
+        }
+    }
 }
 
 /// Keeping the screen on: an assertion with the power manager, held while the window has the focus.
@@ -811,6 +1139,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
         display.pump(Some(Duration::from_millis(10)));
     }
     let focused = shell.window.has_focus();
+    fullscreen::activate(focused);
     sb4_input::focus(focused);
     shell.keep_awake(focused);
     FOCUSED.with(|f| f.set(focused));
@@ -820,7 +1149,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     let refresh_rate = shell.window.current_monitor().and_then(|m| refresh_rate(&m));
     let framed = options.display.window_mode == WindowMode::Windowed;
     let device = shell.device();
-    let made = finish_create(&options, Platform { shell: shell.clone() }, framed, false, refresh_rate, &device)?;
+    let made = finish_create(&options, Platform { shell: shell.clone() }, framed, fullscreen::is_held(), refresh_rate, &device).inspect_err(|_| fullscreen::leave())?;
     display.aspect = made.aspect;
     display.refresh_rate = refresh_rate;
     Ok((display, made.sink))
