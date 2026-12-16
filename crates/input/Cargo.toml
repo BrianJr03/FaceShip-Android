@@ -16,3 +16,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 # Gamepads XInput does not serve (see `other.rs`), read as the launcher reads its gamepads.
 gilrs = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Loads SDL 3's library (`sdl.rs`).
+libloading = "0.8"
+# Every gamepad SDL cannot read, as the launcher reads its gamepads (`other.rs`).
+gilrs = "0.11"

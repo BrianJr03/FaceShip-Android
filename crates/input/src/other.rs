@@ -1,6 +1,8 @@
 //! Gamepads that XInput does not serve (DualShock, DualSense and other controllers Windows
 //! knows as game controllers but not as Xbox pads), through gilrs, which names their buttons by
-//! position from its table of controllers. The launcher reads its gamepads the same way.
+//! position from its table of controllers. The launcher reads its gamepads the same way. On
+//! macOS, where there is no XInput, these are the gamepads SDL's library could not be loaded
+//! for.
 
 use crate::{Connected, Pad};
 use gilrs::{Axis, Button, Gilrs, MappingSource};

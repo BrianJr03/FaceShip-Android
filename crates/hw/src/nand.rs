@@ -253,12 +253,31 @@ pub fn take(root: &Path) -> io::Result<()> {
     }
     for tries in 0.. {
         match options.open(root.join(".in-use")) {
+            #[cfg(unix)]
+            Ok(file) => match file.try_lock() {
+                // Another game has the lock, or one that is just ending.
+                Err(fs::TryLockError::WouldBlock) => {
+                    if tries >= 8 {
+                        return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the game is already running, and two at once would write over each other's save"));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                // A storage that cannot be locked says so when the game saves.
+                result => {
+                    if result.is_ok() {
+                        let _ = TAKEN.set(file);
+                    }
+                    break;
+                }
+            },
+            #[cfg(not(unix))]
             Ok(file) => {
                 *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
                 break;
             }
             // ERROR_SHARING_VIOLATION: another game has it, or a virus scanner for a moment, or a
             // game that is just ending.
+            #[cfg(not(unix))]
             Err(e) if e.raw_os_error() == Some(32) => {
                 if tries >= 8 {
                     return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the game is already running, and two at once would write over each other's save"));
@@ -361,6 +380,20 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         // As another game holds it.
         let other = fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(root.join(".in-use")).unwrap();
+        assert!(take(&root).unwrap_err().to_string().contains("already running"));
+        // It has ended: the file it left does not keep the next one out.
+        drop(other);
+        take(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_one_game_at_a_time_has_the_storage() {
+        let root = std::env::temp_dir().join(format!("sb4-nand-taken-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        // As another game holds it.
+        let other = fs::OpenOptions::new().write(true).create(true).truncate(false).open(root.join(".in-use")).unwrap();
+        other.lock().unwrap();
         assert!(take(&root).unwrap_err().to_string().contains("already running"));
         // It has ended: the file it left does not keep the next one out.
         drop(other);

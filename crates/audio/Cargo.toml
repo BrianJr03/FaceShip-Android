@@ -3,7 +3,10 @@ name = "sb4-audio"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "The game's audio program run at a high level (voice decoding, resampling and mixing), and sound output to the host through WASAPI"
+description = "The game's audio program run at a high level (voice decoding, resampling and mixing), and sound output to the host through WASAPI on Windows and CoreAudio on macOS"
 
 [dependencies]
 sb4-runtime = { path = "../runtime" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = { version = "0.15", default-features = false }

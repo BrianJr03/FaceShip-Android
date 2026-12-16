@@ -17,14 +17,24 @@ sb4-runtime = { path = "../runtime" }
 sb4-xr = { path = "../xr" }
 # The launcher's look, for the game's settings menu (drawn with egui, painted by `painter`).
 sb4-look = { path = "../look" }
-egui = { version = "0.29", default-features = false, features = ["bytemuck", "default_fonts"] }
+egui = { version = "0.29", features = ["bytemuck", "default_fonts"] }
 bytemuck = "1"
-ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
+ash = { version = "0.38", features = ["loaded", "std", "debug"] }
 png = "0.17"
 
 [dev-dependencies]
 sb4-formats = { path = "../formats", features = ["test-support"] }
 sb4-look = { path = "../look", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+# The game window: winit makes it and is pumped from the main thread; the layer the renderer
+# draws on is made by hand, on the window's view.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+objc2 = "0.5"
+objc2-foundation = { version = "0.2", features = ["NSGeometry", "NSArray"] }
+objc2-app-kit = { version = "0.2", features = ["NSApplication", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.2", features = ["CALayer", "CAMetalLayer", "CATransaction", "objc2-metal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

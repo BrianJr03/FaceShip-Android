@@ -327,7 +327,10 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
             choices.set(part, on);
         }
     }
-    let undecided = choices.undecided();
+    let mut undecided = choices.undecided();
+    if !KITS {
+        undecided.retain(|part| !part.is_kit());
+    }
     // What a part is where nobody says: DLSS only where there is an NVIDIA card (asked once, and
     // only when DLSS is left to the default).
     let card = choices.dlss.is_none() && nvidia();
@@ -339,7 +342,7 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
         }
     }
     let mut wanted = choices.wanted(root, card);
-    if options.no_kits {
+    if options.no_kits || !KITS {
         wanted.fsr = false;
         wanted.xess = false;
         wanted.dlss = false;
@@ -532,10 +535,25 @@ fn seconds(duration: Duration) -> String {
     if s >= 120.0 { format!("{} min {:02} s", s as u64 / 60, s as u64 % 60) } else { format!("{s:.0} s") }
 }
 
+/// The upscaler kits are Windows programs: elsewhere the game is built without them, and they are
+/// neither asked about nor fetched.
+pub const KITS: bool = cfg!(windows);
+
+/// The programs' icons are Windows resources, built into each program; a Mac's programs have
+/// none.
+pub const ICONS: bool = !cfg!(target_os = "macos");
+
+/// Whether the game takes SDL 3 from a file beside its program: it does on Windows and on macOS.
+pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
+
+/// The file name SDL 3 has beside the game on this system.
+pub const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
+
 /// The number of steps (headings) a build with these choices prints: recompiling, the HD pack,
-/// the launcher and the game, the icons, both again with them, and on Windows SDL.
+/// the launcher and the game, the icons and both again with them (not on macOS), and SDL beside
+/// the game (Windows and macOS).
 pub fn step_count(wanted: &Wanted) -> usize {
-    4 + usize::from(wanted.hd) + usize::from(cfg!(windows))
+    2 + usize::from(wanted.hd) + 2 * usize::from(ICONS) + usize::from(SDL_BESIDE_GAME)
 }
 
 /// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
@@ -569,6 +587,7 @@ pub fn plan_lines(wanted: &Wanted, root: &Path, parallel: bool) -> Vec<String> {
     for part in [Part::Dlss, Part::Fsr, Part::Xess] {
         let fetched = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
         let why = match (wanted.get(part), fetched) {
+            _ if !KITS => " (a Windows program)",
             (true, true) => " (already fetched)",
             (false, true) => " (the kit already fetched stays in use)",
             _ => "",
@@ -597,7 +616,9 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
     for part in [Part::Dlss, Part::Fsr, Part::Xess] {
         let kit = sb4_kits::find(part.id());
         let there = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
-        let state = if there {
+        let state = if !KITS {
+            "no (the kits are Windows programs)".to_string()
+        } else if there {
             "yes".to_string()
         } else if kits_failed.iter().any(|id| id == part.id()) {
             format!("not fetched (it could not be): run `sb4 build --{}` to try again", part.id())
@@ -606,8 +627,8 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         };
         lines.push(format!("  {:<18} {state}", part.title()));
     }
-    if cfg!(windows) {
-        let there = root.join("game").join("target").join("release").join("SDL3.dll").is_file();
+    if SDL_BESIDE_GAME {
+        let there = root.join("game").join("target").join("release").join(SDL_FILE).is_file();
         let state = match (there, sdl_failed) {
             (true, _) => "yes",
             (false, true) => "no (it could not be fetched): run `sb4 sdl` to try again",
@@ -722,6 +743,56 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     code_built?;
     timings.add("launcher and game", t);
 
+    if ICONS {
+        icons(root, game, &mut heading, &mut timings, together, (&launcher_args, &launcher_env), (&game_dir, &game_args, &game_env))?;
+    }
+
+    // Optional: a game without SDL 3 beside it reads gamepads as it always has, so a download
+    // that fails (no network, say) leaves the build done.
+    let mut sdl_failed = false;
+    if SDL_BESIDE_GAME {
+        // (On macOS the one Homebrew has is copied, whatever its version.)
+        let version = if cfg!(windows) { sdl::VERSION } else { "3" };
+        heading(&format!("Gamepad motion, touchpad and vibration (SDL {version} beside the game)"));
+        let t = Instant::now();
+        if let Err(e) = sdl::place(&root.join("sdl"), &crate::sdl_dirs(root)) {
+            let release = root.join("game").join("target").join("release").join(SDL_FILE);
+            let kept = if release.is_file() {
+                "the game keeps the SDL library it has"
+            } else {
+                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
+            };
+            println!("note: {e}; {kept}");
+            sdl_failed = true;
+        }
+        timings.add("SDL", t);
+    }
+
+    println!("\nBuilt in {}.", seconds(started.elapsed()));
+    for (what, took) in &timings.0 {
+        println!("  {what:<34} {}", seconds(*took));
+    }
+    println!();
+    for line in summary(root, &wanted, hd_failed, &kits_failed, sdl_failed) {
+        println!("{line}");
+    }
+    println!("\nStart the launcher: target/release/sb4-launcher");
+    Ok(())
+}
+
+/// The cargo command line and environment of a program's build.
+type Cargo<'a> = (&'a [OsString], &'a [(&'static str, String)]);
+
+/// The programs' icons, and the game and the launcher built again to take them in.
+fn icons(
+    root: &Path,
+    game: &Path,
+    heading: &mut dyn FnMut(&str),
+    timings: &mut Timings,
+    together: bool,
+    (launcher_args, launcher_env): Cargo,
+    (game_dir, game_args, game_env): (&Path, &[OsString], &[(&'static str, String)]),
+) -> AnyResult<()> {
     // Each program's icon is a picture from the player's game files (its HD copy when the pack
     // is built): the ship for the launcher, the save file's icon for the game. A program whose
     // icon cannot be written is built all the same.
@@ -759,15 +830,15 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     let built: Result<(), String>;
     if together && launcher_icon {
         built = std::thread::scope(|scope| {
-            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env));
-            let built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+            let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env));
+            let built = run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env);
             relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             built
         });
     } else {
-        built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+        built = run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env);
         if launcher_icon {
-            relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", &launcher_args, &launcher_env);
+            relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env);
         }
     }
     if let Err(e) = relaunched {
@@ -775,35 +846,6 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     }
     built?;
     timings.add("with their icons", t);
-
-    // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
-    // fails (no network, say) leaves the build done.
-    let mut sdl_failed = false;
-    if cfg!(windows) {
-        heading(&format!("Gamepad motion, touchpad and vibration (SDL {} beside the game)", sdl::VERSION));
-        let t = Instant::now();
-        if let Err(e) = sdl::place(&root.join("sdl"), &crate::sdl_dirs(root)) {
-            let release = root.join("game").join("target").join("release").join("SDL3.dll");
-            let kept = if release.is_file() {
-                "the game keeps the SDL3.dll it has"
-            } else {
-                "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
-            };
-            println!("note: {e}; {kept}");
-            sdl_failed = true;
-        }
-        timings.add("SDL", t);
-    }
-
-    println!("\nBuilt in {}.", seconds(started.elapsed()));
-    for (what, took) in &timings.0 {
-        println!("  {what:<34} {}", seconds(*took));
-    }
-    println!();
-    for line in summary(root, &wanted, hd_failed, &kits_failed, sdl_failed) {
-        println!("{line}");
-    }
-    println!("\nStart the launcher: target/release/sb4-launcher");
     Ok(())
 }
 

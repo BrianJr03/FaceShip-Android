@@ -2,7 +2,7 @@
 //!
 //! The audio interface hands over a block of samples each time its DMA starts a buffer (every
 //! 17.5 ms in this game), timed by the console's clock. A dedicated thread feeds the device
-//! (WASAPI shared mode, event driven) from a queue of those samples. It keeps the queue near a
+//! (WASAPI shared mode, event driven, on Windows; CoreAudio on macOS) from a queue of those samples. It keeps the queue near a
 //! target length, resampling to the device's rate and leaning up to 0.5 % faster or slower
 //! when the queue drifts, so the two clocks never meet in a gap or a pile-up. If the queue runs
 //! dry (the game stalled) the sound fades out and resumes once the queue has refilled.
@@ -479,6 +479,11 @@ impl Output {
         }
     }
 
+    /// How many frames of the game's sound are queued, not yet taken by the device.
+    pub fn queued(&self) -> usize {
+        self.shared.queue.lock().unwrap().frames.len()
+    }
+
     /// The name of the device it plays on now: another one's when the sound has moved (the
     /// system's default changed, say).
     pub fn device(&self) -> String {
@@ -576,7 +581,10 @@ pub fn devices() -> Vec<String> {
 #[cfg(windows)]
 use crate::wasapi as backend;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::coreaudio as backend;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod backend {
     use super::{Settings, Shared};
     use std::sync::Arc;

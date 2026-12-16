@@ -474,11 +474,16 @@ impl State {
     /// Closing was asked for: while an update or an extraction runs, ask first. Returns whether
     /// to close now.
     pub fn may_quit(&mut self) -> bool {
-        if (self.updates.updating() || self.extraction.is_some()) && !self.updates.quit_confirmed {
+        if self.would_ask_to_quit() {
             self.updates.ask_quit = true;
             return false;
         }
         true
+    }
+
+    /// Whether closing now would ask first ([`State::may_quit`]), without asking.
+    pub fn would_ask_to_quit(&self) -> bool {
+        (self.updates.updating() || self.extraction.is_some()) && !self.updates.quit_confirmed
     }
 }
 

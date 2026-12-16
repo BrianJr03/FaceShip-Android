@@ -7,10 +7,10 @@
 pub mod device;
 pub mod kpad;
 pub mod motion;
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
 mod other;
 pub mod scancode;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod sdl;
 pub mod tilt;
 #[cfg(all(windows, not(test)))]
@@ -246,7 +246,7 @@ pub struct Connected {
 /// `name`, or where another connected gamepad has it, "name (2)" (or the first of "(3)", "(4)"
 /// … not taken): so that the second player's gamepad is known apart from the first player's
 /// when both are of one make (see [`Host::take_second_pad`]).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(name) {
         return name.to_string();
@@ -256,7 +256,7 @@ pub(crate) fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// The names connected gamepads are known by: made different from each other's
 /// ([`unique_name`]) as each is first seen, and kept while it stays connected.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) struct PadNames<K> {
     names: Vec<(K, String)>,
 }
@@ -267,7 +267,7 @@ impl<K> Default for PadNames<K> {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl<K: PartialEq + Copy> PadNames<K> {
     /// Forgets the gamepads that are gone.
     pub(crate) fn keep(&mut self, connected: impl Fn(K) -> bool) {
@@ -583,7 +583,7 @@ struct Host {
     /// A menu of the PC port's is open: the game is told nothing is held.
     menu_open: bool,
     last_sample: Option<Instant>,
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(any(windows, target_os = "macos"), not(test)))]
     pads: Option<Pads>,
     /// The gamepads a test plugs in, and the time it sets.
     #[cfg(test)]
@@ -619,7 +619,7 @@ impl Host {
             rumbling_second: false,
             menu_open: false,
             last_sample: None,
-            #[cfg(all(windows, not(test)))]
+            #[cfg(all(any(windows, target_os = "macos"), not(test)))]
             pads: None,
             #[cfg(test)]
             test_pads: Vec::new(),
@@ -633,7 +633,7 @@ impl Host {
     /// controls, polled far more often) sees the buttons and sticks only and leaves the motion
     /// for the game, so a shake or a turn between two of the game's reads is not used up.
     fn read_pads(&mut self, take: bool) -> Vec<Connected> {
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
         {
             let pads = self.pads.get_or_insert_with(Pads::new);
             let failed = match &pads.others {
@@ -642,10 +642,11 @@ impl Host {
             };
             if let Some(why) = failed {
                 // (Lost where the log cannot be written, which is not to end the game.)
-                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration\n"));
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: {WITHOUT_SDL}\n"));
                 pads.others = Others::Gilrs(Box::new(other::Others::new()));
             }
             let mut out = Vec::new();
+            #[cfg(windows)]
             pads.xinput.read(&mut out);
             match &mut pads.others {
                 Others::Sdl(sdl) if take => sdl.read(&mut out),
@@ -662,7 +663,7 @@ impl Host {
             }
             pads
         }
-        #[cfg(all(not(windows), not(test)))]
+        #[cfg(all(not(any(windows, target_os = "macos")), not(test)))]
         {
             let _ = take;
             Vec::new()
@@ -991,12 +992,13 @@ impl Host {
     /// Brings the gamepads' motors to [`Host::rumble_level`], and the second player's gamepad's
     /// to [`Host::second_rumble_level`].
     fn update_rumble(&mut self) {
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
         {
             let level = self.rumble_level();
             let second_level = self.second_rumble_level();
             let second = self.second.pad_name.as_ref().map(|(name, _)| (name.as_str(), second_level));
             if let Some(pads) = self.pads.as_mut() {
+                #[cfg(windows)]
                 pads.xinput.rumble(level, second.and_then(|(name, level)| xinput::slot_of(name).map(|slot| (slot, level))));
                 if let Others::Sdl(sdl) = &mut pads.others {
                     sdl.rumble(level, second);
@@ -1048,7 +1050,7 @@ impl Host {
     /// (Scripted taps stay: a scripted run never holds.)
     fn hold_changed(&mut self) {
         self.desk.clear_taps();
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = self.pads.as_ref() {
             sdl.forget_motion();
         }
@@ -1099,31 +1101,43 @@ impl Host {
     }
 }
 
-/// The gamepads that are read: XInput's, and the others through SDL if its library is there,
-/// else through gilrs (which cannot read their motion sensors, touchpads or motors).
+/// What is said when SDL is not there: what the gamepads read through gilrs lack.
 #[cfg(all(windows, not(test)))]
+const WITHOUT_SDL: &str = "PlayStation and Switch pads are read without their motion, touchpad and vibration";
+#[cfg(all(target_os = "macos", not(test)))]
+const WITHOUT_SDL: &str = "gamepads are read without their motion, touchpad and vibration";
+
+/// The gamepads that are read: on Windows XInput's, and the others (every one, on macOS)
+/// through SDL if its library is there, else through gilrs (which cannot read their motion
+/// sensors, touchpads or motors).
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
 struct Pads {
+    #[cfg(windows)]
     xinput: xinput::Gamepads,
     others: Others,
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
 enum Others {
     Sdl(sdl::Sdl),
     Gilrs(Box<other::Others>),
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
 impl Pads {
     fn new() -> Pads {
         let others = match sdl::Sdl::new() {
             Ok(sdl) => Others::Sdl(sdl),
             Err(why) => {
-                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: PlayStation and Switch pads are read without their motion, touchpad and vibration\n"));
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: {WITHOUT_SDL}\n"));
                 Others::Gilrs(Box::new(other::Others::new()))
             }
         };
-        Pads { xinput: xinput::Gamepads::new(), others }
+        Pads {
+            #[cfg(windows)]
+            xinput: xinput::Gamepads::new(),
+            others,
+        }
     }
 }
 
@@ -1252,7 +1266,7 @@ pub fn stop_rumble() {
     with_host(|h| {
         (h.rumbling, h.rumbling_second) = (false, false);
         h.update_rumble();
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
             sdl.wait_for_orders();
         }
@@ -1265,7 +1279,7 @@ pub fn stop_rumble_now() {
     if let Some(h) = host.as_mut() {
         (h.rumbling, h.rumbling_second) = (false, false);
         h.update_rumble();
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
             sdl.wait_for_orders();
         }

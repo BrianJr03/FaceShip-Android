@@ -1,6 +1,7 @@
 //! Settings shared by the launcher and the game runtime. Owned by the launcher work; see PLAN.md.
 //!
-//! The file is TOML at `%APPDATA%\sb4-recomp\settings.toml` ([`Settings::default_path`]).
+//! The file is TOML at `%APPDATA%\sb4-recomp\settings.toml` on Windows and at
+//! `~/Library/Application Support/sb4-recomp/settings.toml` on macOS ([`Settings::default_path`]).
 //! Every table and field has a default, so a missing file, a missing table or a missing field
 //! all load cleanly, and an old file keeps working when fields are added.
 //!
@@ -124,8 +125,17 @@ impl From<std::io::Error> for SettingsError {
 pub const TEXTURE_DUMP_DIR_NAME: &str = "texture-dump";
 
 impl Settings {
-    /// `%APPDATA%\sb4-recomp` (or `$XDG_CONFIG_HOME/sb4-recomp`, `~/.config/sb4-recomp` elsewhere).
+    /// The folder of the settings, and of what goes beside them (the crash reports, the saves'
+    /// backups, the texture dump): `%APPDATA%\sb4-recomp` on Windows,
+    /// `~/Library/Application Support/sb4-recomp` on macOS, and elsewhere
+    /// `$XDG_CONFIG_HOME/sb4-recomp` or `~/.config/sb4-recomp`.
     pub fn default_dir() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        let base = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+            .unwrap_or_else(|| PathBuf::from("."));
+        #[cfg(not(target_os = "macos"))]
         let base = std::env::var_os("APPDATA")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -143,7 +153,7 @@ impl Settings {
         base.join(APP_DIR_NAME)
     }
 
-    /// `%APPDATA%\sb4-recomp\settings.toml`.
+    /// The settings file: `settings.toml` in [`Settings::default_dir`].
     pub fn default_path() -> PathBuf {
         Self::default_dir().join(SETTINGS_FILE_NAME)
     }
@@ -2720,6 +2730,9 @@ mod tests {
         on_disk.apply_changes(&before, &after).unwrap();
         assert_eq!(on_disk.graphics.texture_pack_folder, None);
         // The dump folder is beside the settings file, wherever that is.
+        let folder = std::env::temp_dir().join("sb4-recomp-dump-beside");
+        assert_eq!(Settings::texture_dump_dir(&folder.join("settings.toml")), folder.join("texture-dump"));
+        #[cfg(windows)]
         assert_eq!(Settings::texture_dump_dir(Path::new(r"C:\Users\me\AppData\Roaming\sb4-recomp\settings.toml")), PathBuf::from(r"C:\Users\me\AppData\Roaming\sb4-recomp\texture-dump"));
     }
 

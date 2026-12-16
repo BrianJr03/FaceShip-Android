@@ -3,15 +3,13 @@ name = "sb4-hd-pack"
 edition = "2024"
 version = "0.1.0"
 license = "GPL-3.0-or-later"
-description = "Builds the HD texture pack: upscales the game's own textures on the GPU (Vulkan) and stores them for the game and launcher"
+description = "Builds the HD texture pack: upscales the game's own textures on the GPU (Vulkan, or Metal on macOS) and stores them for the game and launcher"
 
 # A workspace of its own, like `game/`: the upscaler pulls in Burn and a newer wgpu than the
 # launcher's, which the main workspace does not need to build or test.
 [workspace]
 
 [dependencies]
-# Inference on the GPU through Vulkan (SPIR-V) only.
-burn = { version = "=0.22.1", default-features = false, features = ["std", "vulkan", "fusion", "autotune"] }
 # Model weights: PyTorch checkpoints (read without running any pickled code) and safetensors.
 pytorch-reader = "=0.22.1"
 safetensors = "0.8"
@@ -25,6 +23,13 @@ sb4-kits = { path = "../../crates/kits" }
 sb4-assets = { path = "../../crates/assets" }
 sb4-gx = { path = "../../crates/gx" }
 sb4-hd = { path = "../../crates/hd" }
+
+# Inference on the GPU: through Vulkan (SPIR-V) on Windows, through Metal on macOS.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "vulkan", "fusion", "autotune"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "metal", "fusion", "autotune"] }
 
 [profile.release]
 debug = 1

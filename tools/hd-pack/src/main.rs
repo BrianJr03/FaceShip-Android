@@ -100,8 +100,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn vulkan() -> Device {
+/// The GPU the networks run on: the default Vulkan device, or Metal's on macOS.
+#[cfg(not(target_os = "macos"))]
+fn gpu() -> Device {
     Device::vulkan(DeviceKind::DefaultDevice)
+}
+
+#[cfg(target_os = "macos")]
+fn gpu() -> Device {
+    Device::metal(DeviceKind::DefaultDevice)
 }
 
 fn load_net(path: &str, device: &Device) -> Result<nets::Net, String> {
@@ -115,7 +122,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let arg = |i: usize| args.get(i).map(String::as_str).ok_or_else(|| USAGE.to_string());
     match args.first().map(String::as_str) {
         Some("raw") => {
-            let device = vulkan();
+            let device = gpu();
             let net = load_net(arg(1)?, &device)?;
             let bytes = std::fs::read(arg(2)?).map_err(|e| e.to_string())?;
             let h: usize = arg(3)?.parse().map_err(|_| "bad height")?;
@@ -177,7 +184,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("bench") => {
-            let device = vulkan();
+            let device = gpu();
             let net = load_net(arg(1)?, &device)?;
             let size: usize = args.get(2).map(|s| s.parse()).transpose().map_err(|_| "bad size")?.unwrap_or(128);
             let values: Vec<f32> = (0..3 * size * size).map(|i| ((i * 7919) % 255) as f32 / 255.0).collect();
@@ -231,7 +238,7 @@ fn compare(args: &[String]) -> Result<(), String> {
             None => eprintln!("not found: {file}|{name}"),
         }
     }
-    let device = vulkan();
+    let device = gpu();
     let alpha_net = alpha.map(|path| load_net(path, &device)).transpose()?;
     let originals: Vec<upscale::Rgba> = picked.iter().map(|f| upscale::decode_level(&f.texture, 0)).collect();
     let mut columns: Vec<Vec<upscale::Rgba>> = vec![originals
@@ -434,7 +441,7 @@ fn try_command(args: &[String]) -> Result<(), String> {
         None => found.iter().collect(),
     };
     eprintln!("{} textures, {} ways", picked.len(), variants.len());
-    trial::run(&picked, &variants, pack.as_deref().map(Path::new), Path::new(&models_dir), Path::new(&out), rows, &vulkan())
+    trial::run(&picked, &variants, pack.as_deref().map(Path::new), Path::new(&models_dir), Path::new(&out), rows, &gpu())
 }
 
 /// `find`: which of the game's files hold the bytes of each of `needles` (files of raw bytes),
@@ -565,7 +572,7 @@ fn build(args: &[String]) -> Result<(), String> {
         }
     }
     let loading = Instant::now();
-    let device = vulkan();
+    let device = gpu();
     let load = |m: &models::Model| -> Result<nets::Net, String> {
         let weights = models::ensure(m, Path::new(&models_dir))?;
         let started = Instant::now();

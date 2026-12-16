@@ -398,7 +398,7 @@ mod tests {
         set_mode(OFF);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_sampler_sees_a_busy_thread_and_the_memory() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());

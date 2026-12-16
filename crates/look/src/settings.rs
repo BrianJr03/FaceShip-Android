@@ -44,6 +44,14 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 6] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game, Tab::Vr];
 
+    /// The pages this computer offers: all of them, but on macOS (which has no VR) not the VR
+    /// page. A program that lists the pages for the player lists these.
+    pub const OFFERED: &'static [Tab] = if cfg!(target_os = "macos") {
+        &[Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game]
+    } else {
+        &Tab::ALL
+    };
+
     pub fn label(self) -> &'static str {
         match self {
             Tab::Display => "Display",
@@ -827,11 +835,17 @@ impl Pages<'_> {
         let top = rows.y;
 
         rows.heading(ui, cx, "Window");
-        let modes = WindowMode::ALL;
+        // macOS has no exclusive fullscreen (it switches the display's mode): it offers the
+        // window and the borderless one, and a Fullscreen kept from another computer is shown
+        // as the borderless one, which is what it plays as.
+        let modes: &[WindowMode] =
+            if cfg!(target_os = "macos") { &[WindowMode::Windowed, WindowMode::Borderless] } else { &WindowMode::ALL };
         let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
-        let current = modes
-            .iter()
-            .position(|m| *m == self.settings.display.window_mode);
+        let shown = match self.settings.display.window_mode {
+            WindowMode::Fullscreen if cfg!(target_os = "macos") => WindowMode::Borderless,
+            mode => mode,
+        };
+        let current = modes.iter().position(|m| *m == shown);
         if let Some(i) =
             page::choice_row(ui, cx, rows, "Window mode", "window_mode", &labels, current, true)
         {
@@ -926,36 +940,39 @@ impl Pages<'_> {
                 (display.width, display.height) = (w.round() as u32, h.round() as u32);
             }
 
-            let rates =
-                monitor.refresh_rates(self.settings.display.width, self.settings.display.height);
-            let control = rows.labeled(ui, cx, "Refresh rate", true);
-            let keys = rows.keys();
-            let rate = self.settings.display.refresh_rate;
-            let rate_name = |hz: u32| {
-                if hz == 0 {
-                    "Automatic".to_string()
+            // The refresh rate is for exclusive fullscreen, which macOS has not.
+            if !cfg!(target_os = "macos") {
+                let rates =
+                    monitor.refresh_rates(self.settings.display.width, self.settings.display.height);
+                let control = rows.labeled(ui, cx, "Refresh rate", true);
+                let keys = rows.keys();
+                let rate = self.settings.display.refresh_rate;
+                let rate_name = |hz: u32| {
+                    if hz == 0 {
+                        "Automatic".to_string()
+                    } else {
+                        format!("{hz} Hz")
+                    }
+                };
+                let mut items = vec![rate_name(0)];
+                items.extend(rates.iter().map(|hz| rate_name(*hz)));
+                let selected = if rate == 0 {
+                    Some(0)
                 } else {
-                    format!("{hz} Hz")
+                    rates.iter().position(|hz| *hz == rate).map(|i| i + 1)
+                };
+                if let Some(i) = self.dropdown(
+                    ui,
+                    cx,
+                    control,
+                    Id::new("refresh"),
+                    &rate_name(rate),
+                    items,
+                    selected,
+                    keys,
+                ) {
+                    self.settings.display.refresh_rate = if i == 0 { 0 } else { rates[i - 1] };
                 }
-            };
-            let mut items = vec![rate_name(0)];
-            items.extend(rates.iter().map(|hz| rate_name(*hz)));
-            let selected = if rate == 0 {
-                Some(0)
-            } else {
-                rates.iter().position(|hz| *hz == rate).map(|i| i + 1)
-            };
-            if let Some(i) = self.dropdown(
-                ui,
-                cx,
-                control,
-                Id::new("refresh"),
-                &rate_name(rate),
-                items,
-                selected,
-                keys,
-            ) {
-                self.settings.display.refresh_rate = if i == 0 { 0 } else { rates[i - 1] };
             }
         }
 
@@ -1078,6 +1095,12 @@ impl Pages<'_> {
         let s = cx.s;
         rows.space(4.0);
         rows.heading(ui, cx, "HDR");
+        if cfg!(target_os = "macos") {
+            // HDR is off on macOS: the game draws in SDR whatever is set, so nothing is offered.
+            rows.note(ui, cx, crate::hdr::why_not(None).unwrap_or_default(), color::FAINT);
+            self.color_depth_rows(ui, cx, rows, host, true);
+            return;
+        }
         let screen = hdr_screen(host.screen, &self.settings.display, host.monitors);
         let display = &mut self.settings.display;
         page::switch_row(ui, cx, rows, "HDR", "hdr", &mut display.hdr);
@@ -1131,10 +1154,17 @@ impl Pages<'_> {
             rows.note(ui, cx, "The game is not showing HDR now: the test pictures show their true brightness once it does.", color::FAINT);
         }
 
+        self.color_depth_rows(ui, cx, rows, host, !on);
+    }
+
+    /// The Display page's colour depth row, which is for the picture without HDR: `enabled`
+    /// while that is what is shown.
+    fn color_depth_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host, enabled: bool) {
+        let display = &mut self.settings.display;
         let depths = ColorDepth::ALL;
         let labels: Vec<&str> = depths.iter().map(|d| d.label()).collect();
         let current = depths.iter().position(|d| *d == display.color_depth);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Colour without HDR", "color_depth", &labels, current, !on) {
+        if let Some(i) = page::choice_row(ui, cx, rows, "Colour without HDR", "color_depth", &labels, current, enabled) {
             display.color_depth = depths[i];
         }
         let depth = display.color_depth;

@@ -7,7 +7,7 @@
 //! does; there Up and Down move between rows, and Left and Right change a setting's value.
 
 use crate::gamefiles::Check;
-use crate::state::{Focus, PathTarget, Screen, State, Tab};
+use crate::state::{Focus, PathTarget, Screen, State};
 use crate::ui::theme::{Face, Ink};
 use crate::ui::widgets::{self, Kind, MENU_TEXT, MenuItem, ROW, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
@@ -597,6 +597,7 @@ impl State {
         let choose_pack = std::cell::Cell::new(false);
         let pack_files = self.texture_pack_count();
         let dump_folder = self.texture_dump.clone();
+        let kits = self.kits.as_deref().filter(|_| !cfg!(target_os = "macos"));
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
@@ -612,16 +613,16 @@ impl State {
             screen: None,
             gpus: &self.gpus,
             // Reflex is NVIDIA's: offered where one of its cards is there (the game uses it if
-            // the card it draws with has it). An upscaler where `sb4 build` fetched its kit.
+            // the card it draws with has it). An upscaler where `sb4 build` fetched its kit; the
+            // kits are Windows programs, so a Mac offers none of them.
             kits: settings::Kits {
                 reflex: self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
-                xess: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
+                fsr: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
+                xess: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
                 // DLSS runs on NVIDIA's RTX cards only.
-                dlss: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss"))
-                    && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
-                dlss_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
+                dlss: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+                fsr_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
+                dlss_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
                 // Path tracing, where a card traces rays (the game checks the one it draws with).
                 ray_tracing: self.ray_tracing,
@@ -634,7 +635,7 @@ impl State {
             l,
             nav,
             settings::Screen {
-                tabs: &Tab::ALL,
+                tabs: crate::state::settings_tabs(),
                 in_game: false,
                 tab: &mut self.tab,
                 cursor: &mut self.cursors[cursor],

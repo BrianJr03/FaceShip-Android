@@ -15,3 +15,6 @@ sb4-input = { path = "../../crates/input" }
 sb4-look = { path = "../../crates/look" }
 sb4-settings = { path = "../../crates/settings" }
 sb4-audio = { path = "../../crates/audio" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

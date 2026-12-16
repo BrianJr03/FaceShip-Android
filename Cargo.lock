@@ -2349,6 +2349,7 @@ checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
  "bitflags 2.13.2",
  "dispatch2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-io-surface",
@@ -3087,6 +3088,7 @@ version = "0.1.0"
 name = "sb4-audio"
 version = "0.1.0"
 dependencies = [
+ "cpal",
  "sb4-runtime",
 ]
 
@@ -3134,6 +3136,9 @@ dependencies = [
 name = "sb4-hw"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "sb4-audio",
  "sb4-disc",
  "sb4-gx",
@@ -3148,6 +3153,7 @@ name = "sb4-input"
 version = "0.1.0"
 dependencies = [
  "gilrs",
+ "libloading",
  "sb4-settings",
  "windows-sys 0.61.2",
 ]
@@ -3177,6 +3183,10 @@ dependencies = [
  "cpal",
  "eframe",
  "gilrs",
+ "libc",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "png 0.17.16",
  "raw-window-handle",
  "rfd",
@@ -3197,6 +3207,11 @@ name = "sb4-look"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "png 0.17.16",
  "sb4-disc",
  "sb4-formats",
@@ -3212,6 +3227,7 @@ dependencies = [
 name = "sb4-perf"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "windows-sys 0.61.2",
 ]
 
@@ -3234,6 +3250,11 @@ dependencies = [
  "ash",
  "bytemuck",
  "egui",
+ "libc",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+ "objc2-quartz-core",
  "png 0.17.16",
  "sb4-formats",
  "sb4-gx",
@@ -3246,11 +3267,15 @@ dependencies = [
  "sb4-settings",
  "sb4-xr",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
 name = "sb4-runtime"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "sb4-settings"

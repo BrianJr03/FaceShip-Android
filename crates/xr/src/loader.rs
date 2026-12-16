@@ -23,6 +23,10 @@ unsafe impl Send for Runtime {}
 
 /// Loads the runtime, or says why it cannot.
 pub(crate) fn load() -> Result<Runtime, String> {
+    // No OpenXR runtime exists for macOS, whatever `XR_RUNTIME_JSON` names.
+    if cfg!(target_os = "macos") {
+        return Err("VR is not available on macOS".into());
+    }
     let manifest = manifest_path()?;
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("read the VR runtime's manifest {}: {e}", manifest.display()))?;
     let library = json_string(&text, "library_path").ok_or_else(|| format!("the VR runtime's manifest {} names no library", manifest.display()))?;
@@ -167,9 +171,14 @@ fn open(library: &Path, name: String) -> Result<Runtime, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn open(_library: &Path, _name: String) -> Result<Runtime, String> {
     Err("VR is for Windows only".into())
+}
+
+#[cfg(target_os = "macos")]
+fn open(_library: &Path, _name: String) -> Result<Runtime, String> {
+    Err("VR is not available on macOS".into())
 }
 
 #[cfg(test)]
@@ -193,11 +202,27 @@ mod tests {
         assert_eq!(json_string(r#"{"a": "name", "name": "B\u00e9"}"#, "name").as_deref(), Some("Bé"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn finds_the_library_beside_its_manifest() {
         let manifest = Path::new("C:\\Steam\\SteamVR\\steamxr_win64.json");
         assert_eq!(library_location(manifest, "bin\\vrclient_x64.dll"), Path::new("C:\\Steam\\SteamVR\\bin\\vrclient_x64.dll"));
         assert_eq!(library_location(manifest, "runtime.dll"), Path::new("runtime.dll"));
         assert_eq!(library_location(manifest, "D:\\xr\\runtime.dll"), Path::new("D:\\xr\\runtime.dll"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_the_library_beside_its_manifest() {
+        let manifest = Path::new("/opt/xr/runtime.json");
+        assert_eq!(library_location(manifest, "lib/libruntime.so"), Path::new("/opt/xr/lib/libruntime.so"));
+        assert_eq!(library_location(manifest, "libruntime.so"), Path::new("libruntime.so"));
+        assert_eq!(library_location(manifest, "/usr/lib/libruntime.so"), Path::new("/usr/lib/libruntime.so"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn there_is_no_vr_on_macos() {
+        assert_eq!(load().err().as_deref(), Some("VR is not available on macOS"));
     }
 }

@@ -236,6 +236,7 @@ impl Room {
     }
 
     /// Shows `theme` from now on (once it has been read; the room before stays until then).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn set_theme(&mut self, theme: VrTheme) {
         if theme != self.wanted {
             self.wanted = theme;

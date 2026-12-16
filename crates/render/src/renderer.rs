@@ -1085,6 +1085,8 @@ struct Builder {
     /// The render target's colour format, and whether it is an HDR one.
     color_format: vk::Format,
     hdr: bool,
+    /// The GPU has logic operations; without them a pipeline always writes the colour as it is.
+    logic_op: bool,
 }
 
 impl Builder {
@@ -1243,7 +1245,7 @@ impl Builder {
         let logic = b >> 12 & 0xF;
         let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(attachments);
         // (Not in the pass that writes motion alone: a logic operation turns off all blending.)
-        if !blend_on && logic_on && logic != 3 && key.motion != MOTION_PASS && !key.cover {
+        if !blend_on && logic_on && logic != 3 && self.logic_op && key.motion != MOTION_PASS && !key.cover {
             blend = blend.logic_op_enable(true).logic_op(vk::LogicOp::from_raw(logic as i32));
         }
         let dynamic_states = [
@@ -1304,6 +1306,7 @@ enum Pass {
     Game,
     /// VR: the theater room for one eye, its picture copied into the headset image `image`;
     /// and the last game picture into `screen`, the headset's image of the screen, if given.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Eye { image: vk::Image, screen: Option<vk::Image> },
     /// Development aid: the theater room for one eye without a headset, written out as a
     /// picture beside the frame dumps.
@@ -2226,6 +2229,16 @@ const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
     (0x819, false, Topology::Triangles, false, false),
 ];
 
+/// A blend-mode register with its logic operation taken out, for a GPU that has none: the draw
+/// writes its colour as it is, as a copy does.
+fn without_logic_op(b: u32) -> u32 {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    if b & 1 == 0 && b >> 1 & 1 != 0 && b >> 12 & 0xF != 3 {
+        TOLD.call_once(|| eprintln!("[render] this GPU has no logic operations: draws that use one are drawn as plain copies"));
+    }
+    b & !(1 << 1 | 0xF << 12)
+}
+
 /// What of a blend-mode register and the framebuffer having alpha makes a difference to a pipeline
 /// (see `Builder::build`): draws that differ in nothing else share theirs.
 fn blend_kind(b: u32, has_alpha: bool) -> (u32, bool) {
@@ -2335,8 +2348,7 @@ fn dump_only(number: u64) -> bool {
 
 impl Renderer {
     pub fn new(
-        hwnd: isize,
-        hinstance: isize,
+        window: crate::gpu::NativeWindow,
         size: (u32, u32),
         validation: bool,
         settings: Settings,
@@ -2368,7 +2380,7 @@ impl Renderer {
             _ => None,
         };
         sb4_perf::milestone("upscaler kit loaded");
-        let gpu = Gpu::new(hwnd, hinstance, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
+        let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         sb4_perf::milestone("Vulkan device made");
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
         // FSR's upscaler takes over a second to make, as long as the rest of the renderer and the
@@ -2603,7 +2615,7 @@ impl Renderer {
             Ok("generic") => SpecMode::Generic,
             _ => SpecMode::Background,
         };
-        let builder = Arc::new(Builder { device: d.clone(), layout, shader, samples, color_format: color.format(), hdr: color == Color::Hdr });
+        let builder = Arc::new(Builder { device: d.clone(), layout, shader, samples, color_format: color.format(), hdr: color == Color::Hdr, logic_op: gpu.logic_op });
         let compilers = match spec {
             SpecMode::Generic => 0,
             SpecMode::Background | SpecMode::Wait => Pool::threads(),
@@ -3707,6 +3719,7 @@ impl Renderer {
     }
 
     /// The player's own texture pack, when one is used.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn texture_pack(&self) -> Option<Arc<sb4_hd::community::Pack>> {
         self.settings.texture_pack.clone()
     }
@@ -3769,7 +3782,7 @@ impl Renderer {
             .mag_filter(filter(mag))
             .min_filter(filter(min))
             .mipmap_mode(if mip_linear { vk::SamplerMipmapMode::LINEAR } else { vk::SamplerMipmapMode::NEAREST })
-            .mip_lod_bias((bias + upscale_bias).clamp(-max_bias, max_bias))
+            .mip_lod_bias(if self.gpu.sampler_lod_bias { (bias + upscale_bias).clamp(-max_bias, max_bias) } else { 0.0 })
             .min_lod(min_lod)
             .max_lod(max_lod)
             .anisotropy_enable(anisotropic)
@@ -4285,6 +4298,27 @@ impl Renderer {
     /// Whether DLSS Ray Reconstruction denoises the light traced.
     fn reconstructs(&self) -> bool {
         self.settings.path_tracing.ray_reconstruction && self.tracing_wanted() && self.upscale.as_ref().is_some_and(Upscale::denoises)
+    }
+
+    /// What the Vulkan setup came to, one thing a line, for the macOS GPU probe.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn probe_report(&self) -> Vec<String> {
+        let yes = |on: bool| if on { "yes" } else { "no" };
+        let (format, mode, extent) = match &self.swapchain {
+            Some(sc) => (format!("{:?} ({:?})", sc.format, sc.signal), format!("{:?}", sc.mode), format!("{}x{}", sc.extent.width, sc.extent.height)),
+            None => ("none".into(), "none".into(), "none".into()),
+        };
+        vec![
+            format!("device: {}", self.gpu.device_name),
+            format!("present mode: {mode}"),
+            format!("format: {format}"),
+            format!("swapchain: {extent}"),
+            format!("logic operations: {}", yes(self.gpu.logic_op)),
+            format!("sampler LOD bias: {}", yes(self.gpu.sampler_lod_bias)),
+            format!("BC textures: {}", yes(self.gpu.bc7)),
+            format!("ray tracing: {}", yes(self.has_ray_tracing())),
+            format!("present wait: {}", yes(self.gpu.present_wait.is_some())),
+        ]
     }
 
     /// Whether the graphics card traces rays, so the game's scenes can be path traced.
@@ -5568,6 +5602,7 @@ impl Renderer {
     /// picture into `out`, a headset image the size given to [`Self::set_eyes`].
     /// With `screen`, the headset's image of the screen, the last game picture is copied into
     /// that too (its size is [`Self::screen_size`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn render_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, screen: Option<vk::Image>) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
@@ -5672,11 +5707,13 @@ impl Renderer {
     }
 
     /// VR: keeps the game's pictures shown for the headset's screen too, or stops.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn set_vr_screen(&mut self, on: bool) {
         self.vr_screen = on;
     }
 
     /// VR: the size of the game picture kept for the headset's screen, once there is one.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn screen_size(&self) -> Option<(u32, u32)> {
         self.screen.as_ref().map(|s| (s.extent.width, s.extent.height))
     }
@@ -5719,6 +5756,7 @@ impl Renderer {
 
     /// VR: makes the game's render target for a picture `width`×`height` pixels instead of the
     /// window's, or with `None` for the window's again. Takes effect at the next frame.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn set_picture_size(&mut self, size: Option<(u32, u32)>) {
         if self.picture_size != size {
             self.picture_size = size;
@@ -5856,6 +5894,7 @@ impl Renderer {
     }
 
     /// What an OpenXR session is made with: the Vulkan instance, GPU, device and queue family.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn vulkan_handles(&self) -> (vk::Instance, vk::PhysicalDevice, vk::Device, u32) {
         (self.gpu.instance.handle(), self.gpu.physical, self.gpu.device.handle(), self.gpu.queue_family)
     }
@@ -7313,8 +7352,9 @@ impl Renderer {
         let perspective = xf(0x26) == Some(0);
         // What it writes of motion, with an upscaler.
         let of_picture = draw.textures.iter().any(|t| t.id & COPY_ID != 0);
-        let motion_mode = if self.motion_on { motion_mode(s.blend, perspective, of_picture) } else { 0 };
-        let (blend, has_alpha) = blend_kind(s.blend, s.has_alpha);
+        let word = if self.gpu.logic_op { s.blend } else { without_logic_op(s.blend) };
+        let motion_mode = if self.motion_on { motion_mode(word, perspective, of_picture) } else { 0 };
+        let (blend, has_alpha) = blend_kind(word, s.has_alpha);
         let key = PipelineKey {
             blend,
             has_alpha,

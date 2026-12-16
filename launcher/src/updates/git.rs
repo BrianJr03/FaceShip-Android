@@ -27,17 +27,26 @@ pub enum UpdateError {
     Other(String),
 }
 
+/// What the player calls the machine this runs on, in the launcher's messages.
+pub fn this_computer() -> &'static str {
+    if cfg!(target_os = "macos") { "Mac" } else { "PC" }
+}
+
 impl UpdateError {
     /// What to tell the player.
     pub fn plain(&self) -> String {
         match self {
-            Self::GitMissing => "Git is not installed on this PC, so the launcher cannot ask GitHub for updates. Install Git for Windows, then check again.".into(),
+            Self::GitMissing => format!(
+                "Git is not installed on this {}, so the launcher cannot ask GitHub for updates. Install {}, then check again.",
+                this_computer(),
+                if cfg!(target_os = "macos") { "Git (Xcode's command line tools, or Homebrew's git)" } else { "Git for Windows" }
+            ),
             Self::NoNetwork => "Could not reach GitHub. Check the internet connection, then check again.".into(),
             Self::NotSignedIn => "GitHub did not let git in. Sign in to GitHub in git, then check again.".into(),
             Self::TimedOut => "GitHub took too long to answer. Try again in a moment.".into(),
             Self::NotCheckout => "This copy of the launcher is not inside a checkout of the project, so it cannot update itself.".into(),
             Self::NoOrigin => "This copy of the project has no GitHub address, so it cannot update itself.".into(),
-            Self::CargoMissing => "Rust was not found on this PC, so the update cannot be built. Install it from rustup.rs, then try again.".into(),
+            Self::CargoMissing => format!("Rust was not found on this {}, so the update cannot be built. Install it from rustup.rs, then try again.", this_computer()),
             Self::Refused(why) => why.clone(),
             Self::Build { step, last } => {
                 if last.is_empty() {
@@ -124,7 +133,16 @@ pub fn find_program(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
     on_path.iter().chain(extra).map(|dir| dir.join(&file)).find(|p| p.is_file())
 }
 
+/// Where git is, when it is not on the PATH: where its installer puts it. On macOS that is
+/// Homebrew's folders (for either kind of Mac), then the system's own, which a program started
+/// from the Finder has on its PATH but a build may not.
+#[cfg(target_os = "macos")]
+fn git_places() -> Vec<PathBuf> {
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from).into()
+}
+
 /// Where git is, when it is not on the PATH: where its installer puts it.
+#[cfg(not(target_os = "macos"))]
 fn git_places() -> Vec<PathBuf> {
     ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"]
         .iter()
@@ -139,11 +157,17 @@ fn git_places() -> Vec<PathBuf> {
 /// Cargo's own folder, where its installer puts the programs, for a launcher started from a place
 /// that has no `cargo` on its PATH.
 pub fn cargo_places() -> Vec<PathBuf> {
-    std::env::var_os("CARGO_HOME")
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut places: Vec<PathBuf> = std::env::var_os("CARGO_HOME")
         .map(|h| PathBuf::from(h).join("bin"))
         .into_iter()
         .chain(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".cargo").join("bin")))
-        .collect()
+        .collect();
+    // Homebrew's rustup and rust put theirs here; a program started from the Finder does not
+    // have these folders on its PATH.
+    #[cfg(target_os = "macos")]
+    places.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    places
 }
 
 /// The result of a git command.
@@ -256,7 +280,7 @@ impl Git {
             _ => UpdateError::Other(format!("Could not start git: {e}")),
         })?;
         if output.err.ends_with("sb4-timeout") {
-            let local = UpdateError::Other("Git took too long on this PC. Try again in a moment.".into());
+            let local = UpdateError::Other(format!("Git took too long on this {}. Try again in a moment.", this_computer()));
             return Err(if network { UpdateError::TimedOut } else { local });
         }
         Ok(output)

@@ -1,11 +1,11 @@
 //! Gamepads through SDL 3, for what XInput and the plain gamepad list cannot give: a
 //! PlayStation or Switch pad's motion sensors and touchpad, and their rumble.
 //!
-//! SDL is not linked: `SDL3.dll` is loaded when the program starts reading gamepads, if one
-//! lies beside the program, and its functions are called through the declarations below (SDL
-//! 3.2's, from its own headers; `bool` is C's, one byte). Without the file, or with one that
-//! is too old or lacks a function, there is no SDL and the gamepads XInput does not serve are
-//! read as before (`other.rs`).
+//! SDL is not linked: its library (`SDL3.dll` on Windows, `libSDL3.dylib` on macOS) is loaded
+//! when the program starts reading gamepads, if one lies where [`Api::load`] looks, and its
+//! functions are called through the declarations below (SDL 3.2's, from its own headers;
+//! `bool` is C's, one byte). Without the file, or with one that is too old or lacks a
+//! function, there is no SDL and the gamepads are read as before (`other.rs`).
 //!
 //! SDL runs on a thread of its own, which reads the gamepads every few milliseconds: SDL
 //! watches for gamepads coming and going through a window of that thread, which only that
@@ -13,8 +13,16 @@
 //! the window's. Reading this often also catches every turn of a pad between two of the
 //! game's reads, and the thread keeps the motors' orders fresh.
 //!
-//! XInput's own gamepads stay XInput's (`xinput.rs`): SDL lists them too, as Xbox pads, and
-//! those are left out here so that none is read twice.
+//! On Windows, XInput's own gamepads stay XInput's (`xinput.rs`): SDL lists them too, as Xbox
+//! pads, and those are left out here so that none is read twice. macOS has no XInput, so SDL
+//! serves every gamepad there.
+//!
+//! On macOS SDL is started for gamepads alone (never video, which would want the main
+//! thread) and is read from the one thread that started it: its IOKit and HID drivers
+//! listen for gamepads coming and going on the run loop of the thread that initialised them.
+//! A Bluetooth pad is read through HID, which the system may keep from the game until the
+//! player allows it under Privacy & Security, Input Monitoring: then the pad is paired but
+//! SDL lists no gamepad, and the game plays on the keyboard and mouse.
 
 use std::io::Write as _;
 use crate::{Connected, Motion, Pad};
@@ -22,7 +30,22 @@ use sb4_settings::{PadAxis, PadButton, PadKind};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryW};
+
+/// The file SDL is loaded from, as the player knows it: named in what is said when it is
+/// missing.
+#[cfg(windows)]
+const LIBRARY: &str = "SDL3.dll";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "libSDL3.dylib";
+
+/// The loaded library. Windows keeps it for as long as the program runs; on macOS it is held
+/// by [`Api`], so that it stays loaded as long as the function pointers taken from it.
+#[cfg(windows)]
+type Module = windows_sys::Win32::Foundation::HMODULE;
+#[cfg(target_os = "macos")]
+type Module = libloading::Library;
 
 /// SDL's `SDL_Gamepad`, only ever held by pointer.
 #[repr(C)]
@@ -97,10 +120,14 @@ const AXES: [(PadAxis, c_int, bool); 6] = [
 
 /// The functions of SDL that are used, as its headers declare them.
 struct Api {
+    /// The library the functions below are in, kept loaded while they are used.
+    #[cfg(target_os = "macos")]
+    _library: Module,
     /// As `SDL_GetVersion` packs it.
     version: c_int,
     set_hint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
     init: unsafe extern "C" fn(u32) -> bool,
+    quit: unsafe extern "C" fn(),
     get_error: unsafe extern "C" fn() -> *const c_char,
     free: unsafe extern "C" fn(*mut c_void),
     set_gamepad_events_enabled: unsafe extern "C" fn(bool),
@@ -125,6 +152,7 @@ struct Api {
 }
 
 /// The file `name` beside the running program, as a wide string for the system.
+#[cfg(windows)]
 fn beside_the_program(name: &str) -> Option<Vec<u16>> {
     let mut path = [0u16; 1024];
     let length = unsafe { GetModuleFileNameW(std::ptr::null_mut(), path.as_mut_ptr(), path.len() as u32) } as usize;
@@ -132,34 +160,84 @@ fn beside_the_program(name: &str) -> Option<Vec<u16>> {
     Some(path[..=folder].iter().copied().chain(name.encode_utf16()).chain(Some(0)).collect())
 }
 
+/// Loads `SDL3.dll` from beside the program (nowhere else: a file of that name found on the
+/// search path could be anybody's).
+#[cfg(windows)]
+fn open_library() -> Result<Module, String> {
+    let path = beside_the_program(LIBRARY).ok_or("the program's own folder is unknown")?;
+    let module = unsafe { LoadLibraryW(path.as_ptr()) };
+    if module.is_null() {
+        return Err(format!("no {LIBRARY} beside the program"));
+    }
+    Ok(module)
+}
+
+/// The function `name` (ending in a NUL) of the library, if it has one.
+#[cfg(windows)]
+fn symbol(module: &Module, name: &str) -> Option<*const c_void> {
+    unsafe { GetProcAddress(*module, name.as_ptr()) }.map(|found| found as *const c_void)
+}
+
+/// The places `libSDL3.dylib` is looked for, the first that has the file winning: the
+/// `SB4_SDL3_PATH` the player names (alone, when it is set), else beside the program, in the
+/// `Frameworks` folder of an application bundle around it, then Homebrew's two folders.
+#[cfg(target_os = "macos")]
+fn library_places() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(named) = std::env::var_os("SB4_SDL3_PATH").filter(|named| !named.is_empty()) {
+        return vec![PathBuf::from(named)];
+    }
+    let mut places = Vec::new();
+    if let Some(folder) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|folder| folder.to_path_buf())) {
+        places.push(folder.join(LIBRARY));
+        places.push(folder.join("../Frameworks").join(LIBRARY));
+    }
+    places.push(PathBuf::from("/opt/homebrew/lib").join(LIBRARY));
+    places.push(PathBuf::from("/usr/local/lib").join(LIBRARY));
+    places
+}
+
+/// Loads `libSDL3.dylib` from the first of [`library_places`] that has it.
+#[cfg(target_os = "macos")]
+fn open_library() -> Result<Module, String> {
+    let places = library_places();
+    let Some(place) = places.iter().find(|place| place.exists()) else {
+        return Err(format!("no {LIBRARY} beside the program, in ../Frameworks, in /opt/homebrew/lib or in /usr/local/lib (SB4_SDL3_PATH names another)"));
+    };
+    // Loading runs the library's own initialisers, which SDL's are harmless.
+    unsafe { libloading::Library::new(place) }.map_err(|e| format!("{} would not load: {e}", place.display()))
+}
+
+/// The function `name` (ending in a NUL) of the library, if it has one.
+#[cfg(target_os = "macos")]
+fn symbol(module: &Module, name: &str) -> Option<*const c_void> {
+    let found = unsafe { module.get::<*const c_void>(name.as_bytes()) }.ok()?;
+    Some(*found)
+}
+
 impl Api {
-    /// Loads `SDL3.dll` from beside the program (nowhere else: a file of that name found on
-    /// the search path could be anybody's) and looks up every function.
+    /// Loads SDL's library (see [`open_library`]) and looks up every function.
     // Each function's type is its field's.
     #[allow(clippy::missing_transmute_annotations)]
     fn load() -> Result<Api, String> {
-        let path = beside_the_program("SDL3.dll").ok_or("the program's own folder is unknown")?;
-        let module = unsafe { LoadLibraryW(path.as_ptr()) };
-        if module.is_null() {
-            return Err("no SDL3.dll beside the program".into());
-        }
+        let module = open_library()?;
         // Each is a plain function pointer of the type the field declares.
         macro_rules! function {
             ($name:literal) => {{
-                let found = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) };
-                let found = found.ok_or(concat!("SDL3.dll has no ", $name))?;
-                unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(found) }
+                let found = symbol(&module, concat!($name, "\0")).ok_or_else(|| format!("{LIBRARY} has no {}", $name))?;
+                unsafe { std::mem::transmute::<*const c_void, _>(found) }
             }};
         }
         let get_version: unsafe extern "C" fn() -> c_int = function!("SDL_GetVersion");
         let version = unsafe { get_version() };
         if version < OLDEST {
-            return Err(format!("SDL3.dll is version {version}, older than 3.2"));
+            return Err(format!("{LIBRARY} is version {version}, older than 3.2"));
         }
         Ok(Api {
             version,
             set_hint: function!("SDL_SetHint"),
             init: function!("SDL_Init"),
+            quit: function!("SDL_Quit"),
             get_error: function!("SDL_GetError"),
             free: function!("SDL_free"),
             set_gamepad_events_enabled: function!("SDL_SetGamepadEventsEnabled"),
@@ -181,6 +259,8 @@ impl Api {
             get_num_gamepad_touchpads: function!("SDL_GetNumGamepadTouchpads"),
             get_gamepad_touchpad_finger: function!("SDL_GetGamepadTouchpadFinger"),
             rumble_gamepad: function!("SDL_RumbleGamepad"),
+            #[cfg(target_os = "macos")]
+            _library: module,
         })
     }
 
@@ -292,7 +372,8 @@ impl Sdl {
                 match Reader::start(api) {
                     Ok(mut reader) => {
                         let v = reader.api.version;
-                        let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads the gamepads XInput does not", v / 1_000_000, v / 1000 % 1000, v % 1000);
+                        let reads = if cfg!(windows) { "the gamepads XInput does not" } else { "the gamepads" };
+                        let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads {reads}", v / 1_000_000, v / 1000 % 1000, v % 1000);
                         loop {
                             reader.poll(&theirs);
                             std::thread::sleep(POLL);
@@ -388,12 +469,30 @@ struct Reader {
     looked: Option<Instant>,
 }
 
+impl Drop for Reader {
+    /// Lets go of the gamepads and shuts SDL down. (The thread that reads them never ends, so
+    /// this is for a reader that is started by hand, as the tests do.)
+    fn drop(&mut self) {
+        for open in self.open.drain(..) {
+            unsafe { (self.api.close_gamepad)(open.pad) };
+        }
+        unsafe { (self.api.quit)() };
+    }
+}
+
 impl Reader {
     fn start(api: Api) -> Result<Reader, String> {
         // Before it starts: gamepads are read whichever window is in front (the input host
-        // drops what is pressed while the game's is not), SDL catches no signals, and its
-        // device watching for XInput and DirectInput runs on a thread of its own.
-        for (name, value) in [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"), (c"SDL_NO_SIGNAL_HANDLERS", c"1"), (c"SDL_JOYSTICK_THREAD", c"1")] {
+        // drops what is pressed while the game's is not), SDL catches no signals, and (on
+        // Windows) its device watching for XInput and DirectInput runs on a thread of its own.
+        // On macOS SDL's watching is done on this thread, by the calls to `poll`.
+        let hints = [
+            (c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"),
+            (c"SDL_NO_SIGNAL_HANDLERS", c"1"),
+            #[cfg(windows)]
+            (c"SDL_JOYSTICK_THREAD", c"1"),
+        ];
+        for (name, value) in hints {
             unsafe { (api.set_hint)(name.as_ptr(), value.as_ptr()) };
         }
         if !unsafe { (api.init)(INIT_GAMEPAD) } {
@@ -435,9 +534,10 @@ impl Reader {
             let name = if name.is_null() { String::new() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() };
             let name = if name.trim().is_empty() { String::from("Gamepad") } else { name };
             let sdl_kind = unsafe { (api.get_gamepad_type)(pad) };
-            // XInput's own: SDL reads it through XInput (and marks it so), or calls it an Xbox pad.
+            // XInput's own: SDL reads it through XInput (and marks it so), or calls it an Xbox
+            // pad. Only on Windows: elsewhere there is no XInput, and SDL reads every pad.
             let guid = unsafe { (api.get_gamepad_guid_for_id)(id) };
-            let xinputs = guid.data[GUID_XINPUT.0] == GUID_XINPUT.1 || matches!(sdl_kind, kind::XBOX360 | kind::XBOXONE);
+            let xinputs = cfg!(windows) && (guid.data[GUID_XINPUT.0] == GUID_XINPUT.1 || matches!(sdl_kind, kind::XBOX360 | kind::XBOXONE));
             let kind = match sdl_kind {
                 kind::PS3..=kind::PS5 => PadKind::PlayStation,
                 kind::SWITCH_PRO..=kind::SWITCH_JOYCON_PAIR => PadKind::Switch,
@@ -623,11 +723,12 @@ mod tests {
         assert_eq!((motion.gyro, motion.accel), (None, Some([0.0, 1.0, 0.0])));
     }
 
-    /// Starts SDL and reads the gamepads twice. Run by hand with an `SDL3.dll` put beside the
-    /// test program (`cargo test -p sb4-input sdl -- --ignored --nocapture`): what it finds is
-    /// printed.
+    /// Starts SDL and reads the gamepads twice. Run by hand with SDL's library where it is
+    /// looked for (`SDL3.dll` beside the test program on Windows; on macOS Homebrew's, or the
+    /// one `SB4_SDL3_PATH` names): `cargo test -p sb4-input sdl -- --ignored --nocapture`. What
+    /// it finds is printed.
     #[test]
-    #[ignore = "needs SDL3.dll beside the test program"]
+    #[ignore = "needs SDL 3's library (SDL3.dll beside the test program on Windows)"]
     fn sdl_starts_and_reads_the_gamepads() {
         let mut sdl = Sdl::new().unwrap();
         for _ in 0..3 {
@@ -641,5 +742,18 @@ mod tests {
         }
         sdl.rumble(0.0, None);
         std::thread::sleep(POLL * 4);
+    }
+
+    /// Loads SDL, starts it for gamepads, counts them, and shuts it down again, printing the
+    /// version and the count (0 is fine). Run by hand, as the test above is.
+    #[test]
+    #[ignore = "needs SDL 3's library (SDL3.dll beside the test program on Windows)"]
+    fn sdl_loads_counts_its_gamepads_and_quits() {
+        let api = Api::load().unwrap();
+        let v = api.version;
+        println!("SDL {}.{}.{}", v / 1_000_000, v / 1000 % 1000, v % 1000);
+        let mut reader = Reader::start(api).unwrap();
+        reader.look();
+        println!("{} gamepad(s)", reader.open.len());
     }
 }
