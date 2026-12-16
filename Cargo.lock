@@ -3246,6 +3246,10 @@ name = "sb4-ppc"
 version = "1.0.0"
 
 [[package]]
+name = "sb4-presence"
+version = "1.0.0"
+
+[[package]]
 name = "sb4-recomp"
 version = "1.0.0"
 dependencies = [
