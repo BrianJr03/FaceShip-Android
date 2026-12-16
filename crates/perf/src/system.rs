@@ -17,8 +17,9 @@ pub struct Snapshot {
     /// Physical memory in use on the machine, and in all.
     pub system_used: Option<u64>,
     pub system_total: Option<u64>,
-    /// How busy the graphics card is with this process, as Windows counts it per process (the
-    /// busiest of its engines, as Task Manager shows), 0 to 100.
+    /// How busy the graphics card is, 0 to 100. Windows counts it per process (the busiest of
+    /// the process's engines, as Task Manager shows). A Mac keeps no per-process figure, so
+    /// there it is the load of the whole graphics card, whichever program causes it.
     pub gpu_usage: Option<f32>,
 }
 
@@ -58,7 +59,8 @@ pub fn start_sampler() {
 }
 
 /// The sampler on macOS. The system counts a process's processor time and its threads' without
-/// a graphics card's share of it, which it keeps no per-process figure of: that stays unknown
+/// a graphics card's share of it, which it keeps no per-process figure of: the graphics card's
+/// load is read for the whole card instead, and stays unknown if the card does not report it
 /// (the renderer then estimates it).
 #[cfg(target_os = "macos")]
 mod mac {
@@ -86,6 +88,76 @@ mod mac {
         resident_size: u64,
         between: [u64; 15],
         phys_footprint: u64,
+    }
+
+    type CfRef = *const std::ffi::c_void;
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOServiceMatching(name: *const std::ffi::c_char) -> CfRef;
+        fn IOServiceGetMatchingServices(main_port: Port, matching: CfRef, existing: *mut Port) -> i32;
+        fn IOIteratorNext(iterator: Port) -> Port;
+        fn IORegistryEntryCreateCFProperty(entry: Port, key: CfRef, allocator: CfRef, options: u32) -> CfRef;
+        fn IOObjectRelease(object: Port) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(allocator: CfRef, text: *const std::ffi::c_char, encoding: u32) -> CfRef;
+        fn CFDictionaryGetValue(dictionary: CfRef, key: CfRef) -> CfRef;
+        fn CFNumberGetValue(number: CfRef, kind: i32, out: *mut f64) -> bool;
+        fn CFGetTypeID(value: CfRef) -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFRelease(value: CfRef);
+    }
+
+    /// A Core Foundation string made from `text`, to be released by the caller.
+    fn cf_string(text: &std::ffi::CStr) -> CfRef {
+        const UTF8: u32 = 0x0800_0100;
+        // SAFETY: the text is NUL-terminated; a null allocator is the default one.
+        unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8) }
+    }
+
+    /// How busy the graphics card is, 0 to 100: the highest "Device Utilization %" that the
+    /// graphics accelerators report in their performance statistics. It is the whole card's
+    /// load, as the system gives no figure for one process.
+    pub fn gpu_load() -> Option<f32> {
+        const FLOAT64: i32 = 6;
+        let statistics = cf_string(c"PerformanceStatistics");
+        let utilization = cf_string(c"Device Utilization %");
+        let mut load: Option<f64> = None;
+        // SAFETY: every object obtained is released once; a value is read only after its type is
+        // checked; `IOServiceGetMatchingServices` takes over the matching dictionary.
+        unsafe {
+            let mut services: Port = 0;
+            if !statistics.is_null() && !utilization.is_null() && IOServiceGetMatchingServices(0, IOServiceMatching(c"IOAccelerator".as_ptr()), &mut services) == 0 {
+                loop {
+                    let service = IOIteratorNext(services);
+                    if service == 0 {
+                        break;
+                    }
+                    let dictionary = IORegistryEntryCreateCFProperty(service, statistics, std::ptr::null(), 0);
+                    if !dictionary.is_null() {
+                        let number = if CFGetTypeID(dictionary) == CFDictionaryGetTypeID() { CFDictionaryGetValue(dictionary, utilization) } else { std::ptr::null() };
+                        let mut value = 0.0f64;
+                        // (The number belongs to the dictionary and is not released apart from it.)
+                        if !number.is_null() && CFGetTypeID(number) == CFNumberGetTypeID() && CFNumberGetValue(number, FLOAT64, &mut value) && value.is_finite() {
+                            load = Some(load.map_or(value, |l| l.max(value)));
+                        }
+                        CFRelease(dictionary);
+                    }
+                    IOObjectRelease(service);
+                }
+                IOObjectRelease(services);
+            }
+            for string in [statistics, utilization] {
+                if !string.is_null() {
+                    CFRelease(string);
+                }
+            }
+        }
+        load.map(|l| l.clamp(0.0, 100.0) as f32)
     }
 
     pub fn start() {
@@ -226,8 +298,32 @@ mod mac {
             }
             last = cpu_micros.map(|t| (now, t));
             (snapshot.process_private, snapshot.process_working_set, snapshot.system_used, snapshot.system_total) = memory();
+            snapshot.gpu_usage = gpu_load();
             *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
             std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Reads the graphics card's load on a Mac that reports it (some machines, such as a
+        /// virtual one, have no figure, and then the test passes without one).
+        #[test]
+        fn gpu_load_is_a_percentage() {
+            if let Some(load) = super::gpu_load() {
+                assert!((0.0..=100.0).contains(&load), "load {load}");
+            }
+        }
+
+        /// Prints the load twice a second for ten seconds, to watch it rise while another
+        /// program works the graphics card. Run it with `--ignored --nocapture`.
+        #[test]
+        #[ignore]
+        fn gpu_load_over_time() {
+            for _ in 0..20 {
+                println!("gpu load {:?}", super::gpu_load());
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
         }
     }
 }
