@@ -480,6 +480,8 @@ struct Varyings {
     // shift, and where it was in the picture shown before.
     @location(10) here: vec3<f32>,
     @location(11) before: vec3<f32>,
+    // A sky's: what its coordinate made from the position is where the eye stands (`round_coord`).
+    @location(12) @interpolate(flat) at_eye: vec3<f32>,
 }
 
 // The same, for cut-outs: taken within the triangle, not outside it where only part of a pixel is
@@ -500,6 +502,7 @@ struct InsideVaryings {
     @location(9) @interpolate(perspective, centroid) tc7: vec3<f32>,
     @location(10) @interpolate(perspective, centroid) here: vec3<f32>,
     @location(11) @interpolate(perspective, centroid) before: vec3<f32>,
+    @location(12) @interpolate(flat) at_eye: vec3<f32>,
 }
 
 // k.x + k.y·c + k.z·c², where a factor of zero leaves its term out whatever c is. The game leaves
@@ -689,6 +692,23 @@ fn texgen(i: u32) {
     gen[i] = o;
 }
 
+// The first coordinate of a sky's draw (bit 21: the eye is at its middle) that is made from the
+// vertex's position, if there is one (else 8): a layer of clouds laid over the dome. See
+// `as_if_round`.
+fn round_coord() -> u32 {
+    if ((pc.native_lod & 0x200000u) == 0u || (sp_xmisc() & 2u) != 0u) {
+        return 8u;
+    }
+    let count = min(sp_tgcount(), 8u);
+    for (var i = 0u; i < count; i++) {
+        let info = sp_tginfo(i);
+        if (((info >> 4u) & 7u) == 0u && ((info >> 7u) & 31u) == 0u && !((sp_xmisc() & 1u) != 0u && sp_post_norm(i))) {
+            return i;
+        }
+    }
+    return 8u;
+}
+
 // A vertex's place in eye space, by position matrix row `pm`.
 fn eye_position(position: vec3<f32>, pm: u32) -> vec3<f32> {
     let p4 = vec4<f32>(position, 1.0);
@@ -828,6 +848,16 @@ fn transform(v: VertexIn) -> Varyings {
         if (count > 7u) {
             texgen(7u);
         }
+    }
+    out.at_eye = vec3<f32>(0.0, 0.0, 1.0);
+    let round = round_coord();
+    if (round < 8u) {
+        let made = gen[round];
+        v_position = vec3<f32>(0.0);
+        texgen(round);
+        out.at_eye = gen[round];
+        v_position = v.position;
+        gen[round] = made;
     }
     // Coordinates not made are 0, 0, 1 (to emboss, those after it were not made yet: zeros).
     for (var i = 0u; i < 8u; i++) {
@@ -1680,7 +1710,7 @@ fn fs_traced_cutout(inside: InsideVaryings) -> FragOutCutout {
 
 fn cutout_out(inside: InsideVaryings) -> FragOutCutout {
     let i = inside;
-    let in = Varyings(i.position, i.color0, i.color1, i.tc0, i.tc1, i.tc2, i.tc3, i.tc4, i.tc5, i.tc6, i.tc7, i.here, i.before);
+    let in = Varyings(i.position, i.color0, i.color1, i.tc0, i.tc1, i.tc2, i.tc3, i.tc4, i.tc5, i.tc6, i.tc7, i.here, i.before, i.at_eye);
     cutting_out = true;
     let s = shade_untested(in);
     let alpha = s.color.a * 255.0;
@@ -2152,6 +2182,26 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
     return vec4<i32>(vec3<i32>(round(min(signal, vec3<f32>(1.0)) * 255.0)), a.a);
 }
 
+// How a sky's cloud layer changes from pixel to pixel, as if its dome were round and not made of flat
+// triangles. (What a triangle adds is how it slants towards the eye or away, which jumps at its edges,
+// and with it the mip level the layer is picked from: where each is painted its own way, as a sky's
+// clouds are, the sky had straight lines across it, sharper clouds on one side than on the other. The
+// console has them too, at a size where they cannot be seen.) Takes away that slant: the part of the
+// change that goes straight away from the eye. `t` is the coordinate with its divisor, `at_eye` what
+// it is at the eye; it changes evenly with the place, whose own change comes from the projection.
+fn as_if_round(in: Varyings, i: u32, t: vec3<f32>) {
+    let q = t.z;
+    let place = vec3<f32>((in.here.x + xrf(0x21u) * in.here.z) / xrf(0x20u), (-in.here.y + xrf(0x23u) * in.here.z) / xrf(0x22u), -in.here.z);
+    let far2 = dot(place, place);
+    let away = (t - in.at_eye) / far2;
+    let tx = dpdx(t) - away * dot(place, dpdx(place));
+    let ty = dpdy(t) - away * dot(place, dpdy(place));
+    if (abs(q) > 0.0 && far2 > 0.0) {
+        ddx[i] = (tx.xy - t.xy / q * tx.z) / q;
+        ddy[i] = (ty.xy - t.xy / q * ty.z) / q;
+    }
+}
+
 fn shade_untested(in: Varyings) -> Shaded {
     // Coordinates and their screen-space derivatives, taken here in uniform control flow so
     // the stages can sample any unit with explicit gradients.
@@ -2179,6 +2229,11 @@ fn shade_untested(in: Varyings) -> Shaded {
     ddy[6] = dpdy(st[6]);
     ddx[7] = dpdx(st[7]);
     ddy[7] = dpdy(st[7]);
+    let round = round_coord();
+    if (round < 8u) {
+        let made = array<vec3<f32>, 8>(in.tc0, in.tc1, in.tc2, in.tc3, in.tc4, in.tc5, in.tc6, in.tc7);
+        as_if_round(in, round, made[round]);
+    }
 
     var result = tev_combine(in.color0, in.color1);
     if (traced) {

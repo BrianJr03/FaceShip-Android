@@ -871,11 +871,17 @@ looked wrong, frame interpolation going off, and path tracing coming on late.
   and which here changes from one flat facet of the dome to the next; they do not change with
   anisotropy 1 against 16, multisampling 1 against 4, or HD textures. The wedges of the dome
   also each have their own texture coordinates for unit 0 (the same place has others in the next
-  wedge), which meet only where the texture's clamped edge is one colour. What was not found: a
-  line as strong as the one in the user's picture (a vertical step, left lighter), in the hub or in
-  Yoshi Star's flyover at any of the 20 or so views looked at, and no change was made for it. Not
-  tried: making the level of detail of a projected layer smooth across the facets (from the
-  dome's own curve rather than each flat triangle).
+  wedge), which meet only where the texture's clamped edge is one colour. The line in the
+  user's picture is the same step, where it is strongest: seen from the ground in Yoshi Star (from
+  its start, the top right of a 3424x1346 picture) and in Cloudy Court, a straight line down the
+  streaks of cloud, sharper and bluer on one side by up to 16 levels.
+  **Mended** (16 December): a sky's layer made from the position picks its mip levels as if the dome
+  were round (`as_if_round`, uber.wgsl). How the coordinate changes from pixel to pixel has a part
+  that runs along the dome and a part that comes from its flat triangle slanting towards the eye or
+  away; the first goes on across an edge and the second jumps there, and is taken away (it needs what
+  the coordinate is at the eye, which the vertex shader gives: `Varyings::at_eye`). Only for draws
+  with painted mip levels and the eye at their middle. The four skies looked at change nowhere else
+  (0 to 0.14 of 255 on average, with the clouds' levels).
 - **Frame interpolation goes off with path tracing**: by design (`window.rs`, `Pace::keep_up`):
   frames between take three pictures a game frame, so they need a picture in under 4.7 ms at 60;
   at the user's settings one takes 6.1 ms (the log: "drawing falls behind the game (6.1 ms a
