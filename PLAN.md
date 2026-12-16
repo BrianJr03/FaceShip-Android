@@ -2551,8 +2551,9 @@ was made, so what the launcher shows is what is built. `sb4 build` says at its e
 installed and what not, and how to add it; `--dry-run` says what it would build.
 
 Before a long build starts `sb4 build` checks what has a plain remedy: cargo (also found in
-`~/.cargo/bin` when the terminal's path lacks it), the game files, 12 GB free on the drive (16 with
-the pack), a folder shallow enough for Windows' 260 characters (the longest file path of the
+`~/.cargo/bin` when the terminal's path lacks it), the game files, room on the drive for what is not on it yet (a
+clean build of the three workspaces came to 3.3 GB, so 3.7 with a margin; 1 GB for a rebuild or an
+update; each kit and the pack add theirs, 4 GB for the pack, only while they are missing), a folder shallow enough for Windows' 260 characters (the longest file path of the
 checkout's own folders, with a short folder for cargo's files when the checkout is deeper than
 110), and the launcher or game not running (their program files cannot be replaced). A cargo
 step that fails anyway is read for the same causes (a full drive, a running program, a path too

@@ -221,7 +221,7 @@ fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString
 pub fn explain_failure(output: &str) -> Option<&'static str> {
     let has = |needles: &[&str]| needles.iter().any(|n| output.contains(n));
     if has(&["No space left", "not enough space", "os error 112", "There is not enough space on the disk"]) {
-        Some("The drive is full: free some space on it (a build needs about 12 GB, more with the HD texture pack) and run `sb4 build` again")
+        Some("The drive is full: free some space on it (a clean build needs about 4 GB, more with the HD texture pack) and run `sb4 build` again")
     } else if has(&["Access is denied", "os error 5)", "os error 32", "being used by another process"]) {
         Some("A program of this checkout is still running, so its file cannot be replaced: close the launcher and the game, then run `sb4 build` again")
     } else if has(&["LNK1104", "path too long", "os error 206", "filename or extension is too long"]) {
@@ -351,11 +351,37 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
 // Checks before the long work starts
 // ---------------------------------------------------------------------------------------------
 
-/// What a build needs on the drive, about: the game's programs and their intermediate files
-/// (about 10 GB), the launcher's (1.5 GB), and the kits (up to 0.7 GB).
-const BUILD_GB: f64 = 12.0;
+/// What a clean build of the launcher, the game and the tools takes on the drive (measured: 2.4 GB
+/// for the launcher's and the tools' folder, 0.8 GB for the game's, 0.1 GB for its code), with a
+/// margin.
+const CLEAN_BUILD_GB: f64 = 3.7;
+/// What a build needs on top of the programs already built (their changed parts, the copies kept
+/// while they are replaced), with a margin: a second build or an update is not refused for
+/// room that a clean build would need.
+const REBUILD_GB: f64 = 1.0;
+/// What each kit adds when it is not fetched yet: the two kits of FSR and XeSS together came to
+/// 0.15 GB; DLSS is a 276 MB download that is kept beside its unpacked files.
+const FSR_GB: f64 = 0.1;
+const XESS_GB: f64 = 0.1;
+const DLSS_GB: f64 = 0.8;
 /// What the HD texture pack adds (the pack, its copy while it is replaced, and the models).
 const PACK_GB: f64 = 4.0;
+
+/// What the drive must have free for this build: only what is not on it yet, so that a build that
+/// changes little is not refused for room that it does not use.
+pub fn needed_gb(root: &Path, wanted: &Wanted) -> f64 {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let built = root.join("target").join("release").join(format!("sb4-launcher{suffix}")).is_file()
+        && root.join("game").join("target").join("release").join(format!("sb4-game{suffix}")).is_file();
+    let kits = root.join("hd").join("kits");
+    let missing = |wanted: bool, id: &str, gb: f64| if wanted && !kits.join(id).is_dir() { gb } else { 0.0 };
+    let pack = if wanted.hd && !root.join("hd").join("pack").is_dir() { PACK_GB } else { 0.0 };
+    (if built { REBUILD_GB } else { CLEAN_BUILD_GB })
+        + missing(wanted.fsr, "fsr", FSR_GB)
+        + missing(wanted.xess, "xess", XESS_GB)
+        + missing(wanted.dlss, "dlss", DLSS_GB)
+        + pack
+}
 
 /// The longest path of a file in the checkout's own folders, with the checkout's path in front:
 /// what Windows has to open.
@@ -413,10 +439,10 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
         )
         .into());
     }
-    let needed = BUILD_GB + if wanted.hd { PACK_GB } else { 0.0 };
+    let needed = needed_gb(root, wanted);
     if let Some(free) = free_space_gb(root).filter(|free| *free < needed) {
         return Err(format!(
-            "there is not enough room on the drive: {free:.1} GB free, and this build needs about {needed:.0} GB{}. Free some space, or put the checkout on another drive, and run `sb4 build` again",
+            "there is not enough room on the drive: {free:.1} GB free, and this build needs about {needed:.1} GB{}. Free some space, or put the checkout on another drive, and run `sb4 build` again",
             if wanted.hd { " (turn the HD texture pack off with --no-hd to save about 4)" } else { "" }
         )
         .into());
@@ -1063,6 +1089,32 @@ mod tests {
         if cfg!(windows) {
             assert!(free_memory_gb().is_some_and(|gb| gb > 0.0));
         }
+    }
+
+    #[test]
+    fn a_build_needs_only_the_room_for_what_is_not_there_yet() {
+        let root = dir("room");
+        let none = Wanted::default();
+        let clean = needed_gb(&root, &none);
+        assert!((3.0..6.0).contains(&clean), "a clean build is about 4 GB, not 12: {clean}");
+        // Programs built before: a rebuild or an update needs little more than a margin.
+        let suffix = std::env::consts::EXE_SUFFIX;
+        for exe in [root.join("target").join("release").join(format!("sb4-launcher{suffix}")), root.join("game").join("target").join("release").join(format!("sb4-game{suffix}"))] {
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"x").unwrap();
+        }
+        let rebuild = needed_gb(&root, &none);
+        assert!(rebuild <= 1.5, "{rebuild}");
+        // A kit or the pack adds its room only while it is missing.
+        let dlss = Wanted { dlss: true, ..Wanted::default() };
+        let hd = Wanted { hd: true, ..Wanted::default() };
+        assert!(needed_gb(&root, &dlss) > rebuild + 0.5);
+        assert!(needed_gb(&root, &hd) >= rebuild + 4.0);
+        std::fs::create_dir_all(root.join("hd").join("kits").join("dlss")).unwrap();
+        std::fs::create_dir_all(root.join("hd").join("pack")).unwrap();
+        assert_eq!(needed_gb(&root, &dlss), rebuild);
+        assert_eq!(needed_gb(&root, &hd), rebuild);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
