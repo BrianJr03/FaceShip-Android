@@ -437,6 +437,13 @@ impl LauncherApp {
             }
         }
         state.want_reload_look = false;
+        // The sound devices are listed beside the start (it takes a third of a second or more),
+        // which a screenshot waits for instead, so that it shows the same list every time.
+        if options.screenshot.is_some() {
+            state.audio_devices = Audio::output_devices();
+        } else {
+            state.list_devices(Audio::output_devices);
+        }
 
         let audio = Audio::new(&state.settings.audio.output_device, options.silent);
         let music_seconds = look.music.as_ref().map_or(0.0, Music::seconds);
