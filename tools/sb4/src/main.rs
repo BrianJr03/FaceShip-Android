@@ -350,17 +350,22 @@ fn extract(image_path: &Path, key_path: Option<&Path>, out: &Path) -> AnyResult<
     Ok(())
 }
 
-/// Accepts a path to `main.dol`, or an extracted-disc folder containing `sys/main.dol`.
-fn load_dol(path: &Path) -> AnyResult<Dol> {
-    let file: PathBuf = if path.is_dir() {
+/// The `main.dol` a path names: the file itself, or the one in an extracted-disc folder.
+fn dol_file(path: &Path) -> AnyResult<PathBuf> {
+    if path.is_dir() {
         ["sys/main.dol", "DATA/sys/main.dol", "main.dol"]
             .iter()
             .map(|rel| path.join(rel))
             .find(|p| p.is_file())
-            .ok_or_else(|| format!("no sys/main.dol under {}", path.display()))?
+            .ok_or_else(|| format!("no sys/main.dol under {}", path.display()).into())
     } else {
-        path.to_path_buf()
-    };
+        Ok(path.to_path_buf())
+    }
+}
+
+/// Accepts a path to `main.dol`, or an extracted-disc folder containing `sys/main.dol`.
+fn load_dol(path: &Path) -> AnyResult<Dol> {
+    let file = dol_file(path)?;
     let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(Dol::parse(bytes)?)
 }

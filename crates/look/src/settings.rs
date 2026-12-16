@@ -300,7 +300,7 @@ pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &K
     if generation != FrameGeneration::Off && !kits.offers_frame_generation(generation) {
         match generation {
             // (The kit is offered only where there is an NVIDIA card too.)
-            FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build` fetches it) and an NVIDIA RTX card: shown without it.",
+            FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
             _ => "Its kit was not fetched (`sb4 build` fetches it): shown without it.",
         }
     } else if generation != FrameGeneration::Off && !kits.offers(graphics.upscaler) {
@@ -1522,7 +1522,7 @@ impl Pages<'_> {
         }
         page::switch_row(ui, cx, rows, "HD textures", "hd_textures", &mut graphics.hd_textures);
         let hd_note = match (host.hd_pack, graphics.hd_textures) {
-            (false, _) => "The HD texture pack is not built yet: `sb4 build` makes it.",
+            (false, _) => "The HD texture pack is not built yet: `sb4 build --hd` makes it.",
             (true, true) => "The game's textures, upscaled 4x per side from your own game files.",
             (true, false) => "The game's own textures, as the console shows them.",
         };

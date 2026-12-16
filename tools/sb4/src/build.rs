@@ -7,7 +7,7 @@
 //! side while the kits download, and the launcher's second build (with its icon) goes beside the
 //! game's last one.
 
-use crate::{AnyResult, check_game_folder, load_dol, recompile, sdl};
+use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, sdl};
 use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, Part, Wanted};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -398,6 +398,35 @@ pub fn free_space_gb(dir: &Path) -> Option<f64> {
 // The build
 // ---------------------------------------------------------------------------------------------
 
+/// How many crates the generated code is split into.
+const RECOMPILE_PARTS: usize = 96;
+
+/// The file in `game/code` that says what its code was made from.
+const CODE_STAMP: &str = "made-from.txt";
+
+/// What the generated code depends on: the game's executable, the recompiler's configuration,
+/// this program itself (a newer recompiler makes other code) and the number of parts. None where
+/// any of them cannot be read.
+pub fn recompile_stamp(dol: &Path, config: &Path, parts: usize) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(std::fs::read(dol).ok()?);
+    hash.update([0]);
+    hash.update(std::fs::read(config).unwrap_or_default());
+    hash.update([0]);
+    hash.update(std::fs::read(std::env::current_exe().ok()?).ok()?);
+    hash.update((parts as u64).to_le_bytes());
+    Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether `code` holds the whole of what the recompiler makes, from the same inputs as `stamp`
+/// says: its own note matches, and the first and last crates and the table are there.
+pub fn code_is_current(code: &Path, stamp: Option<&str>) -> bool {
+    let noted = std::fs::read_to_string(code.join(CODE_STAMP)).ok();
+    let whole = ["p000", &format!("p{:03}", RECOMPILE_PARTS - 1), "table"].iter().all(|dir| code.join(dir).join("Cargo.toml").is_file() && code.join(dir).join("src").is_dir());
+    whole && stamp.is_some() && noted.as_deref() == stamp
+}
+
 /// How long each step took, for the account at the end.
 #[derive(Default)]
 struct Timings(Vec<(String, Duration)>);
@@ -504,11 +533,6 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     let started = Instant::now();
     let can_ask = on_a_terminal() && !options.dry_run;
     let (choices, wanted, changed) = settle(root, options, can_ask, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
-    if changed && !options.dry_run {
-        if let Err(e) = choices.write(root) {
-            println!("note: your choices could not be kept ({}: {e}); the next build asks again", Choices::path(root).display());
-        }
-    }
     let together = may_run_together(options);
     println!("Building with:");
     for line in plan_lines(&wanted, root, together) {
@@ -519,6 +543,13 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         return Ok(());
     }
     preflight(root, game, &wanted)?;
+    // Kept once the build can begin: a build that stops at once (no game files, say) has not
+    // used the answers, and asks again.
+    if changed {
+        if let Err(e) = choices.write(root) {
+            println!("note: your choices could not be kept ({}: {e}); the next build asks again", Choices::path(root).display());
+        }
+    }
 
     let steps = step_count(&wanted);
     let mut step = 0;
@@ -531,7 +562,17 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
 
     heading("Recompiling the game's code (game/code)");
     let t = Instant::now();
-    recompile(&load_dol(game)?, &root.join("game").join("code"), 96, &root.join("game").join("sb4.cfg"))?;
+    let (code, config) = (root.join("game").join("code"), root.join("game").join("sb4.cfg"));
+    let stamp = recompile_stamp(&dol_file(game)?, &config, RECOMPILE_PARTS);
+    if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
+        println!("Up to date: made already from these game files by this sb4 (game/code).");
+    } else {
+        recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config)?;
+        if let Some(stamp) = &stamp {
+            // Kept for the next build, which skips the whole step when nothing it depends on changed.
+            let _ = std::fs::write(code.join(CODE_STAMP), stamp);
+        }
+    }
     timings.add("recompile", t);
 
     // The pack is optional: when it cannot be made, the launcher and the game are built all the
@@ -815,6 +856,40 @@ mod tests {
         std::fs::write(output.join("x"), b"x").unwrap();
         let longest = longest_path(&root);
         assert_eq!(longest, root.join("crates").join("render").join("src").join("some_file.rs").as_os_str().len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_games_code_is_made_again_only_when_what_it_depends_on_changed() {
+        let root = dir("stamp");
+        let (dol, config, code) = (root.join("main.dol"), root.join("sb4.cfg"), root.join("code"));
+        std::fs::write(&dol, b"dol one").unwrap();
+        std::fs::write(&config, b"hook 1").unwrap();
+        let stamp = recompile_stamp(&dol, &config, 96).unwrap();
+        assert_eq!(recompile_stamp(&dol, &config, 96).as_deref(), Some(stamp.as_str()), "the same inputs, the same stamp");
+        // Nothing there yet, then all of it (the first and last part crates and the table).
+        assert!(!code_is_current(&code, Some(&stamp)));
+        for part in ["p000", "p095", "table"] {
+            std::fs::create_dir_all(code.join(part).join("src")).unwrap();
+            std::fs::write(code.join(part).join("Cargo.toml"), b"x").unwrap();
+        }
+        assert!(!code_is_current(&code, Some(&stamp)), "made, but not noted as made from these");
+        std::fs::write(code.join(CODE_STAMP), &stamp).unwrap();
+        assert!(code_is_current(&code, Some(&stamp)));
+        // Another game file, another configuration, another number of parts: made again.
+        std::fs::write(&dol, b"dol two").unwrap();
+        assert!(!code_is_current(&code, recompile_stamp(&dol, &config, 96).as_deref()));
+        std::fs::write(&dol, b"dol one").unwrap();
+        std::fs::write(&config, b"hook 2").unwrap();
+        assert!(!code_is_current(&code, recompile_stamp(&dol, &config, 96).as_deref()));
+        std::fs::write(&config, b"hook 1").unwrap();
+        assert!(!code_is_current(&code, recompile_stamp(&dol, &config, 64).as_deref()));
+        assert!(code_is_current(&code, recompile_stamp(&dol, &config, 96).as_deref()));
+        // A crate gone is made again; a stamp that cannot be made means making them.
+        std::fs::remove_dir_all(code.join("p095")).unwrap();
+        assert!(!code_is_current(&code, Some(&stamp)));
+        assert_eq!(recompile_stamp(&root.join("none.dol"), &config, 96), None);
+        assert!(!code_is_current(&code, None));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -150,9 +150,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Con DLSS, el actualizador de NVIDIA se ejecuta en cada inicio y contacta con NVIDIA.",
     ),
     (
-        "Needs NVIDIA's kit (`sb4 build` fetches it) and an NVIDIA RTX card: shown without it.",
-        "Nécessite le kit de NVIDIA (`sb4 build` le télécharge) et une carte NVIDIA RTX : affiché sans.",
-        "Necesita el kit de NVIDIA (`sb4 build` lo descarga) y una tarjeta NVIDIA RTX: se muestra sin él.",
+        "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
+        "Nécessite le kit de NVIDIA (`sb4 build --dlss` le télécharge) et une carte NVIDIA RTX : affiché sans.",
+        "Necesita el kit de NVIDIA (`sb4 build --dlss` lo descarga) y una tarjeta NVIDIA RTX: se muestra sin él.",
     ),
     (
         "Its kit was not fetched (`sb4 build` fetches it): shown without it.",
@@ -406,9 +406,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     // HD textures and texture packs.
     ("HD textures", "Textures HD", "Texturas HD"),
     (
-        "The HD texture pack is not built yet: `sb4 build` makes it.",
-        "Le pack de textures HD n'est pas encore construit : `sb4 build` le crée.",
-        "El paquete de texturas HD aún no está creado: `sb4 build` lo crea.",
+        "The HD texture pack is not built yet: `sb4 build --hd` makes it.",
+        "Le pack de textures HD n'est pas encore construit : `sb4 build --hd` le crée.",
+        "El paquete de texturas HD aún no está creado: `sb4 build --hd` lo crea.",
     ),
     (
         "The game's textures, upscaled 4x per side from your own game files.",
