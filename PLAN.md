@@ -2141,6 +2141,28 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   built pack on and off: the pictures show, the rest keeps the built pack's copies or the
   originals, the grass keeps its own, and the walls show the same level's colour whether the
   pack's picture is 1x, 2x or 4x.
+- **Overlaps with the built pack, checked in the game on 16 Dec** (Starship Mario's hub, frame
+  3100 at 1280x720, MSAA 4, HD pack on or off; two runs of the same settings gave the same picture
+  to the pixel where nothing moves). A pack made from a dump of the 209 textures in view, one way
+  for each twelfth of them (same size, 2x, 3x, 4x, 8x, 4x wide by 2x tall as PNG; DDS BC1 at 4x and
+  BC3 at 2x with all their levels, BC1 with only two levels; a file of random bytes; a PNG cut in
+  half; the same texture in two folders), each tinted to tell them apart: every picture shows
+  at its own size and tint, none twice or beside the built copy, no seam or flicker seen. A
+  pack with only the random and cut files: the picture is identical to the one without a pack,
+  on every pixel of three frames, i.e. each such texture shows the built pack's copy (the log
+  says "is not used" for each, again when the texture is let go of and drawn again); with the HD
+  pack off the parts that do not move equal the picture without a pack (the original). A wildcard
+  `tex1_32x32_$_1.png` took the one texture of that size and format in view (the Luma's body).
+  Button prompts: a pack holding every texture of the title screen in the intensity formats with
+  a quarter of its alpha made the text faint, and the keyboard and mouse pictures the game paints
+  into the line "Press Space and the mouse" stayed at full strength: the buttons are painted over
+  the player's picture as over the built copy. Switched on from the F2 menu while the game ran
+  (Graphics, Texture pack, 60 s in): the picture after the menu closed had the whole pack, as
+  with it from the start; switched off again 3.5 s later: the one without a pack, as at the
+  start. Names with capitals, and the other way of sampling, are in unit
+  tests. Not tried: a BC7 file of the player's in the game (a built copy's file reads the same in a
+  test), the F2 menu's Read Again with a pack being changed (tried on 15 Dec), a pack larger than
+  the card's share of memory.
 
 ## Launcher contract
 
