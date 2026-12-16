@@ -765,7 +765,9 @@ pub(crate) enum Traced {
 /// The game's own shadows (see [`Traced::Hidden`]): its shadow volumes, drawn into the
 /// framebuffer's alpha only (blended, adding to or taking from what is there; tested against
 /// depth, not written to it), and, after them, the darkening by what they left there (blended by
-/// the framebuffer's alpha over all of it, with no depth test, [`shadow_darkening`]).
+/// the framebuffer's alpha over all of it, with no depth test, [`shadow_darkening`]). Volumes
+/// drawn the same way whose alpha is used otherwise (see [`reads_framebuffer_alpha`]) are not
+/// shadows.
 fn shadow_volume(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
     let added = b >> 11 & 1 != 0 || (b >> 8 & 7, b >> 5 & 7) == (1, 1);
@@ -775,6 +777,38 @@ fn shadow_volume(state: &RenderState) -> bool {
 fn shadow_darkening(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
     b & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (6, 7) && z & 1 == 0 && z >> 4 & 1 == 0
+}
+
+/// Whether a draw is blended by the framebuffer's alpha (as one of its factors), which is how
+/// what volumes left there is used: [`shadow_darkening`], or the game's other volumes, such as
+/// the line on the ground under Yoshi's aiming arrow (its colour added by that alpha).
+fn reads_framebuffer_alpha(state: &RenderState) -> bool {
+    let b = state.blend;
+    b & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7 >= 6 || b >> 5 & 7 >= 6)
+}
+
+/// Of a frame's draws (index and state, in order), the game's own shadows: runs of
+/// [`shadow_volume`]s that the first draw after them blended by the framebuffer's alpha into its
+/// colour shows to be shadows, by being [`shadow_darkening`]; the darkenings from then on. The
+/// volumes whose alpha is used otherwise are left out: the line on the ground under Yoshi's
+/// aiming arrow is drawn as runs of them, its colour added by their alpha. (What is blended by
+/// that alpha into alpha alone, between a shadow's volumes, is part of the shadow's making.)
+fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> Vec<usize> {
+    let mut shadows = Vec::new();
+    let mut volumes = Vec::new();
+    for (i, s) in draws {
+        if shadow_volume(s) {
+            volumes.push(i);
+        } else if reads_framebuffer_alpha(s) {
+            if shadow_darkening(s) && !(volumes.is_empty() && shadows.is_empty()) {
+                shadows.append(&mut volumes);
+                shadows.push(i);
+            } else if s.blend >> 3 & 1 != 0 {
+                volumes.clear();
+            }
+        }
+    }
+    shadows
 }
 
 /// Whether an alpha test (its register, BP 0xF3) can drop a pixel: any but one that always
@@ -5945,9 +5979,10 @@ impl Renderer {
         match self.find_scene(f, frame, blocks, blended, before) {
             Ok(Some((scene, traced))) => {
                 // Development aids, read once: `SB4_PT_DEBUG` (what to show instead of the light),
-                // `SB4_PT_FLIP=0`, `SB4_PT_LIGHT` and `SB4_PT_SKY` (gains), `SB4_PT_DENOISE=0`.
-                static AIDS: std::sync::OnceLock<(u32, bool, f32, f32, bool)> = std::sync::OnceLock::new();
-                let &(debug, flip, light_gain, sky_gain, denoise) = AIDS.get_or_init(|| {
+                // `SB4_PT_FLIP=0`, `SB4_PT_LIGHT` and `SB4_PT_SKY` (gains), `SB4_PT_DENOISE=0`,
+                // `SB4_PT_PATHS` (paths a pixel, 1 to 4).
+                static AIDS: std::sync::OnceLock<(u32, bool, f32, f32, bool, u32)> = std::sync::OnceLock::new();
+                let &(debug, flip, light_gain, sky_gain, denoise, paths) = AIDS.get_or_init(|| {
                     let var = |name: &str| std::env::var(name).ok();
                     (
                         var("SB4_PT_DEBUG").and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -5956,10 +5991,12 @@ impl Renderer {
                         env_f32("SB4_PT_LIGHT", 1.0),
                         env_f32("SB4_PT_SKY", 0.0),
                         var("SB4_PT_DENOISE").is_none_or(|v| v != "0"),
+                        var("SB4_PT_PATHS").and_then(|v| v.parse().ok()).unwrap_or(1),
                     )
                 });
                 let options = trace::Options {
                     bounces: u32::from(self.settings.path_tracing.bounces.clamp(1, 4)),
+                    paths,
                     debug,
                     flip,
                     light_gain,
@@ -6021,13 +6058,18 @@ impl Renderer {
         let mut left = [0u32; 6];
         let mut left_blends: Vec<((u32, u32), u32)> = Vec::new();
         let mut left_copies: Vec<usize> = Vec::new();
-        // The game's own shadows, not drawn where the light is traced.
-        let mut shadows: Vec<usize> = Vec::new();
+        // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
+        // as they are, with the colour added by their alpha: taking them for shadows, the line
+        // under Yoshi's aiming arrow was added over the whole of its box.)
+        let shadows = game_shadows(frame.commands.iter().enumerate().filter_map(|(i, c)| match c {
+            Command::Draw(draw) => Some((i, &draw.state)),
+            _ => None,
+        }));
         for (i, command) in frame.commands.iter().enumerate() {
             let Command::Draw(draw) = command else { continue };
             let s = &draw.state;
-            if shadow_volume(s) || (!shadows.is_empty() && shadow_darkening(s)) {
-                shadows.push(i);
+            // (The volumes, shadows or not, draw into alpha only: no colour of the scene.)
+            if shadow_volume(s) || shadows.binary_search(&i).is_ok() {
                 left[5] += 1;
                 continue;
             }
@@ -6187,6 +6229,9 @@ impl Renderer {
                 record_blocks.prev_xf_regs = was.xf_regs;
                 flags |= trace::KNOWN_BEFORE;
             }
+            // (Its corners' vertex work, made once a frame for the tracer: its colours, normal, and
+            // the texture coordinates it makes, transform register 0x3F.)
+            let made = xf_word(&record_blocks, consts, blended, 0x3F).map_or(8, |n| n.min(8));
             parts[part].push(trace::Record {
                 blocks: record_blocks,
                 vertex_buffer,
@@ -6195,6 +6240,8 @@ impl Renderer {
                 first_index,
                 first_corner: 0,
                 corners: draw.index_count / 3 * 3,
+                first_made: 0,
+                made_words: 11 + 3 * made,
                 units: slots,
                 flags,
             });
@@ -6208,9 +6255,12 @@ impl Renderer {
         let counts = parts.each_ref().map(|p| p.len() as u32);
         let mut records: Vec<trace::Record> = parts.into_iter().flatten().collect();
         let mut corner = 0;
+        let mut made = 0;
         for r in &mut records {
             r.first_corner = corner;
             corner += r.corners;
+            r.first_made = made;
+            made += r.corners * r.made_words;
         }
         // The scene's main lights: those of its largest surface the game lights.
         let light_record = (0..counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED])
@@ -7052,6 +7102,53 @@ mod tests {
         assert_eq!((of(0x42D, false), of(0x4AD, false)), (1, 2));
         // Nothing blended, subtracted, by another factor, or cut to six bits already.
         assert_eq!((of(0x42C, false), of(0xC2D, false), of(0x12D, false), of(0x42D, true)), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn shadow_volumes_are_shadows_only_when_the_darkening_uses_what_they_leave() {
+        // Blend and depth words of Yoshi Star Galaxy's draws, with Yoshi aiming a Spiny: a
+        // shadow (volumes added and taken from alpha, a word written to alpha, then the
+        // darkenings by it), then the line under the arrow (alpha set, its box's faces setting it
+        // and taking it off where they meet the ground, then colour added by what is left).
+        let frame = [
+            (216, 0x5131, 0x7),
+            (217, 0x5931, 0x7),
+            (218, 0x15010, 0x7),
+            (219, 0x56f1, 0xe),
+            (220, 0x156f9, 0xe),
+            (227, 0x13111, 0xe),
+            (228, 0x3411, 0xd),
+            (229, 0x3811, 0xd),
+            (230, 0x13639, 0xe),
+            (231, 0x3411, 0xd),
+            (232, 0x3811, 0xd),
+            (233, 0x13639, 0xe),
+        ];
+        let states = |frame: &[(usize, u32, u32)]| -> Vec<(usize, RenderState)> {
+            frame.iter().map(|&(i, blend, depth)| (i, RenderState { blend, depth, ..Default::default() })).collect()
+        };
+        let found = |draws: &[(usize, RenderState)]| game_shadows(draws.iter().map(|(i, s)| (*i, s)));
+        let yoshi = states(&frame);
+        assert_eq!(found(&yoshi), [216, 217, 219, 220]);
+        // The arrow's line alone: none, and no darkening with no shadow before it.
+        assert_eq!(found(&yoshi[5..]), [] as [usize; 0]);
+        assert_eq!(found(&yoshi[3..5]), [] as [usize; 0]);
+        // Island Fleet's: the volumes of a Luma's round shadow (tested the other way), words
+        // written to alpha, its alpha multiplied by itself, then another shadow and the
+        // darkenings: one shadow-making, all of it hidden but the words written.
+        let fleet = states(&[
+            (142, 0x3135, 0xd),
+            (143, 0x3815, 0xd),
+            (165, 0x100b0, 0xe),
+            (179, 0x5611, 0xe),
+            (181, 0x13010, 0xe),
+            (182, 0x5131, 0x7),
+            (183, 0x5931, 0x7),
+            (184, 0x15010, 0x7),
+            (185, 0x56f1, 0xe),
+            (186, 0x156f9, 0xe),
+        ]);
+        assert_eq!(found(&fleet), [142, 143, 182, 183, 185, 186]);
     }
 
     #[test]

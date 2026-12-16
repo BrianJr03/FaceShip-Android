@@ -8,6 +8,9 @@
 //! lines between `//#if NAME` (or `//#if !NAME`) and `//#else` or `//#endif` are kept only
 //! where the name is defined (or is not). The path tracer is the uber shader's own GX code so
 //! made again for a compute shader (`PATHTRACE`), followed by its own file.
+//!
+//! A shader's own directive, a comment line too: `//#fuse` lets the driver fuse float
+//! multiplications and additions (see `specialisation_constants`).
 
 use std::path::{Path, PathBuf};
 
@@ -86,6 +89,8 @@ pub fn compile(source: &str) -> Result<Vec<u8>, String> {
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .map_err(|e| e.emit_to_string(source))?;
+    // (The shader's own directive, see the module's doc.)
+    let fused = source.lines().any(|l| l.trim() == "//#fuse");
     let options = naga::back::spv::Options {
         lang_version: (1, 3),
         // No automatic y flip: the shader writes Vulkan clip space itself.
@@ -97,7 +102,7 @@ pub fn compile(source: &str) -> Result<Vec<u8>, String> {
     let words = naga::back::spv::write_vec(&module, &info, &options, None).map_err(|e| e.to_string())?;
     let words = array_sample_mask(words);
     let words = indexing_capabilities(words);
-    let words = specialisation_constants(words)?;
+    let words = specialisation_constants(words, fused)?;
     Ok(words.iter().flat_map(|w| w.to_le_bytes()).collect())
 }
 
@@ -215,8 +220,9 @@ const SPEC_MAGIC: u32 = 0x5BEC_0000;
 /// and every load of the variable becomes a use of the constant itself. The literal must be used
 /// by nothing but that variable's initialiser, and the variable by nothing but loads: anything
 /// else is an error, as it would not be specialised. The float arithmetic of such a module is marked
-/// `NoContraction`, so that the driver's folding of the constants cannot change its rounding.
-fn specialisation_constants(words: Vec<u32>) -> Result<Vec<u32>, String> {
+/// `NoContraction`, so that the driver's folding of the constants cannot change its rounding, unless
+/// `fused`.
+fn specialisation_constants(words: Vec<u32>, fused: bool) -> Result<Vec<u32>, String> {
     const HEADER: usize = 5;
     const NAME: u32 = 5;
     const TYPE_INT: u32 = 21;
@@ -301,8 +307,9 @@ fn specialisation_constants(words: Vec<u32>) -> Result<Vec<u32>, String> {
                 emit(DECORATE, &[id, SPEC_ID, number]);
             }
             // The driver must not fuse multiplications and additions (or not) depending on what it
-            // could fold: a pipeline's pictures are the same however it was made.
-            for (op, i) in &all {
+            // could fold: a pipeline's pictures are the same however it was made. (But where the
+            // shader says it may: the path tracer, which has one pipeline, and no picture to match.)
+            for (op, i) in all.iter().filter(|_| !fused) {
                 if FLOAT_ARITHMETIC.contains(op) {
                     emit(DECORATE, &[i[2], NO_CONTRACTION]);
                 }

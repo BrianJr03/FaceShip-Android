@@ -766,6 +766,132 @@ its light are what cost.
   frame rate itself: with three pictures not fitting in a game frame, none are drawn between
   them (`Pace::keep_up`), so the screen shows the game's 57 a second.
 
+### Sixth pass (15 December 2026, evening): the trace in under a third of the time
+
+The same machine, settings and route as the fifth pass (`bench/run.sh`, seconds 40 to 70), the
+build before and after run in turns under one program name, the driver's cache warm:
+
+| | Game fps | Card a picture (median, 90th) | Trace | Parts |
+|---|---|---|---|---|
+| Before (2c7e8e1) | 57.5 | 17.2 ms, 18.2 | 13.43 ms | 0.54 ms |
+| After | 60.0 | 7.0 ms, 7.2 | 3.78 ms | 0.32 ms |
+
+(Two runs of each; the second before-run 57.6 and 17.2 ms. The drawing thread waited on the card
+for 15.5 ms of each frame before, 0.5 after.) The game now keeps its 60 frames a second with
+9.7 ms of the card's time to spare; frame interpolation still gives way (`Pace::keep_up` wants
+three pictures to fit in 85% of a game frame, 4.7 ms each, and Ray Reconstruction alone is 2.35).
+
+- **The game's vertex work once a corner** (`cs_scene`, `made`): every time the tracer shaded a
+  surface or alpha-tested what a ray met, it ran the draw's vertex code (`transform`: matrices,
+  colour channels, eight texture coordinates) for all three corners of the triangle, for every
+  ray of every bounce. Run for one corner and used for all three, the trace took 7.0 ms against
+  11.1 in the same run (a test, not a picture): a third of its time. Now `cs_scene` runs it once
+  for each of the scene's corners (some 232,000 a frame on the route) and keeps the colours, the
+  normal and the texture coordinates the draw makes (11 words, and 3 for each coordinate: the
+  renderer lays the records out by transform register 0x3F, `Record::made_words`), and
+  `stages_color` and `surface` read them, with the corners' places from `corners`. 11.06 ms to
+  3.83 in the same run; then taking the corners' places and normals from there too, 3.84 to 3.79.
+- **Material code in one place**: NVIDIA's driver puts a function's code at each place it is called,
+  so the texture stages were in the shader at every ray that alpha tests (3.8 MB of code, a minute
+  to compile). Each function that meets surfaces or shades them is now called from one place, in a
+  loop (`shoot_off`, `light_through`, `shares`): 1.35 MB, 9 s to compile, and the trace some 11.1 ms
+  (13.4 before, in separate runs). A ray query no longer runs material code while it is open:
+  `gather` holds the four nearest surfaces that are not opaque, and the caller alpha tests them
+  after it, nearest first, looking along again past them where there were more (`GATHERS`, 16 times
+  at most: 64 such surfaces a ray). Kept as calls instead (`DontInline`), the functions lost the
+  graphics device at the first level, every time, and were slower up to then.
+- **Fused arithmetic**: the path tracer may fuse multiplications and additions (`//#fuse`, see
+  `tools/shaders`), as it has one pipeline and no picture to match exactly.
+- **The picture is the same**: a test shader that shaded each camera pixel both ways (the code
+  before and after) and marked where any of the surface's colour, normal, place, lift, ambient
+  light, highlight or motion differed by over 1/1024 marked no pixel in 15 frames from the title
+  to the Starship; the same test with every pixel marked lit 52% of the picture (the rest is
+  sky and interface, drawn by the raster pass).
+- **Where the rest goes** (each left out in turn, timed side by side): the camera's shadow rays
+  0.47 ms, the shadow rays of the surfaces paths meet 0.31, the camera's colour and reflections
+  next to nothing; the rest is the rays themselves and the shading of the bounces.
+- **Development aids**: `SB4_PT_SHADER=<file>` traces with another build of pathtrace.spv,
+  `SB4_PT_SHADER_B=<file>` makes a second tracing pipeline of one, and `SB4_PT_CYCLE` (with
+  `SB4_TRACE_TIMER=1`) traces each frame in turn one of a list of ways (`0,b0,16384,0x2`: the
+  `b` pipeline, a debug value, `x` paths a pixel) and gives each way's medians apart: two ways
+  side by side tell a tenth of a millisecond apart, where the same build's time changed by a
+  millisecond from one run to the next. `SB4_PT_DEBUG` has five more parts to leave out (8192
+  the colour of a path's first surface, 16384 the camera's, 32768 the camera's shadow rays,
+  65536 reflections, 131072 what is cut out in the camera's rays). `SB4_PT_PATHS` (1-4) makes
+  each pixel's light from around the average of more paths (see below). Scripts and logs:
+  `C:\dev\sb4-test\ptlook`.
+- **What the time to spare buys** (asked of the user, not made a default): DLSS Quality in place
+  of Performance keeps 60 game frames a second (card 11.1 ms a picture, 11.1 at the 90th; trace
+  6.5 ms). Two paths a pixel (`SB4_PT_PATHS=2`) cost 2.0 ms (trace 3.78 to 5.78, side by side):
+  without a denoiser the speckle of the light from around is clearly less (the difference of
+  each pixel from its neighbours 11% less, texture detail included); under Ray Reconstruction a
+  still picture is the same (0.03 of 255 darker on average, 0.5% of pixels over 4 apart, where two
+  runs of one path are 0.05% apart). Left at one path.
+
+### Seventh pass (15 December 2026, night): the look, the world maps, and what the user saw
+
+Asked for: the card's time to spare spent on a richer picture, in path tracing only and on by
+default; then, from the user's play of that build, the world maps' dark lighting, the textures that
+looked wrong, frame interpolation going off, and path tracing coming on late.
+
+- **Glows light what is seen, with shadows** (`glow_light`): the game's glows (see `GLOWS`) are
+  taken for surfaces that give the light the console adds where it draws them. Each pixel the
+  camera sees is lit by one point on one glow, with a shadow ray to it, picked from eight random
+  ones (a glowing draw, one of its triangles, a point on it) by the light each would give with
+  nothing in the way, and weighed to be right on average (resampled importance sampling). Before,
+  the first bounce of each path added the glows it passed through: the same light on average, but
+  found by chance, in specks the denoisers smoothed away, and shaded by nothing.
+- **Colour at every bounce**: each surface a path meets tints the light it passes on a little
+  (35% of its hue, as the first did alone before): a red wall reddens the floor by it.
+- **The world maps' dark clouds**: the game's lights from afar go with the camera. They stand in eye
+  space up and behind it (100000 units up and as far behind; in the galaxies too, at places like
+  (65088, 100000, 76400)), so that what is seen is lit from where it is seen. Their shadow rays went
+  on behind the camera, and on a world map, clouds all round it, never in the picture, shaded all
+  that was seen: the part of the lights that reached the clouds was none (`SB4_PT_DEBUG=4`), and
+  the map came out grey where the game draws it white. Shadow rays toward lights from afar now end
+  at the camera's plane (`direct_light`; `SB4_PT_DEBUG=262144` leaves this out). The straight-edged
+  dark shapes on the map's sea of clouds went with it: the outlines of its see-through cloud cards,
+  shaded darker than what is behind them. What stays is the shadow of what is in the picture: a
+  cloud near the camera darkens the sea of clouds below it.
+- **The sky's seams** (Yoshi Star Galaxy's flyover, looking up): the same in the raster picture,
+  with HD textures off too (`C:\dev\sb4-test\ptlook\ys-seam*.png`): how the game's sky model is drawn,
+  not the light. The black bar is the flyover's own letterbox.
+- **Frame interpolation goes off with path tracing**: by design (`window.rs`, `Pace::keep_up`):
+  frames between take three pictures a game frame, so they need a picture in under 4.7 ms at 60;
+  at the user's settings one takes 6.1 ms (the log: "drawing falls behind the game (6.1 ms a
+  picture)"), Ray Reconstruction 2.35 of it. DLSS frame generation (*Frame generation*: DLSS,
+  with the DLSS upscaler) makes the frames between from two traced ones and was checked with Ray
+  Reconstruction on 15 December (6,288 shown for 3,144 drawn).
+- **Path tracing comes on late on the first start of a build**: the driver compiles the tracer's
+  pipeline once and keeps it (by the program's name): 8.83 s for `cs_trace` alone, the five others
+  under a second; the next start takes 0.00 s. The six are now made each in a thread of its own
+  (one call made them one after another): 9.71 s to 8.85 s on a cold cache.
+- **The yellow box under Yoshi's aiming arrow** (the user's screenshot: Yoshi Star Galaxy, a
+  Spiny in Yoshi's mouth, the game's aiming tip on screen): the game draws the line on the ground
+  under the arrow as it draws its shadows, a box's faces adding to and taking from the
+  framebuffer's alpha so that it is left only where the box meets the ground, then the arrow's
+  colour added by that alpha. The pass taking from the alpha is a `shadow_volume`, so it was hidden
+  with the shadows, and the colour was added over the whole box. Volumes are now the game's
+  shadows only once the first draw after them blended by that alpha into its colour is the
+  darkening (`game_shadows`; what is blended by it into alpha alone, as Island Fleet's shadows do
+  between their volumes, does not decide); the others are drawn as they are, and the line is back.
+  Found by reaching the lesson in a scripted run (scenario 2, `--place` by the egg, a spin, A, the
+  stick round the wall, `--point` at the Spiny and B twice; `C:\dev\sb4-test\ptlook\ysrun.sh`).
+  The arrow, a solid model, now also casts a traced shadow, as everything in the scene does.
+  Checked on the same frames: under the arrow the ground is as raster has it (yellowness 25.3
+  against raster's 24.4 and 28.6 before); the route and six levels as before (0.13 to 0.60 apart on
+  average, no 64-pixel block more than 3.4 darker but Kachikochi Lava's pulsing sky). A first try,
+  ending a run at any other draw blended by that alpha, drew a Luma's round shadow in Island Fleet
+  as the game does (a block 20 darker): its shadows multiply that alpha by itself between their
+  volumes, in alpha alone.
+- **Measured** (the user's settings; before is play7's tracer, `spv\r11.spv`): the look changes cost
+  0.51 ms of the trace on the route (3.79 to 4.30, side by side) and 0.27 in Kachikochi Lava; the
+  route stays at 60 game frames a second, the card 7.52 ms a picture (7.58 at the 90th). The same
+  frames of the route and six levels (`C:\dev\sb4-test\ptlook\look-pictures`): World 1's map went from
+  110 to 144 of 255 on average (raster 150; 40 apart from it before, 6 after); Island Fleet 0.4
+  brighter; the route, Kachikochi Lava, the haunted labyrinth, the waterfall and Yoshi Star Galaxy's
+  start are what they were (0.15 to 0.75 apart on average, as two runs of one build are).
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -1495,11 +1621,13 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
 - **Acceleration structures** (`trace.rs`): rebuilt each frame, fast to build rather than to
   trace (the scene moves all the time, and an interpolated frame moves all of it): `cs_scene`
   transforms every corner into the camera's eye space with the draws' own vertex code
-  (`transform` in `uber.wgsl`, the shader built again with `PATHTRACE`), a bottom-level
-  structure per part, and a top-level one of the five, each with its own mask. Alpha-tested,
-  see-through and glowing draws are not opaque: a ray that meets one runs its texture stages
-  and alpha test there (a see-through surface stops a ray where its alpha is half or more, and
-  takes its part of a shadow ray's light, `light_through`; a glow never stops one).
+  (`transform` in `uber.wgsl`, the shader built again with `PATHTRACE`) and keeps the rest of
+  that work for the shading (each corner's colours, normal and texture coordinates: `made`, see
+  the sixth pass), a bottom-level structure per part, and a top-level one of the five, each
+  with its own mask. Alpha-tested, see-through and glowing draws are not opaque: a ray that
+  meets one runs its texture stages and alpha test after its query, the nearest four at a time
+  (`gather`; a see-through surface stops a ray where its alpha is half or more, and takes its
+  part of a shadow ray's light, `light_through`; a glow never stops one).
 - **Shading** (`pathtrace.wgsl`, `cs_trace`, one path per pixel at the render target's size):
   what the pixel shows is found by a ray, with the upscaler's jitter. Its colour is the draw's
   own texture stages with the lit colour channels giving the material's colour (albedo).
@@ -1513,7 +1641,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
     each looking 600 units (Mario is some 150 tall) for a surface; one that finds none brings
     the light from around as in the open; a surface met passes on its own parts (its lights'
     part, and its share of the light from around, on to the next bounce), tinted a little
-    (35%) by its colour's hue, and less when it is closer than 120 units (down to 60%). What
+    (35%) by its colour's hue (each surface's, since the seventh pass: the first's alone before),
+    and less when it is closer than 120 units (down to 60%). What
     is seen through shades the light only for what the camera sees: bounces go through it, and
     the surfaces they meet are shaded by what is solid only (each of their shadow rays met grass
     cards and particles). Past its first surface a path goes on only by chance where that
@@ -1540,12 +1669,18 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
     picture of its own with its distance in front of the camera. A thin surface lets the light
     behind it through, and others seen through do not shade it (a column of smoke shaded
     itself grey).
-  - *Glows* (`glow_along`): the first bounce of each pixel's path also adds up the glows it
-    passes through before what it meets (within 600 units), as the console adds them to the
-    picture (cut out by their alpha test, where they have one; the first four it meets, as a
-    cloud of sparkles took longer than all the rest of the light); that light, times the surface's
-    colour, is added to what the surface shows (as reflections are), so a surface the game draws
-    dark is lit by it too. A surface the game does not light that the first bounce meets (lava,
+  - *Glows* (`glow_light`, since the seventh pass): each glow is taken for a surface that gives
+    the light the console adds to the picture where it is drawn (its colour, by its alpha where
+    it is added by it; cut out by its alpha test, where it has one), within 600 units. What the
+    camera sees is lit by one point on one glow a pixel, with a shadow ray to it: picked from
+    eight (a glowing draw, one of its triangles, a point on it, each at random) by the light each
+    would give with nothing in the way, and weighed so that the light is right on average
+    (resampled importance sampling). That light, times the surface's colour, is added to what
+    the surface shows (as reflections are), so a surface the game draws dark is lit by it too.
+    (Before, the first bounce of each path added up the glows it went through, the nearest four:
+    the same light on average, but found by chance, in specks the denoisers smoothed away, and
+    shaded only by what that bounce met.) A surface the game does not light that the first
+    bounce meets (lava,
     a lit window) glows by what its colour is past the light that reaches it in the open, or
     past three quarters of white if that is less (a level's light is baked into its colours, and
     the game's lights do not show all of it).
@@ -1597,12 +1732,14 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   without what is seen through in shadow rays, 128 without the draws seen through and the
   glows in the scene, 256 and 512 without what is cut out in the shadow rays and the rays of
   the paths past the first surface, 1024 and 2048 with their shadow rays at most 600 units
-  long, or none, 4096 with no path ending by chance), `SB4_PT_LOG` (what was taken, by part,
+  long, or none, 4096 with no path ending by chance, and the five of the sixth pass),
+  `SB4_PT_LOG` (what was taken, by part,
   and why the rest was not, the blended draws left out by their blend and depth modes, the
   draws of framebuffer copies, and the main lights: their channels and each light's colour and
   place),
   `SB4_PT_LIST=<records>` (the large draws once), `SB4_PT_FLIP=0`, `SB4_PT_LIGHT`, `SB4_PT_SKY`
-  (gains), `SB4_PT_DENOISE=0`.
+  (gains), `SB4_PT_DENOISE=0`; to time and compare builds of the tracer, `SB4_TRACE_TIMER`,
+  `SB4_PT_SHADER`, `SB4_PT_SHADER_B`, `SB4_PT_CYCLE` and `SB4_PT_PATHS` (see the sixth pass).
 - **Facing**: on an RTX 5090 the ray tracer takes a triangle's front from the other winding
   than GX's (found with `SB4_PT_DEBUG=2`), so it is turned by default.
 
@@ -1636,9 +1773,10 @@ validation layer says nothing, with the game's denoiser, with Ray Reconstruction
   from around as in the open), and are lit from the side the light is. They cast shadows on
   what the camera sees, not on what is seen in a bounce, and hide none of the light from
   around.
-- Glows and glowing surfaces light others through each pixel's first bounce only (no shadow
-  rays toward them): their light is gathered by chance and smoothed by the denoiser. A lit
-  surface's own glow (an emissive colour in a lit material) does not light others.
+- Glows light only what the camera sees (not the surfaces bounces meet), and glowing surfaces
+  (lava) others through each pixel's first bounce only (no shadow rays toward them: their light
+  is gathered by chance and smoothed by the denoiser). A lit surface's own glow (an emissive
+  colour in a lit material) does not light others.
 - What shows a framebuffer copy (the game's screen effects, a picture of the screen) is drawn
   as it is, not traced.
 - The levels' baked light is relit by the lights of the scene's largest lit draw: a level whose

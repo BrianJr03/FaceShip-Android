@@ -30,15 +30,36 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
         let code = ash::util::read_spv(&mut std::io::Cursor::new(bytes)).map_err(|e| format!("path tracing: read shader: {e}"))?;
         unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }.map_err(vk_err("create shader module"))
     };
-    let shader = module(SHADER)?;
-    let denoise = match module(DENOISE) {
+    // (Development aids: `SB4_PT_SHADER=<file>` traces with another build of pathtrace.spv, and
+    // `SB4_PT_SHADER_B=<file>` makes a second tracing pipeline of one, to time beside the first:
+    // see `Timer`.)
+    let read = |var: &str| {
+        std::env::var_os(var).and_then(|path| match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                eprintln!("[render] path tracing: {}: {e}", path.to_string_lossy());
+                None
+            }
+        })
+    };
+    let other = read("SB4_PT_SHADER");
+    let second = read("SB4_PT_SHADER_B");
+    let shader = module(other.as_deref().unwrap_or(SHADER))?;
+    let mut modules = vec![shader];
+    let made = module(DENOISE).and_then(|denoise| {
+        modules.push(denoise);
+        second.as_deref().map(module).transpose().map(|b| (denoise, b))
+    });
+    let (denoise, shader_b) = match made {
         Ok(m) => m,
         Err(e) => {
-            unsafe { d.destroy_shader_module(shader, None) };
+            for m in modules {
+                unsafe { d.destroy_shader_module(m, None) };
+            }
             return Err(e);
         }
     };
-    let entries = [
+    let mut entries = vec![
         (shader, c"cs_scene", layout),
         (shader, c"cs_sky", layout),
         (shader, c"cs_trace", layout),
@@ -46,26 +67,44 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
         (denoise, c"cs_variance", denoise_layout),
         (denoise, c"cs_filter", denoise_layout),
     ];
-    let infos: Vec<vk::ComputePipelineCreateInfo> = entries
-        .iter()
-        .map(|&(module, name, layout)| {
-            vk::ComputePipelineCreateInfo::default()
-                .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(name))
-                .layout(layout)
-        })
-        .collect();
-    let pipelines = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &infos, None) };
+    if let Some(b) = shader_b {
+        entries.push((b, c"cs_trace", layout));
+    }
+    // Each pipeline is made in a thread of its own: the driver compiles those of one call one
+    // after another (on a cold cache, the first start after an update, all six took 8.4 s: the
+    // tracer most of it).
+    let made: Vec<(std::result::Result<vk::Pipeline, vk::Result>, f32)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = entries
+            .iter()
+            .map(|&(module, name, layout)| {
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let info = vk::ComputePipelineCreateInfo::default()
+                        .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(name))
+                        .layout(layout);
+                    let made = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), std::slice::from_ref(&info), None) };
+                    (made.map(|p| p[0]).map_err(|(_, e)| e), started.elapsed().as_secs_f32())
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap_or((Err(vk::Result::ERROR_UNKNOWN), 0.0))).collect()
+    });
     unsafe {
         d.destroy_shader_module(shader, None);
         d.destroy_shader_module(denoise, None);
+        if let Some(b) = shader_b {
+            d.destroy_shader_module(b, None);
+        }
     }
-    let pipelines = pipelines.map_err(|(made, e)| {
-        for p in made.into_iter().filter(|&p| p != vk::Pipeline::null()) {
+    if let Some(&e) = made.iter().find_map(|(p, _)| p.as_ref().err()) {
+        for p in made.iter().filter_map(|(p, _)| p.ok()) {
             unsafe { d.destroy_pipeline(p, None) };
         }
-        vk_err("create compute pipelines")(e)
-    })?;
-    eprintln!("[render] path tracing: pipelines compiled in {:.2} s", started.elapsed().as_secs_f32());
+        return Err(vk_err("create compute pipelines")(e));
+    }
+    let each: Vec<String> = entries.iter().zip(&made).map(|((_, name, _), (_, s))| format!("{} {s:.2}", name.to_string_lossy())).collect();
+    eprintln!("[render] path tracing: pipelines compiled in {:.2} s ({} s)", started.elapsed().as_secs_f32(), each.join(", "));
+    let pipelines: Vec<vk::Pipeline> = made.into_iter().filter_map(|(p, _)| p.ok()).collect();
     Ok(pipelines)
 }
 
@@ -115,6 +154,10 @@ pub struct Record {
     pub first_index: u32,
     pub first_corner: u32,
     pub corners: u32,
+    /// Where its corners' vertex work is in the scene's (see pathtrace.wgsl's `made`), in words,
+    /// and how many words a corner's takes: 11, and 3 for each texture coordinate it makes.
+    pub first_made: u32,
+    pub made_words: u32,
     pub units: [u32; 8],
     pub flags: u32,
 }
@@ -138,6 +181,8 @@ struct Constants {
     pixel_angle: f32,
     light_record: u32,
     jitter_before: [f32; 2],
+    paths: u32,
+    glow_record: u32,
 }
 
 /// What the denoiser's passes are told (denoise.wgsl's `Denoise`).
@@ -189,13 +234,18 @@ pub struct Scene {
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub bounces: u32,
+    /// How many paths a pixel's light from around is the average of, 1 to 4 (a development aid,
+    /// `SB4_PT_PATHS`: one, unless set).
+    pub paths: u32,
     /// What to show instead of the light, a development aid (`SB4_PT_DEBUG`, see `cs_trace`),
     /// plus what to leave out, to time it: 16 the layer seen through, 32 the glows, 64 what is
     /// seen through in shadow rays (and 128, in the renderer, the draws seen through and the
     /// glows from the scene), 256 what is cut out (alpha tested) in the shadow rays of the
     /// surfaces paths meet, 512 what is cut out in the paths' rays, 1024 shadow rays past 600
     /// units from the surfaces paths meet, 2048 all their shadow rays, 4096 the chance that ends
-    /// paths past their first surface.
+    /// paths past their first surface, 8192 the colour of the first surface a path meets, 16384
+    /// that of what the pixel shows (for Ray Reconstruction's guides), 32768 the shadow rays of
+    /// what the pixel shows, 65536 reflections, 131072 what is cut out in the camera's rays.
     pub debug: u32,
     /// The ray tracer's front faces look counterclockwise from where a ray comes from, in the
     /// eye space the scene is in (x right, y up, looking down -z), where the console's look
@@ -339,6 +389,8 @@ pub struct Tracer {
     scene_pipeline: vk::Pipeline,
     sky_pipeline: vk::Pipeline,
     trace_pipeline: vk::Pipeline,
+    /// (Development aid: the second tracing pipeline, `SB4_PT_SHADER_B`'s, or null.)
+    trace_pipeline_b: vk::Pipeline,
     denoise_set_layout: vk::DescriptorSetLayout,
     denoise_layout: vk::PipelineLayout,
     denoise_pool: vk::DescriptorPool,
@@ -356,6 +408,8 @@ pub struct Tracer {
     /// build reads them by address, which host memory here does not have).
     instances: [Option<Buffer>; FRAMES_IN_FLIGHT],
     corners: Option<Buffer>,
+    /// Each corner's vertex work (see pathtrace.wgsl's `made`).
+    made: Option<Buffer>,
     scratch: Option<Buffer>,
     blas: [Option<Accel>; PARTS],
     tlas: Option<Accel>,
@@ -385,8 +439,17 @@ struct Timer {
     period: f64,
     /// Each frame slot's timestamps were written.
     written: [bool; FRAMES_IN_FLIGHT],
-    /// The times taken, in microseconds, for each pass.
-    taken: Vec<[f64; TIMER_MARKS - 1]>,
+    /// The times taken, in microseconds, for each pass, and the way traced (see `cycle`).
+    taken: Vec<(usize, [f64; TIMER_MARKS - 1])>,
+    /// `SB4_PT_CYCLE`, a list such as `0,b0,16384,0x2`: each frame in turn is traced one of these
+    /// ways, with the tracing pipeline (`b`: `SB4_PT_SHADER_B`'s), `SB4_PT_DEBUG` value and (after
+    /// an `x`) paths a pixel given, and each way's times are said apart. Timed in one run, side by side, ways that differ by a
+    /// tenth of a millisecond can be told apart: from one run to the next, the same way's time
+    /// changed by a millisecond on an RTX 5090.
+    cycle: Vec<(bool, u32, Option<u32>)>,
+    /// The way each frame slot's timestamps are of, and the way of the frame being recorded.
+    way: [usize; FRAMES_IN_FLIGHT],
+    next: usize,
 }
 
 /// Where the timestamps are taken: the start, after the corners, the parts' structures, the
@@ -399,7 +462,43 @@ impl Timer {
         std::env::var_os("SB4_TRACE_TIMER")?;
         let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count((TIMER_MARKS * FRAMES_IN_FLIGHT) as u32);
         let pool = unsafe { gpu.device.create_query_pool(&info, None) }.ok()?;
-        Some(Timer { pool, period: f64::from(gpu.limits.timestamp_period), written: [false; FRAMES_IN_FLIGHT], taken: Vec::new() })
+        let cycle = std::env::var("SB4_PT_CYCLE")
+            .ok()
+            .map(|list| {
+                list.split(',')
+                    .filter_map(|way| {
+                        let way = way.trim();
+                        let (b, way) = way.strip_prefix('b').map_or((false, way), |rest| (true, rest));
+                        let (debug, paths) = way.split_once('x').map_or((way, None), |(d, p)| (d, Some(p)));
+                        let paths = match paths.map(str::parse) {
+                            Some(Ok(p)) => Some(Some(p)),
+                            Some(Err(_)) => None,
+                            None => Some(None),
+                        }?;
+                        debug.parse().ok().map(|debug| (b, debug, paths))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Timer {
+            pool,
+            period: f64::from(gpu.limits.timestamp_period),
+            written: [false; FRAMES_IN_FLIGHT],
+            taken: Vec::new(),
+            cycle,
+            way: [0; FRAMES_IN_FLIGHT],
+            next: 0,
+        })
+    }
+
+    /// How frame `frame` is traced, with `SB4_PT_CYCLE`: with the second pipeline, its debug value,
+    /// and its paths a pixel where given.
+    fn choose(&mut self, frame: u64) -> Option<(bool, u32, Option<u32>)> {
+        if self.cycle.is_empty() {
+            return None;
+        }
+        self.next = (frame % self.cycle.len() as u64) as usize;
+        Some(self.cycle[self.next])
     }
 
     /// Reads frame slot `f`'s times from when it was last used (done by now), and readies it.
@@ -408,19 +507,28 @@ impl Timer {
         if std::mem::take(&mut self.written[f]) {
             let mut data = [0u64; TIMER_MARKS];
             if unsafe { d.get_query_pool_results(self.pool, first, &mut data, vk::QueryResultFlags::TYPE_64) }.is_ok() {
-                self.taken.push(std::array::from_fn(|i| data[i + 1].wrapping_sub(data[i]) as f64 * self.period / 1e3));
+                self.taken.push((self.way[f], std::array::from_fn(|i| data[i + 1].wrapping_sub(data[i]) as f64 * self.period / 1e3)));
             }
-            if self.taken.len() >= 240 {
-                let mut said = String::new();
-                for (i, name) in TIMER_NAMES.iter().enumerate() {
-                    let mut v: Vec<f64> = self.taken.iter().map(|t| t[i]).collect();
-                    v.sort_by(f64::total_cmp);
-                    said += &format!(" {name} {:.2}", v[v.len() / 2] / 1e3);
+            if self.taken.len() >= 240 * self.cycle.len().max(1) {
+                for way in 0..self.cycle.len().max(1) {
+                    let mut said = String::new();
+                    for (i, name) in TIMER_NAMES.iter().enumerate() {
+                        let mut v: Vec<f64> = self.taken.iter().filter(|t| t.0 == way).map(|t| t.1[i]).collect();
+                        if v.is_empty() {
+                            continue;
+                        }
+                        v.sort_by(f64::total_cmp);
+                        said += &format!(" {name} {:.2}", v[v.len() / 2] / 1e3);
+                    }
+                    let named = self.cycle.get(way).map_or(String::new(), |&(b, debug, paths)| {
+                        format!(" [{}{debug}{}]", if b { "b" } else { "" }, paths.map_or(String::new(), |p| format!("x{p}")))
+                    });
+                    eprintln!("[trace] card's time (ms, medians){named}:{said}");
                 }
-                eprintln!("[trace] card's time (ms, medians):{said}");
                 self.taken.clear();
             }
         }
+        self.way[f] = self.next;
         unsafe { d.cmd_reset_query_pool(cmd, self.pool, first, TIMER_MARKS as u32) };
     }
 
@@ -470,6 +578,7 @@ impl Tracer {
             binding(16, T::STORAGE_IMAGE, 1),
             binding(17, T::STORAGE_IMAGE, 1),
             binding(18, T::STORAGE_IMAGE, 1),
+            binding(19, T::STORAGE_BUFFER, 1),
         ];
         let partly = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
         let flags = bindings.map(|b| if b.binding == 5 || b.binding == 6 { partly } else { vk::DescriptorBindingFlags::empty() });
@@ -483,7 +592,7 @@ impl Tracer {
             .map_err(vk_err("create pipeline layout"))?;
         let f = FRAMES_IN_FLIGHT as u32;
         let sizes = [
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (3 + 2 * geometry) },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (4 + 2 * geometry) },
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: f },
             vk::DescriptorPoolSize { ty: T::SAMPLED_IMAGE, descriptor_count: f * (TRACED_TEXTURES + 1) },
             vk::DescriptorPoolSize { ty: T::SAMPLER, descriptor_count: f * (TRACED_SAMPLERS + 1) },
@@ -550,6 +659,7 @@ impl Tracer {
             scene_pipeline: vk::Pipeline::null(),
             sky_pipeline: vk::Pipeline::null(),
             trace_pipeline: vk::Pipeline::null(),
+            trace_pipeline_b: vk::Pipeline::null(),
             denoise_set_layout,
             denoise_layout,
             denoise_pool,
@@ -562,6 +672,7 @@ impl Tracer {
             records: Default::default(),
             instances: Default::default(),
             corners: None,
+            made: None,
             scratch: None,
             blas: Default::default(),
             tlas: None,
@@ -592,6 +703,7 @@ impl Tracer {
         let made = compiling.join().map_err(|_| "path tracing: compiling stopped".to_string())??;
         [self.scene_pipeline, self.sky_pipeline, self.trace_pipeline, self.temporal_pipeline, self.variance_pipeline, self.filter_pipeline] =
             [made[0], made[1], made[2], made[3], made[4], made[5]];
+        self.trace_pipeline_b = made.get(6).copied().unwrap_or(vk::Pipeline::null());
         Ok(())
     }
 
@@ -782,6 +894,8 @@ impl Tracer {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
         self.room(gpu, |t| &mut t.corners, u64::from(corners.max(3)) * 12, usage)?;
         let corners_address = self.corners.as_ref().map_or(0, |b| b.address);
+        let made: u64 = scene.records.iter().map(|r| u64::from(r.corners) * u64::from(r.made_words)).sum();
+        self.room(gpu, |t| &mut t.made, made.max(1) * 4, vk::BufferUsageFlags::STORAGE_BUFFER)?;
 
         // The parts' geometries: one a draw, its own triangles.
         let mut geometries: [Vec<vk::AccelerationStructureGeometryKHR>; PARTS] = Default::default();
@@ -900,6 +1014,7 @@ impl Tracer {
         let consts_info = buffer(scene.consts);
         let records_info = buffer(self.records[f].as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
         let corners_info = buffer(self.corners.as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
+        let made_info = buffer(self.made.as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
         // (A buffer there is none of, the frame's own among them before a frame has any, is
         // never read: a stand-in fills its place.)
         let stand_in = self.stand_in.buffer;
@@ -959,6 +1074,7 @@ impl Tracer {
             write(16, T::STORAGE_IMAGE).image_info(&specular_albedo_info),
             write(17, T::STORAGE_IMAGE).image_info(&normal_roughness_info),
             write(18, T::STORAGE_IMAGE).image_info(&see_through_info),
+            write(19, T::STORAGE_BUFFER).buffer_info(&made_info),
         ];
         let mut tlas_desc = write(2, T::ACCELERATION_STRUCTURE_KHR).push_next(&mut tlas_write);
         tlas_desc.descriptor_count = 1;
@@ -996,8 +1112,18 @@ impl Tracer {
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[everything]).image_memory_barriers(&fresh));
         }
 
+        // (Development aid, `SB4_PT_CYCLE`: each frame in turn traced another way, see `Timer`.)
+        let mut options = options;
+        let mut trace_pipeline = self.trace_pipeline;
+        if let Some((b, debug, paths)) = self.timer.as_mut().and_then(|t| t.choose(self.frame)) {
+            options.debug = debug;
+            options.paths = paths.unwrap_or(options.paths);
+            if b && self.trace_pipeline_b != vk::Pipeline::null() {
+                trace_pipeline = self.trace_pipeline_b;
+            }
+        }
         let pixel_angle = 2.0 / (scene.view[3].abs().max(1.0) * scene.projection[2].abs().max(1e-6));
-        let mut flags = options.debug & 15 | (options.debug >> 4 & 511) << 8;
+        let mut flags = options.debug & 15 | (options.debug >> 4 & 0xFFFF) << 8;
         if options.flip {
             flags |= 16;
         }
@@ -1019,6 +1145,7 @@ impl Tracer {
             height: extent.height,
             frame: self.frame as u32,
             bounces: options.bounces,
+            paths: options.paths.clamp(1, 4),
             flags,
             records: scene.records.len() as u32,
             corners,
@@ -1027,14 +1154,16 @@ impl Tracer {
             pixel_angle,
             light_record: scene.light_record,
             jitter_before: self.jitter_before,
+            glow_record: scene.parts[..GLOWS].iter().sum(),
         };
         self.jitter_before = scene.jitter;
         let push = |layout: vk::PipelineLayout, bytes: &[u8]| unsafe { d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::COMPUTE, 0, bytes) };
         let constant_bytes: &[u8] = unsafe { std::slice::from_raw_parts((&constants as *const Constants).cast(), std::mem::size_of::<Constants>()) };
+        // (The corners' vertex work too, which the sky and the trace read.)
         let compute_to_build = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+            .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR | vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR);
         let build_to_build = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
@@ -1114,7 +1243,7 @@ impl Tracer {
             d.cmd_dispatch(cmd, SKY_SIZE / 8, SKY_SIZE / 8, 1);
             memory_barrier(compute_to_compute);
             mark(4);
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.trace_pipeline);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, trace_pipeline);
             d.cmd_dispatch(cmd, extent.width.div_ceil(8), extent.height.div_ceil(8), 1);
             memory_barrier(compute_to_compute);
             mark(5);
@@ -1279,7 +1408,7 @@ impl Tracer {
             eprintln!("[render] {e}");
         }
         unsafe {
-            for p in [self.scene_pipeline, self.sky_pipeline, self.trace_pipeline, self.temporal_pipeline, self.variance_pipeline, self.filter_pipeline] {
+            for p in [self.scene_pipeline, self.sky_pipeline, self.trace_pipeline, self.trace_pipeline_b, self.temporal_pipeline, self.variance_pipeline, self.filter_pipeline] {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_pipeline_layout(self.layout, None);
@@ -1296,7 +1425,7 @@ impl Tracer {
         for mut b in self.records.iter_mut().filter_map(Option::take) {
             gpu.destroy_host_buffer(&mut b);
         }
-        for b in self.instances.iter_mut().filter_map(Option::take).chain(self.corners.take()).chain(self.scratch.take()) {
+        for b in self.instances.iter_mut().filter_map(Option::take).chain(self.corners.take()).chain(self.made.take()).chain(self.scratch.take()) {
             b.destroy(gpu);
         }
         self.stand_in.destroy(gpu);
