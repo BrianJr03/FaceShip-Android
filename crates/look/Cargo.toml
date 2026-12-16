@@ -32,8 +32,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString", "CFUUID"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "libc"] }
-# The screens' names, which only AppKit knows (and only to the main thread).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSGraphics"] }
+# The screens' names and their EDR headroom, which only AppKit knows (and only to the main thread).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSGraphics", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSValue", "NSDictionary", "NSArray", "NSObject"] }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]

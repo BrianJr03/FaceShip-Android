@@ -1276,14 +1276,13 @@ fn shutdown(code: i32) -> ! {
     }
     sb4_perf::closing("the save is whole on disk");
     let code = host.filter(|_| restart).map_or(code, |host| host.restart());
-    // Everything is on disk, so on Windows the libraries are not told that the program ends (the
-    // graphics driver's took a tenth of a second): the process is over at once.
-    #[cfg(windows)]
+    // Everything is on disk, so on Windows and macOS the libraries are not told that the program
+    // ends (the graphics driver's took a tenth of a second): the process is over at once.
+    #[cfg(any(windows, target_os = "macos"))]
     if fast {
-        // SAFETY: the process ends; nothing runs after it.
-        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), code as u32) };
+        platform::end_now(code);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = fast;
     std::process::exit(code);
 }

@@ -337,6 +337,12 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El juego avanza 60 veces por segundo; la interpolación dibuja los fotogramas intermedios.",
     ),
     ("Low latency (Reflex)", "Faible latence (Reflex)", "Baja latencia (Reflex)"),
+    ("Low latency", "Faible latence", "Baja latencia"),
+    (
+        "Keeps the fewest frames queued and starts each just in time for the screen, so what you do shows sooner. With VSync off, one frame at most is kept ahead. It needs a MoltenVK that can wait for a present, as recent ones can.",
+        "Garde le moins d'images possible en attente et commence chacune juste à temps pour l'écran : ce que vous faites s'affiche plus tôt. Sans synchro verticale, une image au plus d'avance. Il faut un MoltenVK capable d'attendre une présentation, comme les versions récentes.",
+        "Mantiene en cola el menor número de fotogramas y empieza cada uno justo a tiempo para la pantalla: lo que haces se ve antes. Sin sincronización vertical, se adelanta un fotograma como mucho. Necesita un MoltenVK que pueda esperar a una presentación, como los recientes.",
+    ),
     (
         "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.",
         "NVIDIA Reflex : les images commencent juste à temps pour la carte graphique, aucune n'attend.",
@@ -593,6 +599,16 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Según Windows: máximo {}, en toda la pantalla {}, blanco de sus ventanas {}.",
     ),
     (
+        "macOS says: the screen shows up to {} times the white of its own windows now.",
+        "Selon macOS : l'écran affiche jusqu'à {} fois le blanc de ses fenêtres en ce moment.",
+        "Según macOS: la pantalla muestra hasta {} veces el blanco de sus ventanas ahora.",
+    ),
+    (
+        "macOS did not say what this screen can show.",
+        "macOS n'a pas dit ce que cet écran peut afficher.",
+        "macOS no ha dicho lo que esta pantalla puede mostrar.",
+    ),
+    (
         "Windows did not say what this screen can show.",
         "Windows n'a pas dit ce que cet écran peut afficher.",
         "Windows no ha dicho lo que esta pantalla puede mostrar.",
@@ -601,6 +617,11 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.",
         "La luminosité de l'interface, des menus et du texte : la case de gauche. Automatique est aussi lumineux que les fenêtres de Windows (la case de droite). Avec le point médian automatique, le blanc du monde la suit.",
         "Lo brillantes que son la interfaz, los menús y el texto: el recuadro izquierdo. Automático es tan brillante como las ventanas de Windows (el recuadro derecho). Con el punto medio automático, el blanco del mundo lo sigue.",
+    ),
+    (
+        "How bright the HUD, menus and text are: the left box. Automatic is as bright as macOS shows its own windows (the right box). With the midpoint automatic, the world's white follows it.",
+        "La luminosité de l'interface, des menus et du texte : la case de gauche. Automatique est aussi lumineux que les fenêtres de macOS (la case de droite). Avec le point médian automatique, le blanc du monde la suit.",
+        "Lo brillantes que son la interfaz, los menús y el texto: el recuadro izquierdo. Automático es tan brillante como las ventanas de macOS (el recuadro derecho). Con el punto medio automático, el blanco del mundo lo sigue.",
     ),
     (
         "All five stars should be seen against the black, the first only just. Raise the shadows if some cannot be seen; lower them if the first is plain to see.",
@@ -1102,7 +1123,17 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Linux no indica si esta pantalla puede mostrar HDR: la imagen es HDR donde el escritorio lo ofrece (KDE Plasma 6 en Wayland, gamescope) y SDR en los demás casos.",
     ),
     ("This screen cannot show HDR.", "Cet écran ne peut pas afficher le HDR.", "Esta pantalla no puede mostrar HDR."),
-    ("HDR is not available on macOS yet.", "Le HDR n'est pas encore disponible sur macOS.", "El HDR aún no está disponible en macOS."),
+    ("macOS does not say whether this screen can show HDR.", "macOS n'indique pas si cet écran peut afficher le HDR.", "macOS no indica si esta pantalla puede mostrar HDR."),
+    (
+        "This screen cannot show HDR. If it is an external screen that can, turn on High Dynamic Range for it in System Settings, under Displays.",
+        "Cet écran ne peut pas afficher le HDR. S'il s'agit d'un écran externe qui le peut, activez Haute plage dynamique pour lui dans Réglages Système, sous Moniteurs.",
+        "Esta pantalla no puede mostrar HDR. Si es una pantalla externa que puede, activa Alto rango dinámico para ella en Ajustes del Sistema, en Pantallas.",
+    ),
+    (
+        "On a Mac the picture goes to the screen as extended dynamic range (EDR). 203 nits stands for the white of the Mac's own windows, and max brightness for how far above it the screen reaches now, which follows the brightness setting.",
+        "Sur un Mac, l'image est envoyée à l'écran en plage dynamique étendue (EDR). 203 nits correspondent au blanc des fenêtres du Mac, et la luminosité max. à la hauteur que l'écran atteint au-dessus, qui suit le réglage de luminosité.",
+        "En un Mac, la imagen va a la pantalla con rango dinámico extendido (EDR). 203 nits equivalen al blanco de las ventanas del Mac, y el brillo máximo a lo que la pantalla alcanza por encima, que sigue el ajuste de brillo.",
+    ),
     (
         "HDR is off for this screen: turn it on in System Settings, under Displays.",
         "Le HDR est désactivé pour cet écran : activez-le dans Réglages Système, sous Moniteurs.",

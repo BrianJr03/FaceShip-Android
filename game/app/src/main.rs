@@ -555,9 +555,15 @@ fn game_files_in(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The game workspace this program was built in (`<checkout>/game`, the program being
-/// `game/target/<profile>/sb4-game`, with `.exe` on Windows), when it runs from there.
+/// `game/target/<profile>/sb4-game`, with `.exe` on Windows), when it runs from there. On macOS
+/// also from the app bundle that `sb4 build` makes in the checkout's `target/<profile>`.
 fn checkout_game_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    #[cfg(target_os = "macos")]
+    if let Some(app) = sb4_settings::app_bundle(&exe) {
+        let game = app.parent()?.parent()?.parent()?.join("game");
+        return (game.join("app").is_dir() && game.join("Cargo.toml").is_file()).then_some(game);
+    }
     let game = exe.parent()?.parent()?.parent()?;
     (game.join("app").is_dir() && game.join("Cargo.toml").is_file()).then(|| game.to_path_buf())
 }
@@ -634,10 +640,17 @@ fn kits_dir() -> Option<PathBuf> {
     places.into_iter().flatten().find(|dir| dir.is_dir())
 }
 
-/// The console's internal storage (saves): `--nand`, else `game/nand` in this checkout (where
-/// runs from `game/` have always kept it), else `nand` beside this program.
+/// The console's internal storage (saves): `--nand`, else for a program in an app bundle the
+/// `nand` folder of the settings (the signed bundle is not written to, and may be read-only),
+/// else `game/nand` in this checkout (where runs from `game/` have always kept it), else `nand`
+/// beside this program.
 fn find_nand(given: Option<PathBuf>) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let in_bundle = std::env::current_exe().ok().filter(|exe| sb4_settings::app_bundle(exe).is_some()).map(|_| sb4_settings::Settings::bundle_nand_dir());
+    #[cfg(not(target_os = "macos"))]
+    let in_bundle = None;
     given
+        .or(in_bundle)
         .or_else(|| checkout_game_dir().map(|game| game.join("nand")))
         .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("nand")))
         .unwrap_or_else(|| PathBuf::from("nand"))

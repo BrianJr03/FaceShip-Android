@@ -246,7 +246,12 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         add_shortcuts(&root);
     }
     heading("Done");
-    let launcher = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
+    let mut launcher = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
+    // On macOS the build makes the app, the launcher and the game in one.
+    let app = root.join("target").join("release").join("Starship.app");
+    if cfg!(target_os = "macos") && app.is_dir() {
+        launcher = app;
+    }
     let later = if cfg!(windows) && shortcuts {
         "the Starship shortcut on the desktop or in the Start menu, or "
     } else if cfg!(target_os = "linux") && !args.flags.contains_key("no-desktop") {
@@ -261,7 +266,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     );
     if let Some(missing) = missing_to_play(&root) {
         say(&format!("The launcher is not started: {missing}"));
-    } else if launcher.is_file() && !args.flags.contains_key("no-start") {
+    } else if launcher.exists() && !args.flags.contains_key("no-start") {
         start_launcher(&launcher, &root);
     }
     Ok(())
@@ -1227,7 +1232,14 @@ fn add_shortcuts(_root: &Path) {}
 
 /// Starts the launcher on its own, so that it stays when this program's window closes.
 fn start_launcher(launcher: &Path, root: &Path) {
-    let mut command = Command::new(launcher);
+    // An app is started as the Finder starts one.
+    let mut command = if launcher.extension().is_some_and(|e| e == "app") {
+        let mut open = Command::new("open");
+        open.arg(launcher);
+        open
+    } else {
+        Command::new(launcher)
+    };
     command.current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {

@@ -1,19 +1,25 @@
-//! What Windows says of a screen's HDR: whether it can, whether it is on, how bright it shows
+//! What the system says of a screen's HDR: whether it can, whether it is on, how bright it shows
 //! ordinary (SDR) windows while it is, and how bright the screen itself says it gets. The
 //! launcher's and the game's HDR settings read it: HDR output needs it on, "automatic" paper
 //! white is the SDR brightness, so the game's interface is as bright as the desktop's, and
 //! "automatic" max brightness is the screen's own peak (from its EDID, or from Windows' HDR
 //! Calibration app where it was run).
+//!
+//! macOS gives no nits. A Mac's HDR is EDR (extended dynamic range): the picture's brightness is
+//! a multiple of the white of the Mac's own windows, which follows the brightness setting, and
+//! the screen says how many times that it reaches. Those numbers become nits as [`edr_screen`]
+//! says, so that the settings, which are in nits, mean the same on both.
 
 /// A screen's HDR state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
     /// The screen can show HDR.
     pub capable: bool,
-    /// HDR is on for it in Windows' display settings.
+    /// HDR is on for it in Windows' display settings. A Mac's screen that can show HDR always has
+    /// it on.
     pub on: bool,
     /// How bright Windows shows SDR white on it while HDR is on, in nits ("SDR content
-    /// brightness" in the display settings).
+    /// brightness" in the display settings). On a Mac, [`EDR_WHITE`].
     pub sdr_white: Option<f32>,
     /// The brightest the screen says it shows a small part of the picture, and the whole of it,
     /// in nits, where it says.
@@ -21,11 +27,92 @@ pub struct Screen {
     pub full_frame: Option<f32>,
 }
 
-/// The state of the screen whose device name is `device` (`\\.\DISPLAY1`; empty: the primary
-/// screen). `None` where the system does not say.
+/// The state of the screen whose device name is `device` (`\\.\DISPLAY1` on Windows, the
+/// display's number on macOS; empty: the primary screen). `None` where the system does not say.
+///
+/// On macOS only the main thread can ask AppKit: other threads are given what the main thread
+/// last read (see [`refresh`]), and nothing before it has read.
 pub fn screen(device: &str) -> Option<Screen> {
     platform::screen(device)
 }
+
+/// Reads the screens now, for the threads that cannot ask (see [`screen`]). The game's window
+/// calls it about once a second, on the main thread; elsewhere it does nothing.
+pub fn refresh() {
+    platform::refresh();
+}
+
+/// The program shows an EDR picture from now (its swapchain is HDR), or no longer. A Mac raises
+/// a screen's headroom above 1 only for a program that shows one, so until then a screen is taken
+/// at the most it can reach (see [`edr_screen_unasked`]): the launcher, which never shows one,
+/// and the game in SDR. Nothing elsewhere.
+pub fn set_showing_edr(showing: bool) {
+    #[cfg(target_os = "macos")]
+    platform::set_showing_edr(showing);
+    #[cfg(not(target_os = "macos"))]
+    let _ = showing;
+}
+
+/// Whether a Mac's screen is still to be taken as not asked for EDR: while the program shows no
+/// EDR picture (`showing_for` is `None`), and for [`UNASKED_FOR`] after it begins to, unless the
+/// screen has said more than 1 since (`said_more`). A screen that still says 1 after that has no
+/// room above white at its brightness.
+#[cfg(any(target_os = "macos", test))]
+fn unasked(showing_for: Option<std::time::Duration>, said_more: bool) -> bool {
+    showing_for.is_none_or(|showing_for| !said_more && showing_for < UNASKED_FOR)
+}
+
+/// How long a screen that says 1 is given to show more once the program shows EDR on it.
+#[cfg(any(target_os = "macos", test))]
+const UNASKED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many times the white of a Mac's own windows each of its screens can reach, as the screen
+/// numbered `device` says: its most (`maximumPotentialExtendedDynamicRangeColorComponentValue`)
+/// and what it reaches now (`maximumExtendedDynamicRangeColorComponentValue`). For tools that
+/// show what the system said.
+#[cfg(target_os = "macos")]
+pub fn edr_headroom(device: &str) -> Option<(f32, f32)> {
+    platform::headroom(device)
+}
+
+/// What a Mac says of a screen, in the nits the settings use. EDR has no nits: 1 is the white of
+/// the Mac's own windows, [`EDR_WHITE`] here (HDR's reference white, which is also what paper
+/// white and the world's white are when nothing else is chosen), so automatic paper white shows
+/// the game's interface as bright as the Mac's own windows. The screen's peak is that white
+/// times the headroom it reaches now, `current`: past it the screen shows nothing more, and it
+/// falls as the brightness setting goes up. `potential` (the most, at the lowest brightness)
+/// only says whether the screen can show HDR at all: it cannot at 1, and then the peak is the
+/// white, so that a picture moved onto it is not cut off. The headroom is kept to
+/// eighths, down, so that a brightness that is changing, or following the room's light, does
+/// not set the picture's tone again at every step.
+///
+/// A screen that says it reaches 1 now is taken at that: its brightness leaves no room above the
+/// white. Only a screen the system has not been asked for a picture on yet says 1 as well; for
+/// that one see [`edr_screen_unasked`].
+pub fn edr_screen(potential: f64, current: f64) -> Screen {
+    let headroom = |v: f64| if v.is_finite() { v.max(1.0) } else { 1.0 };
+    let (potential, current) = (headroom(potential), headroom(current));
+    if potential < 1.0 + EDR_LEAST {
+        // The picture goes up to white and no further, as the screen shows it.
+        return Screen { capable: false, on: false, sdr_white: Some(EDR_WHITE), peak: Some(EDR_WHITE), full_frame: None };
+    }
+    let reaches = current.min(potential);
+    let reaches = (reaches * 8.0).floor() / 8.0;
+    Screen { capable: true, on: true, sdr_white: Some(EDR_WHITE), peak: Some(EDR_WHITE * reaches as f32), full_frame: None }
+}
+
+/// [`edr_screen`] for a screen with no EDR picture on it yet: the system raises its headroom only
+/// once something asks for EDR, so until then it says 1 whatever it can reach. It is taken at its
+/// potential, which is also what the game's first picture is made for.
+pub fn edr_screen_unasked(potential: f64) -> Screen {
+    edr_screen(potential, potential)
+}
+
+/// The nits a Mac's own white is: 1 in EDR's units (see [`edr_screen`]).
+pub const EDR_WHITE: f32 = sb4_settings::HDR_REFERENCE_WHITE;
+
+/// How far above 1 a headroom has to be for the screen to count as showing HDR.
+const EDR_LEAST: f64 = 0.01;
 
 /// [`screen`], asked at most once a second: for pages that are drawn every frame.
 pub fn cached(device: &str) -> Option<Screen> {
@@ -47,8 +134,11 @@ pub fn cached(device: &str) -> Option<Screen> {
 pub fn why_not(screen: Option<Screen>) -> Option<&'static str> {
     match screen {
         None if cfg!(windows) => Some("Windows does not say whether this screen can show HDR."),
-        None if cfg!(target_os = "macos") => Some("HDR is not available on macOS yet."),
+        None if cfg!(target_os = "macos") => Some("macOS does not say whether this screen can show HDR."),
         None => Some("Linux does not say whether this screen can show HDR: the picture is HDR where the desktop offers it (KDE Plasma 6 on Wayland, gamescope), else SDR."),
+        Some(Screen { capable: false, .. }) if cfg!(target_os = "macos") => {
+            Some("This screen cannot show HDR. If it is an external screen that can, turn on High Dynamic Range for it in System Settings, under Displays.")
+        }
         Some(Screen { capable: false, .. }) => Some("This screen cannot show HDR."),
         Some(Screen { on: false, .. }) if cfg!(target_os = "macos") => Some("HDR is off for this screen: turn it on in System Settings, under Displays."),
         Some(Screen { on: false, .. }) => Some("HDR is off for this screen: turn it on in Windows' display settings."),
@@ -345,6 +435,8 @@ mod platform {
         Some(String::from_utf16_lossy(&name.gdi_name[..end]))
     }
 
+    pub fn refresh() {}
+
     pub fn screen(device: &str) -> Option<Screen> {
         let device = if device.is_empty() { primary()? } else { device.to_string() };
         let paths = paths()?;
@@ -368,17 +460,119 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod platform {
-    // HDR is off on macOS for now: with no answer the game draws in SDR.
+    use super::{Screen, edr_screen, edr_screen_unasked, unasked};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::{NSNumber, NSString};
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    /// What one screen said: its display number (the monitor list's `device`), the most it
+    /// reaches and what it reaches now, and whether it is still taken as not asked for EDR (see
+    /// [`unasked`]).
+
+    #[derive(Clone, Copy)]
+    struct Reading {
+        display: u32,
+        potential: f64,
+        current: f64,
+        unasked: bool,
+    }
+
+    /// Each screen that has said more than 1 since the program began to show EDR.
+    static SEEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    /// Since when the program has shown an EDR picture, if it does.
+    static SHOWING: Mutex<Option<Instant>> = Mutex::new(None);
+
+    pub fn set_showing_edr(showing: bool) {
+        let mut since = SHOWING.lock().unwrap_or_else(|e| e.into_inner());
+        match showing {
+            true => *since = since.or(Some(Instant::now())),
+            false => {
+                *since = None;
+                // What the screens said while they were shown EDR no longer holds.
+                SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
+        }
+    }
+
+    /// What the main thread last read, the primary screen (the one with the menu bar) first.
+    static READ: Mutex<Vec<Reading>> = Mutex::new(Vec::new());
+
+    /// Reads every screen. AppKit answers on the main thread only.
+    fn read(main: MainThreadMarker) -> Vec<Reading> {
+        let key = NSString::from_str("NSScreenNumber");
+        let screens = NSScreen::screens(main);
+        (0..screens.count())
+            .filter_map(|index| {
+                let screen = screens.objectAtIndex(index);
+                let number = screen.deviceDescription().objectForKey(&key)?.downcast::<NSNumber>().ok()?;
+                let display = number.unsignedIntValue();
+                let potential = screen.maximumPotentialExtendedDynamicRangeColorComponentValue();
+                let current = screen.maximumExtendedDynamicRangeColorComponentValue();
+                let showing_for = SHOWING.lock().unwrap_or_else(|e| e.into_inner()).map(|since| since.elapsed());
+                let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                if showing_for.is_some() && current > 1.0 + super::EDR_LEAST && !seen.contains(&display) {
+                    seen.push(display);
+                }
+                let unasked = unasked(showing_for, seen.contains(&display));
+                Some(Reading { display, potential, current, unasked })
+            })
+            .collect()
+    }
+
+    pub fn refresh() {
+        if let Some(main) = MainThreadMarker::new() {
+            *READ.lock().unwrap_or_else(|e| e.into_inner()) = read(main);
+        }
+    }
+
+    /// The reading of the screen numbered `device` (empty: the primary one).
+    fn reading(device: &str) -> Option<Reading> {
+        refresh();
+        let read = READ.lock().unwrap_or_else(|e| e.into_inner());
+        match device {
+            "" => read.first().copied(),
+            _ => device.parse::<u32>().ok().and_then(|display| read.iter().find(|r| r.display == display).copied()),
+        }
+    }
+
+    pub fn screen(device: &str) -> Option<Screen> {
+        reading(device).map(|r| if r.unasked { edr_screen_unasked(r.potential) } else { edr_screen(r.potential, r.current) })
+    }
+
+    pub fn headroom(device: &str) -> Option<(f32, f32)> {
+        reading(device).map(|r| (r.potential as f32, r.current as f32))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod platform {
     pub fn screen(_device: &str) -> Option<super::Screen> {
         None
     }
+
+    pub fn refresh() {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launcher and the game in SDR show a Mac's screen no EDR, so it is taken at its most;
+    /// the game in HDR is told what the screen reaches now, once the screen has had the time to
+    /// raise it.
+    #[test]
+    fn a_macs_screen_is_taken_at_its_most_until_the_game_shows_it_edr() {
+        let s = std::time::Duration::from_secs;
+        assert!(unasked(None, false) && unasked(None, true));
+        assert!(unasked(Some(s(2)), false), "the screen is still raising its headroom");
+        assert!(!unasked(Some(s(2)), true), "it has said more than 1");
+        assert!(!unasked(Some(s(11)), false), "it says 1 at its brightness");
+    }
 
     #[test]
     fn the_reason_names_what_is_missing() {
@@ -387,6 +581,40 @@ mod tests {
         assert!(why_not(Some(screen(false, false))).unwrap().contains("cannot"));
         assert!(why_not(Some(screen(true, false))).unwrap().contains(if cfg!(target_os = "macos") { "System Settings" } else { "Windows" }));
         assert_eq!(why_not(Some(Screen { sdr_white: Some(240.0), ..screen(true, true) })), None);
+    }
+
+    #[test]
+    fn a_macs_headroom_is_said_in_nits_of_its_own_white() {
+        // A screen that reaches 3.2 times the white of its windows now (of 16 at most): its white
+        // is the reference white, its peak 3.2 times that, kept to eighths down.
+        let screen = edr_screen(16.0, 3.2);
+        assert_eq!((screen.capable, screen.on, screen.sdr_white, screen.full_frame), (true, true, Some(203.0), None));
+        assert_eq!(screen.peak, Some(203.0 * 3.125));
+        // The headroom a screen has to the eighth is as it says.
+        assert_eq!(edr_screen(16.0, 2.5).peak, Some(203.0 * 2.5));
+        // A step of the brightness within an eighth does not change what is said.
+        assert_eq!(edr_screen(16.0, 2.51), edr_screen(16.0, 2.60));
+        assert_ne!(edr_screen(16.0, 2.51), edr_screen(16.0, 2.75));
+        // Never more than the screen can reach. A screen that says 1 now has no room above its
+        // white, unless nothing has asked it for EDR yet.
+        assert_eq!(edr_screen(2.0, 5.0).peak, Some(203.0 * 2.0));
+        assert_eq!(edr_screen(16.0, 1.0).peak, Some(203.0));
+        assert_eq!(edr_screen_unasked(16.0).peak, Some(203.0 * 16.0));
+        assert!(!edr_screen_unasked(1.0).capable);
+        // A screen that cannot show HDR says white is as bright as its picture gets.
+        for (potential, current) in [(1.0, 1.0), (1.0, 1.0), (0.0, 0.0), (f64::NAN, f64::NAN), (1.005, 1.0)] {
+            let screen = edr_screen(potential, current);
+            assert_eq!((screen.capable, screen.on, screen.sdr_white, screen.peak), (false, false, Some(203.0), Some(203.0)), "{potential} {current}");
+        }
+        // A reading that is not a number is no headroom.
+        assert_eq!(edr_screen(f64::INFINITY, f64::NAN).capable, false);
+        // The numbers mean in the settings what they do on Windows: automatic paper white is white,
+        // and automatic max brightness the peak.
+        let display = sb4_settings::DisplaySettings::default();
+        assert_eq!(display.paper_white(screen.sdr_white), 203.0);
+        assert_eq!(display.max_brightness(edr_screen(16.0, 4.0).peak), 812.0);
+        assert!(why_not(Some(edr_screen(16.0, 4.0))).is_none());
+        assert!(why_not(Some(edr_screen(1.0, 1.0))).is_some());
     }
 
     /// Whatever the machine has, asking must not fail, and a screen that is on says how bright.

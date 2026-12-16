@@ -162,6 +162,12 @@ pub(super) fn leave_fullscreen() {
     placement::leave_fullscreen();
 }
 
+/// Ends the process at once, telling none of its libraries (see `shutdown`).
+pub(super) fn end_now(code: i32) {
+    // SAFETY: the process ends; nothing runs after it.
+    unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), code as u32) };
+}
+
 /// The window handle, for posting from the guest thread. Posting is thread-safe.
 struct PostTarget(HWND);
 unsafe impl Send for PostTarget {}

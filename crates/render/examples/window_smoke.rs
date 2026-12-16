@@ -69,6 +69,7 @@ fn main() {
         texture_pack_files: None,
         menu_host: None,
         hdr_calibration: false,
+        early_start: None,
     };
     let (display, mut sink) = match sb4_render::create(options) {
         Ok(made) => made,

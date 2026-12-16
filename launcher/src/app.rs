@@ -157,10 +157,7 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     } else {
         None
     };
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .ok_or_else(|| say("The launcher's own folder can't be told."))?;
+    let dir = crate::state::extraction_dir().ok_or_else(|| say("The launcher's own folder can't be told."))?;
     let dest = crate::extract::destination(&dir);
     let go = rfd::MessageDialog::new()
         .set_title(WINDOW_TITLE)

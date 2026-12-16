@@ -50,8 +50,8 @@ has no use for.
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | DLSS, FSR 3, XeSS, frame generation | yes | no | no |
-| NVIDIA Reflex | yes | where NVIDIA's driver offers it | no |
-| HDR | yes | KDE Plasma 6 on Wayland, or gamescope | not yet |
+| NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
+| HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
 | HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
 | VR | yes | not tried with a headset | no |
 
@@ -252,35 +252,60 @@ cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
-The steps are the ones above. The programs have no `.exe`: the launcher is
-`target/release/sb4-launcher` and the game is `game/target/release/sb4-game`. The game looks
-for the Vulkan loader on its own (`SB4_VULKAN_LIB` names one, and Homebrew's folders are tried),
-so nothing needs to be set before it starts.
+`sb4 build` on a Mac ends by making `target/release/Starship.app`: one app with the launcher and
+the game, which plays on a Mac without Homebrew, because the Vulkan loader, MoltenVK and SDL are
+copied into it. Start it by double-clicking it, or with `open target/release/Starship.app`.
+`sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
+game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
+right-click, Open. It asks for the macOS the copied libraries were built for (Homebrew's, on the
+Mac that builds it). It says it is a game, which is what macOS gives Game Mode to in fullscreen;
+whether it does for the game the launcher starts has not been tried yet. Run
+from the app, the game keeps its saves in `~/Library/Application Support/sb4-recomp/nand`, not
+inside the app, and the launcher uses that folder too. An app left inside the checkout finds the
+checkout for updates and the game files, and an update makes the app again. An app moved to
+Applications uses the game folder the settings name, and says that updates need a checkout. The
+programs also run on their own as before: `target/release/sb4-launcher` and
+`game/target/release/sb4-game`, with their saves in `game/nand`.
 
-`sb4 build` leaves out two steps that are for Windows: the upscaler kits, which are Windows
-libraries, and the programs' icons, which are Windows resources. For gamepads it copies
-Homebrew's `libSDL3.dylib` beside the game (`game/target/release/libSDL3.dylib`); without SDL
-installed it says `brew install sdl3` and goes on, and the pads are read without motion,
-touchpad and vibration. `sb4 sdl` does that step alone. `SB4_SDL3_PATH` names another SDL 3
-library for the game to use.
+`sb4 build` leaves out what is for Windows: the upscaler kits, which are Windows libraries (it
+does not ask about them), and the programs' `.ico` icons. For gamepads it copies Homebrew's
+`libSDL3.dylib` beside the game; without SDL installed it says `brew install sdl3` and goes on,
+and the pads are read without motion, touchpad and vibration. `sb4 sdl` does that step alone.
+`SB4_SDL3_PATH` names another SDL 3 library, and `SB4_VULKAN_LIB` another Vulkan loader. The HD
+texture pack is made on the Mac's GPU through Metal, with the same models and the same checks.
 
-The HD texture pack is made on the Mac's GPU through Metal, with the same models and the same
-checks. The tools folder's `sb4-hd-pack` is built from `tools/hd-pack` with
-`cargo build --release --manifest-path tools/hd-pack/Cargo.toml`.
+**HDR** uses EDR, on a screen that can show it: a MacBook Pro's XDR display, a Pro Display XDR,
+or an HDR monitor with High Dynamic Range turned on under System Settings, Displays. Elsewhere
+the Display page says so and the game stays in SDR. The picture goes out as extended linear
+sRGB, so there is no HDR format to choose. A Mac says no nits, so 203 nits stands for the white
+of the Mac's own windows, which follows the brightness setting: an automatic paper white makes
+the HUD as bright as that white, and 406 makes it twice as bright. In the game the peak is how
+far above that white the screen reaches now, which is less the brighter the screen is set; the
+launcher, which shows no HDR itself, says the most the screen can reach. Calibrate HDR works as
+on Windows.
 
-Some features are not on macOS, and the launcher and the settings menu leave them out or grey
-them:
+**Low latency** (Graphics, off by default) is the Mac's counterpart of NVIDIA Reflex: the screen
+holds two frames and no more, and each frame starts as the one before reaches the screen, so
+what you do shows sooner. It is for when the Mac keeps up with the screen; a frame that takes
+longer than a refresh drops the rate a step (to 60 on a 120 Hz screen). With VSync off it keeps
+one frame ahead of the screen. It needs a MoltenVK that can wait for a present, as Homebrew's
+and the app's can. A Boost chosen on Windows is On here.
 
-- Path tracing, because MoltenVK has no ray tracing.
-- DLSS, FSR and XeSS, and the frame generation that goes with them: their libraries are Windows
-  files.
-- NVIDIA Reflex, and VR.
-- Exclusive fullscreen, which sets the display's mode and refresh rate. Fullscreen on macOS is
-  the system's own, in a space of its own, at the display's mode.
-- HDR, which is left off for now.
+**Fullscreen** switches the monitor to the resolution and refresh rate you choose, as exclusive
+fullscreen does on Windows (a ProMotion screen lists 120, 60, 50 and 48 Hz; Automatic keeps the
+current rate). The monitor keeps that mode only while the game is in front: Cmd+Tab, Cmd+H,
+leaving fullscreen (Ctrl+Cmd+F or the green button) and the game's end, even a crash, give the
+desktop its mode back. Where the monitor lists no such mode the game plays borderless and says
+so in its log. Borderless is the system's own fullscreen at the desktop's mode.
 
-In the game, Cmd+, opens the settings menu as F2 does, and Ctrl+Cmd+F switches fullscreen. The
-settings file is kept in `~/Library/Application Support/sb4-recomp`.
+The performance overlay's GPU load on a Mac is the whole graphics card's, marked "GPU (all)"
+(macOS keeps no figure for one program), so other apps using it raise it too. Where macOS gives
+none, the overlay estimates the game's own, marked "GPU", as before.
+
+Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS, FSR and XeSS and their frame
+generation (Windows libraries), and VR. In the game, Cmd+, opens the settings menu as F2 does,
+and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
+`~/Library/Application Support/sb4-recomp`.
 
 ## Building on Linux
 
@@ -378,7 +403,9 @@ Known gaps:
 - On Linux, the window, drawing, sound and pads have not yet been seen on a PC with a GPU; the
   HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
   tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
-- On macOS there is no path tracing, upscaler, Reflex, VR or HDR.
+- On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
+  HDR goes through EDR. `sb4 build` makes `Starship.app`, which has not yet been tried on another
+  Mac.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 

@@ -568,11 +568,19 @@ pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
 /// The file name SDL 3 has beside the game on this system.
 pub const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
 
+/// Whether the build ends by making the app (`target/release/Starship.app`): on macOS it does.
+pub const APP_BUNDLE: bool = cfg!(target_os = "macos");
+
+/// The environment variable the launcher sets when it runs from the app, so that a build that
+/// cannot make the app fails instead of leaving the old app in place.
+#[cfg(target_os = "macos")]
+pub const APP_REQUIRED: &str = "SB4_APP_REQUIRED";
+
 /// The number of steps (headings) a build with these choices prints: recompiling, the HD pack,
 /// the launcher and the game, the icons (not on macOS) and both again with them (Windows), and
-/// SDL beside the game (Windows and macOS) or the desktop's (Linux).
+/// SDL beside the game (Windows and macOS) or the desktop's (Linux), and on macOS the app.
 pub fn step_count(wanted: &Wanted) -> usize {
-    2 + usize::from(wanted.hd) + usize::from(ICONS) + usize::from(ICONS_BUILT_IN) + usize::from(SDL_BESIDE_GAME) + usize::from(DESKTOP)
+    2 + usize::from(wanted.hd) + usize::from(ICONS) + usize::from(ICONS_BUILT_IN) + usize::from(SDL_BESIDE_GAME) + usize::from(DESKTOP) + usize::from(APP_BUNDLE)
 }
 
 /// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
@@ -662,6 +670,8 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         };
         lines.push(format!("  {:<18} {state}", "SDL 3"));
     }
+    #[cfg(target_os = "macos")]
+    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/Starship.app" } else { "no: run `sb4 app`" }));
     lines
 }
 
@@ -799,6 +809,24 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         desktop(root, options.no_desktop);
     }
 
+    // The app is made of what is built and what SDL put in place, so that it comes after them. Like
+    // SDL it is a part that can fail with the programs themselves built, which are used from
+    // target/release as they were.
+    #[cfg(target_os = "macos")]
+    {
+        heading("The app (target/release/Starship.app)");
+        let t = Instant::now();
+        if let Err(e) = crate::bundle::make(root, game) {
+            // An update run from the app itself is told to fail here: it would restart from the
+            // old app and say it had updated.
+            if std::env::var_os(APP_REQUIRED).is_some() {
+                return Err(format!("the app could not be made: {e}").into());
+            }
+            println!("note: {e}; run `sb4 app` to try again");
+        }
+        timings.add("app", t);
+    }
+
     println!("\nBuilt in {}.", seconds(started.elapsed()));
     for (what, took) in &timings.0 {
         println!("  {what:<34} {}", seconds(*took));
@@ -806,6 +834,11 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     println!();
     for line in summary(root, &wanted, hd_failed, &kits_failed, sdl_failed) {
         println!("{line}");
+    }
+    #[cfg(target_os = "macos")]
+    if crate::bundle::app_path(root).is_dir() {
+        println!("\nStart the app: open target/release/{}", crate::bundle::APP_NAME);
+        return Ok(());
     }
     println!("\nStart the launcher: target/release/sb4-launcher");
     Ok(())
@@ -1274,5 +1307,20 @@ mod tests {
     fn the_free_space_of_a_drive_is_told() {
         let free = free_space_gb(&std::env::temp_dir().join("not-made-yet").join("deeper"));
         assert!(free.is_some_and(|gb| gb > 0.0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_build_has_four_steps_without_the_pack_and_the_account_names_the_app() {
+        let wanted = Wanted { hd: false, ..Wanted::default() };
+        // Recompiling, the launcher and the game, SDL, the app.
+        assert_eq!(step_count(&wanted), 4);
+        let root = dir("mac-app");
+        let said = summary(&root, &wanted, false, &[], false).join("\n");
+        assert!(said.contains("no: run `sb4 app`"), "{said}");
+        let app = crate::bundle::app_path(&root);
+        std::fs::create_dir_all(&app).unwrap();
+        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/Starship.app"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -486,7 +486,9 @@ pub enum Signal {
     Sdr,
     /// HDR10: PQ (SMPTE ST 2084) in BT.2020 primaries, 10 bits a channel.
     Hdr10,
-    /// scRGB: linear light in BT.709 primaries, 1 for each 80 nits, half floats.
+    /// scRGB: linear light in BT.709 primaries, 1 for each 80 nits, half floats. On a Mac, where
+    /// it is EDR (`EXTENDED_SRGB_LINEAR`), 1 is the white of the Mac's own windows (see
+    /// [`crate::hdr::scrgb_nits`]).
     ScRgb,
 }
 
@@ -509,6 +511,15 @@ pub fn pick_format(offered: &[vk::SurfaceFormatKHR], wanted: Wanted, scrgb_first
     }
 }
 
+/// How many images a swapchain asks for, from the least and most the surface allows (`max` 0:
+/// no most). One more than the least, so that the game need not wait for the screen to let an
+/// image go; with `fewest` (the Mac's low latency), two where the surface allows, so that no
+/// frame waits in a queue behind the one on screen.
+pub(crate) fn swapchain_image_count(min: u32, max: u32, fewest: bool) -> u32 {
+    let count = if fewest { min.max(2) } else { min + 1 };
+    if max != 0 { count.min(max) } else { count }
+}
+
 pub struct Swapchain {
     pub handle: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
@@ -527,6 +538,9 @@ pub struct Swapchain {
     pub presented: u64,
     /// Made with Reflex Low Latency on.
     pub low_latency: bool,
+    /// Made for the Mac's low latency: the fewest images the surface allows, and each frame
+    /// started once the one before is on screen (see `present_to_wait_for` in the renderer).
+    pub just_in_time: bool,
     /// FSR frame generation's swapchain, if it is that: `handle` is then its stand-in, used only
     /// through the functions it gave (see [`crate::kits::ffx`]), never Vulkan's own.
     pub fsr: Option<FsrChain>,
@@ -579,6 +593,72 @@ impl FsrChain {
                 Ok(images)
             }
             e => Err(e),
+        }
+    }
+}
+
+/// What a `CAMetalLayer` is set to, for seeing what MoltenVK made of it for a swapchain.
+#[cfg(target_os = "macos")]
+pub(crate) mod layer {
+    use objc2::encode::{Encoding, RefEncode};
+    use objc2::msg_send;
+    use objc2_quartz_core::CAMetalLayer;
+    use std::ffi::{CStr, c_char, c_void};
+
+    /// A `CGColorSpaceRef`'s target, which only has to be told from other pointers.
+    #[repr(C)]
+    struct ColorSpace {
+        _private: [u8; 0],
+    }
+
+    // SAFETY: the encoding of `CGColorSpace`, which the layer's `colorspace` returns a pointer to.
+    unsafe impl RefEncode for ColorSpace {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColorSpace", &[]));
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGColorSpaceCopyName(space: *const ColorSpace) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(text: *const c_void, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+
+    /// What the layer draws with.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct State {
+        /// The `MTLPixelFormat`'s number.
+        pub pixel_format: usize,
+        /// The colour space's name (`kCGColorSpaceExtendedLinearSRGB`), or `none`.
+        pub color_space: String,
+        /// The layer shows extended dynamic range content: values over 1 are brighter than white.
+        pub edr: bool,
+    }
+
+    /// The state of `layer`, a `CAMetalLayer` that is alive.
+    pub fn state(layer: *mut c_void) -> State {
+        // SAFETY: the caller's layer is alive; these are property reads, and the colour space's
+        // name is a copy that is let go as CoreFoundation says.
+        unsafe {
+            let layer = &*layer.cast::<CAMetalLayer>();
+            let space: *const ColorSpace = msg_send![layer, colorspace];
+            let mut color_space = "none".to_string();
+            if !space.is_null() {
+                let name = CGColorSpaceCopyName(space);
+                color_space = "unnamed".to_string();
+                if !name.is_null() {
+                    let mut buffer = [0 as c_char; 128];
+                    // (UTF-8: 0x08000100.)
+                    if CFStringGetCString(name, buffer.as_mut_ptr(), buffer.len() as isize, 0x0800_0100) != 0 {
+                        color_space = CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned();
+                    }
+                    CFRelease(name);
+                }
+            }
+            State { pixel_format: layer.pixelFormat().0, color_space, edr: layer.wantsExtendedDynamicRangeContent() }
         }
     }
 }
@@ -662,7 +742,9 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
         places.push(dir.join("libvulkan.1.dylib"));
         places.push(dir.join("libvulkan.dylib"));
-        places.push(dir.join("../Frameworks/libvulkan.1.dylib"));
+    }
+    if let Some(frameworks) = frameworks_dir() {
+        places.push(frameworks.join("libvulkan.1.dylib"));
     }
     if let Some(sdk) = std::env::var_os("VULKAN_SDK").filter(|v| !v.is_empty()) {
         places.push(PathBuf::from(sdk).join("lib/libvulkan.1.dylib"));
@@ -672,23 +754,166 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     places
 }
 
+/// The app's `Frameworks` folder (`Starship.app/Contents/Frameworks`, beside the program's own
+/// `MacOS` folder), where the bundle keeps its Vulkan loader, MoltenVK and SDL.
+#[cfg(target_os = "macos")]
+fn frameworks_dir() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("../Frameworks"))
+}
+
+/// The signature of a driver's `vk_icdGetInstanceProcAddr`.
+#[cfg(target_os = "macos")]
+type DriverProcAddr = unsafe extern "system" fn(vk::Instance, *const c_char) -> vk::PFN_vkVoidFunction;
+
+/// MoltenVK's `vk_icdGetInstanceProcAddr`, which [`bundled_proc_addr`] passes the loader's calls to.
+#[cfg(target_os = "macos")]
+static BUNDLED_PROC_ADDR: OnceLock<DriverProcAddr> = OnceLock::new();
+
+/// What a driver given to the loader directly answers when the loader asks which version of the
+/// driver interface it speaks. MoltenVK 1.4.2 says 5 and the loader 1.4.363 refuses a driver
+/// given directly below 7. Rendering was checked to work with 7 claimed; what versions 6 and 7
+/// ask of a driver beyond that was not. Check again when MoltenVK or the loader changes.
+#[cfg(target_os = "macos")]
+unsafe extern "system" fn negotiated(version: *mut u32) -> vk::Result {
+    const DIRECT_LOADING: u32 = 7;
+    // SAFETY: the loader passes a pointer to its own version number.
+    unsafe {
+        *version = (*version).min(DIRECT_LOADING);
+    }
+    vk::Result::SUCCESS
+}
+
+/// The entry point the loader is given in place of MoltenVK's own: the same, but for the answer
+/// to the version question ([`negotiated`]).
+#[cfg(target_os = "macos")]
+unsafe extern "system" fn bundled_proc_addr(instance: vk::Instance, name: *const c_char) -> vk::PFN_vkVoidFunction {
+    // SAFETY: a name is a C string.
+    if unsafe { CStr::from_ptr(name) } == c"vk_icdNegotiateLoaderICDInterfaceVersion" {
+        let answer: unsafe extern "system" fn(*mut u32) -> vk::Result = negotiated;
+        // SAFETY: a Vulkan function pointer is cast to the generic one, as the loader expects.
+        return Some(unsafe { std::mem::transmute::<unsafe extern "system" fn(*mut u32) -> vk::Result, unsafe extern "system" fn()>(answer) });
+    }
+    BUNDLED_PROC_ADDR.get().and_then(|driver| unsafe { driver(instance, name) })
+}
+
+/// MoltenVK from the app's own `Frameworks` folder, given to the Vulkan loader found beside it
+/// (VK_LUNARG_direct_driver_loading), so that the loader needs no driver list from the player's
+/// system: no environment variable and no Homebrew. The loader is given this driver alone, and
+/// so does not open the one Homebrew may have (two MoltenVKs in one program do not agree).
+#[cfg(target_os = "macos")]
+struct BundledDriver {
+    get_instance_proc_addr: DriverProcAddr,
+}
+
+#[cfg(target_os = "macos")]
+impl BundledDriver {
+    /// Opens `libMoltenVK.dylib` in `frameworks` and finds its entry point. The library stays
+    /// open for the rest of the run: the loader calls into it for as long as the instance lives.
+    fn open(frameworks: &std::path::Path) -> std::result::Result<BundledDriver, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = frameworks.join("libMoltenVK.dylib");
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: a library's own initializers run here, as for any dlopen; the name is a C string.
+        let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if library.is_null() {
+            let why = unsafe { CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
+            return Err(format!("{}: {why}", path.display()));
+        }
+        let symbol = unsafe { libc::dlsym(library, c"vk_icdGetInstanceProcAddr".as_ptr()) };
+        if symbol.is_null() {
+            return Err(format!("{} has no vk_icdGetInstanceProcAddr", path.display()));
+        }
+        // SAFETY: the symbol is the driver's entry point, which has this signature.
+        let get_instance_proc_addr = unsafe { std::mem::transmute::<*mut c_void, DriverProcAddr>(symbol) };
+        BUNDLED_PROC_ADDR.get_or_init(|| get_instance_proc_addr);
+        Ok(BundledDriver { get_instance_proc_addr })
+    }
+
+    /// One of the driver's own functions that need no instance, as the type `F` it has.
+    ///
+    /// # Safety
+    /// `F` must be the function pointer type of the function `name`.
+    unsafe fn global<F: Copy>(&self, name: &CStr) -> Option<F> {
+        // SAFETY: a null instance asks for a function that needs none.
+        let function = unsafe { (self.get_instance_proc_addr)(vk::Instance::null(), name.as_ptr()) }?;
+        // SAFETY: the caller says `F` is the function's type; both are function pointers.
+        Some(unsafe { std::mem::transmute_copy::<unsafe extern "system" fn(), F>(&function) })
+    }
+
+    /// The highest Vulkan version the driver has: asked of it, since the loader would open every
+    /// driver on the system to tell.
+    fn instance_version(&self) -> u32 {
+        // SAFETY: the type is that of vkEnumerateInstanceVersion.
+        let ask = unsafe { self.global::<vk::PFN_vkEnumerateInstanceVersion>(c"vkEnumerateInstanceVersion") };
+        let mut version = 0u32;
+        match ask {
+            Some(ask) if unsafe { ask(&mut version) } == vk::Result::SUCCESS => version,
+            _ => vk::API_VERSION_1_0,
+        }
+    }
+
+    /// The instance extensions to choose from: the driver's own, and the two the loader has
+    /// itself that are used with it. The loader is not asked, since it would open every driver
+    /// on the system to list theirs.
+    fn instance_extensions(&self) -> Vec<vk::ExtensionProperties> {
+        let mut found = Vec::new();
+        // SAFETY: the type is that of vkEnumerateInstanceExtensionProperties.
+        let list = unsafe { self.global::<vk::PFN_vkEnumerateInstanceExtensionProperties>(c"vkEnumerateInstanceExtensionProperties") };
+        if let Some(list) = list {
+            let mut count = 0u32;
+            // SAFETY: the usual two calls: the count, then that many records.
+            unsafe {
+                if list(std::ptr::null(), &mut count, std::ptr::null_mut()) == vk::Result::SUCCESS {
+                    found = vec![vk::ExtensionProperties::default(); count as usize];
+                    if list(std::ptr::null(), &mut count, found.as_mut_ptr()) < vk::Result::SUCCESS {
+                        count = 0;
+                    }
+                    found.truncate(count as usize);
+                }
+            }
+        }
+        for name in [ash::khr::portability_enumeration::NAME, vk::LUNARG_DIRECT_DRIVER_LOADING_NAME] {
+            let mut extension = vk::ExtensionProperties::default();
+            for (to, from) in extension.extension_name.iter_mut().zip(name.to_bytes()) {
+                *to = *from as c_char;
+            }
+            found.push(extension);
+        }
+        found
+    }
+}
+
+/// The Vulkan loader, and on macOS the driver that goes with it when the loader is the app's own.
+struct Loader {
+    entry: ash::Entry,
+    #[cfg(target_os = "macos")]
+    driver: Option<BundledDriver>,
+}
+
 /// Loads the Vulkan loader. macOS does not look in Homebrew's folder by itself, so the places
 /// a loader is usually found are tried first.
-fn load_vulkan() -> Result<ash::Entry> {
+fn load_vulkan() -> Result<Loader> {
     #[cfg(target_os = "macos")]
     {
+        let frameworks_loader = frameworks_dir().map(|dir| dir.join("libvulkan.1.dylib"));
         for place in loader_places() {
             if let Ok(entry) = unsafe { ash::Entry::load_from(&place) } {
-                return Ok(entry);
+                // A loader the app brought is given the MoltenVK it brought too.
+                let frameworks = frameworks_loader.as_ref().filter(|own| **own == place).and_then(|own| own.parent());
+                let driver = frameworks.filter(|dir| dir.join("libMoltenVK.dylib").is_file()).and_then(|dir| {
+                    BundledDriver::open(dir).inspect_err(|e| eprintln!("[render] the app's MoltenVK could not be opened ({e}): the loader looks for a driver itself")).ok()
+                });
+                return Ok(Loader { entry, driver });
             }
         }
         unsafe { ash::Entry::load() }
+            .map(|entry| Loader { entry, driver: None })
             .map_err(|e| format!("the Vulkan loader (libvulkan.1.dylib) is not available: {e}; install it with: brew install vulkan-loader molten-vk"))
     }
     #[cfg(not(target_os = "macos"))]
     {
         let loader = if cfg!(windows) { "vulkan-1.dll" } else { "libvulkan.so.1" };
-        unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader ({loader}) is not available: {e}"))
+        unsafe { ash::Entry::load() }.map(|entry| Loader { entry }).map_err(|e| format!("the Vulkan loader ({loader}) is not available: {e}"))
     }
 }
 
@@ -1020,8 +1245,12 @@ impl Gpu {
         kit: Option<&dyn KitNeeds>,
         fg_queues: bool,
     ) -> Result<Gpu> {
-        let entry = load_vulkan()?;
-        let version = unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0);
+        let Loader { entry, #[cfg(target_os = "macos")] driver } = load_vulkan()?;
+        #[cfg(target_os = "macos")]
+        let own_version = driver.as_ref().map(BundledDriver::instance_version);
+        #[cfg(not(target_os = "macos"))]
+        let own_version = None;
+        let version = own_version.unwrap_or_else(|| unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0));
         if version < vk::API_VERSION_1_3 {
             return Err(format!(
                 "Vulkan 1.3 is required; this system's Vulkan loader reports {}.{}",
@@ -1035,7 +1264,11 @@ impl Gpu {
             .engine_name(c"sb4-render")
             .api_version(vk::API_VERSION_1_3);
         // Surface capabilities 2 is what full-screen exclusive control needs of the instance.
-        let instance_exts = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let own_exts = driver.as_ref().map(BundledDriver::instance_extensions);
+        #[cfg(not(target_os = "macos"))]
+        let own_exts = None;
+        let instance_exts = own_exts.unwrap_or_else(|| unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default());
         let offered = |name: &CStr| instance_exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name);
         let caps2 = offered(ash::khr::get_surface_capabilities2::NAME);
         let mut extensions = vec![ash::khr::surface::NAME.as_ptr(), window.extension().as_ptr()];
@@ -1106,6 +1339,16 @@ impl Gpu {
         if set_fast_math {
             extensions.push(ash::ext::layer_settings::NAME.as_ptr());
         }
+        // The app's own MoltenVK, as the only driver: the loader has no other to offer where the
+        // Mac has no Homebrew, and with one it is still the app's that plays.
+        #[cfg(target_os = "macos")]
+        let drivers = driver.as_ref().map(|_| [vk::DirectDriverLoadingInfoLUNARG::default().pfn_get_instance_proc_addr(Some(bundled_proc_addr))]);
+        #[cfg(target_os = "macos")]
+        let mut driver_list = drivers.as_ref().map(|d| vk::DirectDriverLoadingListLUNARG::default().mode(vk::DirectDriverLoadingModeLUNARG::EXCLUSIVE).drivers(d));
+        #[cfg(target_os = "macos")]
+        if driver_list.is_some() {
+            extensions.push(vk::LUNARG_DIRECT_DRIVER_LOADING_NAME.as_ptr());
+        }
         let mut info = vk::InstanceCreateInfo::default()
             .application_info(&app)
             .enabled_extension_names(&extensions)
@@ -1113,6 +1356,10 @@ impl Gpu {
             .flags(instance_flags);
         if set_fast_math {
             info = info.push_next(&mut layer_settings);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(list) = driver_list.as_mut() {
+            info = info.push_next(list);
         }
         let instance = match host {
             Some(host) => host.create_instance(&entry, &info)?,
@@ -1567,12 +1814,22 @@ impl Gpu {
         props.optimal_tiling_features.contains(features)
     }
 
+    /// What the window's `CAMetalLayer` is set to now (after MoltenVK made a swapchain for it).
+    #[cfg(target_os = "macos")]
+    pub fn layer_state(&self) -> layer::State {
+        let NativeWindow::Metal { layer } = self.window;
+        layer::state(layer)
+    }
+
     /// Tells the screen what the HDR picture on `swapchain` is made for: BT.2020 primaries and
     /// brightness up to `peak` nits, `paper` on average. Screens that map tones themselves go
     /// by it; where the GPU cannot say, nothing is done.
     pub fn set_hdr_metadata(&self, swapchain: &Swapchain, tone: &crate::hdr::Tone) {
         let Some(metadata) = &self.hdr_metadata else { return };
-        if swapchain.signal == Signal::Sdr {
+        // Not on a Mac: the picture's nits there are in units of the Mac's white, not light the
+        // screen shows (see `crate::hdr::scrgb_nits`), so metadata in nits would say what is not
+        // so, and EDR already keeps the picture to what the screen reaches.
+        if swapchain.signal == Signal::Sdr || cfg!(target_os = "macos") {
             return;
         }
         let xy = |x: f32, y: f32| vk::XYColorEXT { x, y };
@@ -1600,6 +1857,20 @@ impl Gpu {
         }
     }
 
+    /// Whether this GPU's driver lets low latency be done by pacing alone, with no Reflex: on a
+    /// Mac, wherever present wait works.
+    pub fn paces_just_in_time(&self) -> bool {
+        cfg!(target_os = "macos") && self.present_wait.is_some()
+    }
+
+    /// How many drawables the window's layer lets be out at once (`maximumDrawableCount`, which
+    /// MoltenVK sets to the swapchain's image count).
+    #[cfg(target_os = "macos")]
+    pub fn layer_drawable_count(&self) -> usize {
+        let NativeWindow::Metal { layer } = self.window;
+        unsafe { (*layer.cast::<objc2_quartz_core::CAMetalLayer>()).maximumDrawableCount() }
+    }
+
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
     /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it;
     /// `scrgb`: HDR as scRGB rather than HDR10, where it offers both.
@@ -1625,6 +1896,8 @@ impl Gpu {
         let fsr_queues = fsr.zip(self.fg_queues);
         let fsr_again = old.as_ref().is_some_and(|o| o.fsr.is_some());
         let through_fsr = fsr_again || fsr_queues.is_some();
+        // (Not through FSR or a kit's pacer, which hand pictures to the screen on their own.)
+        let just_in_time = reflex.is_some() && self.paces_just_in_time() && !through_fsr && !self.kit_presents;
         let old_handle = old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle);
         // (FSR's, made again in place, goes on counting what it has shown.)
         let presented = old.as_ref().filter(|s| s.fsr.is_some()).map_or(0, |s| s.presented);
@@ -1635,7 +1908,9 @@ impl Gpu {
         let modes = unsafe { self.surface_fn.get_physical_device_surface_present_modes(self.physical, self.surface) }
             .map_err(vk_err("read present modes"))?;
         sb4_perf::milestone("surface asked what it offers");
-        let scrgb_first = scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
+        // A Mac's HDR is EDR, which is made for the extended linear colour space: its 1 is the
+        // white of the Mac's own windows, which follows the brightness setting, as PQ's nits do not.
+        let scrgb_first = cfg!(target_os = "macos") || scrgb || std::env::var("SB4_HDR_SIGNAL").as_deref() == Ok("scrgb");
         let (format, signal) = pick_format(&formats, wanted, scrgb_first).ok_or("the window's surface offers no picture format")?;
         // (DLSS frame generation's pacer takes a mailbox for vsync, which it does not have on
         // Vulkan: at once, as its guide has it. So does FSR's, which presents from a thread of its
@@ -1669,10 +1944,7 @@ impl Gpu {
         }
         let readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
         let read = if readable { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
-        let mut count = caps.min_image_count + 1;
-        if caps.max_image_count != 0 {
-            count = count.min(caps.max_image_count);
-        }
+        let count = swapchain_image_count(caps.min_image_count, caps.max_image_count, just_in_time);
         // Covering the whole monitor, the window stays one the desktop composes: a driver taking
         // the screen for itself (exclusive fullscreen) blacks it out for a moment and stalls each
         // time the game goes to the background and back. A framed window is left to the driver:
@@ -1739,6 +2011,9 @@ impl Gpu {
                 Err(e) => eprintln!("[render] Reflex could not be turned on: {e}"),
             }
         }
+        if just_in_time && old_handle == vk::SwapchainKHR::null() {
+            eprintln!("[render] low latency on, with {count} swapchain images");
+        }
         let through_fsr = fsr_chain.is_some();
         let mut made = Swapchain {
             handle,
@@ -1752,6 +2027,7 @@ impl Gpu {
             rendered: Vec::new(),
             presented,
             low_latency: reflex_on,
+            just_in_time,
             fsr: fsr_chain,
         };
         // What it holds, each as it is made: on a failure, what was made is let go with it
@@ -2070,6 +2346,23 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapchain_asks_for_one_image_over_the_least_unless_it_is_to_be_the_fewest() {
+        // MoltenVK: at least 2, at most 3.
+        assert_eq!(swapchain_image_count(2, 3, false), 3);
+        assert_eq!(swapchain_image_count(2, 3, true), 2);
+        // A surface with no most; one that allows no more than the least.
+        assert_eq!(swapchain_image_count(2, 0, false), 3);
+        assert_eq!(swapchain_image_count(2, 0, true), 2);
+        assert_eq!(swapchain_image_count(3, 3, false), 3);
+        // The fewest is never one image, which the screen would hold while the next is drawn,
+        // unless that is all the surface has.
+        assert_eq!(swapchain_image_count(1, 8, true), 2);
+        assert_eq!(swapchain_image_count(1, 1, true), 1);
+        // A surface that wants more than two keeps its least.
+        assert_eq!(swapchain_image_count(4, 8, true), 4);
+    }
 
     fn arena(units: u64) -> Arena {
         Arena { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), bytes: 0, units, free: vec![(0, units)] }

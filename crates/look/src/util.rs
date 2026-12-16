@@ -145,7 +145,7 @@ mod tests {
 
 /// `rgba` (a square picture `side` across) resized to `to` across: averaged when made smaller,
 /// blended between pixels when made larger. Colour is weighted by opacity so edges stay clean.
-fn resize_square(rgba: &[u8], side: u32, to: u32) -> Vec<u8> {
+pub fn resize_square(rgba: &[u8], side: u32, to: u32) -> Vec<u8> {
     let (side, to) = (side as usize, to as usize);
     let at = |x: usize, y: usize| -> [f32; 4] {
         let i = (y.min(side - 1) * side + x.min(side - 1)) * 4;

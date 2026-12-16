@@ -106,6 +106,71 @@ pub fn enumerate() -> Vec<Monitor> {
     monitors
 }
 
+/// A display mode as the system lists it, with what the choice of a mode goes by (macOS lists
+/// several modes of one size and refresh rate, which [`choose`] tells apart).
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Listed {
+    /// The size of the picture in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The size the desktop has in this mode, in points. Fewer points than pixels is a scaled
+    /// (Retina) mode.
+    pub points: (u32, u32),
+    /// The refresh rate in Hz, exactly as listed (59.94 is not 60); 60 where the system gives
+    /// none, as it does for the built-in screens.
+    pub hertz: f64,
+    /// The system says the desktop may use the mode.
+    pub usable: bool,
+    /// The system's number for the mode, to tell it from the others.
+    pub id: i32,
+}
+
+#[cfg(target_os = "macos")]
+impl Listed {
+    /// The refresh rate in whole hertz, as the settings and the lists count it.
+    pub fn rate(&self) -> u32 {
+        self.hertz.round() as u32
+    }
+
+    /// A scaled mode: its points are fewer than its pixels.
+    pub fn scaled(&self) -> bool {
+        self.points != (self.width, self.height)
+    }
+
+    /// The mode as the monitor lists hold it.
+    pub fn mode(&self) -> Mode {
+        Mode { width: self.width, height: self.height, refresh: self.rate() }
+    }
+
+    /// Both show the same pixels at the same whole refresh rate: switching from one to the other
+    /// changes nothing the game can see.
+    pub fn same_picture(&self, other: &Listed) -> bool {
+        self.mode() == other.mode()
+    }
+}
+
+/// Picks the mode that `width` x `height` pixels at `refresh` Hz means among `listed`: the index
+/// of the best one, or `None` where no mode has that size and rate. A `refresh` of 0 means the
+/// rate `current` (the desktop's, in whole hertz) as near as the size offers it, the higher one
+/// where two are as near. Of the modes that fit, the one whose rate is exactly the one asked for
+/// wins (60.00 over 59.94), then one the desktop may use, then one that is not scaled (its
+/// points are its pixels), then the one the system lists first.
+#[cfg(target_os = "macos")]
+pub fn choose(listed: &[Listed], width: u32, height: u32, refresh: u32, current: u32) -> Option<usize> {
+    let wanted = f64::from(if refresh == 0 { current } else { refresh });
+    let milli = |hz: f64| (hz * 1000.0).round() as i64;
+    listed
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.width == width && m.height == height && (refresh == 0 || m.rate() == refresh))
+        .min_by_key(|(index, m)| (milli((m.hertz - wanted).abs()), std::cmp::Reverse(milli(m.hertz)), !m.usable, m.scaled(), *index))
+        .map(|(index, _)| index)
+}
+
+#[cfg(target_os = "macos")]
+pub use platform::{ModeHandle, desktop_mode, find_mode, list_modes, main_display, switch_mode};
+
 #[cfg(windows)]
 mod platform {
     use super::{Mode, Monitor};
@@ -204,12 +269,14 @@ mod platform {
     use super::{Mode, Monitor};
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
+    use super::{Listed, choose};
     use objc2_core_foundation::{
-        CFDictionary, CFRetained, CFString, CFUUID, kCFBooleanTrue,
+        CFArray, CFDictionary, CFRetained, CFString, CFUUID, kCFBooleanTrue,
         kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
     };
     use objc2_core_graphics::{
-        CGDirectDisplayID, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
+        CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayWithDisplayMode,
+        CGConfigureOption, CGDisplayConfigRef, CGDirectDisplayID, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
         CGDisplayMode, CGGetActiveDisplayList, CGMainDisplayID, kCGDisplayShowDuplicateLowResolutionModes,
     };
     use objc2_foundation::{NSNumber, NSString};
@@ -224,20 +291,49 @@ mod platform {
     /// The most displays asked for at once.
     const MOST: u32 = 32;
 
-    /// The mode's size in pixels, with its refresh rate rounded to whole hertz (60 when the
-    /// system gives none, as it does for the built-in screens).
-    fn mode_of(mode: &CGDisplayMode) -> Mode {
-        let refresh = CGDisplayMode::refresh_rate(Some(mode)).round() as u32;
-        Mode {
+    /// What the choice of a mode goes by (see [`Listed`]) in the system's `mode`.
+    fn listed_of(mode: &CGDisplayMode) -> Listed {
+        let hertz = CGDisplayMode::refresh_rate(Some(mode));
+        Listed {
             width: CGDisplayMode::pixel_width(Some(mode)) as u32,
             height: CGDisplayMode::pixel_height(Some(mode)) as u32,
-            refresh: if refresh == 0 { 60 } else { refresh },
+            points: (CGDisplayMode::width(Some(mode)) as u32, CGDisplayMode::height(Some(mode)) as u32),
+            hertz: if hertz.round() < 1.0 { 60.0 } else { hertz },
+            usable: CGDisplayMode::is_usable_for_desktop_gui(Some(mode)),
+            id: CGDisplayMode::io_display_mode_id(Some(mode)),
         }
     }
 
-    /// Every mode of the display, with the Retina ones that the system lists as duplicates of
-    /// the scaled ones (they differ in pixels), each once.
-    fn modes_of(display: CGDirectDisplayID) -> Vec<Mode> {
+    /// The mode's size in pixels, with its refresh rate rounded to whole hertz (60 when the
+    /// system gives none, as it does for the built-in screens).
+    fn mode_of(mode: &CGDisplayMode) -> Mode {
+        listed_of(mode).mode()
+    }
+
+    /// A display mode the system can switch a display to.
+    #[derive(Clone)]
+    pub struct ModeHandle {
+        mode: CFRetained<CGDisplayMode>,
+        /// What the mode is.
+        pub listed: Listed,
+    }
+
+    // SAFETY: a display mode is an immutable CoreGraphics object, which the system lets any thread
+    // use (the game switches the display from its window thread and gives the mode back when it
+    // ends).
+    unsafe impl Send for ModeHandle {}
+    // SAFETY: as above.
+    unsafe impl Sync for ModeHandle {}
+
+    impl ModeHandle {
+        fn new(mode: CFRetained<CGDisplayMode>) -> ModeHandle {
+            ModeHandle { listed: listed_of(&mode), mode }
+        }
+    }
+
+    /// Every mode the system lists for the display, with the low-resolution duplicates of the
+    /// scaled ones that it hides unless asked.
+    fn all_modes(display: CGDirectDisplayID) -> Option<CFRetained<CFArray>> {
         // SAFETY: both are constants of the system's, valid for the whole program.
         let (mut key, mut value) = unsafe {
             (
@@ -251,20 +347,72 @@ mod platform {
             CFDictionary::new(None, &mut key, &mut value, 1, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks)
         };
         // SAFETY: the options are what the call takes, or none.
-        let listed = unsafe { CGDisplayCopyAllDisplayModes(display, options.as_deref()) };
+        unsafe { CGDisplayCopyAllDisplayModes(display, options.as_deref()) }
+    }
+
+    /// Every mode of the display, with the Retina ones that the system lists as duplicates of
+    /// the scaled ones (they differ in pixels), each once.
+    fn modes_of(display: CGDirectDisplayID) -> Vec<Mode> {
         let mut modes = Vec::new();
-        let Some(listed) = listed else { return modes };
-        for index in 0..listed.count() {
-            // SAFETY: the array holds `CGDisplayMode`s, which it keeps alive.
-            let found = unsafe { listed.value_at_index(index) } as *const CGDisplayMode;
-            // SAFETY: not null (the index is in range), and valid while `listed` is.
-            let Some(found) = (unsafe { found.as_ref() }) else { continue };
-            let mode = mode_of(found);
+        for mode in list_modes(display) {
+            let mode = mode.listed.mode();
             if mode.width > 0 && mode.height > 0 && !modes.contains(&mode) {
                 modes.push(mode);
             }
         }
         modes
+    }
+
+    /// Every mode the system lists for the display, in its order, as handles to switch by.
+    pub fn list_modes(display: CGDirectDisplayID) -> Vec<ModeHandle> {
+        let Some(listed) = all_modes(display) else { return Vec::new() };
+        let mut modes = Vec::new();
+        for index in 0..listed.count() {
+            // SAFETY: the array holds `CGDisplayMode`s, which it keeps alive.
+            let found = unsafe { listed.value_at_index(index) } as *const CGDisplayMode as *mut CGDisplayMode;
+            let Some(found) = std::ptr::NonNull::new(found) else { continue };
+            // SAFETY: not null (the index is in range); the handle takes a reference of its own.
+            modes.push(ModeHandle::new(unsafe { CFRetained::retain(found) }));
+        }
+        modes
+    }
+
+    /// The main display's id, listed or not (a display that is asleep is not in the monitor list,
+    /// but has its modes).
+    pub fn main_display() -> CGDirectDisplayID {
+        CGMainDisplayID()
+    }
+
+    /// The mode the display is in now.
+    pub fn desktop_mode(display: CGDirectDisplayID) -> Option<ModeHandle> {
+        CGDisplayCopyDisplayMode(display).map(ModeHandle::new)
+    }
+
+    /// The mode that `width` x `height` pixels at `refresh` Hz (0 is the display's rate now)
+    /// means on the display (see [`choose`]), or `None` where it lists none.
+    pub fn find_mode(display: CGDirectDisplayID, width: u32, height: u32, refresh: u32) -> Option<ModeHandle> {
+        let now = desktop_mode(display)?;
+        let mut modes = list_modes(display);
+        let listed: Vec<Listed> = modes.iter().map(|m| m.listed).collect();
+        choose(&listed, width, height, refresh, now.listed.rate()).map(|index| modes.swap_remove(index))
+    }
+
+    /// Switches the display to `mode` for this program only: the system puts the display's
+    /// mode back when the program ends, however it ends. Whether it was switched.
+    pub fn switch_mode(display: CGDirectDisplayID, mode: &ModeHandle) -> bool {
+        let mut config: CGDisplayConfigRef = std::ptr::null_mut();
+        // SAFETY: `config` is where the system puts the configuration it starts.
+        if unsafe { CGBeginDisplayConfiguration(&mut config) }.0 != 0 {
+            return false;
+        }
+        // SAFETY: `config` was just started, and the mode is one the system listed.
+        if unsafe { CGConfigureDisplayWithDisplayMode(config, display, Some(&mode.mode), None) }.0 != 0 {
+            // SAFETY: `config` is the one started above, and is let go here.
+            unsafe { CGCancelDisplayConfiguration(config) };
+            return false;
+        }
+        // SAFETY: `config` is the one started above; completing it lets it go.
+        unsafe { CGCompleteDisplayConfiguration(config, CGConfigureOption::ForAppOnly) }.0 == 0
     }
 
     /// The display's UUID as text, or nothing.
@@ -440,6 +588,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_displays_of_this_mac_are_listed_in_pixels() {
+        // A screen that sleeps is not active, and is not listed: then there is nothing to check.
+        if objc2_core_graphics::CGDisplayIsAsleep(objc2_core_graphics::CGMainDisplayID()) {
+            eprintln!("the main display is asleep: no display is active to list");
+            return;
+        }
         let monitors = platform::enumerate();
         assert!(!monitors.is_empty());
         assert_eq!(monitors.iter().filter(|m| m.primary).count(), 1, "{monitors:?}");
@@ -450,6 +603,111 @@ mod tests {
             assert!(!monitor.label.is_empty());
         }
         println!("{monitors:#?}");
+    }
+
+    /// A mode as a ProMotion MacBook lists them: a size at 120, 60, 59.94, 50, 48 and 47.95 Hz.
+    #[cfg(target_os = "macos")]
+    fn promotion(width: u32, height: u32, points: (u32, u32), first_id: i32) -> Vec<Listed> {
+        [120.0, 60.0, 59.94, 50.0, 48.0, 47.95]
+            .iter()
+            .enumerate()
+            .map(|(i, &hertz)| Listed { width, height, points, hertz, usable: true, id: first_id + i as i32 })
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn picked(listed: &[Listed], width: u32, height: u32, refresh: u32, current: u32) -> Option<(i32, f64)> {
+        choose(listed, width, height, refresh, current).map(|i| (listed[i].id, listed[i].hertz))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mode_is_chosen_by_its_pixels_and_its_rate() {
+        let mut listed = promotion(3024, 1986, (1512, 993), 0);
+        listed.extend(promotion(1920, 1200, (1920, 1200), 10));
+        assert_eq!(picked(&listed, 1920, 1200, 120, 120), Some((10, 120.0)));
+        assert_eq!(picked(&listed, 1920, 1200, 50, 120), Some((13, 50.0)));
+        // The size is the pixels', not the points': the 1512 x 993 points are no resolution.
+        assert_eq!(picked(&listed, 1512, 993, 120, 120), None);
+        assert_eq!(picked(&listed, 3024, 1986, 120, 120), Some((0, 120.0)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_rate_asked_for_wins_over_the_one_that_rounds_to_it() {
+        let listed = promotion(1920, 1200, (1920, 1200), 0);
+        assert_eq!(picked(&listed, 1920, 1200, 60, 120), Some((1, 60.0)));
+        assert_eq!(picked(&listed, 1920, 1200, 48, 120), Some((4, 48.0)));
+        // Where only the NTSC rate is listed, it is the 60 Hz mode.
+        let ntsc: Vec<Listed> = listed.iter().copied().filter(|m| m.hertz != 60.0).collect();
+        assert_eq!(picked(&ntsc, 1920, 1200, 60, 120), Some((2, 59.94)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_rate_the_size_lacks_is_no_match() {
+        let listed = promotion(1920, 1200, (1920, 1200), 0);
+        assert_eq!(picked(&listed, 1920, 1200, 144, 120), None);
+        assert_eq!(picked(&listed, 1920, 1200, 30, 120), None);
+        assert_eq!(picked(&[], 1920, 1200, 0, 60), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn of_two_modes_alike_the_one_that_is_not_scaled_wins() {
+        // The panel's own size, listed as a scaled mode first and as a 1:1 one after it.
+        let mut listed = promotion(3024, 1986, (1512, 993), 0);
+        listed.extend(promotion(3024, 1986, (3024, 1986), 10));
+        assert_eq!(picked(&listed, 3024, 1986, 120, 120), Some((10, 120.0)));
+        assert_eq!(picked(&listed, 3024, 1986, 60, 120), Some((11, 60.0)));
+        // Without the 1:1 mode, the scaled one is the only match.
+        assert_eq!(picked(&listed[..6], 3024, 1986, 60, 120), Some((1, 60.0)));
+        // A mode the desktop may not use comes after one it may, scaled or not.
+        listed[6].usable = false;
+        assert_eq!(picked(&listed, 3024, 1986, 120, 120), Some((0, 120.0)));
+        // The first listed wins where nothing else tells two apart.
+        let twins = [listed[7], Listed { id: 99, ..listed[7] }];
+        assert_eq!(picked(&twins, 3024, 1986, 60, 120), Some((11, 60.0)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_rate_left_open_is_the_one_the_desktop_has_or_the_nearest() {
+        let listed = promotion(1920, 1200, (1920, 1200), 0);
+        assert_eq!(picked(&listed, 1920, 1200, 0, 120), Some((0, 120.0)));
+        assert_eq!(picked(&listed, 1920, 1200, 0, 60), Some((1, 60.0)));
+        // A size with 60 Hz only, on a desktop at 120: the nearest.
+        let slow: Vec<Listed> = listed.iter().copied().filter(|m| m.rate() == 60 || m.rate() == 48).collect();
+        assert_eq!(picked(&slow, 1920, 1200, 0, 120), Some((1, 60.0)));
+        // Two as near as each other (90 of 60 and 120): the higher.
+        let two = [Listed { hertz: 60.0, ..listed[0] }, Listed { hertz: 120.0, id: 7, ..listed[0] }];
+        assert_eq!(picked(&two, 1920, 1200, 0, 90), Some((7, 120.0)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mode_with_no_rate_listed_is_a_60_hz_one() {
+        let unlisted = Listed { width: 1920, height: 1200, points: (1920, 1200), hertz: 60.0, usable: true, id: 5 };
+        assert_eq!(unlisted.mode(), Mode { width: 1920, height: 1200, refresh: 60 });
+        assert_eq!(picked(&[unlisted], 1920, 1200, 60, 60), Some((5, 60.0)));
+        assert!(!unlisted.scaled());
+        assert!(Listed { points: (960, 600), ..unlisted }.scaled());
+    }
+
+    /// On this Mac: the desktop's own mode of the main display is chosen by its own size and rate
+    /// from what the display lists (the display is not switched).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_desktop_mode_of_the_main_display_is_found_by_its_own_size_and_rate() {
+        let display = main_display();
+        let now = desktop_mode(display).expect("the display has a mode");
+        let found = find_mode(display, now.listed.width, now.listed.height, now.listed.rate()).expect("the desktop's own mode is listed");
+        assert!(found.listed.same_picture(&now.listed), "{:?} {:?}", found.listed, now.listed);
+        let modes = platform::enumerate().into_iter().find(|m| m.device == display.to_string()).map(|m| m.modes);
+        // (A display that is asleep is not in the monitor list.)
+        if let Some(modes) = modes {
+            assert!(list_modes(display).iter().all(|m| modes.contains(&m.listed.mode())));
+        }
     }
 
     #[test]

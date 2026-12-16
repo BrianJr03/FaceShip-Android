@@ -163,10 +163,10 @@ pub const OWN_STEPS: u32 = 3;
 /// Steps of the project's own build command, with and without the HD texture pack: recompiling,
 /// the launcher with the game's code (the upscaler kits are fetched during it), the icons (on
 /// Windows built into both programs, which takes a step more; on Linux pictures beside them; a
-/// Mac's programs have none), and one more at the end: SDL beside the game (Windows and macOS),
-/// or the system's SDL 3 and the desktop's app menu (Linux).
+/// Mac's programs have none), one more: SDL beside the game (Windows and macOS), or the system's
+/// SDL 3 and the desktop's app menu (Linux), and on macOS the last: the app.
 pub const BUILD_STEPS_WITH_HD: u32 = BUILD_STEPS_WITHOUT_HD + 1;
-pub const BUILD_STEPS_WITHOUT_HD: u32 = 2 + ICON_STEPS + 1;
+pub const BUILD_STEPS_WITHOUT_HD: u32 = 2 + ICON_STEPS + 1 + APP_STEP;
 const ICON_STEPS: u32 = if cfg!(windows) {
     2
 } else if cfg!(target_os = "macos") {
@@ -174,6 +174,7 @@ const ICON_STEPS: u32 = if cfg!(windows) {
 } else {
     1
 };
+const APP_STEP: u32 = cfg!(target_os = "macos") as u32;
 
 impl Progress {
     pub fn new(no_hd: bool) -> Progress {
@@ -464,9 +465,9 @@ bbbb\trefs/heads/other
         assert!(matches!(parse_build_line("==> [x/5] nope"), BuildLine::News(_)));
 
         // Without the HD pack, the build has 5 steps on Windows (the icons built in, SDL3.dll
-        // last), 4 on Linux (icon pictures, SDL 3 and the app menu last), and 3 on macOS (no
-        // icons, libSDL3.dylib last).
-        let without_hd = if cfg!(windows) { 8 } else if cfg!(target_os = "macos") { 6 } else { 7 };
+        // last), 4 on Linux (icon pictures, SDL 3 and the app menu last), and 4 on macOS (no
+        // icons; libSDL3.dylib, then the app).
+        let without_hd = if cfg!(windows) { 8 } else { 7 };
         let mut progress = Progress::new(true);
         assert_eq!((progress.step, progress.steps), (0, without_hd));
         progress.at(3, "Building the tools");
@@ -482,7 +483,7 @@ bbbb\trefs/heads/other
         progress.feed(&parse_build_line("==> [5/5] Building the game"));
         assert_eq!((progress.step, progress.steps), (8, 8));
         assert!((progress.fraction() - 7.0 / 8.0).abs() < 1e-6);
-        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 9 } else if cfg!(target_os = "macos") { 7 } else { 8 });
+        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 9 } else { 8 });
         assert_eq!(Progress::default().fraction(), 0.0);
     }
 

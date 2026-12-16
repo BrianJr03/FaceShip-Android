@@ -13,6 +13,8 @@ use std::process::ExitCode;
 
 mod build;
 mod desktop;
+#[cfg(target_os = "macos")]
+mod bundle;
 mod sdl;
 mod setup;
 
@@ -47,11 +49,13 @@ USAGE:
                                                   kits, build the launcher and the game, each with its
                                                   icon from the game's files (default folder:
                                                   extracted), and put SDL's library (SDL3.dll, or
-                                                  libSDL3.dylib on macOS) beside the game. The kits
-                                                  are for Windows; macOS has no icons; on Linux the
-                                                  icons are PNG files beside the programs, the game
-                                                  uses the system's SDL 3, and the launcher is put in
-                                                  the desktop's app menu (not with --no-desktop).
+                                                  libSDL3.dylib on macOS) beside the game; on macOS
+                                                  last the app, target/release/Starship.app. The kits
+                                                  are for Windows; macOS has no icons in its programs
+                                                  (the app has one); on Linux the icons are PNG files
+                                                  beside the programs, the game uses the system's
+                                                  SDL 3, and the launcher is put in the desktop's app
+                                                  menu (not with --no-desktop).
                                                   The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
                                                   276 MB; AMD FSR; Intel XeSS) are the player's choice:
@@ -74,6 +78,12 @@ USAGE:
                                                   the release's source in it) does this when started
                                                   with nothing, first unpacking Starship into a folder
                                                   (default: Starship in the home folder; --out)
+  sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Starship.app,
+                                                  from the launcher and the game as built: both
+                                                  programs, the Vulkan loader, MoltenVK and SDL from
+                                                  Homebrew (brew install vulkan-loader molten-vk
+                                                  sdl3), and the ship from the game's files as the
+                                                  icon (default folder: extracted); signed ad hoc
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes
@@ -235,6 +245,16 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
         }
         "setup" => setup::run(&args, false),
+        "app" => {
+            #[cfg(target_os = "macos")]
+            {
+                let root = checkout_root()?;
+                let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
+                Ok(bundle::make(&root, &game)?)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Err("the app is made on macOS only".into())
+        }
         "sdl" => {
             if !build::SDL_BESIDE_GAME {
                 return Err("SDL is placed beside the Windows and macOS games; on Linux the game uses the system's SDL 3 (libSDL3.so.0): install it with your system's packages".into());

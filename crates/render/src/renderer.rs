@@ -2104,6 +2104,35 @@ fn reflex_of(settings: &Settings) -> Option<bool> {
     }
 }
 
+/// The present, by its number, that the next frame waits to see on screen before it begins, once
+/// `presented` have been handed over (`None`: none yet, or it waits for none). With vsync, the
+/// one before the last, so one frame waits queued behind the one on screen; at half rate, the
+/// last itself. The Mac's low latency (`just_in_time`) waits for the last itself with vsync on,
+/// so the frame begins as the screen takes the one before and none waits in a queue. With vsync
+/// off there is no refresh to begin just before: it keeps a frame ahead of the screen and no
+/// more, as vsync does, so the game's lead stays short without the card idling for it.
+fn present_to_wait_for(presented: u64, refreshes: Option<u32>, half: bool, just_in_time: bool) -> Option<u64> {
+    if presented < 2 {
+        return None;
+    }
+    match (refreshes, just_in_time) {
+        (None, false) => None,
+        (None, true) => Some(presented - 1),
+        (Some(_), true) => Some(presented),
+        (Some(_), false) => Some(if half { presented } else { presented - 1 }),
+    }
+}
+
+/// The present the next frame waits for after a present (see [`present_to_wait_for`]), or `None`
+/// if it waits for none. `handed_over` is whether the swapchain took the present just made: one
+/// it did not take would never come up, so it is not waited on. With vsync at every second
+/// refresh and no low latency, nothing is waited on after a present it did not take, as ever.
+fn present_to_wait_on(presented: u64, refreshes: Option<u32>, half: bool, just_in_time: bool, handed_over: bool) -> Option<u64> {
+    let id = present_to_wait_for(presented, refreshes, half, just_in_time)?;
+    let skipped = !handed_over && (id == presented || (refreshes == Some(2) && !just_in_time));
+    (!skipped).then_some(id)
+}
+
 /// The render target's size at `scale` (from [`efb_scale`]).
 fn efb_extent(scale: [f32; 2]) -> vk::Extent2D {
     vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).ceil() as u32, height: (EFB_HEIGHT as f32 * scale[1]).ceil() as u32 }
@@ -2481,6 +2510,9 @@ impl Renderer {
         let d = gpu.device.clone();
         let mut alloc = Allocator::new();
         let color = Self::color_for(&gpu, &settings, host.is_some());
+        // A Mac's screen says how far above white it reaches now only to a program that shows it
+        // an EDR picture (see `sb4_look::hdr::set_showing_edr`).
+        sb4_look::hdr::set_showing_edr(color == Color::Hdr);
         let signal_wanted = match color {
             Color::Eight => Wanted::Sdr8,
             Color::Ten => Wanted::Sdr10,
@@ -2701,8 +2733,12 @@ impl Renderer {
             None => vk::Semaphore::null(),
         };
         // (Where it does, the swapchain says so as Reflex comes on.)
-        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() && streamline.is_none() {
-            eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it");
+        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() && streamline.is_none() && !gpu.paces_just_in_time() {
+            if cfg!(target_os = "macos") {
+                eprintln!("[render] low latency is on in the settings, but this Vulkan driver has no present wait");
+            } else {
+                eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it");
+            }
         }
 
         // One-time setup: framebuffer cleared to black and far depth, the 1×1 white texture.
@@ -2733,6 +2769,9 @@ impl Renderer {
             let how = format!("max brightness {peak:.0} nits{full}, paper white {paper:.0} nits, midpoint {midpoint:.2}, highlights {highlights:.2}, saturation {saturation:.2}, shadows {shadows:+.2}");
             match (color, sc.signal) {
                 (Color::Hdr, Signal::Hdr10) => eprintln!("[render] HDR: HDR10 ({:?}), {how}", sc.format),
+                (Color::Hdr, _) if cfg!(target_os = "macos") => {
+                    eprintln!("[render] HDR: EDR, extended linear sRGB ({:?}), 1 is {:.0} nits, {how}", sc.format, hdr::scrgb_nits())
+                }
                 (Color::Hdr, _) => eprintln!("[render] HDR: scRGB ({:?}), {how}", sc.format),
                 (_, _) => eprintln!("[render] colour kept with 16 bits a channel, shown as {:?}", sc.format),
             }
@@ -4385,25 +4424,53 @@ impl Renderer {
         self.settings.path_tracing.ray_reconstruction && self.tracing_wanted() && self.upscale.as_ref().is_some_and(Upscale::denoises)
     }
 
-    /// What the Vulkan setup came to, one thing a line, for the macOS GPU probe.
+    /// What the Vulkan setup came to, one thing a line, for the macOS GPU probe: then the
+    /// swapchain made again with low latency off and on, each with vsync on and off, saying what
+    /// each came to (its images, the layer's drawable count, the present the next frame waits for).
     #[cfg(target_os = "macos")]
-    pub(crate) fn probe_report(&self) -> Vec<String> {
+    pub(crate) fn probe_report(mut self) -> Vec<String> {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let (format, mode, extent) = match &self.swapchain {
             Some(sc) => (format!("{:?} ({:?})", sc.format, sc.signal), format!("{:?}", sc.mode), format!("{}x{}", sc.extent.width, sc.extent.height)),
             None => ("none".into(), "none".into(), "none".into()),
         };
-        vec![
+        let mut lines = vec![
             format!("device: {}", self.gpu.device_name),
             format!("present mode: {mode}"),
             format!("format: {format}"),
             format!("swapchain: {extent}"),
+            #[cfg(target_os = "macos")]
+            format!("layer: {:?}", self.gpu.layer_state()),
             format!("logic operations: {}", yes(self.gpu.logic_op)),
             format!("sampler LOD bias: {}", yes(self.gpu.sampler_lod_bias)),
             format!("BC textures: {}", yes(self.gpu.bc7)),
             format!("ray tracing: {}", yes(self.has_ray_tracing())),
             format!("present wait: {}", yes(self.gpu.present_wait.is_some())),
-        ]
+            format!("low latency offered: {}", yes(self.has_reflex())),
+        ];
+        for reflex in [sb4_settings::Reflex::Off, sb4_settings::Reflex::On] {
+            for vsync in [sb4_settings::Vsync::On, sb4_settings::Vsync::Off] {
+                self.settings.reflex = reflex;
+                self.settings.vsync = vsync;
+                let made = self.recreate_swapchain().map(|()| self.swapchain.as_ref().map(|sc| (sc.images.len(), sc.mode, sc.presented, sc.just_in_time)));
+                let what = match made {
+                    Ok(Some((images, mode, presented, lean))) => {
+                        let next = present_to_wait_for(presented + 5, vsync.refreshes(), false, lean);
+                        format!(
+                            "{images} images, {mode:?}, layer maximumDrawableCount {}, just in time {}, after present {} waits for {}",
+                            self.gpu.layer_drawable_count(),
+                            yes(lean),
+                            presented + 5,
+                            next.map_or("none".to_string(), |id| format!("present {id}")),
+                        )
+                    }
+                    Ok(None) => "no swapchain".into(),
+                    Err(e) => format!("failed: {e}"),
+                };
+                lines.push(format!("low latency {}, vsync {}: {what}", reflex.label().to_lowercase(), vsync.label().to_lowercase()));
+            }
+        }
+        lines
     }
 
     /// Whether the graphics card traces rays, so the game's scenes can be path traced.
@@ -5597,13 +5664,14 @@ impl Renderer {
             // window). At half rate it waits for this one itself, and notes when the screen's
             // next refresh will have passed.
             let refreshes = self.settings.vsync.refreshes();
+            let half = refreshes == Some(2) && self.settings.refresh_rate.is_some_and(|hz| hz > 0);
             // (Not for an image the swapchain did not take: it would never come up.)
-            if let (Some(every), Some(waiter), 2.., true, true) =
-                (refreshes, &self.gpu.present_wait, sc.presented, handed_over || refreshes != Some(2), paced_here)
-            {
+            if let (Some(waiter), true, Some(id)) = (
+                &self.gpu.present_wait,
+                paced_here,
+                present_to_wait_on(sc.presented, refreshes, half, sc.just_in_time, handed_over),
+            ) {
                 let waiting = measuring.then(Instant::now);
-                let half = every == 2 && self.settings.refresh_rate.is_some_and(|hz| hz > 0);
-                let id = if half { sc.presented } else { sc.presented - 1 };
                 let shown = unsafe { waiter.wait_for_present(sc.handle, id, 100_000_000) };
                 if let (true, Ok(_), Some(hz)) = (half, shown, self.settings.refresh_rate) {
                     self.half_rate_hold = Some(Instant::now() + Duration::from_secs_f64(1.0 / f64::from(hz)));
@@ -5957,9 +6025,10 @@ impl Renderer {
         self.swapchain.as_ref().map(|_| self.generates_frames())
     }
 
-    /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's).
+    /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's), or the Mac's
+    /// low latency, which needs present wait.
     pub fn has_reflex(&self) -> bool {
-        self.gpu.low_latency.is_some() || self.streamline.is_some()
+        self.gpu.low_latency.is_some() || self.streamline.is_some() || self.gpu.paces_just_in_time()
     }
 
     /// The settings menu: sharpening (0 to 1), from the next frame.
@@ -6527,15 +6596,18 @@ impl Renderer {
         let tone = &self.settings.tone;
         let shadows = ((tone.shadows * 100.0).round() as i32 + 64).clamp(0, 255) as u32;
         let mut mode = kind | u32::from(layer.is_some()) << 2 | dither << 4 | shadows << 16;
+        // The shader writes scRGB as nits over 80: a Mac's is over what its white is (see
+        // `hdr::scrgb_nits`), so the nits it works with are scaled for it.
+        let nits = if sc.signal == Signal::ScRgb { hdr::scrgb_scale() } else { 1.0 };
         let mut params = PresentParams {
             src: [src.offset.x as f32 / w, src.offset.y as f32 / h, (src.offset.x + src.extent.width as i32) as f32 / w, (src.offset.y + src.extent.height as i32) as f32 / h],
             dst: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
             in_scale: if self.color == Color::Hdr { hdr::HEADROOM } else { 1.0 },
-            peak: tone.peak,
-            paper: tone.paper,
-            world: tone.world_white(),
+            peak: tone.peak * nits,
+            paper: tone.paper * nits,
+            world: tone.world_white() * nits,
             strength: tone.strength(),
-            knee: tone.knee(),
+            knee: tone.knee() * nits,
             saturation: tone.saturation,
             peak_code: hdr::pq(tone.peak),
             sharpen: self.settings.sharpen.clamp(0.0, 1.0),
@@ -6572,8 +6644,10 @@ impl Renderer {
             // (The picture as without HDR, to compare, is in the second's rectangle.)
             let i = if patch.compare { 1 } else { i };
             params.patches[i] = [x0 | y0 << 16, x1 | y1 << 16];
-            params.levels[2 * i] = patch.levels[0];
-            params.levels[2 * i + 1] = patch.levels[1];
+            // (Levels that are signals are shown as the world is, in the shader's own units.)
+            let unit = if patch.signal { 1.0 } else { nits };
+            params.levels[2 * i] = patch.levels[0] * unit;
+            params.levels[2 * i + 1] = patch.levels[1] * unit;
             mode |= match patch.compare {
                 true => 0x4000,
                 false => 0x100 << i | u32::from(patch.signal) << (10 + i),
@@ -7862,6 +7936,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        sb4_look::hdr::set_showing_edr(false);
         self.settle_for_exit(false);
         let d = self.gpu.device.clone();
         unsafe {
@@ -8003,8 +8078,9 @@ fn png_data(bytes: &[u8], pixels: Pixels) -> (Vec<u8>, bool, bool) {
             let data = bytes
                 .chunks_exact(8)
                 .flat_map(|p| {
-                    // scRGB: linear light in BT.709 primaries, 1 for each 80 nits.
-                    let nits = [0, 2, 4].map(|at| hdr::half(u16::from_le_bytes([p[at], p[at + 1]])) * 80.0);
+                    // scRGB: linear light in BT.709 primaries, 1 for each 80 nits (a Mac's: for each
+                    // `hdr::scrgb_nits`).
+                    let nits = [0, 2, 4].map(|at| hdr::half(u16::from_le_bytes([p[at], p[at + 1]])) * hdr::scrgb_nits());
                     wide(hdr::bt2020(nits).map(|n| (hdr::pq(n.max(0.0)) * 65535.0).round() as u16))
                 })
                 .collect();
@@ -8015,6 +8091,46 @@ fn png_data(bytes: &[u8], pixels: Pixels) -> (Vec<u8>, bool, bool) {
 
 #[cfg(test)]
 mod tests {
+    /// On a Mac with MoltenVK and a GPU (`cargo test -p sb4-render --lib a_mac_ -- --ignored
+    /// --nocapture`): a layer of no window gets the HDR picture as extended linear sRGB in half
+    /// floats with EDR on, the SDR picture without, and a swapchain made again (the screen
+    /// changed) keeps it so.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "makes a Vulkan device"]
+    fn a_mac_shows_hdr_as_extended_linear_srgb_with_edr_on_its_layer() {
+        use objc2_foundation::{CGPoint, CGRect, CGSize};
+        use objc2_quartz_core::CAMetalLayer;
+        let layer = unsafe { CAMetalLayer::new() };
+        unsafe {
+            layer.setBounds(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 640.0, height: 360.0 } });
+            layer.setDrawableSize(CGSize { width: 640.0, height: 360.0 });
+            layer.setContentsScale(1.0);
+        }
+        let pointer = objc2::rc::Retained::as_ptr(&layer).cast_mut().cast();
+        let make = |hdr: bool| {
+            let settings = Settings { hdr, ..crate::example_settings() };
+            let overlay = crate::overlay::Overlay::new(std::path::PathBuf::new(), sb4_settings::PerformanceOverlay::Off, None);
+            Renderer::new(crate::gpu::NativeWindow::Metal { layer: pointer }, (640, 360), false, settings, overlay, None).expect("a renderer")
+        };
+        let state = |renderer: &Renderer| renderer.gpu.layer_state();
+        let mut renderer = make(true);
+        eprintln!("HDR: {:?}, {:?}", renderer.swapchain.as_ref().map(|sc| (sc.format, sc.signal)), state(&renderer));
+        assert!(renderer.hdr());
+        assert_eq!(renderer.swapchain.as_ref().map(|sc| (sc.format, sc.signal)), Some((vk::Format::R16G16B16A16_SFLOAT, Signal::ScRgb)));
+        let hdr = crate::gpu::layer::State { pixel_format: 115, color_space: "kCGColorSpaceExtendedLinearSRGB".into(), edr: true };
+        assert_eq!(state(&renderer), hdr);
+        renderer.screen_changed();
+        renderer.recreate_swapchain().expect("a swapchain made again");
+        assert_eq!(state(&renderer), hdr);
+        drop(renderer);
+        let renderer = make(false);
+        eprintln!("SDR: {:?}", state(&renderer));
+        assert!(!renderer.hdr());
+        assert!(!state(&renderer).edr);
+        assert_eq!(state(&renderer).color_space, "kCGColorSpaceSRGB");
+    }
+
     #[test]
     fn hd_copies_may_take_half_the_cards_own_memory_or_the_figure_set() {
         use super::hd_memory_cap;
@@ -8029,6 +8145,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_next_frame_waits_for_the_present_the_setting_asks() {
+        // Nothing before there are two presents (the first is not waited on), and nothing
+        // with vsync off unless low latency is on.
+        for lean in [false, true] {
+            assert_eq!(present_to_wait_for(0, Some(1), false, lean), None);
+            assert_eq!(present_to_wait_for(1, Some(1), false, lean), None);
+        }
+        assert_eq!(present_to_wait_for(9, None, false, false), None);
+        // Vsync: the one before the last; at half rate, the last.
+        assert_eq!(present_to_wait_for(9, Some(1), false, false), Some(8));
+        assert_eq!(present_to_wait_for(9, Some(2), true, false), Some(9));
+        assert_eq!(present_to_wait_for(9, Some(2), false, false), Some(8));
+        // Low latency with vsync: the last, so no frame waits behind the one on screen.
+        assert_eq!(present_to_wait_for(9, Some(1), false, true), Some(9));
+        assert_eq!(present_to_wait_for(9, Some(2), true, true), Some(9));
+        // Low latency with vsync off: the one before the last, a frame ahead and no more.
+        assert_eq!(present_to_wait_for(9, None, false, true), Some(8));
+    }
+
+    #[test]
+    fn a_present_the_swapchain_did_not_take_is_not_waited_for() {
+        // Taken: as `present_to_wait_for` says.
+        assert_eq!(present_to_wait_on(9, Some(1), false, true, true), Some(9));
+        assert_eq!(present_to_wait_on(9, Some(1), false, false, true), Some(8));
+        // Not taken, with low latency on and vsync on: the last would never come up.
+        assert_eq!(present_to_wait_on(9, Some(1), false, true, false), None);
+        assert_eq!(present_to_wait_on(9, Some(2), true, true, false), None);
+        // Not taken at half rate: not waited for, as before.
+        assert_eq!(present_to_wait_on(9, Some(2), true, false, false), None);
+        assert_eq!(present_to_wait_on(9, Some(2), false, false, false), None);
+        // Not taken, but the one before it was: still waited for where it always was.
+        assert_eq!(present_to_wait_on(9, Some(1), false, false, false), Some(8));
+        assert_eq!(present_to_wait_on(9, None, false, true, false), Some(8));
+        assert_eq!(present_to_wait_on(9, None, false, false, false), None);
+    }
 
     #[test]
     fn a_big_staging_buffer_goes_once_it_has_been_idle_and_a_small_one_stays() {
@@ -8617,11 +8770,12 @@ mod tests {
         assert_eq!((data, hdr), (vec![0, 0, 0x80, 0x20, 0xFF, 0xFF], false));
         // 16 bits: the high byte first.
         assert_eq!(png_data(&[0x34, 0x12, 0, 0, 0xFF, 0xFF, 7, 7], Pixels::Deep).0, vec![0x12, 0x34, 0, 0, 0xFF, 0xFF]);
-        // scRGB white at 80 nits is PQ's code for 80 nits in all three channels.
+        // scRGB's 1 is PQ's code for 80 nits in all three channels (203 on a Mac, where it is the
+        // white of its own windows).
         let one = 0x3C00u16.to_le_bytes();
         let (data, sixteen, hdr) = png_data(&[one[0], one[1], one[0], one[1], one[0], one[1], 0, 0], Pixels::Half);
         let code = u16::from_be_bytes([data[0], data[1]]);
-        assert!(sixteen && hdr && (i32::from(code) - (hdr::pq(80.0) * 65535.0) as i32).abs() <= 8, "{code}");
+        assert!(sixteen && hdr && (i32::from(code) - (hdr::pq(hdr::scrgb_nits()) * 65535.0) as i32).abs() <= 8, "{code}");
         assert!(data.chunks(2).all(|c| (i32::from(u16::from_be_bytes([c[0], c[1]])) - i32::from(code)).abs() <= 8));
     }
 
