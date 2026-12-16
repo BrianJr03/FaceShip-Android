@@ -36,5 +36,9 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSGraphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSValue", "NSDictionary", "NSArray", "NSObject"] }
 
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+# The monitors and their display modes, read through SDL 3 on Linux.
+sb4-sdl = { path = "../sdl" }
+
 [dev-dependencies]
 sb4-formats = { path = "../formats", features = ["test-support"] }

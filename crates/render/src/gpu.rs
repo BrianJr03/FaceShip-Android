@@ -583,15 +583,23 @@ impl FsrChain {
     }
 }
 
-/// What the Vulkan surface is made from: the window's own handle, which the platform's surface
-/// extension takes.
-#[derive(Clone, Copy)]
+/// What the Vulkan surface is made from: the window as the system knows it. Handles are kept as
+/// numbers (and the Mac's layer as a pointer the window keeps alive), so that the renderer can
+/// move between threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeWindow {
+    /// A Win32 window (`HWND`) and its program's module (`HINSTANCE`).
     #[cfg(windows)]
     Win32 { hwnd: isize, hinstance: isize },
     /// The layer of the window's view (a `CAMetalLayer`).
     #[cfg(target_os = "macos")]
     Metal { layer: *mut c_void },
+    /// An X11 window on an Xlib connection (`Display*`).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Xlib { display: usize, window: u64 },
+    /// A Wayland surface (`wl_surface*`) on its connection (`wl_display*`).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Wayland { display: usize, surface: usize },
 }
 
 // The layer is only handed to Vulkan, which may make a surface from it on any thread. The window
@@ -599,27 +607,47 @@ pub(crate) enum NativeWindow {
 unsafe impl Send for NativeWindow {}
 unsafe impl Sync for NativeWindow {}
 
-/// Makes the Vulkan surface that draws to `window`.
-fn make_surface(entry: &ash::Entry, instance: &ash::Instance, window: NativeWindow) -> Result<vk::SurfaceKHR> {
-    match window {
-        #[cfg(windows)]
-        NativeWindow::Win32 { .. } => {
-            let win32 = ash::khr::win32_surface::Instance::new(entry, instance);
-            unsafe { win32.create_win32_surface(&win32_surface_info(window), None) }.map_err(vk_err("create window surface"))
-        }
-        #[cfg(target_os = "macos")]
-        NativeWindow::Metal { layer } => {
-            let metal = ash::ext::metal_surface::Instance::new(entry, instance);
-            unsafe { metal.create_metal_surface(&vk::MetalSurfaceCreateInfoEXT::default().layer(layer.cast_const()), None) }
-                .map_err(vk_err("create window surface"))
+impl NativeWindow {
+    /// The instance extension a surface for this kind of window is made with.
+    fn extension(self) -> &'static CStr {
+        match self {
+            #[cfg(windows)]
+            NativeWindow::Win32 { .. } => ash::khr::win32_surface::NAME,
+            #[cfg(target_os = "macos")]
+            NativeWindow::Metal { .. } => ash::ext::metal_surface::NAME,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            NativeWindow::Xlib { .. } => ash::khr::xlib_surface::NAME,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            NativeWindow::Wayland { .. } => ash::khr::wayland_surface::NAME,
         }
     }
-}
 
-#[cfg(windows)]
-fn win32_surface_info(window: NativeWindow) -> vk::Win32SurfaceCreateInfoKHR<'static> {
-    let NativeWindow::Win32 { hwnd, hinstance } = window;
-    vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance)
+    /// Makes the window's surface with the functions `entry` gives for `instance`.
+    fn make_surface(self, entry: &ash::Entry, instance: &ash::Instance) -> Result<vk::SurfaceKHR> {
+        let made = match self {
+            #[cfg(windows)]
+            NativeWindow::Win32 { hwnd, hinstance } => {
+                let info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance);
+                unsafe { ash::khr::win32_surface::Instance::new(entry, instance).create_win32_surface(&info, None) }
+            }
+            #[cfg(target_os = "macos")]
+            NativeWindow::Metal { layer } => {
+                let info = vk::MetalSurfaceCreateInfoEXT::default().layer(layer.cast_const());
+                unsafe { ash::ext::metal_surface::Instance::new(entry, instance).create_metal_surface(&info, None) }
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            NativeWindow::Xlib { display, window } => {
+                let info = vk::XlibSurfaceCreateInfoKHR::default().dpy(display as *mut vk::Display).window(window as vk::Window);
+                unsafe { ash::khr::xlib_surface::Instance::new(entry, instance).create_xlib_surface(&info, None) }
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            NativeWindow::Wayland { display, surface } => {
+                let info = vk::WaylandSurfaceCreateInfoKHR::default().display(display as *mut vk::wl_display).surface(surface as *mut vk::wl_surface);
+                unsafe { ash::khr::wayland_surface::Instance::new(entry, instance).create_wayland_surface(&info, None) }
+            }
+        };
+        made.map_err(vk_err("create window surface"))
+    }
 }
 
 /// Where the Vulkan loader is looked for on macOS, in order: what the player names, beside the
@@ -659,7 +687,8 @@ fn load_vulkan() -> Result<ash::Entry> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))
+        let loader = if cfg!(windows) { "vulkan-1.dll" } else { "libvulkan.so.1" };
+        unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader ({loader}) is not available: {e}"))
     }
 }
 
@@ -671,9 +700,8 @@ pub struct Gpu {
     /// The surface functions through the kit's `vkGetInstanceProcAddr`, where the window's
     /// surface is made through it (Streamline's, which finds the window by it): made and
     /// destroyed there while the kit runs.
-    #[cfg(windows)]
-    kit_surface: Option<(ash::khr::win32_surface::Instance, ash::khr::surface::Instance)>,
-    /// What the surface was made for (see [`Gpu::remake_surface`]).
+    kit_surface: Option<(ash::Entry, ash::khr::surface::Instance)>,
+    /// What the surface is made for (see [`Gpu::remake_surface`]).
     window: NativeWindow,
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
@@ -1010,11 +1038,7 @@ impl Gpu {
         let instance_exts = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
         let offered = |name: &CStr| instance_exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name);
         let caps2 = offered(ash::khr::get_surface_capabilities2::NAME);
-        let mut extensions = vec![ash::khr::surface::NAME.as_ptr()];
-        #[cfg(windows)]
-        extensions.push(ash::khr::win32_surface::NAME.as_ptr());
-        #[cfg(target_os = "macos")]
-        extensions.push(ash::ext::metal_surface::NAME.as_ptr());
+        let mut extensions = vec![ash::khr::surface::NAME.as_ptr(), window.extension().as_ptr()];
         // A driver that is not a full Vulkan one (MoltenVK) is listed only by asking for it. Only
         // macOS asks: elsewhere such a driver is not one to play on.
         let instance_flags = if cfg!(target_os = "macos") && offered(ash::khr::portability_enumeration::NAME) {
@@ -1098,8 +1122,7 @@ impl Gpu {
         sb4_perf::milestone("Vulkan instance made");
         let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
         // (Moved by the kit's own surface where there is one: see below.)
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut surface = make_surface(&entry, &instance, window)?;
+        let mut surface = window.make_surface(&entry, &instance)?;
 
         // Pick a Vulkan 1.3 device that can present to the window, preferring a discrete GPU;
         // in VR, the one the headset is on.
@@ -1408,13 +1431,11 @@ impl Gpu {
         // has one, now that it has the instance: Streamline's frame generation finds the window
         // by the surface it saw made. (Not before: its surface function is the instance's,
         // which it has only once told of the device.)
-        #[cfg(windows)]
         let mut kit_surface = None;
-        #[cfg(windows)]
         if let Some(gipa) = kit.filter(|_| kit_ready).and_then(|needs| needs.instance_proc_addr()) {
             let through = unsafe { ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr: gipa }) };
-            let fns = (ash::khr::win32_surface::Instance::new(&through, &instance), ash::khr::surface::Instance::new(&through, &instance));
-            match unsafe { fns.0.create_win32_surface(&win32_surface_info(window), None) } {
+            let fns = (through.clone(), ash::khr::surface::Instance::new(&through, &instance));
+            match window.make_surface(&through, &instance) {
                 Ok(made) => match unsafe { surface_fn.get_physical_device_surface_support(physical, queue_family, made) } {
                     Ok(true) => {
                         unsafe { surface_fn.destroy_surface(surface, None) };
@@ -1466,7 +1487,6 @@ impl Gpu {
             instance,
             surface_fn,
             surface,
-            #[cfg(windows)]
             kit_surface,
             window,
             physical,
@@ -1507,16 +1527,8 @@ impl Gpu {
     pub fn remake_surface(&mut self) -> Result<()> {
         self.destroy_surface(self.surface);
         self.surface = vk::SurfaceKHR::null();
-        #[cfg(windows)]
-        let through_kit = self.kit_surface.as_ref().filter(|_| self.kit_runs());
-        #[cfg(windows)]
-        let made = match through_kit {
-            Some((win32, _)) => unsafe { win32.create_win32_surface(&win32_surface_info(self.window), None) }.map_err(vk_err("create window surface")),
-            None => make_surface(&self._entry, &self.instance, self.window),
-        };
-        #[cfg(not(windows))]
-        let made = make_surface(&self._entry, &self.instance, self.window);
-        self.surface = made?;
+        let entry = self.kit_surface.as_ref().filter(|_| self.kit_runs()).map_or(&self._entry, |(entry, _)| entry);
+        self.surface = self.window.make_surface(entry, &self.instance)?;
         match unsafe { self.surface_fn.get_physical_device_surface_support(self.physical, self.queue_family, self.surface) } {
             Ok(true) => Ok(()),
             Ok(false) => Err("the GPU can no longer draw to this window".into()),
@@ -1642,6 +1654,10 @@ impl Gpu {
         };
         let extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
+        } else if width == 0 || height == 0 {
+            // A surface that takes its size from the swapchain (Wayland's): no size asked for is a
+            // window that does not show, as a minimised one's size of none is on Windows.
+            return Ok(None);
         } else {
             vk::Extent2D {
                 width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),

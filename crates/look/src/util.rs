@@ -120,14 +120,21 @@ mod tests {
         let mut permissions = std::fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        // (Where the system lets this process write it all the same, as Linux does its
+        // administrator, there is nothing to see.)
+        let held = std::fs::OpenOptions::new().write(true).open(&path).is_err();
         let same = write_ico(&path, 2, &red);
         let other = write_ico(&path, 2, &blue);
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
         assert!(same.is_ok(), "the same icon again: {same:?}");
-        assert!(other.is_err(), "a read-only file took another icon");
-        assert_eq!(std::fs::read(&path).unwrap(), first);
+        if held {
+            assert!(other.is_err(), "a read-only file took another icon");
+            assert_eq!(std::fs::read(&path).unwrap(), first);
+        } else {
+            write_ico(&path, 2, &red).unwrap();
+        }
 
         // Writable again, another picture replaces it.
         write_ico(&path, 2, &blue).unwrap();
@@ -253,4 +260,13 @@ pub fn write_ico(path: &Path, side: u32, rgba: &[u8]) -> std::io::Result<()> {
         return Ok(());
     }
     std::fs::write(path, file)
+}
+
+/// A program's icon for Linux desktops: the picture as a PNG 256 pixels across, as their app
+/// menus and docks take it.
+pub fn write_icon_png(path: &Path, side: u32, rgba: &[u8]) -> std::io::Result<()> {
+    if side == 0 || rgba.len() != (side * side * 4) as usize {
+        return Err(std::io::Error::other("the icon picture is not square"));
+    }
+    write_png(path, 256, 256, &resize_square(rgba, side, 256))
 }

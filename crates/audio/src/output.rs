@@ -2,10 +2,11 @@
 //!
 //! The audio interface hands over a block of samples each time its DMA starts a buffer (every
 //! 17.5 ms in this game), timed by the console's clock. A dedicated thread feeds the device
-//! (WASAPI shared mode, event driven, on Windows; CoreAudio on macOS) from a queue of those samples. It keeps the queue near a
-//! target length, resampling to the device's rate and leaning up to 0.5 % faster or slower
-//! when the queue drifts, so the two clocks never meet in a gap or a pile-up. If the queue runs
-//! dry (the game stalled) the sound fades out and resumes once the queue has refilled.
+//! (WASAPI shared mode, event driven, on Windows; CoreAudio on macOS; SDL 3's stream on Linux, as
+//! its thread asks) from a queue of those samples. It keeps the queue near a target length,
+//! resampling to the device's rate and leaning up to 0.5 % faster or slower when the queue
+//! drifts, so the two clocks never meet in a gap or a pile-up. If the queue runs dry (the game
+//! stalled) the sound fades out and resumes once the queue has refilled.
 //!
 //! Sound the game has made is never thrown away to keep the delay short. When the device was
 //! away for a while (its thread was not run, the stream was lost and opened again), what the
@@ -585,18 +586,7 @@ use crate::wasapi as backend;
 use crate::coreaudio as backend;
 
 #[cfg(not(any(windows, target_os = "macos")))]
-mod backend {
-    use super::{Settings, Shared};
-    use std::sync::Arc;
-
-    pub fn run(_: Arc<Shared>, _: Settings, ready: std::sync::mpsc::Sender<Result<String, String>>) {
-        let _ = ready.send(Err("sound output is only implemented on Windows".into()));
-    }
-
-    pub fn devices() -> Vec<String> {
-        Vec::new()
-    }
-}
+use crate::sdl as backend;
 
 #[cfg(test)]
 mod tests {

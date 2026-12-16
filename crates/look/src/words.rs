@@ -160,6 +160,16 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Su kit no se ha descargado (`sb4 build --fsr` lo descarga): se muestra sin él.",
     ),
     (
+        "The upscalers' kits are Windows programs: here the game is drawn without one.",
+        "Les kits de mise à l'échelle sont des programmes Windows : ici, le jeu est rendu sans.",
+        "Los kits de escalado son programas de Windows: aquí el juego se dibuja sin ellos.",
+    ),
+    (
+        "Frame generation's kits are Windows programs: here the game is shown without it.",
+        "Les kits de génération d'images sont des programmes Windows : ici, le jeu est affiché sans.",
+        "Los kits de generación de fotogramas son programas de Windows: aquí el juego se muestra sin ella.",
+    ),
+    (
         "The upscaler's kit is not there, so neither is frame generation: shown without it.",
         "Le kit de mise à l'échelle manque, donc la génération d'images aussi : affiché sans.",
         "Falta el kit del escalador, así que también la generación de fotogramas: se muestra sin ella.",
@@ -1086,6 +1096,11 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     // The monitor list's names: as short as the English, to fit as it does.
     ("{} ({}, primary)", "{} ({}, princ.)", "{} ({}, ppal.)"),
     ("Windows does not say whether this screen can show HDR.", "Windows n'indique pas si cet écran peut afficher le HDR.", "Windows no indica si esta pantalla puede mostrar HDR."),
+    (
+        "Linux does not say whether this screen can show HDR: the picture is HDR where the desktop offers it (KDE Plasma 6 on Wayland, gamescope), else SDR.",
+        "Linux n'indique pas si cet écran peut afficher le HDR : l'image est en HDR là où le bureau le permet (KDE Plasma 6 sous Wayland, gamescope), sinon en SDR.",
+        "Linux no indica si esta pantalla puede mostrar HDR: la imagen es HDR donde el escritorio lo ofrece (KDE Plasma 6 en Wayland, gamescope) y SDR en los demás casos.",
+    ),
     ("This screen cannot show HDR.", "Cet écran ne peut pas afficher le HDR.", "Esta pantalla no puede mostrar HDR."),
     ("HDR is not available on macOS yet.", "Le HDR n'est pas encore disponible sur macOS.", "El HDR aún no está disponible en macOS."),
     (

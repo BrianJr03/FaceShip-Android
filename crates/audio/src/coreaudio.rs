@@ -77,13 +77,16 @@ struct Renderer {
     rear: bool,
     frames: Vec<Frame>,
     behind: Vec<Frame>,
+    /// Keeps the device from a perfect silence (see [`Awake`](crate::output::Awake)).
+    awake: crate::output::Awake,
 }
 
 impl Renderer {
     fn new(shared: Arc<Shared>, rate: u32, channels: u16, rear: bool) -> Renderer {
         let feeder = Feeder::new(rate, shared.volume());
         let behind = if rear { vec![[0.0; 2]; SCRATCH_FRAMES] } else { Vec::new() };
-        Renderer { shared, feeder, rate, channels: channels as usize, rear, frames: vec![[0.0; 2]; SCRATCH_FRAMES], behind }
+        let awake = crate::output::Awake::new();
+        Renderer { shared, feeder, rate, channels: channels as usize, rear, frames: vec![[0.0; 2]; SCRATCH_FRAMES], behind, awake }
     }
 
     /// Fills `out`, the device's interleaved samples, with what is due now. Takes no lock but
@@ -111,6 +114,7 @@ impl Renderer {
         if self.feeder.gaps != gaps {
             eprintln!("[audio] the game's sound arrived late; gap {} in playback", self.feeder.gaps);
         }
+        self.awake.over(&mut self.frames[..count]);
         let silence = T::from_sample(0.0);
         out.fill(silence);
         for (i, chunk) in out.chunks_exact_mut(self.channels).enumerate() {

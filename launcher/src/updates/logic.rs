@@ -161,13 +161,19 @@ pub struct Progress {
 /// copy, getting the new version, and building the build command itself.
 pub const OWN_STEPS: u32 = 3;
 /// Steps of the project's own build command, with and without the HD texture pack: recompiling,
-/// the launcher with the game's code (the upscaler kits are fetched during it), and, where the
-/// programs have icons (not on macOS), the icons and both programs again with them; and, on
-/// Windows and macOS, one more at the end: SDL beside the game.
+/// the launcher with the game's code (the upscaler kits are fetched during it), the icons (on
+/// Windows built into both programs, which takes a step more; on Linux pictures beside them; a
+/// Mac's programs have none), and one more at the end: SDL beside the game (Windows and macOS),
+/// or the system's SDL 3 and the desktop's app menu (Linux).
 pub const BUILD_STEPS_WITH_HD: u32 = BUILD_STEPS_WITHOUT_HD + 1;
-pub const BUILD_STEPS_WITHOUT_HD: u32 = 2 + ICON_STEPS + SDL_STEP;
-const ICON_STEPS: u32 = if cfg!(target_os = "macos") { 0 } else { 2 };
-const SDL_STEP: u32 = cfg!(any(windows, target_os = "macos")) as u32;
+pub const BUILD_STEPS_WITHOUT_HD: u32 = 2 + ICON_STEPS + 1;
+const ICON_STEPS: u32 = if cfg!(windows) {
+    2
+} else if cfg!(target_os = "macos") {
+    0
+} else {
+    1
+};
 
 impl Progress {
     pub fn new(no_hd: bool) -> Progress {
@@ -457,8 +463,9 @@ bbbb\trefs/heads/other
         // Something that only looks like a heading is news.
         assert!(matches!(parse_build_line("==> [x/5] nope"), BuildLine::News(_)));
 
-        // Without the HD pack, the build has 4 steps, 5 on Windows (SDL3.dll last), and 3 on
-        // macOS (no icons, libSDL3.dylib last).
+        // Without the HD pack, the build has 5 steps on Windows (the icons built in, SDL3.dll
+        // last), 4 on Linux (icon pictures, SDL 3 and the app menu last), and 3 on macOS (no
+        // icons, libSDL3.dylib last).
         let without_hd = if cfg!(windows) { 8 } else if cfg!(target_os = "macos") { 6 } else { 7 };
         let mut progress = Progress::new(true);
         assert_eq!((progress.step, progress.steps), (0, without_hd));

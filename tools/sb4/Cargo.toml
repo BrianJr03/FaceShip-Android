@@ -12,11 +12,13 @@ sb4-recomp = { path = "../../crates/recomp" }
 # What was chosen to build, and the upscaler kits to fetch.
 sb4-hd = { path = "../../crates/hd" }
 sb4-kits = { path = "../../crates/kits" }
+# What the game's generated code was made from (`recompile_stamp`), on every system; on Windows
+# also SDL's release, checked before it is unpacked.
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-# SDL's Windows release for the game's gamepads: checked and unpacked (`src/sdl.rs`). macOS
-# copies Homebrew's library and needs none of this.
+# SDL's Windows release for the game's gamepads: unpacked (`src/sdl.rs`). macOS copies Homebrew's
+# library and Linux uses the system's, so they need none of this.
 miniz_oxide = "0.8"
-sha2 = "0.10"
 # The free space on the drive and the free memory, before a long build starts.
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }

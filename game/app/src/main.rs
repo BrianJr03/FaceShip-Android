@@ -929,15 +929,19 @@ fn process_runs(id: u32) -> bool {
 
 /// Whether the process `id` is still running: signal 0 only asks, and a process of another
 /// user answers that it is there but may not be signalled.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn process_runs(id: u32) -> bool {
     // SAFETY: signal 0 sends nothing; the call only checks that the process can be signalled.
     unsafe { libc::kill(id as libc::pid_t, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
-#[cfg(not(any(windows, unix)))]
-fn process_runs(_id: u32) -> bool {
-    false
+/// Linux: its `/proc` entry is there, and it has not ended (a process that has ended but not
+/// been waited for is a zombie, `Z`, or dead, `X`).
+#[cfg(not(any(windows, target_os = "macos")))]
+fn process_runs(id: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{id}/stat")) else { return false };
+    let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
+    !matches!(state, Some("Z" | "X") | None)
 }
 
 /// Tells the launcher `launcher` that this game is to be started again and has written all it

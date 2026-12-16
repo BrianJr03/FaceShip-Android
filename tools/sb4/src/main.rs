@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod build;
+mod desktop;
 mod sdl;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
@@ -39,13 +40,17 @@ USAGE:
                                                   Generate Rust for every function (default out: game/code)
   sb4 build [extracted-dir] [--model <name>] [--hd | --no-hd] [--dlss | --no-dlss]
             [--fsr | --no-fsr] [--xess | --no-xess] [--no-kits] [--sequential] [--dry-run]
+            [--no-desktop]
                                                   Build everything, from the checkout: recompile the
                                                   game, make the HD texture pack, fetch the upscaler
                                                   kits, build the launcher and the game, each with its
                                                   icon from the game's files (default folder:
                                                   extracted), and put SDL's library (SDL3.dll, or
                                                   libSDL3.dylib on macOS) beside the game. The kits
-                                                  and the icons are for Windows: macOS skips them.
+                                                  are for Windows; macOS has no icons; on Linux the
+                                                  icons are PNG files beside the programs, the game
+                                                  uses the system's SDL 3, and the launcher is put in
+                                                  the desktop's app menu (not with --no-desktop).
                                                   The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
                                                   276 MB; AMD FSR; Intel XeSS) are the player's choice:
@@ -79,7 +84,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -205,7 +210,7 @@ fn run(raw: &[String]) -> AnyResult<()> {
         }
         "sdl" => {
             if !build::SDL_BESIDE_GAME {
-                return Err("SDL is placed for the Windows and macOS games; elsewhere the game reads gamepads without it".into());
+                return Err("SDL is placed beside the Windows and macOS games; on Linux the game uses the system's SDL 3 (libSDL3.so.0): install it with your system's packages".into());
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
@@ -280,6 +285,7 @@ fn build_options(args: &Args) -> AnyResult<build::Options> {
     options.no_kits = args.flags.contains_key("no-kits");
     options.sequential = args.flags.contains_key("sequential");
     options.dry_run = args.flags.contains_key("dry-run");
+    options.no_desktop = args.flags.contains_key("no-desktop");
     Ok(options)
 }
 

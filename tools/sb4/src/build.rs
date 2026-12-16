@@ -27,6 +27,8 @@ pub struct Options {
     pub sequential: bool,
     /// `--dry-run`: say what would be built, and build nothing.
     pub dry_run: bool,
+    /// `--no-desktop` (Linux): no entries in the desktop's app menu.
+    pub no_desktop: bool,
 }
 
 /// What `sb4 build` says of the HD texture pack when it could not be made.
@@ -539,9 +541,17 @@ fn seconds(duration: Duration) -> String {
 /// neither asked about nor fetched.
 pub const KITS: bool = cfg!(windows);
 
-/// The programs' icons are Windows resources, built into each program; a Mac's programs have
-/// none.
+/// The programs have icons from the game's files: on Windows built into each program, on Linux
+/// pictures beside them. A Mac's programs have none.
 pub const ICONS: bool = !cfg!(target_os = "macos");
+
+/// The icons are built into the programs (Windows resources), which are built again to take
+/// them in.
+pub const ICONS_BUILT_IN: bool = cfg!(windows);
+
+/// Linux: the game uses the system's SDL 3, which the build looks for, and the launcher is put
+/// in the desktop's app menu.
+pub const DESKTOP: bool = !cfg!(any(windows, target_os = "macos"));
 
 /// Whether the game takes SDL 3 from a file beside its program: it does on Windows and on macOS.
 pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
@@ -550,10 +560,10 @@ pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
 pub const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
 
 /// The number of steps (headings) a build with these choices prints: recompiling, the HD pack,
-/// the launcher and the game, the icons and both again with them (not on macOS), and SDL beside
-/// the game (Windows and macOS).
+/// the launcher and the game, the icons (not on macOS) and both again with them (Windows), and
+/// SDL beside the game (Windows and macOS) or the desktop's (Linux).
 pub fn step_count(wanted: &Wanted) -> usize {
-    2 + usize::from(wanted.hd) + 2 * usize::from(ICONS) + usize::from(SDL_BESIDE_GAME)
+    2 + usize::from(wanted.hd) + usize::from(ICONS) + usize::from(ICONS_BUILT_IN) + usize::from(SDL_BESIDE_GAME) + usize::from(DESKTOP)
 }
 
 /// `sb4 hd-pack`: builds the pack builder, then the pack. The builder skips the work when the
@@ -635,6 +645,13 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
             (false, false) => "no",
         };
         lines.push(format!("  {:<18} {state}", "Gamepad motion"));
+    }
+    if DESKTOP {
+        let state = match crate::desktop::sdl3(&root.join("game").join("target").join("release")) {
+            Some(found) => format!("yes: {}", found.display()),
+            None => "no: install your system's SDL 3 (3.2 or newer); the game needs it for its window, sound and gamepads".to_string(),
+        };
+        lines.push(format!("  {:<18} {state}", "SDL 3"));
     }
     lines
 }
@@ -768,6 +785,11 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         timings.add("SDL", t);
     }
 
+    if DESKTOP {
+        heading("SDL 3 and the desktop's app menu");
+        desktop(root, options.no_desktop);
+    }
+
     println!("\nBuilt in {}.", seconds(started.elapsed()));
     for (what, took) in &timings.0 {
         println!("  {what:<34} {}", seconds(*took));
@@ -795,8 +817,12 @@ fn icons(
 ) -> AnyResult<()> {
     // Each program's icon is a picture from the player's game files (its HD copy when the pack
     // is built): the ship for the launcher, the save file's icon for the game. A program whose
-    // icon cannot be written is built all the same.
-    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
+    // icon cannot be written is built all the same. On Windows each goes into its program file;
+    // on Linux it is a picture beside the program, which the game's window and the desktop's
+    // entries show.
+    let (game_icon, launcher_icon) = icon_files(root);
+    let shown = |icon: &Path| icon.strip_prefix(root).unwrap_or(icon).to_string_lossy().replace('\\', "/");
+    heading(&format!("The programs' icons ({}, {})", shown(&launcher_icon), shown(&game_icon)));
     let t = Instant::now();
     let launcher_exe = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
     let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
@@ -816,9 +842,12 @@ fn icons(
             }
         }
     };
-    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
-    let launcher_icon = write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher");
+    write_icon("--write-game-icon", &game_icon, "the game");
+    let launcher_icon = write_icon("--write-icon", &launcher_icon, "the launcher");
     timings.add("icons", t);
+    if !ICONS_BUILT_IN {
+        return Ok(());
+    }
 
     // The launcher is built again for its icon (the file is left alone when it holds the same
     // icon, and then there is nothing to build), beside the game's own last build. If it fails (a
@@ -847,6 +876,56 @@ fn icons(
     built?;
     timings.add("with their icons", t);
     Ok(())
+}
+
+/// Where the game's icon and the launcher's are written: on Windows the files built into the
+/// programs, on Linux pictures beside them.
+fn icon_files(root: &Path) -> (PathBuf, PathBuf) {
+    if ICONS_BUILT_IN {
+        (root.join("game").join("app").join("icon.ico"), root.join("launcher").join("icon.ico"))
+    } else {
+        (root.join("game").join("target").join("release").join("sb4-game.png"), root.join("target").join("release").join("sb4-launcher.png"))
+    }
+}
+
+/// Linux: says where the game's SDL 3 is (or what to install), and puts the programs' entries in
+/// the desktop's app menu (not with `--no-desktop`).
+fn desktop(root: &Path, no_desktop: bool) {
+    use crate::desktop;
+    let (release, game_release) = (root.join("target").join("release"), root.join("game").join("target").join("release"));
+    match desktop::sdl3(&game_release) {
+        Some(found) => println!("The game's SDL 3: {}", found.display()),
+        None => println!(
+            "note: SDL 3 (libSDL3.so.0, 3.2 or newer) was not found. The game needs it for its window, sound \
+             and gamepads: install your system's SDL 3 (libsdl3-0 on Debian and Ubuntu, SDL3 on Fedora, \
+             sdl3 on Arch), or put a libSDL3.so.0 you built beside the game"
+        ),
+    }
+    if no_desktop {
+        return;
+    }
+    let (game_icon, launcher_icon) = icon_files(root);
+    let (launcher, game) = (release.join("sb4-launcher"), game_release.join("sb4-game"));
+    let entries = [
+        desktop::Entry {
+            id: "sb4-launcher",
+            name: "Starship Launcher",
+            comment: "Settings, game files and Play",
+            program: &launcher,
+            icon: &launcher_icon,
+            listed: true,
+        },
+        desktop::Entry { id: "sb4-game", name: "Starship", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
+    ];
+    match desktop::install(&entries) {
+        Ok(files) => {
+            for file in files {
+                println!("wrote {}", file.display());
+            }
+            println!("The launcher is in your desktop's app menu as Starship Launcher.");
+        }
+        Err(e) => println!("note: {e}; start the launcher from target/release/sb4-launcher"),
+    }
 }
 
 /// Fetches the kits in `kits` into the checkout's `hd/kits`, each told of as it goes; the names
@@ -910,12 +989,26 @@ mod tests {
     fn nothing_is_asked_where_nobody_is_typing_and_the_choices_are_kept_only_when_made() {
         let root = dir("settle");
         let none = Options::default();
-        // Not a terminal: the defaults, and nothing to keep. DLSS follows the card.
+        // Not a terminal: the defaults, and nothing to keep. DLSS follows the card (where there are
+        // kits).
         let (choices, wanted, changed) = settle(&root, &none, false, &mut "y\ny\ny\ny\n".as_bytes(), &mut Vec::new(), &|| true);
         assert_eq!((choices, changed), (Choices::default(), false));
-        assert_eq!(wanted, Wanted { hd: false, fsr: true, xess: true, dlss: true });
+        assert_eq!(wanted, Wanted { hd: false, fsr: KITS, xess: KITS, dlss: KITS });
         let (_, wanted, _) = settle(&root, &none, false, &mut "".as_bytes(), &mut Vec::new(), &|| false);
         assert!(!wanted.dlss && !wanted.hd);
+        if !KITS {
+            // Where the kits are not programs of the system, none is asked about or wanted, even
+            // one the command line names.
+            let mut given = Options::default();
+            given.given.set(Part::Dlss, true);
+            let mut out = Vec::new();
+            let (_, wanted, _) = settle(&root, &given, true, &mut "n\n".as_bytes(), &mut out, &|| true);
+            assert!(!wanted.any_kit() && !wanted.hd);
+            let shown = String::from_utf8(out).unwrap();
+            assert!(!shown.contains("AMD FSR") && !shown.contains("Intel XeSS") && !shown.contains("NVIDIA DLSS"), "{shown}");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
         // The command line decides what it names, is kept, and the rest is asked.
         let mut given = Options::default();
         given.given.set(Part::Hd, false);
@@ -968,9 +1061,17 @@ mod tests {
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"x").unwrap();
         let said = summary(&root, &wanted, false, &["xess".to_string()], false).join("\n");
         assert!(said.contains("HD texture pack") && said.contains("no. Add it with `sb4 build --hd`"), "{said}");
-        assert!(said.contains("AMD FSR") && said.contains("yes"), "{said}");
-        assert!(said.contains("Intel XeSS") && said.contains("not fetched (it could not be)") && said.contains("sb4 build --xess"), "{said}");
-        assert!(said.contains("NVIDIA DLSS") && said.contains("sb4 build --dlss") && said.contains("276 MB"), "{said}");
+        if KITS {
+            assert!(said.contains("AMD FSR") && said.contains("yes"), "{said}");
+            assert!(said.contains("Intel XeSS") && said.contains("not fetched (it could not be)") && said.contains("sb4 build --xess"), "{said}");
+            assert!(said.contains("NVIDIA DLSS") && said.contains("sb4 build --dlss") && said.contains("276 MB"), "{said}");
+        } else {
+            // Elsewhere each kit says why it is not there, and nothing says how to add one.
+            for kit in ["NVIDIA DLSS", "AMD FSR", "Intel XeSS"] {
+                assert!(said.lines().any(|line| line.contains(kit) && line.contains("the kits are Windows programs")), "{said}");
+            }
+            assert!(!said.contains("sb4 build --dlss") && !said.contains("sb4 build --xess"), "{said}");
+        }
         assert!(summary(&root, &wanted, true, &[], false).join("\n").contains("sb4 hd-pack"));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1110,7 +1211,8 @@ mod tests {
         let exe = release.join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&exe, b"x").unwrap();
         assert!(running_programs(&root).is_empty(), "a file that can be written is not running");
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             // Windows holds a running program's file; opening it without sharing does the same.
             use std::os::windows::fs::OpenOptionsExt;
             let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();

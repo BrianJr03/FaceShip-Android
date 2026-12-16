@@ -305,7 +305,9 @@ impl Kits {
 /// The note under the Frame generation row: why it is not at work, or what it does.
 pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &Kits) -> &'static str {
     let generation = graphics.frame_generation;
-    if generation != FrameGeneration::Off && !kits.offers_frame_generation(generation) {
+    if generation != FrameGeneration::Off && !kits.offers_frame_generation(generation) && !cfg!(windows) {
+        "Frame generation's kits are Windows programs: here the game is shown without it."
+    } else if generation != FrameGeneration::Off && !kits.offers_frame_generation(generation) {
         match generation {
             // (The kit is offered only where there is an NVIDIA card too.)
             FrameGeneration::Dlss => "Needs NVIDIA's kit (`sb4 build --dlss` fetches it) and an NVIDIA RTX card: shown without it.",
@@ -1413,7 +1415,9 @@ impl Pages<'_> {
                 self.settings.graphics.upscale_quality = qualities[i];
             }
             let graphics = &self.settings.graphics;
-            let note = if !host.kits.offers(graphics.upscaler) {
+            let note = if !host.kits.offers(graphics.upscaler) && !cfg!(windows) {
+                "The upscalers' kits are Windows programs: here the game is drawn without one."
+            } else if !host.kits.offers(graphics.upscaler) {
                 match graphics.upscaler {
                     Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
                     Upscaler::Dlss => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
@@ -2973,11 +2977,13 @@ mod tests {
         assert!(frame_generation_note(&graphics, &kits).starts_with("FSR frame generation works with"));
         // DLSS's kit is offered only with an NVIDIA card: the note does not blame the kit alone.
         graphics.frame_generation = FrameGeneration::Dlss;
-        assert!(frame_generation_note(&graphics, &kits).starts_with("Needs NVIDIA's kit"));
+        assert!(frame_generation_note(&graphics, &kits).starts_with(if cfg!(windows) { "Needs NVIDIA's kit" } else { "Frame generation's kits are Windows programs" }));
         assert!(kits.offers_frame_generation(FrameGeneration::Off) && !kits.offers_frame_generation(FrameGeneration::Dlss));
         graphics.frame_generation = FrameGeneration::Fsr;
         let no_fsr = Kits { fsr_frame_generation: false, ..kits };
-        assert!(frame_generation_note(&graphics, &no_fsr).starts_with("Its kit was not fetched (`sb4 build --fsr`"));
+        // (Elsewhere no kit is ever there, as they are Windows programs.)
+        let missing = if cfg!(windows) { "Its kit was not fetched (`sb4 build --fsr`" } else { "Frame generation's kits are Windows programs" };
+        assert!(frame_generation_note(&graphics, &no_fsr).starts_with(missing));
     }
 
     #[test]

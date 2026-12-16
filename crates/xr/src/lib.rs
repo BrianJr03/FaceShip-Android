@@ -67,10 +67,15 @@ impl Xr {
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_vulkan_enable2 = true;
         extensions.khr_composition_layer_cylinder = available.khr_composition_layer_cylinder;
-        // The openxr crate has this (Windows) extension only when built for Windows.
+        // The runtime's clock read as this process's: Windows' performance counter, or Linux's
+        // monotonic clock.
         #[cfg(windows)]
         {
             extensions.khr_win32_convert_performance_counter_time = available.khr_win32_convert_performance_counter_time;
+        }
+        #[cfg(not(windows))]
+        {
+            extensions.khr_convert_timespec_time = available.khr_convert_timespec_time;
         }
         let app = xr::ApplicationInfo {
             application_name: "sb4-recomp",
@@ -101,7 +106,7 @@ impl Xr {
             #[cfg(windows)]
             clock: extensions.khr_win32_convert_performance_counter_time,
             #[cfg(not(windows))]
-            clock: false,
+            clock: extensions.khr_convert_timespec_time,
             runtime_name: runtime.name.clone(),
             headset_name,
             instance,

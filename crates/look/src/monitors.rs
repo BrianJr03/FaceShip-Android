@@ -327,12 +327,69 @@ mod platform {
     }
 }
 
+/// Linux: reads the monitors through SDL, for [`enumerate`] to give from now on (from any
+/// thread). Only on the main thread, with SDL's video started (`sb4_sdl::init`): the game's
+/// window reads them as it opens and as they change, the launcher as it starts.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn read_through_sdl() -> Result<(), String> {
+    platform::read()
+}
+
+/// Linux: SDL's id, for this run, of the monitor whose device name is `device`.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn sdl_display(device: &str) -> Option<u32> {
+    platform::sdl_display(device)
+}
+
+/// Linux: the monitors are SDL's, read on the main thread (see [`read_through_sdl`]). Each is
+/// known by its name (the monitor's own where the system says it, else its connector's), made
+/// different from the others' (a second of the same is "… (2)"); SDL keeps no id for a monitor
+/// from one run to the next, so the settings find it again by that name.
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::Monitor;
+    use super::{Mode, Monitor};
+    use std::sync::Mutex;
+
+    /// The monitors last read, with SDL's id for each.
+    static KNOWN: Mutex<Vec<(u32, Monitor)>> = Mutex::new(Vec::new());
 
     pub fn enumerate() -> Vec<Monitor> {
-        Vec::new()
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, m)| m.clone()).collect()
+    }
+
+    pub fn sdl_display(device: &str) -> Option<u32> {
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, m)| m.device == device).map(|(id, _)| *id)
+    }
+
+    pub fn read() -> Result<(), String> {
+        let screens = sb4_sdl::screens()?;
+        let mut known: Vec<(u32, Monitor)> = Vec::new();
+        for screen in screens {
+            let mode = |m: &sb4_sdl::DisplayMode| {
+                let (width, height) = m.pixels();
+                Mode { width, height, refresh: m.hertz().unwrap_or(60) }
+            };
+            let Some(current) = screen.desktop.as_ref().or(screen.current.as_ref()).map(mode) else { continue };
+            let mut modes: Vec<Mode> = Vec::new();
+            for m in screen.modes.iter().map(mode) {
+                if m.width >= 640 && m.height >= 480 && !modes.contains(&m) {
+                    modes.push(m);
+                }
+            }
+            if !modes.contains(&current) {
+                modes.push(current);
+            }
+            let name = if screen.name.trim().is_empty() { "Monitor".to_string() } else { screen.name.trim().to_string() };
+            let mut device = name.clone();
+            let mut n = 1;
+            while known.iter().any(|(_, m)| m.device == device) {
+                n += 1;
+                device = format!("{name} ({n})");
+            }
+            known.push((screen.id, Monitor { device, id: String::new(), label: name, primary: screen.primary, current, modes }));
+        }
+        *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = known;
+        Ok(())
     }
 }
 

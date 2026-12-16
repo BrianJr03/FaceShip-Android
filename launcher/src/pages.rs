@@ -597,7 +597,9 @@ impl State {
         let choose_pack = std::cell::Cell::new(false);
         let pack_files = self.texture_pack_count();
         let dump_folder = self.texture_dump.clone();
-        let kits = self.kits.as_deref().filter(|_| !cfg!(target_os = "macos"));
+        // The kits are Windows programs: the game uses none on macOS or Linux, whatever is in the
+        // folder.
+        let kits = self.kits.as_deref().filter(|_| cfg!(windows));
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,

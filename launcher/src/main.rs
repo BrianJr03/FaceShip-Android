@@ -20,14 +20,16 @@ sb4-launcher [options]: the Starship launcher
   --dump-prompts <folder> <out> [<pack folder>]
                                  write every button prompt picture on one sheet (PNG), at the
                                  game's size and, with a built HD texture pack, at the pack's
-  --write-icon <folder> <out.ico>
+  --write-icon <folder> <out.ico | out.png>
                                  write the game's picture of the player's ship as a Windows
                                  icon; saved as launcher/icon.ico it becomes the program
-                                 file's icon the next time the launcher is built
-  --write-game-icon <folder> <out.ico>
+                                 file's icon the next time the launcher is built (a .png:
+                                 the icon for Linux desktops, 256 pixels across)
+  --write-game-icon <folder> <out.ico | out.png>
                                  write the game's own icon (its save file's: Mario and a Luma)
                                  as a Windows icon; saved as game/app/icon.ico it becomes the
-                                 game program's icon the next time the game is built
+                                 game program's icon the next time the game is built (a .png
+                                 beside the game, sb4-game.png, is its window's icon on Linux)
 
   --check-updates                ask GitHub (through git) for a new version and say what was found
   --install-update               the same, and then install it as the Updates screen does: get the
@@ -200,8 +202,9 @@ fn run() -> Result<(), String> {
                     return Err("the icon picture is not square".into());
                 }
                 let pixels = picture.sharpest();
-                sb4_launcher::util::write_ico(&out, pixels.width, &pixels.rgba)
-                    .map_err(|e| format!("{}: {e}", out.display()))?;
+                let png = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+                let write = if png { sb4_launcher::util::write_icon_png } else { sb4_launcher::util::write_ico };
+                write(&out, pixels.width, &pixels.rgba).map_err(|e| format!("{}: {e}", out.display()))?;
                 println!("wrote {}", out.display());
                 return Ok(());
             }

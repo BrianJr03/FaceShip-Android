@@ -375,7 +375,8 @@ fn describe(kind: &Kind, mem: Option<Mem>) -> String {
     match kind {
         Kind::Panic { message, location } => format!("panic at {location}: {message}"),
         Kind::Error { message } => format!("the program ended itself over an error: {message}"),
-        Kind::Abort => "abort() was called (by code that is not the program's own Rust: a driver or a library)".into(),
+        Kind::Abort if cfg!(windows) => "abort() was called (by code that is not the program's own Rust: a driver or a library)".into(),
+        Kind::Abort => "abort() was called (by a driver or a library, or by Rust's own after a failure it printed)".into(),
         Kind::Fault { code, at, access } => {
             let mut text = format!("{} ({code:#010x}) in host code at {at:#x}", fault_name(*code));
             if let Some((write, address)) = access {
@@ -523,8 +524,31 @@ fn tail_lines(text: &str, count: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(count)..].iter().map(|l| l.to_string()).collect()
 }
 
+/// The log's last lines, and where they were read from: on Linux the file the error output goes
+/// to.
+#[cfg(target_os = "linux")]
+fn last_log_lines(count: usize) -> (Vec<String>, String) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(path) = std::fs::read_link("/proc/self/fd/2") else { return (Vec::new(), "the program has no log output".into()) };
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        return (Vec::new(), "the log goes to a terminal or another program, which has them".into());
+    }
+    // (The most of a log file that is read for its last lines.)
+    let tail = std::fs::File::open(&path).and_then(|mut file| {
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(256 << 10)))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    match tail {
+        Ok(text) => (tail_lines(&text, count), format!("from {}", path.display())),
+        Err(e) => (Vec::new(), format!("{} could not be read: {e}", path.display())),
+    }
+}
+
 /// The log's last lines, and where they were read from.
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn last_log_lines(_count: usize) -> (Vec<String>, String) {
     (Vec::new(), "not read on this system".into())
 }
@@ -828,9 +852,36 @@ mod fault {
         (pc as usize, sp as usize, Some(error & 2 != 0))
     }
 
-    #[cfg(not(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    /// Linux on x86-64: from the thread's saved registers; the page fault's error code says a
+    /// write in its second bit.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    unsafe fn registers(context: *mut c_void) -> (usize, usize, Option<bool>) {
+        if context.is_null() {
+            return (0, 0, None);
+        }
+        let state = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
+        let register = |r: libc::c_int| state.gregs[r as usize] as usize;
+        (register(libc::REG_RIP), register(libc::REG_RSP), Some(register(libc::REG_ERR) & 2 != 0))
+    }
+
+    #[cfg(not(any(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "linux", target_arch = "x86_64"))))]
     unsafe fn registers(_context: *mut c_void) -> (usize, usize, Option<bool>) {
         (0, 0, None)
+    }
+
+    /// The address a fault touched.
+    unsafe fn fault_address(info: *mut libc::siginfo_t) -> usize {
+        #[cfg(target_os = "linux")]
+        return unsafe { (*info).si_addr() } as usize;
+        #[cfg(not(target_os = "linux"))]
+        return unsafe { (*info).si_addr } as usize;
+    }
+
+    /// The signal was sent (`kill`, `raise`), not raised by a fault: Linux tells it by a code of
+    /// zero or less. It is passed on unreported.
+    fn sent(info: *mut libc::siginfo_t) -> bool {
+        // SAFETY: the system hands the handler a valid record for the signal.
+        cfg!(target_os = "linux") && unsafe { (*info).si_code } <= 0
     }
 
     /// Hands the fault over to be reported, then lets the system end the program as it would.
@@ -838,9 +889,9 @@ mod fault {
     extern "C" fn handler(signal: i32, info: *mut libc::siginfo_t, context: *mut c_void) {
         if signal == libc::SIGABRT {
             announce(report(Kind::Abort));
-        } else {
+        } else if !sent(info) {
             // SAFETY: the system hands the handler a valid record and context for the signal.
-            let ((at, sp, write), address) = unsafe { (registers(context), (*info).si_addr as usize) };
+            let ((at, sp, write), address) = unsafe { (registers(context), fault_address(info)) };
             let access = matches!(signal, libc::SIGSEGV | libc::SIGBUS).then_some((write, address));
             if let Some((write, address)) = access {
                 crate::diag::guest_fault(address, write);

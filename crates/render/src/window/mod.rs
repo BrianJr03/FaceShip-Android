@@ -1,8 +1,8 @@
 //! The game's window, apart from the operating system's part of it.
 //!
 //! This half is the same on every system: what is drawn when, the settings menu, the pace of
-//! the frames and what the keyboard and the mouse do. The back end (`win32` or `mac`) makes the
-//! window, reads its input and runs its message loop, and calls what is here (see `Platform`,
+//! the frames and what the keyboard and the mouse do. The back end (`win32`, `mac` or `sdl`) makes
+//! the window, reads its input and runs its message loop, and calls what is here (see `Platform`,
 //! `wake`, `finish_create` and the input functions at the end of this file).
 //!
 //! The guest thread wakes the window's thread when it queues a frame, and that thread draws
@@ -27,7 +27,7 @@ use crate::interpolate::{Between, Motion, Pairing};
 use crate::overlay::Overlay;
 use crate::pairer::Pairer;
 use crate::renderer::Renderer;
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 use crate::vr::Vr;
 use crate::settings_menu::{Effect, LookFiles, Pointer, Running, Script, SettingsMenu, Shape, World, frame_interval};
 use crate::{Options, QUEUE};
@@ -51,6 +51,10 @@ use win32 as platform;
 mod mac;
 #[cfg(target_os = "macos")]
 use mac as platform;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod sdl;
+#[cfg(not(any(windows, target_os = "macos")))]
+use sdl as platform;
 
 pub use platform::{Display, create};
 use platform::{Platform, wake};
@@ -79,9 +83,9 @@ struct Placed {
     covers: bool,
 }
 
-/// Where there is no headset runtime, a headset is never in use: this stands in for the VR
-/// session so that the code around it is the same.
-#[cfg(not(windows))]
+/// Where there is no headset runtime (macOS), a headset is never in use: this stands in for the
+/// VR session so that the code around it is the same.
+#[cfg(target_os = "macos")]
 mod no_vr {
     use crate::renderer::Renderer;
     use sb4_settings::VrSettings;
@@ -115,7 +119,7 @@ mod no_vr {
         pub fn saw_settings_file(&mut self) {}
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 use no_vr::Vr;
 
 /// How long after the last change to the monitor, the resolution or the refresh rate the
@@ -148,7 +152,8 @@ struct App {
     /// The window covers a monitor without a frame or a display mode of its own (borderless):
     /// the settings that chose the monitor, to cover it again when the desktop changes.
     covers: Option<DisplaySettings>,
-    /// HDR: what Windows says of the window's screen while the game runs.
+    /// HDR: what Windows says of the window's screen while the game runs (nothing says it on
+    /// Linux).
     screen_watch: Option<ScreenWatch>,
     /// What kind of window the game started with (see [`App::place`]).
     shape: WindowShape,
@@ -868,7 +873,7 @@ impl Drop for Menu {
 }
 
 /// What [`App::vr_frame`] did.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 enum VrStep {
     /// Drew a frame for the headset (the runtime set the pace).
     Drew,
@@ -1750,7 +1755,7 @@ impl App {
     /// VR: waits for the headset to want a frame, then draws it: the game's picture as of when
     /// the frame will be seen (onto the screen, and the window), the room for each eye, and
     /// hands them to the headset with the screen in its place.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     fn vr_frame(&mut self) -> VrStep {
         let Some(mut vr) = self.vr.take() else { return VrStep::Idle };
         let step = self.vr_step(&mut vr);
@@ -1758,7 +1763,7 @@ impl App {
         step.unwrap_or_else(VrStep::Failed)
     }
 
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     fn vr_step(&mut self, vr: &mut Vr) -> Result<VrStep, String> {
         let status = vr.session.poll()?;
         // In the headset's own menu, or with the headset off, the game is in the background.
@@ -1889,7 +1894,8 @@ impl App {
             }
             return;
         }
-        if self.screen_watch.is_none() {
+        // (Nothing on Linux says what a screen does with HDR.)
+        if self.screen_watch.is_none() && cfg!(any(windows, target_os = "macos")) {
             self.screen_watch = ScreenWatch::start();
         }
         let Some(watch) = &mut self.screen_watch else { return };
@@ -1955,7 +1961,7 @@ impl App {
     /// size, in the middle of the chosen monitor; a borderless one covers that monitor; a
     /// fullscreen one switches it to the settings' mode, the desktop's mode going back on a
     /// monitor it leaves. Which of the three it is waits for the next start: each draws in
-    /// another way (with the title bar, or on the window itself).
+    /// another way (on Windows with the title bar, or on the window itself).
     fn place(&mut self) {
         let display = self.menu.settings.display.clone();
         let Some(placed) = self.platform.place(self.shape, &display) else { return };
@@ -2149,7 +2155,7 @@ struct Made {
     /// The picture's aspect ratio, width over height.
     aspect: f64,
     /// The game is played in a VR headset.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     vr: bool,
     /// What the game's frames go into.
     sink: FrameSink,
@@ -2177,11 +2183,13 @@ fn finish_create(
     settings.covers_monitor = !framed;
     settings.refresh_rate = refresh_rate;
     // HDR needs it on for the window's screen in Windows; "automatic" paper white is how
-    // bright Windows shows its own windows there.
+    // bright Windows shows its own windows there. On Linux nothing says: the picture is HDR
+    // where the desktop offers it (see `gpu::pick_format`), at the settings' brightness.
     let screen = sb4_look::hdr::screen(device);
     settings.hdr = display.hdr || options.hdr_calibration;
     settings.scrgb = display.hdr_signal == sb4_settings::HdrSignal::ScRgb;
-    if let (true, Some(why)) = (settings.hdr, sb4_look::hdr::why_not(screen)) {
+    let screen_says = cfg!(any(windows, target_os = "macos"));
+    if let (true, true, Some(why)) = (screen_says, settings.hdr, sb4_look::hdr::why_not(screen)) {
         eprintln!("[render] HDR is on in the settings, but the picture is SDR: {why}");
         settings.hdr = false;
     }
@@ -2208,9 +2216,9 @@ fn finish_create(
     // VR: the headset's runtime makes the Vulkan device. Without a headset, or where its
     // GPU cannot drive the window, the game is played on the monitor as the settings say.
     let mut xr = match &options.vr {
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         Some(_) => {
             eprintln!("VR: there is no headset runtime on this system; playing on the monitor");
             None

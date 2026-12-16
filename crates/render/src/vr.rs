@@ -4,13 +4,15 @@
 
 use crate::renderer::Renderer;
 use crate::room::Room;
-use sb4_settings::{EyeResolution, VR_RECENTER_EVENT, VrSettings};
+use sb4_settings::{EyeResolution, VrSettings};
 use sb4_xr::{Screen, Session, Xr};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// How often the settings file is looked at for changes.
@@ -35,7 +37,60 @@ pub(crate) struct Vr {
     modified: Option<SystemTime>,
     checked: Instant,
     /// Set by the launcher's Recenter button.
-    recenter: HANDLE,
+    recenter: Recenter,
+}
+
+/// What the launcher's Recenter button sets: a named event on Windows; on Linux a file it makes
+/// beside the one the game keeps while it runs in VR (see `sb4_settings::vr_recenter_files`).
+struct Recenter {
+    #[cfg(windows)]
+    event: HANDLE,
+    #[cfg(not(windows))]
+    files: (PathBuf, PathBuf),
+}
+
+impl Recenter {
+    #[cfg(windows)]
+    fn new() -> Recenter {
+        let name: Vec<u16> = sb4_settings::VR_RECENTER_EVENT.encode_utf16().chain(std::iter::once(0)).collect();
+        // Auto-reset: each press of the button recentres once.
+        Recenter { event: unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) } }
+    }
+
+    #[cfg(not(windows))]
+    fn new() -> Recenter {
+        let files = sb4_settings::vr_recenter_files();
+        let _ = std::fs::remove_file(&files.1);
+        if let Err(e) = std::fs::write(&files.0, std::process::id().to_string()) {
+            eprintln!("VR: the launcher's Recenter button will not reach the game ({}: {e})", files.0.display());
+        }
+        Recenter { files }
+    }
+
+    /// The button was pressed since last asked (each press once).
+    #[cfg(windows)]
+    fn asked(&self) -> bool {
+        !self.event.is_null() && unsafe { WaitForSingleObject(self.event, 0) } == WAIT_OBJECT_0
+    }
+
+    #[cfg(not(windows))]
+    fn asked(&self) -> bool {
+        std::fs::remove_file(&self.files.1).is_ok()
+    }
+}
+
+impl Drop for Recenter {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if !self.event.is_null() {
+            unsafe { CloseHandle(self.event) };
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::fs::remove_file(&self.files.0);
+            let _ = std::fs::remove_file(&self.files.1);
+        }
+    }
 }
 
 impl Vr {
@@ -55,9 +110,7 @@ impl Vr {
         renderer.set_picture_size(Some(picture_size(&settings, eye_size)));
         renderer.set_vr_screen(true);
         let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
-        let name: Vec<u16> = VR_RECENTER_EVENT.encode_utf16().chain(std::iter::once(0)).collect();
-        // Auto-reset: each press of the button recentres once.
-        let recenter = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        let recenter = Recenter::new();
         let modified = settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
         eprintln!(
             "VR: {} on {}, {}×{} per eye, the {} theme",
@@ -83,7 +136,7 @@ impl Vr {
 
     /// The launcher's Recenter button was pressed since last asked.
     pub fn recenter_asked(&self) -> bool {
-        !self.recenter.is_null() && unsafe { WaitForSingleObject(self.recenter, 0) } == WAIT_OBJECT_0
+        self.recenter.asked()
     }
 
     /// Follows changes to the VR settings made while the game runs: the theme, the screen, and
@@ -125,14 +178,6 @@ impl Vr {
     /// The settings file was just written with what is in effect: nothing there to follow.
     pub fn saw_settings_file(&mut self) {
         self.modified = self.settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
-    }
-}
-
-impl Drop for Vr {
-    fn drop(&mut self) {
-        if !self.recenter.is_null() {
-            unsafe { CloseHandle(self.recenter) };
-        }
     }
 }
 

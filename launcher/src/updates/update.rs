@@ -123,7 +123,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return true };
     // SAFETY: signal 0 only asks whether the process could be signalled.
     let reached = unsafe { libc::kill(pid, 0) } == 0;
@@ -131,9 +131,12 @@ fn process_alive(pid: u32) -> bool {
     reached || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// Linux: its `/proc` entry is there, and it has not ended (a zombie, `Z`, has).
 #[cfg(not(any(windows, target_os = "macos")))]
-fn process_alive(_pid: u32) -> bool {
-    true
+pub(crate) fn process_alive(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
+    !matches!(state, Some("Z" | "X"))
 }
 
 impl Drop for Lock {

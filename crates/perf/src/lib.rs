@@ -398,7 +398,7 @@ mod tests {
         set_mode(OFF);
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_sampler_sees_a_busy_thread_and_the_memory() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -423,7 +423,9 @@ mod tests {
         assert!(s.process_cpu.unwrap() > 0.2, "{s:?}");
         let (share, name) = s.busiest_thread.clone().unwrap();
         assert!(share > 60.0 && name == "burner", "{s:?}");
-        assert!(s.process_private.unwrap() > 1 << 20 && s.process_working_set.unwrap() > 1 << 20, "{s:?}");
+        // (Linux: a kernel that keeps no count of the program's own memory, WSL 1's, says none.)
+        let counted = !cfg!(target_os = "linux") || std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.contains("RssAnon:"));
+        assert!(s.process_private.map_or(!counted, |p| p > 1 << 20) && s.process_working_set.unwrap() > 1 << 20, "{s:?}");
         assert!(s.system_total.unwrap() >= s.system_used.unwrap());
     }
 }

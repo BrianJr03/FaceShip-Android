@@ -19,7 +19,14 @@ pub fn recenter() -> bool {
     }
 }
 
+/// Linux: makes the file the game running in VR looks for, if one is running in VR (its file
+/// names a process that is alive).
 #[cfg(not(windows))]
 pub fn recenter() -> bool {
-    false
+    let (running, asked) = sb4_settings::vr_recenter_files();
+    let alive = std::fs::read_to_string(&running)
+        .ok()
+        .and_then(|id| id.trim().parse::<u32>().ok())
+        .is_some_and(crate::updates::update::process_alive);
+    alive && std::fs::write(asked, b"").is_ok()
 }

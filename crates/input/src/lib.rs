@@ -10,7 +10,6 @@ pub mod motion;
 #[cfg(all(any(windows, target_os = "macos"), not(test)))]
 mod other;
 pub mod scancode;
-#[cfg(any(windows, target_os = "macos"))]
 mod sdl;
 pub mod tilt;
 #[cfg(all(windows, not(test)))]
@@ -583,7 +582,7 @@ struct Host {
     /// A menu of the PC port's is open: the game is told nothing is held.
     menu_open: bool,
     last_sample: Option<Instant>,
-    #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+    #[cfg(not(test))]
     pads: Option<Pads>,
     /// The gamepads a test plugs in, and the time it sets.
     #[cfg(test)]
@@ -619,7 +618,7 @@ impl Host {
             rumbling_second: false,
             menu_open: false,
             last_sample: None,
-            #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+            #[cfg(not(test))]
             pads: None,
             #[cfg(test)]
             test_pads: Vec::new(),
@@ -633,17 +632,15 @@ impl Host {
     /// controls, polled far more often) sees the buttons and sticks only and leaves the motion
     /// for the game, so a shake or a turn between two of the game's reads is not used up.
     fn read_pads(&mut self, take: bool) -> Vec<Connected> {
-        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+        #[cfg(not(test))]
         {
             let pads = self.pads.get_or_insert_with(Pads::new);
             let failed = match &pads.others {
                 Others::Sdl(sdl) => sdl.failed(),
-                Others::Gilrs(_) => None,
+                _ => None,
             };
             if let Some(why) = failed {
-                // (Lost where the log cannot be written, which is not to end the game.)
-                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: {WITHOUT_SDL}\n"));
-                pads.others = Others::Gilrs(Box::new(other::Others::new()));
+                pads.others = Others::without_sdl(&why);
             }
             let mut out = Vec::new();
             #[cfg(windows)]
@@ -651,7 +648,10 @@ impl Host {
             match &mut pads.others {
                 Others::Sdl(sdl) if take => sdl.read(&mut out),
                 Others::Sdl(sdl) => sdl.peek(&mut out),
+                #[cfg(any(windows, target_os = "macos"))]
                 Others::Gilrs(gilrs) => gilrs.read(!out.is_empty(), &mut out),
+                #[cfg(not(any(windows, target_os = "macos")))]
+                Others::None => {}
             }
             out
         }
@@ -662,11 +662,6 @@ impl Host {
                 pads.iter_mut().for_each(|c| c.motion = None);
             }
             pads
-        }
-        #[cfg(all(not(any(windows, target_os = "macos")), not(test)))]
-        {
-            let _ = take;
-            Vec::new()
         }
     }
 
@@ -992,7 +987,7 @@ impl Host {
     /// Brings the gamepads' motors to [`Host::rumble_level`], and the second player's gamepad's
     /// to [`Host::second_rumble_level`].
     fn update_rumble(&mut self) {
-        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+        #[cfg(not(test))]
         {
             let level = self.rumble_level();
             let second_level = self.second_rumble_level();
@@ -1050,7 +1045,7 @@ impl Host {
     /// (Scripted taps stay: a scripted run never holds.)
     fn hold_changed(&mut self) {
         self.desk.clear_taps();
-        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+        #[cfg(not(test))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = self.pads.as_ref() {
             sdl.forget_motion();
         }
@@ -1109,29 +1104,48 @@ const WITHOUT_SDL: &str = "gamepads are read without their motion, touchpad and 
 
 /// The gamepads that are read: on Windows XInput's, and the others (every one, on macOS)
 /// through SDL if its library is there, else through gilrs (which cannot read their motion
-/// sensors, touchpads or motors).
-#[cfg(all(any(windows, target_os = "macos"), not(test)))]
+/// sensors, touchpads or motors); on Linux all of them through SDL, and none without it.
+#[cfg(not(test))]
 struct Pads {
     #[cfg(windows)]
     xinput: xinput::Gamepads,
     others: Others,
 }
 
-#[cfg(all(any(windows, target_os = "macos"), not(test)))]
+#[cfg(not(test))]
 enum Others {
     Sdl(sdl::Sdl),
+    #[cfg(any(windows, target_os = "macos"))]
     Gilrs(Box<other::Others>),
+    /// Linux without SDL.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    None,
 }
 
-#[cfg(all(any(windows, target_os = "macos"), not(test)))]
+#[cfg(not(test))]
+impl Others {
+    /// What reads the gamepads where SDL will not, for the reason `why` (which the log gets).
+    fn without_sdl(why: &str) -> Others {
+        // (Lost where the log cannot be written, which is not to end the game.)
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: {WITHOUT_SDL}\n"));
+            Others::Gilrs(Box::new(other::Others::new()))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: no gamepad is read\n"));
+            Others::None
+        }
+    }
+}
+
+#[cfg(not(test))]
 impl Pads {
     fn new() -> Pads {
         let others = match sdl::Sdl::new() {
             Ok(sdl) => Others::Sdl(sdl),
-            Err(why) => {
-                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] {why}: {WITHOUT_SDL}\n"));
-                Others::Gilrs(Box::new(other::Others::new()))
-            }
+            Err(why) => Others::without_sdl(&why),
         };
         Pads {
             #[cfg(windows)]
@@ -1266,7 +1280,7 @@ pub fn stop_rumble() {
     with_host(|h| {
         (h.rumbling, h.rumbling_second) = (false, false);
         h.update_rumble();
-        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+        #[cfg(not(test))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
             sdl.wait_for_orders();
         }
@@ -1279,7 +1293,7 @@ pub fn stop_rumble_now() {
     if let Some(h) = host.as_mut() {
         (h.rumbling, h.rumbling_second) = (false, false);
         h.update_rumble();
-        #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+        #[cfg(not(test))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
             sdl.wait_for_orders();
         }

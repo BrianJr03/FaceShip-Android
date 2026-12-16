@@ -1,5 +1,5 @@
-//! Keyboard scan codes (set 1, as Windows reports them in key messages) to the physical keys the
-//! settings file names.
+//! Keyboard scan codes to the physical keys the settings file names: set 1, as Windows reports
+//! them in key messages ([`key`]), and USB HID usages, as SDL reports them ([`usb`]).
 
 use sb4_settings::Key;
 
@@ -108,6 +108,66 @@ pub fn key(code: u8, extended: bool) -> Option<Key> {
     })
 }
 
+/// The key at USB HID keyboard usage `code` (the keyboard page's, which SDL's scancodes are).
+/// The key beside Enter on an ISO keyboard (Non-US #) is the backslash key, as set 1 has it.
+pub fn usb(code: u32) -> Option<Key> {
+    use Key::*;
+    const LETTERS: [Key; 26] = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV,
+        KeyW, KeyX, KeyY, KeyZ,
+    ];
+    const DIGITS: [Key; 10] = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0];
+    const FUNCTIONS: [Key; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+    const NUMPAD: [Key; 10] = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9, Numpad0];
+    let at = |table: &[Key], first: u32| table.get(code.checked_sub(first)? as usize).copied();
+    Some(match code {
+        0x04..=0x1D => at(&LETTERS, 0x04)?,
+        0x1E..=0x27 => at(&DIGITS, 0x1E)?,
+        0x28 => Enter,
+        0x29 => Escape,
+        0x2A => Backspace,
+        0x2B => Tab,
+        0x2C => Space,
+        0x2D => Minus,
+        0x2E => Equal,
+        0x2F => BracketLeft,
+        0x30 => BracketRight,
+        0x31 | 0x32 => Backslash,
+        0x33 => Semicolon,
+        0x34 => Quote,
+        0x35 => Backquote,
+        0x36 => Comma,
+        0x37 => Period,
+        0x38 => Slash,
+        0x39 => CapsLock,
+        0x3A..=0x45 => at(&FUNCTIONS, 0x3A)?,
+        0x49 => Insert,
+        0x4A => Home,
+        0x4B => PageUp,
+        0x4C => Delete,
+        0x4D => End,
+        0x4E => PageDown,
+        0x4F => ArrowRight,
+        0x50 => ArrowLeft,
+        0x51 => ArrowDown,
+        0x52 => ArrowUp,
+        0x54 => NumpadDivide,
+        0x55 => NumpadMultiply,
+        0x56 => NumpadSubtract,
+        0x57 => NumpadAdd,
+        0x58 => NumpadEnter,
+        0x59..=0x62 => at(&NUMPAD, 0x59)?,
+        0x63 => NumpadDecimal,
+        0xE0 => ControlLeft,
+        0xE1 => ShiftLeft,
+        0xE2 => AltLeft,
+        0xE4 => ControlRight,
+        0xE5 => ShiftRight,
+        0xE6 => AltRight,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +195,28 @@ mod tests {
         assert_eq!(key(0x1E, false), Some(Key::KeyA));
         assert_eq!(key(0x48, true), Some(Key::ArrowUp));
         assert_eq!(key(0x48, false), Some(Key::Numpad8));
+    }
+
+    #[test]
+    fn every_key_has_a_usb_usage_and_both_tables_agree() {
+        let mut seen = std::collections::HashMap::new();
+        for code in 0..=0xFFu32 {
+            if let Some(k) = usb(code) {
+                seen.entry(k).or_insert_with(Vec::new).push(code);
+            }
+        }
+        for &k in Key::ALL {
+            let codes = seen.get(&k).unwrap_or_else(|| panic!("{k:?} has no USB usage"));
+            // The backslash key is where the US and the ISO keyboard put it.
+            assert!(codes.len() == 1 || k == Key::Backslash, "{k:?}: {codes:?}");
+        }
+        assert_eq!(usb(0x1A), Some(Key::KeyW));
+        assert_eq!(usb(0x04), Some(Key::KeyA));
+        assert_eq!(usb(0x27), Some(Key::Digit0));
+        assert_eq!(usb(0x45), Some(Key::F12));
+        assert_eq!(usb(0x52), Some(Key::ArrowUp));
+        assert_eq!(usb(0x60), Some(Key::Numpad8));
+        assert_eq!(usb(0x62), Some(Key::Numpad0));
+        assert_eq!(usb(0x3B), key(0x3C, false));
     }
 }

@@ -265,7 +265,7 @@ pub fn take(root: &Path) -> io::Result<()> {
                 // A storage that cannot be locked says so when the game saves.
                 result => {
                     if result.is_ok() {
-                        let _ = TAKEN.set(file);
+                        *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
                     }
                     break;
                 }

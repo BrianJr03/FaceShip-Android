@@ -1951,6 +1951,19 @@ impl From<EyeResolution> for String {
 /// screen in front of where the player is looking.
 pub const VR_RECENTER_EVENT: &str = "Local\\sb4-recomp-vr-recenter";
 
+/// Linux, in place of [`VR_RECENTER_EVENT`]: the file the game running in VR keeps, with its
+/// process id, and the one the launcher's Recenter button makes beside it, which the game takes
+/// away as it puts the screen in front of the player. Both are in the user's runtime folder
+/// (`XDG_RUNTIME_DIR`), or the temporary folder with the user's name on them.
+#[cfg(not(windows))]
+pub fn vr_recenter_files() -> (PathBuf, PathBuf) {
+    let (folder, user) = match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => (PathBuf::from(dir), String::new()),
+        None => (std::env::temp_dir(), format!("-{}", std::env::var("USER").unwrap_or_default())),
+    };
+    (folder.join(format!("sb4-recomp-vr{user}")), folder.join(format!("sb4-recomp-vr-recenter{user}")))
+}
+
 /// Screen widths and distances allowed in VR, in metres.
 pub const VR_SCREEN_WIDTH: (f32, f32) = (1.0, 8.0);
 pub const VR_SCREEN_DISTANCE: (f32, f32) = (0.6, 6.0);
@@ -2734,6 +2747,8 @@ mod tests {
         assert_eq!(Settings::texture_dump_dir(&folder.join("settings.toml")), folder.join("texture-dump"));
         #[cfg(windows)]
         assert_eq!(Settings::texture_dump_dir(Path::new(r"C:\Users\me\AppData\Roaming\sb4-recomp\settings.toml")), PathBuf::from(r"C:\Users\me\AppData\Roaming\sb4-recomp\texture-dump"));
+        #[cfg(not(windows))]
+        assert_eq!(Settings::texture_dump_dir(Path::new("/home/me/.config/sb4-recomp/settings.toml")), PathBuf::from("/home/me/.config/sb4-recomp/texture-dump"));
     }
 
     #[test]

@@ -33,7 +33,9 @@ const MAX_UNPACKED: usize = 64 << 20;
 const DLL: &str = "SDL3.dll";
 #[cfg(target_os = "macos")]
 const DLL: &str = "libSDL3.dylib";
+/// (Linux uses the system's SDL 3: nothing is placed but in the tests.)
 #[cfg(not(any(windows, target_os = "macos")))]
+#[cfg_attr(not(test), allow(dead_code))]
 const DLL: &str = "libSDL3.so";
 
 #[cfg(windows)]
@@ -116,6 +118,7 @@ pub fn place(_cache: &Path, _dirs: &[PathBuf]) -> Result<(), String> {
 }
 
 /// Writes `dll` as `DLL` in each folder that does not hold that same file already.
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
 fn put(dll: &[u8], dirs: &[PathBuf]) -> Result<(), String> {
     for dir in dirs {
         let to = dir.join(DLL);

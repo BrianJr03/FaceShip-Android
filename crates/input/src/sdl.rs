@@ -1,11 +1,13 @@
 //! Gamepads through SDL 3, for what XInput and the plain gamepad list cannot give: a
-//! PlayStation or Switch pad's motion sensors and touchpad, and their rumble.
+//! PlayStation or Switch pad's motion sensors and touchpad, and their rumble. On Linux every
+//! gamepad is read here.
 //!
 //! SDL is not linked: its library (`SDL3.dll` on Windows, `libSDL3.dylib` on macOS) is loaded
 //! when the program starts reading gamepads, if one lies where [`Api::load`] looks, and its
 //! functions are called through the declarations below (SDL 3.2's, from its own headers;
 //! `bool` is C's, one byte). Without the file, or with one that is too old or lacks a
-//! function, there is no SDL and the gamepads are read as before (`other.rs`).
+//! function, there is no SDL and the gamepads are read as before (`other.rs`). On Linux the
+//! system's SDL 3 is loaded (see `sb4_sdl`), and without it no gamepad is read.
 //!
 //! SDL runs on a thread of its own, which reads the gamepads every few milliseconds: SDL
 //! watches for gamepads coming and going through a window of that thread, which only that
@@ -14,8 +16,8 @@
 //! game's reads, and the thread keeps the motors' orders fresh.
 //!
 //! On Windows, XInput's own gamepads stay XInput's (`xinput.rs`): SDL lists them too, as Xbox
-//! pads, and those are left out here so that none is read twice. macOS has no XInput, so SDL
-//! serves every gamepad there.
+//! pads, and those are left out here so that none is read twice. macOS and Linux have no XInput,
+//! so SDL serves every gamepad there.
 //!
 //! On macOS SDL is started for gamepads alone (never video, which would want the main
 //! thread) and is read from the one thread that started it: its IOKit and HID drivers
@@ -61,8 +63,10 @@ struct Guid {
 }
 
 /// `SDL_INIT_GAMEPAD` (which brings the joysticks and the events with it).
+#[cfg(any(windows, target_os = "macos"))]
 const INIT_GAMEPAD: u32 = 0x0000_2000;
 /// The oldest SDL whose functions are declared here: 3.2.0, as `SDL_GetVersion` packs it.
+#[cfg(any(windows, target_os = "macos"))]
 const OLDEST: c_int = 3_002_000;
 
 /// `SDL_GamepadType`.
@@ -126,7 +130,9 @@ struct Api {
     /// As `SDL_GetVersion` packs it.
     version: c_int,
     set_hint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
+    #[cfg(any(windows, target_os = "macos"))]
     init: unsafe extern "C" fn(u32) -> bool,
+    #[cfg(any(windows, target_os = "macos"))]
     quit: unsafe extern "C" fn(),
     get_error: unsafe extern "C" fn() -> *const c_char,
     free: unsafe extern "C" fn(*mut c_void),
@@ -219,6 +225,7 @@ impl Api {
     /// Loads SDL's library (see [`open_library`]) and looks up every function.
     // Each function's type is its field's.
     #[allow(clippy::missing_transmute_annotations)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn load() -> Result<Api, String> {
         let module = open_library()?;
         // Each is a plain function pointer of the type the field declares.
@@ -264,6 +271,44 @@ impl Api {
         })
     }
 
+    /// Looks up every function in the system's SDL 3 (see `sb4_sdl`).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn load() -> Result<Api, String> {
+        // Each is a plain function pointer of the type its field declares.
+        macro_rules! function {
+            ($name:literal) => {
+                unsafe { sb4_sdl::function(concat!($name, "\0").as_bytes())? }
+            };
+        }
+        let version = sb4_sdl::version()?;
+        Ok(Api {
+            version,
+            set_hint: function!("SDL_SetHint"),
+            get_error: function!("SDL_GetError"),
+            free: function!("SDL_free"),
+            set_gamepad_events_enabled: function!("SDL_SetGamepadEventsEnabled"),
+            set_joystick_events_enabled: function!("SDL_SetJoystickEventsEnabled"),
+            update_gamepads: function!("SDL_UpdateGamepads"),
+            get_gamepads: function!("SDL_GetGamepads"),
+            get_gamepad_guid_for_id: function!("SDL_GetGamepadGUIDForID"),
+            open_gamepad: function!("SDL_OpenGamepad"),
+            close_gamepad: function!("SDL_CloseGamepad"),
+            gamepad_connected: function!("SDL_GamepadConnected"),
+            get_gamepad_name: function!("SDL_GetGamepadName"),
+            get_gamepad_vendor: function!("SDL_GetGamepadVendor"),
+            get_gamepad_type: function!("SDL_GetGamepadType"),
+            get_gamepad_button: function!("SDL_GetGamepadButton"),
+            get_gamepad_axis: function!("SDL_GetGamepadAxis"),
+            gamepad_has_sensor: function!("SDL_GamepadHasSensor"),
+            set_gamepad_sensor_enabled: function!("SDL_SetGamepadSensorEnabled"),
+            get_gamepad_sensor_data: function!("SDL_GetGamepadSensorData"),
+            get_num_gamepad_touchpads: function!("SDL_GetNumGamepadTouchpads"),
+            get_gamepad_touchpad_finger: function!("SDL_GetGamepadTouchpadFinger"),
+            rumble_gamepad: function!("SDL_RumbleGamepad"),
+        })
+    }
+
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     fn error(&self) -> String {
         let text = unsafe { (self.get_error)() };
         if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
@@ -470,13 +515,19 @@ struct Reader {
 }
 
 impl Drop for Reader {
-    /// Lets go of the gamepads and shuts SDL down. (The thread that reads them never ends, so
-    /// this is for a reader that is started by hand, as the tests do.)
+    /// Lets go of the gamepads and shuts SDL down (on Linux only its gamepads: the window and the
+    /// sound share the system's SDL). (The thread that reads them never ends, so this is for a
+    /// reader that is started by hand, as the tests do.)
     fn drop(&mut self) {
         for open in self.open.drain(..) {
             unsafe { (self.api.close_gamepad)(open.pad) };
         }
-        unsafe { (self.api.quit)() };
+        #[cfg(any(windows, target_os = "macos"))]
+        unsafe {
+            (self.api.quit)()
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        sb4_sdl::quit(sb4_sdl::INIT_GAMEPAD);
     }
 }
 
@@ -485,19 +536,28 @@ impl Reader {
         // Before it starts: gamepads are read whichever window is in front (the input host
         // drops what is pressed while the game's is not), SDL catches no signals, and (on
         // Windows) its device watching for XInput and DirectInput runs on a thread of its own.
-        // On macOS SDL's watching is done on this thread, by the calls to `poll`.
+        // On macOS SDL's watching is done on this thread, by the calls to `poll`. (On Linux SDL
+        // was started by the game's window, whose signals it catches: Ctrl+C and the system
+        // asking the game to end close the window, which lets a save finish.)
+        #[cfg(any(windows, target_os = "macos"))]
         let hints = [
             (c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"),
             (c"SDL_NO_SIGNAL_HANDLERS", c"1"),
             #[cfg(windows)]
             (c"SDL_JOYSTICK_THREAD", c"1"),
         ];
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1")];
         for (name, value) in hints {
             unsafe { (api.set_hint)(name.as_ptr(), value.as_ptr()) };
         }
+        #[cfg(any(windows, target_os = "macos"))]
         if !unsafe { (api.init)(INIT_GAMEPAD) } {
             return Err(format!("SDL would not start: {}", api.error()));
         }
+        // (One start at a time with the window's and the sound's: see `sb4_sdl::init`.)
+        #[cfg(not(any(windows, target_os = "macos")))]
+        sb4_sdl::init(sb4_sdl::INIT_GAMEPAD)?;
         // No events are taken from SDL: its gamepads are brought up to date at each poll, and
         // events left in its queue would only pile up.
         unsafe { (api.set_gamepad_events_enabled)(false) };
