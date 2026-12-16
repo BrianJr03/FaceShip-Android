@@ -27,7 +27,7 @@ target/release/sb4 build                          # everything, from extracted/
 (`target/release/sb4-launcher.exe`) and the game (`game/target/release/sb4-game.exe`) with their
 icons from your game's files (the ship for the launcher, the save file's icon for the game), and
 fetches what you chose of the optional parts below. Each step skips what is already up to date,
-and the launcher and the game's code build side by side (`--sequential` builds one at a time).
+and the launcher and the game build side by side (`--sequential` builds one at a time).
 At the end it lists what was installed, what was not, and how to add it.
 
 **Optional parts.** Each is your choice: `--hd` or `--no-hd` for the HD texture pack, `--dlss`,
