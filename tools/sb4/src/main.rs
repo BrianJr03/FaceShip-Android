@@ -14,6 +14,7 @@ use std::process::ExitCode;
 mod build;
 mod desktop;
 mod sdl;
+mod setup;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -61,6 +62,18 @@ USAGE:
                                                   fetches no kit this time only; --sequential builds
                                                   one program at a time; --dry-run says what would be
                                                   built and builds nothing
+  sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
+            [--no-start] [build's options]
+                                                  Everything at once, asking first: get Rust and the
+                                                  system's build tools where they are missing, put
+                                                  the game's files in extracted/ (from a disc image,
+                                                  or a folder, found by itself beside this program or
+                                                  in Downloads, Desktop or Documents), build as
+                                                  `sb4 build` does, add shortcuts (Windows) and start
+                                                  the launcher. The release's setup program (sb4 with
+                                                  the release's source in it) does this when started
+                                                  with nothing, first unpacking Starship into a folder
+                                                  (default: Starship in the home folder; --out)
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes
@@ -84,7 +97,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-start"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -141,6 +154,19 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.is_empty() && setup::is_setup_program() {
+        // The setup program, started with nothing: by a double-click, most often.
+        #[cfg(target_os = "linux")]
+        if !build::on_a_terminal() && setup::reopen_in_terminal() {
+            return ExitCode::SUCCESS;
+        }
+        let result = setup::run(&Args { positional: Vec::new(), flags: HashMap::new() }, true);
+        if let Err(e) = &result {
+            eprintln!("\nerror: {e}");
+        }
+        setup::pause();
+        return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     match run(&raw) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -208,6 +234,7 @@ fn run(raw: &[String]) -> AnyResult<()> {
                 build::build(&root, &game, &build_options(&args)?)
             }
         }
+        "setup" => setup::run(&args, false),
         "sdl" => {
             if !build::SDL_BESIDE_GAME {
                 return Err("SDL is placed beside the Windows and macOS games; on Linux the game uses the system's SDL 3 (libSDL3.so.0): install it with your system's packages".into());
@@ -226,7 +253,6 @@ fn run(raw: &[String]) -> AnyResult<()> {
 /// The checkout these tools belong to: the working folder when it is one, else the one this
 /// program was built in (`<checkout>/target/<profile>/sb4`).
 fn checkout_root() -> AnyResult<PathBuf> {
-    let is_checkout = |dir: &Path| dir.join("game").join("Cargo.toml").is_file() && dir.join("tools").join("hd-pack").join("Cargo.toml").is_file();
     let cwd = std::env::current_dir()?;
     if is_checkout(&cwd) {
         return Ok(cwd);
@@ -236,6 +262,11 @@ fn checkout_root() -> AnyResult<PathBuf> {
         .find(|dir| is_checkout(dir))
         .map(Path::to_path_buf)
         .ok_or_else(|| "run this from the checkout (the folder with game/ and tools/)".into())
+}
+
+/// Whether `dir` is a Starship checkout (or a folder setup unpacked Starship into).
+fn is_checkout(dir: &Path) -> bool {
+    dir.join("game").join("Cargo.toml").is_file() && dir.join("tools").join("hd-pack").join("Cargo.toml").is_file()
 }
 
 /// Fails with a plain sentence when `found`, a game ID, is not the game these tools build for.

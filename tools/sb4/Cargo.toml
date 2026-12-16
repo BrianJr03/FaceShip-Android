@@ -15,6 +15,8 @@ sb4-kits = { path = "../../crates/kits" }
 # What the game's generated code was made from (`recompile_stamp`), on every system; on Windows
 # also SDL's release, checked before it is unpacked.
 sha2 = "0.10"
+# The release's source, inside the setup program (`src/setup.rs`), as the zip `git archive` makes.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(windows)'.dependencies]
 # SDL's Windows release for the game's gamepads: unpacked (`src/sdl.rs`). macOS copies Homebrew's

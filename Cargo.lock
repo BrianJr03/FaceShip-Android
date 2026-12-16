@@ -3078,6 +3078,7 @@ dependencies = [
  "sb4-recomp",
  "sha2",
  "windows-sys 0.59.0",
+ "zip",
 ]
 
 [[package]]

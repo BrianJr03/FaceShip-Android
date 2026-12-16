@@ -84,8 +84,13 @@ fn path_with_cargo() -> Option<OsString> {
     std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).ok()
 }
 
+/// Whether cargo is there to build with: on the path, or in its own folder (`~/.cargo/bin`).
+pub(crate) fn cargo_found() -> bool {
+    find_on_path("cargo", std::env::var_os("PATH").as_deref()).is_some() || path_with_cargo().is_some()
+}
+
 /// The program `name` in one of the folders of `path`.
-fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(path?).map(|dir| dir.join(&file)).find(|candidate| candidate.is_file())
 }
@@ -312,7 +317,7 @@ pub fn ask(parts: &[Part], defaults: &Wanted, input: &mut dyn BufRead, out: &mut
 }
 
 /// Whether the build may ask: only where a person is typing at it.
-fn on_a_terminal() -> bool {
+pub(crate) fn on_a_terminal() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
