@@ -7,7 +7,7 @@
 //! kits download, and the second builds (each with its icon) go side by side too.
 
 use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, sdl};
-use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, Part, Wanted};
+use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, HD_TIME_SHORT, Part, Wanted};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, Write};
@@ -110,10 +110,10 @@ fn cores() -> usize {
 }
 
 /// The memory, in gigabytes, one compiler of the game takes at its most: 0.85 GB was the largest
-/// seen over a clean build (see PLAN.md, "Build choices and build speed"), and the rest is
+/// seen (and 0.3 on average) over a clean build (see PLAN.md, "Build choices and build speed"), and the rest is
 /// room. A PC with many cores and little memory would otherwise fill it with as many compilers as
 /// it has cores, and then crawl or fail.
-const GAME_GB_PER_JOB: f64 = 1.5;
+const GAME_GB_PER_JOB: f64 = 1.0;
 
 /// The memory free now, in gigabytes; none where it cannot be told.
 pub fn free_memory_gb() -> Option<f64> {
@@ -565,7 +565,7 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         Some(m) if wanted.hd => format!("yes ({} textures)", m.textures),
         Some(m) => format!("not updated; the pack made earlier ({} textures) stays in use. Update it with `sb4 build --hd`", m.textures),
         None if hd_failed => "not finished: run `sb4 hd-pack` to try again".to_string(),
-        None => format!("no. Add it with `sb4 build --hd` ({HD_TIME})"),
+        None => format!("no. Add it with `sb4 build --hd` ({HD_TIME_SHORT})"),
     };
     lines.push(format!("  {:<18} {hd}", Part::Hd.title()));
     for part in [Part::Dlss, Part::Fsr, Part::Xess] {
@@ -1027,7 +1027,7 @@ mod tests {
     fn the_game_is_compiled_as_many_at_a_time_as_the_memory_holds() {
         // Plenty of memory: one per core. Little: fewer, never below two, never above the cores.
         assert_eq!(game_jobs(16, Some(64.0)), 16);
-        assert_eq!(game_jobs(16, Some(12.0)), 8);
+        assert_eq!(game_jobs(16, Some(8.0)), 8);
         assert_eq!(game_jobs(16, Some(2.0)), 2, "at least two");
         assert_eq!(game_jobs(4, Some(64.0)), 4);
         assert_eq!(game_jobs(1, Some(0.5)), 2, "two at least");

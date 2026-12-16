@@ -17,8 +17,6 @@ const URL: &str = "https://github.com/libsdl-org/SDL/releases/download/release-3
 const SHA256: &str = "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417";
 /// The largest file accepted from the network (the release is 1.1 MB).
 const MAX_DOWNLOAD: u64 = 16 << 20;
-/// The longest the download may take, all of it (1.1 MB in two minutes is 10 KB a second).
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The largest file taken out of the zip.
 const MAX_UNPACKED: usize = 64 << 20;
 const DLL: &str = "SDL3.dll";
@@ -37,21 +35,29 @@ fn release(cache: &Path) -> Result<Vec<u8>, String> {
         println!("note: {} does not match its checksum; downloading it again", path.display());
     }
     println!("downloading {FILE} from {URL}");
-    // A connection that stalls must not hold the build (or the launcher's update) up for good.
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).build().into();
-    let bytes = agent
-        .get(URL)
-        .call()
-        .and_then(|response| response.into_body().into_with_config().limit(MAX_DOWNLOAD).read_to_vec())
-        .map_err(|e| format!("{URL}: {e}"))?;
-    let got = sha256(&bytes);
-    if got != SHA256 {
-        return Err(format!("the downloaded {FILE} has SHA-256 {got}, expected {SHA256}; it was not used"));
-    }
-    std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    std::fs::create_dir_all(cache).map_err(|e| sb4_kits::net::file_error(cache, &e))?;
+    // With the limits every download of the build has: a server that does not answer, or one that
+    // stops sending, is given up on, and what went wrong is told with what to do about it.
     let part = cache.join(format!("{FILE}.part"));
-    let kept = std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, &path));
-    if let Err(e) = kept {
+    let fetched = sb4_kits::net::download(URL, &part).and_then(|()| {
+        let bytes = std::fs::read(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        if bytes.len() as u64 > MAX_DOWNLOAD {
+            return Err(format!("the downloaded {FILE} is larger than the {MAX_DOWNLOAD} bytes it should be; it was not used"));
+        }
+        let got = sha256(&bytes);
+        if got != SHA256 {
+            return Err(format!("the downloaded {FILE} has SHA-256 {got}, expected {SHA256}; it was not used"));
+        }
+        Ok(bytes)
+    });
+    let bytes = match fetched {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    if let Err(e) = std::fs::rename(&part, &path) {
         // The zip is checked and in hand: it is used all the same, and downloaded again next time.
         let _ = std::fs::remove_file(&part);
         println!("note: {}: {e}; it is not kept", path.display());

@@ -69,6 +69,9 @@ pub const DLSS_NOTICE: &str = "NVIDIA's programs come under NVIDIA's own licence
 /// kit's table says).
 pub const DLSS_DOWNLOAD: &str = "276 MB";
 
+/// How long the HD texture pack takes, in a few words.
+pub const HD_TIME_SHORT: &str = "about an hour on a fast graphics card, much longer on a slow one";
+
 /// How long the HD texture pack takes, as a player is told before choosing it.
 pub const HD_TIME: &str = "it upscales every texture on the graphics card: about an hour on a fast card and much longer on a slow one, and it goes on where it stopped if it is interrupted";
 
@@ -215,8 +218,12 @@ pub fn nvidia_card() -> bool {
     {
         // The display class of the device registry: every graphics adapter has a key with its
         // name. `reg` comes with Windows.
+        use std::os::windows::process::CommandExt;
+        // (No console window of its own: the launcher, which asks too, has none.)
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let listing = std::process::Command::new("reg")
             .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "DriverDesc"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output();
         listing.is_ok_and(|out| out.status.success() && names_an_nvidia_card(&String::from_utf8_lossy(&out.stdout)))
     }

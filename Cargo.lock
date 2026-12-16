@@ -3076,7 +3076,6 @@ dependencies = [
  "sb4-ppc",
  "sb4-recomp",
  "sha2",
- "ureq",
  "windows-sys 0.59.0",
 ]
 

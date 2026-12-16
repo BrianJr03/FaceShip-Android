@@ -15,7 +15,6 @@ sb4-kits = { path = "../../crates/kits" }
 # SDL's release for the game's gamepads: downloaded, checked and unpacked (`src/sdl.rs`).
 miniz_oxide = "0.8"
 sha2 = "0.10"
-ureq = "3"
 
 [target.'cfg(windows)'.dependencies]
 # The free space on the drive and the free memory, before a long build starts.
