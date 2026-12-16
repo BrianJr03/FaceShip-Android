@@ -145,6 +145,14 @@ pub const GLOW_BY_ALPHA: u32 = 32;
 /// A rope or a ribbon the game draws as it goes: it does not shade itself (pathtrace.wgsl's
 /// `not_by`).
 pub const NOT_BY_ITSELF: u32 = 128;
+/// Seen through and showing a copy of the screen (water, ice): in the scene for what it reflects
+/// alone, which the raster pass adds to it, as it is (pathtrace.wgsl's `see_through_light`). No
+/// other ray meets it.
+pub const REFLECTS_ONLY: u32 = 256;
+/// Solid (not cut out by an alpha test) and not lit by the game's lights, but mixed with what is
+/// behind by its alpha: glass, where that is less than whole, which reflects what is around it
+/// (pathtrace.wgsl's `surface`).
+pub const MIXED: u32 = 512;
 
 /// No record (see [`Scene::light_record`]).
 pub const NO_RECORD: u32 = u32::MAX;
@@ -293,6 +301,12 @@ pub struct Options {
     pub denoise: bool,
     /// Write what DLSS Ray Reconstruction denoises by ([`Tracer::guides`]).
     pub guides: bool,
+    /// Where the light is not denoised (for DLSS Ray Reconstruction, which is given it as
+    /// traced), denoise it besides for the pictures drawn by it that are not traced (see
+    /// [`Tracer::between_views`]). (The upscaler's pictures between two of Ray
+    /// Reconstruction's, the last it made moved on, are as drawn where that had nothing, at the
+    /// edges of what moved and what came into sight: as traced, the light there was speckled.)
+    pub between: bool,
 }
 
 /// A buffer in the graphics card's memory, with its address.
@@ -387,7 +401,8 @@ struct Targets {
     extent: vk::Extent2D,
     /// The light traced this frame: the game's lights' part, then the light from around and the
     /// specular light of the pixels they were traced for (see pathtrace.wgsl's `out_around`), and
-    /// that of the nearest surface seen through (`out_see_through`).
+    /// that of the nearest surface seen through (`out_see_through`: twice as wide, with what it
+    /// reflects in the right half).
     direct: Image,
     around: Image,
     specular: Image,
@@ -409,6 +424,9 @@ struct Targets {
     shown: [Image; 2],
     /// What DLSS Ray Reconstruction denoises by: albedo, specular albedo, normal and roughness.
     guides: [Image; 3],
+    /// The light as `shown`, denoised, for the pictures that are not traced where `shown` is as
+    /// traced (see [`Options::between`]).
+    between: [Image; 2],
 }
 
 impl Targets {
@@ -422,6 +440,7 @@ impl Targets {
             .chain(&self.moments)
             .chain(self.filter.iter().flatten())
             .chain(&self.shown)
+            .chain(&self.between)
     }
 }
 
@@ -471,6 +490,8 @@ pub struct Tracer {
     went_on: bool,
     /// The pictures of the light shown (`Targets::shown`) hold a frame's.
     shown: bool,
+    /// And those for the pictures between (`Targets::between`) hold the same frame's, denoised.
+    between: bool,
     /// The last frame's shift (see [`Scene::jitter`]).
     jitter_before: [f32; 2],
     /// A small buffer in the place of geometry buffers there are none of.
@@ -592,9 +613,10 @@ impl Timer {
 }
 
 /// Passes of the denoiser that read their own descriptor set: the temporal one, one for each of
-/// the spatial filter's steps, and the one that puts the light together.
+/// the spatial filter's steps, and the one that puts the light together, twice (as traced and
+/// denoised, see [`Options::between`]).
 const FILTER_STEPS: usize = 4;
-const DENOISE_SETS: usize = 2 + FILTER_STEPS;
+const DENOISE_SETS: usize = 3 + FILTER_STEPS;
 
 /// The pictures a pass of the denoiser reads, and those it reads and writes (denoise.wgsl's
 /// bindings).
@@ -739,6 +761,7 @@ impl Tracer {
             last: false,
             went_on: false,
             shown: false,
+            between: false,
             jitter_before: [0.0; 2],
             stand_in,
             openness,
@@ -773,6 +796,15 @@ impl Tracer {
         let targets = self.targets.as_ref().filter(|_| self.shown)?;
         let [diffuse, specular] = targets.shown.each_ref().map(|i| i.view);
         Some(LightViews { diffuse, specular, see_through: targets.see_through.view })
+    }
+
+    /// The pictures of the light for one drawn by the last light traced and not traced itself:
+    /// those of [`Tracer::light_views`], denoised where they are not (see [`Options::between`]).
+    pub fn between_views(&self) -> Option<LightViews> {
+        let views = self.light_views()?;
+        let targets = self.targets.as_ref().filter(|_| self.between)?;
+        let [diffuse, specular] = targets.between.each_ref().map(|i| i.view);
+        Some(LightViews { diffuse, specular, ..views })
     }
 
     /// The size of the pictures of the light, if any have been made.
@@ -880,22 +912,23 @@ impl Tracer {
             return Ok(());
         }
         if let Some(old) = self.targets.take() {
-            let Targets { direct, around, specular, see_through, met, guide, motion, light, lights, moments, filter, shown, guides, .. } = old;
+            let Targets { direct, around, specular, see_through, met, guide, motion, light, lights, moments, filter, shown, guides, between, .. } = old;
             let all = [direct, around, specular, see_through, motion].into_iter().chain(guide).chain(light.into_iter().flatten()).chain(lights);
-            for image in all.chain(moments).chain(filter.into_iter().flatten()).chain(shown).chain(guides) {
+            for image in all.chain(moments).chain(filter.into_iter().flatten()).chain(shown).chain(guides).chain(between) {
                 self.throw(Garbage::Image(image));
             }
             self.throw(Garbage::Buffer(met));
         }
-        (self.last, self.shown) = (false, false);
+        (self.last, self.shown, self.between) = (false, false, false);
         let met = Buffer::new(gpu, u64::from(extent.width.max(1)) * u64::from(extent.height.max(1)) * 16, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let see_through = self.image(gpu, alloc, vk::Extent2D { width: extent.width * 2, ..extent })?;
         let mut make = |t: &mut Self| t.image(gpu, alloc, extent);
         let targets = Targets {
             extent,
             direct: make(self)?,
             around: make(self)?,
             specular: make(self)?,
-            see_through: make(self)?,
+            see_through,
             met,
             guide: [make(self)?, make(self)?],
             motion: make(self)?,
@@ -905,6 +938,7 @@ impl Tracer {
             filter: [[make(self)?, make(self)?], [make(self)?, make(self)?]],
             shown: [make(self)?, make(self)?],
             guides: [make(self)?, make(self)?, make(self)?],
+            between: [make(self)?, make(self)?],
         };
         self.targets = Some(targets);
         Ok(())
@@ -1357,15 +1391,17 @@ impl Tracer {
             .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_access_mask(vk::AccessFlags2::SHADER_READ);
         unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[done])) };
-        // (As traced, for DLSS Ray Reconstruction, no history is kept.)
-        self.last = options.denoise;
+        // (As traced, for DLSS Ray Reconstruction, no history is kept, unless it is denoised for
+        // the pictures between too.)
+        self.between = options.between && !options.denoise;
+        self.last = options.denoise || self.between;
         Ok(())
     }
 
     /// The denoiser (denoise.wgsl): this frame's light joined with the last frames' where the
     /// surface was seen then too, an edge-aware filter of growing steps over that, and the light
     /// put together for the raster pass. (As traced, where it is not to be denoised, only the
-    /// last.)
+    /// last: and denoised besides for the pictures between, see [`Options::between`].)
     fn denoise(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, f: usize, scene: &Scene, trace: &Constants, options: Options) -> Result<()> {
         let d = &gpu.device;
         let this = self.this();
@@ -1383,8 +1419,13 @@ impl Tracer {
             passes.push((vec![&from[0], &from[1], guide, &t.moments[this]], vec![&to[0], &to[1], &t.light[this][0], &t.light[this][1]]));
         }
         let smoothed = &t.filter[FILTER_STEPS % 2];
-        let [lights, around, specular] = if options.denoise { [&t.lights[this], &smoothed[0], &smoothed[1]] } else { [&t.direct, &t.around, &t.specular] };
+        let denoised = [&t.lights[this], &smoothed[0], &smoothed[1]];
+        let [lights, around, specular] = if options.denoise { denoised } else { [&t.direct, &t.around, &t.specular] };
         passes.push((vec![lights, around, specular, guide], vec![&t.shown[0], &t.shown[1]]));
+        // (And denoised, for the pictures between, where it is shown as traced: see
+        // `Options::between`.)
+        let between = options.between && !options.denoise;
+        passes.push((vec![denoised[0], denoised[1], denoised[2], guide], vec![&t.between[0], &t.between[1]]));
         // (Every binding holds a picture: one a pass has no use for, any that it reads already, or
         // that no pass writes to.)
         let infos: Vec<Vec<vk::DescriptorImageInfo>> = passes
@@ -1440,13 +1481,16 @@ impl Tracer {
             d.cmd_dispatch(cmd, groups.0, groups.1, 1);
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
         };
-        if options.denoise {
+        if options.denoise || between {
             run(self.temporal_pipeline, 0, base);
             for step in 0..FILTER_STEPS {
                 run(self.filter_pipeline, 1 + step, DenoiseConstants { step: step as u32, ..base });
             }
         }
         run(self.finish_pipeline, 1 + FILTER_STEPS, base);
+        if between {
+            run(self.finish_pipeline, 2 + FILTER_STEPS, DenoiseConstants { flags: flags & !2, ..base });
+        }
         Ok(())
     }
 

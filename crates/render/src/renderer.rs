@@ -15,7 +15,7 @@ use crate::specialize::{self, Job, Pool, Words};
 use crate::trace;
 use crate::watch::{self, Stage};
 use ash::vk;
-use sb4_gx::frame::{Blocks, CONSTANT_ALPHA, COPY_ID, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, sampler};
+use sb4_gx::frame::{Blocks, CONSTANT_ALPHA, COPY_ID, Command, CopyDetail, CopyFilter, CopyRead, Draw, Frame, Rect, RenderState, TextureBinding, TextureCopy, Topology, copy_format, sampler};
 use sb4_gx::hash::{FastMap, FastSet};
 use sb4_gx::peek::{Answers, Peek};
 use sb4_gx::texture::PaintedMips;
@@ -902,16 +902,18 @@ pub(crate) enum Traced {
     No,
     Lit,
     Relit,
-    SeeThrough { lit: bool },
+    /// Seen through (lit by the light traced for it, and given what it reflects), or, `reflects`,
+    /// showing a copy of the screen (water, ice), given what it reflects alone.
+    SeeThrough { lit: bool, reflects: bool },
     Hidden,
 }
 
 /// The game's own shadows (see [`Traced::Hidden`]): its shadow volumes, drawn into the
 /// framebuffer's alpha only (blended, adding to or taking from what is there; tested against
 /// depth, not written to it), and, after them, the darkening by what they left there (blended by
-/// the framebuffer's alpha over all of it, with no depth test, [`shadow_darkening`]). Volumes
-/// drawn the same way whose alpha is used otherwise (see [`reads_framebuffer_alpha`]) are not
-/// shadows.
+/// the framebuffer's alpha over all of it, with no depth test, [`shadow_darkening`]; or by a copy
+/// of that alpha, [`darkens_by_copy`]). Volumes drawn the same way whose alpha is used otherwise
+/// (see [`reads_framebuffer_alpha`]) are not shadows.
 fn shadow_volume(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
     let added = b >> 11 & 1 != 0 || (b >> 8 & 7, b >> 5 & 7) == (1, 1);
@@ -921,6 +923,16 @@ fn shadow_volume(state: &RenderState) -> bool {
 fn shadow_darkening(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
     b & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (6, 7) && z & 1 == 0 && z >> 4 & 1 == 0
+}
+
+/// Whether a draw darkens what is seen by a copy of the framebuffer's alpha (see [`Shading::Copy`]):
+/// its colour blended by its alpha, which it takes from the copy, over all of it (tested against
+/// depth not at all, or always passing), with no depth written. The other way the game lays its
+/// shadows: on the Starship's deck, a copy of what its volumes left in alpha is taken, and drawn
+/// over the picture as this. ([`cuts_by_alpha`] is drawn the same, but writes depth.)
+fn darkens_by_copy(state: &RenderState) -> bool {
+    let (b, z) = (state.blend, state.depth);
+    b & 1 != 0 && b >> 3 & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (4, 5) && (z & 1 == 0 || z >> 1 & 7 == 7) && z >> 4 & 1 == 0
 }
 
 /// Whether a draw writes depth alone, whatever is there: how the game makes room for its
@@ -948,9 +960,30 @@ fn reads_framebuffer_alpha(state: &RenderState) -> bool {
     b & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7 >= 6 || b >> 5 & 7 >= 6)
 }
 
-/// Of a frame's draws (index and state, in order), the game's own shadows: runs of
+/// Of a frame's commands, what [`game_shadows`] goes by.
+#[derive(Clone, Copy, Debug)]
+enum Shading<'a> {
+    /// A draw: its command, its state and the textures it samples.
+    Draw(usize, &'a RenderState, &'a [TextureBinding]),
+    /// A copy of the framebuffer to a texture: its id, and whether it is of the framebuffer's
+    /// alpha alone (and the framebuffer keeps alpha).
+    Copy(u64, bool),
+}
+
+/// The [`Shading`] of a frame's commands.
+fn shading(commands: &[Command]) -> impl Iterator<Item = Shading<'_>> {
+    commands.iter().enumerate().filter_map(|(i, c)| match c {
+        Command::Draw(draw) => Some(Shading::Draw(i, &draw.state, &draw.textures)),
+        Command::CopyToTexture(copy) => Some(Shading::Copy(copy.id, copy.format == copy_format::A8 && !copy.depth && copy.alpha)),
+        _ => None,
+    })
+}
+
+/// Of a frame's draws and copies (see [`Shading`], in order), the game's own shadows: runs of
 /// [`shadow_volume`]s that the first draw after them blended by the framebuffer's alpha into its
-/// colour shows to be shadows, by being [`shadow_darkening`]; the darkenings from then on. The
+/// colour shows to be shadows, by being [`shadow_darkening`]; the darkenings from then on. Or that
+/// a copy of the framebuffer's alpha taken after them, which a draw then [`darkens_by_copy`] with,
+/// shows to be: that draw too. The
 /// volumes whose alpha is used otherwise are left out: the line on the ground under Yoshi's
 /// aiming arrow is drawn as runs of them, its colour added by their alpha. (What is blended by
 /// that alpha into alpha alone, between a shadow's volumes, is part of the shadow's making.) A
@@ -959,12 +992,24 @@ fn reads_framebuffer_alpha(state: &RenderState) -> bool {
 ///
 /// And the draw that cuts what came before it to its volumes ([`cuts_by_alpha`]), if there is one,
 /// and whether there are any: those volumes are no shadows.
-fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> (Vec<usize>, Option<(usize, bool)>) {
+fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>, Option<(usize, bool)>) {
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
     let mut any = false;
     let mut cut = None;
-    for (i, s) in draws {
+    // The copies of the alpha that volumes left.
+    let mut copied: Vec<u64> = Vec::new();
+    for command in commands {
+        let (i, s, textures) = match command {
+            Shading::Draw(i, s, textures) => (i, s, textures),
+            Shading::Copy(id, alpha) => {
+                copied.retain(|&c| c != id);
+                if alpha && !volumes.is_empty() {
+                    copied.push(id);
+                }
+                continue;
+            }
+        };
         if shadow_volume(s) {
             volumes.push(i);
             any = true;
@@ -972,6 +1017,9 @@ fn game_shadows<'a>(draws: impl Iterator<Item = (usize, &'a RenderState)>) -> (V
             cut = Some((i, any));
             volumes.clear();
             any = false;
+        } else if darkens_by_copy(s) && textures.iter().any(|t| t.id != 0 && copied.contains(&t.id)) {
+            shadows.append(&mut volumes);
+            shadows.push(i);
         } else if reads_framebuffer_alpha(s) {
             if shadow_darkening(s) && any {
                 shadows.append(&mut volumes);
@@ -1631,6 +1679,8 @@ pub struct Renderer {
     /// This frame's light was traced for DLSS Ray Reconstruction to denoise: the upscaler is
     /// given the tracer's guides.
     traced_for_reconstruction: bool,
+    /// A picture was drawn by the last light traced since it was (see `trace_scene`).
+    light_drawn_again: bool,
     /// The last picture upscaled had the settings menu over it: frame generation made nothing
     /// from it (see `upscale_picture`).
     generation_paused: bool,
@@ -2086,6 +2136,21 @@ fn centred_on_eye(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) 
     let (Some(x), Some(y), Some(z)) = (m(0, 3), m(1, 3), m(2, 3)) else { return false };
     let across = (0..3).filter_map(|r| m(r, 0)).map(|v| v * v).sum::<f32>();
     x.abs() + y.abs() + z.abs() < 0.01 && across > 1e-6
+}
+
+/// Whether a draw's position matrices turn the model inside out, as a mirror does: the game's
+/// stand-in reflections, a model drawn again upside down under the ice or water it stands on (on
+/// Cosmic Cove's frozen pool, Mario's parts added faintly over it), which the light traced
+/// reflects for real. All ten a vertex may pick, and the one it takes unless it says (its
+/// blocks'): a model of its own drawn with a negative scale has its one matrix so, and what the
+/// draws before left in the others (and a skinned one, the same of its bones) are not.
+fn mirrored(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
+    let det = |row: u32| {
+        let m = |r: u32, c: u32| word_at(consts, blended, blocks.matrices + (row + r) * 4 + c).map(f32::from_bits).unwrap_or(0.0);
+        m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1)) - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0)) + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0))
+    };
+    let first = xf_word(blocks, consts, blended, 0x18).unwrap_or(0) & 63;
+    det(first) < 0.0 && (0..10).all(|k| det(k * 3) < 0.0)
 }
 
 /// Development aid: a number from the environment variable `name`, or `default`.
@@ -2725,6 +2790,7 @@ impl Renderer {
             light_before: false,
             main_lights: None,
             traced_for_reconstruction: false,
+            light_drawn_again: false,
             generation_paused: false,
             metadata_due: None,
             trace_cut: true,
@@ -4286,13 +4352,32 @@ impl Renderer {
         if self.traces_some() {
             return Some((gpu + 2.0 * self.between_ms.unwrap_or(gpu * 0.25)) / 3.0);
         }
+        // (Where every picture shown is traced, two are a game frame, and the one drawn for its
+        // copies alone is not: see `traces_every`.)
+        if self.traces_every() {
+            return Some((2.0 * gpu + self.between_ms.unwrap_or(gpu * 0.25)) / 3.0);
+        }
         Some(gpu.max(self.picture_ms.unwrap_or(0.0)))
     }
 
+    /// Whether the scene is path traced for every picture shown, where none goes between two by
+    /// the light of the last (see [`Renderer::traces_some`]: with no upscaler, say): the window
+    /// shows one between each two of the game's frames, and the game's frame drawn for its copies
+    /// alone, unshown, is lit by the last light (see `trace_scene`).
+    /// (Shown as fast as the card made them, three of a game frame's pictures were traced, at
+    /// 5.2 ms each on an RTX 5090 at the user's settings: they did not fit, and frames between
+    /// were left for good.)
+    pub fn traces_every(&self) -> bool {
+        self.tracing_wanted() && !self.generates_frames() && !self.traces_some()
+    }
+
     /// Whether the scene is path traced, and not for every picture: those between two the upscaler
-    /// makes are lit by the light of the last (see [`Upscale::plan`]).
+    /// makes are lit by the light of the last (see [`Upscale::plan`]). With DLSS Ray Reconstruction
+    /// too, whose pictures between are the last it made, moved on, as any upscaler's are: it is
+    /// given only those traced for it. (Each traced, 7.5 ms a picture on an RTX 5090 at 5120 by
+    /// 2160, it had no frames between at all.)
     pub fn traces_some(&self) -> bool {
-        self.tracing_wanted() && self.motion_wanted() && !self.generates_frames() && self.upscale.as_ref().is_some_and(Upscale::can_go_between) && !self.reconstructs()
+        self.tracing_wanted() && self.motion_wanted() && !self.generates_frames() && self.upscale.as_ref().is_some_and(Upscale::can_go_between)
     }
 
     /// Whether DLSS Ray Reconstruction denoises the light traced.
@@ -4659,10 +4744,11 @@ impl Renderer {
             // (While path tracing, the pictures between are not traced: they are lit by the light of the
             // last that was, where each surface was then, and then moved on from it as ever. One is
             // traced for each of the game's frames, the first shown of it, or fewer where the card
-            // has no time for that. Not with DLSS Ray Reconstruction, which makes every picture from
-            // the light as traced.)
+            // has no time for that. With DLSS Ray Reconstruction too, which makes the pictures traced
+            // from their light, as traced: those between are moved on from the last it made, and
+            // the light they are drawn by shows only where that had nothing, see `moved.wgsl`.)
             let tracing = self.tracing_wanted();
-            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames() && !self.reconstructs();
+            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
             let times = if self.upscaled_of == frame.number { 3.0 } else { 1.2 };
             let least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
             self.drawing = frame.number;
@@ -6716,9 +6802,12 @@ impl Renderer {
         }
         // Denoised by DLSS Ray Reconstruction as it upscales, where it is on and can, else by the
         // game's own denoiser.
-        let reconstruct = self.settings.path_tracing.ray_reconstruction && self.upscale.as_ref().is_some_and(upscale::Upscale::denoises);
+        let reconstruct = self.reconstructs();
         let traced = self.trace_scene(cmd, f, frame, blocks, blended, before, seen, reconstruct);
-        if reconstruct && !self.traced_for_reconstruction && !self.trace_broken {
+        // (Not for a game frame drawn for its copies alone, which is not upscaled, nor for one
+        // between two of the upscaler's, which is the last moved on: the next picture it is given
+        // is traced for it.)
+        if reconstruct && !self.traced_for_reconstruction && !self.trace_broken && seen {
             // Not traced: it goes on with guides that change nothing.
             let extent = self.efb_extent();
             if let Some(tracer) = self.tracer.as_mut() {
@@ -6805,6 +6894,8 @@ impl Renderer {
                     sky_gain,
                     denoise,
                     guides: reconstruct,
+                    // (While pictures are drawn by it that are not traced: frames between come.)
+                    between: std::mem::take(&mut self.light_drawn_again) && reconstruct,
                 };
                 let extent = self.efb_extent();
                 let Some(tracer) = self.tracer.as_mut() else { return Vec::new() };
@@ -6813,7 +6904,10 @@ impl Renderer {
                 // traced: another of its own cost as much as one shown, and the light gathered over
                 // the pictures shown started over after each (it is not one of them). So is one
                 // between two of the upscaler's, which knows where its surfaces were in the last.
-                if !seen && !reconstruct && tracer.extent() == Some(extent) && let Some(views) = tracer.light_views() {
+                // (With Ray Reconstruction too, which is given only the pictures traced, each with
+                // the light traced for it.)
+                if !seen && tracer.extent() == Some(extent) && let Some(views) = tracer.between_views().or_else(|| tracer.light_views()) {
+                    self.light_drawn_again = true;
                     self.traced_views = Some(views);
                     self.light_before = before.is_some();
                     return traced;
@@ -6867,16 +6961,16 @@ impl Renderer {
         let mut found: Vec<(usize, usize, [u32; 8], bool, bool)> = Vec::new();
         let mut cameras: Vec<([u32; 8], u64)> = Vec::new();
         // Development aid (`SB4_PT_LOG`): draws left out, by why.
-        let mut left = [0u32; 7];
+        let mut left = [0u32; 8];
+        // The game's stand-in reflections (see [`mirrored`]), not drawn where the light is traced.
+        let mut mirrors: Vec<usize> = Vec::new();
         let mut left_blends: Vec<((u32, u32), u32)> = Vec::new();
         let mut left_copies: Vec<usize> = Vec::new();
+        let mut reflect_only: Vec<usize> = Vec::new();
         // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
         // as they are, with the colour added by their alpha: taking them for shadows, the line
         // under Yoshi's aiming arrow was added over the whole of its box.)
-        let (shadows, cut) = game_shadows(frame.commands.iter().enumerate().filter_map(|(i, c)| match c {
-            Command::Draw(draw) => Some((i, &draw.state)),
-            _ => None,
-        }));
+        let (shadows, cut) = game_shadows(shading(&frame.commands));
         // (The cut is by a copy of the framebuffer.)
         let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
         let cut = cut.filter(|&(i, _)| matches!(&frame.commands[i], Command::Draw(draw) if shows_copy(draw)));
@@ -6896,6 +6990,15 @@ impl Renderer {
             }
             if draw.topology != Topology::Triangles || draw.index_count < 3 || s.depth_from_texture || draw.six_bits || s.cull == 3 {
                 left[0] += 1;
+                continue;
+            }
+            // (The game's stand-in reflections, blended or not, drawn with a mirrored camera:
+            // the light traced reflects the scene for real. Of the 3D scene alone: the
+            // interface's may be drawn flat with any matrix.)
+            let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
+            if xf_word(&b, consts, blended, 0x26) == Some(0) && mirrored(&b, consts, blended) {
+                left[7] += 1;
+                mirrors.push(i);
                 continue;
             }
             // Drawn over what is behind (unblended, or blended by its alpha, as the levels are)
@@ -6927,13 +7030,16 @@ impl Renderer {
                 continue;
             }
             // What shows a framebuffer copy (a reflection, a picture of the screen) is drawn as
-            // it is.
-            if shows_copy(draw) {
+            // it is: given what it reflects, unless it glows (water, ice: what is under them is
+            // the copy, drawn as it is).
+            let copy = shows_copy(draw);
+            if copy && !glow {
+                reflect_only.push(i);
+            } else if copy {
                 left[3] += 1;
                 left_copies.push(i);
                 continue;
             }
-            let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
             let xf = |at: u32| xf_word(&b, consts, blended, at);
             if xf(0x26) != Some(0) {
                 left[4] += 1;
@@ -6953,7 +7059,7 @@ impl Renderer {
                 continue;
             }
             let part = match () {
-                _ if see_through => trace::SEE_THROUGH,
+                _ if see_through || copy => trace::SEE_THROUGH,
                 _ if glow => trace::GLOWS,
                 _ if !solid || centred => trace::SKY,
                 _ if cut.is_some_and(|(cut, _)| i < cut) => trace::CUT_OFF,
@@ -7040,6 +7146,14 @@ impl Renderer {
             if part == trace::SEE_THROUGH {
                 flags |= trace::SEEN_THROUGH;
             }
+            // (Not what the game's lights light: a character's hair or dress, mixed at its edge.)
+            if matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF) && !tested && !lit && blended_by_alpha(&draw.state, draw.six_bits) == 2 {
+                flags |= trace::MIXED;
+            }
+            let reflects = reflect_only.contains(&i);
+            if reflects {
+                flags |= trace::REFLECTS_ONLY;
+            }
             if part == trace::GLOWS && draw.state.blend >> 8 & 7 == 4 {
                 flags |= trace::GLOW_BY_ALPHA;
             }
@@ -7072,7 +7186,7 @@ impl Renderer {
             });
             traced[i] = match () {
                 _ if part == trace::SKY || part == trace::GLOWS => Traced::No,
-                _ if part == trace::SEE_THROUGH => Traced::SeeThrough { lit },
+                _ if part == trace::SEE_THROUGH => Traced::SeeThrough { lit, reflects },
                 _ if lit => Traced::Lit,
                 _ => Traced::Relit,
             };
@@ -7114,14 +7228,14 @@ impl Renderer {
         // With no lights to relight them by, the surfaces the game does not light are drawn as
         // they are (they still cast shadows and pass light on).
         if light_record == trace::NO_RECORD {
-            for t in traced.iter_mut().filter(|t| matches!(t, Traced::Relit | Traced::SeeThrough { lit: false })) {
+            for t in traced.iter_mut().filter(|t| matches!(t, Traced::Relit | Traced::SeeThrough { lit: false, .. })) {
                 *t = Traced::No;
             }
         }
         if counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED] + counts[trace::CUT_OFF] == 0 {
             return Ok(None);
         }
-        for &i in &shadows {
+        for &i in shadows.iter().chain(&mirrors) {
             traced[i] = Traced::Hidden;
         }
         // Development aid (`SB4_PT_LOG`): the volumes that are not taken for shadows, as their
@@ -7150,7 +7264,7 @@ impl Renderer {
             let lit = traced.iter().filter(|t| **t == Traced::Lit).count();
             let others = found.iter().filter(|x| x.2 != main).count();
             eprintln!(
-                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off)",
+                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off, mirror images)",
                 counts[0],
                 counts[1],
                 counts[2],
@@ -7595,6 +7709,7 @@ impl Renderer {
                 | u32::from(draw.six_bits) << 16
                 | blended_by_alpha(&draw.state, draw.six_bits) << 17
                 | u32::from(matches!(traced, Traced::SeeThrough { .. })) << 20
+                | u32::from(matches!(traced, Traced::SeeThrough { reflects: true, .. })) << 22
                 // (A sky with painted mip levels: they are picked as if its dome were round.)
                 | u32::from(bound.native_lod & 0xFFFF != 0 && centred_on_eye(&blocks, consts, blended)) << 21
                 | self.upscale_take_back() << 24,
@@ -8053,7 +8168,7 @@ mod tests {
         let states = |frame: &[(usize, u32, u32)]| -> Vec<(usize, RenderState)> {
             frame.iter().map(|&(i, blend, depth)| (i, RenderState { blend, depth, ..Default::default() })).collect()
         };
-        let found = |draws: &[(usize, RenderState)]| game_shadows(draws.iter().map(|(i, s)| (*i, s))).0;
+        let found = |draws: &[(usize, RenderState)]| game_shadows(draws.iter().map(|(i, s)| Shading::Draw(*i, s, &[]))).0;
         let yoshi = states(&frame);
         assert_eq!(found(&yoshi), [216, 217, 219, 220]);
         // The arrow's line alone: none, and no darkening with no shadow before it.
@@ -8096,11 +8211,60 @@ mod tests {
             (171, 0x56f1, 0xe),
             (172, 0x156f9, 0xe),
         ]);
-        assert_eq!(game_shadows(halls.iter().map(|(i, s)| (*i, s))), (vec![167, 168, 171, 172], Some((99, true))));
+        assert_eq!(game_shadows(halls.iter().map(|(i, s)| Shading::Draw(*i, s, &[]))), (vec![167, 168, 171, 172], Some((99, true))));
         // (Sweet Mystery's, with nothing glowing: no volume before the cut.)
         let mystery = [&halls[..1], &halls[3..]].concat();
-        assert_eq!(game_shadows(mystery.iter().map(|(i, s)| (*i, s))), (vec![167, 168, 171, 172], Some((99, false))));
-        assert_eq!(game_shadows(fleet.iter().map(|(i, s)| (*i, s))).1, None);
+        assert_eq!(game_shadows(mystery.iter().map(|(i, s)| Shading::Draw(*i, s, &[]))), (vec![167, 168, 171, 172], Some((99, false))));
+        assert_eq!(game_shadows(fleet.iter().map(|(i, s)| Shading::Draw(*i, s, &[]))).1, None);
+    }
+
+    #[test]
+    fn a_darkening_by_a_copy_of_the_alpha_volumes_left_is_their_shadow() {
+        // The Starship's deck with Yoshi ridden: the volumes of the deck's shadows (Lubba's among
+        // them), words written to alpha, a copy of the alpha, the darkening by it, its alpha
+        // multiplied by itself, a copy of a corner, then Yoshi's shadow (the volumes, then the
+        // darkenings by the framebuffer's alpha, but only every so often).
+        let (alpha, corner, colour) = (COPY_ID | 10, COPY_ID | 11, COPY_ID | 8);
+        let textures = |id: u64| {
+            let mut t = [TextureBinding::default(); 8];
+            t[0].id = id;
+            t
+        };
+        let (none, by_alpha, by_corner, by_colour) = (textures(0), textures(alpha), textures(corner), textures(colour));
+        let state = |blend: u32, depth: u32| RenderState { blend, depth, ..Default::default() };
+        let draws = [
+            (107, state(0x3135, 0xd), &none),
+            (108, state(0x3815, 0xd), &none),
+            (186, state(0x100b0, 0xd), &none),
+            (193, state(0x10110, 0xd), &none),
+            (200, state(0x154b9, 0xf), &by_alpha),
+            (215, state(0x5611, 0xe), &none),
+            (217, state(0x13010, 0xe), &none),
+            (218, state(0x5131, 0x7), &none),
+            (219, state(0x5931, 0x7), &none),
+            (220, state(0x15010, 0x7), &by_corner),
+            (221, state(0x56f1, 0xe), &by_corner),
+            (222, state(0x156f9, 0xe), &by_corner),
+            (229, state(0x3108, 0x17), &none),
+        ];
+        let frame = |draws: &[(usize, RenderState, &[TextureBinding; 8])], copies: &[(usize, u64, bool)]| {
+            let mut all: Vec<(usize, Shading)> = draws.iter().map(|(i, s, t)| (*i, Shading::Draw(*i, s, &t[..]))).collect();
+            all.extend(copies.iter().map(|&(i, id, alpha)| (i, Shading::Copy(id, alpha))));
+            all.sort_by_key(|(i, _)| *i);
+            game_shadows(all.into_iter().map(|(_, s)| s)).0
+        };
+        let copies = [(199, alpha, true), (216, corner, true), (577, colour, false)];
+        assert_eq!(frame(&draws, &copies), [107, 108, 200, 218, 219, 221, 222]);
+        // Without Yoshi's darkenings: the deck's shadows all the same (drawn, they came back over
+        // the traced picture whenever Yoshi was ridden).
+        let deck = [&draws[..9], &draws[12..]].concat();
+        assert_eq!(frame(&deck, &copies), [107, 108, 200]);
+        // A copy of the alpha taken before the volumes, or of the colour, is no shadow's.
+        assert_eq!(frame(&deck, &[(100, alpha, true), (216, corner, true)]), [] as [usize; 0]);
+        assert_eq!(frame(&deck, &[(199, alpha, false), (216, corner, true)]), [] as [usize; 0]);
+        // Nor is a darkening by another texture.
+        let other = deck.iter().map(|&(i, s, t)| (i, s, if i == 200 { &by_colour } else { t })).collect::<Vec<_>>();
+        assert_eq!(frame(&other, &copies), [] as [usize; 0]);
     }
 
     #[test]

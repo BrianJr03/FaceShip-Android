@@ -896,7 +896,13 @@ struct Pace {
     /// And at least this while the scene is path traced and pictures are made between those that
     /// are (`Renderer::traces_some`): one for each of the screen's refreshes. More, which the screen
     /// would not show, took the card from the next traced one, and the game waited for that.
+    /// Where every picture shown is traced (`Renderer::traces_every`), half the time between game
+    /// frames: one between each two.
     between_traced: Option<Duration>,
+    /// How many pictures' cost must fit between game frames for frames between to come back (see
+    /// [`Pace::keep_up`]): four, where a picture between costs less than one drawn as it came,
+    /// and [`TRACED_BACK`] where each is traced, which costs as much.
+    back_pictures: f64,
     /// The game frame before the one being shown, the one being shown, and how their draws pair.
     before: Option<Arc<Frame>>,
     current: Option<Arc<Frame>>,
@@ -1025,6 +1031,7 @@ impl Pace {
             since_turn: u32::MAX,
             again_after: KEEPS_UP_AGAIN_AFTER,
             behind_due: None,
+            back_pictures: 4.0,
         }
     }
 
@@ -1060,7 +1067,7 @@ impl Pace {
         };
         self.since_turn = self.since_turn.saturating_add(1);
         let share = f64::from(cost) / 1000.0 / self.period;
-        let turn = if self.behind { 4.0 * share < KEEPS_UP } else { 3.0 * share > KEEPS_UP };
+        let turn = if self.behind { self.back_pictures * share < KEEPS_UP } else { 3.0 * share > KEEPS_UP };
         self.turning = if turn { self.turning + 1 } else { 0 };
         if self.turning < if self.behind { self.again_after } else { FALLS_BEHIND_AFTER } {
             return None;
@@ -1164,6 +1171,11 @@ const GAME_PERIOD: f64 = 1.0 / 60.0;
 /// where four take less for this many.
 const KEEPS_UP: f64 = 0.85;
 const FALLS_BEHIND_AFTER: u32 = 10;
+/// Where every picture shown is traced, frames between come back where three fit in this much
+/// less than they are left at: a picture drawn as it came costs as much as one between, and four
+/// never fit again (path tracing with no upscaler, or Ray Reconstruction as it was, every picture
+/// traced, 5.2 ms a picture, left them for good).
+const TRACED_BACK: f64 = 3.4;
 const KEEPS_UP_AGAIN_AFTER: u32 = 120;
 const KEEPS_UP_AGAIN_MOST: u32 = 3600;
 
@@ -1331,7 +1343,15 @@ impl App {
     fn draw_pending(&mut self) {
         let began = Instant::now();
         let refresh = f64::from(self.menu.refresh_rate.unwrap_or(60).clamp(60, 1000));
-        self.pace.between_traced = self.renderer.traces_some().then(|| Duration::from_secs_f64(1.0 / refresh));
+        let every = self.renderer.traces_every();
+        self.pace.between_traced = if self.renderer.traces_some() {
+            Some(Duration::from_secs_f64(1.0 / refresh))
+        } else if every {
+            Some(Duration::from_secs_f64(self.pace.period / 2.0))
+        } else {
+            None
+        };
+        self.pace.back_pictures = if every { TRACED_BACK } else { 4.0 };
         // Pictures between the game's frames were left to frame generation: while it makes none
         // (it failed, and says why) they are Starship's own again, and its again once it does (a
         // swapchain made again). A minimised window, which has no swapchain, says nothing.
@@ -2430,6 +2450,21 @@ mod tests {
         assert!(pace.behind);
         // Nothing measured any more (path tracing turned off): frames between at once.
         assert_eq!(pace.keep_up(None), Some(false));
+        // Every picture traced: they come back where three fit with a little to spare (two traced
+        // at 5.2 ms and one lit by the last light, at 1.3, a third of 11.7 ms each), though four
+        // would not.
+        pace.back_pictures = TRACED_BACK;
+        for _ in 0..FALLS_BEHIND_AFTER {
+            pace.keep_up(Some(9.0));
+        }
+        assert!(pace.behind);
+        for _ in 1..pace.again_after {
+            assert_eq!(pace.keep_up(Some(3.9)), None);
+        }
+        assert_eq!(pace.keep_up(Some(3.9)), Some(false));
+        for _ in 0..200 {
+            assert_eq!(pace.keep_up(Some(3.9)), None);
+        }
         assert_eq!(pace.keep_up(None), None);
         // Without frame interpolation, or at a fixed share, never behind.
         for mut pace in [Pace::new(false, None, None), Pace::new(true, None, Some(0.5))] {

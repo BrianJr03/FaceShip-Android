@@ -131,7 +131,9 @@ struct Words {
 @group(0) @binding(17) var out_normal_roughness: texture_storage_2d<rgba16float, write>;
 // The light of the nearest surface seen through along each pixel's ray (see `see_through_light`):
 // as a part of its light in the open (rgb), and its distance in front of the camera (a, 0 where
-// there is none).
+// there is none). Twice as wide as the picture: what the nearest surface seen through reflects is
+// in the right half, with its own distance (that may be water or ice, shown as it is).
+// (Read as one picture with the light by the raster pass, which has no binding to spare.)
 @group(0) @binding(18) var out_see_through: texture_storage_2d<rgba16float, write>;
 // The light from around, as a part of the light in the open, of the pixels `cs_bounce` traces (a:
 // 1 where one is); as `out_specular`, a picture of those pixels alone.
@@ -454,6 +456,9 @@ struct Surface {
     lit: bool,
     shiny: bool,
     shine: vec3<f32>,
+    // Whether it is glass (see `surface`): shiny, but it reflects what is around it, not the sky,
+    // whose light the game gave it already.
+    glass: bool,
     // Whether its corners, as the game gave them, look clockwise from where the ray came.
     clockwise: bool,
     // Whether it is seen through (thin: light from behind it comes through it).
@@ -651,6 +656,13 @@ fn surface(r: u32, prim: u32, bary: vec2<f32>, dir: vec3<f32>, width: f32, with_
 
     if (with_color) {
         s.color = stages_color(prim, w, dir, width);
+        // Glass: solid, but blended by its alpha (bit 9), less than whole there. It reflects
+        // as much as a smooth surface does (see `fresnel`).
+        if ((rec.flags & 512u) != 0u && s.color.a < 0.95) {
+            s.shine = vec3<f32>(1.0);
+            s.shiny = true;
+            s.glass = true;
+        }
     }
     return s;
 }
@@ -691,6 +703,11 @@ struct Hit {
 
 // How much a surface seen through hides what is behind it where its alpha is this or more.
 var<private> see_through_alpha: f32 = 0.5;
+// Whether a ray meets the surfaces that show a copy of the screen alone (else all but those).
+var<private> copies_only: bool = false;
+// What the nearest surface seen through reflects (see `see_through_light`), and its distance in
+// front of the camera (a; 0 where there is none).
+var<private> see_through_shine: vec4<f32>;
 // What shades a light: what is seen through too for what the camera sees, only what is solid
 // for the surfaces paths meet (each of their shadow rays met grass cards and particles, which
 // doubled the time the light took).
@@ -845,6 +862,16 @@ fn shoot_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, flag
         // is behind it) is what the ray meets.
         for (var i = 0u; i < g.count; i++) {
             let h = g.held[i];
+            // (A surface that shows a copy of the screen, water or ice, is met only by the
+            // pixels' rays that look for one, for what it reflects: every other ray goes through
+            // it. See `see_through_light`.)
+            if (((records[h.record].flags & 256u) != 0u) != copies_only) {
+                since = h;
+                continue;
+            }
+            if (copies_only) {
+                return h;
+            }
             let color = candidate_color(h, dir, width);
             if (alpha_passes(color.a) && ((rec.flags & 16u) == 0u || color.a >= see_through_alpha)) {
                 return h;
@@ -1042,7 +1069,7 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
         for (var i = 0u; i < g.count; i++) {
             let h = g.held[i];
             let color = candidate_color(h, dir, 1.0);
-            if (alpha_passes(color.a)) {
+            if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
                 let thin = (rec.flags & 16u) != 0u;
                 if (thin) {
                     let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
@@ -1066,8 +1093,20 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
 }
 
 fn fresnel(cosine: f32) -> f32 {
-    return 0.04 + 0.96 * pow(1.0 - clamp(cosine, 0.0, 1.0), 5.0);
+    return reflectance(cosine, 0.04);
 }
+
+// How much a smooth surface that reflects `head_on` of the light coming straight at it reflects
+// of that coming at `cosine` (Schlick).
+fn reflectance(cosine: f32, head_on: f32) -> f32 {
+    return head_on + (1.0 - head_on) * pow(1.0 - clamp(cosine, 0.0, 1.0), 5.0);
+}
+
+// What the game's water and ice reflect head on (see `see_through_light`): as polished ice in the
+// open, where it drew models again turned over under them (`mirrored` in renderer.rs), and what
+// else is seen through, smoke and spray, a little.
+const ICE_HEAD_ON: f32 = 0.25;
+const SEEN_THROUGH_HEAD_ON: f32 = 0.08;
 
 // The game puts a light where what gives it is, in it: a Luma's glow, a lamp's flame. What is
 // within this distance of a light (in the game's units: Mario is some 150 tall) does not shade
@@ -1346,16 +1385,55 @@ fn light_along(h: Hit, dir: vec3<f32>, width: f32, ambient: vec3<f32>) -> vec3<f
 // surface's, but with the light from around as in the open (no rays look for what hides it, as
 // a surface seen through is in the open more than not): no noise, so not denoised.
 fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
+    see_through_shine = vec4<f32>(0.0);
     see_through_alpha = 0.125;
     let h = shoot(vec3<f32>(0.0), dir, t_max, RAY_FLAG_NONE, MASK_SEE_THROUGH, 0.0);
+    // And the nearest surface before it that shows a copy of the screen (water, ice: drawn as it
+    // is, for what it reflects alone).
+    copies_only = true;
+    let c = shoot(vec3<f32>(0.0), dir, select(t_max, h.t, h.found), RAY_FLAG_NONE, MASK_SEE_THROUGH, 0.0);
+    copies_only = false;
     see_through_alpha = 0.5;
+    if (c.found) {
+        reflection(c, dir, ICE_HEAD_ON);
+    } else if (h.found) {
+        reflection(h, dir, SEEN_THROUGH_HEAD_ON);
+    }
     if (!h.found) {
         return vec4<f32>(0.0);
     }
     let s = surface(h.record, h.prim, h.bary, dir, h.t * trace.pixel_angle, false);
     let here = shares(s, -dir, h.record);
     // (Half of what a solid there would be: smoke is lit through and through.)
-    return vec4<f32>(mix(vec3<f32>(1.0), min(here.direct + here.around, vec3<f32>(MOST_RATIO)), 0.5), -s.position.z);
+    return vec4<f32>(mix(vec3<f32>(1.0), min(here.direct + here.around, vec3<f32>(MOST_RATIO)), 0.5), min(-s.position.z, TRACED_FARTHEST));
+}
+
+// What the surface seen through that the pixel's ray `dir` met at `h` reflects (into
+// `see_through_shine`), as much as a smooth surface does from where it is seen, as one that
+// reflects `head_on` of the light coming straight at it: water, ice, glass, with the models over
+// them (the game's own reflections there are of a picture, or of the models drawn again turned
+// over, which are left out: see `mirrored` in renderer.rs). In the one direction, lit by the
+// middle of each light: no noise, as the rest of it. Of what is around it, not the sky: the game
+// gave water its colour by the sky already, and the sky added again washed it out, milky. Not on
+// what the game's lights light, a character's dress drawn seen through: water and ice show a
+// copy of the screen, or are not lit.
+fn reflection(h: Hit, dir: vec3<f32>, head_on: f32) {
+    let s = surface(h.record, h.prim, h.bary, dir, h.t * trace.pixel_angle, false);
+    let r = reflect(dir, s.normal);
+    if (dot(r, s.face) <= 0.0 || ((rec.flags & 256u) == 0u && (rec.flags & 8u) != 0u)) {
+        return;
+    }
+    let width = h.t * trace.pixel_angle;
+    let point = light_point;
+    light_point = vec2<f32>(0.5);
+    let back = shoot_off(s.lifted + s.face * ray_offset(s.position), r, 1e30, RAY_FLAG_NONE, MASK_SOLIDS, width, s.near);
+    if (back.found) {
+        // (Seen from the side its normal turns from, the light is reflected as if head on: a
+        // cosine of 0 would make it a mirror.)
+        let light = at_most(light_along(back, r, width + back.t * trace.pixel_angle, s.ambient), MOST_LIGHT);
+        see_through_shine = vec4<f32>(reflectance(abs(dot(s.normal, -dir)), head_on) * light, min(-s.position.z, TRACED_FARTHEST));
+    }
+    light_point = point;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1447,6 +1525,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         layer = see_through_light(dir, select(1e30, hit.t, hit.found));
     }
     textureStore(out_see_through, id.xy, layer);
+    textureStore(out_see_through, vec2<u32>(id.x + trace.width, id.y), see_through_shine);
     let at = id.y * trace.width + id.x;
     if (!hit.found) {
         met[at].record = NO_RECORD;
@@ -1465,7 +1544,8 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     wants_before = true;
     let s = surface(hit.record, hit.prim, hit.bary, dir, hit.t * trace.pixel_angle, colored);
     wants_before = false;
-    textureStore(out_guide, id.xy, vec4<f32>(s.normal, -s.position.z));
+    // (No further than the pictures can say: see `TRACED_FARTHEST`.)
+    textureStore(out_guide, id.xy, vec4<f32>(s.normal, min(-s.position.z, TRACED_FARTHEST)));
     if (guides) {
         let reflects = select(vec3<f32>(0.0), fresnel(dot(s.normal, -dir)) * s.shine, s.shiny);
         textureStore(out_albedo, id.xy, vec4<f32>(select(vec3<f32>(1.0), to_linear(s.color.rgb), colored), 1.0));
@@ -1481,7 +1561,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         let view = vec2<f32>(trace.view_w, trace.view_h);
         let was = vec2<f32>(trace.view_x, trace.view_y) + (s.before.xy / s.before.z * 0.5 + 0.5) * view
             + vec2<f32>(trace.jitter_before_x, trace.jitter_before_y) * 0.5 * view;
-        motion = vec4<f32>(was - (vec2<f32>(id.xy) + 0.5), s.before.z, 1.0);
+        motion = vec4<f32>(was - (vec2<f32>(id.xy) + 0.5), min(s.before.z, TRACED_FARTHEST), 1.0);
     }
     textureStore(out_motion, id.xy, motion);
 
@@ -1509,8 +1589,16 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
             seed = pcg(id.x + pcg(id.y + pcg(trace.frame)));
             let up = cone_dir(main_light, 1.0, vec2<f32>(rand(), rand()));
             if (dot(up, s.face) > 0.0) {
+                // (Not past the camera's plane, where the main light's shadow rays end too: see
+                // `direct_light`. On the world maps the clouds all round the camera, behind it,
+                // took the map for under a roof, and its shadows were lifted as a cave's.)
+                let leaves = s.lifted + s.face * ray_offset(s.position);
+                var reach = 1e30;
+                if (((trace.flags >> 8u) & 16384u) == 0u && up.z > 0.0 && leaves.z < 0.0) {
+                    reach = -leaves.z / up.z;
+                }
                 var sees: ray_query;
-                rayQueryInitialize(&sees, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_NO_OPAQUE, MASK_SOLID, 0.0, 1e30, s.lifted + s.face * ray_offset(s.position), up));
+                rayQueryInitialize(&sees, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_NO_OPAQUE, MASK_SOLID, 0.0, reach, leaves, up));
                 rayQueryProceed(&sees);
                 atomicAdd(&openness.sky, select(0u, 1u, rayQueryGetCommittedIntersection(&sees).kind == RAY_QUERY_INTERSECTION_NONE));
                 atomicAdd(&openness.rays, 1u);
@@ -1704,7 +1792,9 @@ fn cs_bounce(@builtin(global_invocation_id) id: vec3<u32>) {
         if (dot(d, s.face) > 0.0) {
             let h = shoot_off(origin, d, 1e30, RAY_FLAG_NONE, MASK_SCENE, width, s.near);
             light_point = vec2<f32>(rand(), rand());
-            specular += fresnel(dot(s.normal, -dir)) * s.shine * at_most(light_along(h, d, width + h.t * trace.pixel_angle, ambient), MOST_LIGHT);
+            if (h.found || !s.glass) {
+                specular += fresnel(dot(s.normal, -dir)) * s.shine * at_most(light_along(h, d, width + h.t * trace.pixel_angle, ambient), MOST_LIGHT);
+            }
         }
     }
 

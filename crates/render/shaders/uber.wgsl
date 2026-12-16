@@ -96,7 +96,8 @@ var<private> pc: Blocks;
 // specular (added), at each render-target pixel (see `traced_light`).
 @group(0) @binding(18) var traced_diffuse: texture_2d<f32>;
 @group(0) @binding(19) var traced_specular: texture_2d<f32>;
-// And that of the nearest surface seen through, with its distance in front of the camera (a).
+// And that of the nearest surface seen through, with its distance in front of the camera (a), and
+// what it reflects (the right half, where the picture is twice as wide: see pathtrace.wgsl).
 @group(0) @binding(20) var traced_see_through: texture_2d<f32>;
 //#endif
 
@@ -2091,6 +2092,12 @@ fn to_signal(light: vec3<f32>) -> vec3<f32> {
     return max(light, vec3<f32>(0.0));
 }
 
+// The furthest the pictures of the traced light say their surfaces are (half floats, which go no
+// further): what is further is said to be as far. (The sea under the world maps lies further still:
+// its distance came out as infinite, which matched no surface's, and it was lit as in the open,
+// with no shadow on it.)
+const TRACED_FARTHEST: f32 = 65000.0;
+
 // How much a surface the game does not light gives light of its own, by its colour (the display's
 // signal), 0-1: lava and embers, red to orange to yellow with next to no blue, which nothing that
 // is only lit has so bright (wood and sand have a quarter of their red in blue). The crust on
@@ -2136,6 +2143,7 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         at = clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
         far = in.before.z;
     }
+    far = min(far, TRACED_FARTHEST);
     let place = at;
     var light = textureLoad(traced_diffuse, at, 0);
     let give = far * 0.01 + 2.0 * min(traced_slope, far * 0.1) + 0.5;
@@ -2166,9 +2174,22 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
     if ((pc.native_lod & 0x100000u) != 0u) {
         // Seen through (bit 20): lit as the nearest surface seen through there, if this is it
         // (as far in front of the camera: `here.z` is w), else as in the open.
+        // (Not where it shows a copy of the screen, water or ice, which is given what it
+        // reflects alone: bit 22.)
         let layer = textureLoad(traced_see_through, place, 0);
-        diffuse = select(vec3<f32>(1.0), layer.rgb, layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5);
+        let same = layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5 && (pc.native_lod & 0x400000u) == 0u;
+        diffuse = select(vec3<f32>(1.0), layer.rgb, same);
         specular = vec3<f32>(0.0);
+        // And what it reflects, if it is the surface that does (as far in front of the camera),
+        // as much as its alpha lets it cover what is behind (as smoke does: divided by the
+        // alpha, faint water and spray came out milky).
+        let across = textureDimensions(traced_see_through).x / 2u;
+        if (across >= textureDimensions(traced_diffuse).x) {
+            let shine = textureLoad(traced_see_through, place + vec2<i32>(i32(across), 0), 0);
+            if (shine.a > 0.0 && abs(shine.a - far) <= far * 0.03 + 0.5) {
+                specular = shine.rgb;
+            }
+        }
     }
     let lit = to_linear(vec3<f32>(a.rgb) / 255.0);
     if (!lit0 && !lit1 && (pc.native_lod & 0x100000u) == 0u) {
