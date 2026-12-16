@@ -761,7 +761,7 @@ impl Ffx {
             generate_callback_user: generator as *const Generator as *mut c_void,
             enabled: frame.enabled,
             allow_async_workloads: false,
-            hudless_color: Resource::none(),
+            hudless_color: frame.hudless.map(read).transpose()?.unwrap_or(Resource::none()),
             flags: 0,
             only_present_generated: false,
             generation_rect: Rect { left: x, top: y, width, height },
@@ -864,6 +864,9 @@ pub(crate) struct FgFrame {
     pub render: vk::Extent2D,
     pub depth: Image,
     pub motion: Image,
+    /// What the window will show, without the interface: the generated picture has that as it is
+    /// and not as the world moves under it. In the window's own format and size.
+    pub hudless: Option<Image>,
     pub jitter: [f32; 2],
     /// Milliseconds since the picture before.
     pub frame_time: f32,

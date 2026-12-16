@@ -1662,9 +1662,15 @@ With no upscaler the default picture is drawn as before.
     changes) only once AMD's swapchain has shown all it was given, as its threads submit on the
     device's queues. Tried at 1280x720 with the layer, the quality changed twice in the game
     (753x318, then 640x270 drawn): 6,653 shown, 4,538 drawn, only AMD's three messages above.
-  - Not done: the interface goes through the generated picture with the game (AMD's swapchain can
-    take it apart, as a picture of its own or through a callback, for a sharper interface while
-    it moves); a picture without the interface beside it is a refinement for later.
+  - **The interface stays still in a generated picture** (16 Dec): where the game's interface is
+    drawn over the upscaled picture (see *The interface over an upscaled picture*), or the dev
+    overlay is on, the picture as it is before that is drawn as the window's image is (the present
+    pass, or the copy) into an image of its own (`Renderer::hudless_for`), and FSR is given it
+    (`hudless_color`): what differs from it on the window is the interface, and is shown as it is.
+    Six generated pictures of the hub while Mario ran, read back from AMD's own image: the counter's
+    pixels were off by 1.23 levels on average, 3.59% of them by over 12, and are now off by 0.06,
+    none by over 12. `SB4_FG_HUDLESS=off` leaves it out. DLSS's frame generation is not given one
+    (no NVIDIA card to try it on).
   - **NVIDIA DLSS** (`FrameGen::Dlss` in `framegen.rs`, the bindings in `kits/dlss.rs`): through
     Streamline 2.14.16 like the upscaler. The DLSS kit takes `sl.dlss_g.dll`, `nvngx_dlssg.dll`,
     `sl.reflex.dll`, `sl.pcl.dll` and Reflex's licence from the same SDK zip; the row offers

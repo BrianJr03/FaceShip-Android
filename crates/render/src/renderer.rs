@@ -1556,6 +1556,10 @@ pub struct Renderer {
     /// HDR: the interface's own layer (the settings menu, the FPS counter), which the present
     /// pass lays over the picture.
     ui_layer: Option<Image>,
+    /// What the window shows but for the interface, for frame generation (see
+    /// [`Renderer::hudless_for`]), and whether this picture's is to be there.
+    hudless: Option<Image>,
+    hudless_now: Option<crate::kits::ffx::Image>,
     /// Development aid, `SB4_DUMP_SCREEN`: dumped frames are what is on the window (scaled,
     /// sharpened), not the game's picture as it left the render target.
     dump_screen: bool,
@@ -2663,6 +2667,8 @@ impl Renderer {
             signal_wanted,
             present,
             ui_layer: None,
+            hudless: None,
+            hudless_now: None,
             dump_screen: std::env::var_os("SB4_DUMP_SCREEN").is_some(),
             reflex_start,
             reflex_frames: 0,
@@ -4399,13 +4405,14 @@ impl Renderer {
         // Frame generation takes what the upscaler was given, where the picture is on the window.
         let (gpu, framegen, swapchain) = (&self.gpu, &mut self.framegen, &self.swapchain);
         let camera = self.camera.unwrap_or(upscale::SOME_CAMERA);
+        let hudless = self.hudless_now;
         // (Nor while the settings menu is drawn over the picture: each time it is drawn again it is
         // a picture of its own, with the menu over pictures between them warped by the world's
         // motion under it.)
         let mut then = |depth, motion, render| {
             if let (Some(framegen), Some(sc), false) = (framegen.as_mut(), swapchain, menu) {
                 let (x0, y0, x1, y1) = letterbox(sc.extent.width, sc.extent.height, self.settings.aspect);
-                framegen.prepare(gpu, sc, cmd, depth, motion, render, &job, camera, (x0, y0, x1 - x0, y1 - y0));
+                framegen.prepare(gpu, sc, cmd, depth, motion, hudless, render, &job, camera, (x0, y0, x1 - x0, y1 - y0));
             }
         };
         upscale.record(&self.gpu.device, cmd, drawn, depth, motion, &job, &mut then);
@@ -5066,7 +5073,12 @@ impl Renderer {
                                 Self::timestamp(&d, cmd, queries, 4);
                             }
                             let started = self.log.is_some().then(Instant::now);
+                            let apart = split.is_some_and(|s| s.shown == i) || self.overlay.drawing();
+                            self.hudless_now = if apart && target.is_some() && !presented { self.hudless_for(f)? } else { None };
                             let upscaled = self.upscale_picture(cmd, f, picture, src, output)?;
+                            if let (Some(hudless), Some((picture, rect))) = (self.hudless_now.take(), upscaled) {
+                                self.draw_hudless(cmd, hudless, picture, rect)?;
+                            }
                             if let (Some(started), Some(log)) = (started, self.log.as_mut()) {
                                 log.now.upscale_cpu_us += stats::us(started.elapsed());
                             }
@@ -5159,10 +5171,7 @@ impl Renderer {
                         // How the picture gets there: copied, or through the present pass (with
                         // HDR, when it is sharpened, and to dither 16 bits down to 8).
                         let hdr_out = sc.signal != Signal::Sdr;
-                        let eight_bit = matches!(sc.format, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM);
-                        // (An HDR render target always: should the screen stop offering HDR while
-                        // the game runs, the pass shows its signal up to white.)
-                        let through_pass = hdr_out || self.settings.sharpen > 0.0 || self.color == Color::Hdr || (self.color != Color::Eight && eight_bit);
+                        let through_pass = self.through_pass(sc.signal, sc.format);
                         // Whether the interface was drawn (straight on the image, or in its layer).
                         let drawn;
                         let as_attachment;
@@ -6471,6 +6480,67 @@ impl Renderer {
         Ok(self.ui_layer.as_ref().map(|layer| (layer.image, layer.view)).expect("just made"))
     }
 
+    /// The image for what the window shows but for the interface, where FSR generates frames: what
+    /// the interface covers is told from the two, and shown as it is in a generated picture (it
+    /// was moved as the world under it moves: the counters tore as the camera turned).
+    fn hudless_for(&mut self, f: usize) -> Result<Option<crate::kits::ffx::Image>> {
+        // (`SB4_FG_HUDLESS=off`: development aid, without it.)
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *OFF.get_or_init(|| std::env::var_os("SB4_FG_HUDLESS").is_some_and(|v| v == "off")) {
+            return Ok(None);
+        }
+        let Some(sc) = self.swapchain.as_ref().filter(|sc| self.framegen.as_ref().is_some_and(|g| g.ffx().is_some() && g.working(Some(sc)))) else {
+            return Ok(None);
+        };
+        let (extent, format) = (sc.extent, sc.format);
+        if self.hudless.as_ref().is_none_or(|image| (image.extent, image.format) != (extent, format)) {
+            use vk::ImageUsageFlags as U;
+            let usage = U::COLOR_ATTACHMENT | U::TRANSFER_DST | U::SAMPLED;
+            let image = self.gpu.create_image(&mut self.alloc, format, extent, 1, usage, vk::ImageAspectFlags::COLOR)?;
+            self.frames[f].garbage.extend(self.hudless.replace(image));
+        }
+        Ok(self.hudless.as_ref().map(|image| crate::kits::ffx::Image { image: image.image, format, extent }))
+    }
+
+    /// Draws `picture` there, as it goes to the window (see there), ready to be read by FSR.
+    fn draw_hudless(&mut self, cmd: vk::CommandBuffer, hudless: crate::kits::ffx::Image, picture: vk::Image, src: vk::Rect2D) -> Result<()> {
+        let (Some(image), Some(sc)) = (self.hudless.as_ref(), self.swapchain.as_ref()) else { return Ok(()) };
+        let there = Shown {
+            image: hudless.image,
+            view: image.view,
+            extent: hudless.extent,
+            format: hudless.format,
+            signal: sc.signal,
+            mode: sc.mode,
+            readable: false,
+            handed_over: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        };
+        let d = self.gpu.device.clone();
+        // (FSR's reading of the one before, on the same queue, is done first.)
+        let readers = vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER;
+        let writers = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags2::ALL_TRANSFER;
+        let wait = [vk::MemoryBarrier2::default().src_stage_mask(readers).dst_stage_mask(writers)];
+        unsafe { d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&wait)) };
+        let drawn = if self.through_pass(there.signal, there.format) {
+            self.present_pass(cmd, &there, picture, src, None, &[], None, vk::QueryPool::null())?;
+            Self::swapchain_drawn()
+        } else {
+            self.blit_to_swapchain(cmd, there.image, there.extent, picture, src, vk::QueryPool::null());
+            Self::swapchain_written()
+        };
+        let read = (there.handed_over, readers, vk::AccessFlags2::SHADER_SAMPLED_READ);
+        barrier(&d, cmd, there.image, vk::ImageAspectFlags::COLOR, drawn, read);
+        Ok(())
+    }
+
+    /// Whether the picture goes to a window's image of that signal and format through the present
+    /// pass, and is not copied as it is. (An HDR render target always does: should the screen stop
+    /// offering HDR while the game runs, the pass shows its signal up to white.)
+    fn through_pass(&self, signal: Signal, format: vk::Format) -> bool {
+        let eight_bit = matches!(format, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM);
+        signal != Signal::Sdr || self.settings.sharpen > 0.0 || self.color == Color::Hdr || (self.color != Color::Eight && eight_bit)
+    }
+
     /// The swapchain image's state after the picture is blitted onto it…
     fn swapchain_written() -> (vk::ImageLayout, vk::PipelineStageFlags2, vk::AccessFlags2) {
         (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE)
@@ -7624,7 +7694,7 @@ impl Drop for Renderer {
                 self.gpu.destroy_image(&mut self.alloc, image);
             }
         }
-        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take(), self.ui_depth.take()].into_iter().flatten() {
+        for image in [self.screen.take(), self.menu_screen.take(), self.filtered.take(), self.ui_layer.take(), self.hudless.take(), self.ui_depth.take()].into_iter().flatten() {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);

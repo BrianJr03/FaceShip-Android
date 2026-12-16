@@ -72,8 +72,8 @@ impl FrameGen {
 
     /// Readies the picture being drawn for frame generation, recorded into `cmd`: `depth` and
     /// `motion` (as the upscaler took them, in `SHADER_READ_ONLY_OPTIMAL`), drawn at `render`,
-    /// and shown on `sc` at `rect` (left, top, width, height). On a failure, frame generation
-    /// stops for good.
+    /// and shown on `sc` at `rect` (left, top, width, height); `hudless` will be what `sc` shows
+    /// but for the interface, if it is drawn apart. On a failure, frame generation stops for good.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
@@ -82,13 +82,14 @@ impl FrameGen {
         cmd: vk::CommandBuffer,
         depth: ffx::Image,
         motion: ffx::Image,
+        hudless: Option<ffx::Image>,
         render: vk::Extent2D,
         job: &crate::upscale::Job,
         camera: crate::upscale::Camera,
         rect: (i32, i32, i32, i32),
     ) {
         match self {
-            FrameGen::Fsr(fsr) => fsr.prepare(gpu, sc, cmd, depth, motion, render, job, camera, rect),
+            FrameGen::Fsr(fsr) => fsr.prepare(gpu, sc, cmd, depth, motion, hudless, render, job, camera, rect),
             FrameGen::Dlss(nv) => nv.prepare(cmd, rect),
         }
     }
@@ -250,6 +251,7 @@ impl Fsr {
         cmd: vk::CommandBuffer,
         depth: ffx::Image,
         motion: ffx::Image,
+        hudless: Option<ffx::Image>,
         render: vk::Extent2D,
         job: &crate::upscale::Job,
         camera: crate::upscale::Camera,
@@ -282,6 +284,7 @@ impl Fsr {
             render,
             depth,
             motion,
+            hudless,
             jitter: job.jitter,
             frame_time: job.frame_time,
             reset,
