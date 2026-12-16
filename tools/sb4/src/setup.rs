@@ -131,13 +131,22 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 
     heading("Optional parts");
     let options = build_options(args)?;
-    let (choices, _, changed) = build::settle(&root, &options, ask.can, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
-    if changed {
-        if let Err(e) = choices.write(&root) {
-            println!("note: your choices could not be kept ({e}); the build asks again");
-        }
-    } else {
+    let (mut choices, _, mut changed) = build::settle(&root, &options, ask.can, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
+    if !changed {
+        // Chosen at an earlier setup: kept, unless the player wants to change them (to add the
+        // HD texture pack, say).
         println!("As chosen before (kept in hd/choices.txt).");
+        if ask.yes("Change which optional parts are built?", false) {
+            let parts: Vec<_> = sb4_hd::choices::Part::ALL.into_iter().filter(|part| build::KITS || !part.is_kit()).collect();
+            let defaults = choices.wanted(&root, sb4_hd::choices::nvidia_card());
+            for (part, on) in build::ask(&parts, &defaults, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
+                choices.set(part, on);
+            }
+            changed = true;
+        }
+    }
+    if changed && let Err(e) = choices.write(&root) {
+        println!("note: your choices could not be kept ({e}); the build asks again");
     }
     let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Starship on the desktop and in the Start menu?", true);
 
@@ -156,7 +165,10 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     heading("Done");
     let launcher = root.join("target").join("release").join(format!("sb4-launcher{}", std::env::consts::EXE_SUFFIX));
     println!("The launcher: {}", launcher.display());
-    say("To update Starship later, run a newer setup program: it keeps your game's files, your choices and the HD pack.");
+    say(
+        "To update Starship later, run a newer setup program: it keeps your game's files, your choices and the HD pack. \
+         To add or leave out an optional part, run this one again and change them.",
+    );
     if launcher.is_file() && !args.flags.contains_key("no-start") {
         start_launcher(&launcher, &root);
     }
@@ -804,22 +816,33 @@ fn add_shortcuts(root: &Path) {
     if !launcher.is_file() {
         return;
     }
+    // A shortcut named Starship that starts another copy (one put there by hand, say) is left as
+    // it is.
     let script = "$shell = New-Object -ComObject WScript.Shell; \
         foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
-        $link = $shell.CreateShortcut((Join-Path $dir 'Starship.lnk')); \
+        $path = Join-Path $dir 'Starship.lnk'; \
+        if ((Test-Path -LiteralPath $path) -and ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER)) { Write-Output \"kept $path\"; continue } \
+        $link = $shell.CreateShortcut($path); \
         $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
-        $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Starship Launcher'; $link.Save() }";
-    let ok = Command::new("powershell")
+        $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Starship Launcher'; $link.Save(); \
+        Write-Output \"made $path\" }";
+    let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("SB4_LAUNCHER", &launcher)
         .env("SB4_ROOT", root)
         .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if ok {
-        println!("Shortcuts: Starship is on the desktop and in the Start menu.");
-    } else {
-        println!("note: the shortcuts could not be made; start the launcher from {}", launcher.display());
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some(path) = line.strip_prefix("made ") {
+                    println!("Shortcut: {path}");
+                } else if let Some(path) = line.strip_prefix("kept ") {
+                    println!("note: {path} starts another copy of Starship, so it was left as it is");
+                }
+            }
+        }
+        _ => println!("note: the shortcuts could not be made; start the launcher from {}", launcher.display()),
     }
 }
 
