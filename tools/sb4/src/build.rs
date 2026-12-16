@@ -945,6 +945,34 @@ mod tests {
     }
 
     #[test]
+    fn cargo_is_found_where_rustup_puts_it_when_the_path_lacks_it() {
+        let bin = dir("cargo-home").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(find_on_path("cargo", Some(bin.as_os_str())), None, "an empty folder");
+        std::fs::write(bin.join(&name), b"x").unwrap();
+        assert_eq!(find_on_path("cargo", Some(bin.as_os_str())), Some(bin.join(&name)));
+        let path = std::env::join_paths([PathBuf::from("/nowhere"), bin.clone()]).unwrap();
+        assert_eq!(find_on_path("cargo", Some(path.as_os_str())), Some(bin.join(&name)), "second in the list");
+        assert_eq!(find_on_path("cargo", None), None);
+        let _ = std::fs::remove_dir_all(bin.parent().unwrap());
+    }
+
+    #[test]
+    fn a_checkout_in_a_deep_folder_gets_cargo_files_in_a_short_one() {
+        let deep = PathBuf::from(format!("C:\\{}", "a-folder\\".repeat(14)));
+        let short = PathBuf::from("C:\\Starship");
+        assert_eq!(long_checkout(&deep), cfg!(windows));
+        assert!(!long_checkout(&short));
+        if cfg!(windows) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+            let env = child_env(&deep, "cargo");
+            assert!(env.iter().any(|(name, value)| name == "CARGO_BUILD_BUILD_DIR" && value.to_string_lossy().contains("{workspace-path-hash}")));
+            assert!(child_env(&short, "cargo").iter().all(|(name, _)| name != "CARGO_BUILD_BUILD_DIR"));
+            assert!(child_env(&deep, "sb4").is_empty(), "only cargo is told");
+        }
+    }
+
+    #[test]
     fn a_folder_that_is_too_deep_is_found_before_the_build_starts() {
         let root = dir("deep");
         let deep = root.join("crates").join("render").join("src");
