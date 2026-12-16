@@ -25,6 +25,7 @@ use sb4_look::page;
 use sb4_look::settings::message_box;
 use sb4_settings::Settings;
 use std::cell::Cell;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -66,6 +67,8 @@ pub struct Options {
     pub import_save: Option<PathBuf>,
     /// Do not look for game programs started elsewhere before changing the save.
     pub own_game_only: bool,
+    /// More arguments for the game program, as the game takes them (for scripted runs).
+    pub game_args: Vec<String>,
 }
 
 pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
@@ -377,6 +380,21 @@ pub struct LauncherApp {
     scripted: bool,
     /// For picking shuffled tracks.
     seed: u64,
+    /// The window, for asking Windows whether any of it can be seen.
+    window: Option<isize>,
+    /// Waits for the desktop's refreshes between frames.
+    pacer: Pacer,
+    /// To wake the window when the game ends, however seldom it is looking.
+    ctx: egui::Context,
+    /// Whether any of it could be seen when last looked, and when that was (`ui time`).
+    seen: Seen,
+}
+
+/// What the launcher last found out about whether anyone can see it.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    in_view: bool,
+    looked_at: f64,
 }
 
 impl LauncherApp {
@@ -418,7 +436,6 @@ impl LauncherApp {
                 state.cursors[2] = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
             }
         }
-        state.audio_devices = Audio::output_devices();
         state.want_reload_look = false;
 
         let audio = Audio::new(&state.settings.audio.output_device, options.silent);
@@ -450,6 +467,10 @@ impl LauncherApp {
             screenshot_requested: false,
             scripted: false,
             seed,
+            window: window_of(cc),
+            pacer: Pacer::default(),
+            ctx: cc.egui_ctx.clone(),
+            seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
         })
     }
 
@@ -609,7 +630,7 @@ impl LauncherApp {
                 // the launcher staying behind it as it was.
                 let restart = matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
                 if restart {
-                    self.play(now);
+                    self.start_game(now, false, true);
                     if self.child.is_some() {
                         return;
                     }
@@ -637,21 +658,24 @@ impl LauncherApp {
 
     /// Saves the settings and starts the game, or explains what is missing.
     fn play(&mut self, now: f64) {
-        self.start_game(now, false);
+        self.start_game(now, false, false);
     }
 
     /// Starts the game; with `calibrate`, only to show the HDR calibration on the game's own
-    /// screen (the launcher's window is not HDR), after which it ends by itself.
-    fn start_game(&mut self, now: f64, calibrate: bool) {
+    /// screen (the launcher's window is not HDR), after which it ends by itself. With `again`, it
+    /// is the one that just ended, started again (Restart Game), from the same files.
+    fn start_game(&mut self, now: f64, calibrate: bool, again: bool) {
         // One game at a time: Play while it runs brings it to the front instead.
         if self.child.is_some() {
             self.state.want_play = false;
             self.show_game(now);
             return;
         }
-        let Some(exe) = self.state.prepare_play(now) else {
+        let began = std::time::Instant::now();
+        let Some(exe) = self.state.prepare_play(now, again) else {
             return;
         };
+        let prepared = began.elapsed();
         // Nor a second one beside a game that an earlier launcher started: both would write the
         // same save.
         if let Some(pid) = crate::saves::process_running(&exe) {
@@ -662,6 +686,7 @@ impl LauncherApp {
             );
             return;
         }
+        let checked = began.elapsed();
         let mut command = Command::new(&exe);
         // Whole, since the game starts in its own folder: it finds the same settings file, and
         // the same dump folder beside it, as the launcher shows.
@@ -669,6 +694,11 @@ impl LauncherApp {
         command.arg("--settings").arg(settings);
         // The game leaves Restart Game to the launcher: it ends, and is started again here.
         command.arg(sb4_settings::FROM_LAUNCHER).arg(std::process::id().to_string());
+        // The save is where the launcher shows it, also when that was asked for on its command line.
+        if let Some(nand) = &self.options.nand {
+            command.arg("--nand").arg(std::path::absolute(nand).unwrap_or_else(|_| nand.clone()));
+        }
+        command.args(&self.options.game_args);
         if calibrate {
             command.arg("--hdr-calibration");
         }
@@ -684,17 +714,27 @@ impl LauncherApp {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        if let Ok(log) = std::fs::File::create(game_log_path(&self.state.settings_path))
+        if let Ok(mut log) = std::fs::File::create(game_log_path(&self.state.settings_path))
             && let Ok(err) = log.try_clone()
         {
+            // How long Play took before the game's program began: its own lines say when each
+            // step of its start came, counted from there.
+            let _ = writeln!(
+                log,
+                "[start] launcher: files and settings checked in {} ms, game's program found in {} ms",
+                prepared.as_millis(),
+                (checked - prepared).as_millis()
+            );
             command.stdout(log).stderr(err);
         }
-        match command.spawn() {
+        let spawned = command.spawn();
+        match spawned {
             Ok(child) => {
                 if let Some(sound) = &self.theme.sounds.play {
                     self.audio.play(sound, 1.0);
                 }
                 // The launcher never closes itself: it waits behind the game, saying so.
+                wake_when_ended(child.id(), self.ctx.clone());
                 self.child = Some(child);
                 self.game_started = std::time::SystemTime::now();
                 self.state.game_running = true;
@@ -1019,16 +1059,185 @@ fn raise_window_of(_pid: u32) -> bool {
     false
 }
 
-/// Returns once the desktop has shown its next refresh.
+/// How long one refresh of the screen the window is on takes, in seconds, as the desktop's
+/// compositor says; none where it does not say.
 #[cfg(windows)]
-fn wait_for_refresh() {
-    // Fails at once only where the desktop does not compose, which Windows 8 and later always do.
-    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+fn refresh_period(window: Option<isize>) -> Option<f64> {
+    use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    // SAFETY: the structure is filled in by the call, which is told its size.
+    let rate = unsafe {
+        let mut info: DWM_TIMING_INFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<DWM_TIMING_INFO>() as u32;
+        let hwnd = window.map_or(std::ptr::null_mut(), |window| window as windows_sys::Win32::Foundation::HWND);
+        if DwmGetCompositionTimingInfo(hwnd, &mut info) != 0 {
+            return None;
+        }
+        f64::from(info.rateRefresh.uiNumerator) / f64::from(info.rateRefresh.uiDenominator.max(1))
+    };
+    (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
 }
 
-/// Elsewhere vsync is left to do it.
+/// Elsewhere vsync is left to do it, and a sixtieth of a second is the pace.
 #[cfg(not(windows))]
-fn wait_for_refresh() {}
+fn refresh_period(_window: Option<isize>) -> Option<f64> {
+    None
+}
+
+/// Has the window look at once when the process `pid` (the game) ends: while nobody sees the
+/// launcher it looks only now and then, and a game that is to be started again (Restart Game)
+/// would wait for that look.
+#[cfg(windows)]
+fn wake_when_ended(pid: u32, ctx: egui::Context) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, WaitForSingleObject};
+    // The right to wait for the process to end.
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let _ = std::thread::Builder::new().name("game-ends".into()).spawn(move || {
+        // SAFETY: the handle is used only here, and closed after the wait.
+        unsafe {
+            let process = OpenProcess(SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                return;
+            }
+            WaitForSingleObject(process, INFINITE);
+            CloseHandle(process);
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// Elsewhere the launcher's own looks do (at most a quarter of a second late).
+#[cfg(not(windows))]
+fn wake_when_ended(_pid: u32, _ctx: egui::Context) {}
+
+/// The window's handle, as a number, for [`window_in_view`].
+#[cfg(windows)]
+fn window_of(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_of(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    None
+}
+
+/// Whether anyone can see any of the window: it is not minimised, not on another virtual
+/// desktop, and some of it is not under other windows (the game's, mostly, which covers all of it
+/// or the part of the screen it has). Found by asking which window is on top at a grid of points
+/// over it; a window that cannot be asked about counts as seen.
+#[cfg(windows)]
+fn window_in_view(window: isize) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowRect, IsIconic, IsWindowVisible, WindowFromPoint};
+    let hwnd = window as windows_sys::Win32::Foundation::HWND;
+    let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut cloaked = 0u32;
+    // SAFETY: each call only reads the window or fills in what it is given.
+    unsafe {
+        if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
+            return false;
+        }
+        if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, &mut cloaked as *mut u32 as *mut _, 4) == 0 && cloaked != 0 {
+            return false;
+        }
+        if GetWindowRect(hwnd, &mut area) == 0 {
+            return true;
+        }
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        if width < 8 || height < 8 {
+            return true;
+        }
+        // Inside the edge, where the rounded corners and the shadow are not.
+        for row in 0..6 {
+            for column in 0..9 {
+                let at = POINT { x: area.left + 4 + (width - 8) * column / 8, y: area.top + 4 + (height - 8) * row / 5 };
+                let top = WindowFromPoint(at);
+                if !top.is_null() && GetAncestor(top, GA_ROOT) == hwnd {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn window_in_view(_window: isize) -> bool {
+    true
+}
+
+/// How many frames a second the launcher draws at least while a game runs beside it: no more
+/// than the screen's own rate, as an even share of it (a screen of 175 a second shows every
+/// second refresh, 87 a second).
+const BESIDE_GAME_FPS: f64 = 60.0;
+
+/// Gives the launcher's frames their times, from the desktop's refreshes. A driver setting can
+/// override vsync and present at once, which drew thousands of frames a second, so the frames are
+/// not left to the presenting; and the program does not wait for the desktop to refresh (which it
+/// does not while the screen is locked, or off), but is asked to look again at the time. Where a
+/// game runs, each frame takes several refreshes (see [`refreshes_per_frame`]), as each frame the
+/// launcher draws takes a share of the graphics card the game would have: about 1.3 per cent of it
+/// for every 60 a second.
+#[derive(Default)]
+struct Pacer {
+    /// When the frame being drawn was due: the next is due one interval after.
+    due: Option<std::time::Instant>,
+}
+
+impl Pacer {
+    /// How long until the next frame is due, the one being drawn having begun at `now`; at most
+    /// the `interval` between frames, and none where it is late (it is not made up for).
+    fn next(&mut self, now: std::time::Instant, interval: std::time::Duration) -> std::time::Duration {
+        let next = (self.due.unwrap_or(now) + interval).max(now);
+        self.due = Some(next);
+        next - now
+    }
+}
+
+/// How long the launcher's frames are apart: a refresh of the screen, or where a game runs the
+/// share of the refreshes that [`refreshes_per_frame`] gives.
+fn frame_interval(period: Option<f64>, beside_game: bool) -> std::time::Duration {
+    // (Without a refresh to go by: a sixtieth of a second.)
+    let period = period.unwrap_or(1.0 / BESIDE_GAME_FPS);
+    let refreshes = if beside_game { refreshes_per_frame(period).max(1) } else { 1 };
+    std::time::Duration::from_secs_f64(period * f64::from(refreshes))
+}
+
+/// How many of the desktop's refreshes, `period` seconds apart, one frame of the launcher takes
+/// while a game runs: as many as leave it [`BESIDE_GAME_FPS`] frames a second or more, at least
+/// one, and no more than eight.
+fn refreshes_per_frame(period: f64) -> u32 {
+    ((1.0 / period / BESIDE_GAME_FPS + 1e-6).floor() as u32).clamp(1, 8)
+}
+
+/// How the launcher draws, given what it can tell about who sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawing {
+    /// Every frame, as the screen shows them: the screen is seen, and the sky and the prompts
+    /// move on it.
+    Smoothly,
+    /// A look every so often (the game's end, the next track, a window brought back): nobody
+    /// sees it, and a game that runs beside it keeps the graphics card.
+    Seldom,
+}
+
+/// How long the launcher waits between looks while nobody sees it, in milliseconds.
+const SELDOM_MS: u64 = 250;
+
+/// How the launcher draws now. A window that is in front, or that shows some of itself beside the
+/// game's, is drawn at the screen's rate, whether or not a game runs; one nobody can see, or that
+/// is minimised, hardly at all.
+fn drawing(minimised: bool, focused: bool, in_view: bool) -> Drawing {
+    match (minimised, focused || in_view) {
+        (false, true) => Drawing::Smoothly,
+        _ => Drawing::Seldom,
+    }
+}
 
 /// Asks Windows to round the window's corners, to draw its one-pixel edge in the sky's blue,
 /// and to keep the window's shadow (which needs its frame reaching one pixel into the window).
@@ -1317,17 +1526,27 @@ impl eframe::App for LauncherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The sky and the prompts animate, so draw continuously. Minimised, nothing shows; behind
-        // the running game, nobody is looking and the game wants the graphics card: then only
-        // look now and then (the game's end, the next track).
-        let behind_game = self.child.is_some() && !ctx.input(|i| i.focused);
-        if behind_game || ctx.input(|i| i.viewport().minimized == Some(true)) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        // The sky and the prompts animate, so draw continuously, as long as anyone can see them.
+        // Minimised, or under the game's window, nothing shows, and the game wants the graphics
+        // card: then only look now and then (the game's end, the next track, the window coming
+        // back). Beside the game, on another monitor or in the part of the screen it leaves, the
+        // screen is seen and moves at the screen's rate, or an even share of it of 60 a second or
+        // more, so that the game keeps what its frames need of the graphics card.
+        let (minimised, focused) = ctx.input(|i| (i.viewport().minimized == Some(true), i.focused));
+        let at = ctx.input(|i| i.time);
+        if let Some(window) = self.window
+            && !minimised
+            && !focused
+            && self.options.screenshot.is_none()
+            && at - self.seen.looked_at >= SELDOM_MS as f64 / 1000.0
+        {
+            self.seen = Seen { in_view: window_in_view(window), looked_at: at };
+        }
+        if drawing(minimised, focused, self.seen.in_view || self.window.is_none()) == Drawing::Seldom {
+            ctx.request_repaint_after(std::time::Duration::from_millis(SELDOM_MS));
         } else {
-            // A driver setting can override vsync and present at once, which drew thousands of
-            // frames a second: wait for the desktop's next refresh instead.
-            wait_for_refresh();
-            ctx.request_repaint();
+            let interval = frame_interval(refresh_period(self.window), self.child.is_some());
+            ctx.request_repaint_after(self.pacer.next(std::time::Instant::now(), interval));
         }
         self.frame += 1;
         crate::ui::theme::show_hd(self.state.settings.graphics.hd_textures);
@@ -1410,7 +1629,7 @@ impl eframe::App for LauncherApp {
             self.play(now);
         }
         if std::mem::take(&mut self.state.calibrate_hdr) {
-            self.start_game(now, true);
+            self.start_game(now, true, false);
         }
         if std::mem::take(&mut self.state.want_show_game) {
             self.show_game(now);
@@ -1471,6 +1690,63 @@ mod tests {
             assert!(lines(0xC000_0135).contains("Exit code 0xC0000135"), "{}", lines(0xC000_0135));
             assert!(lines(1).contains("Exit code 1 "), "{}", lines(1));
         }
+    }
+
+    #[test]
+    fn the_window_is_drawn_smoothly_wherever_it_is_seen() {
+        // In front, or beside the game's window: the screen's rate.
+        assert_eq!(drawing(false, true, true), Drawing::Smoothly);
+        assert_eq!(drawing(false, true, false), Drawing::Smoothly);
+        assert_eq!(drawing(false, false, true), Drawing::Smoothly);
+        // Under it, or minimised: hardly at all, so that the game has the graphics card.
+        assert_eq!(drawing(false, false, false), Drawing::Seldom);
+        assert_eq!(drawing(true, false, false), Drawing::Seldom);
+        assert_eq!(drawing(true, true, true), Drawing::Seldom);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_is_not_there_is_not_in_view() {
+        // A handle that names no window cannot be seen.
+        assert!(!window_in_view(0x7fff_fff0));
+    }
+
+    #[test]
+    fn beside_a_game_the_launcher_takes_an_even_share_of_the_refreshes_of_at_least_sixty_a_second() {
+        // Screens of 60, 75, 100, 120, 144, 165, 175 and 240 refreshes a second.
+        for (hz, takes) in [(60.0, 1), (75.0, 1), (100.0, 1), (120.0, 2), (144.0, 2), (165.0, 2), (175.0, 2), (240.0, 4)] {
+            let frames = hz / f64::from(refreshes_per_frame(1.0 / hz));
+            assert_eq!(refreshes_per_frame(1.0 / hz), takes, "{hz} Hz");
+            assert!(frames >= BESIDE_GAME_FPS - 1e-9, "{hz} Hz gives {frames} frames");
+        }
+        // Never none, never more than eight.
+        assert_eq!(refreshes_per_frame(0.0001), 8);
+        assert_eq!(refreshes_per_frame(0.5), 1);
+    }
+
+    #[test]
+    fn frames_come_one_interval_apart_and_a_late_one_is_not_made_up_for() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        // Each an interval after the one before, not after the time it was taken up (a frame
+        // takes 3 ms to draw).
+        assert_eq!(pacer.next(start, ms(10)), ms(10));
+        assert_eq!(pacer.next(start + ms(10), ms(10)), ms(10));
+        assert_eq!(pacer.next(start + ms(21), ms(10)), ms(9));
+        // A frame taken up 25 ms late: the next at once, and the ones after in step with it.
+        assert_eq!(pacer.next(start + ms(55), ms(10)), ms(0));
+        assert_eq!(pacer.next(start + ms(55), ms(10)), ms(10));
+    }
+
+    #[test]
+    fn the_interval_is_a_refresh_or_the_share_of_them_beside_a_game() {
+        let ms = |t: f64| std::time::Duration::from_secs_f64(t / 1000.0);
+        assert_eq!(frame_interval(Some(1.0 / 144.0), false), ms(1000.0 / 144.0));
+        assert_eq!(frame_interval(Some(1.0 / 144.0), true), ms(2000.0 / 144.0));
+        assert_eq!(frame_interval(Some(1.0 / 60.0), true), ms(1000.0 / 60.0));
+        assert_eq!(frame_interval(None, false), ms(1000.0 / 60.0));
     }
 
     #[test]

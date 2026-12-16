@@ -204,6 +204,9 @@ pub struct State {
     /// (`gamefiles::missing_files`): counted when the folder is chosen, the first time the paths
     /// are looked at and at Play, not each time they are looked at again.
     pub files_scan: Option<(PathBuf, Option<String>)>,
+    /// The folder being counted on a thread of its own, and where its count arrives (the first
+    /// count of a start was waited for before the first picture).
+    files_job: Option<(PathBuf, Receiver<Option<String>>)>,
     /// The disc image being extracted into a folder beside the launcher (Extract Disc).
     pub extraction: Option<crate::extract::Job>,
 }
@@ -368,6 +371,7 @@ impl State {
             want_reload_look: false,
             saves: Default::default(),
             files_scan: None,
+            files_job: None,
             extraction: None,
         }
     }
@@ -522,11 +526,15 @@ impl State {
     /// Does everything Play needs short of starting the program: re-checks the game files,
     /// saves the settings, and makes sure the game program exists. Returns the program to start,
     /// or shows a message saying what is missing and returns `None`.
-    pub fn prepare_play(&mut self, now: f64) -> Option<PathBuf> {
+    pub fn prepare_play(&mut self, now: f64, again: bool) -> Option<PathBuf> {
         self.want_play = false;
-        // Every file counted again: one may have gone since the folder was chosen.
-        self.files_scan = None;
-        self.refresh_checks();
+        // Every file counted again: one may have gone since the folder was chosen. (Not for the
+        // game started again right after it ran from the same files: that counting was half a
+        // second of waiting.)
+        if !again {
+            self.files_scan = None;
+        }
+        self.refresh_checks_now();
         if !self.checks.ready() {
             let summary = self.checks.summary();
             self.show_modal(
@@ -624,15 +632,50 @@ impl State {
         }
     }
 
+    /// Looks at the game paths again. The files the folder lacks are counted on a thread of its
+    /// own, when they are not known: nothing is said of them until the count is in.
     pub fn refresh_checks(&mut self) {
+        self.check(false);
+    }
+
+    /// As [`State::refresh_checks`], waiting for the count of the files if it is to be made.
+    pub fn refresh_checks_now(&mut self) {
+        self.check(true);
+    }
+
+    fn check(&mut self, wait: bool) {
         let checks = GameChecks::run(&self.settings.game);
+        // A count made meanwhile, for the folder that is chosen still.
+        if let Some((folder, job)) = &self.files_job {
+            match job.try_recv() {
+                Ok(missing) => {
+                    if self.settings.game.extracted_dir.as_ref() == Some(folder) {
+                        self.files_scan = Some((folder.clone(), missing));
+                    }
+                    self.files_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.files_job = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let missing = match (&checks.extracted_dir, &self.settings.game.extracted_dir) {
             (crate::gamefiles::Check::Good(_), Some(folder)) => match &self.files_scan {
                 Some((counted, missing)) if counted == folder => missing.clone(),
-                _ => {
+                _ if wait => {
                     let missing = crate::gamefiles::GameDir::locate(folder).and_then(|game| crate::gamefiles::missing_files(&game));
                     self.files_scan = Some((folder.clone(), missing.clone()));
                     missing
+                }
+                _ => {
+                    if self.files_job.as_ref().is_none_or(|(counting, _)| counting != folder) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let counting = folder.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::gamefiles::GameDir::locate(&counting).and_then(|game| crate::gamefiles::missing_files(&game)));
+                        });
+                        self.files_job = Some((folder.clone(), rx));
+                    }
+                    None
                 }
             },
             _ => None,

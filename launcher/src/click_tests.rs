@@ -997,7 +997,7 @@ fn play_explains_what_is_missing() {
     h.click(Id::new("home_menu").with(0usize));
     assert!(h.state.want_play);
     let now = h.time;
-    assert_eq!(h.state.prepare_play(now), None);
+    assert_eq!(h.state.prepare_play(now, false), None);
     assert_eq!(h.state.modal.as_ref().unwrap().title, "Game files needed");
     assert_eq!(h.state.screen, Screen::Files);
     // The message blocks the screen until OK is pressed.
@@ -1013,7 +1013,7 @@ fn play_explains_what_is_missing() {
         .set_path(PathTarget::ExtractedDir, Some(game.clone()));
     h.state.settings.graphics.msaa = 8;
     h.state.game_exe = game.join("missing").join("sb4-game.exe");
-    assert_eq!(h.state.prepare_play(now), None);
+    assert_eq!(h.state.prepare_play(now, false), None);
     let modal = h.state.modal.take().unwrap();
     assert_eq!(modal.title, "Game not built yet");
     assert!(modal.lines.iter().any(|l| l.contains("sb4-game.exe")));
@@ -1028,7 +1028,15 @@ fn play_explains_what_is_missing() {
     let exe = game.join("sb4-game.exe");
     std::fs::write(&exe, b"stand-in program for the test").unwrap();
     h.state.game_exe = exe.clone();
-    assert_eq!(h.state.prepare_play(now), Some(exe));
+    assert_eq!(h.state.prepare_play(now, false), Some(exe.clone()));
+    assert!(h.state.modal.is_none());
+
+    // The game started again right after it ran (Restart Game) does not have its files counted
+    // over: the count made before stands. Play's own is made afresh.
+    h.state.files_scan = Some((game.clone(), Some("1 of the disc's 2 files is missing".into())));
+    assert_eq!(h.state.prepare_play(now, true), None, "the count made before stands");
+    assert_eq!(h.state.modal.take().unwrap().title, "Game files needed");
+    assert_eq!(h.state.prepare_play(now, false), Some(exe));
     assert!(h.state.modal.is_none());
 
     // The Clear button on the Game Files screen removes the path again.
