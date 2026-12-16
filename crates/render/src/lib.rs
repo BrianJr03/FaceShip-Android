@@ -3,6 +3,7 @@
 //! The guest thread hands finished frames to a [`FrameSink`]; the window's message loop, on the
 //! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback. The
 //! window is Win32 on Windows and SDL 3 on Linux (X11 and Wayland).
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[macro_use(eprintln)]
 extern crate sb4_runtime;

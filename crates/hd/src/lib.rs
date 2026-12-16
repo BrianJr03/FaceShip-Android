@@ -7,6 +7,7 @@
 //!
 //! Each texture is one DDS file named `<key as 16 hex digits>.dds`, holding BC7 blocks (or plain
 //! RGBA8) with a full chain of mip levels.
+#![forbid(unsafe_code)]
 
 pub mod choices;
 pub mod community;

@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 // A release build has no console window of its own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 

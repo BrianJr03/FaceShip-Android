@@ -3,6 +3,7 @@
 //!
 //! No console keys are embedded here. Encrypted images need the Wii common key from a file the
 //! user supplies.
+#![forbid(unsafe_code)]
 
 mod aes;
 mod container;

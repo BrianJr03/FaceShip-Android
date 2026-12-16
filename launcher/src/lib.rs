@@ -3,6 +3,7 @@
 //! effects, music) is read from the player's own game files; it has nothing of its own, so it
 //! asks for the game folder with system dialogs first and only opens once it can draw itself
 //! from the game.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod app;
 pub mod audio;

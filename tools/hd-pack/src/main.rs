@@ -1,4 +1,5 @@
 //! `sb4-hd-pack`: builds the HD texture pack from the game's own textures.
+#![forbid(unsafe_code)]
 
 mod audit;
 mod clean;

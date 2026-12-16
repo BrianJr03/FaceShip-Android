@@ -3,6 +3,7 @@
 //! launcher's controls ([`ui`]), the pieces of its settings pages ([`page`]) and its settings
 //! screen itself ([`settings`]), which the game's own settings menu is too, so both show the
 //! same thing in the same way. Its own words are in the game's language ([`words`]).
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub use sb4_formats as formats;
 

@@ -8,6 +8,7 @@
 //! The frame log (`--frame-log`) turns the guest thread's measuring on as well
 //! ([`set_logging`]) and keeps every hand-over of a frame, and whatever was noted as taking
 //! long ([`slow`], [`note`]): a disc read, a late timer, a wait for a pipeline.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod stats;
 pub mod system;

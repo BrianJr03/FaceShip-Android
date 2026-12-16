@@ -11,6 +11,7 @@
 //!
 //! A shader's own directive, a comment line too: `//#fuse` lets the driver fuse float
 //! multiplications and additions (see `specialisation_constants`).
+#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
