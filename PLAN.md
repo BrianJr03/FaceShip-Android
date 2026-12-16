@@ -2199,6 +2199,8 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   checkout and built there with `sb4 build` from the player's own game files, since the game's
   program holds code made from the disc and can never be a release. Releases are annotated tags
   `vMAJOR.MINOR.PATCH` on `main` whose message is the notes. See `launcher/README.md`, "Updates".
+  What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
+  the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
   (`C:\dev\sb4-test\upd`): following releases, `--check-updates` said no release has been
   published yet; following nightly, it named the new commit, and `--install-update` went
