@@ -509,6 +509,15 @@ pub fn pick_format(offered: &[vk::SurfaceFormatKHR], wanted: Wanted, scrgb_first
     }
 }
 
+/// How many images a swapchain asks for, from the least and most the surface allows (`max` 0:
+/// no most). One more than the least, so that the game need not wait for the screen to let an
+/// image go; with `fewest` (the Mac's low latency), two where the surface allows, so that no
+/// frame waits in a queue behind the one on screen.
+pub(crate) fn swapchain_image_count(min: u32, max: u32, fewest: bool) -> u32 {
+    let count = if fewest { min.max(2) } else { min + 1 };
+    if max != 0 { count.min(max) } else { count }
+}
+
 pub struct Swapchain {
     pub handle: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
@@ -527,6 +536,9 @@ pub struct Swapchain {
     pub presented: u64,
     /// Made with Reflex Low Latency on.
     pub low_latency: bool,
+    /// Made for the Mac's low latency: the fewest images the surface allows, and each frame
+    /// started once the one before is on screen (see `present_to_wait_for` in the renderer).
+    pub just_in_time: bool,
     /// FSR frame generation's swapchain, if it is that: `handle` is then its stand-in, used only
     /// through the functions it gave (see [`crate::kits::ffx`]), never Vulkan's own.
     pub fsr: Option<FsrChain>,
@@ -1588,6 +1600,20 @@ impl Gpu {
         }
     }
 
+    /// Whether this GPU's driver lets low latency be done by pacing alone, with no Reflex: on a
+    /// Mac, wherever present wait works.
+    pub fn paces_just_in_time(&self) -> bool {
+        cfg!(target_os = "macos") && self.present_wait.is_some()
+    }
+
+    /// How many drawables the window's layer lets be out at once (`maximumDrawableCount`, which
+    /// MoltenVK sets to the swapchain's image count).
+    #[cfg(target_os = "macos")]
+    pub fn layer_drawable_count(&self) -> usize {
+        let NativeWindow::Metal { layer } = self.window;
+        unsafe { (*layer.cast::<objc2_quartz_core::CAMetalLayer>()).maximumDrawableCount() }
+    }
+
     /// `covers_monitor`: the window covers its whole monitor, where a driver may take the screen
     /// for itself. `wanted`: what the picture is to be sent as, as far as the surface offers it;
     /// `scrgb`: HDR as scRGB rather than HDR10, where it offers both.
@@ -1613,6 +1639,8 @@ impl Gpu {
         let fsr_queues = fsr.zip(self.fg_queues);
         let fsr_again = old.as_ref().is_some_and(|o| o.fsr.is_some());
         let through_fsr = fsr_again || fsr_queues.is_some();
+        // (Not through FSR or a kit's pacer, which hand pictures to the screen on their own.)
+        let just_in_time = reflex.is_some() && self.paces_just_in_time() && !through_fsr && !self.kit_presents;
         let old_handle = old.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle);
         // (FSR's, made again in place, goes on counting what it has shown.)
         let presented = old.as_ref().filter(|s| s.fsr.is_some()).map_or(0, |s| s.presented);
@@ -1653,10 +1681,7 @@ impl Gpu {
         }
         let readable = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
         let read = if readable { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() };
-        let mut count = caps.min_image_count + 1;
-        if caps.max_image_count != 0 {
-            count = count.min(caps.max_image_count);
-        }
+        let count = swapchain_image_count(caps.min_image_count, caps.max_image_count, just_in_time);
         // Covering the whole monitor, the window stays one the desktop composes: a driver taking
         // the screen for itself (exclusive fullscreen) blacks it out for a moment and stalls each
         // time the game goes to the background and back. A framed window is left to the driver:
@@ -1723,6 +1748,9 @@ impl Gpu {
                 Err(e) => eprintln!("[render] Reflex could not be turned on: {e}"),
             }
         }
+        if just_in_time && old_handle == vk::SwapchainKHR::null() {
+            eprintln!("[render] low latency on, with {count} swapchain images");
+        }
         let through_fsr = fsr_chain.is_some();
         let mut made = Swapchain {
             handle,
@@ -1736,6 +1764,7 @@ impl Gpu {
             rendered: Vec::new(),
             presented,
             low_latency: reflex_on,
+            just_in_time,
             fsr: fsr_chain,
         };
         // What it holds, each as it is made: on a failure, what was made is let go with it
@@ -2054,6 +2083,23 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapchain_asks_for_one_image_over_the_least_unless_it_is_to_be_the_fewest() {
+        // MoltenVK: at least 2, at most 3.
+        assert_eq!(swapchain_image_count(2, 3, false), 3);
+        assert_eq!(swapchain_image_count(2, 3, true), 2);
+        // A surface with no most; one that allows no more than the least.
+        assert_eq!(swapchain_image_count(2, 0, false), 3);
+        assert_eq!(swapchain_image_count(2, 0, true), 2);
+        assert_eq!(swapchain_image_count(3, 3, false), 3);
+        // The fewest is never one image, which the screen would hold while the next is drawn,
+        // unless that is all the surface has.
+        assert_eq!(swapchain_image_count(1, 8, true), 2);
+        assert_eq!(swapchain_image_count(1, 1, true), 1);
+        // A surface that wants more than two keeps its least.
+        assert_eq!(swapchain_image_count(4, 8, true), 4);
+    }
 
     fn arena(units: u64) -> Arena {
         Arena { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), bytes: 0, units, free: vec![(0, units)] }

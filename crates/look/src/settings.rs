@@ -255,7 +255,7 @@ pub struct Host<'a> {
 /// may be there once the game runs. An option whose kit is not there is not shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Kits {
-    /// NVIDIA Reflex Low Latency.
+    /// NVIDIA Reflex Low Latency; on a Mac, its low latency mode (needs present wait).
     pub reflex: bool,
     /// AMD FSR 3.1's kit was fetched.
     pub fsr: bool,
@@ -1348,13 +1348,24 @@ impl Pages<'_> {
         );
 
         if host.kits.reflex {
-            let modes = Reflex::ALL;
+            // On a Mac it is the game's own pacing, not NVIDIA's, which has no boost to offer.
+            let mac = cfg!(target_os = "macos");
+            let modes: &[Reflex] = if mac { &Reflex::ALL[..2] } else { &Reflex::ALL };
             let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
-            let current = modes.iter().position(|m| *m == graphics.reflex);
-            if let Some(i) = page::choice_row(ui, cx, rows, "Low latency (Reflex)", "reflex", &labels, current, true) {
+            let shown = if mac && graphics.reflex == Reflex::Boost { Reflex::On } else { graphics.reflex };
+            let current = modes.iter().position(|m| *m == shown);
+            let (name, note) = if mac {
+                (
+                    "Low latency",
+                    "Keeps the fewest frames queued and starts each just in time for the screen, so what you do shows sooner. With VSync off, one frame at most is kept ahead.",
+                )
+            } else {
+                ("Low latency (Reflex)", "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.")
+            };
+            if let Some(i) = page::choice_row(ui, cx, rows, name, "reflex", &labels, current, true) {
                 graphics.reflex = modes[i];
             }
-            rows.note(ui, cx, "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.", color::FAINT);
+            rows.note(ui, cx, note, color::FAINT);
         }
 
         let overlays = PerformanceOverlay::ALL;

@@ -2054,6 +2054,35 @@ fn reflex_of(settings: &Settings) -> Option<bool> {
     }
 }
 
+/// The present, by its number, that the next frame waits to see on screen before it begins, once
+/// `presented` have been handed over (`None`: none yet, or it waits for none). With vsync, the
+/// one before the last, so one frame waits queued behind the one on screen; at half rate, the
+/// last itself. The Mac's low latency (`just_in_time`) waits for the last itself with vsync on,
+/// so the frame begins as the screen takes the one before and none waits in a queue. With vsync
+/// off there is no refresh to begin just before: it keeps a frame ahead of the screen and no
+/// more, as vsync does, so the game's lead stays short without the card idling for it.
+fn present_to_wait_for(presented: u64, refreshes: Option<u32>, half: bool, just_in_time: bool) -> Option<u64> {
+    if presented < 2 {
+        return None;
+    }
+    match (refreshes, just_in_time) {
+        (None, false) => None,
+        (None, true) => Some(presented - 1),
+        (Some(_), true) => Some(presented),
+        (Some(_), false) => Some(if half { presented } else { presented - 1 }),
+    }
+}
+
+/// The present the next frame waits for after a present (see [`present_to_wait_for`]), or `None`
+/// if it waits for none. `handed_over` is whether the swapchain took the present just made: one
+/// it did not take would never come up, so it is not waited on. With vsync at every second
+/// refresh and no low latency, nothing is waited on after a present it did not take, as ever.
+fn present_to_wait_on(presented: u64, refreshes: Option<u32>, half: bool, just_in_time: bool, handed_over: bool) -> Option<u64> {
+    let id = present_to_wait_for(presented, refreshes, half, just_in_time)?;
+    let skipped = !handed_over && (id == presented || (refreshes == Some(2) && !just_in_time));
+    (!skipped).then_some(id)
+}
+
 /// The render target's size at `scale` (from [`efb_scale`]).
 fn efb_extent(scale: [f32; 2]) -> vk::Extent2D {
     vk::Extent2D { width: (EFB_WIDTH as f32 * scale[0]).ceil() as u32, height: (EFB_HEIGHT as f32 * scale[1]).ceil() as u32 }
@@ -2636,8 +2665,12 @@ impl Renderer {
             None => vk::Semaphore::null(),
         };
         // (Where it does, the swapchain says so as Reflex comes on.)
-        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() && streamline.is_none() {
-            eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it");
+        if settings.reflex != sb4_settings::Reflex::Off && gpu.low_latency.is_none() && streamline.is_none() && !gpu.paces_just_in_time() {
+            if cfg!(target_os = "macos") {
+                eprintln!("[render] low latency is on in the settings, but this Vulkan driver has no present wait");
+            } else {
+                eprintln!("[render] Reflex is on in the settings, but this graphics card or its driver does not have it");
+            }
         }
 
         // One-time setup: framebuffer cleared to black and far depth, the 1×1 white texture.
@@ -4300,15 +4333,17 @@ impl Renderer {
         self.settings.path_tracing.ray_reconstruction && self.tracing_wanted() && self.upscale.as_ref().is_some_and(Upscale::denoises)
     }
 
-    /// What the Vulkan setup came to, one thing a line, for the macOS GPU probe.
+    /// What the Vulkan setup came to, one thing a line, for the macOS GPU probe: then the
+    /// swapchain made again with low latency off and on, each with vsync on and off, saying what
+    /// each came to (its images, the layer's drawable count, the present the next frame waits for).
     #[cfg(target_os = "macos")]
-    pub(crate) fn probe_report(&self) -> Vec<String> {
+    pub(crate) fn probe_report(mut self) -> Vec<String> {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let (format, mode, extent) = match &self.swapchain {
             Some(sc) => (format!("{:?} ({:?})", sc.format, sc.signal), format!("{:?}", sc.mode), format!("{}x{}", sc.extent.width, sc.extent.height)),
             None => ("none".into(), "none".into(), "none".into()),
         };
-        vec![
+        let mut lines = vec![
             format!("device: {}", self.gpu.device_name),
             format!("present mode: {mode}"),
             format!("format: {format}"),
@@ -4318,7 +4353,31 @@ impl Renderer {
             format!("BC textures: {}", yes(self.gpu.bc7)),
             format!("ray tracing: {}", yes(self.has_ray_tracing())),
             format!("present wait: {}", yes(self.gpu.present_wait.is_some())),
-        ]
+            format!("low latency offered: {}", yes(self.has_reflex())),
+        ];
+        for reflex in [sb4_settings::Reflex::Off, sb4_settings::Reflex::On] {
+            for vsync in [sb4_settings::Vsync::On, sb4_settings::Vsync::Off] {
+                self.settings.reflex = reflex;
+                self.settings.vsync = vsync;
+                let made = self.recreate_swapchain().map(|()| self.swapchain.as_ref().map(|sc| (sc.images.len(), sc.mode, sc.presented, sc.just_in_time)));
+                let what = match made {
+                    Ok(Some((images, mode, presented, lean))) => {
+                        let next = present_to_wait_for(presented + 5, vsync.refreshes(), false, lean);
+                        format!(
+                            "{images} images, {mode:?}, layer maximumDrawableCount {}, just in time {}, after present {} waits for {}",
+                            self.gpu.layer_drawable_count(),
+                            yes(lean),
+                            presented + 5,
+                            next.map_or("none".to_string(), |id| format!("present {id}")),
+                        )
+                    }
+                    Ok(None) => "no swapchain".into(),
+                    Err(e) => format!("failed: {e}"),
+                };
+                lines.push(format!("low latency {}, vsync {}: {what}", reflex.label().to_lowercase(), vsync.label().to_lowercase()));
+            }
+        }
+        lines
     }
 
     /// Whether the graphics card traces rays, so the game's scenes can be path traced.
@@ -5511,13 +5570,14 @@ impl Renderer {
             // window). At half rate it waits for this one itself, and notes when the screen's
             // next refresh will have passed.
             let refreshes = self.settings.vsync.refreshes();
+            let half = refreshes == Some(2) && self.settings.refresh_rate.is_some_and(|hz| hz > 0);
             // (Not for an image the swapchain did not take: it would never come up.)
-            if let (Some(every), Some(waiter), 2.., true, true) =
-                (refreshes, &self.gpu.present_wait, sc.presented, handed_over || refreshes != Some(2), paced_here)
-            {
+            if let (Some(waiter), true, Some(id)) = (
+                &self.gpu.present_wait,
+                paced_here,
+                present_to_wait_on(sc.presented, refreshes, half, sc.just_in_time, handed_over),
+            ) {
                 let waiting = measuring.then(Instant::now);
-                let half = every == 2 && self.settings.refresh_rate.is_some_and(|hz| hz > 0);
-                let id = if half { sc.presented } else { sc.presented - 1 };
                 let shown = unsafe { waiter.wait_for_present(sc.handle, id, 100_000_000) };
                 if let (true, Ok(_), Some(hz)) = (half, shown, self.settings.refresh_rate) {
                     self.half_rate_hold = Some(Instant::now() + Duration::from_secs_f64(1.0 / f64::from(hz)));
@@ -5871,9 +5931,10 @@ impl Renderer {
         self.swapchain.as_ref().map(|_| self.generates_frames())
     }
 
-    /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's).
+    /// Whether the graphics card has Reflex Low Latency (its own, or Streamline's), or the Mac's
+    /// low latency, which needs present wait.
     pub fn has_reflex(&self) -> bool {
-        self.gpu.low_latency.is_some() || self.streamline.is_some()
+        self.gpu.low_latency.is_some() || self.streamline.is_some() || self.gpu.paces_just_in_time()
     }
 
     /// The settings menu: sharpening (0 to 1), from the next frame.
@@ -7914,6 +7975,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_next_frame_waits_for_the_present_the_setting_asks() {
+        // Nothing before there are two presents (the first is not waited on), and nothing
+        // with vsync off unless low latency is on.
+        for lean in [false, true] {
+            assert_eq!(present_to_wait_for(0, Some(1), false, lean), None);
+            assert_eq!(present_to_wait_for(1, Some(1), false, lean), None);
+        }
+        assert_eq!(present_to_wait_for(9, None, false, false), None);
+        // Vsync: the one before the last; at half rate, the last.
+        assert_eq!(present_to_wait_for(9, Some(1), false, false), Some(8));
+        assert_eq!(present_to_wait_for(9, Some(2), true, false), Some(9));
+        assert_eq!(present_to_wait_for(9, Some(2), false, false), Some(8));
+        // Low latency with vsync: the last, so no frame waits behind the one on screen.
+        assert_eq!(present_to_wait_for(9, Some(1), false, true), Some(9));
+        assert_eq!(present_to_wait_for(9, Some(2), true, true), Some(9));
+        // Low latency with vsync off: the one before the last, a frame ahead and no more.
+        assert_eq!(present_to_wait_for(9, None, false, true), Some(8));
+    }
+
+    #[test]
+    fn a_present_the_swapchain_did_not_take_is_not_waited_for() {
+        // Taken: as `present_to_wait_for` says.
+        assert_eq!(present_to_wait_on(9, Some(1), false, true, true), Some(9));
+        assert_eq!(present_to_wait_on(9, Some(1), false, false, true), Some(8));
+        // Not taken, with low latency on and vsync on: the last would never come up.
+        assert_eq!(present_to_wait_on(9, Some(1), false, true, false), None);
+        assert_eq!(present_to_wait_on(9, Some(2), true, true, false), None);
+        // Not taken at half rate: not waited for, as before.
+        assert_eq!(present_to_wait_on(9, Some(2), true, false, false), None);
+        assert_eq!(present_to_wait_on(9, Some(2), false, false, false), None);
+        // Not taken, but the one before it was: still waited for where it always was.
+        assert_eq!(present_to_wait_on(9, Some(1), false, false, false), Some(8));
+        assert_eq!(present_to_wait_on(9, None, false, true, false), Some(8));
+        assert_eq!(present_to_wait_on(9, None, false, false, false), None);
+    }
 
     #[test]
     fn a_big_staging_buffer_goes_once_it_has_been_idle_and_a_small_one_stays() {

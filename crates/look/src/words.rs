@@ -327,6 +327,12 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El juego avanza 60 veces por segundo; la interpolación dibuja los fotogramas intermedios.",
     ),
     ("Low latency (Reflex)", "Faible latence (Reflex)", "Baja latencia (Reflex)"),
+    ("Low latency", "Faible latence", "Baja latencia"),
+    (
+        "Keeps the fewest frames queued and starts each just in time for the screen, so what you do shows sooner. With VSync off, one frame at most is kept ahead.",
+        "Garde le moins d'images possible en attente et commence chacune juste à temps pour l'écran : ce que vous faites s'affiche plus tôt. Sans synchro verticale, une image au plus d'avance.",
+        "Mantiene en cola el menor número de fotogramas y empieza cada uno justo a tiempo para la pantalla: lo que haces se ve antes. Sin sincronización vertical, se adelanta un fotograma como mucho.",
+    ),
     (
         "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.",
         "NVIDIA Reflex : les images commencent juste à temps pour la carte graphique, aucune n'attend.",
