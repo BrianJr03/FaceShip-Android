@@ -143,7 +143,7 @@ impl Queue {
 /// Keeps the device awake through the game's silences. Monitors, televisions and receivers at the
 /// end of an HDMI, DisplayPort or S/PDIF link, and wireless headphones, mute when nothing but zeros
 /// comes in, and swallow the first half second or so of what comes next: the sound the game starts
-/// with after a load, as on the way onto the Starship. So a silence is given a hiss a step or two of a
+/// with after a load, as on the way onto Starship Mario. So a silence is given a hiss a step or two of a
 /// 16-bit sample high (some 90 dB below full, as the dither of a compact disc), far too quiet to hear.
 pub(crate) struct Awake {
     seed: u32,

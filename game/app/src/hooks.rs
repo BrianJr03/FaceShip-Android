@@ -116,11 +116,11 @@ mod tests {
 
     #[test]
     fn sequences_and_streams_are_music_and_sound_effects_are_effects() {
-        // The Starship's tune as a sequence and as a stream; a jingle from the sequences.
+        // Starship Mario's tune as a sequence and as a stream; a jingle from the sequences.
         assert_eq!(sound_class(MIX_OF_SEQUENCE, || 0x0100_0073), Some(Class::Music));
         assert_eq!(sound_class(MIX_OF_SEQUENCE, || 0x0100_007e), Some(Class::Music));
         assert_eq!(sound_class(MIX_OF_STREAM, || 0x0200_0055), Some(Class::Music));
-        // A coin, Mario's voice, a seagull, the Starship's engine: at either call of the mix.
+        // A coin, Mario's voice, a seagull, Starship Mario's engine: at either call of the mix.
         for caller in MIX_OF_EFFECT {
             for number in [0x0000_0000, 0x0000_0020, 0x0001_0000, 0x0005_003f, 0x0005_04b1] {
                 assert_eq!(sound_class(caller, || number), Some(Class::Effects), "{number:#010x}");

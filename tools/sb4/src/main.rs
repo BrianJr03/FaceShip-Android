@@ -57,7 +57,7 @@ USAGE:
                                                   icon from the game's files (default folder:
                                                   extracted), and put SDL's library (SDL3.dll, or
                                                   libSDL3.dylib on macOS) beside the game; on macOS
-                                                  last the app, target/release/Starship.app. The kits
+                                                  last the app, target/release/Faceship.app. The kits
                                                   are for Windows; macOS has no icons in its programs
                                                   (the app has one); on Linux the icons are PNG files
                                                   beside the programs, the game uses the system's
@@ -83,11 +83,11 @@ USAGE:
                                                   `sb4 build` does, add shortcuts (Windows) and start
                                                   the launcher. The release's setup program (sb4 with
                                                   the release's source in it) does this when started
-                                                  with nothing, first unpacking Starship into a folder
-                                                  (default: Starship in the home folder; --out).
+                                                  with nothing, first unpacking Faceship into a folder
+                                                  (default: Faceship in the home folder; --out).
                                                   --yes agrees beforehand to the installs it would
                                                   ask about
-  sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Starship.app,
+  sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Faceship.app,
                                                   from the launcher and the game as built: both
                                                   programs, the Vulkan loader, MoltenVK and SDL from
                                                   Homebrew (brew install vulkan-loader molten-vk
@@ -310,7 +310,7 @@ fn checkout_root() -> AnyResult<PathBuf> {
         .ok_or_else(|| "run this from the checkout (the folder with game/ and tools/)".into())
 }
 
-/// Whether `dir` is a Starship checkout (or a folder setup unpacked Starship into).
+/// Whether `dir` is a Faceship checkout (or a folder setup unpacked Faceship into).
 fn is_checkout(dir: &Path) -> bool {
     dir.join("game").join("Cargo.toml").is_file() && dir.join("tools").join("hd-pack").join("Cargo.toml").is_file()
 }
@@ -320,7 +320,7 @@ fn require_game(found: &str, what: &str) -> AnyResult<()> {
     if found == GAME_ID {
         return Ok(());
     }
-    Err(format!("{what} is the game {found}, but Starship is made for {GAME_ID} only; use a copy of {GAME_ID}").into())
+    Err(format!("{what} is the game {found}, but Faceship is made for {GAME_ID} only; use a copy of {GAME_ID}").into())
 }
 
 /// Checks the game's ID in `sys/boot.bin` of an extracted folder (or beside a `main.dol` given

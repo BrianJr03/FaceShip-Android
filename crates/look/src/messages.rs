@@ -9,7 +9,7 @@
 //! what moves the pointer, a word for the controller where the remote itself was meant.
 //!
 //! The messages that speak to the second player (the Co-Star Luma's: the pause menu's pages on
-//! it, the guide shown as that player joins, a Luma on the Starship) show that player's buttons
+//! it, the guide shown as that player joins, a Luma on Starship Mario) show that player's buttons
 //! with the first player's pictures. While there is a second player, they are handed to the game
 //! with three other pictures in place of A, B and the remote's own (the shake), which the button
 //! prompts paint with what that player plays on (`prompts::Wii::SECOND`), and in the words for
@@ -167,7 +167,7 @@ impl Target {
 }
 
 /// The messages that tell the second player what to press, by file and label: the pause menu's
-/// pages on that player, the guide shown as that player joins, and the Starship Luma's word on
+/// pages on that player, the guide shown as that player joins, and Starship Mario Luma's word on
 /// what a friend can do ("stop enemies with A, then shake").
 const SECOND_PLAYER: [(&str, &str); 7] = [
     ("Layout_P2Manual.msbt", "2PGuidance001"),
@@ -243,7 +243,7 @@ const TARGETS: &[Target] = &[
             change(1, &[Clause { picture: 1, more: 0, put: "inclina el {stick} [hacia atrás]!" }]),
         ],
     },
-    // On the Starship: a tip for diving with Fluzzard.
+    // On Starship Mario: a tip for diving with Fluzzard.
     Target {
         archive: "MarioFaceShipZone.arc",
         file: "MarioFaceShipZone.msbt",
@@ -277,7 +277,7 @@ const TARGETS: &[Target] = &[
             change(1, &[Picture(1, "{stick}"), Name(1, "")]),
         ],
     },
-    // The pointer: on the Starship, where a Luma first shows it, and in the castle's courtyard.
+    // The pointer: on Starship Mario, where a Luma first shows it, and in the castle's courtyard.
     Target {
         archive: "MarioFaceShipZone.arc",
         file: "MarioFaceShipZone.msbt",
@@ -309,7 +309,7 @@ const TARGETS: &[Target] = &[
             change(1, &[PictureAndWordBefore(1, "{pointer}")]),
         ],
     },
-    // A second player: the pause menu's pages on it, a Luma on the Starship, the Starship's
+    // A second player: the pause menu's pages on it, a Luma on Starship Mario, Starship Mario's
     // captain. Those of them that speak to that player show that player's buttons (see
     // `SECOND_PLAYER`); the others only change, when at all, for the shake's picture.
     Target {

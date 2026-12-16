@@ -243,7 +243,7 @@ port widens the game by changing that one number rather than every projection:
     colour, and the projection when its type is unchanged. Of the texture matrices, those that
     place a texture by where a surface is or faces (the shine on a Star Bit, light and shadow
     cast on the ground) and those that place a copy of the picture (the world map zooms away as
-    one when a level or the Starship is entered). Left as the later frame has them, they ran a
+    one when a level or Starship Mario is entered). Left as the later frame has them, they ran a
     frame ahead and slid back with the surface sixty times a second: shines flickered, and the
     whole map shook. Those that move a texture over its surface are blended where it moves by up
     to a 32nd of its width (rivers, lava, waterfalls, conveyor belts): further than that it has
@@ -331,7 +331,7 @@ Two things to know before measuring:
   block of its own size, so it leaves no holes too small for the next. When a frame uploads more than 16 MiB (HD textures), texture data
   goes into the staging buffer on up to four threads. A frame whose new textures and kept
   geometry need a bigger staging buffer than its slot has finds one already made: the game's
-  side asks for it, on a thread of its own, when it sends the frame (the Starship's arrival
+  side asks for it, on a thread of its own, when it sends the frame (Starship Mario's arrival
   takes 21 MiB, and a buffer that size took the driver 5 ms to make while the frame waited).
   The buffers for kept geometry start at 17 MiB of vertices and 2 MiB of indices, each further
   one twice the one before up to 132 and 16 MiB (the first used to be that big, for the 4 MiB
@@ -340,7 +340,7 @@ Two things to know before measuring:
   loaded: 106 → 77 MB), besides one over 64 MiB going as soon as frames need a quarter of it.
   The button prompts' lettering keeps only the font sheets it draws from (the game's own or the
   HD pack's, not both for each size).
-- **Arriving at the Starship** (the file select's Start to control returned, `--frame-log`, 3440×1440,
+- **Arriving at Starship Mario** (the file select's Start to control returned, `--frame-log`, 3440×1440,
   4× MSAA, uncapped): the ship's models and textures (105,000 vertices, 79 textures, 21 MiB with the
   vertices) show up in one game frame. They used to be decoded again in each of the next ten
   frames, until their memory had gone ten frames unchanged (see *Kept geometry*): the game
@@ -459,10 +459,10 @@ held by the graphics card.
   graphics card's, before and after alike.
 - The theater room without a headset (`SB4_VR_PREVIEW`, a room frame per game frame, taken
   beside the same other program): drawing a room frame takes the render thread 0.08–0.10 ms and
-  the graphics card 0.04–0.07 ms (97 draws in World 1's room, 125 on the Starship), but making
-  it takes 0.39 ms (World 1) to 0.80 ms (Starship), per eye: every model is posed and its
+  the graphics card 0.04–0.07 ms (97 draws in World 1's room, 125 on Starship Mario), but making
+  it takes 0.39 ms (World 1) to 0.80 ms (Starship Mario), per eye: every model is posed and its
   animations worked out again for each eye. That is the next thing to take up for the headset
-  (not measured in one). GPU memory with a room: 746 → 654 MB (Starship), 686 → 557 MB
+  (not measured in one). GPU memory with a room: 746 → 654 MB (Starship Mario), 686 → 557 MB
   (World 1).
 - Start-up to the first picture, warm: 0.35–0.46 s, before and after.
 - Launcher (the build of the same day, on a copy of the settings): window after 0.7 s, 6% of a
@@ -557,7 +557,7 @@ Before → after, average frame rate:
   several cores (the same bytes as before, tested).
 - The frame counter alone no longer starts the system sampler or the GPU timing: only the full
   overlay shows them. The overlay's pictures go straight into the staging buffer.
-- The theater room works out each model's draw matrices once for both eyes: Starship 815 → 731 µs a
+- The theater room works out each model's draw matrices once for both eyes: Starship Mario 815 → 731 µs a
   room frame (World 1 358 → 348 µs), the card's time 55 → 39 µs.
 - `pipelines.bin` (version 2, version 1 files still read): checked with a fast hash, read and
   written without extra copies, not written again when nothing changed. The compiling threads now
@@ -672,7 +672,7 @@ HomeCenter, the triangles in Flipsville's sky) but one: the sun's glare shining 
 
 Measured on an RTX 5090 with its player's settings: 5120x2160 windowed, DLSS Performance with Ray
 Reconstruction, four bounces, HDR10 (1500 nits, paper white 480), Reflex, interpolation on, along
-the route from the title into the Starship (`bench/run.sh`, seconds 40 to 70, the driver's shader
+the route from the title into Starship Mario (`bench/run.sh`, seconds 40 to 70, the driver's shader
 cache warm). Game frames a second, and the card's median time for a picture:
 
 | | Game fps | Card (ms) |
@@ -718,7 +718,7 @@ its light are what cost.
   `sb4_render::frames_full`): where drawing fell behind the game (path tracing at 20 frames a
   second), the guest's video field came on time and the game thread then blocked handing its
   frame over, inside a field, while the sound it had queued for that field ran out: the sound
-  cut out, or a track played only its start (title to the Starship). Now the video field
+  cut out, or a track played only its start (title to Starship Mario). Now the video field
   interrupt itself waits, 1 ms at a time and at most 1 s, while the renderer holds as many of
   the game's frames as it takes (`QUEUE`), so the game's time and its sound slow down together.
   At 20 frames a second: 740 buffers the game had not queued in time and 314 silent 20 ms
@@ -729,8 +729,8 @@ its light are what cost.
 - **Frame generation**: it starts over (no frame made between a picture and one from long
   before) after a gap of more than 250 ms and when the menu closes, makes no frames while the
   menu is open, and presents without waiting for the screen with FSR's as with DLSS's. While it
-  makes none (it failed) the frames between the game's are Starship's again, and its again once
-  it does; a minimised window, which has no swapchain, changes neither (it had turned Starship's
+  makes none (it failed) the frames between the game's are Faceship's again, and its again once
+  it does; a minimised window, which has no swapchain, changes neither (it had turned Faceship's
   back on for good, so both ran after it was restored). Along the route with path tracing (70 s,
   the window behind others): DLSS's made no picture at all before (2632 shown, all the game's,
   29 game frames a second) and 1583 now (5087 shown for 3504, 49.5 a second); FSR's 3054 (6780 for
@@ -807,7 +807,7 @@ three pictures to fit in 85% of a game frame, 4.7 ms each, and Ray Reconstructio
 - **The picture is the same**: a test shader that shaded each camera pixel both ways (the code
   before and after) and marked where any of the surface's colour, normal, place, lift, ambient
   light, highlight or motion differed by over 1/1024 marked no pixel in 15 frames from the title
-  to the Starship; the same test with every pixel marked lit 52% of the picture (the rest is
+  to Starship Mario; the same test with every pixel marked lit 52% of the picture (the rest is
   sky and interface, drawn by the raster pass).
 - **Where the rest goes** (each left out in turn, timed side by side): the camera's shadow rays
   0.47 ms, the shadow rays of the surfaces paths meet 0.31, the camera's colour and reflections
@@ -859,7 +859,7 @@ looked wrong, frame interpolation going off, and path tracing coming on late.
   with HD textures off too (`C:\dev\sb4-test\ptlook\ys-seam*.png`): how the game's sky model is drawn,
   not the light. The black bar is the flyover's own letterbox.
   Looked into on 16 December at 3141x1346 (21:9), in raster and with path tracing, HD textures on
-  and off, Yoshi Star's flyover and the Starship hub (walked round and under the ship), with the
+  and off, Yoshi Star's flyover and Starship Mario's hub (walked round and under the ship), with the
   draws of a picture skipped or their textures unbound one by one (a development hook, not kept):
   the sky is two draws of one dome (Yoshi Star: 860 vertices in 540 triangles, a draw's 1620
   indices; the hub: draw 11 of the picture, 1548), both textures read in it (unit 0 clamped down,
@@ -926,7 +926,7 @@ ledges and characters grainy, shadows that come in late, edges with a second out
 - **The trace in two, and a new denoiser** (*Path tracing*, "Two kinds of light"). The old denoiser
   told a surface by its distance from the camera, 1% of it a pixel: a ledge or a floor at a slant
   found nothing like itself round it and stayed as traced; shadows were gathered with the light
-  from around, over 32 pictures. The card's times, the same view of the Starship, medians:
+  from around, over 32 pictures. The card's times, the same view of Starship Mario, medians:
 
 | | Structures | Trace | Denoiser | Picture | Game fps |
 |---|---|---|---|---|---|
@@ -1757,7 +1757,7 @@ With no upscaler the default picture is drawn as before.
   - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
     given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
     with DLSS. Without one, or with another, the row is greyed with a note and the game is shown
-    without it. Starship's own frame interpolation is off while it is at work (one or the other).
+    without it. Faceship's own frame interpolation is off while it is at work (one or the other).
   - It is handed what the upscaler's kit read (`Upscale::record`'s `then`): the copies, or the
     render target's own depth and motion vectors where the kit reads them in place
     (`Upscale::copied`: the picture drawn from the top left, not with DLSS), with the size drawn.
@@ -1874,8 +1874,8 @@ addresses, non-uniform descriptor indexing and the limits below; in the launcher
 ask Vulkan itself, where wgpu lists a Vulkan adapter with ray queries. It changes at once. It
 works in the levels: checked in scripted runs, set against the raster picture, in Yoshi Star
 Galaxy, Sky Station, and the galaxies `KachikochiLavaGalaxy` (lava), `TeresaLabyrinthGalaxy` (a
-dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), and in the
-Starship hub; Vulkan only, as the rest.
+dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), and in
+Starship Mario's hub; Vulkan only, as the rest.
 With DLSS as the upscaler, NVIDIA's DLSS Ray Reconstruction denoises the light where it can run
 (a switch under Lighting, on by default); otherwise, and on AMD and Intel cards, the game's own
 denoiser does.
@@ -1894,7 +1894,7 @@ path tracing alone and FSR without it, nothing reported.
 
 **When drawing falls behind (15 Dec):** the first play of the joined build (5120x2160 borderless,
 DLSS Performance with Ray Reconstruction, 4 bounces, HDR10, frame interpolation on) was closed by
-Windows as hung (exit code 0xCFFFFFFF, an Application Hang event) in the Starship hub: with frame
+Windows as hung (exit code 0xCFFFFFFF, an Application Hang event) in Starship Mario's hub: with frame
 interpolation each game frame was drawn twice (as the game made it, unshown, then one between
 shown), each taking some 20 ms of the card, so the game came down to 22 frames a second and the
 window's `draw_pending` always found the next game frame waiting and never went back to its
@@ -2305,8 +2305,8 @@ and 25 because they were small; all of them have copies now.
   console did, and without those levels a sky's stars sparkle as the head moves.
 - **Painted mip levels** (see *Painted mip levels* under graphics): a texture whose levels are
   painted to change with distance is picked level by level as the console picks them, so the
-  chain above is no use to it. Such textures (101, among them cloud layers, lava and the
-  Starship's turf) get a second copy (recipe 8): the game's own levels, each four times the
+  chain above is no use to it. Such textures (101, among them cloud layers, lava and
+  Starship Mario's turf) get a second copy (recipe 8): the game's own levels, each four times the
   size of the game's level, under `sb4_hd::painted_key`, a hash of the usual key and every one
   of the game's levels. The game asks for it and samples it at the console's levels (where the
   colour is painted the sampler's bias takes back the two levels a texture four times the size
@@ -2320,7 +2320,7 @@ and 25 because they were small; all of them have copies now.
   shares a largest level with others, and the builder makes a copy for each way its levels are
   painted (99 copies for 95 textures; the other six are of one colour or keep the game's own
   for the usual reasons). With them, the sky's average colour over the clouds is the original's to
-  a tenth of a level (frames 2,800 to 3,200 of a Yoshi Star run at 1920x1080), and the Starship's
+  a tenth of a level (frames 2,800 to 3,200 of a Yoshi Star run at 1920x1080), and Starship Mario's
   far clouds are the same clouds, sharper. `SB4_PAINTED_HD=0` leaves the copies unused; a pack
   built without them (recipe 7) says so in the log, and the textures keep the game's own.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
@@ -2382,8 +2382,8 @@ and 25 because they were small; all of them have copies now.
   the game's drawn art (136 copies; the other five are blank). Of 638 textures the game bound in
   eleven runs (title, hub, a world map, eight galaxies), 628 were ones the scanner listed before
   it read the Mii parts; the other ten were such parts, blank buffers, a 4x4 built into the
-  program and textures made while the game runs. In a run through the file select and the
-  Starship, six of the seven textures bound that the scanner did not list were Mii parts, found
+  program and textures made while the game runs. In a run through the file select and
+  Starship Mario, six of the seven textures bound that the scanner did not list were Mii parts, found
   in the file at the offsets the reader gives them.
 - **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
@@ -2643,7 +2643,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   rustup, its installer checked against rust-lang.org's `.sha256`; on Windows the C++ build tools
   through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
   Homebrew's), unpacks the source into a folder
-  (`~/Starship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
+  (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
   is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
   checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
@@ -2988,7 +2988,7 @@ hardware ones in perspective, as this port does. It shows on large triangles clo
 a soft difference of up to 20 of 255 (a rock face of GoroRockGalaxy, the grass of a close-up).
 
 Every mission but the green stars' was gone through this way on 2026-12-14 (each star and 20 to 30
-places of it), with the title, the file select, the opening story, the Starship, the eight world
+places of it), with the title, the file select, the opening story, Starship Mario, the eight world
 maps and the credits.
 
 A frame's draws can be left out by overwriting their commands in the file with zeros (no-ops):
@@ -3003,9 +3003,9 @@ drawing ever more of a frame with both finds the first draw that differs.
 | 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
-| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | Done: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials were checked in every level against recorded frames (see *Checking pictures against the console's*) |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | Done: the title screen, file select, the opening story's 3D scenes, Starship Mario, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials were checked in every level against recorded frames (see *Checking pictures against the console's*) |
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard and mouse, Xbox pads, PlayStation and other pads; prompts show the buttons of what is played on); music and effects play; saves open |
-| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
+| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, Starship Mario, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
 | 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 8 gives every texture with a picture in it a copy (3,399, the Mii face parts among them; 78 of one colour and 76 that would be the same picture keep the game's own), and the 95 of them with painted mip levels a copy for each way their levels are painted (99), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 50 minutes on a Radeon RX 7900 XT (1.31 GB), and a recipe 7 pack is brought up to recipe 8 in place in about 8; game and launcher load it, and the switch turns it off for both |
@@ -3092,7 +3092,7 @@ compare), HD pack off, DLSS off:
 | `sb4 build` after a change in `sb4-look` | about 70 s, 207 CPU s (+ 10 s the next time) | 52 s, 205 CPU s |
 | `sb4 build`, nothing changed | 13 s | 6 s |
 
-Tried and left as it was: `opt-level = 1` for the whole game (a clean build: 1,564 CPU s against 1,800, 13% less; but the game thread's busy time, the route from the title to the Starship with `-x`, was 5.68 ms against 5.30 ms per game frame, 7% more, one run each on a quiet PC: the generated code is the game's hot path, so the profile stays `opt-level = 2`; `codegen-units` was not tried, as the 97 code crates already fill the cores until the last 54 s, the renderer and the program itself); `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
+Tried and left as it was: `opt-level = 1` for the whole game (a clean build: 1,564 CPU s against 1,800, 13% less; but the game thread's busy time, the route from the title to Starship Mario with `-x`, was 5.68 ms against 5.30 ms per game frame, 7% more, one run each on a quiet PC: the generated code is the game's hot path, so the profile stays `opt-level = 2`; `codegen-units` was not tried, as the 97 code crates already fill the cores until the last 54 s, the renderer and the program itself); `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
 877 CPU s against 851, no gain); `rust-lld` (`rust-lld.exe` links the game here, with no `LIB`
 set, 5.9 to 7.6 s against 7.3 to 8.2 s for the relink of the game's program with `link.exe`:
 1.5 s; set as the target's linker it rebuilds every crate once, as it does build scripts, 844
@@ -3141,13 +3141,13 @@ the run scripted only, so the keyboard, mouse and gamepad are ignored; so does `
 `--point2 <x>,<y>@f<frame>` and `--hold2 <button>:<frames>@f<frame>` (a second player, there
 from the first of them on, whose remote points and holds buttons as `--point` and `--hold` make
 the first player's; `--leave2 f<frame>` takes that player away again),
-`--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on the Starship for a few seconds,
+`--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on Starship Mario for a few seconds,
 and not before that main loop frame (counted in the game's own main loop frames, unlike the shown frames of
 the other options; the hub script's request goes out at 1313), goes to that galaxy and scenario, 1 when not given, as the world
 map does: the game's own request for a galaxy, then the scenario select answered as a click on
 the scenario's star would; the level loads, its intro camera plays and Mario can then be moved.
 Galaxy names are the folders of `StageData`, as `IslandFleetGalaxy` (Sky Station) or `YosshiHomeGalaxy` (Yoshi Star);
-it needs a save that has reached the Starship hub (the scenario need not be open in it); a galaxy
+it needs a save that has reached Starship Mario's hub (the scenario need not be open in it); a galaxy
 that is not on the disc, or a scenario beyond the galaxy's own, is refused before the game starts;
 the world maps, `WorldMap01Galaxy` to `WorldMap08Galaxy`, are gone to as the game goes to them, without a select;
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
@@ -3307,7 +3307,7 @@ HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray traci
 upscaler kits and frame generation, Reflex and VR.
 
 **The macOS release work** (merged from `macos-release`): `sb4 build` ends by making
-`target/release/Starship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
+`target/release/Faceship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
 loader, MoltenVK and SDL copied in, signed ad hoc; HDR through EDR (extended linear sRGB, the
 headroom from AppKit); a Low latency mode in Reflex's place (two drawables, each frame started
 as the one before is shown); fullscreen that switches the display to the chosen mode, given back
@@ -3455,7 +3455,7 @@ errors.
   unchanged. Memory is watched in 256-byte chunks, hashed when first needed after each display
   list call (the game's code runs between calls and may write). A run is kept the first time it
   is seen, as the memory a level has just loaded is written once and then stays as it is
-  (decoding the Starship's models again in each of ten frames, as waiting for them to settle
+  (decoding Starship Mario's models again in each of ten frames, as waiting for them to settle
   did, made the game miss ten frames as it appeared). Memory that changes again soon after it
   changed (skinned vertices, lists built every frame) is not kept again until it has gone 10
   frames unchanged: those runs are decoded into the frame each time. Kept runs unused for 600
@@ -3595,7 +3595,7 @@ errors.
   the memory an old full-screen copy went to, the only texture seen to overlap a copy in 51
   galaxies. `SB4_COPIES=ram` writes every copy to memory as it is made and reads all textures
   from there, the console's own way (slower, and at the console's resolution): for finding a
-  copy the game's code reads, and it checks the way back: on the Starship at 640×456 its picture
+  copy the game's code reads, and it checks the way back: on Starship Mario at 640×456 its picture
   is the default's but for what moves between two runs. `SB4_COPIES=gpu` never writes one. A
   frame cut short this way does not count as a picture: dumps, scripted presses and traces go
   by display copies (`Frame::picture`).
@@ -3699,7 +3699,7 @@ render thread's time a frame.
   speed counts the pictures the screen is given, the generated ones too: the rate, the average,
   the lows, the frame time and the graph (a generated picture is half the time between two drawn
   ones, so the frame time reads 8.3 ms for 60 drawn, not 16.7). *Drawn* is the renderer's own
-  pictures, those between game frames from Starship's interpolation counted (each is shown).
+  pictures, those between game frames from Faceship's interpolation counted (each is shown).
   Which pictures were generated comes from what the swapchain says it has shown since the last:
   FSR's swapchain gives a running count of the pictures it has handed on, generated ones with the
   game's (`FsrChain::shown`; the count the log at the end gives), read after each present; where
@@ -3927,7 +3927,7 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   - **The second player's buttons** in the game's text: the messages that tell that player
     what to press use the first player's pictures of A, B and the remote (the shake). Seven
     do: the pause menu's five pages on Co-Star Mode (`Layout_P2Manual`), the guide shown as
-    the second player joins (`SupportPlayGuidance_Text`) and the Starship Luma's word on what a
+    the second player joins (`SupportPlayGuidance_Text`) and Starship Mario's Luma's word on what a
     friend can do (`Tico061`). While there is a second player they are handed to the game
     (as the rewritten messages are, see *The game's text* under *Button prompts*) with three
     other pictures in those places, and in the words for that player's kind of controller.
@@ -4046,7 +4046,7 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   None of this has been tried with a device in hand yet. `--headless`, scripted runs and `--mute` play
   nothing; `--dump-audio` writes a WAV.
 - **The device is kept awake** (`Awake`, 16 Dec): its player missed the first half second of the
-  sound as the Starship loads. The sound the game makes is whole there, and its player listens
+  sound as Starship Mario loads. The sound the game makes is whole there, and its player listens
   through monitors on DisplayPort and HDMI and over S/PDIF, which commonly mute on a stream of
   nothing but zeros (a load is silent) and take about half a second to come back. A silence is now
   given a hiss of a step or two of a 16-bit sample, some 90 dB below full. Not heard to help yet:
@@ -4075,8 +4075,8 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   over about 100 ms, and the DSP ramps each voice from one of its frames to the next, so
   nothing clicks; at 100 % the hook changes nothing.
 
-Checked with `--dump-audio` on a trip from the title screen through the file select and the
-Starship into the first galaxy: every sound's number was in the section its call came from
+Checked with `--dump-audio` on a trip from the title screen through the file select and
+Starship Mario into the first galaxy: every sound's number was in the section its call came from
 (effects 0, sequences 1, streams 2); at full volumes the dump is the unchanged game's sample for
 sample (over the title screen, where two runs can be lined up; later the effects fall on
 different samples of the music from run to run, with or without the hook); with the music at 0
@@ -4120,7 +4120,7 @@ the thread that stood in for the device was not run for that long (those runs al
 log, which may have held it up). To see what that does to a
 sound, a stand-in device (a debugging tap, not kept: the real feeder on a thread woken every 10 ms,
 a 20 ms buffer, what it hands over written to a WAV) was kept from running for 400 ms every 6 s
-from the eighth, along the title, file select and Starship route, path tracing on, 100 s, three
+from the eighth, along the title, file select and Starship Mario route, path tracing on, 100 s, three
 runs each. Before: 6.3, 6.6 and 6.3 s of the game's sound thrown away, and at all 44 stalls that
 could be matched against the DSP's own dump the device came back at the content 0.39 s on (all of
 what was made while it was away but the newest 40 ms was gone). After: nothing thrown away (20,000
@@ -4392,7 +4392,7 @@ left shows that, an action with nothing bound a question mark.
   keyboard and an Xbox pad in English, a Switch pad in French and an Xbox pad in Spanish; the
   off-screen pointer notice with the mouse; Rock Mario's notice with an Xbox pad, the
   keyboard, VR and `wii` in English, a Switch pad in French and a PlayStation pad in Spanish.
-  The rest (the Starship's three Lumas, which a save this early does not have yet, the
+  The rest (Starship Mario's three Lumas, which a save this early does not have yet, the
   castle's Toad in the opening, the second player's page) only in the message dump.
 - **In the launcher and the F2 menu**: the hints at the foot (`page::button_hints`) show A and
   B, Cross and Circle, or Enter and Esc. Those are what work the port's menus, whatever the
@@ -4513,12 +4513,12 @@ usual.
   facing the bow, where the seat first was, the screen hid the deck with its chimney and tree,
   Lubba stood over the seat and the wheel was at the player's back; a seat above the stern,
   looking over the whole deck as the game's camera does, the player turned down in the headset
-  (they liked the worlds' seats). The Starship's new seat was judged on the headset-free preview.
+  (they liked the worlds' seats). Starship Mario's new seat was judged on the headset-free preview.
   The room's stream starts from zeroed XF memory, so `sb4_j3d::feed::Picture::begin` loads the
   identity texture and post-transform matrices (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's
   `GXInit` would. On a world map the scenery all round is `WorldMapNNSky`: the world's suns, planets
   and galaxies as the game sets them round Starship Mario while the ship is in that world, made to
-  be looked at in every direction from the middle (the Starship theme uses World 1's). The map
+  be looked at in every direction from the middle (the Starship Mario theme uses World 1's). The map
   screen's own backdrop (`WorldMapNNModel` under the stars of `VR_GrandGalaxy`) is the same scenery
   built as a stage set for the map's camera, far off and facing one way: from a seat among the
   routes its textures are stretched into streaks, its sheets of cloud and bands of stars end in
@@ -4538,9 +4538,9 @@ usual.
   opened gate is gone from the map (its `Open.bck` ends with nothing). Placed waiting
   (`Standby.bck`), World S's first gate filled the view below the seat. Gates by the player's own
   save would need the room to read the save, and then the galaxies and routes too.
-  The streaks overhead in World 1's sky (the Starship theme's too, which is that sky) and round
+  The streaks overhead in World 1's sky (the Starship Mario theme's too, which is that sky) and round
   World 6's black hole are the skies as the game has them, a texture projected through the dome
-  (texture matrix mode 8): the game's first-person view on the Starship shows the same when it
+  (texture matrix mode 8): the game's first-person view on Starship Mario shows the same when it
   looks up. World 2's pale beams are its sun's rays and World S's flat green its sky's own colour.
   A review of frames from a video of the theater named a straight horizontal cut across the top
   of a night sky on the game's screen, darker above it; it is not in the room previews, and in a

@@ -1,7 +1,7 @@
 //! Development aids for reaching places in the game: `--stage <name>[:<scenario>]` takes the game straight into a galaxy,
 //! the way its world map does; `--place` puts Mario somewhere in the level and `--trace-mario` prints where he is.
 //!
-//! Once the Starship's scene is running (and some frames after it, so Mario stands at the front), the main loop's
+//! Once Starship Mario's scene is running (and some frames after it, so Mario stands at the front), the main loop's
 //! frame hook asks for the galaxy as the world map's choice does (`GameSequenceFunction::requestChangeScenarioSelect`:
 //! the game scene of that stage loads with the scenario select open) and then answers the select as a click on the
 //! scenario's star does, so the level starts with its intro camera as if the player had picked it. Without these
@@ -15,7 +15,7 @@ use sb4_runtime::Cpu;
 unsafe extern "Rust" {
     /// `GameSystem::frameLoop(this)`: one frame of the main loop (input, update, draw).
     safe fn orig_fn_804b6a70(c: &mut Cpu);
-    /// `MR::isStageMarioFaceShip()`: the current stage is the Starship.
+    /// `MR::isStageMarioFaceShip()`: the current stage is Starship Mario.
     safe fn fn_80056a20(c: &mut Cpu);
     /// `MR::getSceneController()`.
     safe fn fn_80056540(c: &mut Cpu);
@@ -33,7 +33,7 @@ unsafe extern "Rust" {
     safe fn fn_8004f180(c: &mut Cpu);
     /// `GameSequenceFunction::requestChangeScenarioSelect(stageName)`: what the world map does when a galaxy is chosen.
     safe fn fn_804d68d0(c: &mut Cpu);
-    /// Which world the Starship is in, `(world)`, from 1; and the request for that world's map.
+    /// Which world Starship Mario is in, `(world)`, from 1; and the request for that world's map.
     safe fn fn_804d3f10(c: &mut Cpu);
     safe fn fn_804d6460(c: &mut Cpu);
 }
@@ -48,7 +48,7 @@ struct Request {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Waiting for Mario to be on the Starship.
+    /// Waiting for Mario to be on Starship Mario.
     WaitForShip,
     /// The galaxy is asked for; waiting for its scenario select.
     WaitForSelect,
@@ -66,7 +66,7 @@ struct State {
     step: Step,
     /// Main loop frames so far.
     frames: u64,
-    /// Frames the Starship's scene has been running.
+    /// Frames Starship Mario's scene has been running.
     on_ship: u64,
     /// Frames since the galaxy was asked for.
     since_request: u64,
@@ -94,7 +94,7 @@ const LAYOUT_CHOSEN: u32 = 0x34;
 const NERVE_WAIT_SELECT: u32 = (-7020i32) as u32;
 const NERVE_DECIDE: u32 = (-7012i32) as u32;
 
-/// Frames on the Starship before the galaxy is asked for (Mario has stood up from the ship's fly-by by then).
+/// Frames on Starship Mario before the galaxy is asked for (Mario has stood up from the ship's fly-by by then).
 const SHIP_SETTLE_FRAMES: u64 = 240;
 
 /// `--stage`: the galaxy's name (a folder of the game's `StageData`) and scenario, from the main loop frame `not_before` on.
@@ -206,7 +206,7 @@ fn place_and_trace(c: &mut Cpu, state: &mut State, shown: u64) {
     }
 }
 
-/// The walk to the galaxy: wait for the Starship, ask for the galaxy, then answer its scenario select.
+/// The walk to the galaxy: wait for Starship Mario, ask for the galaxy, then answer its scenario select.
 fn request_step(c: &mut Cpu, state: &mut State) {
     let Some(request) = state.request.as_ref() else { return };
     let (stage, scenario, not_before) = (request.stage.clone(), request.scenario, request.not_before);

@@ -2,7 +2,7 @@
 //!
 //! Built with a release's source inside it (`SB4_SETUP_SOURCE` when it is compiled: see
 //! `build.rs`), `sb4` is that release's setup program, and started with nothing (a double-click)
-//! it runs this. Every question comes first, so that nobody has to wait by it: where Starship goes,
+//! it runs this. Every question comes first, so that nobody has to wait by it: where Faceship goes,
 //! which copy of the game (a disc image or an extracted folder, found by itself beside the program
 //! or in the usual folders), the Wii's common key for an encrypted image (checked against the
 //! disc), what building needs that is missing (Rust; on Windows Microsoft's C++ build tools; on
@@ -35,7 +35,7 @@ pub fn is_setup_program() -> bool {
     SOURCE.is_some()
 }
 
-/// The file in Starship's folder that lists the source files setup wrote, so that the next one
+/// The file in Faceship's folder that lists the source files setup wrote, so that the next one
 /// removes those a newer release no longer has, and nothing else.
 const MANIFEST: &str = ".setup-files";
 
@@ -52,7 +52,7 @@ pub(crate) const RUST_GB: f64 = 1.5;
 #[cfg(any(windows, feature = "gui"))]
 pub(crate) const MICROSOFT_LICENCE: &str = "https://visualstudio.microsoft.com/license-terms/";
 
-/// The oldest Rust that builds Starship: its dependencies need 1.95 (the HD pack builder's), and
+/// The oldest Rust that builds Faceship: its dependencies need 1.95 (the HD pack builder's), and
 /// its own code the 2024 edition's `let` chains.
 const OLDEST_RUST: (u32, u32) = (1, 95);
 
@@ -62,7 +62,7 @@ const WIDTH: usize = 96;
 /// Files a file manager leaves in folders, which do not make a folder kept.
 const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
-/// What setup's window keeps of what setup printed, in Starship's folder.
+/// What setup's window keeps of what setup printed, in Faceship's folder.
 pub(crate) const LOG: &str = "setup-log.txt";
 
 /// A person typing at this program, or nobody: then every question takes its default, and
@@ -161,10 +161,10 @@ pub(crate) enum Install {
 /// Everything, as the module says. `alone` is a start with no arguments (a double-click).
 pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     let ask = Ask { can: build::on_a_terminal(), agreed: args.flags.contains_key("yes") };
-    println!("Starship {} setup", env!("CARGO_PKG_VERSION"));
+    println!("Faceship {} setup", env!("CARGO_PKG_VERSION"));
     println!();
     say(
-        "This builds Starship on this PC from your own copy of the game: nothing of the game is downloaded, and \
+        "This builds Faceship on this PC from your own copy of the game: nothing of the game is downloaded, and \
          everything stays in one folder. Rust, the build's libraries and any optional parts you choose come from the \
          internet. The questions come first; then it works on its own, for about 15 minutes the first time (longer if \
          Rust or the build tools are installed first, and about 50 minutes more for the HD texture pack).",
@@ -173,7 +173,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         say("Nobody can answer questions here, so every question takes its default, and nothing is installed.");
     }
 
-    heading("Where Starship goes");
+    heading("Where Faceship goes");
     let (root, unpack, remember) = place(args, &ask)?;
     println!("Folder: {}", root.display());
 
@@ -212,7 +212,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
             .collect();
         println!("Built as they come: {}.", parts.join("; "));
     }
-    let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Starship on the desktop and in the Start menu?", true);
+    let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Faceship on the desktop and in the Start menu?", true);
 
     // Room for all of it, before any of it starts.
     let mut need = build::needed_gb(&root, &wanted);
@@ -244,7 +244,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     check_rust()?;
 
     if unpack {
-        heading("Starship's source");
+        heading("Faceship's source");
         unpack_source(&root)?;
         if remember {
             remember_folder(&root);
@@ -266,15 +266,15 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     heading("Done");
     let launcher = launcher_path(&root);
     let later = if cfg!(windows) && shortcuts {
-        "the Starship shortcut on the desktop or in the Start menu, or "
+        "the Faceship shortcut on the desktop or in the Start menu, or "
     } else if cfg!(target_os = "linux") && !args.flags.contains_key("no-desktop") {
-        "Starship Launcher in the desktop's app menu, or "
+        "Faceship Launcher in the desktop's app menu, or "
     } else {
         ""
     };
     println!("To play later, start {later}{}", launcher.display());
     say(
-        "To update Starship, run a newer setup program and choose this folder: it keeps your game's files, your choices \
+        "To update Faceship, run a newer setup program and choose this folder: it keeps your game's files, your choices \
          and the HD pack. To add or leave out an optional part, run this one again and change them.",
     );
     if let Some(missing) = missing_to_play(&root) {
@@ -292,7 +292,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 /// the game in one).
 pub(crate) fn launcher_path(root: &Path) -> PathBuf {
     let release = root.join("target").join("release");
-    let app = release.join("Starship.app");
+    let app = release.join("Faceship.app");
     if cfg!(target_os = "macos") && app.is_dir() {
         return app;
     }
@@ -310,10 +310,10 @@ pub fn pause() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Where Starship goes
+// Where Faceship goes
 // ---------------------------------------------------------------------------------------------
 
-/// The folder Starship goes in, whether this program's source is to be unpacked there, and
+/// The folder Faceship goes in, whether this program's source is to be unpacked there, and
 /// whether the folder was chosen here (and so is remembered for the next setup).
 fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     if SOURCE.is_none() {
@@ -328,7 +328,7 @@ fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
         Some(dir) => (absolute(Path::new(dir)), false),
         None => {
             let suggested = suggested_folder();
-            let typed = ask.line(&format!("Starship goes in {}.\nPress Enter for that, or type (or drag in) another folder:", suggested.display()));
+            let typed = ask.line(&format!("Faceship goes in {}.\nPress Enter for that, or type (or drag in) another folder:", suggested.display()));
             match typed {
                 Some(typed) if !typed.is_empty() => (absolute(Path::new(&unquote(&typed))), true),
                 _ => (suggested, ask.can),
@@ -337,24 +337,30 @@ fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     };
     let (root, unpack) = resolve_folder(&chosen)?;
     if !unpack {
-        println!("That is a git checkout of Starship: its own source is built, and nothing is unpacked into it.");
+        println!("That is a git checkout of Faceship: its own source is built, and nothing is unpacked into it.");
         return Ok((root, false, false));
     }
     Ok((root, true, remember))
 }
 
-/// Where Starship goes unless the player says otherwise: beside this program when it is in a
-/// Starship folder already, else where the last setup put it, else Starship in the home folder.
+/// What Faceship was called until version 1.0.0: its folder and its shortcuts had this name.
+const OLD_NAME: &str = "Starship";
+
+/// Where Faceship goes unless the player says otherwise: beside this program when it is in a
+/// Faceship folder already, else where the last setup put it, else where one is in the home folder
+/// under its old name, else Faceship in the home folder.
 pub(crate) fn suggested_folder() -> PathBuf {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     here.filter(|dir| is_install(dir))
         .or_else(|| remembered_folder().filter(|dir| is_install(dir)))
-        .unwrap_or_else(|| home().join("Starship"))
+        .or_else(|| Some(home().join(OLD_NAME)).filter(|dir| is_install(dir)))
+        .unwrap_or_else(|| home().join("Faceship"))
 }
 
-/// The folder Starship really goes in for a chosen one, and whether the source is unpacked there
-/// (not into a git checkout of Starship, which is built as it is). A folder with other things in
-/// it gets Starship in a folder of its own.
+/// The folder Faceship really goes in for a chosen one, and whether the source is unpacked there
+/// (not into a git checkout of Faceship, which is built as it is). A folder with other things in
+/// it gets Faceship in a folder of its own (the one already there, if it is there under its old
+/// name).
 pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
     let mut root = chosen.to_path_buf();
     if root.join(".git").exists() && is_checkout(&root) {
@@ -371,18 +377,19 @@ pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
             }))
     };
     if full(&root) {
-        root = root.join("Starship");
+        let old = root.join(OLD_NAME);
+        root = if is_install(&old) { old } else { root.join("Faceship") };
         if full(&root) {
             return Err(format!("{} has other things in it: choose another folder", root.display()));
         }
     }
     if root.is_file() {
-        return Err(format!("{} is a file, not a folder: choose a folder for Starship", root.display()));
+        return Err(format!("{} is a file, not a folder: choose a folder for Faceship", root.display()));
     }
     Ok((root, true))
 }
 
-/// A folder Starship was put in before, by setup (even an unpacking that was stopped) or as a
+/// A folder Faceship was put in before, by setup (even an unpacking that was stopped) or as a
 /// checkout.
 pub(crate) fn is_install(dir: &Path) -> bool {
     is_checkout(dir) || dir.join(MANIFEST).is_file()
@@ -393,7 +400,7 @@ fn home() -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The file where setup keeps the folder it put Starship in, beside the settings.
+/// The file where setup keeps the folder it put Faceship in, beside the settings.
 fn remembered_file() -> Option<PathBuf> {
     let dir = if cfg!(windows) {
         PathBuf::from(std::env::var_os("APPDATA")?)
@@ -590,7 +597,7 @@ fn key_opens(image: &Path, key: &[u8; 16]) -> bool {
 }
 
 /// What to do about an encrypted image with no key.
-const NO_KEY: &str = "this disc image is encrypted and needs the Wii's common key, which Starship does not include. Put the key file \
+const NO_KEY: &str = "this disc image is encrypted and needs the Wii's common key, which Faceship does not include. Put the key file \
     beside the image (with \"key\" in its name) and run setup again, or give it as --common-key <file>. Or make an RVZ \
     image of the game with Dolphin (right-click it, Convert File): an RVZ image needs no key";
 
@@ -652,7 +659,7 @@ fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> 
         return Ok(Some(load_key_file(&path)?));
     }
     say(
-        "This disc image keeps the game encrypted, so reading it needs the Wii's common key, which Starship does not \
+        "This disc image keeps the game encrypted, so reading it needs the Wii's common key, which Faceship does not \
          include. (An RVZ or WIA image made with Dolphin needs no key.)",
     );
     loop {
@@ -934,7 +941,7 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
             println!("Rust: found.");
             return Ok(None);
         };
-        println!("Rust {}.{} is here, and Starship needs {major}.{minor} or newer.", version.0, version.1);
+        println!("Rust {}.{} is here, and Faceship needs {major}.{minor} or newer.", version.0, version.1);
         let Some(rustup) = rust_program("rustup") else {
             return Err(format!(
                 "this Rust is too old and did not come with rustup: remove it (your system's Rust package), then run setup again to install Rust {major}.{minor} or newer through rustup"
@@ -947,7 +954,7 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
         return Ok(Some(Install::RustUpdate { rustup }));
     }
     say(
-        "Rust, the language Starship is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
+        "Rust, the language Faceship is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
          it puts Rust in your user folder (about 1 GB) and adds it to your PATH.",
     );
     if !ask.install("Install Rust now?") {
@@ -965,7 +972,7 @@ fn install_rust() -> AnyResult<()> {
     let file = format!("rustup-init{}", std::env::consts::EXE_SUFFIX);
     let url = format!("https://static.rust-lang.org/rustup/dist/{target}/{file}");
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("starship-setup-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("faceship-setup-{}-{nanos}", std::process::id()));
     #[allow(unused_mut)] // the folder is set to this user only where there are such modes
     let mut folder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -1014,7 +1021,7 @@ fn check_rust() -> AnyResult<()> {
     if let Some(version) = installed_rust()
         && version < OLDEST_RUST
     {
-        return Err(format!("Rust {}.{} is here, and Starship needs {major}.{minor} or newer: run `rustup update stable`, then run setup again", version.0, version.1).into());
+        return Err(format!("Rust {}.{} is here, and Faceship needs {major}.{minor} or newer: run `rustup update stable`, then run setup again", version.0, version.1).into());
     }
     Ok(())
 }
@@ -1157,7 +1164,7 @@ fn plan_mac(ask: &Ask) -> AnyResult<Vec<Install>> {
         return Ok(Vec::new());
     }
     let names = missing.join(" ");
-    if !ask.install(&format!("Starship needs Homebrew's {}. Install them now (brew install {names})?", missing.join(", "))) {
+    if !ask.install(&format!("Faceship needs Homebrew's {}. Install them now (brew install {names})?", missing.join(", "))) {
         return Err(format!("run `brew install {names}` in Terminal, then run setup again").into());
     }
     Ok(vec![Install::Brew { brew, names: missing }])
@@ -1216,7 +1223,7 @@ fn inside(rel: &Path) -> bool {
 }
 
 /// Whether a folder on the way from `root` to `path` is a link (a symlink or a junction), which a
-/// removal would follow out of Starship's folder.
+/// removal would follow out of Faceship's folder.
 fn through_link(root: &Path, path: &Path) -> bool {
     path.ancestors().skip(1).take_while(|dir| *dir != root).any(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()))
         || std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
@@ -1315,7 +1322,7 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
 // At the end
 // ---------------------------------------------------------------------------------------------
 
-/// Starship's launcher on the desktop and in the Start menu, as shortcuts made by Windows' own
+/// Faceship's launcher on the desktop and in the Start menu, as shortcuts made by Windows' own
 /// scripting (the paths go in as variables, so that no name needs quoting).
 #[cfg(windows)]
 fn add_shortcuts(root: &Path) {
@@ -1323,20 +1330,23 @@ fn add_shortcuts(root: &Path) {
     if !launcher.is_file() {
         return;
     }
-    // A shortcut named Starship that starts another copy (one put there by hand, say) is left as
-    // it is.
+    // A shortcut named Faceship that starts another copy (one put there by hand, say) is left as
+    // it is. One with the old name that starts this copy gives way to the new one.
     let script = "$shell = New-Object -ComObject WScript.Shell; \
         foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
-        $path = Join-Path $dir 'Starship.lnk'; \
+        $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
+        if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old } \
+        $path = Join-Path $dir 'Faceship.lnk'; \
         if ((Test-Path -LiteralPath $path) -and ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER)) { Write-Output \"kept $path\"; continue } \
         $link = $shell.CreateShortcut($path); \
         $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
-        $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Starship Launcher'; $link.Save(); \
+        $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Faceship Launcher'; $link.Save(); \
         Write-Output \"made $path\" }";
     let output = command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("SB4_LAUNCHER", &launcher)
         .env("SB4_ROOT", root)
+        .env("SB4_OLD_NAME", OLD_NAME)
         .stdin(Stdio::null())
         .output();
     match output {
@@ -1345,7 +1355,7 @@ fn add_shortcuts(root: &Path) {
                 if let Some(path) = line.strip_prefix("made ") {
                     println!("Shortcut: {path}");
                 } else if let Some(path) = line.strip_prefix("kept ") {
-                    println!("note: {path} starts another copy of Starship, so it was left as it is");
+                    println!("note: {path} starts another copy of Faceship, so it was left as it is");
                 }
             }
         }

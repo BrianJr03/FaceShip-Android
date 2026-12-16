@@ -3,8 +3,8 @@
 //!
 //! The models are read from the player's copy of the game (its `files` folder) and placed as
 //! the game places them: a world's scenery all round, its map's routes, and its galaxies'
-//! miniatures on the map's points, from the map's own tables, every galaxy shown open; or the
-//! Starship with its parts, seen from its deck. Each model is lit with the game's own light set
+//! miniatures on the map's points, from the map's own tables, every galaxy shown open; or 
+//! Starship Mario with its parts, seen from its deck. Each model is lit with the game's own light set
 //! for its kind, from the stage's light data. Each eye's picture is written as GX commands into
 //! a graphics command stream of the room's own, with guest memory of its own holding the model
 //! files, so the room is drawn exactly as the game draws (and with the HD texture pack's copies
@@ -738,7 +738,7 @@ fn read_world(reader: &mut Reader, pieces: &mut Vec<Piece>, world: u8) -> Result
         }
     }
 
-    // The Starship's marker where the world's route starts.
+    // Starship Mario's marker where the world's route starts.
     if let Some(start) = points.get(&0) {
         let at = [start.at[0], start.at[1] + MINIATURE_LIFT, start.at[2]];
         place(reader, pieces, "MiniPlayerRocket", Anims { joints: Some("Wait"), colors: Some(""), ..Anims::DEFAULT }, at, LightKind::Player);
@@ -1249,7 +1249,7 @@ mod tests {
                     if az < 0.0 { left += 1 } else { right += 1 }
                 }
             }
-            // Some to both sides (the first world's seat has the Starship's marker alone to its
+            // Some to both sides (the first world's seat has Starship Mario's marker alone to its
             // left, large).
             assert!(left >= 1 && right >= 1 && left + right >= 4, "{}: {left} galaxies in view to the left of the screen and {right} to the right", theme.label());
         }
@@ -1420,7 +1420,7 @@ mod tests {
         Placed { scene, bases, normals }
     }
 
-    /// The pieces of a world map, or of the Starship (world 0), as read from the game's files.
+    /// The pieces of a world map, or of Starship Mario (world 0), as read from the game's files.
     fn pieces_of(files: &Path, world: u8) -> (Reader, Vec<Piece>) {
         let mut reader = Reader { objects: files.join("ObjectData"), loaded: Vec::new(), keys: Vec::new() };
         let mut pieces = Vec::new();

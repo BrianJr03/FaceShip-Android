@@ -43,11 +43,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           export SB4_SETUP_SOURCE="$RUNNER_TEMP/source.zip"
-          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Starship"
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Faceship"
           cargo build --release --locked -p sb4 --features gui
           strip target/release/sb4
           mkdir -p out
-          cp target/release/sb4 "out/Starship-Setup-$TAG-macos-arm64"
+          cp target/release/sb4 "out/Faceship-Setup-$TAG-macos-arm64"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -72,7 +72,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          FILE="Starship-Setup-$TAG-macos-arm64"
+          FILE="Faceship-Setup-$TAG-macos-arm64"
           chmod +x "$FILE"
           # The release's checksums, with this file's line replaced. A release without the file
           # starts one; any other failure to fetch it stops here, so that nothing is lost.

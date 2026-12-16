@@ -1085,7 +1085,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_launcher_in_an_app_bundle_looks_from_the_folder_that_holds_the_bundle() {
-        let bundle = std::path::Path::new("/code/target/release/Starship.app");
+        let bundle = std::path::Path::new("/code/target/release/Faceship.app");
         assert_eq!(program_dir(&bundle.join("Contents/MacOS/sb4-launcher")), Some(PathBuf::from("/code/target/release")));
         assert_eq!(program_dir(std::path::Path::new("/code/target/release/sb4-launcher")), Some(PathBuf::from("/code/target/release")));
         // The game it starts is the one in the bundle, whose folder is the launcher's own.

@@ -3,7 +3,7 @@ name = "sb4-launcher"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "Starship launcher for SB4 Recomp: settings, input remapping, game files and music"
+description = "Faceship launcher for SB4 Recomp: settings, input remapping, game files and music"
 
 [lib]
 name = "sb4_launcher"

@@ -1,12 +1,12 @@
-# Starship Launcher
+# Faceship Launcher
 
-The launcher for **Starship**, the PC recompilation of SB4E01. It picks the game files, edits
+The launcher for **Faceship**, the PC recompilation of SB4E01. It picks the game files, edits
 every setting the runtime reads, rebinds controls, plays the game's music, and starts the game.
 It writes `%APPDATA%\sb4-recomp\settings.toml`, on macOS
 `~/Library/Application Support/sb4-recomp/settings.toml` (the schema is the `sb4-settings` crate
 in `crates/settings`).
 
-On macOS it is usually started as `Starship.app`, which `sb4 build` makes with the game beside
+On macOS it is usually started as `Faceship.app`, which `sb4 build` makes with the game beside
 it. Run from the app, the game's saves are in `~/Library/Application Support/sb4-recomp/nand`
 (not in the app), and the Game Files screen uses that folder. An app inside the checkout finds
 the checkout, and an update makes the app again (an update whose app cannot be made fails, and
@@ -106,7 +106,7 @@ launcher starts, decoded in memory, and never copied or cached.
 | Arrows and music notes | The message font's own characters |
 | Key hints | The game's button picture font (`PictureFont.brfnt` in the same archive). For an Xbox pad, a PlayStation pad, the keyboard or VR hand controllers they are built in code on that font's own buttons, lettered with the message font (`crates/look/src/prompts.rs`): the one thing drawn rather than read, by decision, and still not stored anywhere |
 | Title logo | The title layout (`LayoutData/TitleLogo.arc`): each picture placed where the layout file puts it |
-| Ship beside "Starship Launcher", window and taskbar icon | The game's picture of the player's ship from its credits (`ObjectData/StaffRollDecorateFaceShip.arc`); without it the icon is the squarest solid picture of the title logo, and the title strip shows the name alone |
+| Ship beside "Faceship Launcher", window and taskbar icon | The game's picture of the player's ship from its credits (`ObjectData/StaffRollDecorateFaceShip.arc`); without it the icon is the squarest solid picture of the title logo, and the title strip shows the name alone |
 | Main backdrop | The world map skies of Worlds 1 to 6 and World S (`LayoutData/ResultMapBG.arc`), enlarged smoothly with a slow pan of its own (it does not follow the pointer); every 10 s another one, picked at random, fades in |
 | Star field and glow over the skies | The title-screen sky model (`ObjectData/BeyondTitleSky.arc`) |
 | Panels, dialogs, open drop-down lists, the stick rings | The system window (`LayoutData/SysInfoWindow.arc`, `MySysInfoWindow.tpl`): its white ring round a teal inside, over the same shape as a shadow. A panel has a white sheet across the middle, as the game's "Select an icon" window does; a dialog is the window all teal; an open drop-down list is a white sheet in a teal ring |

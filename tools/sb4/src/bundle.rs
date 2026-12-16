@@ -1,9 +1,9 @@
-//! The macOS app: `target/release/Starship.app`, one double-clickable folder with the launcher,
+//! The macOS app: `target/release/Faceship.app`, one double-clickable folder with the launcher,
 //! the game and the libraries they load (the Vulkan loader, MoltenVK and SDL), so that it runs
 //! on a Mac without Homebrew. `sb4 build` makes it last, `sb4 app` alone.
 //!
 //! ```text
-//! Starship.app/Contents/Info.plist
+//! Faceship.app/Contents/Info.plist
 //!                       MacOS/sb4-launcher      what a double-click starts
 //!                       MacOS/sb4-game          what the launcher's Play starts
 //!                       Frameworks/libvulkan.1.dylib, libMoltenVK.dylib, MoltenVK_icd.json,
@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The folder's name, under `target/release`.
-pub const APP_NAME: &str = "Starship.app";
+pub const APP_NAME: &str = "Faceship.app";
 
 /// What the system knows the app by. It follows the project's address on GitHub, the usual
 /// choice of a project with no domain of its own; it must not change, because the system keeps
 /// the app's permissions and its place in the Dock under it.
-const IDENTIFIER: &str = "io.github.tangerineturtle1.starship";
+const IDENTIFIER: &str = "io.github.tangerineturtle1.faceship";
 
 /// The oldest macOS the programs are made for: the Rust programs ask for 11, MoltenVK for 12.
 /// The app asks for more when a library it carries does.
@@ -89,12 +89,12 @@ fn minimum_macos(path: &Path) -> Option<(u32, u32)> {
 fn info_plist(version: &str, minimum: (u32, u32)) -> String {
     let entries = [
         ("CFBundleDevelopmentRegion", "<string>en</string>".to_string()),
-        ("CFBundleDisplayName", "<string>Starship</string>".to_string()),
+        ("CFBundleDisplayName", "<string>Faceship</string>".to_string()),
         ("CFBundleExecutable", "<string>sb4-launcher</string>".to_string()),
         ("CFBundleIconFile", "<string>AppIcon</string>".to_string()),
         ("CFBundleIdentifier", format!("<string>{IDENTIFIER}</string>")),
         ("CFBundleInfoDictionaryVersion", "<string>6.0</string>".to_string()),
-        ("CFBundleName", "<string>Starship</string>".to_string()),
+        ("CFBundleName", "<string>Faceship</string>".to_string()),
         ("CFBundlePackageType", "<string>APPL</string>".to_string()),
         ("CFBundleShortVersionString", format!("<string>{version}</string>")),
         ("CFBundleVersion", format!("<string>{version}</string>")),
@@ -167,7 +167,7 @@ fn run(what: &str, command: &mut Command) -> Result<(), String> {
     Err(format!("{what} failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()))
 }
 
-/// `sb4 app`: makes `target/release/Starship.app` from the launcher and the game as built, the
+/// `sb4 app`: makes `target/release/Faceship.app` from the launcher and the game as built, the
 /// libraries Homebrew has, and the icon from the player's game files in `game_folder`.
 pub fn make(root: &Path, game_folder: &Path) -> Result<(), String> {
     let launcher = root.join("target").join("release").join("sb4-launcher");
@@ -295,7 +295,7 @@ mod tests {
             moltenvk: file("moltenvk", macho(0x32, &[1, 12 << 16, 12 << 16, 0])),
             sdl: Some(file("sdl", b"sdl".to_vec())),
         };
-        let stage = dir.join("Starship.app");
+        let stage = dir.join("Faceship.app");
         assemble(&stage, &parts).unwrap();
         for path in ["MacOS/sb4-launcher", "MacOS/sb4-game", "Frameworks/libvulkan.1.dylib", "Frameworks/libMoltenVK.dylib", "Frameworks/libSDL3.dylib", "Frameworks/MoltenVK_icd.json", "Info.plist"] {
             assert!(stage.join("Contents").join(path).is_file(), "{path}");

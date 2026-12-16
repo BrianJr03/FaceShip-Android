@@ -502,7 +502,7 @@ pub fn pretend(updates: &mut Updates, name: &str) -> bool {
         "norelease" => checked(Found::NoRelease),
         "available" => checked(Found::Release {
             release,
-            notes: ["Better water in the first galaxy", "", "- Fewer pops in the music", "- The Starship's menu remembers where you were", "- Several fixes to saving"].map(String::from).to_vec(),
+            notes: ["Better water in the first galaxy", "", "- Fewer pops in the music", "- The launcher's menu remembers where you were", "- Several fixes to saving"].map(String::from).to_vec(),
         }),
         "changes" => checked(Found::Change {
             commit: "e".repeat(40),

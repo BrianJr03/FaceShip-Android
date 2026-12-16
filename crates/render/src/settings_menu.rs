@@ -44,7 +44,7 @@ pub const PAGE_HEIGHT: f32 = 720.0;
 /// How much the game behind is darkened: as the launcher darkens its window behind a message.
 const DIM: f32 = 0.6;
 /// What stands in for the logo if the game's could not be read, as in the launcher.
-const NAME: &str = "Starship";
+const NAME: &str = "Faceship";
 /// A stick or trigger pushed this far from within [`AXIS_REST`] is taken as a binding: the
 /// launcher's own thresholds.
 const AXIS_BIND: f32 = 0.6;

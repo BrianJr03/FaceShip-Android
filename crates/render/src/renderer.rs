@@ -928,7 +928,7 @@ fn shadow_darkening(state: &RenderState) -> bool {
 /// Whether a draw darkens what is seen by a copy of the framebuffer's alpha (see [`Shading::Copy`]):
 /// its colour blended by its alpha, which it takes from the copy, over all of it (tested against
 /// depth not at all, or always passing), with no depth written. The other way the game lays its
-/// shadows: on the Starship's deck, a copy of what its volumes left in alpha is taken, and drawn
+/// shadows: on Starship Mario's deck, a copy of what its volumes left in alpha is taken, and drawn
 /// over the picture as this. ([`cuts_by_alpha`] is drawn the same, but writes depth.)
 fn darkens_by_copy(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
@@ -6014,7 +6014,7 @@ impl Renderer {
     }
 
     /// Frame generation is at work: a picture is made between each two the game draws
-    /// (Starship's own interpolation stays off then).
+    /// (Faceship's own interpolation stays off then).
     pub fn generates_frames(&self) -> bool {
         self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()))
     }
@@ -8373,7 +8373,7 @@ mod tests {
 
     #[test]
     fn a_darkening_by_a_copy_of_the_alpha_volumes_left_is_their_shadow() {
-        // The Starship's deck with Yoshi ridden: the volumes of the deck's shadows (Lubba's among
+        // Starship Mario's deck with Yoshi ridden: the volumes of the deck's shadows (Lubba's among
         // them), words written to alpha, a copy of the alpha, the darkening by it, its alpha
         // multiplied by itself, a copy of a corner, then Yoshi's shadow (the volumes, then the
         // darkenings by the framebuffer's alpha, but only every so often).
