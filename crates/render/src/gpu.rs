@@ -754,7 +754,7 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     places
 }
 
-/// The app's `Frameworks` folder (`Starship.app/Contents/Frameworks`, beside the program's own
+/// The app's `Frameworks` folder (`Faceship.app/Contents/Frameworks`, beside the program's own
 /// `MacOS` folder), where the bundle keeps its Vulkan loader, MoltenVK and SDL.
 #[cfg(target_os = "macos")]
 fn frameworks_dir() -> Option<std::path::PathBuf> {

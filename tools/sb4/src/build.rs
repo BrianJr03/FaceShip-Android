@@ -254,7 +254,7 @@ pub fn explain_failure(output: &str) -> Option<&'static str> {
     } else if has(&["Access is denied", "os error 5)", "os error 32", "being used by another process"]) {
         Some("A program of this checkout is still running, so its file cannot be replaced: close the launcher and the game, then run `sb4 build` again")
     } else if has(&["LNK1104", "path too long", "os error 206", "filename or extension is too long"]) {
-        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Starship")
+        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Faceship")
     } else if has(&["link.exe` not found", "linker `link.exe`", "LNK1181"]) {
         Some("The C++ build tools are missing: install the Visual Studio Build Tools with its \"Desktop development with C++\" part, then run `sb4 build` again")
     } else if has(&["failed to download", "failed to get", "Could not resolve host", "unable to update registry", "spurious network error", "failed to fetch"]) {
@@ -467,7 +467,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     let longest = longest_path(root);
     if longest > 255 {
         return Err(format!(
-            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\Starship and run `sb4 build` there"
+            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\Faceship and run `sb4 build` there"
         )
         .into());
     }
@@ -590,7 +590,7 @@ pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
 /// The file name SDL 3 has beside the game on this system.
 pub const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
 
-/// Whether the build ends by making the app (`target/release/Starship.app`): on macOS it does.
+/// Whether the build ends by making the app (`target/release/Faceship.app`): on macOS it does.
 pub const APP_BUNDLE: bool = cfg!(target_os = "macos");
 
 /// The environment variable the launcher sets when it runs from the app, so that a build that
@@ -693,7 +693,7 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         lines.push(format!("  {:<18} {state}", "SDL 3"));
     }
     #[cfg(target_os = "macos")]
-    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/Starship.app" } else { "no: run `sb4 app`" }));
+    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/Faceship.app" } else { "no: run `sb4 app`" }));
     lines
 }
 
@@ -836,7 +836,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     // target/release as they were.
     #[cfg(target_os = "macos")]
     {
-        heading("The app (target/release/Starship.app)");
+        heading("The app (target/release/Faceship.app)");
         let t = Instant::now();
         if let Err(e) = crate::bundle::make(root, game) {
             // An update run from the app itself is told to fail here: it would restart from the
@@ -973,20 +973,20 @@ fn desktop(root: &Path, no_desktop: bool) {
     let entries = [
         desktop::Entry {
             id: "sb4-launcher",
-            name: "Starship Launcher",
+            name: "Faceship Launcher",
             comment: "Settings, game files and Play",
             program: &launcher,
             icon: &launcher_icon,
             listed: true,
         },
-        desktop::Entry { id: "sb4-game", name: "Starship", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
+        desktop::Entry { id: "sb4-game", name: "Faceship", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
     ];
     match desktop::install(&entries) {
         Ok(files) => {
             for file in files {
                 println!("wrote {}", file.display());
             }
-            println!("The launcher is in your desktop's app menu as Starship Launcher.");
+            println!("The launcher is in your desktop's app menu as Faceship Launcher.");
         }
         Err(e) => println!("note: {e}; start the launcher from target/release/sb4-launcher"),
     }
@@ -1194,7 +1194,7 @@ mod tests {
     #[test]
     fn a_checkout_in_a_deep_folder_gets_cargo_files_in_a_short_one() {
         let deep = PathBuf::from(format!("C:\\{}", "a-folder\\".repeat(14)));
-        let short = PathBuf::from("C:\\Starship");
+        let short = PathBuf::from("C:\\Faceship");
         assert_eq!(long_checkout(&deep), cfg!(windows));
         assert!(!long_checkout(&short));
         if cfg!(windows) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
@@ -1342,7 +1342,7 @@ mod tests {
         assert!(said.contains("no: run `sb4 app`"), "{said}");
         let app = crate::bundle::app_path(&root);
         std::fs::create_dir_all(&app).unwrap();
-        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/Starship.app"));
+        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/Faceship.app"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

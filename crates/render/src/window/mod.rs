@@ -1352,7 +1352,7 @@ impl App {
         };
         self.pace.back_pictures = if every { TRACED_BACK } else { 4.0 };
         // Pictures between the game's frames were left to frame generation: while it makes none
-        // (it failed, and says why) they are Starship's own again, and its again once it does (a
+        // (it failed, and says why) they are Faceship's own again, and its again once it does (a
         // swapchain made again). A minimised window, which has no swapchain, says nothing.
         if self.pace.left_to_generation
             && let Some(generating) = self.renderer.frames_generated_now()
@@ -2294,7 +2294,7 @@ fn finish_create(
     sb4_input::picture_shape(aspect as f32);
     let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
     // With frame generation the swapchain makes the pictures between the game's: not
-    // Starship's own interpolation too.
+    // Faceship's own interpolation too.
     let mut pace = pace;
     if renderer.generates_frames() {
         pace.left_to_generation = pace.interpolate;

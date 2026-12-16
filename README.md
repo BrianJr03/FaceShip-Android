@@ -1,4 +1,4 @@
-# Starship
+# Faceship
 
 A static recompilation, in Rust, of the USA release of a Wii game (game ID `SB4E01`), with a
 Vulkan renderer and its own launcher. Every PowerPC function in the game's executable is
@@ -88,9 +88,9 @@ git-ignored and stay on your machine.
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `Starship-Setup-v1.0.0-windows-x64.exe`
-- Linux, x86-64 (experimental): `Starship-Setup-v1.0.0-linux-x86_64`
-- macOS, Apple Silicon (experimental): `Starship-Setup-v1.0.0-macos-arm64`
+- Windows 10 and 11: `Faceship-Setup-<version>-windows-x64.exe`
+- Linux, x86-64 (experimental): `Faceship-Setup-<version>-linux-x86_64`
+- macOS, Apple Silicon (experimental): `Faceship-Setup-<version>-macos-arm64`
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -98,15 +98,15 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x Starship-Setup-v1.0.0-linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x Faceship-Setup-*-linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
 - **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
-  `xattr -d com.apple.quarantine Starship-Setup-v1.0.0-macos-arm64`, then
-  `chmod +x Starship-Setup-v1.0.0-macos-arm64` and `./Starship-Setup-v1.0.0-macos-arm64`.
+  `xattr -d com.apple.quarantine Faceship-Setup-*-macos-arm64`, then
+  `chmod +x Faceship-Setup-*-macos-arm64` and `./Faceship-Setup-*-macos-arm64`.
 
 A small window opens, with everything on one page: your game (found by itself, or chosen with
 a button or dropped on the window), the Wii's common key if your image is encrypted, where
-Starship goes (a `Starship` folder in your home folder, unless you choose another), the optional
+Faceship goes (a `Faceship` folder in your home folder, unless you choose another), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
 showing how far it has got:
@@ -115,12 +115,12 @@ showing how far it has got:
    against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
    (through winget, about 5 GB); on Linux, the system's packages (the desktop asks for your
    password); on macOS, Homebrew's packages.
-2. It unpacks Starship's source, which it carries, into its folder.
+2. It unpacks Faceship's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there.
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
 5. It adds the shortcuts. Then Play starts the launcher.
 
-What it printed is kept in `setup-log.txt` in Starship's folder.
+What it printed is kept in `setup-log.txt` in Faceship's folder.
 
 What each system needs first:
 
@@ -137,10 +137,11 @@ If your image is encrypted and you have no key file, make an RVZ image of it wit
 click the game, Convert File), which needs none.
 
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
-files, your choices and the HD pack. To add or leave out an optional part, run it again and
+files, your choices and the HD pack. (Version 1.0.0 was named Starship. A copy in a folder of
+that name is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`Faceship-Setup-<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -261,9 +262,9 @@ cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
-`sb4 build` on a Mac ends by making `target/release/Starship.app`: one app with the launcher and
+`sb4 build` on a Mac ends by making `target/release/Faceship.app`: one app with the launcher and
 the game, which plays on a Mac without Homebrew, because the Vulkan loader, MoltenVK and SDL are
-copied into it. Start it by double-clicking it, or with `open target/release/Starship.app`.
+copied into it. Start it by double-clicking it, or with `open target/release/Faceship.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
 game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
 right-click, Open. It asks for the macOS the copied libraries were built for (Homebrew's, on the
@@ -344,7 +345,7 @@ the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS 
 frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
-is in the desktop's app menu as Starship Launcher, and the game's window has its name and icon.
+is in the desktop's app menu as Faceship Launcher, and the game's window has its name and icon.
 `--no-desktop` leaves them out. The build also says where the game's SDL 3 is, or that none was
 found. The programs are `target/release/sb4-launcher` and `game/target/release/sb4-game`.
 
@@ -367,7 +368,7 @@ What is different from Windows:
 ## Playing
 
 Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
-`sb4 build` on Linux also puts in the desktop's app menu as Starship Launcher), pick your game
+`sb4 build` on Linux also puts in the desktop's app menu as Faceship Launcher), pick your game
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
 launcher stays open while you play. The game can also be started on its own: from `game/`, run
 `target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
@@ -413,14 +414,14 @@ Known gaps:
   HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
   tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
 - On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
-  HDR goes through EDR. `sb4 build` makes `Starship.app`, which has not yet been tried on another
+  HDR goes through EDR. `sb4 build` makes `Faceship.app`, which has not yet been tried on another
   Mac.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 
 ## License
 
-Starship's own code is free software under the GNU General Public License, version 3 or (at your
+Faceship's own code is free software under the GNU General Public License, version 3 or (at your
 option) any later version; see [LICENSE](LICENSE). It covers this project's code only. The game,
 its code and its assets belong to their owners and are not part of this repository or its
 releases.

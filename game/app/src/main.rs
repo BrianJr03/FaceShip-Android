@@ -63,7 +63,7 @@ struct Options {
     presses: Vec<(When, u32)>,
     /// Development aid: buttons held for a number of frames from a frame on.
     holds: Vec<Hold>,
-    /// Development aid: the galaxy (and scenario) to go to from the Starship, and from which frame.
+    /// Development aid: the galaxy (and scenario) to go to from Starship Mario, and from which frame.
     stage: Option<(String, u32, u64)>,
     /// Development aid: put Mario here (the level's own coordinates) when this frame is shown.
     places: Vec<(u64, [f32; 3])>,
@@ -1651,7 +1651,7 @@ fn main() -> ExitCode {
     } else {
         widescreen::set_path_tracing(settings.graphics.path_tracing);
         let render_options = sb4_render::Options {
-            title: "Starship".into(),
+            title: "Faceship".into(),
             settings: sb4_render::Settings {
                 aspect: fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT),
                 scale: options.scale.unwrap_or(settings.graphics.internal().0),
