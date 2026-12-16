@@ -148,11 +148,17 @@ struct Met {
 @group(0) @binding(21) var<storage, read_write> met: array<Met>;
 // How much of what is seen the game's lights reach (see `LEAST_AROUND`): `lit` and `seen` add up
 // over this picture's pixels, one in 64 of them, and `open` is what came of the pictures before.
+// And how far it is under a roof, 0-1 (see `ROOF`): `sky` of `rays` rays, sent from as many of the
+// pixels to all sides of the main light, met nothing.
 struct Openness {
     lit: atomic<u32>,
     seen: atomic<u32>,
     open: f32,
     known: u32,
+    sky: atomic<u32>,
+    rays: atomic<u32>,
+    roofed: f32,
+    unused: u32,
 }
 @group(0) @binding(22) var<storage, read_write> openness: Openness;
 
@@ -985,7 +991,9 @@ const SHADE_OF_THIN: f32 = 0.35;
 // camera sees, whose motion the upscalers are given, alone.
 var<private> wants_before: bool = false;
 
-// What the last shadow ray met, if anything (any of what is in the way, not the nearest).
+// What the last shadow ray met, if anything (any of what is in the way; the nearest where
+// `nearest`).
+var<private> nearest: bool = false;
 var<private> blocked: bool;
 var<private> blocked_front: bool;
 var<private> blocked_t: f32;
@@ -1017,7 +1025,7 @@ fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask
     since.found = false;
     var start = t_min;
     for (var n = 0u; n < GATHERS; n++) {
-        let g = gather(origin, dir, start, t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT | flags | shadow_flags, mask, since);
+        let g = gather(origin, dir, start, t_max, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, mask, since);
         if (g.solid.found && is_lid(g.solid)) {
             since.found = false;
             start = g.solid.t + 0.02;
@@ -1178,8 +1186,17 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
             end = min(end, -from_here.z / dir.z);
         }
         let mask = select(shadow_mask, MASK_SOLIDS, s.thin);
+        if (i == key) {
+            main_light = dir;
+        }
         if ((!afar || i == key) && end > start) {
+            let roofed = select(0.0, openness.roofed, i == key);
+            nearest = roofed > 0.02;
             through = light_through(from_here, dir, start, end, mask, select(s.near, 0.0, start > 0.0));
+            if (nearest && blocked && all(through <= vec3<f32>(0.0))) {
+                through = vec3<f32>(roofed * smoothstep(0.35 * ROOF, ROOF, blocked_t));
+            }
+            nearest = false;
         }
         pc = own;
         out.diffuse += color * f * through;
@@ -1187,6 +1204,15 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     pc = own;
     return out;
 }
+
+// Under a roof (a cave, a room with nothing open to the sky: `Openness::roofed`) what shades from
+// the main light shades the less the further off it is, and not at all from here on. (The game
+// lights its closed places as if they had no roof, from above: shaded by it, the floor of a cave
+// was as dark as the shade all over, with no shadow of anything in it to be seen.)
+const ROOF: f32 = 1400.0;
+
+// Towards the main light from the last surface lit, if it is turned to it (else 0).
+var<private> main_light: vec3<f32>;
 
 // The light of the scene's main lights (`trace.light_record`'s) on surface `s` of record `r`,
 // which the game does not light, and their ambient light (in `.open`'s place, see `cs_bounce`).
@@ -1335,8 +1361,16 @@ fn cs_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x == 0u && id.y == 0u) {
         let seen = atomicExchange(&openness.seen, 0u);
         let lit = atomicExchange(&openness.lit, 0u);
+        let sky = atomicExchange(&openness.sky, 0u);
+        let rays = atomicExchange(&openness.rays, 0u);
         if ((trace.flags & 0x1000000u) != 0u) {
             openness.known = 0u;
+        }
+        if (rays > 32u) {
+            let now = 1.0 - smoothstep(0.02, 0.15, f32(sky) / f32(rays));
+            openness.roofed = mix(openness.roofed, now, select(1.0, 0.04, openness.known > 2u));
+        } else if (openness.known == 0u) {
+            openness.roofed = 0.0;
         }
         if (seen > 64u) {
             let now = f32(lit) / 255.0 / f32(seen);
@@ -1448,6 +1482,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     not_by = select(NO_RECORD, hit.record, (rec.flags & 128u) != 0u);
     leaving = s.face;
+    main_light = vec3<f32>(0.0);
     let here = shares(s, -dir, hit.record);
     leaving = vec3<f32>(0.0);
     let around = vec3<u32>(round(clamp(here.around, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0));
@@ -1460,6 +1495,18 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         if (may > 0.05) {
             atomicAdd(&openness.lit, u32(round(clamp(luminance(here.direct) / may, 0.0, 1.0) * 255.0)));
             atomicAdd(&openness.seen, 1u);
+        }
+        // (And whether it is under the sky: see `ROOF`.)
+        if (dot(main_light, s.face) > 0.0) {
+            seed = pcg(id.x + pcg(id.y + pcg(trace.frame)));
+            let up = cone_dir(main_light, 1.0, vec2<f32>(rand(), rand()));
+            if (dot(up, s.face) > 0.0) {
+                var sees: ray_query;
+                rayQueryInitialize(&sees, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_NO_OPAQUE, MASK_SOLID, 0.0, 1e30, s.lifted + s.face * ray_offset(s.position), up));
+                rayQueryProceed(&sees);
+                atomicAdd(&openness.sky, select(0u, 1u, rayQueryGetCommittedIntersection(&sees).kind == RAY_QUERY_INTERSECTION_NONE));
+                atomicAdd(&openness.rays, 1u);
+            }
         }
     }
 

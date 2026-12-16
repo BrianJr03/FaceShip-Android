@@ -2063,11 +2063,15 @@ fn to_signal(light: vec3<f32>) -> vec3<f32> {
 
 // How much a surface the game does not light gives light of its own, by its colour (the display's
 // signal), 0-1: lava and embers, red to orange to yellow with next to no blue, which nothing that
-// is only lit has so bright (wood and sand have a quarter of their red in blue).
+// is only lit has so bright (wood and sand have a quarter of their red in blue). The crust on
+// it, a darker red with next to no green either, does so mostly: shaded, it lay black between
+// the cracks.
 fn glows_by_color(c: vec3<f32>) -> f32 {
     let green = c.g / max(c.r, 1e-3);
     let blue = c.b / max(c.r, 1e-3);
-    return smoothstep(0.7, 0.92, c.r) * (1.0 - smoothstep(0.1, 0.22, blue)) * smoothstep(0.06, 0.14, green) * (1.0 - smoothstep(0.88, 0.98, green));
+    let bright = smoothstep(0.7, 0.92, c.r);
+    let crust = 0.85 * smoothstep(0.15, 0.4, c.r) * (1.0 - smoothstep(0.35, 0.5, green));
+    return max(bright, crust) * (1.0 - smoothstep(0.1, 0.22, blue)) * smoothstep(0.06, 0.14, green) * (1.0 - smoothstep(0.88, 0.98, green));
 }
 
 //#if !PATHTRACE

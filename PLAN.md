@@ -955,6 +955,14 @@ units (Mario is about 170 tall): nearer than that, a thing is drawn, and moves, 
 is seen. It changes with the setting while the game runs. `SB4_CULL_MARGIN` sets another distance, 0
 the console's.
 
+**Under a roof.** Slimy Spring's cave had a floor as dark as the shade all over: its roof, thousands
+of units up, stood between it and the main light, which the game shines as if there were none. One
+pixel in 64 now sends a ray to all sides of the main light; where next to none of them see the sky
+(`Openness::roofed`), what shades from that light shades the less the further off it is, and not at
+all from 1400 units on (`ROOF`): what stands in a cave has its shadow, and the roof none. The crust
+on lava (a dark red with no green or blue, `glows_by_color`) is not shaded either, as its bright
+cracks were not: Melty Monster's planets had a black patch under each other.
+
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 
 Asked for: the launcher's Now playing screen, which ran at a few frames a second, smooth; the game's

@@ -694,7 +694,7 @@ impl Tracer {
         }
         .map_err(vk_err("create sampler"))?;
         let stand_in = Buffer::new(gpu, 256, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        let openness = Buffer::new(gpu, 16, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let openness = Buffer::new(gpu, 32, vk::BufferUsageFlags::STORAGE_BUFFER)?;
         // (Last: nothing after it can fail and leave the thread with the device.)
         let device = d.clone();
         let compiling = std::thread::Builder::new()
