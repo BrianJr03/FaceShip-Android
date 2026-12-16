@@ -1352,13 +1352,19 @@ With no upscaler the default picture is drawn as before.
     in the menu: with DLSS chosen (and able to run), the Graphics page, in the launcher and the
     F2 menu alike, notes under the Upscaler row "While DLSS is on, NVIDIA's driver updater runs
     at each start and contacts NVIDIA." (`Kits::upscaler_note` in `crates/look`).
-- **Kits** (`tools/hd-pack/src/kits.rs`; `sb4-hd-pack kits`; a step of `sb4 build`, skipped
-  with `--no-kits`, whose failure leaves the game built without the kit): each kit is fetched
-  into `hd/kits/<kit>/` (git ignores `hd/`, so the makers' programs are never in the
-  repository), every file checked against its pin and kept only if it matches, and `kit.txt`
-  written last. `sb4 build` fetches the kits the game has bindings for (all three); `--all`
-  every one. All three were fetched on 2026-12-14 and matched their pins (Streamline's on the
-  user's yes for its 276 MB).
+- **Kits** (`crates/kits`, shared by `sb4` and `sb4-hd-pack`; `sb4 kits`; a step of `sb4 build`
+  that runs beside the launcher's and the game's compile, whose failure leaves the game built
+  without the kit): each kit is fetched into `hd/kits/<kit>/` (git ignores `hd/`, so the makers'
+  programs are never in the repository), every file checked against its pin and kept only if it
+  matches, and `kit.txt` written last. Fetching them used to be `sb4-hd-pack kits`, which built the
+  pack builder's whole neural network stack (about 5 minutes) to download files; it is a crate of
+  its own now, and `sb4-hd-pack kits` is the same code. Which kits `sb4 build` fetches is the
+  player's choice (`--fsr`, `--xess`, `--dlss` and their `--no-` forms; see "Build choices"
+  below); `sb4 kits --all` fetches every one. All three were fetched on 2026-12-14 and matched
+  their pins (Streamline's on the user's yes for its 276 MB). Fetching DLSS's 276 MB archive
+  (and unpacking it) was not tried again after the move into the crate: the code is the same
+  but no network was used in testing, which went through the pins' checks on local files, the
+  unpacking of a made-up archive, and local servers for the download limits.
   - AMD FidelityFX SDK 2.4.0 (FSR 3.1 upscaling for Vulkan; MIT): `amd_fidelityfx_loader_vk.dll`,
     `amd_fidelityfx_upscaler_vk.dll` and `license.md`, from the repository at the tag v2.4.0
     (the release has no downloads of its own), each by its git blob id and size. Its frame
@@ -2521,6 +2527,34 @@ target/release/sb4 recompile extracted            # writes game/code (generated,
 cd game && cargo build --release                  # compiles the generated crates + sb4-game
 cd game && target/release/sb4-game                # opens the game window (from game/)
 ```
+
+### Build choices and build speed
+
+`sb4 build` builds and fetches what the player chose: the HD texture pack (`--hd`/`--no-hd`; an
+hour or more on the graphics card) and each upscaler kit (`--dlss`, `--fsr`, `--xess` and their
+`--no-` forms; 276, 73 and 77 MB). The choices are kept in `hd/choices.txt` (`crates/hd/src/choices.rs`;
+git ignores `hd/`), written by `sb4 build` once it can begin and by the launcher's Updates screen
+(the *HD Texture Pack* and *NVIDIA DLSS* rows). A part with no line is not chosen yet: on a
+terminal the first build asks about each plainly, with what it is for, its size or time and a
+default; with no terminal (the launcher's update, a script) nothing is asked and a part not chosen
+is the HD pack where one is finished or begun (updates always went on with it, and do not start one
+the player never asked for), a kit where it is fetched already, FSR and XeSS (any card), and DLSS only
+on a PC with an NVIDIA card (`reg query` of the display adapters; elsewhere the NVIDIA driver's
+folder). Where DLSS is chosen (the question, the launcher's rows) NVIDIA's words are said: its
+licences are kept with it in `hd/kits/dlss`, its driver updater runs at each start of the game and
+contacts NVIDIA, and it needs a GeForce RTX card. Turning a part off never removes anything: a
+finished pack stays in use and untouched, a kit stays fetched; turning the pack on goes on in
+`hd/pack.next` where its last build stopped. The update passes the build command each choice that
+was made, so what the launcher shows is what is built. `sb4 build` says at its end what was
+installed and what not, and how to add it; `--dry-run` says what it would build.
+
+Before a long build starts `sb4 build` checks what has a plain remedy: cargo (also found in
+`~/.cargo/bin` when the terminal's path lacks it), the game files, 12 GB free on the drive (16 with
+the pack), a folder shallow enough for Windows' 260 characters (the longest file path of the
+checkout's own folders, with a short folder for cargo's files when the checkout is deeper than
+110), and the launcher or game not running (their program files cannot be replaced). A cargo
+step that fails anyway is read for the same causes (a full drive, a running program, a path too
+long, no C++ build tools, no network) and the error says what to do.
 
 Game options for development: `--headless` (no window; frame-numbered presses, `--point`,
 `--stick`, `--trace-gx`, `--trace-panes` and `--dump-frames` need the window and are refused

@@ -619,6 +619,29 @@ mod tests {
         assert!(parse_args(&["--model".to_string()]).is_err(), "a flag with no value");
     }
 
+    /// The programs of the project (the launcher, the build tools, the game and the pack builder
+    /// in their own workspaces) all say the one version of the workspace, and the lock files of
+    /// the other workspaces say the same of them.
+    #[test]
+    fn the_programs_have_one_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        let version_of = |text: &str, section: &str| -> String {
+            let after = &text[text.find(section).unwrap_or_else(|| panic!("no {section}"))..];
+            let line = after.lines().find(|l| l.trim_start().starts_with("version")).unwrap();
+            line.split('"').nth(1).unwrap().to_string()
+        };
+        let workspace = version_of(&read("Cargo.toml"), "[workspace.package]");
+        assert_eq!(version_of(&read("game/app/Cargo.toml"), "[package]"), workspace, "game/app/Cargo.toml");
+        assert_eq!(version_of(&read("tools/hd-pack/Cargo.toml"), "[package]"), workspace, "tools/hd-pack/Cargo.toml");
+        // (A lock file's entry for a program is `name = ...` and then its version.)
+        let locked = |lock: &str, name: &str| version_of(&read(lock), &format!("name = \"{name}\""));
+        assert_eq!(locked("game/Cargo.lock", "sb4-game"), workspace, "game/Cargo.lock");
+        assert_eq!(locked("tools/hd-pack/Cargo.lock", "sb4-hd-pack"), workspace, "tools/hd-pack/Cargo.lock");
+        assert_eq!(locked("Cargo.lock", "sb4-launcher"), workspace, "Cargo.lock");
+        assert_eq!(env!("CARGO_PKG_VERSION"), workspace);
+    }
+
     fn options(line: &[&str]) -> AnyResult<build::Options> {
         let raw: Vec<String> = line.iter().map(|s| s.to_string()).collect();
         build_options(&parse_args(&raw)?)
