@@ -825,6 +825,10 @@ struct Pace {
     left_to_generation: bool,
     /// The least time between two frames drawn between the game's own (the frame-rate cap).
     min_interval: Option<Duration>,
+    /// And at least this while the scene is path traced and pictures are made between those that
+    /// are (`Renderer::traces_some`): one for each of the screen's refreshes. More, which the screen
+    /// would not show, took the card from the next traced one, and the game waited for that.
+    between_traced: Option<Duration>,
     /// The game frame before the one being shown, the one being shown, and how their draws pair.
     before: Option<Arc<Frame>>,
     current: Option<Arc<Frame>>,
@@ -924,6 +928,7 @@ impl Pace {
             interpolate,
             left_to_generation: false,
             min_interval,
+            between_traced: None,
             before: None,
             current: None,
             pairing: None,
@@ -1051,10 +1056,15 @@ impl Pace {
         start.map_or(received, |s| s.max(received)).min(received + Duration::from_secs_f64(MAX_PERIOD))
     }
 
+    /// The least time from one picture shown to the next, if any.
+    fn interval(&self) -> Option<Duration> {
+        self.min_interval.max(self.between_traced.filter(|_| self.interpolate && !self.behind && !self.fast))
+    }
+
     /// A frame was shown: the next may be one interval of the cap after this one was due, so
     /// waking a little late does not lower the frame rate; after a stall it starts afresh.
     fn shown_now(&mut self) {
-        let Some(min) = self.min_interval else { return };
+        let Some(min) = self.interval() else { return };
         let now = Instant::now();
         let next = self.next_show + min;
         self.next_show = if next + min < now { now + min } else { next };
@@ -1239,6 +1249,8 @@ impl App {
     /// the frame-rate cap lets it be shown now (or, between game frames, at the next tick).
     fn draw_pending(&mut self) {
         let began = Instant::now();
+        let refresh = f64::from(self.menu.refresh_rate.unwrap_or(60).clamp(60, 1000));
+        self.pace.between_traced = self.renderer.traces_some().then(|| Duration::from_secs_f64(1.0 / refresh));
         // Pictures between the game's frames were left to frame generation: while it makes none
         // (it failed, and says why) they are Starship's own again, and its again once it does (a
         // swapchain made again). A minimised window, which has no swapchain, says nothing.
@@ -1396,7 +1408,7 @@ impl App {
         if self.in_vr {
             return Some(Duration::from_secs(1));
         }
-        self.pace.min_interval?;
+        self.pace.interval()?;
         self.pace.next_show.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())
     }
 

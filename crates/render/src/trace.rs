@@ -1462,3 +1462,36 @@ impl Tracer {
         self.collect(gpu, alloc, true);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The denoiser puts a pixel where the tracer's ray through it goes (`camera_ray` in
+    /// pathtrace.wgsl, worked out here the same way), for a viewport taken down as Vulkan's and
+    /// one moved and shifted.
+    #[test]
+    fn the_denoiser_finds_a_pixels_place_where_the_ray_through_it_goes() {
+        let projection = [1.1, 0.02, 2.4, -0.01];
+        for (view, jitter) in [([0.0, 898.0, 2283.0, -898.0], [0.0, 0.0]), ([12.0, 40.0, 1280.0, 720.0], [0.0004, -0.0007])] {
+            let ray = pixel_ray(view, projection, jitter);
+            for (x, y) in [(0u32, 0u32), (640, 360), (1279, 700)] {
+                let ndc = [(x as f32 + 0.5 - view[0]) / view[2] * 2.0 - 1.0 - jitter[0], (y as f32 + 0.5 - view[1]) / view[3] * 2.0 - 1.0 - jitter[1]];
+                let there = [(ndc[0] + projection[1]) / projection[0], (-ndc[1] + projection[3]) / projection[2]];
+                let found = [x as f32 * ray[0] + ray[1], y as f32 * ray[2] + ray[3]];
+                assert!((there[0] - found[0]).abs() < 1e-4 && (there[1] - found[1]).abs() < 1e-4, "{there:?} {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_pixel_has_its_turn_at_the_light_from_around() {
+        let mut turns = PHASES;
+        turns.sort_unstable();
+        assert_eq!(turns, [0, 1, 2, 3]);
+        // No two pictures in a row trace pixels side by side: the one across from each other.
+        for (a, b) in PHASES.iter().zip(PHASES.iter().skip(1)).step_by(2) {
+            assert_eq!(a ^ b, 3);
+        }
+    }
+}

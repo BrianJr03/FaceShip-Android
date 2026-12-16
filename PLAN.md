@@ -892,6 +892,45 @@ looked wrong, frame interpolation going off, and path tracing coming on late.
   brighter; the route, Kachikochi Lava, the haunted labyrinth, the waterfall and Yoshi Star Galaxy's
   start are what they were (0.15 to 0.75 apart on average, as two runs of one build are).
 
+### Eighth pass (16 December 2026): path tracing on an AMD card, and what its player saw
+
+A player on a Radeon RX 7900 XT (3424x1346, FSR Quality, so 2283x898 drawn, four bounces, HDR10):
+ledges and characters grainy, shadows that come in late, edges with a second outline beside them.
+
+- **The trace in two, and a new denoiser** (*Path tracing*, "Two kinds of light"). The old denoiser
+  told a surface by its distance from the camera, 1% of it a pixel: a ledge or a floor at a slant
+  found nothing like itself round it and stayed as traced; shadows were gathered with the light
+  from around, over 32 pictures. The card's times, the same view of the Starship, medians:
+
+| | Structures | Trace | Denoiser | Picture | Game fps |
+|---|---|---|---|---|---|
+| Before | 0.24 ms | 11.5 ms | 2.1 ms | some 16 ms | 50 to 57 |
+| After | 1.05 ms | 2.9 + 1.9 ms | 1.0 ms | 8.3 ms | 60 |
+
+  (The structures are built to be fast to trace now.) The driver's first compile of the tracer:
+  37 s before, 18 after (a busy PC; the parts side by side).
+- **Pictures between two traced ones are not traced** (`Upscale::plan`, `Renderer::traces_some`,
+  `light_before`): with an upscaler that makes one picture in several, only its own are traced, the
+  first shown of each game frame; the others are lit by that light, taken where each surface was
+  then (the motion vectors), and moved on from it as ever. Their count is held to the screen's
+  refresh rate. Nor is a picture traced that is drawn for the game's copies alone: each had started
+  the light's history over. Not with DLSS Ray Reconstruction, which is as it was.
+- **The main lights stay the same** (`far_lights`, `main_lights`): the lights that light what the
+  game does not were those of the largest lit surface in sight, whichever that was.
+- **FSR 3.1's trails** (`kits/ffx.rs`, `SETTINGS`): as it comes it leaves the outlines of a moving
+  thing behind it, four or five deep, and cuts its edges into steps, with path tracing or without.
+  Given the same pictures XeSS and FidelityFX's FSR 2.3.4 do neither; nor the jitter, the mask, the
+  colour space, the camera's far plane or the time between pictures change it. Its own settings do:
+  the shading change's weight at 30, a tenth of its trust back a picture instead of a third, and
+  none where something has moved off.
+- **The pictures between two upscaled ones** (`moved.wgsl`) had such outlines too: what was hidden
+  in the last is told by its depth now, kept for that (`Upscale::keep_depth`), over the same nine
+  pixels in both; and colours are held within those of nine pixels, not four, which had cut the
+  upscaler's smooth edges back into steps.
+- **A pipeline waited for a minute**: the threads that make pipelines run a step below everything
+  else; on a PC busy with other work the drawing thread waited for one of them 62 and 118 seconds.
+  They take their turn with it while it waits (`Pool::hurry`).
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -1180,7 +1219,8 @@ With no upscaler the default picture is drawn as before.
   those is the last of them moved to where things are now, by the motion vectors it was drawn with
   (`crates/render/src/moved.rs`, `shaders/moved.wgsl`): the movement of the nearest of the four drawn
   pixels round a shown one, the last picture read there through a Catmull-Rom filter, and the colour
-  kept near those drawn now, so what has come into sight or changed is not a ghost. That takes
+  kept near those drawn now, so what has changed is not a ghost; what has come into sight is told by
+  the last picture's depth (eighth pass). That takes
   0.05 ms or less. Motion vectors are from the kit's last picture then, not from the last one shown
   (`Renderer::upscaled_last`), for its own next picture too, and a picture between has no jitter.
   Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
@@ -1597,7 +1637,7 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   cannot stand for, stay as they are.
 - *One path per pixel, at the upscaler's input size with its jitter*, then denoised: a cost that
   stays near 3-5 ms at 1080p on an RTX 5090.
-- *Denoisers*: the game's own (SVGF-like: over time, then à-trous filtering), as it needs no
+- *Denoisers*: the game's own (over time, then à-trous filtering, see below), as it needs no
   download and runs on every card; DLSS Ray Reconstruction on NVIDIA cards as the user asked,
   from NVIDIA's files where its driver has them (nothing was downloaded for it).
 
@@ -1689,11 +1729,23 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
     those channels.
   - Light is added in the console's way, to the display's values, not in linear light (that
     made the lit surfaces a third darker than the game's).
-- **Denoiser** (`denoise.wgsl`, written here, SVGF-like): the light (diffuse and specular apart,
-  the surface colour taken out) is reprojected with motion from the hit's matrices of the
-  picture before and both pictures' jitter, rejected on depth (5%) and normal changes, held over
-  up to 32 frames, with its variance; then 4 à-trous steps (5x5, steps 1, 2, 4, 8), weighted by
-  normal, depth and luminance against the variance.
+- **Two kinds of light, traced apart** (since the eighth pass): `cs_direct` finds what each pixel
+  shows and how much of the game's lights reaches it, for every pixel of every picture; `cs_bounce`
+  traces the light from around, the glows and the reflections for one pixel of each two by two, in
+  turn (`PHASES`), where the game's own denoiser follows, and for every pixel for Ray
+  Reconstruction. What `cs_direct` met is handed on in a buffer (`met`). The first bounce's
+  direction, the point of the light a shadow ray goes to and the reflection's spread are taken from
+  a sequence that fills the square evenly over the pixels around and over the frames (`even_pair`).
+- **Denoiser** (`denoise.wgsl`, written here): the game's lights' part is kept over the pictures
+  before only within the least and the most of it that the pixels round it on the same surface show
+  now (3x3), so a shadow is where it is now and only its soft edge is smoothed, with a 5x5 filter
+  where such an edge is near. The light from around takes a pixel's from those traced round it
+  (3x3 of them, the same surface), is gathered over up to 48 pictures (fewer where it changed by
+  more than its noise), then 4 à-trous steps (3x3, steps 1 to 8) weighted by normal, by how far a
+  place is off the other's plane, and by luminance against the variance. `cs_finish` puts the two
+  together, with the surface's distance in alpha: the raster pass (`traced_light`) takes the light
+  of the pixel round it whose surface is its own, where the one at its centre is not (an edge), and
+  with none, lights it as in the open.
 - **DLSS Ray Reconstruction** (`kits/dlss.rs`, `upscale.rs`): Streamline is asked for
   `kFeatureDLSS_RR` beside DLSS. Where its plugin loads (`sl.dlss_d.dll`, which loads
   `nvngx_dlssd.dll`: both in the DLSS kit, or NVIDIA's own newer copies where the NVIDIA app's
@@ -1789,7 +1841,10 @@ validation layer says nothing, with the game's denoiser, with Ray Reconstruction
   played).
 - Not in a VR headset (the picture made for it is drawn as before).
 - AMD's own denoiser (FSR's "Ray Regeneration") is for DirectX 12 only, so AMD cards keep the
-  game's denoiser (with FSR 3 as the upscaler). Not run on AMD or Intel cards.
+  game's denoiser (with FSR 3 as the upscaler). Run on a Radeon RX 7900 XT (the eighth pass); not
+  on Intel cards.
+- The shadows are of what the game draws: it does not draw what is out of sight, so a thing just
+  past the picture's edge casts none into it.
 
 ## HD texture pack
 

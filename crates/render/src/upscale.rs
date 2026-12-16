@@ -436,19 +436,27 @@ impl Upscale {
     /// through the kit (the window has not asked for this, or the pictures before are to be
     /// forgotten). DLSS too: making every one, with Ray Reconstruction above all, it cost more
     /// than the game drawn at the window's own size.
-    pub(crate) fn plan(&mut self, may: bool, refresh_rate: Option<u32>) {
+    ///
+    /// `least` is the least time between two of the kit's as well: where the scene is path traced, only
+    /// its pictures are, and a picture traced takes several times as long as one moved on.
+    pub(crate) fn plan(&mut self, may: bool, refresh_rate: Option<u32>, least: std::time::Duration) {
         self.planned = self.planned.wrapping_add(1);
         self.may = may;
         self.whole = match self.every {
             _ if !may || self.reset || !self.uses_kit() || self.engine_sizes.is_none() || self.kept_for.is_none() => true,
             Some(every) => self.planned % every == 0,
-            None => self.last.is_none_or(|last| last.elapsed() >= kit_interval(refresh_rate)),
+            None => self.last.is_none_or(|last| last.elapsed() >= kit_interval(refresh_rate).max(least)),
         };
     }
 
     /// Pictures may be made between the kit's while frames are dumped (the development aid's).
     pub(crate) fn plans_dumps(&self) -> bool {
         self.every.is_some()
+    }
+
+    /// Pictures may be made between the kit's at all, as it stands.
+    pub(crate) fn can_go_between(&self) -> bool {
+        self.uses_kit()
     }
 
     /// This picture was drawn to go between two of the kit's, and can.
@@ -1085,7 +1093,7 @@ mod tests {
         assert_eq!([Some(160), Some(60), None, Some(24), Some(0)].map(per_second), [240, 90, 90, 90, 90]);
         // Without a kit every picture is whole, and so shown as it is drawn.
         let mut upscale = Upscale::new(Backend::Stretch, 1.5, false);
-        upscale.plan(true, Some(175));
+        upscale.plan(true, Some(175), std::time::Duration::ZERO);
         assert!(upscale.whole && !upscale.goes_between());
     }
 

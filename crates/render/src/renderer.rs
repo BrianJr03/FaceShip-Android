@@ -618,6 +618,8 @@ struct PerFrame {
     upscale_timed: bool,
     /// The queries were written for a game picture (see [`Renderer::gpu_time`]).
     timed: bool,
+    /// It was one that is not traced while path tracing (see [`Renderer::picture_cost`]).
+    between: bool,
     /// Its commands were handed over since its fence was last reset (the fence will be signalled).
     submitted: bool,
     /// Pixels read back for the game's own code, and which: the frame that asked, its pixels and
@@ -1421,6 +1423,12 @@ pub struct Renderer {
     tracer: Option<trace::Tracer>,
     trace_broken: bool,
     traced_views: Option<trace::LightViews>,
+    /// The game frame being drawn, and the one the upscaler's last picture was of.
+    drawing: u64,
+    upscaled_of: u64,
+    /// That light is the picture's before, to be taken where each surface was then (the uber
+    /// shader's `traced_light`).
+    light_before: bool,
     /// Which lights were the traced scene's main ones in the picture before (see [`far_lights`]).
     main_lights: Option<u64>,
     /// This frame's light was traced for DLSS Ray Reconstruction to denoise: the upscaler is
@@ -1437,6 +1445,8 @@ pub struct Renderer {
     /// shown, in milliseconds, where they are measured (see [`Renderer::picture_cost`]).
     gpu_ms: Option<f32>,
     picture_ms: Option<f32>,
+    /// The card's time for one between two of the upscaler's, likewise (see [`Upscale::plan`]).
+    between_ms: Option<f32>,
     camera: Option<Camera>,
     camera_at: Option<u32>,
     /// The projection words `camera` was last worked out from in this frame.
@@ -2242,6 +2252,7 @@ impl Renderer {
                 timed_at: None,
                 upscale_timed: false,
                 timed: false,
+                between: false,
                 submitted: false,
                 peeked: HostBuffer::null(),
                 peeks: None,
@@ -2456,6 +2467,9 @@ impl Renderer {
             tracer: None,
             trace_broken: false,
             traced_views: None,
+            drawing: 0,
+            upscaled_of: u64::MAX,
+            light_before: false,
             main_lights: None,
             traced_for_reconstruction: false,
             generation_paused: false,
@@ -2463,6 +2477,7 @@ impl Renderer {
             trace_cut: true,
             gpu_ms: None,
             picture_ms: None,
+            between_ms: None,
             camera: None,
             camera_at: None,
             camera_words: None,
@@ -3714,7 +3729,24 @@ impl Renderer {
     /// scene is path traced, the overlay times the card or the frame log is written; `None`
     /// otherwise.
     pub fn picture_cost(&self) -> Option<f32> {
-        self.gpu_ms.map(|gpu| gpu.max(self.picture_ms.unwrap_or(0.0)))
+        let gpu = self.gpu_ms?;
+        // (Where the pictures between are not traced, they cost a fraction of one that is: of three
+        // pictures, one is.)
+        if self.traces_some() {
+            return Some((gpu + 2.0 * self.between_ms.unwrap_or(gpu * 0.25)) / 3.0);
+        }
+        Some(gpu.max(self.picture_ms.unwrap_or(0.0)))
+    }
+
+    /// Whether the scene is path traced, and not for every picture: those between two the upscaler
+    /// makes are lit by the light of the last (see [`Upscale::plan`]).
+    pub fn traces_some(&self) -> bool {
+        self.tracing_wanted() && self.motion_wanted() && !self.generates_frames() && self.upscale.as_ref().is_some_and(Upscale::can_go_between) && !self.reconstructs()
+    }
+
+    /// Whether DLSS Ray Reconstruction denoises the light traced.
+    fn reconstructs(&self) -> bool {
+        self.settings.path_tracing.ray_reconstruction && self.tracing_wanted() && self.upscale.as_ref().is_some_and(Upscale::denoises)
     }
 
     /// Whether the graphics card traces rays, so the game's scenes can be path traced.
@@ -3871,6 +3903,7 @@ impl Renderer {
         self.motion_reset = false;
         upscale.last = Some(now);
         self.upscaled_last = true;
+        self.upscaled_of = self.drawing;
         // Frame generation takes what the upscaler was given, where the picture is on the window.
         let (gpu, framegen, swapchain) = (&self.gpu, &mut self.framegen, &self.swapchain);
         let camera = self.camera.unwrap_or(upscale::SOME_CAMERA);
@@ -4049,13 +4082,20 @@ impl Renderer {
         let one_of_many = game && show && std::mem::take(&mut self.between_allowed);
         if game && show {
             // (Frame generation makes its pictures from what the kit is given: each goes through it.)
-            // (Nor while path tracing, whose light is gathered by the same motion, from the picture
-            // before: the kit costs little beside it.)
-            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames() && !self.tracing_wanted();
+            // (While path tracing, the pictures between are not traced: they are lit by the light of the
+            // last that was, where each surface was then, and then moved on from it as ever. One is
+            // traced for each of the game's frames, the first shown of it, or fewer where the card
+            // has no time for that. Not with DLSS Ray Reconstruction, which makes every picture from
+            // the light as traced.)
+            let tracing = self.tracing_wanted();
+            let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames() && !self.reconstructs();
+            let times = if self.upscaled_of == frame.number { 3.0 } else { 1.2 };
+            let least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            self.drawing = frame.number;
             let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
             self.upscaled_last = self.upscale.is_none();
             if let Some(upscale) = &mut self.upscale {
-                upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate);
+                upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate, least);
             }
         }
         self.refresh_upscale_now();
@@ -4310,9 +4350,12 @@ impl Renderer {
                 buffer_barrier(&d, cmd, cover.buffer, transfer, shaders);
             }
         }
+        // Whether this picture goes between two the upscaler makes (see `Upscale::plan`).
+        let between = game && !self.motion_reset && self.upscale.as_ref().is_some_and(Upscale::goes_between);
+        self.frames[f].between = between || !show;
         // Path tracing: the scene's light, traced before its surfaces are drawn lit by it (no scene
         // is kept while it is: see the key).
-        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), show || dump_this) } else { Vec::new() };
+        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), (show || dump_this) && !between) } else { Vec::new() };
         mark("traced", None);
         // Whether the render target is being drawn on (a render pass is open).
         let mut open = !again;
@@ -5921,7 +5964,8 @@ impl Renderer {
         let ticks = span(data[0], data[1]) + span(data[2], data[3]);
         let ms = ticks as f64 * f64::from(self.gpu.limits.timestamp_period) / 1e6;
         if timed {
-            self.gpu_ms = Some(self.gpu_ms.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
+            let average = if self.frames[f].between { &mut self.between_ms } else { &mut self.gpu_ms };
+            *average = Some(average.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
         }
         if let Some(at) = at {
             self.overlay.gpu_time(at, ms as f32);
@@ -5956,6 +6000,7 @@ impl Renderer {
         seen: bool,
     ) -> Vec<Traced> {
         self.traced_views = None;
+        self.light_before = false;
         self.traced_for_reconstruction = false;
         if !self.tracing_wanted() {
             if let Some(tracer) = &mut self.tracer {
@@ -6055,9 +6100,11 @@ impl Renderer {
                 // A picture drawn for its copies alone, which the next one shown may read (the
                 // game's frame, where the pictures between two are shown), is lit by the last light
                 // traced: another of its own cost as much as one shown, and the light gathered over
-                // the pictures shown started over after each (it is not one of them).
+                // the pictures shown started over after each (it is not one of them). So is one
+                // between two of the upscaler's, which knows where its surfaces were in the last.
                 if !seen && !reconstruct && tracer.extent() == Some(extent) && let Some(views) = tracer.light_views() {
                     self.traced_views = Some(views);
+                    self.light_before = before.is_some();
                     return traced;
                 }
                 match tracer.record(&self.gpu, &mut self.alloc, cmd, f, &scene, extent, options) {
@@ -6774,7 +6821,7 @@ impl Renderer {
             // was taken from the shifted picture, and what it shows stays where it was.
             let jitter = self.jitter_at + if of_picture && !perspective { 2 } else { 0 };
             let motion_words = |mode: u32| Blocks {
-                motion: 1 | mode << 1 | (before.motion & 1) << 4,
+                motion: 1 | mode << 1 | (before.motion & 1) << 4 | u32::from(self.light_before) << 5,
                 prev_matrices: before.matrices,
                 prev_xf_regs: before.xf_regs,
                 jitter,
@@ -7173,6 +7220,33 @@ mod tests {
         assert_eq!((of(0x42D, false), of(0x4AD, false)), (1, 2));
         // Nothing blended, subtracted, by another factor, or cut to six bits already.
         assert_eq!((of(0x42C, false), of(0xC2D, false), of(0x12D, false), of(0x42D, true)), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn the_same_far_lights_are_told_wherever_their_words_are() {
+        // Two lights of the first channel, at `lights` words on: a far one and, where `falls` is not
+        // 0, one that falls off with distance.
+        let consts = |lights: usize, color: u32, at: [f32; 3], falls: f32| {
+            let mut c = vec![0u32; lights + 48];
+            c[0x0E] = 2 | 0b11 << 2 | 3 << 9;
+            for (i, (color, at, falls)) in [(color, at, 0.0), (0xFFFF_00FF, [10.0, 20.0, -30.0], falls)].into_iter().enumerate() {
+                let w = lights + i * 16;
+                c[w + 3] = color;
+                (c[w + 4], c[w + 7], c[w + 8]) = (1f32.to_bits(), 1f32.to_bits(), falls.to_bits());
+                for k in 0..3 {
+                    c[w + 10 + k] = at[k].to_bits();
+                }
+            }
+            c
+        };
+        let key = |lights: usize, color, at, falls| far_lights(&Blocks { lights: lights as u32, ..Blocks::default() }, &consts(lights, color, at, falls), None);
+        let sun = [65088.0, 100000.0, 76400.0];
+        let one = key(32, 0xFFE0_C0FF, sun, 0.5);
+        assert_eq!(one, key(64, 0xFFE0_C0FF, sun, 0.5), "elsewhere in the words");
+        assert_eq!(one, key(32, 0xFFE0_C000, sun.map(|v| v * 1.01), 0.5), "much the same");
+        assert_ne!(one, key(32, 0x40E0_C0FF, sun, 0.5), "another colour");
+        assert_ne!(one, key(32, 0xFFE0_C0FF, [-65088.0, 100000.0, 76400.0], 0.5), "from elsewhere");
+        assert_ne!(one, key(32, 0xFFE0_C0FF, sun, 0.0), "the second lights from afar too");
     }
 
     #[test]

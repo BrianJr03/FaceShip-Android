@@ -2083,8 +2083,18 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
     // light says how far away its surface is, and where that is not this one, the nearest to it of
     // the pixels round it is taken; with none like it, the surface is lit as in the open.
     var at = vec2<i32>(in.position.xy);
+    var far = in.here.z;
+    if ((pc.motion & 32u) != 0u) {
+        // (Bit 5: the light is that of the picture before, which this one goes on from: it is
+        // taken where the surface was then.)
+        let was = in.before.xy / max(abs(in.before.z), 1e-6) * sign(in.before.z);
+        let is = in.here.xy / max(abs(in.here.z), 1e-6) * sign(in.here.z);
+        at = vec2<i32>(floor(in.position.xy + (was - is) * vec2<f32>(bitcast<f32>(pc.view_x), bitcast<f32>(pc.view_y))));
+        at = clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
+        far = in.before.z;
+    }
+    let place = at;
     var light = textureLoad(traced_diffuse, at, 0);
-    let far = in.here.z;
     let give = far * 0.01 + 2.0 * min(traced_slope, far * 0.1) + 0.5;
     if ((pc.native_lod & 0x100000u) == 0u && (light.a <= 0.0 || abs(light.a - far) > give)) {
         var best = give * 2.0;
@@ -2109,7 +2119,7 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
     if ((pc.native_lod & 0x100000u) != 0u) {
         // Seen through (bit 20): lit as the nearest surface seen through there, if this is it
         // (as far in front of the camera: `here.z` is w), else as in the open.
-        let layer = textureLoad(traced_see_through, at, 0);
+        let layer = textureLoad(traced_see_through, place, 0);
         diffuse = select(vec3<f32>(1.0), layer.rgb, layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5);
         specular = vec3<f32>(0.0);
     }
