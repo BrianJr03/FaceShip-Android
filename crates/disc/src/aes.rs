@@ -70,7 +70,7 @@ static M11: [u8; 256] = mul_table(11);
 static M13: [u8; 256] = mul_table(13);
 static M14: [u8; 256] = mul_table(14);
 
-/// AES-128 key schedule, usable for decryption.
+/// AES-128 key schedule, usable for encryption and decryption.
 #[derive(Clone)]
 pub struct Aes128 {
     round_keys: [[u8; 16]; 11],
@@ -107,6 +107,30 @@ impl Aes128 {
         Aes128 { round_keys }
     }
 
+    pub fn encrypt_block(&self, s: &mut [u8; 16]) {
+        xor(s, &self.round_keys[0]);
+        for round in 1..10 {
+            shift_sub(s);
+            mix(s);
+            xor(s, &self.round_keys[round]);
+        }
+        shift_sub(s);
+        xor(s, &self.round_keys[10]);
+    }
+
+    /// CBC-encrypts `data` in place. `data.len()` must be a multiple of 16. The disc reader
+    /// never needs this; the launcher's tests build locked saves with it.
+    pub fn encrypt_cbc(&self, iv: &[u8; 16], data: &mut [u8]) {
+        assert!(data.len() % 16 == 0, "CBC data must be block-aligned");
+        let mut prev = *iv;
+        for chunk in data.chunks_exact_mut(16) {
+            let block: &mut [u8; 16] = chunk.try_into().unwrap();
+            xor(block, &prev);
+            self.encrypt_block(block);
+            prev = *block;
+        }
+    }
+
     pub fn decrypt_block(&self, s: &mut [u8; 16]) {
         xor(s, &self.round_keys[10]);
         for round in (1..10).rev() {
@@ -136,6 +160,29 @@ impl Aes128 {
 fn xor(s: &mut [u8; 16], k: &[u8; 16]) {
     for i in 0..16 {
         s[i] ^= k[i];
+    }
+}
+
+/// ShiftRows followed by SubBytes.
+#[inline]
+fn shift_sub(s: &mut [u8; 16]) {
+    let t = *s;
+    for c in 0..4 {
+        for r in 0..4 {
+            s[r + 4 * c] = SBOX[t[r + 4 * ((c + r) % 4)] as usize];
+        }
+    }
+}
+
+#[inline]
+fn mix(s: &mut [u8; 16]) {
+    for c in 0..4 {
+        let a = [s[4 * c], s[4 * c + 1], s[4 * c + 2], s[4 * c + 3]];
+        let double = a.map(xtime);
+        for r in 0..4 {
+            // 2 * a[r] + 3 * a[r + 1] + a[r + 2] + a[r + 3]
+            s[4 * c + r] = double[r] ^ double[(r + 1) % 4] ^ a[(r + 1) % 4] ^ a[(r + 2) % 4] ^ a[(r + 3) % 4];
+        }
     }
 }
 
@@ -188,6 +235,28 @@ mod tests {
         let mut block: [u8; 16] = hex("69c4e0d86a7b0430d8cdb78070b4c55a").try_into().unwrap();
         Aes128::new(&key).decrypt_block(&mut block);
         assert_eq!(block.to_vec(), hex("00112233445566778899aabbccddeeff"));
+    }
+
+    /// FIPS-197 Appendix C.1, the other way.
+    #[test]
+    fn fips197_encrypt_block() {
+        let key: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        let mut block: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+        Aes128::new(&key).encrypt_block(&mut block);
+        assert_eq!(block.to_vec(), hex("69c4e0d86a7b0430d8cdb78070b4c55a"));
+    }
+
+    /// NIST SP 800-38A F.2.1 (CBC-AES128.Encrypt), first two blocks, and back.
+    #[test]
+    fn sp800_38a_cbc_encrypt() {
+        let key: [u8; 16] = hex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
+        let iv: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        let plain = hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
+        let mut data = plain.clone();
+        Aes128::new(&key).encrypt_cbc(&iv, &mut data);
+        assert_eq!(data, hex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2"));
+        Aes128::new(&key).decrypt_cbc(&iv, &mut data);
+        assert_eq!(data, plain);
     }
 
     /// NIST SP 800-38A F.2.2 (CBC-AES128.Decrypt), first two blocks.

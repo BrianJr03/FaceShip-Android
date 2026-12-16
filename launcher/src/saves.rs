@@ -29,6 +29,7 @@ use crate::gamefiles::{Check, GameDir};
 use crate::state::State;
 use crate::ui::widgets::{self, Rows, TEXT};
 use crate::ui::{Cx, color};
+use crate::wiisave;
 use eframe::egui::{self, Id, Rect, Ui, pos2, vec2};
 use sb4_look::page::Popup;
 use std::fs;
@@ -59,10 +60,6 @@ const TIMER_CLOCK: u64 = 60_750_000;
 const UNIX_TO_2000: i64 = 946_684_800;
 /// Files larger than this are not read: a console's exported save is under a megabyte.
 const READ_LIMIT: u64 = 1 << 20;
-/// Where a console's exported `data.bin` has its "Bk" header: after the first 0xF0C0 bytes,
-/// which are the save's title and picture, locked with the console's key. The header is its
-/// length (0x70) and the letters `Bk`; the files of the save follow, locked too.
-const LOCKED_BK_AT: usize = 0xF0C0;
 /// What the first bytes of a console's system settings file (`SYSCONF`) say.
 const SYSCONF_MAGIC: &[u8] = b"SCv0";
 
@@ -238,8 +235,12 @@ pub fn stars_text(n: u32) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     Empty,
-    /// A console's exported `data.bin`, locked with the console's keys.
+    /// A console's exported `data.bin`, locked with the console's keys, and no key file chosen.
     Encrypted,
+    /// The chosen key file does not open this `data.bin`.
+    WrongKey,
+    /// The chosen key file cannot be used; the words say why.
+    KeyFile(String),
     /// The save's picture file, not the save.
     Banner,
     /// A zip file with something in it, which the launcher does not open.
@@ -261,10 +262,16 @@ impl Problem {
             Problem::Empty => vec!["The file is empty.".into()],
             Problem::Encrypted => vec![
                 "This is a save exported from a Wii (a data.bin file). It is locked with".into(),
-                "the console's own keys, so the launcher cannot read it.".into(),
-                "To use it, import it into Dolphin first (Tools, Import Wii Save), then".into(),
-                "choose the GameData.bin that Dolphin keeps, or Dolphin's save folder.".into(),
+                "the console's own keys, which the launcher does not carry: it opens the file".into(),
+                "with a key file of yours (Save Options, Save Key File), then choose it again.".into(),
+                "Or import it into Dolphin first (Tools, Import Wii Save), then choose the".into(),
+                "GameData.bin that Dolphin keeps, or Dolphin's save folder.".into(),
             ],
+            Problem::WrongKey => vec![
+                "The save key file you chose does not open this save (a data.bin file).".into(),
+                "Choose another one in Save Options, Save Key File.".into(),
+            ],
+            Problem::KeyFile(why) => vec![why.clone(), "Choose another one in Save Options, Save Key File.".into()],
             Problem::Banner => vec![
                 "This is the save's picture file (banner.bin), not the save.".into(),
                 format!("The save itself is called {SAVE_FILE}."),
@@ -299,6 +306,8 @@ impl Problem {
         match self {
             Problem::Empty => "The save file is empty".into(),
             Problem::Encrypted => "This is a console's locked data.bin".into(),
+            Problem::WrongKey => "The save key file does not open this data.bin".into(),
+            Problem::KeyFile(_) => "The save key file cannot be used".into(),
             Problem::Banner => "This is the picture file, not the save".into(),
             Problem::Archive => "This is a zip file".into(),
             Problem::Settings => "This is the console's settings file, not the save".into(),
@@ -382,7 +391,7 @@ fn walk_records(body: &[u8], start: usize, count: usize) -> Option<u32> {
 
 /// What a file that is clearly another thing, not a damaged save, is, from how it starts.
 fn foreign(bytes: &[u8]) -> Option<Problem> {
-    if is_locked(bytes) {
+    if wiisave::is_archive(bytes) {
         Some(Problem::Encrypted)
     } else if bytes.starts_with(b"WIBN") {
         Some(Problem::Banner)
@@ -393,12 +402,6 @@ fn foreign(bytes: &[u8]) -> Option<Problem> {
     } else {
         None
     }
-}
-
-/// Whether `bytes` start a console's exported `data.bin`: its "Bk" header is where the first
-/// 0xF0C0 bytes end, whatever is in them.
-fn is_locked(bytes: &[u8]) -> bool {
-    be32(bytes, LOCKED_BK_AT) == Some(0x70) && bytes.get(LOCKED_BK_AT + 4..LOCKED_BK_AT + 6) == Some(b"Bk")
 }
 
 /// Checks `bytes` as a save the way the game does (size, header, check number, block layout) and
@@ -535,9 +538,9 @@ fn read_whole(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Takes the read-only mark off a file that is about to be replaced or removed. Windows refuses to
-/// do either to a marked file, and one comes from a card or an archive marked so; the player has
-/// asked for the change, and what is there is backed up first.
+/// Takes the read-only mark off a file that is about to be replaced. Windows refuses to rename over
+/// a marked file (deleting one is allowed), and one comes from a card or an archive marked so; the
+/// player has asked for the change, and what is there is backed up first.
 fn allow_replacing(path: &Path) {
     if let Ok(meta) = fs::metadata(path)
         && meta.permissions().readonly()
@@ -747,13 +750,17 @@ pub fn compose_banner(game: &GameDir) -> Option<Vec<u8>> {
     (out.len() == BANNER_SIZE).then_some(out)
 }
 
-/// The picture file a save needs beside it, when the place has none: the one beside the save
-/// being imported, else one made from the player's game files.
-pub fn banner_for(place: &Place, source: Option<&Path>, game: Option<&GameDir>) -> Option<Vec<u8>> {
+/// The picture file a save needs beside it, when the place has none: the one the save came with
+/// (inside a console's `data.bin`), else the one beside the save being imported, else one made
+/// from the player's game files.
+pub fn banner_for(place: &Place, carried: Option<Vec<u8>>, source: Option<&Path>, game: Option<&GameDir>) -> Option<Vec<u8>> {
     if place.banner_file().exists() {
         return None;
     }
-    source.and_then(banner_beside).or_else(|| compose_banner(game?))
+    carried
+        .filter(|b| b.len() == BANNER_SIZE && b.starts_with(b"WIBN"))
+        .or_else(|| source.and_then(banner_beside))
+        .or_else(|| compose_banner(game?))
 }
 
 /// Puts `new` in as the save, or takes the save away when `None`. The save that was there is
@@ -789,7 +796,6 @@ fn replace_save(place: &Place, new: Option<&[u8]>, banner: Option<&[u8]>, now: S
             }
         }
         None => {
-            allow_replacing(&save);
             fs::remove_file(&save).map_err(untouched)?;
             let _ = fs::remove_file(place.banner_file());
         }
@@ -883,6 +889,9 @@ pub struct Candidate {
     pub bytes: Vec<u8>,
     pub summary: Summary,
     pub region: Region,
+    /// The save's picture file, when the file it came from carried one inside (a console's
+    /// `data.bin` does).
+    pub picture: Option<Vec<u8>>,
 }
 
 /// The game's title as a console names its folder on a memory card or in a save archive: four
@@ -928,16 +937,58 @@ fn locked_paths_under(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The file to read for what the player picked: the file itself, or the save in the folder.
+/// The save in a folder, where the places a console or Dolphin keeps it say: a plain one first,
+/// then a console's locked one.
+fn save_in_folder(folder: &Path) -> Option<PathBuf> {
+    save_paths_under(folder)
+        .into_iter()
+        .find(|p| p.is_file())
+        .or_else(|| locked_paths_under(folder).into_iter().find(|p| p.is_file()))
+}
+
+/// How deep, and through how many folders, the search below a folder goes: a backup of a whole
+/// Wii or memory card is a few folders down, and a disk is not to be walked.
+const SEARCH_DEPTH: usize = 7;
+const SEARCH_FOLDERS: usize = 3000;
+
+/// The save nearest to the top of `top`, looking folder by folder (the nearest first, in name
+/// order) when it is not in the places it is usually found.
+fn save_below(top: &Path) -> Option<PathBuf> {
+    let mut level = vec![top.to_path_buf()];
+    let mut seen = 0;
+    for _ in 0..SEARCH_DEPTH {
+        let mut next = Vec::new();
+        for folder in &level {
+            let Ok(entries) = fs::read_dir(folder) else { continue };
+            let mut folders: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            folders.sort();
+            for sub in folders {
+                seen += 1;
+                if seen > SEARCH_FOLDERS {
+                    return None;
+                }
+                if let Some(found) = save_in_folder(&sub) {
+                    return Some(found);
+                }
+                next.push(sub);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    None
+}
+
+/// The file to read for what the player picked: the file itself, or the save in the folder (in
+/// the usual places, else anywhere below it).
 pub fn find_save_in(picked: &Path) -> Result<PathBuf, Vec<String>> {
     if picked.is_file() {
         return Ok(picked.to_path_buf());
     }
-    if let Some(found) = save_paths_under(picked).into_iter().find(|p| p.is_file()) {
+    if let Some(found) = save_in_folder(picked).or_else(|| save_below(picked)) {
         return Ok(found);
-    }
-    if locked_paths_under(picked).iter().any(|p| p.is_file()) {
-        return Err(Problem::Encrypted.lines());
     }
     Err(vec![
         "No save was found there.".into(),
@@ -954,8 +1005,35 @@ fn why_unread(e: &io::Error) -> String {
     format!("The file could not be read ({e}).")
 }
 
-/// Reads a save to import and checks it.
+/// The words for an archive that would not open.
+fn failure_problem(failure: wiisave::Failure) -> Problem {
+    match failure {
+        wiisave::Failure::WrongKey => Problem::WrongKey,
+        wiisave::Failure::OtherGame => Problem::NotASave,
+        wiisave::Failure::NoSave => Problem::Damaged("the archive holds no GameData.bin"),
+        wiisave::Failure::Damaged(what) => Problem::Damaged(what),
+    }
+}
+
+/// Which game a console's save is for, from the four letters of its title.
+fn region_of_title(title: &[u8; 4]) -> Region {
+    match title[3] {
+        b'E' => Region::NorthAmerica,
+        b'P' => Region::Europe,
+        b'J' => Region::Japan,
+        b'K' => Region::Korea,
+        _ => Region::Unknown,
+    }
+}
+
+/// Reads a save to import and checks it, without a key: a console's locked `data.bin` is only
+/// recognised.
 pub fn open_candidate(picked: &Path) -> Result<Candidate, Vec<String>> {
+    open_candidate_with(picked, None)
+}
+
+/// Reads a save to import and checks it; a console's locked `data.bin` is opened with `key`.
+pub fn open_candidate_with(picked: &Path, key: Option<&wiisave::Key>) -> Result<Candidate, Vec<String>> {
     let file = find_save_in(picked)?;
     let unread = |e: io::Error| vec![why_unread(&e)];
     let size = fs::metadata(&file).map_err(unread)?.len();
@@ -965,9 +1043,16 @@ pub fn open_candidate(picked: &Path) -> Result<Candidate, Vec<String>> {
         // Far too big to be a save: only say what it looks like.
         return Err(foreign(&bytes).unwrap_or(Problem::TooLong(size as usize)).lines());
     }
+    if wiisave::is_archive(&bytes) {
+        let key = key.ok_or_else(|| Problem::Encrypted.lines())?;
+        let opened = wiisave::open(&bytes, key).map_err(|f| failure_problem(f).lines())?;
+        let summary = parse(&opened.save).map_err(|p| p.lines())?;
+        let region = region_of_title(&opened.title);
+        return Ok(Candidate { file, bytes: opened.save, summary, region, picture: opened.picture });
+    }
     let summary = parse(&bytes).map_err(|p| p.lines())?;
     let region = region_of(&file);
-    Ok(Candidate { file, bytes, summary, region })
+    Ok(Candidate { file, bytes, summary, region, picture: None })
 }
 
 /// The places the player's Dolphin keeps its files, where they exist: the folder it is told to
@@ -1173,12 +1258,14 @@ enum Pick {
     ImportFile,
     ImportFolder,
     ExportTo,
+    /// The player's key file for a console's locked `data.bin`.
+    SaveKey,
 }
 
 /// A change waiting for the player's yes.
 enum Pending {
-    /// The bytes, and the file they were read from.
-    Import(Vec<u8>, PathBuf),
+    /// The bytes, the file they were read from, and the picture file that came inside it.
+    Import(Vec<u8>, PathBuf, Option<Vec<u8>>),
     Restore(PathBuf),
     Delete,
 }
@@ -1223,6 +1310,9 @@ pub struct SaveUi {
     pub open_list: Option<String>,
     /// A save to import as if it had been picked (for pictures).
     pub import_path: Option<PathBuf>,
+    /// A console's locked `data.bin` that could not be opened for want of a key file; it is
+    /// tried again once one is chosen.
+    waiting_for_key: Option<PathBuf>,
     /// Only the game this launcher started counts as running (for tests, which must not depend
     /// on what else runs on the machine).
     pub own_game_only: bool,
@@ -1270,7 +1360,7 @@ fn restore_list() -> Id {
     Id::new("save_restore_list")
 }
 
-const OPTIONS: [&str; 5] = ["Back Up Save", "Restore a Backup", "Export Save", "Open Save Folder", "Delete Save"];
+const OPTIONS: [&str; 6] = ["Back Up Save", "Restore a Backup", "Export Save", "Open Save Folder", "Delete Save", "Save Key File"];
 
 impl State {
     fn save_place(&self) -> Place {
@@ -1431,6 +1521,7 @@ impl State {
                 }
             }
             4 => self.ask_delete(),
+            5 => self.ask(Pick::SaveKey),
             _ => {}
         }
     }
@@ -1477,15 +1568,34 @@ impl State {
                     .pick_file(),
                 Pick::ImportFolder => dialog.set_title(&say("Choose the folder that holds the save")).pick_folder(),
                 Pick::ExportTo => dialog.set_title(&say("Export your save")).set_file_name(SAVE_FILE).save_file(),
+                Pick::SaveKey => dialog
+                    .set_title(&say("Choose the key file for a console's data.bin"))
+                    .add_filter(&say("Key files"), &["bin", "key", "txt"])
+                    .add_filter("All files", &["*"])
+                    .pick_file(),
             };
             let _ = tx.send(picked);
         });
         self.saves.dialog = Some((pick, rx));
     }
 
+    /// The player chose a key file in the file dialog.
+    #[cfg(test)]
+    pub(crate) fn chose_save_key(&mut self, path: PathBuf, now: f64) {
+        self.picked(Pick::SaveKey, path, now);
+    }
+
     fn picked(&mut self, pick: Pick, path: PathBuf, now: f64) {
         match pick {
             Pick::ImportFile | Pick::ImportFolder => self.import_from(&path),
+            Pick::SaveKey => {
+                self.settings.game.save_key = Some(path);
+                self.show_toast("The save key file is chosen.", now);
+                // The save that was waiting for it is tried again.
+                if let Some(waiting) = self.saves.waiting_for_key.take() {
+                    self.import_from(&waiting);
+                }
+            }
             Pick::ExportTo => {
                 if self.game_is_running() {
                     return;
@@ -1506,9 +1616,22 @@ impl State {
         if self.game_is_running() {
             return;
         }
-        let candidate = match open_candidate(picked) {
+        self.saves.waiting_for_key = None;
+        let key = match self.settings.game.save_key.as_deref().map(wiisave::load_key).transpose() {
+            Ok(key) => key,
+            Err(why) => {
+                self.saves.waiting_for_key = Some(picked.to_path_buf());
+                return self.show_modal("This can't be imported", Problem::KeyFile(why).lines());
+            }
+        };
+        let candidate = match open_candidate_with(picked, key.as_ref()) {
             Ok(c) => c,
-            Err(lines) => return self.show_modal("This can't be imported", lines),
+            Err(lines) => {
+                if lines == Problem::Encrypted.lines() || lines == Problem::WrongKey.lines() {
+                    self.saves.waiting_for_key = Some(picked.to_path_buf());
+                }
+                return self.show_modal("This can't be imported", lines);
+            }
         };
         let place = self.save_place();
         if let Ok(Some(present)) = read_whole(&place.save_file())
@@ -1531,7 +1654,7 @@ impl State {
         }
         lines.push("Your present save is kept first as a backup.".into());
         self.saves.confirm = Some(Confirm {
-            pending: Pending::Import(candidate.bytes, candidate.file),
+            pending: Pending::Import(candidate.bytes, candidate.file, candidate.picture),
             title: "Replace your save?".into(),
             lines,
             yes: "Replace",
@@ -1577,9 +1700,9 @@ impl State {
     }
 
     /// The picture file a save needs beside it, when the place has none.
-    fn banner_for(&self, place: &Place, source: Option<&Path>) -> Option<Vec<u8>> {
+    fn banner_for(&self, place: &Place, carried: Option<Vec<u8>>, source: Option<&Path>) -> Option<Vec<u8>> {
         let game = self.settings.game.extracted_dir.as_deref().and_then(GameDir::locate);
-        banner_for(place, source, game.as_ref())
+        banner_for(place, carried, source, game.as_ref())
     }
 
     /// The lines of the question that is up.
@@ -1607,12 +1730,12 @@ impl State {
         let place = self.save_place();
         let stamp = Stamp::now();
         let (result, done) = match pending {
-            Pending::Import(bytes, from) => {
-                let banner = self.banner_for(&place, Some(&from));
+            Pending::Import(bytes, from, picture) => {
+                let banner = self.banner_for(&place, picture, Some(&from));
                 (import(&place, &bytes, banner.as_deref(), stamp), "Your save was replaced.")
             }
             Pending::Restore(path) => {
-                let banner = self.banner_for(&place, None);
+                let banner = self.banner_for(&place, None, None);
                 (restore(&place, &path, banner.as_deref(), stamp), "The backup was restored.")
             }
             Pending::Delete => (delete(&place, stamp), "Your save was deleted."),
@@ -2027,7 +2150,7 @@ mod tests {
     /// The shape of a console's exported save: 0xF0C0 locked bytes (the title and the picture),
     /// then the header that starts with its length and "Bk", then the files, locked too.
     fn locked_export() -> Vec<u8> {
-        let mut locked = vec![0x5A; LOCKED_BK_AT];
+        let mut locked = vec![0x5A; wiisave::BK_AT];
         locked.extend([0, 0, 0, 0x70, b'B', b'k', 0, 1]);
         locked.extend(vec![0xA5; 44_000]);
         locked
@@ -2038,7 +2161,7 @@ mod tests {
         let locked = locked_export();
         assert_eq!(parse(&locked), Err(Problem::Encrypted));
         let text = Problem::Encrypted.lines().join(" ");
-        assert!(text.contains("cannot read it") && text.contains("Dolphin") && text.contains("GameData.bin"), "{text}");
+        assert!(text.contains("Save Key File") && text.contains("Dolphin") && text.contains("GameData.bin"), "{text}");
         // The letters are not at the start of the file: a file that has them there is not one.
         let mut early = vec![0, 0, 0xF0, 0xC0, b'B', b'k', 0, 1];
         early.extend(vec![0x5A; 80_000]);
@@ -2057,6 +2180,79 @@ mod tests {
         assert_eq!(open_candidate(&file).unwrap_err(), Problem::Encrypted.lines());
         fs::write(&file, vec![0u8; 3 << 20]).unwrap();
         assert_eq!(open_candidate(&file).unwrap_err(), Problem::TooLong(3 << 20).lines());
+    }
+
+    /// A console's save as it is exported, built with a made-up key and holding `save`.
+    fn exported(key: &wiisave::Key, title: &[u8; 4], save: &[u8]) -> Vec<u8> {
+        wiisave::tests::build(key, title, &picture(), &[("GameData.bin", save)])
+    }
+
+    #[test]
+    fn a_locked_data_bin_opens_with_the_players_key_and_brings_its_picture() {
+        let key = wiisave::tests::test_key();
+        let save = other();
+        let folder = Folder::new("unlock");
+        let dir = folder.0.join("private").join("wii").join("title").join("SB4P");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("data.bin"), exported(&key, b"SB4P", &save)).unwrap();
+        // As a file, as the title's folder, and as the card.
+        for picked in [dir.join("data.bin"), dir.clone(), folder.0.clone()] {
+            let found = open_candidate_with(&picked, Some(&key)).unwrap();
+            assert_eq!(found.bytes, save, "{picked:?}");
+            assert_eq!(found.region, Region::Europe);
+            assert_eq!(found.summary.stars(), 13);
+            assert_eq!(found.picture, Some(picture()));
+            // Without the key it is only said what it is and what to do.
+            assert_eq!(open_candidate(&picked).unwrap_err(), Problem::Encrypted.lines());
+        }
+        // Another key, or an archive of another game, or a save that is not one, are said.
+        let other_key = wiisave::tests::other_key();
+        assert_eq!(open_candidate_with(&dir, Some(&other_key)).unwrap_err(), Problem::WrongKey.lines());
+        fs::write(dir.join("data.bin"), wiisave::tests::build(&key, b"RMGE", &picture(), &[("GameData.bin", &save)])).unwrap();
+        assert_eq!(open_candidate_with(&dir, Some(&key)).unwrap_err(), Problem::NotASave.lines());
+        fs::write(dir.join("data.bin"), exported(&key, b"SB4E", &save[..500])).unwrap();
+        assert_eq!(open_candidate_with(&dir, Some(&key)).unwrap_err(), Problem::TooShort(500).lines());
+        let mut broken = save.clone();
+        broken[40] ^= 1;
+        fs::write(dir.join("data.bin"), exported(&key, b"SB4E", &broken)).unwrap();
+        assert_eq!(open_candidate_with(&dir, Some(&key)).unwrap_err(), Problem::BadChecksum.lines());
+    }
+
+    #[test]
+    fn the_picture_file_that_came_inside_a_locked_save_is_the_one_put_beside_it() {
+        let folder = Folder::new("carried");
+        let place = folder.place();
+        assert_eq!(banner_for(&place, Some(picture()), None, None), Some(picture()));
+        // A carried one that is not a picture file is not used; with nothing else there is none.
+        assert_eq!(banner_for(&place, Some(vec![1; 10]), None, None), None);
+        // A place that has one keeps it.
+        fs::create_dir_all(place.data_dir()).unwrap();
+        fs::write(place.banner_file(), b"WIBN the game's own").unwrap();
+        assert_eq!(banner_for(&place, Some(picture()), None, None), None);
+    }
+
+    #[test]
+    fn a_save_is_found_anywhere_below_a_folder_and_the_nearest_wins() {
+        let folder = Folder::new("below");
+        let save = other();
+        let deep = folder.0.join("Backups").join("My Wii 2024").join("Wii").join("title").join("00010000").join("53423445").join("data");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join(SAVE_FILE), &save).unwrap();
+        assert_eq!(open_candidate(&folder.0).unwrap().bytes, save);
+        // A nearer one is the one chosen.
+        let near = folder.0.join("Backups").join("data");
+        fs::create_dir_all(&near).unwrap();
+        fs::write(near.join(SAVE_FILE), &save).unwrap();
+        assert_eq!(find_save_in(&folder.0).unwrap(), near.join(SAVE_FILE));
+        // Too far down is not looked for, and nor is a folder with many folders walked for ever.
+        let far = folder.0.join("far");
+        let mut at = far.clone();
+        for level in 0..SEARCH_DEPTH + 2 {
+            at = at.join(format!("d{level}"));
+        }
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join(SAVE_FILE), &save).unwrap();
+        assert!(find_save_in(&far).is_err());
     }
 
     #[test]

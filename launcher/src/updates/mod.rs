@@ -628,9 +628,12 @@ mod tests {
         u
     }
 
-    /// Runs ticks until the work on the thread is over.
+    /// Runs ticks until the work on the thread is over. It is given minutes, not a count of
+    /// ticks: the work is git and a build script, which take as long as the machine lets them
+    /// when the other tests of the workspace are running too.
     fn settle(state: &mut State, now: &mut f64) {
-        for _ in 0..4000 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(300) {
             *now += 0.05;
             state.tick_updates(*now, false, false);
             if !state.updates.busy() && !state.updates.want_install && !state.updates.want_check {

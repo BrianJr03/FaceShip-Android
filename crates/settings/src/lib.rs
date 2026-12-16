@@ -350,6 +350,10 @@ pub struct GameSettings {
     /// File holding the 16-byte Wii common key, needed to read `disc_image`.
     #[serde(skip_serializing_if = "is_none")]
     pub common_key: Option<PathBuf>,
+    /// File holding the key and starting value (32 bytes, or 64 hex digits) that lock a Wii's
+    /// exported save (`data.bin`), needed to import one. The player's own: none is shipped.
+    #[serde(skip_serializing_if = "is_none")]
+    pub save_key: Option<PathBuf>,
     /// Folder holding an already extracted disc (`sys/main.dol` and `files/`).
     #[serde(skip_serializing_if = "is_none")]
     pub extracted_dir: Option<PathBuf>,

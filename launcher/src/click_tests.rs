@@ -1532,7 +1532,10 @@ fn save_options_back_up_restore_and_delete() {
 
     // Back Up Save: a copy made by hand, with the date in its name.
     h.click(Id::new("files_menu").with(6usize));
-    assert_eq!(h.state.popup.as_ref().unwrap().items.len(), 5);
+    let items = h.state.popup.as_ref().unwrap().items.clone();
+    assert_eq!(items.len(), 6);
+    assert_eq!(items[4], "Delete Save");
+    assert_eq!(items[5], "Save Key File");
     h.click(option(0));
     let backups = list_backups(&place);
     assert_eq!(backups.len(), 1);
@@ -1607,6 +1610,44 @@ fn importing_into_a_console_that_never_played_brings_the_picture_file_along() {
     assert!(place.nand.join("title/00010000/53423445/content").is_dir());
     assert!(h.state.toast.as_ref().unwrap().0.starts_with("Your save was replaced."));
     assert!(!h.state.toast.as_ref().unwrap().0.contains("kept in the backups"), "there was nothing to keep");
+}
+
+#[test]
+fn a_consoles_locked_save_is_opened_once_the_players_key_file_is_chosen() {
+    use crate::saves::{Present, read_present};
+    use crate::wiisave::tests::{build, test_key};
+    let (mut h, place, dolphin) = saves_harness("save-locked");
+    put(&place.save_file(), &made_save(3, 1767));
+    let theirs = made_save(9, 3600);
+    let archive = dolphin.join("data.bin");
+    put(&archive, &build(&test_key(), b"SB4E", &crate::saves::made::picture(), &[("GameData.bin", &theirs)]));
+    let key = dolphin.join("keys.txt");
+    // The key as hex, which is how a key is usually written down.
+    let raw = [*b"a made-up key 01", *b"made-up start 02"].concat();
+    put(&key, raw.iter().map(|b| format!("{b:02x}")).collect::<String>().as_bytes());
+
+    // Without a key the file is said to be what it is, and what to do; nothing changes.
+    h.state.import_from(&archive);
+    let modal = h.state.modal.take().unwrap();
+    assert!(modal.lines.join(" ").contains("Save Key File"), "{:?}", modal.lines);
+    assert_eq!(read_present(&place), Present::Valid(crate::saves::parse(&made_save(3, 1767)).unwrap()));
+
+    // Choosing the key file (a key that does not fit first) tries the same file again.
+    put(&dolphin.join("wrong.bin"), &[7u8; 32]);
+    h.state.chose_save_key(dolphin.join("wrong.bin"), 1.0);
+    assert!(h.state.modal.take().unwrap().lines.join(" ").contains("does not open this save"));
+    assert!(!h.state.saves.busy());
+    h.state.chose_save_key(key.clone(), 2.0);
+    assert_eq!(h.state.settings.game.save_key, Some(key));
+    assert!(h.state.saves.busy(), "the question to replace the save is up");
+    h.frame(vec![]);
+    h.click(Id::new(("save_confirm_button", 0)));
+    assert_eq!(std::fs::read(place.save_file()).unwrap(), theirs);
+    assert!(matches!(read_present(&place), Present::Valid(s) if s.stars() == 9));
+    // A key file that is not one is said so, and does not change the save.
+    h.state.chose_save_key(dolphin.join("data.bin"), 3.0);
+    h.state.import_from(&archive);
+    assert!(h.state.modal.take().unwrap().lines.join(" ").contains("key file"));
 }
 
 // ---------------------------------------------------------------------------------------------
