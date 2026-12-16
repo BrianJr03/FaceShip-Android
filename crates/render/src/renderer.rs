@@ -470,6 +470,30 @@ fn tex_log() -> bool {
     *ON.get_or_init(|| std::env::var_os("SB4_TEX_LOG").is_some())
 }
 
+/// `SB4_TEX_LOG`: a frame that takes longer than this has its steps' times logged; 50 ms, or
+/// as many milliseconds as `SB4_TEX_LOG_MS` says.
+fn tex_log_over() -> Duration {
+    static OVER: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *OVER.get_or_init(|| {
+        let ms = std::env::var("SB4_TEX_LOG_MS").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|ms| ms.is_finite() && *ms >= 0.0);
+        Duration::from_secs_f64(ms.unwrap_or(50.0) / 1000.0)
+    })
+}
+
+/// `SB4_TEX_LOG`: a command that takes this long is a step of its own in a slow frame's line.
+const SLOW_STEP: Duration = Duration::from_millis(2);
+
+/// What kind of command `command` is, for a slow frame's line.
+fn command_kind(command: &Command) -> &'static str {
+    match command {
+        Command::Draw(_) => "a draw",
+        Command::Clear(_) => "a clear",
+        Command::Present { .. } => "the picture shown (upscaling, HDR, interface)",
+        Command::CopyToTexture(_) => "a framebuffer copy",
+        Command::ReadCopy(_) => "a copy read back",
+    }
+}
+
 /// `SB4_UPSCALE_TIMER`: the frame log times the upscaler's work on the graphics card apart
 /// (its `upscale_us`). Not always: each timestamp waits for the work before it, which costs
 /// a GPU-bound frame a little, and the frame log is to measure frames as they are drawn.
@@ -3851,9 +3875,9 @@ impl Renderer {
         let mut waited = waited_before;
         // `SB4_TEX_LOG`: when the frame was at each step, for a slow frame's log line.
         let mut marks: Option<Vec<(&'static str, Instant)>> = tex_log().then(|| vec![("start", entered)]);
-        let mut mark = |at: &'static str| {
+        let mut mark = |at: &'static str, when: Option<Instant>| {
             if let Some(marks) = marks.as_mut() {
-                marks.push((at, Instant::now()));
+                marks.push((at, when.unwrap_or_else(Instant::now)));
             }
         };
         let waiting = Instant::now();
@@ -3864,7 +3888,7 @@ impl Renderer {
         }
         self.frames[f].submitted = false;
         self.turn_to(Stage::Recording);
-        mark("fence");
+        mark("fence", None);
         let fence_wait = waiting.elapsed();
         if measuring {
             waited += fence_wait;
@@ -3886,7 +3910,7 @@ impl Renderer {
             self.heap.release(placement);
         }
         self.overlay.slot_ready(&self.gpu, &mut self.alloc, f)?;
-        mark("let go");
+        mark("let go", None);
         let recording = std::time::Instant::now();
         let prepared = if game { self.prepared } else { self.room_prepared };
         let first_time = frame.number != prepared || frame.number == 0;
@@ -4069,11 +4093,11 @@ impl Renderer {
             let geometry: usize = frame.geometry_uploads.iter().map(|u| u.vertices.len() + 4 * u.indices.len()).sum();
             self.turn_to(Stage::Textures);
             let pack = if game { self.settings.texture_pack.clone() } else { self.room_pack.clone() };
-            mark("before textures");
+            mark("before textures", None);
             let textures = self.upload_textures(frame, f, geometry, pack)?;
-            mark("textures");
+            mark("textures", None);
             self.upload_geometry(frame, f, textures)?;
-            mark("geometry");
+            mark("geometry", None);
             self.turn_to(Stage::Recording);
             hud = self.hud_for(frame, blocks, blended, wants_hud);
             last_mark = Self::last_mark(&hud, frame);
@@ -4130,6 +4154,7 @@ impl Renderer {
             }
         }
 
+        mark("image", None);
         let mut dumped: Option<(u32, u32, Pixels)> = None;
         let mut motion_dumped: Option<vk::Extent2D> = None;
 
@@ -4215,6 +4240,7 @@ impl Renderer {
         // Path tracing: the scene's light, traced before its surfaces are drawn lit by it (no scene
         // is kept while it is: see the key).
         let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref()) } else { Vec::new() };
+        mark("traced", None);
         // Whether the render target is being drawn on (a render pass is open).
         let mut open = !again;
         let mut from = 0;
@@ -4235,7 +4261,19 @@ impl Renderer {
         let mut bound = Bound::default();
         let mut presented = false;
         let mut copied_out = false;
+        // `SB4_TEX_LOG`: a command that took long is a step of its own in the slow frame's line.
+        let mut step: Option<(Instant, &'static str)> = None;
+        let steps = tex_log();
         for (i, command) in frame.commands.iter().enumerate().skip(from) {
+            if let Some((began, kind)) = step.take()
+                && began.elapsed() >= SLOW_STEP
+            {
+                mark("commands", Some(began));
+                mark(kind, None);
+            }
+            if steps {
+                step = Some((Instant::now(), command_kind(command)));
+            }
             let shows = matches!(command, Command::Present { .. });
             if shows && let Some(key) = keeping.take() {
                 // The scene is whole: the rest is this picture's own.
@@ -4562,6 +4600,12 @@ impl Renderer {
                 }
             }
         }
+        if let Some((began, kind)) = step.take()
+            && began.elapsed() >= SLOW_STEP
+        {
+            mark("commands", Some(began));
+            mark(kind, None);
+        }
         if !peeks.is_empty() {
             if !open {
                 self.begin_efb(cmd, false);
@@ -4619,7 +4663,7 @@ impl Renderer {
             signals.push(vk::SemaphoreSubmitInfo::default().semaphore(sc.rendered[index as usize]).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
         }
         let submit = vk::SubmitInfo2::default().command_buffer_infos(&cmd_infos).wait_semaphore_infos(&waits).signal_semaphore_infos(&signals);
-        mark("recorded");
+        mark("recorded", None);
         // A picture for the window, with an upscaler that keeps the card busier than this thread
         // (DLSS and XeSS): the frame before is let finish first, as this one was recorded
         // meanwhile. With the frame before still on the card, presenting held the thread up 1.1
@@ -4648,7 +4692,7 @@ impl Renderer {
         self.turn_to(Stage::Submitting);
         unsafe { d.queue_submit2(self.gpu.queue, &[submit], self.frames[f].fence) }.map_err(vk_err("submit frame"))?;
         self.frames[f].submitted = true;
-        mark("submitted");
+        mark("submitted", None);
         if target.is_some() {
             self.reflex_mark(vk::LatencyMarkerNV::RENDERSUBMIT_END);
         }
@@ -4749,8 +4793,8 @@ impl Renderer {
             let ms = entered.elapsed().saturating_sub(waited_before + paced + presented_in).as_secs_f32() * 1000.0;
             self.picture_ms = Some(self.picture_ms.map_or(ms, |was| 0.9 * was + 0.1 * ms));
         }
-        mark("presented");
-        if let Some(marks) = marks.filter(|m| m.last().is_some_and(|(_, at)| at.duration_since(entered) > Duration::from_millis(50))) {
+        mark("presented", None);
+        if let Some(marks) = marks.filter(|m| m.last().is_some_and(|(_, at)| at.duration_since(entered) > tex_log_over())) {
             let steps: Vec<String> =
                 marks.windows(2).map(|w| format!("{} {:.1}", w[1].0, w[1].1.duration_since(w[0].1).as_secs_f64() * 1000.0)).collect();
             eprintln!("[render] game frame {} took {:.1} ms: {}", frame.number, marks.last().unwrap().1.duration_since(entered).as_secs_f64() * 1000.0, steps.join(", "));

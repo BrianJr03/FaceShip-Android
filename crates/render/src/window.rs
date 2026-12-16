@@ -112,6 +112,9 @@ struct ScreenWatch {
     answers: std::sync::mpsc::Receiver<Option<sb4_look::hdr::Screen>>,
     /// An answer is on its way.
     waiting: bool,
+    /// An answer unlike what the screen said before, and how many in a row have given it (see
+    /// [`App::follow_screen`]).
+    once: Option<(sb4_look::hdr::Screen, u32)>,
 }
 
 impl ScreenWatch {
@@ -122,13 +125,18 @@ impl ScreenWatch {
             .name("hdr screen".into())
             .spawn(move || {
                 while let Ok(device) = asked.recv() {
-                    if says.send(sb4_look::hdr::screen(&device)).is_err() {
+                    // (Timed for the frame log: Windows answers it under a lock of its display
+                    // settings, which other calls into the window system may wait for.)
+                    let asking = sb4_perf::timing();
+                    let screen = sb4_look::hdr::screen(&device);
+                    sb4_perf::slow("HDR screen asked about", asking);
+                    if says.send(screen).is_err() {
                         break;
                     }
                 }
             })
             .ok()?;
-        Some(ScreenWatch { asks, answers, waiting: false })
+        Some(ScreenWatch { asks, answers, waiting: false, once: None })
     }
 }
 
@@ -1017,7 +1025,9 @@ impl Pace {
     /// When to start drawing towards `frame`, which came at `received`: as long before the
     /// console would show it as nearly all the latest frames came, so that the game finishing
     /// some frames sooner than others does not make the picture move unevenly; at once if it
-    /// came later than that.
+    /// came later than that. Never longer after it came than the longest time between game
+    /// frames: a frame said to be due much later (its clock running ahead) would otherwise
+    /// hold the picture still that long.
     fn start_time(&mut self, frame: &Frame, received: Instant) -> Instant {
         let (Some(due), None) = (frame.due, self.fixed) else { return received };
         let lead = match due.checked_duration_since(received) {
@@ -1030,9 +1040,15 @@ impl Pace {
         self.leads.push_back(lead);
         let mut sorted: Vec<f64> = self.leads.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
-        let usual = sorted[((sorted.len() - 1) as f64 * LEAD_SHARE) as usize].clamp(-MAX_PERIOD, MAX_PERIOD);
+        // Drawn as it comes, a frame that misses its turn is shown late (nothing is drawn
+        // between to carry the picture on): fewer may.
+        let share = if !self.interpolate || self.behind { LEAD_SHARE_AS_IT_COMES } else { LEAD_SHARE };
+        // (Not much later than the middle one: a few frames that came late after a stall would
+        // otherwise hold every frame back for as long as they are counted.)
+        let middle = sorted[(sorted.len() - 1) / 2];
+        let usual = sorted[((sorted.len() - 1) as f64 * share) as usize].max(middle - LEAD_SPREAD).clamp(-MAX_PERIOD, MAX_PERIOD);
         let start = if usual >= 0.0 { due.checked_sub(Duration::from_secs_f64(usual)) } else { Some(due + Duration::from_secs_f64(-usual)) };
-        start.map_or(received, |s| s.max(received))
+        start.map_or(received, |s| s.max(received)).min(received + Duration::from_secs_f64(MAX_PERIOD))
     }
 
     /// A frame was shown: the next may be one interval of the cap after this one was due, so
@@ -1080,6 +1096,17 @@ const MESSAGES_EVERY: Duration = Duration::from_millis(50);
 /// [`Pace::start_time`]), counting this many.
 const LEAD_SHARE: f64 = 0.05;
 const LEAD_SAMPLES: usize = 120;
+/// As [`LEAD_SHARE`], for frames drawn as they come. In the levels with path tracing, the
+/// game's frames came 11.9 ms before their time or more 99 times in 100, 12.2 ms 95 times: a
+/// third of a millisecond later, and few are shown late.
+const LEAD_SHARE_AS_IT_COMES: f64 = 0.01;
+/// Game frames start at most this much later, in seconds, than the middle one of the latest
+/// would (half a frame of the console's).
+const LEAD_SPREAD: f64 = 0.008;
+
+/// HDR: a screen that says it no longer knows its peak brightness is taken at its word after
+/// it has said so this many times in a row, about a second apart (see [`App::follow_screen`]).
+const PEAK_LOST_ANSWERS: u32 = 5;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -1257,7 +1284,13 @@ impl App {
             let pace = &self.pace;
             let modal = MODAL.with(|m| m.get());
             let minimised = unsafe { IsIconic(self.hwnd) } != 0;
-            if pace.interpolate && !pace.fast && pace.current.is_some() && !pace.split && !modal && !minimised && shows(&frame) && start > Instant::now() {
+            // Drawn as it comes (no frames between, or drawing falls behind for them, as when
+            // the light is traced), a game frame waits for its turn as well: the game finishes
+            // some frames a few milliseconds sooner than others, and shown as they came, the
+            // picture moved as unevenly. Not in VR, where the headset sets the pace.
+            let as_it_comes = (!pace.interpolate || pace.behind) && !self.in_vr;
+            let blending = pace.interpolate && pace.current.is_some();
+            if (blending || as_it_comes) && !pace.fast && !pace.split && !modal && !minimised && shows(&frame) && start > Instant::now() {
                 let pace = &mut self.pace;
                 if let Some(current) = &pace.current {
                     pace.pairer.ask(current, &frame, camera_before(&pace.pairing));
@@ -1760,6 +1793,10 @@ impl App {
     fn follow_screen(&mut self) {
         let shown = self.renderer.hdr();
         if !shown && !self.menu.menu.is_open() {
+            // (Answers in a row: none are read meanwhile.)
+            if let Some(watch) = &mut self.screen_watch {
+                watch.once = None;
+            }
             return;
         }
         if self.screen_watch.is_none() {
@@ -1772,10 +1809,35 @@ impl App {
             latest = screen.or(latest);
         }
         if !watch.waiting {
+            let finding = sb4_perf::timing();
             let device = placement::monitor_of(self.hwnd).as_ref().map(placement::device_name).unwrap_or_default();
+            sb4_perf::slow("window's monitor found", finding);
             watch.waiting = watch.asks.send(device).is_ok();
         }
-        let Some(screen) = latest.filter(|s| Some(*s) != self.menu.screen) else { return };
+        let Some(screen) = latest else { return };
+        if Some(screen) == self.menu.screen {
+            watch.once = None;
+            return;
+        }
+        // A screen Windows is finding again (it does now and then, and everything that draws
+        // stalls for half a second) says SDR white 80 nits and no peak for a moment, then what
+        // it said before: taken up, the picture went dim for a second. What a screen says is
+        // taken up when it says it twice in a row; that it no longer says its peak (with HDR
+        // as it was), when it says so for some seconds.
+        let seen = match watch.once {
+            Some((once, times)) if once == screen => times + 1,
+            _ => 1,
+        };
+        let needed = match self.menu.screen {
+            None => 1,
+            Some(was) if was.peak.is_some() && screen.peak.is_none() && was.on == screen.on => PEAK_LOST_ANSWERS,
+            Some(_) => 2,
+        };
+        if seen < needed {
+            watch.once = Some((screen, seen));
+            return;
+        }
+        watch.once = None;
         let was = self.menu.screen.replace(screen);
         self.menu.menu.set_screen(Some(screen));
         if !shown {
@@ -1861,7 +1923,9 @@ impl App {
     /// Takes up the refresh rate of the monitor the window is on now: it may have been moved to
     /// another, or the monitor's own mode changed.
     fn follow_monitor(&mut self) {
+        let reading = sb4_perf::timing();
         let refresh_rate = placement::monitor_of(self.hwnd).as_ref().and_then(placement::refresh_rate);
+        sb4_perf::slow("window's refresh rate read", reading);
         if refresh_rate.is_none() || refresh_rate == self.menu.refresh_rate {
             return;
         }
@@ -2519,6 +2583,18 @@ impl Display {
         if self.vr {
             self.run_vr(msg);
         }
+        // Waits for a game frame's turn: the system timer, kept at 1 ms, woke the loop up to 2
+        // or 3 ms late (frames drawn as they come were then shown that much late); a timer of
+        // high resolution wakes it within a fraction of one. (Null where Windows has none,
+        // before Windows 10 1803: the system timer then.)
+        let timer = unsafe {
+            windows_sys::Win32::System::Threading::CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                windows_sys::Win32::System::Threading::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                windows_sys::Win32::System::Threading::TIMER_ALL_ACCESS,
+            )
+        };
         loop {
             let pumping = sb4_perf::timing();
             let began = Instant::now();
@@ -2557,6 +2633,16 @@ impl Display {
                 // Nothing to draw until the game's next frame, which comes as a message.
                 None => unsafe {
                     WaitMessage();
+                },
+                // (In units of 100 ns, negative: from now.)
+                Some(wait)
+                    if wait >= Duration::from_millis(1)
+                        && !timer.is_null()
+                        && unsafe {
+                            windows_sys::Win32::System::Threading::SetWaitableTimer(timer, &-((wait.as_nanos() / 100) as i64), 0, None, std::ptr::null(), 0)
+                        } != 0 =>
+                unsafe {
+                    MsgWaitForMultipleObjects(1, &timer, 0, u32::MAX, QS_ALLINPUT);
                 },
                 Some(wait) if wait >= Duration::from_millis(1) => unsafe {
                     // The host keeps the system timer at 1 ms, so this wakes close to on time;
@@ -2717,6 +2803,57 @@ mod tests {
             }
             assert!(!pace.behind);
         }
+    }
+
+    /// A game frame starts as long before its time as nearly all the latest came: a frame the
+    /// game finished sooner waits, one that came later starts at once; a few that came late after
+    /// a stall hold the others back half a frame at most, and none waits longer than the longest
+    /// time between game frames.
+    #[test]
+    fn game_frames_start_evenly_however_soon_they_came() {
+        let ms = |n: f64| Duration::from_secs_f64(n / 1000.0);
+        let at = Instant::now();
+        for (interpolate, behind) in [(true, false), (true, true), (false, false)] {
+            let mut pace = Pace::new(interpolate, None, None);
+            pace.behind = behind;
+            let mut frame = Frame::default();
+            // 120 frames that came 12 to 14 ms before their time.
+            for n in 0..120u32 {
+                let due = at + ms(100.0 + 16.7 * f64::from(n));
+                frame.due = Some(due);
+                let start = pace.start_time(&frame, due - ms(12.0 + f64::from(n % 5) / 2.0));
+                // As long before as the soonest few: at most the frame came.
+                assert!(start <= due - ms(11.9) && start >= due - ms(14.0), "{interpolate} {behind} {n}");
+            }
+            // One that came sooner waits for its time; one that came later starts at once.
+            let due = at + ms(3000.0);
+            frame.due = Some(due);
+            assert!(pace.start_time(&frame, due - ms(14.0)) > due - ms(14.0));
+            assert_eq!(pace.start_time(&frame, due - ms(5.0)), due - ms(5.0));
+            // Frames that came late after a stall (40 ms after their time) hold the next back
+            // half a frame at most.
+            for n in 0..20u32 {
+                let due = at + ms(4000.0 + 16.7 * f64::from(n));
+                frame.due = Some(due);
+                pace.start_time(&frame, due + ms(40.0));
+            }
+            let due = at + ms(5000.0);
+            frame.due = Some(due);
+            let start = pace.start_time(&frame, due - ms(13.0));
+            assert!(start <= due - ms(12.0) + ms(1000.0 * LEAD_SPREAD) + ms(0.5), "{interpolate} {behind}");
+            // A frame said to be due much later starts within the longest time between frames.
+            frame.due = Some(at + Duration::from_secs(60));
+            let received = at + ms(6000.0);
+            assert_eq!(pace.start_time(&frame, received), received + Duration::from_secs_f64(MAX_PERIOD));
+        }
+        // At a fixed share (a development aid), or with no time to go by, at once.
+        let mut pace = Pace::new(true, None, Some(0.5));
+        let mut frame = Frame::default();
+        frame.due = Some(at + ms(100.0));
+        assert_eq!(pace.start_time(&frame, at), at);
+        let mut pace = Pace::new(true, None, None);
+        frame.due = None;
+        assert_eq!(pace.start_time(&frame, at), at);
     }
 
     /// The game frame last drawn as it came is kept once, where the settings menu finds it to
