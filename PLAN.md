@@ -1227,10 +1227,10 @@ With no upscaler the default picture is drawn as before.
   pixel is as many of its pixels as it is wide over the console picture), one sample, no motion
   vectors (the pipelines are those of a draw with no upscaler, made ahead too), no jitter, and
   textures with no upscaler bias, so their level of detail is the shown size's own. The
-  upscaler's picture is copied into `Upscale::moved` first (the kit's own stays what pictures
-  between are made of), which is what the interface is drawn on, and what the present pass shows;
-  for a picture between two of the kit's it is that image already. Frame generation and the
-  present pass take it as the picture.
+  upscaler's picture is copied first into an image of its own for the frame slot (the kit's own
+  stays what pictures between are made of; one image for all pictures would have each wait for
+  the one before to be shown), which is what the interface is drawn on and the present pass
+  shows; for a picture between two of the kit's it is `Upscale::moved`, where it was made.
   - *Which pictures*: `split_run` (tests in `renderer.rs`) takes the first picture of a frame
     when its interface is a run of draws up to where it is shown, with no draw the game marked as
     interface left before it, no copy of the framebuffer or pixel the game reads back after the
@@ -1274,12 +1274,21 @@ With no upscaler the default picture is drawn as before.
     4,717 pictures from the title to the hub (FSR, SDR) had it drawn over the picture; the rest
     (the opening logos, whose draws give their own depth, and pictures with no interface) had it
     as before.
-    Speed (alone on the card, the hub's frames 2900 to 3400, window 1280x720, SDR, then at 3440x1440
-    in HDR; the machine was busy with other work throughout and runs of one build differed by
-    more than the builds): 699 -> 720 frames a second (the card's median time a picture 197 ->
-    191 us, the render thread's 210 -> 231 us), 506 -> 1,708 in a second pair, and 789 -> 789 in
-    HDR at 3440x1440 (gpu 755 -> 778 us, cpu 167 -> 180 us): no slowdown was measured, none
-    can be told from the noise either way.
+    Speed (`-x`, the hub's game frames 2900 to 3400, FSR Quality, pictures shown a second as the
+    uncapped game makes them between its frames; the machine was busy with other work throughout,
+    so runs of one build differed by up to a factor of two or three, and pairs are given as
+    before -> after): at 1280x720 in SDR 699 -> 720 and 506 -> 1,708; at 3440x1440 in HDR 789 ->
+    789 (the card's median time a picture 755 -> 778 us) and 364 -> 572; at 3440x1440 in SDR
+    1,145 and 1,156 -> 779 (the card's median 441 -> 487 us, +11%, and 800 to 1,000 -> 1,000 to
+    1,500 us for the pictures the kit makes, which cost a copy of the picture and a pass over it
+    at 3424x1346; 19 -> 13 pictures for each game frame). So where the card is the limit, the
+    interface over the picture costs it about a tenth more on a picture between two of the kit's
+    and a third more on one the kit makes, and uncapped, fewer of the surplus pictures (those the
+    screen does not show) are drawn; in HDR that did not show in these runs. The render thread's time a picture did not
+    rise (median 210 -> 231 us at 1280x720; kept scenes record the interface once).
+    With no upscaler the title's frames in SDR are byte for byte the build before's; HDR dumps of
+    one build differ from run to run (2.7 levels on average, a build against itself), so those
+    cannot be compared so.
   - Not tried: DLSS (no NVIDIA card here); the Vulkan validation layer (not installed on this
     machine); the pause menu and a dialogue box (the scripted `+` press did not open the pause menu
     in the hub or a level here); a window being resized or its quality changed with the interface
