@@ -1,33 +1,51 @@
-//! `SDL3.dll` for the game. When the file lies beside `sb4-game.exe`, the game reads PlayStation
-//! and Switch pads through SDL 3 with their motion sensors, touchpad and vibration
-//! (`crates/input/src/sdl.rs`); without it they are read as before.
+//! SDL 3 for the game: `SDL3.dll` on Windows, `libSDL3.dylib` on macOS. When the file lies beside
+//! the game's program, the game reads PlayStation and Switch pads through SDL 3 with their motion
+//! sensors, touchpad and vibration (`crates/input/src/sdl.rs`); without it they are read as before.
 //!
-//! `sb4 build` takes SDL's official Windows release from its GitHub page once, checks it against
+//! On macOS `sb4 build` copies the `libSDL3.dylib` that Homebrew installs (`brew install sdl3`)
+//! beside the game, and says so when there is none.
+//!
+//! On Windows `sb4 build` takes SDL's official Windows release from its GitHub page once, checks it against
 //! the SHA-256 below, keeps the zip in `sdl/`, and puts the `SDL3.dll` from it beside the game. A
 //! zip that does not match is never used. SDL is under the zlib licence, so the file can go with
 //! the game as it is.
 
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = "3.4.22";
+#[cfg(windows)]
 const FILE: &str = "SDL3-3.4.22-win32-x64.zip";
+#[cfg(windows)]
 const URL: &str = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip";
 /// As SDL's release page lists it.
+#[cfg(windows)]
 const SHA256: &str = "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417";
 /// The largest file accepted from the network (the release is 1.1 MB).
+#[cfg(windows)]
 const MAX_DOWNLOAD: u64 = 16 << 20;
 /// The longest the download may take, all of it (1.1 MB in two minutes is 10 KB a second).
+#[cfg(windows)]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The largest file taken out of the zip.
+#[cfg(windows)]
 const MAX_UNPACKED: usize = 64 << 20;
+/// The file the game asks for beside its program.
+#[cfg(windows)]
 const DLL: &str = "SDL3.dll";
+#[cfg(target_os = "macos")]
+const DLL: &str = "libSDL3.dylib";
+#[cfg(not(any(windows, target_os = "macos")))]
+const DLL: &str = "libSDL3.so";
 
+#[cfg(windows)]
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The release zip kept in `cache`, downloaded first when it is missing or does not match.
+#[cfg(windows)]
 fn release(cache: &Path) -> Result<Vec<u8>, String> {
     let path = cache.join(FILE);
     if let Ok(bytes) = std::fs::read(&path) {
@@ -60,12 +78,42 @@ fn release(cache: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Puts SDL's `SDL3.dll` in each of `dirs`, downloading the release into `cache` the first time.
+#[cfg(windows)]
 pub fn place(cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
     let dll = entry(&release(cache)?, DLL)?;
     put(&dll, dirs)
 }
 
-/// Writes `dll` as `SDL3.dll` in each folder that does not hold that same file already.
+/// Puts Homebrew's `libSDL3.dylib` in each of `dirs`. SDL is optional, so a Mac without it gets a
+/// note and the game goes without the pad features.
+#[cfg(target_os = "macos")]
+pub fn place(_cache: &Path, dirs: &[PathBuf]) -> Result<(), String> {
+    let Some(from) = homebrew_dylib() else {
+        println!("note: brew install sdl3 for PlayStation and Switch pad features");
+        return Ok(());
+    };
+    // The file in Homebrew's folder is a link into its Cellar: the game gets the library itself.
+    let dll = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    println!("copying {}", from.display());
+    put(&dll, dirs)
+}
+
+/// Homebrew's `libSDL3.dylib`, with its links followed, when SDL 3 is installed.
+#[cfg(target_os = "macos")]
+fn homebrew_dylib() -> Option<PathBuf> {
+    let asked = std::process::Command::new("brew").args(["--prefix", "sdl3"]).output().ok().filter(|o| o.status.success());
+    let prefix = asked.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).filter(|p| p.is_dir());
+    let prefix = prefix.unwrap_or_else(|| PathBuf::from("/opt/homebrew/opt/sdl3"));
+    std::fs::canonicalize(prefix.join("lib").join(DLL)).ok()
+}
+
+/// Nothing is placed where the game has no SDL 3 to look for.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn place(_cache: &Path, _dirs: &[PathBuf]) -> Result<(), String> {
+    Err("SDL 3 is placed for the Windows and macOS games only".into())
+}
+
+/// Writes `dll` as `DLL` in each folder that does not hold that same file already.
 fn put(dll: &[u8], dirs: &[PathBuf]) -> Result<(), String> {
     for dir in dirs {
         let to = dir.join(DLL);
@@ -76,7 +124,7 @@ fn put(dll: &[u8], dirs: &[PathBuf]) -> Result<(), String> {
         let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&part, dll)).and_then(|()| std::fs::rename(&part, &to));
         if let Err(e) = written {
             let _ = std::fs::remove_file(&part);
-            // A game left running holds its SDL3.dll open.
+            // A game left running holds its SDL library open.
             return Err(format!("{}: {e} (is the game running?)", to.display()));
         }
     }
@@ -85,6 +133,7 @@ fn put(dll: &[u8], dirs: &[PathBuf]) -> Result<(), String> {
 
 /// The one file called `name` (in any folder) from a zip archive held in memory, stored or
 /// deflated, as zip tools write them. Damage is an error, never a panic.
+#[cfg(windows)]
 fn entry(zip: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let broken = || "the zip is damaged".to_string();
     let u16_at = |at: usize| zip.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).ok_or_else(broken);
@@ -144,6 +193,7 @@ mod tests {
 
     /// A zip archive of `files`, each `(path, contents, deflated)`, laid out as zip tools write
     /// them (without checksums, which `entry` leaves to the SHA-256 of the whole file).
+    #[cfg(windows)]
     fn zip_of(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
         let (mut out, mut central) = (Vec::new(), Vec::new());
         for &(path, contents, deflated) in files {
@@ -182,6 +232,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_dll_comes_out_of_the_zip_as_it_went_in_stored_or_deflated() {
         for deflated in [false, true] {
             let zip = zip_of(&[("README-SDL.txt", b"Please distribute this file with the SDL runtime environment.", true), ("SDL3.dll", &dll(), deflated)]);
@@ -190,12 +241,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_dll_is_found_in_a_folder_of_the_zip_but_not_by_a_longer_name() {
         let zip = zip_of(&[("SDL3-3.4.22/lib/SDL3.dll", &dll(), true), ("SDL3.dll.sig", b"x", false)]);
         assert_eq!(entry(&zip, "SDL3.dll").unwrap(), dll());
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_zip_without_the_dll_or_with_two_is_refused() {
         let none = zip_of(&[("README-SDL.txt", b"readme", false)]);
         assert!(entry(&none, "SDL3.dll").unwrap_err().contains("holds no"));
@@ -204,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_zip_cut_short_is_an_error_and_a_scrambled_byte_anywhere_is_never_a_panic() {
         let zip = zip_of(&[("README-SDL.txt", b"readme", false), ("SDL3.dll", &dll(), true)]);
         for len in 0..zip.len() {
@@ -220,6 +274,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     /// `zip` with the central directory record of its last file changed at `offset` (a
     /// little-endian u16).
     fn with_last_record(mut zip: Vec<u8>, offset: usize, value: u16) -> Vec<u8> {
@@ -229,6 +284,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn an_encrypted_dll_or_one_packed_in_another_way_is_refused() {
         let zip = zip_of(&[("SDL3.dll", &dll(), true)]);
         assert!(entry(&with_last_record(zip.clone(), 8, 1), "SDL3.dll").unwrap_err().contains("encrypted"));
@@ -236,6 +292,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_dll_claiming_to_be_huge_is_refused_before_it_is_unpacked() {
         let mut zip = zip_of(&[("SDL3.dll", &dll(), true)]);
         let at = zip.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
@@ -244,6 +301,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_comment_at_the_end_of_the_zip_is_passed_over_even_one_holding_the_end_signature() {
         for comment in [&b"made by hand"[..], b"PK\x05\x06 in a comment is not the end record, though it is met first"] {
             let mut zip = zip_of(&[("SDL3.dll", &dll(), true)]);
@@ -255,6 +313,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_folder_entry_is_not_taken_for_the_dll() {
         let zip = zip_of(&[("SDL3.dll/", b"", false), ("bin/SDL3.dll", &dll(), true)]);
         assert_eq!(entry(&zip, "SDL3.dll").unwrap(), dll());
@@ -267,17 +326,17 @@ mod tests {
         let (missing, different, same) = (root.join("missing"), root.join("different"), root.join("same"));
         std::fs::create_dir_all(&different).unwrap();
         std::fs::create_dir_all(&same).unwrap();
-        std::fs::write(different.join("SDL3.dll"), b"an older SDL").unwrap();
-        std::fs::write(same.join("SDL3.dll"), dll()).unwrap();
-        let before = std::fs::metadata(same.join("SDL3.dll")).unwrap().modified().unwrap();
+        std::fs::write(different.join(DLL), b"an older SDL").unwrap();
+        std::fs::write(same.join(DLL), dll()).unwrap();
+        let before = std::fs::metadata(same.join(DLL)).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         put(&dll(), &[missing.clone(), different.clone(), same.clone()]).unwrap();
         for dir in [&missing, &different, &same] {
-            assert_eq!(std::fs::read(dir.join("SDL3.dll")).unwrap(), dll());
-            assert!(!dir.join("SDL3.dll.part").exists());
+            assert_eq!(std::fs::read(dir.join(DLL)).unwrap(), dll());
+            assert!(!dir.join(format!("{DLL}.part")).exists());
         }
-        assert_eq!(std::fs::metadata(same.join("SDL3.dll")).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::metadata(same.join(DLL)).unwrap().modified().unwrap(), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -286,14 +345,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sb4-sdl-blocked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // A folder of that name stands for a file that cannot be written over.
-        std::fs::create_dir_all(dir.join("SDL3.dll")).unwrap();
+        std::fs::create_dir_all(dir.join(DLL)).unwrap();
         let e = put(&dll(), std::slice::from_ref(&dir)).unwrap_err();
-        assert!(e.contains("SDL3.dll") && e.contains("is the game running?"), "{e}");
-        assert!(!dir.join("SDL3.dll.part").exists());
+        assert!(e.contains(DLL) && e.contains("is the game running?"), "{e}");
+        assert!(!dir.join(format!("{DLL}.part")).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_pinned_release_is_the_one_its_version_names() {
         assert_eq!(FILE, format!("SDL3-{VERSION}-win32-x64.zip"));
         assert_eq!(URL, format!("https://github.com/libsdl-org/SDL/releases/download/release-{VERSION}/{FILE}"));

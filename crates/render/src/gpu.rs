@@ -576,18 +576,98 @@ impl FsrChain {
     }
 }
 
+/// What the Vulkan surface is made from: the window's own handle, which the platform's surface
+/// extension takes.
+#[derive(Clone, Copy)]
+pub(crate) enum NativeWindow {
+    #[cfg(windows)]
+    Win32 { hwnd: isize, hinstance: isize },
+    /// The layer of the window's view (a `CAMetalLayer`).
+    #[cfg(target_os = "macos")]
+    Metal { layer: *mut c_void },
+}
+
+// The layer is only handed to Vulkan, which may make a surface from it on any thread. The window
+// keeps the CAMetalLayer alive for as long as the renderer lives.
+unsafe impl Send for NativeWindow {}
+unsafe impl Sync for NativeWindow {}
+
+/// Makes the Vulkan surface that draws to `window`.
+fn make_surface(entry: &ash::Entry, instance: &ash::Instance, window: NativeWindow) -> Result<vk::SurfaceKHR> {
+    match window {
+        #[cfg(windows)]
+        NativeWindow::Win32 { .. } => {
+            let win32 = ash::khr::win32_surface::Instance::new(entry, instance);
+            unsafe { win32.create_win32_surface(&win32_surface_info(window), None) }.map_err(vk_err("create window surface"))
+        }
+        #[cfg(target_os = "macos")]
+        NativeWindow::Metal { layer } => {
+            let metal = ash::ext::metal_surface::Instance::new(entry, instance);
+            unsafe { metal.create_metal_surface(&vk::MetalSurfaceCreateInfoEXT::default().layer(layer.cast_const()), None) }
+                .map_err(vk_err("create window surface"))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win32_surface_info(window: NativeWindow) -> vk::Win32SurfaceCreateInfoKHR<'static> {
+    let NativeWindow::Win32 { hwnd, hinstance } = window;
+    vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance)
+}
+
+/// Where the Vulkan loader is looked for on macOS, in order: what the player names, beside the
+/// game, in the app's frameworks, in the Vulkan SDK, and where Homebrew puts it.
+#[cfg(target_os = "macos")]
+fn loader_places() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut places = Vec::new();
+    if let Some(named) = std::env::var_os("SB4_VULKAN_LIB").filter(|v| !v.is_empty()) {
+        places.push(PathBuf::from(named));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+        places.push(dir.join("libvulkan.1.dylib"));
+        places.push(dir.join("libvulkan.dylib"));
+        places.push(dir.join("../Frameworks/libvulkan.1.dylib"));
+    }
+    if let Some(sdk) = std::env::var_os("VULKAN_SDK").filter(|v| !v.is_empty()) {
+        places.push(PathBuf::from(sdk).join("lib/libvulkan.1.dylib"));
+    }
+    places.push(PathBuf::from("/opt/homebrew/lib/libvulkan.1.dylib"));
+    places.push(PathBuf::from("/usr/local/lib/libvulkan.1.dylib"));
+    places
+}
+
+/// Loads the Vulkan loader. macOS does not look in Homebrew's folder by itself, so the places
+/// a loader is usually found are tried first.
+fn load_vulkan() -> Result<ash::Entry> {
+    #[cfg(target_os = "macos")]
+    {
+        for place in loader_places() {
+            if let Ok(entry) = unsafe { ash::Entry::load_from(&place) } {
+                return Ok(entry);
+            }
+        }
+        unsafe { ash::Entry::load() }
+            .map_err(|e| format!("the Vulkan loader (libvulkan.1.dylib) is not available: {e}; install it with: brew install vulkan-loader molten-vk"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))
+    }
+}
+
 pub struct Gpu {
     _entry: ash::Entry,
     pub instance: ash::Instance,
     pub surface_fn: ash::khr::surface::Instance,
     pub surface: vk::SurfaceKHR,
-    /// What the surface was made with and for (see [`Gpu::remake_surface`]).
-    win32: ash::khr::win32_surface::Instance,
     /// The surface functions through the kit's `vkGetInstanceProcAddr`, where the window's
     /// surface is made through it (Streamline's, which finds the window by it): made and
     /// destroyed there while the kit runs.
+    #[cfg(windows)]
     kit_surface: Option<(ash::khr::win32_surface::Instance, ash::khr::surface::Instance)>,
-    window: (isize, isize),
+    /// What the surface was made for (see [`Gpu::remake_surface`]).
+    window: NativeWindow,
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
     pub queue: vk::Queue,
@@ -627,6 +707,12 @@ pub struct Gpu {
     /// Attachments may be blended each their own way (`independentBlend`), which an
     /// upscaler's motion vectors need.
     pub independent_blend: bool,
+    /// Blending can be a logic operation (`logicOp`). Without it, the draws that ask for one are
+    /// drawn as plain copies.
+    pub logic_op: bool,
+    /// Samplers can bias the level of detail (`mipLodBias`), which every full Vulkan device can
+    /// and a subset one (MoltenVK) says. Without it the bias is left out.
+    pub sampler_lod_bias: bool,
     /// The instance and device have what the kit given to [`Gpu::new`] needs.
     pub kit_ready: bool,
     /// The queues FSR frame generation's swapchain presents with (asked for, and the card has
@@ -727,6 +813,7 @@ pub trait KitNeeds {
     }
     /// A `vkGetInstanceProcAddr` the window's surface is to be made through, once the device is
     /// (Streamline's, with DLSS frame generation, which finds the window by it).
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
         None
     }
@@ -891,15 +978,14 @@ impl Gpu {
     /// has enough ([`Gpu::fg_queues`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        hwnd: isize,
-        hinstance: isize,
+        window: NativeWindow,
         validation: bool,
         host: Option<&dyn VulkanHost>,
         wanted: &str,
         kit: Option<&dyn KitNeeds>,
         fg_queues: bool,
     ) -> Result<Gpu> {
-        let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("the Vulkan loader (vulkan-1.dll) is not available: {e}"))?;
+        let entry = load_vulkan()?;
         let version = unsafe { entry.try_enumerate_instance_version() }.ok().flatten().unwrap_or(vk::API_VERSION_1_0);
         if version < vk::API_VERSION_1_3 {
             return Err(format!(
@@ -915,10 +1001,21 @@ impl Gpu {
             .api_version(vk::API_VERSION_1_3);
         // Surface capabilities 2 is what full-screen exclusive control needs of the instance.
         let instance_exts = unsafe { entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
-        let caps2 = instance_exts
-            .iter()
-            .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == ash::khr::get_surface_capabilities2::NAME);
-        let mut extensions = vec![ash::khr::surface::NAME.as_ptr(), ash::khr::win32_surface::NAME.as_ptr()];
+        let offered = |name: &CStr| instance_exts.iter().any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == name);
+        let caps2 = offered(ash::khr::get_surface_capabilities2::NAME);
+        let mut extensions = vec![ash::khr::surface::NAME.as_ptr()];
+        #[cfg(windows)]
+        extensions.push(ash::khr::win32_surface::NAME.as_ptr());
+        #[cfg(target_os = "macos")]
+        extensions.push(ash::ext::metal_surface::NAME.as_ptr());
+        // A driver that is not a full Vulkan one (MoltenVK) is listed only by asking for it. Only
+        // macOS asks: elsewhere such a driver is not one to play on.
+        let instance_flags = if cfg!(target_os = "macos") && offered(ash::khr::portability_enumeration::NAME) {
+            extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
+            vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
+        } else {
+            vk::InstanceCreateFlags::empty()
+        };
         if caps2 {
             extensions.push(ash::khr::get_surface_capabilities2::NAME.as_ptr());
         }
@@ -948,17 +1045,53 @@ impl Gpu {
             }
         }
         let validation_layer = c"VK_LAYER_KHRONOS_validation";
+        // On macOS the layer comes with the Vulkan SDK, which Homebrew's loader does without: a
+        // run asked to validate goes on without it.
+        let mut validation = validation;
+        if cfg!(target_os = "macos")
+            && validation
+            && !unsafe { entry.enumerate_instance_layer_properties() }
+            .unwrap_or_default()
+            .iter()
+            .any(|l| unsafe { CStr::from_ptr(l.layer_name.as_ptr()) } == validation_layer)
+        {
+            eprintln!("[render] the Khronos validation layer is not installed: going on without it");
+            validation = false;
+        }
         let layers: Vec<*const i8> = if validation { vec![validation_layer.as_ptr()] } else { vec![] };
-        let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&extensions).enabled_layer_names(&layers);
+        // MoltenVK compiles its shaders for Metal with fast math, which the shaders' exact
+        // rounding (NoContraction) cannot have: it is turned off, unless the player has set it.
+        let fast_math_off: vk::Bool32 = vk::FALSE;
+        let fast_math = [vk::LayerSettingEXT {
+            value_count: 1,
+            p_values: (&raw const fast_math_off).cast(),
+            ..vk::LayerSettingEXT::default()
+                .layer_name(c"MoltenVK")
+                .setting_name(c"MVK_CONFIG_FAST_MATH_ENABLED")
+                .ty(vk::LayerSettingTypeEXT::BOOL32)
+        }];
+        let mut layer_settings = vk::LayerSettingsCreateInfoEXT::default().settings(&fast_math);
+        let set_fast_math = cfg!(target_os = "macos") && offered(ash::ext::layer_settings::NAME) && std::env::var_os("MVK_CONFIG_FAST_MATH_ENABLED").is_none();
+        if set_fast_math {
+            extensions.push(ash::ext::layer_settings::NAME.as_ptr());
+        }
+        let mut info = vk::InstanceCreateInfo::default()
+            .application_info(&app)
+            .enabled_extension_names(&extensions)
+            .enabled_layer_names(&layers)
+            .flags(instance_flags);
+        if set_fast_math {
+            info = info.push_next(&mut layer_settings);
+        }
         let instance = match host {
             Some(host) => host.create_instance(&entry, &info)?,
             None => unsafe { entry.create_instance(&info, None) }.map_err(vk_err("create Vulkan instance"))?,
         };
 
         let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
-        let win32 = ash::khr::win32_surface::Instance::new(&entry, &instance);
-        let surface_info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance);
-        let mut surface = unsafe { win32.create_win32_surface(&surface_info, None) }.map_err(vk_err("create window surface"))?;
+        // (Moved by the kit's own surface where there is one: see below.)
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut surface = make_surface(&entry, &instance, window)?;
 
         // Pick a Vulkan 1.3 device that can present to the window, preferring a discrete GPU;
         // in VR, the one the headset is on.
@@ -1007,7 +1140,6 @@ impl Gpu {
 
         let supported = unsafe { instance.get_physical_device_features(physical) };
         let missing: Vec<&str> = [
-            ("logic operations", supported.logic_op),
             ("dual-source blending", supported.dual_src_blend),
             ("anisotropic filtering", supported.sampler_anisotropy),
         ]
@@ -1081,10 +1213,12 @@ impl Gpu {
         let fragment_atomics = supported.fragment_stores_and_atomics == vk::TRUE;
         // Attachments blended each their own way: an upscaler's motion vectors beside the colour.
         let independent_blend = supported.independent_blend == vk::TRUE;
+        // Blending that is a logic operation: not on every GPU (not Apple's).
+        let logic_op = supported.logic_op == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
             .independent_blend(independent_blend)
-            .logic_op(true)
+            .logic_op(logic_op)
             .dual_src_blend(true)
             .sampler_anisotropy(true)
             .fragment_stores_and_atomics(fragment_atomics)
@@ -1113,6 +1247,15 @@ impl Gpu {
             .map(|&(f, n)| vk::DeviceQueueCreateInfo::default().queue_family_index(f).queue_priorities(&priorities[..n as usize]))
             .collect();
         let mut device_exts = vec![ash::khr::swapchain::NAME.as_ptr(), ash::khr::push_descriptor::NAME.as_ptr()];
+        // A device that is not a full Vulkan one (MoltenVK) must be told it is used as a subset,
+        // and given the parts of the subset it has (a sampler's LOD bias among them).
+        let portability = has(ash::khr::portability_subset::NAME);
+        let mut subset = vk::PhysicalDevicePortabilitySubsetFeaturesKHR::default();
+        if portability {
+            device_exts.push(ash::khr::portability_subset::NAME.as_ptr());
+            unsafe { instance.get_physical_device_features2(physical, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut subset)) };
+        }
+        let sampler_lod_bias = !portability || subset.sampler_mip_lod_bias == vk::TRUE;
         if memory_budget {
             device_exts.push(ash::ext::memory_budget::NAME.as_ptr());
         }
@@ -1125,6 +1268,9 @@ impl Gpu {
         if present_wait {
             device_exts.extend([ash::khr::present_id::NAME.as_ptr(), ash::khr::present_wait::NAME.as_ptr()]);
             info = info.push_next(&mut id_on).push_next(&mut wait_on);
+        }
+        if portability {
+            info = info.push_next(&mut subset);
         }
         if exclusive_control {
             device_exts.push(ash::ext::full_screen_exclusive::NAME.as_ptr());
@@ -1253,11 +1399,13 @@ impl Gpu {
         // has one, now that it has the instance: Streamline's frame generation finds the window
         // by the surface it saw made. (Not before: its surface function is the instance's,
         // which it has only once told of the device.)
+        #[cfg(windows)]
         let mut kit_surface = None;
+        #[cfg(windows)]
         if let Some(gipa) = kit.filter(|_| kit_ready).and_then(|needs| needs.instance_proc_addr()) {
             let through = unsafe { ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr: gipa }) };
             let fns = (ash::khr::win32_surface::Instance::new(&through, &instance), ash::khr::surface::Instance::new(&through, &instance));
-            match unsafe { fns.0.create_win32_surface(&surface_info, None) } {
+            match unsafe { fns.0.create_win32_surface(&win32_surface_info(window), None) } {
                 Ok(made) => match unsafe { surface_fn.get_physical_device_surface_support(physical, queue_family, made) } {
                     Ok(true) => {
                         unsafe { surface_fn.destroy_surface(surface, None) };
@@ -1309,9 +1457,9 @@ impl Gpu {
             instance,
             surface_fn,
             surface,
-            win32,
+            #[cfg(windows)]
             kit_surface,
-            window: (hwnd, hinstance),
+            window,
             physical,
             device,
             queue,
@@ -1333,6 +1481,8 @@ impl Gpu {
             hdr_metadata,
             low_latency,
             independent_blend,
+            logic_op,
+            sampler_lod_bias,
             kit_ready,
             fg_queues,
             device_name,
@@ -1348,9 +1498,16 @@ impl Gpu {
     pub fn remake_surface(&mut self) -> Result<()> {
         self.destroy_surface(self.surface);
         self.surface = vk::SurfaceKHR::null();
-        let info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(self.window.0).hinstance(self.window.1);
-        let win32 = self.kit_surface.as_ref().filter(|_| self.kit_runs()).map_or(&self.win32, |(win32, _)| win32);
-        self.surface = unsafe { win32.create_win32_surface(&info, None) }.map_err(vk_err("create window surface"))?;
+        #[cfg(windows)]
+        let through_kit = self.kit_surface.as_ref().filter(|_| self.kit_runs());
+        #[cfg(windows)]
+        let made = match through_kit {
+            Some((win32, _)) => unsafe { win32.create_win32_surface(&win32_surface_info(self.window), None) }.map_err(vk_err("create window surface")),
+            None => make_surface(&self._entry, &self.instance, self.window),
+        };
+        #[cfg(not(windows))]
+        let made = make_surface(&self._entry, &self.instance, self.window);
+        self.surface = made?;
         match unsafe { self.surface_fn.get_physical_device_surface_support(self.physical, self.queue_family, self.surface) } {
             Ok(true) => Ok(()),
             Ok(false) => Err("the GPU can no longer draw to this window".into()),
@@ -1853,6 +2010,7 @@ impl Gpu {
         self.kit_running.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn kit_runs(&self) -> bool {
         self.kit_running.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1860,10 +2018,12 @@ impl Gpu {
     /// Destroys a window surface: through the kit while it runs, where it made it (Streamline
     /// keeps the window it found by it till then).
     fn destroy_surface(&self, surface: vk::SurfaceKHR) {
-        match self.kit_surface.as_ref().filter(|_| self.kit_runs()) {
-            Some((_, kit)) => unsafe { kit.destroy_surface(surface, None) },
-            None => unsafe { self.surface_fn.destroy_surface(surface, None) },
+        #[cfg(windows)]
+        if let Some((_, kit)) = self.kit_surface.as_ref().filter(|_| self.kit_runs()) {
+            unsafe { kit.destroy_surface(surface, None) };
+            return;
         }
+        unsafe { self.surface_fn.destroy_surface(surface, None) }
     }
 }
 

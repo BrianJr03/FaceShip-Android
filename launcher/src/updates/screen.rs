@@ -303,14 +303,15 @@ impl State {
 
     fn install_hint(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
         rows.space(4.0);
+        let computer = super::git::this_computer();
         let text = if self.settings.game.extracted_dir.is_none() {
-            "To install it, first choose your extracted game folder on the Game Files screen: the update is built from your own game files."
+            "To install it, first choose your extracted game folder on the Game Files screen: the update is built from your own game files.".to_string()
         } else if self.settings.updates.install_by_itself {
-            "It is installed by itself. It is built on this PC from your own game files, which takes a while, and you can keep playing meanwhile."
+            format!("It is installed by itself. It is built on this {computer} from your own game files, which takes a while, and you can keep playing meanwhile.")
         } else {
-            "Choose Update Now to install it. It is built on this PC from your own game files, which takes a while, and you can keep playing meanwhile."
+            format!("Choose Update Now to install it. It is built on this {computer} from your own game files, which takes a while, and you can keep playing meanwhile.")
         };
-        wrapped(ui, cx, rows, text, color::DIM);
+        wrapped(ui, cx, rows, &text, color::DIM);
     }
 
     /// The questions asked over every screen: closing while an update runs, and the restart that

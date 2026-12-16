@@ -198,7 +198,136 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+/// The displays through CoreGraphics. Sizes are in pixels, as the game window's are.
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{Mode, Monitor};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    use objc2_core_foundation::{
+        CFDictionary, CFRetained, CFString, CFUUID, kCFBooleanTrue,
+        kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
+    };
+    use objc2_core_graphics::{
+        CGDirectDisplayID, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
+        CGDisplayMode, CGGetActiveDisplayList, CGMainDisplayID, kCGDisplayShowDuplicateLowResolutionModes,
+    };
+    use objc2_foundation::{NSNumber, NSString};
+    use std::ffi::c_void;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C-unwind" {
+        /// The display's UUID, or null. (Declared in ColorSync, which CoreGraphics does not wrap.)
+        fn CGDisplayCreateUUIDFromDisplayID(display: CGDirectDisplayID) -> *mut CFUUID;
+    }
+
+    /// The most displays asked for at once.
+    const MOST: u32 = 32;
+
+    /// The mode's size in pixels, with its refresh rate rounded to whole hertz (60 when the
+    /// system gives none, as it does for the built-in screens).
+    fn mode_of(mode: &CGDisplayMode) -> Mode {
+        let refresh = CGDisplayMode::refresh_rate(Some(mode)).round() as u32;
+        Mode {
+            width: CGDisplayMode::pixel_width(Some(mode)) as u32,
+            height: CGDisplayMode::pixel_height(Some(mode)) as u32,
+            refresh: if refresh == 0 { 60 } else { refresh },
+        }
+    }
+
+    /// Every mode of the display, with the Retina ones that the system lists as duplicates of
+    /// the scaled ones (they differ in pixels), each once.
+    fn modes_of(display: CGDirectDisplayID) -> Vec<Mode> {
+        // SAFETY: both are constants of the system's, valid for the whole program.
+        let (mut key, mut value) = unsafe {
+            (
+                kCGDisplayShowDuplicateLowResolutionModes as *const CFString as *const c_void,
+                kCFBooleanTrue.map_or(std::ptr::null(), |yes| yes as *const _ as *const c_void),
+            )
+        };
+        // SAFETY: one key and one value, both CoreFoundation objects that live for the whole
+        // program, and the standard callbacks for such objects.
+        let options = unsafe {
+            CFDictionary::new(None, &mut key, &mut value, 1, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks)
+        };
+        // SAFETY: the options are what the call takes, or none.
+        let listed = unsafe { CGDisplayCopyAllDisplayModes(display, options.as_deref()) };
+        let mut modes = Vec::new();
+        let Some(listed) = listed else { return modes };
+        for index in 0..listed.count() {
+            // SAFETY: the array holds `CGDisplayMode`s, which it keeps alive.
+            let found = unsafe { listed.value_at_index(index) } as *const CGDisplayMode;
+            // SAFETY: not null (the index is in range), and valid while `listed` is.
+            let Some(found) = (unsafe { found.as_ref() }) else { continue };
+            let mode = mode_of(found);
+            if mode.width > 0 && mode.height > 0 && !modes.contains(&mode) {
+                modes.push(mode);
+            }
+        }
+        modes
+    }
+
+    /// The display's UUID as text, or nothing.
+    fn uuid_of(display: CGDirectDisplayID) -> String {
+        // SAFETY: the call returns a new reference or null.
+        let uuid = unsafe { CGDisplayCreateUUIDFromDisplayID(display) };
+        let Some(uuid) = std::ptr::NonNull::new(uuid) else { return String::new() };
+        // SAFETY: the reference is ours (the call "creates" it), to be released as it drops.
+        let uuid: CFRetained<CFUUID> = unsafe { CFRetained::from_raw(uuid) };
+        CFUUID::new_string(None, Some(&uuid)).map(|text| text.to_string()).unwrap_or_default()
+    }
+
+    /// The screens' names as the main thread last read them, for the threads that cannot.
+    static NAMES: std::sync::Mutex<Vec<(CGDirectDisplayID, String)>> = std::sync::Mutex::new(Vec::new());
+
+    /// The names the system gives the screens, by display. AppKit is read on the main thread
+    /// only; elsewhere these are the names it gave last, so a menu shows the same names
+    /// whichever thread lists the monitors.
+    fn screen_names() -> Vec<(CGDirectDisplayID, String)> {
+        let mut kept = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(main) = MainThreadMarker::new() {
+            let key = NSString::from_str("NSScreenNumber");
+            let screens = NSScreen::screens(main);
+            *kept = (0..screens.count())
+                .filter_map(|index| {
+                    let screen = screens.objectAtIndex(index);
+                    let number = screen.deviceDescription().objectForKey(&key)?.downcast::<NSNumber>().ok()?;
+                    Some((number.unsignedIntValue(), screen.localizedName().to_string()))
+                })
+                .collect();
+        }
+        kept.clone()
+    }
+
+    pub fn enumerate() -> Vec<Monitor> {
+        let mut ids = [0 as CGDirectDisplayID; MOST as usize];
+        let mut count = 0u32;
+        // SAFETY: `ids` has room for `MOST` displays, and `count` is where the number goes.
+        let failed = unsafe { CGGetActiveDisplayList(MOST, ids.as_mut_ptr(), &mut count) }.0 != 0;
+        if failed {
+            return Vec::new();
+        }
+        let main = CGMainDisplayID();
+        let names = screen_names();
+        let mut out = Vec::new();
+        for (n, &display) in ids[..(count as usize).min(ids.len())].iter().enumerate() {
+            let Some(current) = CGDisplayCopyDisplayMode(display).map(|mode| mode_of(&mode)) else { continue };
+            let mut modes = modes_of(display);
+            if !modes.contains(&current) {
+                modes.push(current);
+            }
+            let label = match names.iter().find(|(id, _)| *id == display) {
+                Some((_, name)) => name.clone(),
+                None if CGDisplayIsBuiltin(display) => "Built-in display".to_string(),
+                None => format!("Display {}", n + 1),
+            };
+            out.push(Monitor { device: display.to_string(), id: uuid_of(display), label, primary: display == main, current, modes });
+        }
+        out
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::Monitor;
 
@@ -247,6 +376,23 @@ mod tests {
         assert_eq!(sample().refresh_rates(2560, 1440), vec![144, 120, 60]);
         assert_eq!(sample().refresh_rates(3440, 1440), vec![100]);
         assert!(sample().refresh_rates(800, 600).is_empty());
+    }
+
+    /// On this Mac: a monitor or more, one of them the primary, whose modes are in pixels and
+    /// include the one the desktop uses.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_displays_of_this_mac_are_listed_in_pixels() {
+        let monitors = platform::enumerate();
+        assert!(!monitors.is_empty());
+        assert_eq!(monitors.iter().filter(|m| m.primary).count(), 1, "{monitors:?}");
+        for monitor in &monitors {
+            assert!(monitor.device.parse::<u32>().is_ok(), "{monitor:?}");
+            assert!(monitor.modes.contains(&monitor.current), "{monitor:?}");
+            assert!(monitor.modes.iter().all(|m| m.width > 0 && m.height > 0 && m.refresh > 0), "{monitor:?}");
+            assert!(!monitor.label.is_empty());
+        }
+        println!("{monitors:#?}");
     }
 
     #[test]

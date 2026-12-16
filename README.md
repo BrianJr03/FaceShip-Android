@@ -85,6 +85,49 @@ If the checkout sits in a deep folder, the Windows linker can fail with `LNK1104
 characters). Point cargo's intermediate files somewhere short first, for example
 `set CARGO_BUILD_BUILD_DIR=C:\b\sb4`.
 
+### macOS
+
+The macOS port is new. The tools build and run on a Mac, but the full game has not been run on
+one yet, so expect rough edges. It needs an Apple Silicon Mac, a recent stable Rust and
+[Homebrew](https://brew.sh)'s Vulkan loader and MoltenVK (which draws Vulkan through Metal).
+SDL 3 is optional, for gamepad motion, touchpad and vibration:
+
+```
+brew install vulkan-loader molten-vk sdl3
+cargo build --release -p sb4                      # the tools
+target/release/sb4 build                          # everything, from extracted/
+```
+
+The steps are the ones above. The programs have no `.exe`: the launcher is
+`target/release/sb4-launcher` and the game is `game/target/release/sb4-game`. The game looks
+for the Vulkan loader on its own (`SB4_VULKAN_LIB` names one, and Homebrew's folders are tried),
+so nothing needs to be set before it starts.
+
+`sb4 build` leaves out two steps that are for Windows: the upscaler kits, which are Windows
+libraries, and the programs' icons, which are Windows resources. For gamepads it copies
+Homebrew's `libSDL3.dylib` beside the game (`game/target/release/libSDL3.dylib`); without SDL
+installed it says `brew install sdl3` and goes on, and the pads are read without motion,
+touchpad and vibration. `sb4 sdl` does that step alone. `SB4_SDL3_PATH` names another SDL 3
+library for the game to use.
+
+The HD texture pack is made on the Mac's GPU through Metal, with the same models and the same
+checks. The tools folder's `sb4-hd-pack` is built from `tools/hd-pack` with
+`cargo build --release --manifest-path tools/hd-pack/Cargo.toml`.
+
+Some features are not on macOS, and the launcher and the settings menu leave them out or grey
+them:
+
+- Path tracing, because MoltenVK has no ray tracing.
+- DLSS, FSR and XeSS, and the frame generation that goes with them: their libraries are Windows
+  files.
+- NVIDIA Reflex, and VR.
+- Exclusive fullscreen, which sets the display's mode and refresh rate. Fullscreen on macOS is
+  the system's own, in a space of its own, at the display's mode.
+- HDR, which is left off for now.
+
+In the game, Cmd+, opens the settings menu as F2 does, and Ctrl+Cmd+F switches fullscreen. The
+settings file is kept in `~/Library/Application Support/sb4-recomp`.
+
 ## Playing
 
 Start `target/release/sb4-launcher.exe`, pick your extracted game folder if it does not find it

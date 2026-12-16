@@ -18,8 +18,8 @@
 //! between the program and its log while it runs.
 //!
 //! A report is meant to be passed on, so the player's home folder (`C:\Users\<name>`, which
-//! names them) is written as `%USERPROFILE%` wherever a path in it starts there: the program's
-//! place, its options, the settings, the log. Things that went wrong during the run without
+//! names them) is written as `%USERPROFILE%`, on macOS `~`, wherever a path in it starts there:
+//! the program's place, its options, the settings, the log. Things that went wrong during the run without
 //! ending it ([`note`], such as a save that could not be written) are listed in it too.
 
 use crate::diag;
@@ -40,8 +40,8 @@ const LOG_LINES: usize = 200;
 const WAIT: Duration = Duration::from_secs(5);
 /// How many of the run's notes a report lists (the first ones).
 const NOTES_KEPT: usize = 20;
-/// What the home folder is written as.
-const HOME: &str = "%USERPROFILE%";
+/// What the home folder is written as: what the system itself calls it.
+const HOME: &str = if cfg!(windows) { "%USERPROFILE%" } else { "~" };
 
 /// What every report says about the run, given once at the start.
 #[derive(Clone, Debug)]
@@ -67,6 +67,12 @@ pub enum Kind {
     Error { message: String },
     /// The C runtime's `abort()`, called by code that is not Rust's (a driver, a library).
     Abort,
+    /// A fault the host does not handle, as a Unix system tells it: the signal, the address of
+    /// the host code, and for a bad memory access whether it wrote (when the system says) and
+    /// which address it touched. `overflow`: the address lies just beside the thread's stack
+    /// pointer, which is what running out of stack looks like.
+    #[cfg(unix)]
+    Signal { signal: i32, at: usize, access: Option<(Option<bool>, usize)>, overflow: bool },
 }
 
 /// A crash as the failing thread hands it over.
@@ -135,7 +141,10 @@ fn home_folders() -> Vec<String> {
     if home.len() <= 3 {
         return Vec::new();
     }
+    #[cfg(windows)]
     let mut homes = vec![home];
+    #[cfg(not(windows))]
+    let homes = vec![home];
     #[cfg(windows)]
     if let Some(short) = short_path(&homes[0])
         && !short.eq_ignore_ascii_case(&homes[0])
@@ -158,7 +167,7 @@ fn short_path(path: &str) -> Option<String> {
     (len > 0 && len < short.len()).then(|| String::from_utf16_lossy(&short[..len]))
 }
 
-/// `text` with the home folder `home` written as `%USERPROFILE%` wherever a path starts in it:
+/// `text` with the home folder `home` written as [`HOME`] wherever a path starts in it:
 /// as Windows writes it, with forward slashes, and with the doubled backslashes of a string in
 /// a TOML file; in any case of letters, as Windows reads paths. Only the whole folder: the home
 /// `C:\Users\Al` leaves `C:\Users\Alex` alone.
@@ -266,7 +275,7 @@ pub fn install(config: Config, mem: Option<Mem>) {
         }
     });
     if spawned.is_ok() {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         fault::install();
         // Until the machine puts its own in place (which adds the guest's state; see
         // `sb4_hw::install`), a panic is reported as it is.
@@ -349,6 +358,18 @@ fn fault_name(code: u32) -> &'static str {
     }
 }
 
+/// The signals a report names.
+#[cfg(unix)]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGSEGV => "segmentation fault",
+        libc::SIGBUS => "bus error",
+        libc::SIGILL => "illegal instruction",
+        libc::SIGFPE => "arithmetic error",
+        _ => "signal",
+    }
+}
+
 /// One line saying what happened.
 fn describe(kind: &Kind, mem: Option<Mem>) -> String {
     match kind {
@@ -362,6 +383,29 @@ fn describe(kind: &Kind, mem: Option<Mem>) -> String {
                 match mem.and_then(|m| m.physical_of(*address)) {
                     Some(physical) => {
                         let _ = write!(text, ", {did} guest physical address {physical:#010x}, outside the console's memory");
+                    }
+                    None => {
+                        let _ = write!(text, ", {did} host address {address:#x}");
+                    }
+                }
+            }
+            text
+        }
+        #[cfg(unix)]
+        Kind::Signal { signal, at, access, overflow } => {
+            let mut text = format!("{} (signal {signal}) in host code at {at:#x}", signal_name(*signal));
+            if let Some((write, address)) = access {
+                let did = match write {
+                    Some(true) => "writing",
+                    Some(false) => "reading",
+                    None => "touching",
+                };
+                match mem.and_then(|m| m.physical_of(*address)) {
+                    Some(physical) => {
+                        let _ = write!(text, ", {did} guest physical address {physical:#010x}, outside the console's memory");
+                    }
+                    None if *overflow => {
+                        let _ = write!(text, ", {did} host address {address:#x}, beside the stack pointer: the thread has run out of stack");
                     }
                     None => {
                         let _ = write!(text, ", {did} host address {address:#x}");
@@ -480,9 +524,64 @@ fn tail_lines(text: &str, count: usize) -> Vec<String> {
 }
 
 /// The log's last lines, and where they were read from.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn last_log_lines(_count: usize) -> (Vec<String>, String) {
     (Vec::new(), "not read on this system".into())
+}
+
+#[cfg(target_os = "macos")]
+fn last_log_lines(count: usize) -> (Vec<String>, String) {
+    log::last_lines(count)
+}
+
+/// Where the log goes on macOS: the file the program's error output is, found by its descriptor.
+#[cfg(target_os = "macos")]
+mod log {
+    use super::tail_lines;
+    use std::io::{Read, Seek, SeekFrom};
+
+    /// The most of a log file that is read for its last lines.
+    const TAIL_BYTES: u64 = 256 << 10;
+
+    /// The last lines of what the program wrote to its error output: read back from the file it
+    /// goes to.
+    pub fn last_lines(count: usize) -> (Vec<String>, String) {
+        // SAFETY: plain calls on the process's own error output, with a buffer of the size the
+        // system documents for a path.
+        let kind = unsafe {
+            let mut status: libc::stat = std::mem::zeroed();
+            if libc::fstat(libc::STDERR_FILENO, &mut status) != 0 {
+                return (Vec::new(), "the program has no log output".into());
+            }
+            status.st_mode & libc::S_IFMT
+        };
+        match kind {
+            libc::S_IFREG => {
+                let mut path = [0u8; libc::PATH_MAX as usize];
+                // SAFETY: F_GETPATH fills a buffer of PATH_MAX bytes with the file's name.
+                if unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_GETPATH, path.as_mut_ptr()) } == -1 {
+                    return (Vec::new(), "the log file's name could not be told".into());
+                }
+                let len = path.iter().position(|&b| b == 0).unwrap_or(path.len());
+                let path = String::from_utf8_lossy(&path[..len]).into_owned();
+                match file_tail(&path) {
+                    Ok(text) => (tail_lines(&text, count), format!("from {path}")),
+                    Err(e) => (Vec::new(), format!("{path} could not be read: {e}")),
+                }
+            }
+            libc::S_IFCHR => (Vec::new(), "the log goes to a terminal, which has them".into()),
+            _ => (Vec::new(), "the log goes to another program, which has them".into()),
+        }
+    }
+
+    fn file_tail(path: &str) -> std::io::Result<String> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
 }
 
 #[cfg(windows)]
@@ -657,6 +756,122 @@ mod fault {
     }
 }
 
+/// Faults the host does not handle, on a Unix system: a handler for the signals that end the
+/// program, which hands the fault over to be reported, then puts the system's own action back
+/// and raises the signal again, so that the system sees the program end as it would have.
+#[cfg(unix)]
+mod fault {
+    use super::{Kind, announce, report};
+    use core::ffi::c_void;
+
+    /// The signals a fault or an `abort()` raises.
+    const SIGNALS: [i32; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
+    /// The stack a handler runs on, for a thread that has none of its own: after a stack
+    /// overflow there is none left to run on.
+    const ALTERNATE_STACK: usize = 256 << 10;
+    /// How near the stack pointer an address is when it is taken to be the stack running out.
+    const NEAR_STACK: usize = 64 << 10;
+
+    pub fn install() {
+        prepare_thread();
+        // SAFETY: the handler is a plain function that lives as long as the program; the
+        // structure is plain data.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handler as extern "C" fn(i32, *mut libc::siginfo_t, *mut c_void) as usize;
+            action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in SIGNALS {
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// Gives the calling thread a stack for the handler to run on if it has none. (Rust's
+    /// threads usually have one, which the standard library made; this one is for the rest.)
+    pub fn prepare_thread() {
+        // SAFETY: the stack is mapped for good and given to the system, which keeps it.
+        unsafe {
+            let mut current: libc::stack_t = std::mem::zeroed();
+            if libc::sigaltstack(std::ptr::null(), &mut current) != 0 || current.ss_flags & libc::SS_DISABLE == 0 {
+                return;
+            }
+            let memory = libc::mmap(std::ptr::null_mut(), ALTERNATE_STACK, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0);
+            if memory != libc::MAP_FAILED {
+                let stack = libc::stack_t { ss_sp: memory, ss_size: ALTERNATE_STACK, ss_flags: 0 };
+                libc::sigaltstack(&stack, std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// What the thread was doing when the signal came: the address of its code, its stack
+    /// pointer, and for a data access whether it wrote. Read from the context the system hands
+    /// the handler, whose layout is fixed by the system: zeros where it is not known here.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    unsafe fn registers(context: *mut c_void) -> (usize, usize, Option<bool>) {
+        // `ucontext_t`'s `uc_mcontext` is a pointer 48 bytes in; what it points to starts with the
+        // exception state (the fault address, 8 bytes, then the syndrome, 4) and goes on to the
+        // thread state: 29 registers, fp, lr, sp, pc.
+        let machine = unsafe { *context.cast::<*const u8>().byte_add(48) };
+        let (syndrome, sp, pc) = unsafe { (machine.add(8).cast::<u32>().read(), machine.add(264).cast::<u64>().read(), machine.add(272).cast::<u64>().read()) };
+        // A data abort (from this or a lower level) says in bit 6 whether it was a write.
+        let write = matches!(syndrome >> 26, 0x24 | 0x25).then_some(syndrome & 0x40 != 0);
+        (pc as usize, sp as usize, write)
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    unsafe fn registers(context: *mut c_void) -> (usize, usize, Option<bool>) {
+        // As above: the exception state is 16 bytes (the trap number, the error code, whose bit
+        // 1 says it wrote, and the fault address), then the registers from rax to rip.
+        let machine = unsafe { *context.cast::<*const u8>().byte_add(48) };
+        let (error, sp, pc) = unsafe { (machine.add(4).cast::<u32>().read(), machine.add(72).cast::<u64>().read(), machine.add(144).cast::<u64>().read()) };
+        (pc as usize, sp as usize, Some(error & 2 != 0))
+    }
+
+    #[cfg(not(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    unsafe fn registers(_context: *mut c_void) -> (usize, usize, Option<bool>) {
+        (0, 0, None)
+    }
+
+    /// Hands the fault over to be reported, then lets the system end the program as it would.
+    /// Kept small: after a stack overflow there is little stack to run on.
+    extern "C" fn handler(signal: i32, info: *mut libc::siginfo_t, context: *mut c_void) {
+        if signal == libc::SIGABRT {
+            announce(report(Kind::Abort));
+        } else {
+            // SAFETY: the system hands the handler a valid record and context for the signal.
+            let ((at, sp, write), address) = unsafe { (registers(context), (*info).si_addr as usize) };
+            let access = matches!(signal, libc::SIGSEGV | libc::SIGBUS).then_some((write, address));
+            if let Some((write, address)) = access {
+                crate::diag::guest_fault(address, write);
+            }
+            let overflow = access.is_some() && sp != 0 && address.abs_diff(sp) < NEAR_STACK;
+            announce(report(Kind::Signal { signal, at, access, overflow }));
+        }
+        // SAFETY: the system's own action is put back, the signal let through the mask, and
+        // raised again: the program ends by it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_DFL;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut mask);
+            libc::sigaddset(&mut mask, signal);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &mask, std::ptr::null_mut());
+            libc::raise(signal);
+        }
+    }
+}
+
+/// Gives the calling thread what it needs to report a fault of its own, where the system
+/// needs it to be given: a stack for the handler to run on (see [`fault`]). Call it first on a
+/// thread that runs the game's code.
+pub(crate) fn prepare_thread() {
+    #[cfg(unix)]
+    fault::prepare_thread();
+}
+
 /// Development aid, `SB4_CRASH=<kind>@<seconds>`: fails on purpose that long after the start,
 /// to see the report that is kept: `panic` (a panic on a thread of the host's), `fault` (a
 /// write through a null pointer), `overflow` (a thread that runs out of stack), `guest-panic`
@@ -728,7 +943,8 @@ mod tests {
             "Last lines of the log (from game.log)",
             "  error: something",
         ] {
-            assert!(text.contains(part), "missing {part:?} in:\n{text}");
+            let part = part.replace("%USERPROFILE%", HOME);
+            assert!(text.contains(&part), "missing {part:?} in:\n{text}");
         }
     }
 
@@ -753,7 +969,8 @@ mod tests {
             r"temporary files in %USERPROFILE%\AppData\Local\Temp",
             "Noted during the run\n  the save could not be written: the disk is full\n",
         ] {
-            assert!(text.contains(part), "missing {part:?} in:\n{text}");
+            let part = part.replace("%USERPROFILE%", HOME);
+            assert!(text.contains(&part), "missing {part:?} in:\n{text}");
         }
         assert!(!text.to_ascii_lowercase().contains(r"al smith\"), "{text}");
         assert!(!text.to_ascii_lowercase().contains("al smith/"), "{text}");
@@ -773,7 +990,7 @@ mod tests {
             (r"C:\Users\Alex C:\Users\Al.Smith C:\Users\Al-Smith C:\Users\Al_2", r"C:\Users\Alex C:\Users\Al.Smith C:\Users\Al-Smith C:\Users\Al_2"),
             (r"\\?\C:\Users\Al\x", r"\\?\%USERPROFILE%\x"),
         ] {
-            assert_eq!(hide_home(text, home), hidden);
+            assert_eq!(hide_home(text, home), hidden.replace("%USERPROFILE%", HOME));
         }
         // Letters past A to Z in any case too, as Windows reads names; a letter whose lowercase
         // is two (`İ`) is not a part of one.
@@ -784,7 +1001,7 @@ mod tests {
             (r"C:\Users\İ\x C:\Users\I\x", r"C:\Users\i", r"C:\Users\İ\x %USERPROFILE%\x"),
             (r"C:\Users\Ål\x ok", r"C:\Users\ål", r"%USERPROFILE%\x ok"),
         ] {
-            assert_eq!(hide_home(text, home), hidden, "{text}");
+            assert_eq!(hide_home(text, home), hidden.replace("%USERPROFILE%", HOME), "{text}");
         }
         // A home that is a whole drive hides nothing; no home, nothing either.
         assert_eq!(hide_home(r"C:\Users\x", r"C:\"), r"C:\Users\x");
@@ -889,6 +1106,64 @@ mod tests {
         assert_eq!(tail_lines(text, 2), ["two", "three"]);
         assert_eq!(tail_lines(text, 10), ["one", "two", "three"]);
         assert!(tail_lines("", 5).is_empty());
+    }
+
+    /// Runs this test again as a child process with `SB4_FAULT_CHILD` set to `how`, in which it
+    /// fails on purpose, and gives how the child ended and what its report says.
+    #[cfg(unix)]
+    fn fail_in_a_child(how: &str) -> (std::process::ExitStatus, String) {
+        let dir = temp(how);
+        let log = dir.with_extension("log");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash::tests::a_fault_leaves_a_report_and_ends_the_program", "--nocapture"])
+            .env("SB4_FAULT_CHILD", how)
+            .env("SB4_FAULT_DIR", &dir)
+            .stderr(std::fs::File::create(&log).unwrap())
+            .status()
+            .unwrap();
+        let mut reports: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        assert_eq!(reports.len(), 1, "one report in {}", dir.display());
+        let text = std::fs::read_to_string(reports.pop().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&log);
+        (status, text)
+    }
+
+    /// In the child: installs the reports and the handler, then fails as `how` says.
+    #[cfg(unix)]
+    fn fail_on_purpose(how: &str) -> ! {
+        let mem = Mem::new();
+        install(config(Path::new(&std::env::var("SB4_FAULT_DIR").unwrap())), Some(mem));
+        crate::diag::install_crash_report(mem);
+        if how == "abort" {
+            std::process::abort();
+        }
+        // A byte in the gap between MEM1 and MEM2, which is reserved and not backed.
+        let gap = mem.bytes(0x8000_0000, 1).unwrap().as_ptr() as usize + 0x0200_0000;
+        // SAFETY: none: this is the fault asked for.
+        unsafe { (gap as *const u8).read_volatile() };
+        unreachable!("the read should have faulted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fault_leaves_a_report_and_ends_the_program() {
+        use std::os::unix::process::ExitStatusExt;
+        if let Ok(how) = std::env::var("SB4_FAULT_CHILD") {
+            fail_on_purpose(&how);
+        }
+        let (status, text) = fail_in_a_child("guest");
+        // Which of the two a read of reserved memory is depends on the system.
+        assert!(matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS)), "{status:?}");
+        assert!(text.starts_with("Starship crash report"), "{text}");
+        assert!(text.contains("guest physical address 0x02000000, outside the console's memory"), "{text}");
+        assert!(text.contains("reading"), "{text}");
+        // The log the child's messages went to is read back, on the systems that can.
+        #[cfg(target_os = "macos")]
+        assert!(text.contains("  [crash] guest read of physical 0x02000000"), "{text}");
+        let (status, text) = fail_in_a_child("abort");
+        assert_eq!(status.signal(), Some(libc::SIGABRT), "{status:?}");
+        assert!(text.contains("abort() was called"), "{text}");
     }
 
     #[test]

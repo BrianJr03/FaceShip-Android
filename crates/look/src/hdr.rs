@@ -46,8 +46,10 @@ pub fn cached(device: &str) -> Option<Screen> {
 /// Words for under the HDR switch: why the picture is not in HDR, if it would not be.
 pub fn why_not(screen: Option<Screen>) -> Option<&'static str> {
     match screen {
+        None if cfg!(target_os = "macos") => Some("HDR is not available on macOS yet."),
         None => Some("Windows does not say whether this screen can show HDR."),
         Some(Screen { capable: false, .. }) => Some("This screen cannot show HDR."),
+        Some(Screen { on: false, .. }) if cfg!(target_os = "macos") => Some("HDR is off for this screen: turn it on in System Settings, under Displays."),
         Some(Screen { on: false, .. }) => Some("HDR is off for this screen: turn it on in Windows' display settings."),
         Some(_) => None,
     }
@@ -367,6 +369,7 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    // HDR is off on macOS for now: with no answer the game draws in SDR.
     pub fn screen(_device: &str) -> Option<super::Screen> {
         None
     }
@@ -381,7 +384,7 @@ mod tests {
         assert!(why_not(None).is_some());
         let screen = |capable, on| Screen { capable, on, sdr_white: None, peak: None, full_frame: None };
         assert!(why_not(Some(screen(false, false))).unwrap().contains("cannot"));
-        assert!(why_not(Some(screen(true, false))).unwrap().contains("Windows"));
+        assert!(why_not(Some(screen(true, false))).unwrap().contains(if cfg!(target_os = "macos") { "System Settings" } else { "Windows" }));
         assert_eq!(why_not(Some(Screen { sdr_white: Some(240.0), ..screen(true, true) })), None);
     }
 

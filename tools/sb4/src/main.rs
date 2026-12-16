@@ -42,14 +42,17 @@ USAGE:
                                                   kits the game uses (hd/kits, checked against their
                                                   pins), build the launcher and the game, each with
                                                   its icon from the game's files (default folder:
-                                                  extracted), and put SDL's SDL3.dll beside the game
+                                                  extracted), and put SDL's library (SDL3.dll, or
+                                                  libSDL3.dylib on macOS) beside the game. The kits
+                                                  and the icons are for Windows: macOS skips them
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
   sb4 sdl                                         Put SDL3.dll beside the game alone (Windows): the
                                                   official SDL release, downloaded once into sdl/,
                                                   for PlayStation and Switch pads' motion, touchpad
-                                                  and vibration
+                                                  and vibration. On macOS it copies Homebrew's
+                                                  libSDL3.dylib (brew install sdl3) instead
 
 Disc images may be ISO, WBFS, CISO, WIA or RVZ. The common key file holds the 16-byte Wii
 common key (raw bytes or 32 hex digits). It is not included with these tools; WIA and RVZ
@@ -151,8 +154,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
         }
         "sdl" => {
-            if !cfg!(windows) {
-                return Err("SDL3.dll is for the Windows game; elsewhere the game reads gamepads without it".into());
+            if !SDL_BESIDE_GAME {
+                return Err("SDL is placed for the Windows and macOS games; elsewhere the game reads gamepads without it".into());
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
@@ -257,10 +260,20 @@ fn hd_note(error: &dyn Error) -> String {
     format!("note: {error}; {HD_NOT_MADE}")
 }
 
+/// Whether the game takes SDL 3 from a file beside its program: it does on Windows and on macOS.
+const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
+
+/// The upscaler kits and the program icons are Windows files; the Mac has neither.
+const WINDOWS_EXTRAS: bool = !cfg!(target_os = "macos");
+
+/// The file name SDL 3 has beside the game on this system.
+const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
+
 /// `sb4 build`: everything, in order, from the player's extracted game files.
 fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bool) -> AnyResult<()> {
     let started = std::time::Instant::now();
-    let steps = 4 + usize::from(!no_hd) + usize::from(!no_kits) + usize::from(cfg!(windows));
+    let no_kits = no_kits || !WINDOWS_EXTRAS;
+    let steps = 3 + usize::from(!no_hd) + usize::from(!no_kits) + usize::from(WINDOWS_EXTRAS) + usize::from(SDL_BESIDE_GAME);
     let mut step = 0;
     let mut heading = |what: &str| {
         step += 1;
@@ -299,44 +312,49 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
     heading("Building the launcher (target/release)");
     build_launcher()?;
 
-    // Each program's icon is a picture from the player's game files (its HD copy when the pack
-    // is built): the ship for the launcher, the save file's icon for the game. A program whose
-    // icon cannot be written is built all the same.
-    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
-    let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
-        let args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os(flag), game.as_os_str(), icon.as_os_str()];
-        match run_step("writing the icon", root, "cargo", &args) {
-            Ok(()) => true,
-            Err(e) => {
-                let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
-                println!("note: {e}; {program} {kept}");
-                false
+    // The icons are Windows resources: the programs on macOS have none to take in.
+    if WINDOWS_EXTRAS {
+        // Each program's icon is a picture from the player's game files (its HD copy when the pack
+        // is built): the ship for the launcher, the save file's icon for the game. A program whose
+        // icon cannot be written is built all the same.
+        heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
+        let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
+            let args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os(flag), game.as_os_str(), icon.as_os_str()];
+            match run_step("writing the icon", root, "cargo", &args) {
+                Ok(()) => true,
+                Err(e) => {
+                    let kept = if icon.is_file() { "keeps the icon it had" } else { "gets no program icon" };
+                    println!("note: {e}; {program} {kept}");
+                    false
+                }
             }
-        }
-    };
-    // The game's first: once the launcher's own icon is there, Cargo builds the launcher again
-    // before running it.
-    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
-    if write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher") {
-        // Building again puts the icon in the launcher's program file. The launcher is built
-        // already: if this fails (a launcher left open cannot be written over), the game is
-        // still built, and the launcher keeps the program file it has.
-        if let Err(e) = build_launcher() {
-            println!("note: {e}; the launcher's program file keeps the icon it had");
+        };
+        // The game's first: once the launcher's own icon is there, Cargo builds the launcher again
+        // before running it.
+        write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
+        if write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher") {
+            // Building again puts the icon in the launcher's program file. The launcher is built
+            // already: if this fails (a launcher left open cannot be written over), the game is
+            // still built, and the launcher keeps the program file it has.
+            if let Err(e) = build_launcher() {
+                println!("note: {e}; the launcher's program file keeps the icon it had");
+            }
         }
     }
 
     heading("Building the game (game/target/release)");
     run_step("building the game", &root.join("game"), "cargo", &[os("build"), os("--release")])?;
 
-    // Optional: a game without SDL3.dll reads gamepads as it always has, so a download that
-    // fails (no network, say) leaves the build done.
-    if cfg!(windows) {
-        heading(&format!("Gamepad motion, touchpad and vibration (SDL {} beside the game)", sdl::VERSION));
+    // Optional: a game without SDL 3 beside it reads gamepads as it always has, so a download
+    // that fails (no network, say) leaves the build done.
+    if SDL_BESIDE_GAME {
+        // (On macOS the one Homebrew has is copied, whatever its version.)
+        let version = if cfg!(windows) { sdl::VERSION } else { "3" };
+        heading(&format!("Gamepad motion, touchpad and vibration (SDL {version} beside the game)"));
         if let Err(e) = sdl::place(&root.join("sdl"), &sdl_dirs(root)) {
-            let release = root.join("game").join("target").join("release").join("SDL3.dll");
+            let release = root.join("game").join("target").join("release").join(SDL_FILE);
             let kept = if release.is_file() {
-                "the game keeps the SDL3.dll it has"
+                "the game keeps the SDL library it has"
             } else {
                 "the game reads PlayStation and Switch pads without their motion, touchpad and vibration"
             };
@@ -344,14 +362,15 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
         }
     }
 
-    println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
+    let program = if cfg!(windows) { "sb4-launcher.exe" } else { "sb4-launcher" };
+    println!("\nBuilt in {:.0} s. Start the launcher: target/release/{program}", started.elapsed().as_secs_f64());
     if hd_failed {
         println!("The HD texture pack is not finished: {HD_NOT_MADE}");
     }
     Ok(())
 }
 
-/// Where the game's program is built: `SDL3.dll` goes beside it in each (the debug folder only
+/// Where the game's program is built: SDL's library goes beside it in each (the debug folder only
 /// when there is one).
 fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     let target = root.join("game").join("target");

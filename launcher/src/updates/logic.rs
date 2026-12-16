@@ -160,12 +160,13 @@ pub struct Progress {
 /// Steps the update has of its own before the project's build command starts: checking this
 /// copy, getting the new version, and building the build command itself.
 pub const OWN_STEPS: u32 = 3;
-/// Steps of the project's own build command, with and without the HD texture pack. Both count
-/// the upscaler kits' step (an update does not leave the kits out) and, on Windows, one more at
-/// the end: `SDL3.dll` beside the game.
-pub const BUILD_STEPS_WITH_HD: u32 = 6 + SDL_STEP;
-pub const BUILD_STEPS_WITHOUT_HD: u32 = 5 + SDL_STEP;
-const SDL_STEP: u32 = cfg!(windows) as u32;
+/// Steps of the project's own build command, with and without the HD texture pack: the code,
+/// the launcher and the game; the upscaler kits' step (an update does not leave the kits out)
+/// and the icons', which macOS has neither of; and, on Windows and macOS, SDL beside the game.
+pub const BUILD_STEPS_WITH_HD: u32 = BUILD_STEPS_WITHOUT_HD + 1;
+pub const BUILD_STEPS_WITHOUT_HD: u32 = 3 + KITS_AND_ICONS + SDL_STEP;
+const KITS_AND_ICONS: u32 = if cfg!(target_os = "macos") { 0 } else { 2 };
+const SDL_STEP: u32 = cfg!(any(windows, target_os = "macos")) as u32;
 
 impl Progress {
     pub fn new(no_hd: bool) -> Progress {
@@ -455,9 +456,9 @@ bbbb\trefs/heads/other
         // Something that only looks like a heading is news.
         assert!(matches!(parse_build_line("==> [x/5] nope"), BuildLine::News(_)));
 
-        // Without the HD pack, the build has 5 steps (the kits among them), and 6 on Windows
-        // (SDL3.dll last).
-        let without_hd = if cfg!(windows) { 9 } else { 8 };
+        // Without the HD pack, the build has 5 steps (the kits among them), 6 on Windows
+        // (SDL3.dll last), and 4 on macOS (no kits or icons, libSDL3.dylib last).
+        let without_hd = if cfg!(windows) { 9 } else if cfg!(target_os = "macos") { 7 } else { 8 };
         let mut progress = Progress::new(true);
         assert_eq!((progress.step, progress.steps), (0, without_hd));
         progress.at(3, "Building the tools");
@@ -473,7 +474,7 @@ bbbb\trefs/heads/other
         progress.feed(&parse_build_line("==> [5/5] Building the game"));
         assert_eq!((progress.step, progress.steps), (8, 8));
         assert!((progress.fraction() - 7.0 / 8.0).abs() < 1e-6);
-        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 10 } else { 9 });
+        assert_eq!(Progress::new(false).steps, if cfg!(windows) { 10 } else if cfg!(target_os = "macos") { 8 } else { 9 });
         assert_eq!(Progress::default().fraction(), 0.0);
     }
 

@@ -9,7 +9,9 @@ sb4-disc = { path = "../../crates/disc" }
 sb4-dol = { path = "../../crates/dol" }
 sb4-ppc = { path = "../../crates/ppc" }
 sb4-recomp = { path = "../../crates/recomp" }
-# SDL's release for the game's gamepads: downloaded, checked and unpacked (`src/sdl.rs`).
+# SDL's Windows release for the game's gamepads: downloaded, checked and unpacked (`src/sdl.rs`).
+# macOS copies Homebrew's library and needs none of this.
+[target.'cfg(windows)'.dependencies]
 miniz_oxide = "0.8"
 sha2 = "0.10"
 ureq = "3"

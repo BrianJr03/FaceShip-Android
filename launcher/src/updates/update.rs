@@ -121,7 +121,16 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return true };
+    // SAFETY: signal 0 only asks whether the process could be signalled.
+    let reached = unsafe { libc::kill(pid, 0) } == 0;
+    // A process of another user is there, but not to be signalled.
+    reached || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn process_alive(_pid: u32) -> bool {
     true
 }
@@ -230,6 +239,9 @@ impl Job {
             windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child.as_raw_handle() as _);
         }
     }
+
+    /// A program given to it has ended. (The job follows that itself.)
+    pub fn forget(&self, _child: &std::process::Child) {}
 }
 
 #[cfg(windows)]
@@ -242,16 +254,59 @@ impl Drop for Job {
     }
 }
 
-#[cfg(not(windows))]
+/// The same on macOS, which has no job objects: each program the build runs leads a process
+/// group of its own (see `run_command`), and the groups are ended when this is dropped. A
+/// launcher that is killed outright leaves them running.
+#[cfg(target_os = "macos")]
+pub struct Job(std::sync::Mutex<Vec<libc::pid_t>>);
+
+#[cfg(target_os = "macos")]
+impl Job {
+    pub fn new() -> Option<Job> {
+        Some(Job(std::sync::Mutex::new(Vec::new())))
+    }
+
+    pub fn add(&self, child: &std::process::Child) {
+        if let Ok(mut groups) = self.0.lock() {
+            groups.push(child.id() as libc::pid_t);
+        }
+    }
+
+    /// A program given to it has ended and been waited for: its group's number may now be given
+    /// to another program's, which must not be ended with the build's.
+    pub fn forget(&self, child: &std::process::Child) {
+        if let Ok(mut groups) = self.0.lock() {
+            groups.retain(|group| *group != child.id() as libc::pid_t);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Job {
+    fn drop(&mut self) {
+        let groups = self.0.get_mut().map(std::mem::take).unwrap_or_default();
+        for group in groups.into_iter().filter(|group| *group > 1) {
+            // SAFETY: the group is one this launcher started; one that has ended is not there
+            // and the call only fails.
+            unsafe {
+                libc::killpg(group, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct Job;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Job {
     pub fn new() -> Option<Job> {
         None
     }
 
     pub fn add(&self, _child: &std::process::Child) {}
+
+    pub fn forget(&self, _child: &std::process::Child) {}
 }
 
 /// One program the build runs.
@@ -416,6 +471,20 @@ fn run_command(
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         process.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        // A group of its own, so that the `Job` can end it with everything it has started; and
+        // a lower priority, so that the Mac stays pleasant to use while it builds.
+        process.process_group(0);
+        // SAFETY: only `setpriority` runs between the fork and the exec, which is safe there.
+        unsafe {
+            process.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                Ok(())
+            });
+        }
+    }
     let mut child = process.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => UpdateError::Other(format!("The program {} was not found.", command.program.display())),
         _ => UpdateError::Other(format!("Could not start {}: {e}", command.program.display())),
@@ -479,6 +548,9 @@ fn run_command(
         let _ = reader.join();
     }
     let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+    if let Some(job) = job {
+        job.forget(&child);
+    }
     if last_error.is_empty() && code != 0 {
         last_error = progress.news.clone();
     }

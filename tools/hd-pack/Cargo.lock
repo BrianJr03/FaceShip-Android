@@ -1982,6 +1982,8 @@ dependencies = [
  "hashbrown 0.17.2",
  "itertools 0.15.0",
  "log",
+ "objc2",
+ "objc2-foundation",
  "objc2-metal",
  "pliron",
  "sanitize-filename",
@@ -5449,6 +5451,9 @@ dependencies = [
 [[package]]
 name = "sb4-runtime"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "scoped-tls"

@@ -202,7 +202,7 @@ impl Harness {
         if self.state.screen != Screen::Settings {
             self.click(Id::new("home_menu").with(2usize));
         }
-        let index = Tab::ALL.iter().position(|t| *t == tab).unwrap();
+        let index = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap();
         self.click(Id::new("settings_menu").with(index));
         assert_eq!((self.state.screen, self.state.tab), (Screen::Settings, tab));
     }
@@ -226,7 +226,7 @@ fn home_menu_opens_the_right_screens() {
     h.click(home(2));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
     // Back comes after the pages.
-    h.click(Id::new("settings_menu").with(Tab::ALL.len()));
+    h.click(Id::new("settings_menu").with(crate::state::settings_tabs().len()));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(3));
     assert_eq!(h.state.screen, Screen::Music);
@@ -659,6 +659,7 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.audio.master_volume, 0.3);
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() {
     let mut h = Harness::new("upscaler");
@@ -688,6 +689,7 @@ fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() 
 
 /// DLSS is offered where its kit was fetched and there is an NVIDIA card; NVIDIA is credited
 /// wherever its kit is.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     let mut h = Harness::new("dlss");
@@ -714,6 +716,7 @@ fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
 
 /// Path tracing is offered where a graphics card traces rays, and is off until asked for; its
 /// light bounces are chosen while it is on.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn path_tracing_is_offered_where_a_card_traces_rays() {
     let mut h = Harness::new("path-tracing");
@@ -740,6 +743,25 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(h.state.settings.graphics.ray_reconstruction);
     h.click(Id::new("ray_reconstruction").with(0usize));
     assert!(!h.state.settings.graphics.ray_reconstruction);
+}
+
+/// A Mac offers no upscaler, frame generation, Reflex or path tracing, whatever it has beside it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_offers_no_upscaler_and_no_path_tracing() {
+    let mut h = Harness::new("mac-kits");
+    let kits = h.game.join("kits");
+    for kit in ["fsr", "xess", "dlss"] {
+        std::fs::create_dir_all(kits.join(kit)).unwrap();
+        std::fs::write(kits.join(kit).join(sb4_hd::KIT_STAMP), b"").unwrap();
+    }
+    h.state.kits = Some(kits);
+    h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
+    h.state.ray_tracing = false;
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
+    assert!(h.ctx.read_response(Id::new("path_tracing").with(1usize)).is_none(), "no path tracing");
+    assert!(!crate::state::settings_tabs().contains(&Tab::Vr));
 }
 
 #[test]
@@ -772,7 +794,8 @@ fn display_page_lists_and_choices_work() {
     // With the keys: Left and Right change the first number, and after Enter the second.
     h.pointer_away();
     h.state.enter_panel();
-    let ratio_row = if h.state.monitors.is_empty() { 2 } else { 7 };
+    // A listed monitor brings five rows above it, four on macOS (no refresh rate to choose).
+    let ratio_row = if h.state.monitors.is_empty() { 2 } else if cfg!(target_os = "macos") { 6 } else { 7 };
     h.state.row = ratio_row;
     h.frame(vec![]);
     h.key(Key::ArrowRight);
@@ -808,7 +831,7 @@ fn display_page_lists_and_choices_work() {
 
     // Clicking outside an open list closes it without changing anything.
     let before = h.state.settings.display.clone();
-    h.click(Id::new("refresh"));
+    h.click(Id::new(if cfg!(target_os = "macos") { "monitor" } else { "refresh" }));
     assert!(h.state.popup.is_some());
     h.click_at(Pos2::new(SCREEN.right() - 30.0, SCREEN.bottom() - 30.0));
     assert!(h.state.popup.is_none());
@@ -1062,6 +1085,7 @@ fn while_the_game_runs_the_launcher_says_so_and_can_show_it() {
     assert!(h.ctx.read_response(Id::new("home_menu").with(0usize)).is_some());
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn window_strip_closes() {
     let mut h = Harness::new("window");
@@ -1071,6 +1095,18 @@ fn window_strip_closes() {
     assert!(!h.state.want_quit);
     h.click(Id::new("window_close"));
     assert!(h.state.want_quit);
+}
+
+/// On macOS the system's own buttons close the window, and the strip has none.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_strip_has_no_window_buttons_on_macos() {
+    let mut h = Harness::new("window");
+    h.frame(vec![]);
+    for id in ["window_minimize", "window_maximize", "window_close"] {
+        assert!(h.ctx.read_response(Id::new(id)).is_none(), "{id}");
+    }
+    assert!(h.ctx.read_response(Id::new("title_strip")).is_some(), "the strip still moves the window");
 }
 
 /// Which item of a menu its bar is on this frame.
@@ -1094,7 +1130,7 @@ fn the_pointer_lights_menu_items_without_turning_pages() {
     assert_eq!(h.state.tab, Tab::Display);
 
     // Back can be pointed at, and the bar stays on it while the pointer does.
-    let back_item = Tab::ALL.len();
+    let back_item = crate::state::settings_tabs().len();
     let back = h.rect(menu(back_item)).center();
     h.frame(vec![Event::PointerMoved(back)]);
     for _ in 0..5 {
@@ -1207,7 +1243,7 @@ fn every_screen_draws_from_the_games_pieces_at_every_size() {
             );
         }
         h.state.screen = Screen::Settings;
-        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+        for (i, tab) in crate::state::settings_tabs().iter().copied().enumerate() {
             h.state.cursors[2] = i;
             let mut shapes = 0;
             for _ in 0..3 {
@@ -1270,7 +1306,7 @@ fn going_into_a_page_with_the_keys_changes_no_setting() {
     h.key(Key::ArrowDown);
     h.key(Key::Enter);
     assert_eq!(h.state.screen, Screen::Settings);
-    for tab in Tab::ALL {
+    for tab in crate::state::settings_tabs().iter().copied() {
         assert_eq!(h.state.tab, tab);
         let before = format!("{:?}", h.state.settings);
         // Select (Enter, or A on a gamepad) goes into the page and leaves its first row alone.
@@ -1673,14 +1709,17 @@ fn test_devices(state: &mut State) {
 /// Every screen and page of the launcher, with each of its lists open, at each window size.
 fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
     let mut found = Vec::new();
-    let lists: [(Tab, &[&str]); 6] = [
-        (Tab::Display, &["monitor", "resolution", "refresh"]),
+    let lists: Vec<(Tab, &[&str])> = [
+        (Tab::Display, &["monitor", "resolution", "refresh"][..]),
         (Tab::Graphics, &["upscale_quality", "internal_resolution", "gpu"]),
         (Tab::Audio, &["audio_device"]),
         (Tab::Controls, &["prompts"]),
         (Tab::Game, &[]),
         (Tab::Vr, &["vr_theme", "vr_resolution"]),
-    ];
+    ]
+    .into_iter()
+    .filter(|(tab, _)| crate::state::settings_tabs().contains(tab))
+    .collect();
     for size in WINDOW_SIZES {
         for screen in [Screen::Home, Screen::Files, Screen::Music, Screen::Updates] {
             h.state.screen = screen;
@@ -1713,9 +1752,6 @@ enum At {
     Page(Tab, &'static [&'static str]),
 }
 
-/// The settings pages in the order of their menu.
-const PAGES: [Tab; 6] = [Tab::Display, Tab::Graphics, Tab::Audio, Tab::Controls, Tab::Game, Tab::Vr];
-
 /// Looks at `at` in the state the harness is in, at each window size.
 fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
     let mut found = Vec::new();
@@ -1728,7 +1764,7 @@ fn look_at(h: &mut Harness, state: &str, at: At) -> Vec<Short> {
             }
             At::Page(tab, lists) => {
                 h.state.screen = Screen::Settings;
-                h.state.cursors[Screen::Settings.index()] = PAGES.iter().position(|t| *t == tab).unwrap();
+                h.state.cursors[Screen::Settings.index()] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap();
                 found.extend(watched(h, size, &format!("{state}: Settings {tab:?}")));
                 assert_eq!(h.state.tab, tab);
                 for name in lists {
@@ -1927,17 +1963,19 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         found.extend(look_at(h, &format!("In the background {in_background:?}"), At::Page(Tab::Game, &[])));
     }
 
-    // VR: each fixed size per eye, and the widest screen all around you.
-    for (width, height, _) in sb4_settings::EYE_RESOLUTIONS {
+    // VR: each fixed size per eye, and the widest screen all around you. (A Mac has no VR page.)
+    for (width, height, _) in sb4_settings::EYE_RESOLUTIONS.into_iter().filter(|_| !cfg!(target_os = "macos")) {
         reset(h);
         h.state.settings.vr.eye_resolution = EyeResolution::Fixed { width, height };
         found.extend(look_at(h, &format!("Eye {width}x{height}"), At::Page(Tab::Vr, &["vr_resolution"])));
     }
-    reset(h);
-    h.state.settings.vr.screen_width = sb4_settings::VR_SCREEN_WIDTH.1;
-    h.state.settings.vr.screen_distance = sb4_settings::VR_SCREEN_DISTANCE.0;
-    h.state.settings.vr.curve = ScreenCurve::AroundYou;
-    found.extend(look_at(h, "Widest VR screen", At::Page(Tab::Vr, &[])));
+    if !cfg!(target_os = "macos") {
+        reset(h);
+        h.state.settings.vr.screen_width = sb4_settings::VR_SCREEN_WIDTH.1;
+        h.state.settings.vr.screen_distance = sb4_settings::VR_SCREEN_DISTANCE.0;
+        h.state.settings.vr.curve = ScreenCurve::AroundYou;
+        found.extend(look_at(h, "Widest VR screen", At::Page(Tab::Vr, &[])));
+    }
 
     // Every state of updating, on its screen and on Home.
     for name in [

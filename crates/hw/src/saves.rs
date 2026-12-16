@@ -168,9 +168,30 @@ pub(crate) fn local_time() -> (u32, u32, u32, u32, u32, u32) {
     (t.year.into(), t.month.into(), t.day.into(), t.hour.into(), t.minute.into(), t.second.into())
 }
 
-/// Elsewhere: the time in UTC.
-#[cfg(not(windows))]
+/// On Unix, the time `localtime_r` gives for the player's time zone.
+#[cfg(unix)]
 pub(crate) fn local_time() -> (u32, u32, u32, u32, u32, u32) {
+    // SAFETY: `localtime_r` fills the structure it is given and keeps no pointer to it.
+    let t = unsafe {
+        let now = libc::time(core::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut local).is_null() {
+            return utc_time();
+        }
+        local
+    };
+    ((t.tm_year + 1900) as u32, (t.tm_mon + 1) as u32, t.tm_mday as u32, t.tm_hour as u32, t.tm_min as u32, t.tm_sec as u32)
+}
+
+/// Elsewhere: the time in UTC.
+#[cfg(not(any(windows, unix)))]
+pub(crate) fn local_time() -> (u32, u32, u32, u32, u32, u32) {
+    utc_time()
+}
+
+/// The time in UTC.
+#[cfg(not(windows))]
+fn utc_time() -> (u32, u32, u32, u32, u32, u32) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400) as u32);
     // Civil date from a day count, by Howard Hinnant's algorithm.

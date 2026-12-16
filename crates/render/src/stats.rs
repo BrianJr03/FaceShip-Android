@@ -353,7 +353,28 @@ fn process_usage() -> (u64, u64, Option<Duration>) {
     }
 }
 
-#[cfg(not(windows))]
+/// The process's resident memory (twice: macOS has no cheaper figure for its private bytes) and
+/// CPU time (user and system) so far.
+#[cfg(target_os = "macos")]
+fn process_usage() -> (u64, u64, Option<Duration>) {
+    // SAFETY: plain data out-parameters of the sizes the calls are told.
+    unsafe {
+        let mut info: libc::mach_task_basic_info = std::mem::zeroed();
+        let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
+        #[allow(deprecated)]
+        let task = libc::mach_task_self_;
+        let ok = libc::task_info(task, libc::MACH_TASK_BASIC_INFO, (&raw mut info).cast(), &mut count) == 0;
+        let resident = if ok { info.resident_size } else { 0 };
+        let mut usage: libc::rusage = std::mem::zeroed();
+        let cpu = (libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0).then(|| {
+            let time = |t: libc::timeval| Duration::new(t.tv_sec.max(0) as u64, t.tv_usec.max(0) as u32 * 1000);
+            time(usage.ru_utime) + time(usage.ru_stime)
+        });
+        (resident, resident, cpu)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn process_usage() -> (u64, u64, Option<Duration>) {
     (0, 0, None)
 }

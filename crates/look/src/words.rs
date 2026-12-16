@@ -1031,6 +1031,13 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("{} ({}, primary)", "{} ({}, princ.)", "{} ({}, ppal.)"),
     ("Windows does not say whether this screen can show HDR.", "Windows n'indique pas si cet écran peut afficher le HDR.", "Windows no indica si esta pantalla puede mostrar HDR."),
     ("This screen cannot show HDR.", "Cet écran ne peut pas afficher le HDR.", "Esta pantalla no puede mostrar HDR."),
+    ("HDR is not available on macOS yet.", "Le HDR n'est pas encore disponible sur macOS.", "El HDR aún no está disponible en macOS."),
+    (
+        "HDR is off for this screen: turn it on in System Settings, under Displays.",
+        "Le HDR est désactivé pour cet écran : activez-le dans Réglages Système, sous Moniteurs.",
+        "El HDR está desactivado en esta pantalla: actívalo en Ajustes del Sistema, en Pantallas.",
+    ),
+    ("VR is not available on macOS.", "La RV n'est pas disponible sur macOS.", "La RV no está disponible en macOS."),
     (
         "HDR is off for this screen: turn it on in Windows' display settings.",
         "Le HDR est désactivé pour cet écran : activez-le dans les paramètres d'affichage de Windows.",

@@ -170,7 +170,34 @@ fn local(utc: Stamp) -> Stamp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn local(utc: Stamp) -> Stamp {
+    // SAFETY: `tm` is plain data that the calls fill in; the time zone is the process's own.
+    unsafe {
+        let mut from: libc::tm = std::mem::zeroed();
+        from.tm_year = utc.year - 1900;
+        from.tm_mon = utc.month as i32 - 1;
+        from.tm_mday = utc.day as i32;
+        from.tm_hour = utc.hour as i32;
+        from.tm_min = utc.minute as i32;
+        from.tm_sec = utc.second as i32;
+        let seconds = libc::timegm(&mut from);
+        let mut to: libc::tm = std::mem::zeroed();
+        if seconds == -1 || libc::localtime_r(&seconds, &mut to).is_null() {
+            return utc;
+        }
+        Stamp {
+            year: to.tm_year + 1900,
+            month: to.tm_mon as u32 + 1,
+            day: to.tm_mday as u32,
+            hour: to.tm_hour as u32,
+            minute: to.tm_min as u32,
+            second: to.tm_sec as u32,
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn local(utc: Stamp) -> Stamp {
     utc
 }
@@ -909,8 +936,9 @@ pub fn game_process_running(exe_name: &str) -> bool {
 }
 
 /// Whether `path` is the program file `exe`, or that file as an update has moved it aside
-/// (`sb4-game.exe.old`): the program goes on running from there.
-#[cfg(windows)]
+/// (`sb4-game.exe.old`): the program goes on running from there. (Both systems keep file names
+/// the same whatever their case.)
+#[cfg(any(windows, target_os = "macos"))]
 fn is_program(path: &Path, exe: &Path) -> bool {
     let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let rest = name(path).strip_prefix(&name(exe)).map(str::to_string);
@@ -945,9 +973,53 @@ pub fn process_running(exe: &Path) -> Option<u32> {
         .find(|&pid| path_of(pid).and_then(|path| fs::canonicalize(path).ok()).is_some_and(|path| is_program(&path, &wanted)))
 }
 
-#[cfg(not(windows))]
+/// The process running this very program file, if there is one: a game left running by a launcher
+/// that was closed, which a second one would share its save with.
+#[cfg(target_os = "macos")]
+pub fn process_running(exe: &Path) -> Option<u32> {
+    let wanted = fs::canonicalize(exe).ok()?;
+    let name = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
+    // The name first, since it is cheap to look at, and only then the whole path.
+    running_programs()
+        .into_iter()
+        .filter(|(_, path)| path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with(&name)))
+        .find(|(_, path)| fs::canonicalize(path).is_ok_and(|path| is_program(&path, &wanted)))
+        .map(|(pid, _)| pid)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn process_running(_exe: &Path) -> Option<u32> {
     None
+}
+
+/// Every process on the machine whose program file can be told, with that file: the ones of
+/// other users and of the system are left out, as macOS does not say.
+#[cfg(target_os = "macos")]
+fn running_programs() -> Vec<(u32, PathBuf)> {
+    use std::os::unix::ffi::OsStringExt;
+    // SAFETY: the buffer passed is as long as the length given with it; a process that ends
+    // between the two calls only makes a path call fail.
+    unsafe {
+        let wanted = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        if wanted <= 0 {
+            return Vec::new();
+        }
+        // Room for the processes started since, too.
+        let mut pids = vec![0 as libc::pid_t; wanted as usize + 64];
+        let size = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        let listed = libc::proc_listallpids(pids.as_mut_ptr().cast(), size);
+        pids.truncate(listed.max(0) as usize);
+        let mut found = Vec::new();
+        for pid in pids.into_iter().filter(|pid| *pid > 0) {
+            let mut text = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            let len = libc::proc_pidpath(pid, text.as_mut_ptr().cast(), text.len() as u32);
+            if len > 0 {
+                text.truncate(len as usize);
+                found.push((pid as u32, PathBuf::from(std::ffi::OsString::from_vec(text))));
+            }
+        }
+        found
+    }
 }
 
 /// The processes on the machine whose program has this file name.
@@ -980,7 +1052,12 @@ fn processes_named(exe_name: &str) -> Vec<u32> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn game_process_running(exe_name: &str) -> bool {
+    running_programs().iter().any(|(_, path)| path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(exe_name)))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn game_process_running(exe_name: &str) -> bool {
     fs::read_dir("/proc").is_ok_and(|entries| {
         entries.flatten().any(|e| {
@@ -2141,6 +2218,34 @@ mod tests {
             assert!(!is_program(Path::new("/a/probe.exe.older"), Path::new("/a/probe.exe")) && !is_program(Path::new("/b/probe.exe"), Path::new("/a/probe.exe")));
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_running_program_is_found_by_its_own_file_on_macos() {
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(process_running(&me), Some(std::process::id()));
+        assert!(game_process_running(&me.file_name().unwrap().to_string_lossy()));
+        let twin = Folder::new("twin");
+        let copy = twin.0.join(me.file_name().unwrap());
+        fs::write(&copy, b"x").unwrap();
+        assert_eq!(process_running(&copy), None);
+        assert_eq!(process_running(&twin.0.join("sb4-no-such-program")), None);
+        // A program an update has moved aside is the same one; another folder's is not.
+        assert!(is_program(Path::new("/a/probe.old1"), Path::new("/a/probe")));
+        assert!(!is_program(Path::new("/a/probe.older"), Path::new("/a/probe")) && !is_program(Path::new("/b/probe"), Path::new("/a/probe")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_save_stamps_follow_the_clock_of_the_machine() {
+        // Local time is UTC plus an offset of at most a day, a whole number of quarter hours.
+        let utc = Stamp::from_unix(1_800_000_000);
+        let here = local(utc);
+        let seconds = |s: &Stamp| ((s.day * 24 + s.hour) * 60 + s.minute) as i64 * 60 + s.second as i64;
+        let offset = seconds(&here) - seconds(&utc);
+        let offset = (offset + 20 * 86400) % 86400;
+        assert!(offset % 900 == 0, "{here:?} {utc:?}");
+    }
+
     #[test]
     fn the_picture_file_is_made_only_where_there_is_none() {
         let folder = Folder::new("picture");

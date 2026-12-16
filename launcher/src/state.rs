@@ -37,9 +37,14 @@ impl Screen {
             "music" | "jukebox" => (Screen::Music, None),
             "updates" | "update" => (Screen::Updates, None),
             "settings" => (Screen::Settings, None),
-            other => (Screen::Settings, Some(Tab::from_name(other)?)),
+            other => (Screen::Settings, Some(Tab::from_name(other).filter(|t| settings_tabs().contains(t))?)),
         })
     }
+}
+
+/// The settings pages this system has. macOS has no VR runtime, so it has no VR page.
+pub fn settings_tabs() -> &'static [Tab] {
+    Tab::OFFERED
 }
 
 /// Seconds after the last change before settings are written by themselves.
@@ -1047,6 +1052,8 @@ mod tests {
         for tab in Tab::ALL {
             assert!(!tab.label().is_empty());
         }
+        assert_eq!(settings_tabs().contains(&Tab::Vr), !cfg!(target_os = "macos"));
+        assert_eq!(Screen::from_name("vr").is_some(), !cfg!(target_os = "macos"));
         assert_eq!(Tab::from_name("Display"), Some(Tab::Display));
         assert_eq!(Tab::from_name("nope"), None);
         assert_eq!(Screen::from_name("game"), Some((Screen::Files, None)));

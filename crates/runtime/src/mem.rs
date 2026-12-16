@@ -88,7 +88,26 @@ impl Mem {
             }
             base
         };
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        let base = unsafe {
+            let reserved = libc::mmap(
+                core::ptr::null_mut(),
+                SPACE,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE,
+                -1,
+                0,
+            );
+            assert!(reserved != libc::MAP_FAILED, "could not reserve guest address space");
+            let base = reserved as *mut u8;
+            for (start, size) in [(0u32, MEM1_SIZE), (MEM2_PHYS, MEM2_SIZE)] {
+                let rw = libc::PROT_READ | libc::PROT_WRITE;
+                let status = libc::mprotect(base.add(start as usize).cast(), size as usize, rw);
+                assert!(status == 0, "could not commit guest memory");
+            }
+            base
+        };
+        #[cfg(not(any(windows, unix)))]
         let base = unsafe {
             let layout = std::alloc::Layout::from_size_align(SPACE, 4096).unwrap();
             let base = std::alloc::alloc_zeroed(layout);

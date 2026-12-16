@@ -122,10 +122,47 @@ pub fn write_cpu(out: &mut String, cpu: &Cpu) {
 /// faults there by design): the guest address and the guest state of the faulting thread. The
 /// process still dies as before.
 pub fn install_crash_report(mem: Mem) {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     crash::install(mem);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     let _ = mem;
+}
+
+/// Says on the error output that a bad memory access at the host address `address` was the
+/// guest's, if it lies in the guest's address space, with the guest state of the faulting
+/// thread. Called by the handler of the signals (see `crash`), which ends the program after.
+#[cfg(unix)]
+pub(crate) fn guest_fault(address: usize, write: Option<bool>) {
+    crash::guest_fault(address, write);
+}
+
+#[cfg(unix)]
+mod crash {
+    use super::dump_cpu;
+    use crate::sched::with_current_cpu;
+    use sb4_runtime::Mem;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static MEM: OnceLock<Mem> = OnceLock::new();
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+
+    pub fn install(mem: Mem) {
+        let _ = MEM.set(mem);
+    }
+
+    pub fn guest_fault(address: usize, write: Option<bool>) {
+        let Some(phys) = MEM.get().and_then(|m| m.physical_of(address)) else { return };
+        if !REPORTED.swap(true, Ordering::AcqRel) {
+            let kind = match write {
+                Some(true) => "write to",
+                Some(false) => "read of",
+                None => "access to",
+            };
+            eprintln!("[crash] guest {kind} physical {phys:#010x}, outside the console's memory");
+            with_current_cpu(dump_cpu);
+        }
+    }
 }
 
 #[cfg(windows)]

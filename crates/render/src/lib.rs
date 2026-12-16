@@ -34,11 +34,64 @@ pub mod upscale;
 mod vr;
 mod watch;
 pub use watch::drawing_now;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod window;
 
 pub use renderer::{Dump, PathTracing, Settings};
 use sb4_gx::FrameSink;
+
+/// The renderer's settings as the game starts with them when nothing else is said, for the
+/// examples that open a window or a layer of their own (`gpu_probe`, `window_smoke`).
+#[doc(hidden)]
+#[cfg(target_os = "macos")]
+pub fn example_settings() -> Settings {
+    use sb4_settings::{FrameGeneration, FramerateCap, Reflex, TextureFilter, UpscaleQuality, Upscaler, Vsync};
+    Settings {
+        aspect: 4.0 / 3.0,
+        scale: 1.0,
+        anisotropy: 1,
+        texture_filter: TextureFilter::Game,
+        msaa: 1,
+        vsync: Vsync::Off,
+        refresh_rate: None,
+        lines: None,
+        gpu: String::new(),
+        reflex: Reflex::Off,
+        upscaler: Upscaler::Off,
+        upscale_quality: UpscaleQuality::Quality,
+        frame_generation: FrameGeneration::Off,
+        kits: None,
+        hdr: false,
+        ten_bit: false,
+        scrgb: false,
+        tone: hdr::Tone::default(),
+        glow: 1.0,
+        sharpen: 0.0,
+        line_blend: false,
+        interpolate: true,
+        frame_cap: FramerateCap::Uncapped,
+        frame_cap_custom: 144,
+        dump: None,
+        hd_pack: None,
+        texture_pack: None,
+        frame_log: None,
+        covers_monitor: false,
+        cache_dir: None,
+        path_tracing: PathTracing::default(),
+    }
+}
+
+/// Makes the renderer for a standalone `CAMetalLayer` with the default settings, the way the game
+/// does, and says what the Vulkan setup came to. The layer must stay alive until this returns.
+/// Only for the `gpu_probe` example.
+#[doc(hidden)]
+#[cfg(target_os = "macos")]
+pub fn probe_vulkan(layer: *mut std::ffi::c_void, size: (u32, u32)) -> Result<Vec<String>, String> {
+    let settings = example_settings();
+    let overlay = overlay::Overlay::new(std::path::PathBuf::new(), sb4_settings::PerformanceOverlay::Off, None);
+    let window = gpu::NativeWindow::Metal { layer };
+    renderer::Renderer::new(window, size, false, settings, overlay, None).map(|renderer| renderer.probe_report())
+}
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -154,21 +207,21 @@ const GATE_AT: usize = 1;
 /// The renderer is not kept waiting for it: the game makes its next frame (3.5 ms there) while
 /// the one taken is drawn. In a headset the game's frames are taken once a frame of the
 /// headset's, up to 14 ms after they come at 72 Hz: two may wait there, or the game would slow.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn frames_full() -> bool {
     window::waiting() >= if window::in_headset() { QUEUE } else { gate_at() }
 }
 
 /// [`GATE_AT`], or 1 or 2 as `SB4_FIELD_GATE` says (development aid, to compare; any other
 /// number is the default).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn gate_at() -> usize {
     static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *AT.get_or_init(|| {
         std::env::var("SB4_FIELD_GATE").ok().and_then(|v| v.trim().parse().ok()).filter(|n| (1..=QUEUE).contains(n)).unwrap_or(GATE_AT)
     })
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn frames_full() -> bool {
     false
 }
@@ -176,20 +229,20 @@ pub fn frames_full() -> bool {
 /// The game's own picture shape, which it keeps in a VR headset.
 pub const NATIVE_ASPECT: f64 = 16.0 / 9.0;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use window::{Display, exit};
 
 /// Opens the window, starts Vulkan on it, and returns it with the sink the game's frames go
 /// into. Call on the thread that will run [`Display::run`].
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     window::create(options)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct Display;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Display {
     pub fn run(self) -> ! {
         unreachable!()
@@ -214,7 +267,7 @@ pub fn on_failure(hook: fn(&str)) {
 }
 
 /// The renderer is ending the program over `message`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn failing(message: &str) {
     if let Some(hook) = ON_FAILURE.get() {
         hook(message);
@@ -222,12 +275,12 @@ pub(crate) fn failing(message: &str) {
 }
 
 /// Ends the process with `code`.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn create(_options: Options) -> Result<(Display, FrameSink), String> {
     Err("this build has a window and Vulkan renderer for Windows only; run with --headless".into())
 }

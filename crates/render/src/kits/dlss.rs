@@ -756,6 +756,7 @@ pub(crate) struct Dlss {
     evaluate: EvaluateFeature,
     free_resources: FreeResources,
     get_device_proc_addr: vk::PFN_vkGetDeviceProcAddr,
+    #[cfg_attr(not(windows), allow(dead_code))]
     get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
     set_feature_loaded: Option<SetFeatureLoaded>,
     /// Frame generation was given up before Streamline had the device: its plugins are let go
@@ -1222,6 +1223,7 @@ impl Dlss {
 
     /// Streamline's `vkGetInstanceProcAddr`, with frame generation at hand: the window's surface
     /// is made through it, so that DLSS-G knows the window.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn surface_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
         self.generating().then_some(self.get_instance_proc_addr)
     }
