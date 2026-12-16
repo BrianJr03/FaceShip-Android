@@ -1195,12 +1195,17 @@ impl Late {
 
     /// The game's thread hands over a frame: to the renderer's sink where it is there and every
     /// frame before has gone to it, else kept (see [`Late::pass_on`]).
-    fn hand_over(&self, kept: &std::sync::mpsc::Sender<sb4_hw::gx::Frame>, frame: sb4_hw::gx::Frame) {
+    fn hand_over(&self, kept: &std::sync::mpsc::Sender<sb4_hw::gx::Frame>, mut frame: sb4_hw::gx::Frame) {
         if self.ready.load(Ordering::Acquire) && self.pending.load(Ordering::Acquire) == 0 {
             if let Some(send) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 send(frame);
             }
         } else {
+            // It has no time to be shown at: the renderer is taking it long after its time, and
+            // counted among the frames that came late it would hold every one after it back for
+            // seconds (the window starts a frame as long after its time as nearly all of the
+            // latest 120 came).
+            frame.due = None;
             self.pending.fetch_add(1, Ordering::AcqRel);
             let _ = kept.send(frame);
         }
@@ -1715,6 +1720,7 @@ mod tests {
         let frame = |number: u64| {
             let mut frame = sb4_hw::gx::Frame::default();
             frame.number = number;
+            frame.due = Some(Instant::now());
             frame
         };
         for n in 1..=5 {
@@ -1723,12 +1729,19 @@ mod tests {
         // The renderer arrives with frames still waiting, and the game goes on handing over.
         let got = Arc::new(Mutex::new(Vec::new()));
         let seen = got.clone();
-        late.install(Box::new(move |frame| seen.lock().unwrap().push(frame.number)));
+        let timed = Arc::new(Mutex::new(Vec::new()));
+        let times = timed.clone();
+        late.install(Box::new(move |frame| {
+            times.lock().unwrap().push((frame.number, frame.due.is_some()));
+            seen.lock().unwrap().push(frame.number)
+        }));
         for n in 6..=60 {
             late.hand_over(&kept_tx, frame(n));
         }
         drop(kept_tx);
         passing.join().unwrap();
         assert_eq!(*got.lock().unwrap(), (1..=60).collect::<Vec<_>>());
+        // Those that waited for the renderer have no time to be shown at.
+        assert!(timed.lock().unwrap().iter().filter(|(number, _)| *number <= 5).all(|(_, timed)| !timed));
     }
 }
