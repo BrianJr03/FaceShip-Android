@@ -3300,7 +3300,16 @@ Vulkan SDK put it, or `SB4_VULKAN_LIB`), in a winit window with a Metal layer. T
 with Metal through wgpu, which has no Vulkan there: the one place the port is not Vulkan only.
 Sound goes through CoreAudio (cpal), gamepads through SDL 3 (`libSDL3.dylib`) or gilrs, and the
 HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray tracing), the
-upscaler kits and frame generation, Reflex, VR, exclusive fullscreen and, for now, HDR.
+upscaler kits and frame generation, Reflex and VR.
+
+**The macOS release work** (merged from `macos-release`): `sb4 build` ends by making
+`target/release/Starship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
+loader, MoltenVK and SDL copied in, signed ad hoc; HDR through EDR (extended linear sRGB, the
+headroom from AppKit); a Low latency mode in Reflex's place (two drawables, each frame started
+as the one before is shown); fullscreen that switches the display to the chosen mode, given back
+whenever the game is not in front; and the overlay's GPU load from the system's whole-GPU figure.
+These were checked with the examples (`display_modes`, `hdr_probe`) and the tests, not yet with
+the full game on a Mac.
 
 **What was tried.** By that commit, the game, the launcher and the tools were built and run on
 an Apple Silicon Mac with a stand-in for the generated code only, there being no disc on that

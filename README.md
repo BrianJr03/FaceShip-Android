@@ -22,7 +22,8 @@ PC with a GPU or on a Mac.
 - **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
   Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS. NVIDIA
-  Reflex on Windows, and on Linux where NVIDIA's driver offers it.
+  Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
+  Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
   reflections, on any GPU with Vulkan ray tracing. NVIDIA cards can use DLSS Ray Reconstruction
   as the denoiser; other cards use the port's own.
@@ -134,10 +135,11 @@ click the game, Convert File), which needs none.
 
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
 files, your choices and the HD pack. To add or leave out an optional part, run it again and
-change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is `sb4` with the release's source in it, so it takes
-`sb4`'s commands too: `Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>`
-does the same without asking where (`--common-key <file>`, `--no-shortcuts`, `--no-start` and
-`sb4 build`'s options also work).
+change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
+`sb4` with the release's source in it, so it takes `sb4`'s commands too:
+`Starship-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>` does the same without
+asking where (`--common-key <file>`, `--no-shortcuts`, `--no-start` and `sb4 build`'s options
+also work).
 
 Or clone the repository with git (or take the source of a release from its page) and build it
 as [Building](#building) says. In a checkout, `target/release/sb4 setup` does all of the above
@@ -241,7 +243,9 @@ target/release/sb4 sdl                            # SDL3.dll beside the game (fr
 ### macOS
 
 The macOS port is new. It was built and run on an Apple Silicon Mac with a stand-in for the
-game's generated code, but the full game has not been run on one yet, so expect rough edges.
+game's generated code, but the full game has not been run on one yet, so expect rough edges:
+the app, HDR, Low latency, fullscreen modes and the GPU load below were tried with small test
+programs and tests, not yet with the full game.
 It needs an Apple Silicon Mac, a recent stable Rust and [Homebrew](https://brew.sh)'s Vulkan
 loader and MoltenVK (which draws Vulkan through Metal). SDL 3 is optional, for gamepad motion,
 touchpad and vibration. The setup program installs these; by hand:
