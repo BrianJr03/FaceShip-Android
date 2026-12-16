@@ -6049,6 +6049,11 @@ impl Renderer {
         if timed {
             let average = if self.frames[f].between { &mut self.between_ms } else { &mut self.gpu_ms };
             *average = Some(average.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
+            // (While none is made between, what one cost goes back to what it usually is, a fifth of a
+            // traced one: measured as a level loads, it was far more, and none was made again.)
+            if !self.frames[f].between && let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
+                *between += 0.02 * (0.2 * traced - *between);
+            }
         }
         if let Some(at) = at {
             self.overlay.gpu_time(at, ms as f32);

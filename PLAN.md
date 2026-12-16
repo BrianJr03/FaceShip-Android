@@ -360,7 +360,7 @@ Two things to know before measuring:
   can turn vsync off (it drew 5,500 frames a second). Minimised, or with none of its window
   showing (covered by the game's), it checks four times a second instead of drawing; shown beside
   the game (on another monitor, or in what the game's window leaves of the screen) it draws the
-  Now playing screen smoothly. See *Eighth pass*.
+  Now playing screen smoothly. See *Ninth pass*.
 
 Before → after, windowed 1920×1080 with the HD pack (3 and 2 runs), and 5120×2160 borderless:
 
