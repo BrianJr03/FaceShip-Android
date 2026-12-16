@@ -479,11 +479,12 @@ struct Timer {
     /// The times taken, in microseconds, for each pass, and the way traced (see `cycle`).
     taken: Vec<(usize, [f64; TIMER_MARKS - 1])>,
     /// `SB4_PT_CYCLE`, a list such as `0,b0,16384,0x2`: each frame in turn is traced one of these
-    /// ways, with the tracing pipeline (`b`: `SB4_PT_SHADER_B`'s), `SB4_PT_DEBUG` value and (after
-    /// an `x`) paths a pixel given, and each way's times are said apart. Timed in one run, side by side, ways that differ by a
+    /// ways, with the tracing pipelines (`b`: `SB4_PT_SHADER_B`'s), the structures made to be fast to
+    /// trace rather than quickly (`t`), `SB4_PT_DEBUG` value and (after an `x`) paths a pixel
+    /// given, and each way's times are said apart. Timed in one run, side by side, ways that differ by a
     /// tenth of a millisecond can be told apart: from one run to the next, the same way's time
     /// changed by a millisecond on an RTX 5090.
-    cycle: Vec<(bool, u32, Option<u32>)>,
+    cycle: Vec<(bool, bool, u32, Option<u32>)>,
     /// The way each frame slot's timestamps are of, and the way of the frame being recorded.
     way: [usize; FRAMES_IN_FLIGHT],
     next: usize,
@@ -506,13 +507,14 @@ impl Timer {
                     .filter_map(|way| {
                         let way = way.trim();
                         let (b, way) = way.strip_prefix('b').map_or((false, way), |rest| (true, rest));
+                        let (slow, way) = way.strip_prefix('t').map_or((false, way), |rest| (true, rest));
                         let (debug, paths) = way.split_once('x').map_or((way, None), |(d, p)| (d, Some(p)));
                         let paths = match paths.map(str::parse) {
                             Some(Ok(p)) => Some(Some(p)),
                             Some(Err(_)) => None,
                             None => Some(None),
                         }?;
-                        debug.parse().ok().map(|debug| (b, debug, paths))
+                        debug.parse().ok().map(|debug| (b, slow, debug, paths))
                     })
                     .collect()
             })
@@ -528,9 +530,9 @@ impl Timer {
         })
     }
 
-    /// How frame `frame` is traced, with `SB4_PT_CYCLE`: with the second pipeline, its debug value,
-    /// and its paths a pixel where given.
-    fn choose(&mut self, frame: u64) -> Option<(bool, u32, Option<u32>)> {
+    /// How frame `frame` is traced, with `SB4_PT_CYCLE`: with the second pipelines, with structures
+    /// made to be fast to trace, its debug value, and its paths a pixel where given.
+    fn choose(&mut self, frame: u64) -> Option<(bool, bool, u32, Option<u32>)> {
         if self.cycle.is_empty() {
             return None;
         }
@@ -557,8 +559,8 @@ impl Timer {
                         v.sort_by(f64::total_cmp);
                         said += &format!(" {name} {:.2}", v[v.len() / 2] / 1e3);
                     }
-                    let named = self.cycle.get(way).map_or(String::new(), |&(b, debug, paths)| {
-                        format!(" [{}{debug}{}]", if b { "b" } else { "" }, paths.map_or(String::new(), |p| format!("x{p}")))
+                    let named = self.cycle.get(way).map_or(String::new(), |&(b, slow, debug, paths)| {
+                        format!(" [{}{}{debug}{}]", if b { "b" } else { "" }, if slow { "t" } else { "" }, paths.map_or(String::new(), |p| format!("x{p}")))
                     });
                     eprintln!("[trace] card's time (ms, medians){named}:{said}");
                 }
@@ -981,7 +983,22 @@ impl Tracer {
             }
             first += n;
         }
-        let build_flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE;
+        // (Development aid, `SB4_PT_CYCLE`: each frame in turn traced another way, see `Timer`.)
+        let mut options = options;
+        let mut pipelines = self.trace_pipelines;
+        // (Made quickly: on a Radeon RX 7900 XT, structures made to be fast to trace took 0.76 ms more
+        // to make and 0.44 less to trace.)
+        let mut build_flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD;
+        if let Some((b, slow, debug, paths)) = self.timer.as_mut().and_then(|t| t.choose(self.frame)) {
+            options.debug = debug;
+            options.paths = paths.unwrap_or(options.paths);
+            if b && self.trace_pipelines_b[0] != vk::Pipeline::null() {
+                pipelines = self.trace_pipelines_b;
+            }
+            if slow {
+                build_flags = vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE;
+            }
+        }
         let mut scratch_at = [0u64; PARTS + 1];
         let mut scratch_size = 0u64;
         let align = rt.scratch_align;
@@ -1170,16 +1187,6 @@ impl Tracer {
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[everything]).image_memory_barriers(&fresh));
         }
 
-        // (Development aid, `SB4_PT_CYCLE`: each frame in turn traced another way, see `Timer`.)
-        let mut options = options;
-        let mut pipelines = self.trace_pipelines;
-        if let Some((b, debug, paths)) = self.timer.as_mut().and_then(|t| t.choose(self.frame)) {
-            options.debug = debug;
-            options.paths = paths.unwrap_or(options.paths);
-            if b && self.trace_pipelines_b[0] != vk::Pipeline::null() {
-                pipelines = self.trace_pipelines_b;
-            }
-        }
         let pixel_angle = 2.0 / (scene.view[3].abs().max(1.0) * scene.projection[2].abs().max(1e-6));
         let mut flags = options.debug & 15 | (options.debug >> 4 & 0xFFFF) << 8;
         if options.flip {

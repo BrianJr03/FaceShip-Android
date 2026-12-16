@@ -905,9 +905,9 @@ ledges and characters grainy, shadows that come in late, edges with a second out
 | | Structures | Trace | Denoiser | Picture | Game fps |
 |---|---|---|---|---|---|
 | Before | 0.24 ms | 11.5 ms | 2.1 ms | some 16 ms | 50 to 57 |
-| After | 1.05 ms | 2.9 + 1.9 ms | 1.0 ms | 8.3 ms | 60 |
+| After | 0.24 ms | 3.0 + 2.0 ms | 1.0 ms | 8.0 ms | 60 |
 
-  (The structures are built to be fast to trace now.) The driver's first compile of the tracer:
+  (Structures built to be fast to trace took 0.76 ms more to make and gave back 0.44.) The driver's first compile of the tracer:
   37 s before, 18 after (a busy PC; the parts side by side).
 - **Pictures between two traced ones are not traced** (`Upscale::plan`, `Renderer::traces_some`,
   `light_before`): with an upscaler that makes one picture in several, only its own are traced, the
@@ -917,16 +917,19 @@ ledges and characters grainy, shadows that come in late, edges with a second out
   the light's history over. Not with DLSS Ray Reconstruction, which is as it was.
 - **The main lights stay the same** (`far_lights`, `main_lights`): the lights that light what the
   game does not were those of the largest lit surface in sight, whichever that was.
-- **FSR 3.1's trails** (`kits/ffx.rs`, `SETTINGS`): as it comes it leaves the outlines of a moving
-  thing behind it, four or five deep, and cuts its edges into steps, with path tracing or without.
-  Given the same pictures XeSS and FidelityFX's FSR 2.3.4 do neither; nor the jitter, the mask, the
-  colour space, the camera's far plane or the time between pictures change it. Its own settings do:
-  the shading change's weight at 30, a tenth of its trust back a picture instead of a third, and
-  none where something has moved off.
+- **The upscalers had no depth** (`Renderer::scene_depth`, `fills_depth`): before its interface's
+  models and the pointer, the game writes one depth over the whole picture, and the upscaler, run
+  where the picture is shown, was given that: the same everywhere. So FSR could not tell what had
+  been hidden, and left the outlines of whatever moved behind it, four or five deep, and cut its
+  edges into steps (XeSS, which goes by the colours more, showed little of it); DLSS and frame
+  generation were given the same. The scene's depth is copied before that draw now (0.03 ms), and
+  all of them go by it: the trails are gone with FSR as it comes.
 - **The pictures between two upscaled ones** (`moved.wgsl`) had such outlines too: what was hidden
-  in the last is told by its depth now, kept for that (`Upscale::keep_depth`), over the same nine
-  pixels in both; and colours are held within those of nine pixels, not four, which had cut the
-  upscaler's smooth edges back into steps.
+  in the last is told by its depth now, kept for that (`Upscale::keep_depth`): another thing was
+  there where the two depths are further apart than the surface's slant explains, over nine pixels
+  here and a pixel wider there, and, where this pixel stands still, what was there has moved off.
+  Colours are held within those of nine pixels, not four, which had cut the upscaler's smooth
+  edges back into steps.
 - **A pipeline waited for a minute**: the threads that make pipelines run a step below everything
   else; on a PC busy with other work the drawing thread waited for one of them 62 and 118 seconds.
   They take their turn with it while it waits (`Pool::hurry`).
@@ -1533,8 +1536,7 @@ With no upscaler the default picture is drawn as before.
 - **What is left**: the interface kept out of FSR 3's and DLSS's generated pictures (above;
   DLSS-G takes it as a picture with alpha, `UIColorAndAlpha`); the kits on Intel cards (an RTX
   5090 has run all three, a Radeon RX 7900 XT FSR and XeSS); DLSS with pictures between its own
-  (above); play with each, beyond frame dumps. FSR 3.1 widens the trailing edge of what moves by
-  a pixel or two, which XeSS does not; its settings change little there. The DLSS programming guide is a
+  (above); play with each, beyond frame dumps. The DLSS programming guide is a
   PDF and was not read itself: its bias is as NVIDIA's Streamline sample quotes it.
 
 ## Path tracing

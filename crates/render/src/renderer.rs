@@ -660,6 +660,8 @@ struct KeptScene {
     copied: FastSet<u64>,
     /// HDR: the number its marks of the game's interface were made with (see [`Cover::tag`]).
     cover_tag: u32,
+    /// The scene's depth was saved in it (see [`Renderer::scene_depth`]).
+    depth_saved: bool,
 }
 
 /// Bytes of [`PerFrame::peeked`] a pixel takes: a colour in the render target's format, or a depth.
@@ -779,6 +781,13 @@ fn shadow_volume(state: &RenderState) -> bool {
 fn shadow_darkening(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
     b & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (6, 7) && z & 1 == 0 && z >> 4 & 1 == 0
+}
+
+/// Whether a draw writes depth alone, whatever is there: how the game makes room for its
+/// interface's models and pointer, over the whole picture, before it draws them.
+fn fills_depth(state: &RenderState) -> bool {
+    let z = state.depth;
+    state.blend >> 3 & 3 == 0 && z & 1 != 0 && z >> 1 & 7 == 7 && z >> 4 & 1 != 0
 }
 
 /// Whether a draw is blended by the framebuffer's alpha (as one of its factors), which is how
@@ -1473,6 +1482,13 @@ pub struct Renderer {
     /// The render target drawn into: multisampled with `samples` above 1.
     efb_color: Image,
     efb_depth: Image,
+    /// With an upscaler: the scene's depth, as it was before the game wrote over all of it for its
+    /// interface's models and pointer ([`fills_depth`]), and whether this picture's is there. It
+    /// is what the upscaler, frame generation and the pictures between go by: given the depth left
+    /// at the end, the same everywhere, they could not tell what had been hidden, and FSR left the
+    /// outlines of what had moved behind it.
+    scene_depth: Option<Image>,
+    depth_saved: bool,
     /// When the render target is multisampled: its colour and depth resolved to one sample a
     /// pixel, which copies, the screen and dumps read.
     efb_resolved: Option<[Image; 2]>,
@@ -2495,6 +2511,8 @@ impl Renderer {
             current: 0,
             efb_color,
             efb_depth,
+            scene_depth: None,
+            depth_saved: false,
             efb_resolved,
             samples,
             efb_scale,
@@ -2900,7 +2918,8 @@ impl Renderer {
         if std::mem::replace(&mut self.efb_gone, true) {
             return;
         }
-        for image in [&self.efb_color, &self.efb_depth].into_iter().chain(self.efb_resolved.iter().flatten()) {
+        let saved = self.scene_depth.take();
+        for image in [&self.efb_color, &self.efb_depth].into_iter().chain(&saved).chain(self.efb_resolved.iter().flatten()) {
             self.gpu.destroy_image(&mut self.alloc, image);
         }
     }
@@ -3690,6 +3709,33 @@ impl Renderer {
         }
     }
 
+    /// Copies the render target's depth into [`Renderer::scene_depth`]. Outside a render pass.
+    fn save_depth(&mut self, cmd: vk::CommandBuffer, f: usize) {
+        let depth = vk::ImageAspectFlags::DEPTH;
+        let extent = self.efb_depth.extent;
+        if self.scene_depth.as_ref().is_none_or(|s| s.extent != extent) {
+            use vk::ImageUsageFlags as U;
+            let made = self.gpu.create_image(&mut self.alloc, DEPTH_FORMAT, extent, 1, U::DEPTH_STENCIL_ATTACHMENT | U::TRANSFER_DST | U::TRANSFER_SRC | U::SAMPLED, depth);
+            let Ok(made) = made else { return };
+            self.frames[f].garbage.extend(self.scene_depth.replace(made));
+        }
+        let Some(saved) = &self.scene_depth else { return };
+        let d = &self.gpu.device;
+        let from = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
+        let to = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+        // (What the pictures before did with it is done first; its old content is not kept.)
+        let old = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::NONE);
+        barrier(d, cmd, self.efb_depth.image, depth, Self::depth_attachment(), from);
+        barrier(d, cmd, saved.image, depth, old, to);
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(depth).layer_count(1);
+        let whole = vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+        unsafe { d.cmd_copy_image(cmd, self.efb_depth.image, from.0, saved.image, to.0, &[whole]) };
+        barrier(d, cmd, self.efb_depth.image, depth, from, Self::depth_attachment());
+        // (Left as the render target's own is, so that the one stands for the other.)
+        barrier(d, cmd, saved.image, depth, to, Self::depth_attachment());
+        self.depth_saved = true;
+    }
+
     /// Renders one frame and shows its display copy, if it has one.
     pub fn render(&mut self, frame: &Frame) -> Result<()> {
         self.render_blended(frame, None, true)
@@ -3887,6 +3933,7 @@ impl Renderer {
         let gap = since.is_some_and(|ms| ms > 250.0) || paused;
         job.reset = upscale.reset || self.motion_reset || generating && gap;
         let drawn = [Some(&self.efb_color), self.filtered.as_ref()].into_iter().flatten().find(|image| image.image == picture).unwrap_or(&self.efb_color);
+        let depth = self.scene_depth.as_ref().filter(|_| self.depth_saved).unwrap_or(&self.efb_depth);
         if !job.reset && src.offset == vk::Offset2D::default() && upscale.goes_between() {
             let mut garbage = Vec::new();
             let fitted = upscale.fit_between(&self.gpu, &mut self.alloc, &mut garbage);
@@ -3894,7 +3941,7 @@ impl Renderer {
             match fitted {
                 Ok(()) => {
                     let signal = if self.color == Color::Hdr { 1.0 / hdr::HEADROOM } else { 1.0 };
-                    upscale.record_between(&self.gpu, cmd, drawn, &self.efb_depth, motion, src.extent, signal, self.camera.unwrap_or(upscale::SOME_CAMERA));
+                    upscale.record_between(&self.gpu, cmd, drawn, depth, motion, src.extent, signal, self.camera.unwrap_or(upscale::SOME_CAMERA));
                     return Ok(upscale.moved().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })));
                 }
                 Err(e) => eprintln!("[render] upscaler: {e}"),
@@ -3916,10 +3963,10 @@ impl Renderer {
                 framegen.prepare(gpu, sc, cmd, depth, motion, render, &job, camera, (x0, y0, x1 - x0, y1 - y0));
             }
         };
-        upscale.record(&self.gpu.device, cmd, drawn, &self.efb_depth, motion, &job, &mut then);
+        upscale.record(&self.gpu.device, cmd, drawn, depth, motion, &job, &mut then);
         if src.offset == vk::Offset2D::default() {
             let mut garbage = Vec::new();
-            upscale.keep_depth(&self.gpu, &mut self.alloc, cmd, &self.efb_depth, src.extent, &mut garbage);
+            upscale.keep_depth(&self.gpu, &mut self.alloc, cmd, depth, src.extent, &mut garbage);
             self.frames[f].garbage.extend(garbage);
         }
         Ok(upscale.output().map(|o| (o.image, vk::Rect2D { offset: vk::Offset2D::default(), extent: output })))
@@ -4329,6 +4376,7 @@ impl Renderer {
             barriers(&d, cmd, &[(motion.motion.image, color, from, Self::efb_attachment()), (motion.reactive.image, color, from, Self::efb_attachment())]);
         }
         (self.camera, self.camera_at) = (None, None);
+        self.depth_saved = false;
         self.camera_words = None;
         self.resolved_since = [None; 2];
         // HDR: the interface's coverage (`hud`, worked out above).
@@ -4366,6 +4414,7 @@ impl Renderer {
         if again && let Some(kept) = &self.frames[f].kept {
             (from, draws, triangles) = (kept.upto, kept.draws, kept.triangles);
             replayed_tag = Some(kept.cover_tag);
+            self.depth_saved = kept.depth_saved;
             self.camera = kept.camera_at.and_then(|at| camera_of(&frame.consts, blended, at)).or(kept.camera);
             self.copied_in_pass.extend(&kept.copied);
             if let Some(log) = self.log.as_mut() {
@@ -4377,6 +4426,8 @@ impl Renderer {
         let mut bound = Bound::default();
         let mut presented = false;
         let mut copied_out = false;
+        // Whether something of the world was drawn, with depth, since the depth was last saved.
+        let mut world_drawn = false;
         // `SB4_TEX_LOG`: a command that took long is a step of its own in the slow frame's line.
         let mut step: Option<(Instant, &'static str)> = None;
         let steps = tex_log();
@@ -4409,6 +4460,7 @@ impl Renderer {
                         camera_at: self.camera_at,
                         copied: self.copied_in_pass.clone(),
                         cover_tag: self.cover_tag,
+                        depth_saved: self.depth_saved,
                     });
                 }
             }
@@ -4433,6 +4485,17 @@ impl Renderer {
                     // (Where it was is not known: where it is, so it has not moved.)
                     let before = self.motion_on.then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
                     self.hud_now = hud.get(i).copied().unwrap_or(0);
+                    // The scene's depth, for the upscaler, before the game writes over it (see
+                    // `Renderer::scene_depth`).
+                    if self.motion_on && world_drawn && fills_depth(&draw.state) {
+                        unsafe { d.cmd_end_rendering(cmd) };
+                        self.save_depth(cmd, f);
+                        self.begin_efb(cmd, false);
+                        bound = Bound::default();
+                        world_drawn = false;
+                    }
+                    let (blend, depth) = (draw.state.blend, draw.state.depth);
+                    world_drawn |= blend >> 3 & 1 != 0 && depth & 1 != 0 && depth >> 4 & 1 != 0;
                     self.draw(cmd, f, draw, draw_blocks, before, (&frame.consts, blended), &mut bound, traced.get(i).copied().unwrap_or(Traced::No))?;
                     self.hud_now = 0;
                 }
@@ -6397,6 +6460,25 @@ impl Renderer {
         }
         for &i in &shadows {
             traced[i] = Traced::Hidden;
+        }
+        // Development aid (`SB4_PT_LOG`): the volumes that are not taken for shadows, as their
+        // number changes, and how what uses their alpha is drawn.
+        static VOLUMES: AtomicU32 = AtomicU32::new(0);
+        if std::env::var_os("SB4_PT_LOG").is_some() {
+            let drawn = |i: &usize| matches!(&frame.commands[*i], Command::Draw(d) if shadow_volume(&d.state));
+            let others: Vec<usize> = (0..frame.commands.len()).filter(drawn).filter(|i| shadows.binary_search(i).is_err()).collect();
+            if VOLUMES.swap(others.len() as u32, Ordering::Relaxed) != others.len() as u32 {
+                let users: Vec<String> = frame
+                    .commands
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| match c {
+                        Command::Draw(d) if reads_framebuffer_alpha(&d.state) => Some(format!("{i}: {:#x} {:#x}{}", d.state.blend, d.state.depth, if shadows.binary_search(&i).is_ok() { " hidden" } else { "" })),
+                        _ => None,
+                    })
+                    .collect();
+                eprintln!("[trace] frame {}: {} shadow draws hidden; volumes drawn: {others:?}; alpha used by [{}]", frame.number, shadows.len(), users.join(", "));
+            }
         }
         // Development aid: what was found, now and then.
         static FOUND: AtomicU32 = AtomicU32::new(0);

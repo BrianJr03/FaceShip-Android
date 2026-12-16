@@ -2097,17 +2097,21 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
     var light = textureLoad(traced_diffuse, at, 0);
     let give = far * 0.01 + 2.0 * min(traced_slope, far * 0.1) + 0.5;
     if ((pc.native_lod & 0x100000u) == 0u && (light.a <= 0.0 || abs(light.a - far) > give)) {
-        var best = give * 2.0;
         let middle = at;
         light = vec4<f32>(1.0);
         at = vec2<i32>(-1);
-        for (var i = 0; i < 9; i++) {
-            let q = clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
-            let l = textureLoad(traced_diffuse, q, 0);
-            if (l.a > 0.0 && abs(l.a - far) < best) {
-                best = abs(l.a - far);
-                light = l;
-                at = q;
+        // (Right beside it first, then a few pixels off, where what was in front has only just
+        // moved away: lit as in the open, the ground there flashed in the shadow it is in.)
+        for (var apart = 1; apart <= 16 && at.x < 0; apart *= 4) {
+            var best = far * 0.006 + 0.5 + min(traced_slope, far * 0.02) * f32(1 + apart);
+            for (var i = 0; i < 9; i++) {
+                let q = clamp(middle + vec2<i32>(i % 3 - 1, i / 3 - 1) * apart, vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
+                let l = textureLoad(traced_diffuse, q, 0);
+                if (l.a > 0.0 && abs(l.a - far) < best) {
+                    best = abs(l.a - far);
+                    light = l;
+                    at = q;
+                }
             }
         }
     }

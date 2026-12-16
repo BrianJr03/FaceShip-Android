@@ -50,8 +50,9 @@ fn vs_moved(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 const DETAIL_SHARE: f32 = 0.25;
 
 // How much nearer or further off (a part of it) what the last picture shows may be and still be
-// the same thing.
-const SAME_DEPTH: f32 = 0.04;
+// the same thing, besides how much the surface's own slant makes it. (At 4% and no more, a foot
+// or a hand near the ground was taken for the ground, and left a faint second one on it.)
+const SAME_DEPTH: f32 = 0.012;
 
 // How far in front of the camera depth `d` is.
 fn distance_of(d: f32) -> f32 {
@@ -108,16 +109,34 @@ fn fs_moved(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let came = textureLoad(motion, mover, 0).xy / scale;
     let was = at + came;
-    // What the last picture shows there, the nearest of the nine too: as wide, so that the soft rim
-    // round a thing there is the thing's.
+    // What the last picture shows there, the nearest of the nine too, and of eight a pixel further
+    // out: what is just beside a thing there has some of its colour. And the nearest as wide here.
     let there = vec2<i32>(floor(was * scale));
     var nearest_then = 2.0;
-    for (var i = 0; i < 9; i++) {
-        nearest_then = min(nearest_then, textureLoad(last_depth, clamp(there + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), end), 0));
+    var nearest_wide = nearest;
+    for (var i = 0; i < 18; i++) {
+        let d = vec2<i32>(i % 3 - 1, (i % 9) / 3 - 1) * select(1, 2, i >= 9);
+        nearest_then = min(nearest_then, textureLoad(last_depth, clamp(there + d, vec2<i32>(0), end), 0));
+        if (i >= 9) {
+            nearest_wide = min(nearest_wide, textureLoad(depth, clamp(middle + d, vec2<i32>(0), end), 0));
+        }
     }
     let now = distance_of(nearest);
     let then = distance_of(nearest_then);
-    let another = abs(now - then) > SAME_DEPTH * min(now, then) && any(abs(came) > vec2<f32>(0.02));
+    // (How much further the surface is a pixel on, each way the less of both sides.)
+    var slant = 0.0;
+    for (var i = 0; i < 2; i++) {
+        let d = select(vec2<i32>(0, 1), vec2<i32>(1, 0), i == 0);
+        let before = distance_of(textureLoad(depth, clamp(mover - d, vec2<i32>(0), end), 0));
+        let after = distance_of(textureLoad(depth, clamp(mover + d, vec2<i32>(0), end), 0));
+        slant += min(abs(before - now), abs(after - now));
+    }
+    // It was another thing. (Where this one stands still, what was there has to have moved off as
+    // well: beside the edge of a thing that stands still too, all is as it was, and the last
+    // picture's smooth edge stays.)
+    let wide = distance_of(nearest_wide);
+    let give = SAME_DEPTH * min(now, then) + 3.0 * min(slant, 0.1 * now);
+    let another = abs(now - then) > give && (any(abs(came) > vec2<f32>(0.5)) || abs(wide - then) > SAME_DEPTH * min(wide, then) + 3.0 * min(slant, 0.1 * now));
     // From outside the picture, or a thing the last one does not have: there is only this one, as
     // it is drawn.
     if (any(was < vec2<f32>(0.0)) || any(was > moved.shown) || another || textureLoad(mask, mover, 0).x > JUMPED) {
