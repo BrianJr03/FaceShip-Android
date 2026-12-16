@@ -2701,6 +2701,9 @@ impl Renderer {
             let how = format!("max brightness {peak:.0} nits{full}, paper white {paper:.0} nits, midpoint {midpoint:.2}, highlights {highlights:.2}, saturation {saturation:.2}, shadows {shadows:+.2}");
             match (color, sc.signal) {
                 (Color::Hdr, Signal::Hdr10) => eprintln!("[render] HDR: HDR10 ({:?}), {how}", sc.format),
+                (Color::Hdr, _) if cfg!(target_os = "macos") => {
+                    eprintln!("[render] HDR: EDR, extended linear sRGB ({:?}), 1 is {:.0} nits, {how}", sc.format, hdr::scrgb_nits())
+                }
                 (Color::Hdr, _) => eprintln!("[render] HDR: scRGB ({:?}), {how}", sc.format),
                 (_, _) => eprintln!("[render] colour kept with 16 bits a channel, shown as {:?}", sc.format),
             }
@@ -4348,6 +4351,8 @@ impl Renderer {
             format!("present mode: {mode}"),
             format!("format: {format}"),
             format!("swapchain: {extent}"),
+            #[cfg(target_os = "macos")]
+            format!("layer: {:?}", self.gpu.layer_state()),
             format!("logic operations: {}", yes(self.gpu.logic_op)),
             format!("sampler LOD bias: {}", yes(self.gpu.sampler_lod_bias)),
             format!("BC textures: {}", yes(self.gpu.bc7)),
@@ -6502,15 +6507,18 @@ impl Renderer {
         let tone = &self.settings.tone;
         let shadows = ((tone.shadows * 100.0).round() as i32 + 64).clamp(0, 255) as u32;
         let mut mode = kind | u32::from(layer.is_some()) << 2 | dither << 4 | shadows << 16;
+        // The shader writes scRGB as nits over 80: a Mac's is over what its white is (see
+        // `hdr::scrgb_nits`), so the nits it works with are scaled for it.
+        let nits = if sc.signal == Signal::ScRgb { hdr::scrgb_scale() } else { 1.0 };
         let mut params = PresentParams {
             src: [src.offset.x as f32 / w, src.offset.y as f32 / h, (src.offset.x + src.extent.width as i32) as f32 / w, (src.offset.y + src.extent.height as i32) as f32 / h],
             dst: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
             in_scale: if self.color == Color::Hdr { hdr::HEADROOM } else { 1.0 },
-            peak: tone.peak,
-            paper: tone.paper,
-            world: tone.world_white(),
+            peak: tone.peak * nits,
+            paper: tone.paper * nits,
+            world: tone.world_white() * nits,
             strength: tone.strength(),
-            knee: tone.knee(),
+            knee: tone.knee() * nits,
             saturation: tone.saturation,
             peak_code: hdr::pq(tone.peak),
             sharpen: self.settings.sharpen.clamp(0.0, 1.0),
@@ -6547,8 +6555,10 @@ impl Renderer {
             // (The picture as without HDR, to compare, is in the second's rectangle.)
             let i = if patch.compare { 1 } else { i };
             params.patches[i] = [x0 | y0 << 16, x1 | y1 << 16];
-            params.levels[2 * i] = patch.levels[0];
-            params.levels[2 * i + 1] = patch.levels[1];
+            // (Levels that are signals are shown as the world is, in the shader's own units.)
+            let unit = if patch.signal { 1.0 } else { nits };
+            params.levels[2 * i] = patch.levels[0] * unit;
+            params.levels[2 * i + 1] = patch.levels[1] * unit;
             mode |= match patch.compare {
                 true => 0x4000,
                 false => 0x100 << i | u32::from(patch.signal) << (10 + i),
@@ -7949,8 +7959,9 @@ fn png_data(bytes: &[u8], pixels: Pixels) -> (Vec<u8>, bool, bool) {
             let data = bytes
                 .chunks_exact(8)
                 .flat_map(|p| {
-                    // scRGB: linear light in BT.709 primaries, 1 for each 80 nits.
-                    let nits = [0, 2, 4].map(|at| hdr::half(u16::from_le_bytes([p[at], p[at + 1]])) * 80.0);
+                    // scRGB: linear light in BT.709 primaries, 1 for each 80 nits (a Mac's: for each
+                    // `hdr::scrgb_nits`).
+                    let nits = [0, 2, 4].map(|at| hdr::half(u16::from_le_bytes([p[at], p[at + 1]])) * hdr::scrgb_nits());
                     wide(hdr::bt2020(nits).map(|n| (hdr::pq(n.max(0.0)) * 65535.0).round() as u16))
                 })
                 .collect();
@@ -7961,6 +7972,46 @@ fn png_data(bytes: &[u8], pixels: Pixels) -> (Vec<u8>, bool, bool) {
 
 #[cfg(test)]
 mod tests {
+    /// On a Mac with MoltenVK and a GPU (`cargo test -p sb4-render --lib a_mac_ -- --ignored
+    /// --nocapture`): a layer of no window gets the HDR picture as extended linear sRGB in half
+    /// floats with EDR on, the SDR picture without, and a swapchain made again (the screen
+    /// changed) keeps it so.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "makes a Vulkan device"]
+    fn a_mac_shows_hdr_as_extended_linear_srgb_with_edr_on_its_layer() {
+        use objc2_foundation::{CGPoint, CGRect, CGSize};
+        use objc2_quartz_core::CAMetalLayer;
+        let layer = unsafe { CAMetalLayer::new() };
+        unsafe {
+            layer.setBounds(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 640.0, height: 360.0 } });
+            layer.setDrawableSize(CGSize { width: 640.0, height: 360.0 });
+            layer.setContentsScale(1.0);
+        }
+        let pointer = objc2::rc::Retained::as_ptr(&layer).cast_mut().cast();
+        let make = |hdr: bool| {
+            let settings = Settings { hdr, ..crate::example_settings() };
+            let overlay = crate::overlay::Overlay::new(std::path::PathBuf::new(), sb4_settings::PerformanceOverlay::Off, None);
+            Renderer::new(crate::gpu::NativeWindow::Metal { layer: pointer }, (640, 360), false, settings, overlay, None).expect("a renderer")
+        };
+        let state = |renderer: &Renderer| renderer.gpu.layer_state();
+        let mut renderer = make(true);
+        eprintln!("HDR: {:?}, {:?}", renderer.swapchain.as_ref().map(|sc| (sc.format, sc.signal)), state(&renderer));
+        assert!(renderer.hdr());
+        assert_eq!(renderer.swapchain.as_ref().map(|sc| (sc.format, sc.signal)), Some((vk::Format::R16G16B16A16_SFLOAT, Signal::ScRgb)));
+        let hdr = crate::gpu::layer::State { pixel_format: 115, color_space: "kCGColorSpaceExtendedLinearSRGB".into(), edr: true };
+        assert_eq!(state(&renderer), hdr);
+        renderer.screen_changed();
+        renderer.recreate_swapchain().expect("a swapchain made again");
+        assert_eq!(state(&renderer), hdr);
+        drop(renderer);
+        let renderer = make(false);
+        eprintln!("SDR: {:?}", state(&renderer));
+        assert!(!renderer.hdr());
+        assert!(!state(&renderer).edr);
+        assert_eq!(state(&renderer).color_space, "kCGColorSpaceSRGB");
+    }
+
     #[test]
     fn hd_copies_may_take_half_the_cards_own_memory_or_the_figure_set() {
         use super::hd_memory_cap;
@@ -8551,11 +8602,12 @@ mod tests {
         assert_eq!((data, hdr), (vec![0, 0, 0x80, 0x20, 0xFF, 0xFF], false));
         // 16 bits: the high byte first.
         assert_eq!(png_data(&[0x34, 0x12, 0, 0, 0xFF, 0xFF, 7, 7], Pixels::Deep).0, vec![0x12, 0x34, 0, 0, 0xFF, 0xFF]);
-        // scRGB white at 80 nits is PQ's code for 80 nits in all three channels.
+        // scRGB's 1 is PQ's code for 80 nits in all three channels (203 on a Mac, where it is the
+        // white of its own windows).
         let one = 0x3C00u16.to_le_bytes();
         let (data, sixteen, hdr) = png_data(&[one[0], one[1], one[0], one[1], one[0], one[1], 0, 0], Pixels::Half);
         let code = u16::from_be_bytes([data[0], data[1]]);
-        assert!(sixteen && hdr && (i32::from(code) - (hdr::pq(80.0) * 65535.0) as i32).abs() <= 8, "{code}");
+        assert!(sixteen && hdr && (i32::from(code) - (hdr::pq(hdr::scrgb_nits()) * 65535.0) as i32).abs() <= 8, "{code}");
         assert!(data.chunks(2).all(|c| (i32::from(u16::from_be_bytes([c[0], c[1]])) - i32::from(code)).abs() <= 8));
     }
 

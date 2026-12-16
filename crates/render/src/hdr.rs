@@ -35,6 +35,23 @@ pub const PQ_MAX: f32 = 10_000.0;
 /// HDR's reference white (ITU-R BT.2408), in nits: the world's white at midpoint 1.
 pub const REFERENCE_WHITE: f32 = 203.0;
 
+/// How many nits 1 is in an scRGB picture, as Windows has it.
+pub const SCRGB_NITS: f32 = 80.0;
+
+/// How many nits 1 is in the scRGB picture sent to the screen: 80 on Windows. On a Mac the picture
+/// is EDR, where 1 is the white of the Mac's own windows, taken as [`REFERENCE_WHITE`] nits (see
+/// `sb4_look::hdr::edr_screen`), so that paper white and max brightness mean what they do on
+/// Windows: how much brighter than that white the picture is.
+pub const fn scrgb_nits() -> f32 {
+    if cfg!(target_os = "macos") { REFERENCE_WHITE } else { SCRGB_NITS }
+}
+
+/// What a brightness in nits is multiplied by to give the present pass, which writes an scRGB
+/// picture as `nits / 80`, the nits that make [`scrgb_nits`] of them 1.
+pub const fn scrgb_scale() -> f32 {
+    SCRGB_NITS / scrgb_nits()
+}
+
 /// The weights of BT.709 linear light's channels in its luminance.
 pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
@@ -277,10 +294,10 @@ pub fn hdr10(tone: &Tone, rgb: [f32; 3], cover: f32) -> [f32; 3] {
     bt2020(tone.nits(rgb, cover)).map(pq)
 }
 
-/// What goes to an scRGB swapchain for the same: its light in BT.709 primaries, 1 for each 80
-/// nits.
+/// What goes to an scRGB swapchain for the same: its light in BT.709 primaries, 1 for each
+/// [`scrgb_nits`] nits.
 pub fn scrgb(tone: &Tone, rgb: [f32; 3], cover: f32) -> [f32; 3] {
-    tone.nits(rgb, cover).map(|n| n / 80.0)
+    tone.nits(rgb, cover).map(|n| n / scrgb_nits())
 }
 
 /// Jimenez's interleaved gradient noise at pixel (`x`, `y`), 0 to 1: what the present pass
@@ -539,11 +556,42 @@ mod tests {
             let white = hdr10(&tone, [1.0; 3], cover);
             assert!(white.iter().all(|c| close(c * 1023.0, 594.0, 1.0)), "{white:?}");
         }
-        // scRGB: 203 / 80.
-        assert!(close(scrgb(&tone, [1.0; 3], 1.0)[1], 2.5375, 1e-4));
+        // scRGB: 203 for each 80 nits on Windows, and 1 on a Mac, where 203 nits is the white of its
+        // own windows.
+        assert!(close(scrgb(&tone, [1.0; 3], 1.0)[1], 203.0 / scrgb_nits(), 1e-4));
+        assert!(close(scrgb(&tone, [1.0; 3], 1.0)[1], if cfg!(target_os = "macos") { 1.0 } else { 2.5375 }, 1e-4));
         // The signal the port's interface is laid over, back from nits.
         assert!(close(tone.signal([203.0; 3])[0], 1.0, 1e-5));
         assert!(close(tone.signal(tone.nits([0.4; 3], 1.0))[2], 0.4, 1e-5));
+    }
+
+    /// The present pass writes `nits / 80`: with the nits it is given scaled by [`scrgb_scale`], what
+    /// it writes is what [`scrgb`] says, however many nits one is, and the picture is the same.
+    #[test]
+    fn the_present_pass_scales_its_nits_to_what_one_is() {
+        assert!(close(scrgb_scale() * scrgb_nits(), SCRGB_NITS, 1e-4));
+        let tone = Tone::new(1000.0, 240.0, 1.0, 0.4, 0.3);
+        let scaled = Tone { peak: tone.peak * scrgb_scale(), paper: tone.paper * scrgb_scale(), ..tone };
+        // What the shader works out from the scaled settings is the same light, as many times 1 as
+        // [`scrgb_nits`] say, after the shader's own division by 80.
+        for rgb in [[1.0; 3], [0.5, 0.4, 0.2], [2.0; 3], [HEADROOM; 3], [0.0; 3]] {
+            let (shown, said) = (tone.nits(rgb, 0.0), scrgb(&tone, rgb, 0.0));
+            for c in 0..3 {
+                assert!(close(shown[c] / scrgb_nits(), said[c], 1e-5));
+                // (The world's white is scaled the same: `Tone::world_white` is in the scaled units too.)
+                let world = Tone { midpoint: tone.midpoint * scrgb_scale(), ..scaled }.world(rgb)[c] / SCRGB_NITS;
+                assert!(close(world, tone.world(rgb)[c] / scrgb_nits(), 1e-4), "{rgb:?} {c}: {world}");
+            }
+        }
+        // Paper white, the interface's white, is 1 on a Mac when it is the reference white: as
+        // bright as the white of its own windows.
+        let automatic = Tone::new(1000.0, REFERENCE_WHITE, 1.0, 0.0, 0.0);
+        if cfg!(target_os = "macos") {
+            assert!(close(scrgb(&automatic, [1.0; 3], 1.0)[0], 1.0, 1e-6));
+            // Twice paper white is twice the white of its windows, and a peak of 4 of them is 812 nits.
+            assert!(close(scrgb(&Tone::new(1000.0, 2.0 * REFERENCE_WHITE, 1.0, 0.0, 0.0), [1.0; 3], 1.0)[0], 2.0, 1e-6));
+            assert!(close(Tone::new(4.0 * REFERENCE_WHITE, REFERENCE_WHITE, 1.0, 0.0, 0.0).world([HEADROOM; 3])[0] / scrgb_nits(), 4.0, 0.01));
+        }
     }
 
     #[test]
