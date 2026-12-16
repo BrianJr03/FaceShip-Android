@@ -78,6 +78,29 @@ struct Args {
 /// Flags that take no value.
 const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run"];
 
+/// Flags that take a value.
+const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
+
+/// The flag that `name` most likely meant, when it is one letter or so away from one.
+fn nearest_flag(name: &str) -> Option<&'static str> {
+    let distance = |a: &str, b: &str| {
+        // The edit distance of two short words, one row at a time.
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let above = row[j + 1];
+                row[j + 1] = (diagonal + usize::from(ca != cb)).min(row[j] + 1).min(above + 1);
+                diagonal = above;
+            }
+        }
+        row[b.len()]
+    };
+    SWITCHES.iter().chain(VALUED).copied().min_by_key(|known| distance(name, known)).filter(|known| distance(name, known) <= 2)
+}
+
 fn parse_args(raw: &[String]) -> AnyResult<Args> {
     let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
     let mut it = raw.iter();
@@ -87,7 +110,19 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
                 args.flags.insert(name.to_string(), String::new());
                 continue;
             }
+            // A flag that is not known would take the next argument for its value and be ignored,
+            // so that `--no-dlls --dry-run` built for real: it is refused instead.
+            if !VALUED.contains(&name) {
+                return Err(match nearest_flag(name) {
+                    Some(known) => format!("unknown option --{name}; did you mean --{known}?"),
+                    None => format!("unknown option --{name}; `sb4` with no command lists the options"),
+                }
+                .into());
+            }
             let value = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
+            if value.starts_with("--") {
+                return Err(format!("--{name} needs a value, not the option {value}").into());
+            }
             args.flags.insert(name.to_string(), value.clone());
         } else {
             args.positional.push(a.clone());
@@ -617,6 +652,18 @@ mod tests {
         assert_eq!(args.flags["model"], "hdcube3");
         assert!(parse_args(&["--no-hd".to_string()]).is_ok(), "last on the line");
         assert!(parse_args(&["--model".to_string()]).is_err(), "a flag with no value");
+    }
+
+    #[test]
+    fn a_mistyped_option_is_refused_instead_of_swallowing_the_next_one() {
+        let say = |args: &[&str]| parse_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).err().map(|e| e.to_string());
+        let error = say(&["--no-dlls", "--dry-run"]).unwrap();
+        assert!(error.contains("--no-dlls") && error.contains("did you mean --no-dlss"), "{error}");
+        assert!(say(&["--dry-run", "--no-dlls"]).unwrap().contains("--no-dlss"));
+        assert!(say(&["--frobnicate"]).unwrap().contains("unknown option --frobnicate"));
+        assert!(say(&["--model", "--dry-run"]).unwrap().contains("needs a value"), "a value that is an option");
+        assert!(say(&["--model", "hdcube3", "--limit", "5", "--dry-run", "--no-dlss"]).is_none());
+        assert_eq!(nearest_flag("dls"), Some("dlss"));
     }
 
     /// The programs of the project (the launcher, the build tools, the game and the pack builder
