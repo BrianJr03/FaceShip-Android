@@ -597,6 +597,8 @@ impl State {
         let choose_pack = std::cell::Cell::new(false);
         let pack_files = self.texture_pack_count();
         let dump_folder = self.texture_dump.clone();
+        // The kits are Windows programs: the game uses none on Linux, whatever is in the folder.
+        let kits = self.kits.as_deref().filter(|_| cfg!(windows));
         let host = settings::Host {
             monitors: &self.monitors,
             audio_devices: &self.audio_devices,
@@ -615,13 +617,13 @@ impl State {
             // the card it draws with has it). An upscaler where `sb4 build` fetched its kit.
             kits: settings::Kits {
                 reflex: self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
-                xess: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
+                fsr: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
+                xess: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
                 // DLSS runs on NVIDIA's RTX cards only.
-                dlss: self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss"))
+                dlss: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
-                dlss_frame_generation: self.kits.as_deref().is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
+                fsr_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "fsr")),
+                dlss_frame_generation: kits.is_some_and(|k| sb4_hd::frame_generation_fetched(k, "dlss"))
                     && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
                 // Path tracing, where a card traces rays (the game checks the one it draws with).
                 ray_tracing: self.ray_tracing,

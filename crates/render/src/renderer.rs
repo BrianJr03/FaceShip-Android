@@ -2088,8 +2088,7 @@ fn dump_only(number: u64) -> bool {
 
 impl Renderer {
     pub fn new(
-        hwnd: isize,
-        hinstance: isize,
+        window: crate::gpu::WindowHandle,
         size: (u32, u32),
         validation: bool,
         settings: Settings,
@@ -2120,7 +2119,7 @@ impl Renderer {
             }
             _ => None,
         };
-        let gpu = Gpu::new(hwnd, hinstance, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
+        let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
         if framegen.is_some() && (gpu.fg_queues.is_none() || backend.is_none() || !gpu.independent_blend) {
             framegen = None;

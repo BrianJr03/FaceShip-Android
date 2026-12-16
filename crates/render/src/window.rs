@@ -1,10 +1,13 @@
-//! A plain Win32 window and message loop.
+//! The game's window: its frame pacing, its settings menu and the frames it draws. The window
+//! itself is the system's, through a layer of its own: plain Win32 on Windows (`win32`), SDL 3
+//! on Linux (`sdl`, X11 and Wayland). Everything else here is the same for both.
 //!
-//! The guest thread posts a message when it queues a frame; the window procedure draws every
-//! queued frame. Handling that in the window procedure (not only the message loop) keeps frames
-//! flowing while Windows runs its own modal loop, such as when the window is being resized.
+//! The guest thread wakes the window's thread when it queues a frame ([`Wake::Frames`]); every
+//! queued frame is drawn then. On Windows that is handled in the window procedure (not only the
+//! message loop), which keeps frames flowing while Windows runs its own modal loop, such as when
+//! the window is being resized.
 //!
-//! Between game frames the message loop draws frames of its own (see [`crate::interpolate`]):
+//! Between game frames the window's loop draws frames of its own (see [`crate::interpolate`]):
 //! the latest game frame, its transforms blended from the frame before by how far the time has
 //! come towards the next one. A game frame is shown in full one game frame after it starts to
 //! be drawn, so the picture runs that much behind the game. It starts at a steady time before
@@ -23,7 +26,7 @@ use crate::pairer::Pairer;
 use crate::renderer::Renderer;
 use crate::vr::Vr;
 use crate::settings_menu::{Effect, LookFiles, Pointer, Running, Script, SettingsMenu, Shape, World, frame_interval};
-use crate::{Options, QUEUE, placement, titlebar};
+use crate::{Options, QUEUE};
 use sb4_gx::frame::Blocks;
 use sb4_gx::{Command, Frame, FrameSink};
 use sb4_input::Nav;
@@ -35,28 +38,34 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
-use windows_sys::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
-};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// The cursor left the client area (requested with `TrackMouseEvent`).
-const WM_MOUSELEAVE: u32 = 0x02A3;
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+use win32 as platform;
+#[cfg(not(windows))]
+mod sdl;
+#[cfg(not(windows))]
+use sdl as platform;
 
-/// Posted by the guest thread: frames are waiting.
-const WM_FRAMES: u32 = WM_APP + 1;
-/// Posted by [`exit`]: shut down with exit code `wparam`.
-const WM_EXIT: u32 = WM_APP + 2;
-/// Posted by [`focus_changed`] when the app was in use: settle what the game is held for.
-const WM_SETTLE: u32 = WM_APP + 3;
-/// Posted by the settings menu: put the window where the settings now say (see
-/// [`App::place`]).
-const WM_PLACE: u32 = WM_APP + 4;
+/// What the window's thread is woken for, from another thread or from itself for later (see
+/// [`wake`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wake {
+    /// The guest thread queued frames.
+    Frames,
+    /// Shut down with this exit code (see [`exit`]).
+    Exit(i32),
+    /// The app was in use when the focus changed: settle what the game is held for (see
+    /// [`focus_changed`]).
+    Settle,
+    /// The settings menu changed where the window goes: put it where the settings now say (see
+    /// [`App::place`]).
+    Place,
+    /// Close the window, as its close button does.
+    Close,
+}
+
 /// How long after the last change to the monitor, the resolution or the refresh rate the
 /// window is put in its new place: a slider dragged moves it once, at the end.
 const PLACE_AFTER: Duration = Duration::from_millis(400);
@@ -67,7 +76,8 @@ static HOST: OnceLock<std::sync::Arc<dyn crate::MenuHost>> = OnceLock::new();
 struct App {
     renderer: Renderer,
     frames: Receiver<Frame>,
-    hwnd: HWND,
+    /// The system's window, through the platform's layer.
+    win: platform::Window,
     title: String,
     /// Frames shown since `since`, for the title's frame rate.
     shown: u32,
@@ -87,7 +97,8 @@ struct App {
     /// The window covers a monitor without a frame or a display mode of its own (borderless):
     /// the settings that chose the monitor, to cover it again when the desktop changes.
     covers: Option<DisplaySettings>,
-    /// HDR: what Windows says of the window's screen while the game runs.
+    /// HDR: what Windows says of the window's screen while the game runs (nothing says it on
+    /// Linux).
     screen_watch: Option<ScreenWatch>,
     /// What kind of window the game started with (see [`App::place`]).
     shape: WindowShape,
@@ -524,9 +535,7 @@ impl Menu {
 
     /// A window opened only for the HDR calibration has nothing left to show: it closes.
     fn end_calibration(&self) {
-        if let Some((window, _)) = WINDOW.get() {
-            unsafe { PostMessageW(window.0, WM_CLOSE, 0, 0) };
-        }
+        wake(Wake::Close);
     }
 
     /// Reads what is held (with the headset's controllers' `vr_nav`) and the mouse, does what
@@ -614,9 +623,7 @@ impl Menu {
                 Effect::Quit | Effect::Restart => {
                     self.leaving = true;
                     RESTART.with(|r| r.set(effect == Effect::Restart));
-                    if let Some((window, _)) = WINDOW.get() {
-                        unsafe { PostMessageW(window.0, WM_CLOSE, 0, 0) };
-                    }
+                    wake(Wake::Close);
                 }
             }
         }
@@ -626,9 +633,7 @@ impl Menu {
         // Once the changes have stopped, and no mouse button holds a slider.
         if self.place_at.is_some_and(|at| now >= at) && MOUSE_HELD.with(|m| m.get()) == 0 {
             self.place_at = None;
-            if let Some((window, _)) = WINDOW.get() {
-                unsafe { PostMessageW(window.0, WM_PLACE, 0, 0) };
-            }
+            wake(Wake::Place);
         }
         if self.only_calibration && was_open && !self.menu.is_open() {
             self.end_calibration();
@@ -1112,13 +1117,17 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-/// The window handle, for posting from the guest thread. Posting is thread-safe.
-struct PostTarget(HWND);
-unsafe impl Send for PostTarget {}
-unsafe impl Sync for PostTarget {}
+/// The window, as the platform's layer wakes its thread from any thread, and the thread that
+/// owns it, once it exists.
+static WINDOW: OnceLock<(platform::Target, std::thread::ThreadId)> = OnceLock::new();
 
-/// The window, and the thread that owns it, once it exists.
-static WINDOW: OnceLock<(PostTarget, std::thread::ThreadId)> = OnceLock::new();
+/// Wakes the window's thread for `what`, once the window exists (from any thread, the window's
+/// own too: it is then handled at its loop's next turn).
+fn wake(what: Wake) {
+    if let Some((target, _)) = WINDOW.get() {
+        platform::post(target, what);
+    }
+}
 
 /// The picture's aspect ratio, once the window exists.
 static PICTURE_ASPECT: OnceLock<f64> = OnceLock::new();
@@ -1129,7 +1138,7 @@ static PICTURE_ASPECT: OnceLock<f64> = OnceLock::new();
 pub fn exit(code: i32) -> ! {
     match WINDOW.get() {
         Some((target, thread)) if *thread != std::thread::current().id() => {
-            unsafe { PostMessageW(target.0, WM_EXIT, code as u32 as usize, 0) };
+            platform::post(target, Wake::Exit(code));
             loop {
                 std::thread::park();
             }
@@ -1153,7 +1162,7 @@ fn shutdown(code: i32) -> ! {
         std::process::exit(code);
     }
     sb4_input::stop_rumble();
-    placement::leave_fullscreen();
+    platform::leave_fullscreen();
     let app = APP.with(|app| app.try_borrow_mut().ok().and_then(|mut a| a.take()));
     let restart = RESTART.with(|r| r.get());
     // With it goes the end the game sends its frames to, so the game does not wait for a frame
@@ -1168,15 +1177,10 @@ fn shutdown(code: i32) -> ! {
 }
 
 pub struct Display {
-    hwnd: HWND,
     aspect: f64,
     refresh_rate: Option<u32>,
     /// Played in a VR headset.
     vr: bool,
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn fail(message: String) -> ! {
@@ -1186,12 +1190,6 @@ fn fail(message: String) -> ! {
     eprintln!("error: {message}");
     crate::failing(&message);
     exit(1);
-}
-
-fn client_size(hwnd: HWND) -> (u32, u32) {
-    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    unsafe { GetClientRect(hwnd, &mut r) };
-    ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
 }
 
 /// The game's frames handed over and not yet taken by the window (see `crate::frames_full`).
@@ -1262,7 +1260,7 @@ impl App {
             // driver's shader cache cold, a pipeline taking half a second).
             if began.elapsed() >= MESSAGES_EVERY {
                 if waiting() > 0 {
-                    unsafe { PostMessageW(self.hwnd, WM_FRAMES, 0, 0) };
+                    wake(Wake::Frames);
                 }
                 break;
             }
@@ -1283,7 +1281,7 @@ impl App {
             // came, nor minimised, where nothing is drawn in between.
             let pace = &self.pace;
             let modal = MODAL.with(|m| m.get());
-            let minimised = unsafe { IsIconic(self.hwnd) } != 0;
+            let minimised = self.win.minimised();
             // Drawn as it comes (no frames between, or drawing falls behind for them, as when
             // the light is traced), a game frame waits for its turn as well: the game finishes
             // some frames a few milliseconds sooner than others, and shown as they came, the
@@ -1606,7 +1604,7 @@ impl App {
     /// the one after, or `None` if there is nothing to draw until the next game frame.
     fn tick(&mut self) -> Option<Duration> {
         self.menu.step(&mut self.renderer, self.vr.as_mut(), Nav::default(), &mut self.pace);
-        if unsafe { IsIconic(self.hwnd) } != 0 {
+        if self.win.minimised() {
             return None;
         }
         // The game frame waiting for its turn, if there is one, ends the wait for anything else.
@@ -1771,11 +1769,11 @@ impl App {
                 times.clear();
             }
             let fps = self.shown as f64 / elapsed.as_secs_f64();
-            let title = wide(&format!("{} - {fps:.0} fps - Vulkan on {}", self.title, self.renderer.device_name()));
+            let title = format!("{} - {fps:.0} fps - Vulkan on {}", self.title, self.renderer.device_name());
             // (Timed for the frame log, like the other calls into the window system the game
             // waits behind: one that takes long holds every picture up.)
             let setting = sb4_perf::timing();
-            unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) };
+            self.win.set_title(&title);
             sb4_perf::slow("window title set", setting);
             self.shown = 0;
             self.since = Instant::now();
@@ -1799,7 +1797,8 @@ impl App {
             }
             return;
         }
-        if self.screen_watch.is_none() {
+        // (Only Windows says what a screen does with HDR.)
+        if self.screen_watch.is_none() && cfg!(windows) {
             self.screen_watch = ScreenWatch::start();
         }
         let Some(watch) = &mut self.screen_watch else { return };
@@ -1810,7 +1809,7 @@ impl App {
         }
         if !watch.waiting {
             let finding = sb4_perf::timing();
-            let device = placement::monitor_of(self.hwnd).as_ref().map(placement::device_name).unwrap_or_default();
+            let device = self.win.monitor_device();
             sb4_perf::slow("window's monitor found", finding);
             watch.waiting = watch.asks.send(device).is_ok();
         }
@@ -1865,58 +1864,9 @@ impl App {
     /// size, in the middle of the chosen monitor; a borderless one covers that monitor; a
     /// fullscreen one switches it to the settings' mode, the desktop's mode going back on a
     /// monitor it leaves. Which of the three it is waits for the next start: each draws in
-    /// another way (with the title bar, or on the window itself).
+    /// another way (on Windows with the title bar, or on the window itself).
     fn place(&mut self) {
-        let display = self.menu.settings.display.clone();
-        let Some(monitor) = placement::chosen_monitor(&display) else { return };
-        let hwnd = self.hwnd;
-        let cover = |r: RECT| unsafe {
-            SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        };
-        match self.shape {
-            WindowShape::Covering => {
-                cover(monitor.area);
-                self.covers = Some(display.clone());
-            }
-            WindowShape::Fullscreen => match placement::switch_fullscreen(&monitor, &display) {
-                Some(area) => {
-                    cover(area);
-                    self.covers = (!placement::is_fullscreen()).then(|| display.clone());
-                }
-                None => {
-                    cover(monitor.area);
-                    self.covers = (!placement::is_fullscreen()).then(|| display.clone());
-                }
-            },
-            WindowShape::Framed => unsafe {
-                if IsZoomed(hwnd) != 0 {
-                    ShowWindow(hwnd, SW_RESTORE);
-                }
-                // On the monitor first, so it is sized at that monitor's scale.
-                if placement::monitor_of(hwnd).map(|m| placement::device_name(&m)) != Some(placement::device_name(&monitor)) {
-                    SetWindowPos(hwnd, std::ptr::null_mut(), monitor.work.left, monitor.work.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                }
-                // The settings' size is the picture's; the frame (and the title bar) go round it.
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let (w, h) = if titlebar::has_bar() {
-                    titlebar::window_size(dpi, display.width, display.height)
-                } else {
-                    let mut r = RECT { left: 0, top: 0, right: display.width as i32, bottom: display.height as i32 };
-                    AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-                    (r.right - r.left, r.bottom - r.top)
-                };
-                let (w, h) = (w.min(monitor.work.right - monitor.work.left), h.min(monitor.work.bottom - monitor.work.top));
-                let (x, y) = placement::centred(&monitor.work, w, h);
-                SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            },
-        }
-        eprintln!(
-            "[window] put on {} at {}x{} ({:?}), as the settings menu now says",
-            placement::device_name(&monitor),
-            display.width,
-            display.height,
-            self.shape
-        );
+        platform::place(self);
         self.follow_monitor();
     }
 
@@ -1924,7 +1874,7 @@ impl App {
     /// another, or the monitor's own mode changed.
     fn follow_monitor(&mut self) {
         let reading = sb4_perf::timing();
-        let refresh_rate = placement::monitor_of(self.hwnd).as_ref().and_then(placement::refresh_rate);
+        let refresh_rate = self.win.refresh_rate();
         sb4_perf::slow("window's refresh rate read", reading);
         if refresh_rate.is_none() || refresh_rate == self.menu.refresh_rate {
             return;
@@ -1954,7 +1904,7 @@ thread_local! {
     /// A leave notification has been requested for the cursor.
     static TRACKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Windows runs a modal loop of its own (moving or sizing the window, a menu): the message
-    /// loop's ticks do not run.
+    /// loop's ticks do not run. (Never on Linux.)
     static MODAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The mouse, for the settings menu, since it last read it.
     static MENU_POINTER: RefCell<Vec<Pointer>> = const { RefCell::new(Vec::new()) };
@@ -1966,10 +1916,10 @@ thread_local! {
     static RESTART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Client-area pixel → the settings menu's screen, in points: it fills the picture, which has
-/// its shape, [`crate::settings_menu::PAGE_HEIGHT`] points tall.
-fn page_point(hwnd: HWND, x: i32, y: i32) -> [f32; 2] {
-    let (w, h) = client_size(hwnd);
+/// Pixel `x`, `y` of a client area `size` pixels large → the settings menu's screen, in points:
+/// it fills the picture, which has its shape, [`crate::settings_menu::PAGE_HEIGHT`] points tall.
+fn page_point(size: (u32, u32), x: i32, y: i32) -> [f32; 2] {
+    let (w, h) = size;
     let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0);
     let (x0, y0, _, y1) = crate::renderer::letterbox(w, h, aspect);
     let scale = (y1 - y0).max(1) as f32 / crate::settings_menu::PAGE_HEIGHT;
@@ -1988,9 +1938,10 @@ fn menu_pointer(pointer: Pointer) {
     });
 }
 
-/// Client-area pixel → picture coordinates (x right, y down, -1 to 1 across the picture).
-fn picture_point(hwnd: HWND, x: i32, y: i32) -> [f32; 2] {
-    let (w, h) = client_size(hwnd);
+/// Pixel `x`, `y` of a client area `size` pixels large → picture coordinates (x right, y down,
+/// -1 to 1 across the picture).
+fn picture_point(size: (u32, u32), x: i32, y: i32) -> [f32; 2] {
+    let (w, h) = size;
     let aspect = PICTURE_ASPECT.get().copied().unwrap_or(16.0 / 9.0);
     let (x0, y0, x1, y1) = crate::renderer::letterbox(w, h, aspect);
     let nx = ((x as f32 + 0.5) - x0 as f32) / (x1 - x0).max(1) as f32 * 2.0 - 1.0;
@@ -2002,162 +1953,56 @@ fn inside(p: [f32; 2]) -> bool {
     p.iter().all(|v| (-1.0..=1.0).contains(v))
 }
 
-/// Whether the message being handled, for the left Ctrl key, is one Windows makes up: on a
-/// keyboard with an AltGr key, it sends that for each press and release of AltGr, right before
-/// AltGr's own (the right Alt) and at the same time. Nobody has touched Ctrl.
-fn alt_gr_follows(hwnd: HWND) -> bool {
-    let mut next: MSG = unsafe { std::mem::zeroed() };
-    // SAFETY: only looks at the next key message, which stays in the queue.
-    unsafe {
-        // Before looking: that makes the next message's time the one given here.
-        let time = GetMessageTime() as u32;
-        PeekMessageW(&mut next, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) != 0
-            && matches!(next.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
-            && (next.lParam >> 16) & 0xFF == 0x38
-            && (next.lParam >> 24) & 1 != 0
-            && next.time == time
+/// A key went down or up (`repeat`: held down, the system repeats it): to the input layer, and
+/// F2 (the settings menu) and F3 (the performance overlay) to the window.
+#[cfg_attr(windows, allow(dead_code))]
+fn key_input(key: Option<sb4_settings::Key>, down: bool, repeat: bool) {
+    if let Some(key) = key {
+        sb4_input::key(key, down);
     }
-}
-
-/// Keeps the screen on and the PC awake while the game is played (its window has the focus):
-/// Windows counts the keyboard and the mouse as someone being there, but not a gamepad.
-fn keep_awake(playing: bool) {
-    let needs = if playing { ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { 0 };
-    // SAFETY: no preconditions; it holds for this thread, the window's, until the next call.
-    unsafe { SetThreadExecutionState(ES_CONTINUOUS | needs) };
-}
-
-/// Keyboard, mouse and focus messages: passed to the input layer. `None` for other messages.
-fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
-    use sb4_settings::MouseButton;
-    let mouse = |button: MouseButton, down: bool| {
-        sb4_input::mouse_button(button, down);
-        let bit = 1u8 << MouseButton::ALL.iter().position(|&b| b == button).unwrap_or(0);
-        let held = MOUSE_HELD.with(|m| {
-            let v = if down { m.get() | bit } else { m.get() & !bit };
-            m.set(v);
-            v
+    // F2 opens and closes the settings menu (not when it repeats).
+    if down && !repeat && key == Some(sb4_settings::Key::F2) {
+        with_app(|app| app.menu.toggle(app.vr.as_mut(), &app.renderer));
+    }
+    // F3 steps the performance overlay through off, on and dev (not when it repeats).
+    if down && !repeat && key == Some(sb4_settings::Key::F3) {
+        with_app(|app| {
+            let next = app.renderer.overlay_mode().next();
+            app.renderer.set_overlay(next);
+            eprintln!("[render] performance overlay: {}", next.name());
         });
-        // Keep receiving the release when it happens outside the window.
-        unsafe {
-            if down {
-                SetCapture(hwnd);
-            } else if held == 0 {
-                ReleaseCapture();
-            }
-        }
-    };
-    match msg {
-        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
-            let code = ((lparam >> 16) & 0xFF) as u8;
-            let extended = (lparam >> 24) & 1 != 0;
-            let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            if code == 0x1D && !extended && alt_gr_follows(hwnd) {
-                return Some(0);
-            }
-            let key = sb4_input::scancode::key(code, extended);
-            if let Some(key) = key {
-                sb4_input::key(key, down);
-            }
-            // F2 opens and closes the settings menu (not when it repeats).
-            if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F2) && (lparam >> 30) & 1 == 0 {
-                with_app(|app| app.menu.toggle(app.vr.as_mut(), &app.renderer));
-            }
-            // F3 steps the performance overlay through off, on and dev (not when it repeats).
-            if msg == WM_KEYDOWN && key == Some(sb4_settings::Key::F3) && (lparam >> 30) & 1 == 0 {
-                with_app(|app| {
-                    let next = app.renderer.overlay_mode().next();
-                    app.renderer.set_overlay(next);
-                    eprintln!("[render] performance overlay: {}", next.name());
-                });
-            }
-            // Alt+F4 still closes the window; other Alt combinations must not open the
-            // window menu, which would pause input.
-            if msg == WM_SYSKEYDOWN && key == Some(sb4_settings::Key::F4) {
-                return None;
-            }
-            Some(0)
-        }
-        WM_SYSCHAR => Some(0),
-        WM_LBUTTONDOWN | WM_LBUTTONUP => {
-            mouse(MouseButton::Left, msg == WM_LBUTTONDOWN);
-            let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
-            let at = page_point(hwnd, x, y);
-            menu_pointer(Pointer::Button { at, button: egui::PointerButton::Primary, down: msg == WM_LBUTTONDOWN });
-            Some(0)
-        }
-        WM_MOUSEWHEEL => {
-            // Notches of 120; turned away from the player is up.
-            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
-            menu_pointer(Pointer::Wheel(-delta));
-            Some(0)
-        }
-        WM_RBUTTONDOWN | WM_RBUTTONUP => {
-            mouse(MouseButton::Right, msg == WM_RBUTTONDOWN);
-            // In the settings menu a right click clears a binding.
-            let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
-            let at = page_point(hwnd, x, y);
-            menu_pointer(Pointer::Button { at, button: egui::PointerButton::Secondary, down: msg == WM_RBUTTONDOWN });
-            Some(0)
-        }
-        WM_MBUTTONDOWN | WM_MBUTTONUP => {
-            mouse(MouseButton::Middle, msg == WM_MBUTTONDOWN);
-            Some(0)
-        }
-        WM_XBUTTONDOWN | WM_XBUTTONUP => {
-            let button = if (wparam >> 16) & 0xFFFF == 1 { MouseButton::Extra1 } else { MouseButton::Extra2 };
-            mouse(button, msg == WM_XBUTTONDOWN);
-            Some(1)
-        }
-        WM_MOUSEMOVE => {
-            let (x, y) = ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
-            let p = picture_point(hwnd, x, y);
-            CURSOR.with(|c| c.set(Some(p)));
-            sb4_input::cursor(Some(p));
-            menu_pointer(Pointer::Moved(page_point(hwnd, x, y)));
-            if !TRACKING.with(|t| t.replace(true)) {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                unsafe { TrackMouseEvent(&mut track) };
-            }
-            Some(0)
-        }
-        WM_MOUSELEAVE => {
-            TRACKING.with(|t| t.set(false));
-            CURSOR.with(|c| c.set(None));
-            sb4_input::cursor(None);
-            menu_pointer(Pointer::Gone);
-            Some(0)
-        }
-        // The game draws its own pointer over the picture (but not over the settings menu).
-        WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT => {
-            if sb4_input::mouse_points() && !MENU_SHOWN.with(|m| m.get()) && CURSOR.with(|c| c.get()).is_some_and(inside) {
-                unsafe { SetCursor(std::ptr::null_mut()) };
-                Some(1)
-            } else {
-                None
-            }
-        }
-        WM_SETFOCUS => {
-            sb4_input::focus(true);
-            keep_awake(true);
-            focus_changed(true);
-            Some(0)
-        }
-        WM_KILLFOCUS => {
-            sb4_input::focus(false);
-            keep_awake(false);
-            MOUSE_HELD.with(|m| m.set(0));
-            menu_pointer(Pointer::Lost);
-            focus_changed(false);
-            Some(0)
-        }
-        _ => None,
     }
+}
+
+/// A mouse button went down or up: to the input layer. Returns the buttons held now, one bit
+/// each in [`sb4_settings::MouseButton::ALL`]'s order.
+fn mouse_input(button: sb4_settings::MouseButton, down: bool) -> u8 {
+    use sb4_settings::MouseButton;
+    sb4_input::mouse_button(button, down);
+    let bit = 1u8 << MouseButton::ALL.iter().position(|&b| b == button).unwrap_or(0);
+    MOUSE_HELD.with(|m| {
+        let v = if down { m.get() | bit } else { m.get() & !bit };
+        m.set(v);
+        v
+    })
+}
+
+/// The window gained the keyboard focus, or lost it: to the input layer, and what the game is
+/// held for settled.
+fn focus_input(focused: bool) {
+    sb4_input::focus(focused);
+    platform::keep_awake(focused);
+    if !focused {
+        MOUSE_HELD.with(|m| m.set(0));
+        menu_pointer(Pointer::Lost);
+    }
+    focus_changed(focused);
+}
+
+/// Whether the system's cursor is to be hidden over the window now: the game draws its own
+/// pointer over the picture (but not over the settings menu).
+fn hides_cursor() -> bool {
+    sb4_input::mouse_points() && !MENU_SHOWN.with(|m| m.get()) && CURSOR.with(|c| c.get()).is_some_and(inside)
 }
 
 /// The window became the one in use, or stopped being it: the game holds still, goes silent
@@ -2165,11 +2010,9 @@ fn input_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
 /// until the next message). With the app in use further up the stack, a message to the window does it next.
 fn focus_changed(focused: bool) {
     FOCUSED.with(|f| f.set(focused));
-    if settle_now().is_none()
-        && let Some((window, _)) = WINDOW.get()
-    {
-        // Done when the app is let go of: as a message, which also wakes the loop.
-        unsafe { PostMessageW(window.0, WM_SETTLE, 0, 0) };
+    if settle_now().is_none() {
+        // Done when the app is let go of: as a wake-up, which also wakes the loop.
+        wake(Wake::Settle);
     }
 }
 
@@ -2180,388 +2023,197 @@ fn settle_now() -> Option<()> {
     })
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if let Some(result) = input_message(hwnd, msg, wparam, lparam) {
-        return result;
-    }
-    // A framed window's own title bar (with it, the game is drawn in `view_proc`'s window).
-    if let Some(result) = titlebar::message(hwnd, msg, wparam, lparam) {
-        return result;
-    }
-    match msg {
-        WM_FRAMES => {
-            with_app(App::draw_pending);
-            0
-        }
-        // Drawing between game frames waits for messages; a resize's modal loop does not let
-        // that loop run, so it shows the game's own frames only until it ends.
-        WM_SIZE => {
-            let (w, h) = ((lparam & 0xFFFF) as u32, ((lparam >> 16) & 0xFFFF) as u32);
-            with_app(|app| app.renderer.resize(w, h));
-            0
-        }
-        WM_ERASEBKGND => 1,
-        WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => {
-            MODAL.with(|m| m.set(true));
-            with_app(App::draw_pending);
-            0
-        }
-        WM_EXITSIZEMOVE | WM_EXITMENULOOP => {
-            MODAL.with(|m| m.set(false));
-            0
-        }
-        // Fullscreen gives the desktop its display mode back while the game is in the
-        // background, and takes its own again on return.
-        WM_ACTIVATEAPP if placement::is_fullscreen() => {
-            let active = wparam != 0;
-            unsafe {
-                if active {
-                    if let Some(r) = placement::fullscreen_active(true) {
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
-                    }
-                } else {
-                    ShowWindow(hwnd, SW_MINIMIZE);
-                    placement::fullscreen_active(false);
-                }
-            }
-            0
-        }
-        // The desktop has another shape, or a monitor came or went: a window that covers one
-        // covers it as it is now (or the primary one, if it has gone).
-        WM_DISPLAYCHANGE => {
-            let covers = with_app(|app| app.covers.clone()).flatten();
-            if let Some(monitor) = covers.as_ref().and_then(placement::chosen_monitor) {
-                let r = monitor.area;
-                unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
-            }
-            0
-        }
-        // Windows is shutting down or the player signing out, and ends the program after this: a
-        // save being written is finished first.
-        WM_ENDSESSION if wparam != 0 => shutdown(0),
-        WM_SETTLE => {
-            settle_now();
-            0
-        }
-        WM_PLACE => {
-            // Busy further up the stack (a message sent while the renderer works): again later.
-            if with_app(App::place).is_none() && APP.with(|app| app.try_borrow_mut().is_err()) {
-                unsafe { PostMessageW(hwnd, WM_PLACE, 0, 0) };
-            }
-            0
-        }
-        WM_EXIT => shutdown(wparam as u32 as i32),
-        WM_CLOSE | WM_DESTROY => shutdown(0),
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+/// A window the platform's layer opened, before Vulkan is started on it.
+struct Opened {
+    win: platform::Window,
+    /// How the window's thread is woken from others.
+    target: platform::Target,
+    /// What the renderer draws on: the window, or (Windows, with the game's own title bar) the
+    /// window under the bar; and its size in pixels.
+    surface: crate::gpu::WindowHandle,
+    size: (u32, u32),
+    /// Framed (not covering a monitor), and the kind of window it is.
+    framed: bool,
+    shape: WindowShape,
+    /// Covering a monitor without a display mode of its own: the settings that chose it.
+    covers: Option<DisplaySettings>,
+    /// The monitor's refresh rate.
+    refresh_rate: Option<u32>,
+    /// What the system says of the monitor's HDR (only Windows says).
+    screen: Option<sb4_look::hdr::Screen>,
+    /// The window has the keyboard focus.
+    focused: bool,
 }
 
-/// The window the game is drawn in under a framed window's title bar (see [`titlebar`]). The
-/// mouse is read here; the keyboard and focus stay with the main window.
-unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if let Some(result) = input_message(hwnd, msg, wparam, lparam) {
-        return result;
-    }
-    match msg {
-        WM_SIZE => {
-            let (w, h) = ((lparam & 0xFFFF) as u32, ((lparam >> 16) & 0xFFFF) as u32);
-            with_app(|app| app.renderer.resize(w, h));
-            0
-        }
-        WM_ERASEBKGND => 1,
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
+/// Opens the window, starts Vulkan on it, and returns it with the sink the game's frames go
+/// into. Call on the thread that will run [`Display::run`].
 pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let instance = GetModuleHandleW(std::ptr::null());
-        let class_name = wide("SB4RecompWindow");
-        // The program's own icon (resource 1, put in by the game's build script) for the taskbar
-        // and Alt+Tab; none when the program was built without one.
-        let icon = |side: i32| LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, side, side, LR_SHARED);
-        let class = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(window_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: instance,
-            hIcon: icon(GetSystemMetrics(SM_CXICON)),
-            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            hbrBackground: std::ptr::null_mut(),
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class_name.as_ptr(),
-            hIconSm: icon(GetSystemMetrics(SM_CXSMICON)),
-        };
-        if RegisterClassExW(&class) == 0 {
-            return Err("register the window class".into());
-        }
-        let title = wide(&options.title);
-        // The monitor, then the window: framed at the settings' size in the middle of the
-        // monitor's work area, or covering the whole monitor (borderless), or covering it with
-        // its display mode switched to the settings' resolution (fullscreen).
-        let display = &options.display;
-        let monitor = placement::chosen_monitor(display);
-        let mut mode = display.window_mode;
-        let mut area = monitor.as_ref().map(|m| m.area);
-        if mode == WindowMode::Fullscreen {
-            match monitor.as_ref().and_then(|m| placement::enter_fullscreen(m, display)) {
-                Some(changed) => area = Some(changed),
-                None => mode = WindowMode::Borderless,
-            }
-        }
-        let framed = mode == WindowMode::Windowed || area.is_none();
-        // A framed window gets the game's own title bar, drawn from its files; where they
-        // cannot be read, Windows' own.
-        let bar = match framed {
-            true => titlebar::Art::load(&options.game_files).map_err(|e| eprintln!("[title bar] {e}; keeping Windows' own")).ok(),
-            false => None,
-        };
-        let style = match (framed, bar.is_some()) {
-            (true, true) => WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            (true, false) => WS_OVERLAPPEDWINDOW,
-            (false, _) => WS_POPUP,
-        };
-        // A framed window opens on its monitor first, so it is sized at that monitor's scale.
-        let start = match (framed, area, monitor.as_ref()) {
-            (false, Some(a), _) => (a.left, a.top, a.right - a.left, a.bottom - a.top),
-            (true, _, Some(m)) => (m.work.left, m.work.top, 640, 480),
-            _ => (CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720),
-        };
-        let hwnd = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            title.as_ptr(),
-            style,
-            start.0,
-            start.1,
-            start.2,
-            start.3,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        );
-        if hwnd.is_null() {
-            placement::leave_fullscreen();
-            return Err("create the window".into());
-        }
-        // What the renderer draws on: the window, or with the title bar, the window under it.
-        let mut surface = hwnd;
-        if framed {
-            accent(hwnd);
-            // The HD pack's copies of the bar's pictures follow when a thread has read them.
-            let sharper = options.settings.hd_pack.clone().map(|pack| (options.game_files.clone(), pack));
-            if let Some(art) = bar
-                && let Some(view) = titlebar::install(hwnd, instance, art, Some(view_proc), sharper)
-            {
-                surface = view;
-            }
-            // The settings' size is the picture's, in pixels; the frame (and the title bar) go
-            // round it.
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            let (mut w, mut h) = if surface != hwnd {
-                titlebar::window_size(dpi, display.width, display.height)
-            } else {
-                let mut r = RECT { left: 0, top: 0, right: display.width as i32, bottom: display.height as i32 };
-                AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-                (r.right - r.left, r.bottom - r.top)
-            };
-            match monitor.as_ref() {
-                Some(m) => {
-                    w = w.min(m.work.right - m.work.left);
-                    h = h.min(m.work.bottom - m.work.top);
-                    let (x, y) = placement::centred(&m.work, w, h);
-                    SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER);
-                }
-                None => {
-                    SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
-                }
-            }
-        }
-        if options.background {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        } else {
-            ShowWindow(hwnd, SW_SHOW);
-            // Started from a shortcut that says "minimised", it opens so: but the picture takes its
-            // shape from the window.
-            if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
-        }
-        // Windows tells a window when it gets the focus and loses it, not that it opened without:
-        // the player may be working in another program by now.
-        let focused = GetForegroundWindow() == hwnd;
-        sb4_input::focus(focused);
-        keep_awake(focused);
-        // (What holds the game still in the background, as the player chose, goes by it too.)
-        FOCUSED.with(|f| f.set(focused));
-        let refresh_rate = monitor.as_ref().and_then(placement::refresh_rate);
+    let opened = platform::open(&options)?;
+    start(options, opened)
+}
 
-        let size = client_size(surface);
-        let mut settings = options.settings.clone();
-        settings.covers_monitor = !framed;
-        settings.refresh_rate = refresh_rate;
-        // HDR needs it on for the window's screen in Windows; "automatic" paper white is how
-        // bright Windows shows its own windows there.
-        let device = monitor.as_ref().map(|m| placement::device_name(m)).unwrap_or_default();
-        let screen = sb4_look::hdr::screen(&device);
-        settings.hdr = display.hdr || options.hdr_calibration;
-        settings.scrgb = display.hdr_signal == sb4_settings::HdrSignal::ScRgb;
-        if let (true, Some(why)) = (settings.hdr, sb4_look::hdr::why_not(screen)) {
-            eprintln!("[render] HDR is on in the settings, but the picture is SDR: {why}");
-            settings.hdr = false;
-        }
-        settings.ten_bit = display.color_depth == sb4_settings::ColorDepth::Ten;
-        (settings.tone, settings.glow) = tone_of(display, screen);
-        if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
-            // Never narrower than 4:3: a narrower window shows that with bars above and below.
-            settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
-        }
-        let mut aspect = settings.aspect;
-        let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
-        let pace = Pace::new(
-            // Dumped frames are the game's own, unless asked to be blended.
-            settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
-            frame_interval(settings.frame_cap, settings.frame_cap_custom, settings.vsync, refresh_rate, VSYNC_MARGIN),
-            settings.dump.as_ref().and_then(|d| d.blend),
-        );
-        // VR: the headset's runtime makes the Vulkan device. Without a headset, or where its
-        // GPU cannot drive the window, the game is played on the monitor as the settings say.
-        let mut xr = match &options.vr {
-            Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
-            None => None,
-        };
-        let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
-            let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
-            Renderer::new(surface as isize, instance as isize, size, options.validation, settings.clone(), overlay, host)
-        };
-        // The graphics driver may lose its device just as the game starts (a driver being replaced or
-        // set up again, or other programs coming and going on the card): a new one is asked for
-        // before the game gives up.
-        let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
-            let mut made = new_renderer(host);
-            for _ in 0..DEVICE_TRIES {
-                let Err(e) = &made else { break };
-                if !e.contains(DEVICE_LOST) {
-                    break;
-                }
-                eprintln!("[render] {e}: trying again");
-                std::thread::sleep(Duration::from_millis(500));
-                made = new_renderer(host);
-            }
-            made
-        };
-        let mut renderer = match xr.as_ref().map(|x| new_renderer(Some(x as &dyn crate::gpu::VulkanHost))) {
-            Some(Ok(renderer)) => renderer,
-            Some(Err(e)) => {
-                eprintln!("VR: {e}; playing on the monitor");
-                xr = None;
-                new_renderer(None)?
-            }
-            None => new_renderer(None)?,
-        };
-        let vr = match (xr, &options.vr) {
-            (Some(xr), Some(vr_settings)) => {
-                Vr::start(xr, vr_settings.clone(), &mut renderer, options.game_files.clone(), options.hd_keys.clone(), options.settings_file.clone())
-                    .map_err(|e| eprintln!("VR: {e}; playing on the monitor"))
-                    .ok()
-            }
-            _ => None,
-        };
-        let in_vr = vr.is_some();
-        IN_HEADSET.store(in_vr, Ordering::Relaxed);
-        if in_vr {
-            // The game keeps its own 16:9 in the headset (native ultrawide is off), and the
-            // window, which only mirrors it, must not hold the headset's frames up waiting for
-            // the monitor.
-            aspect = crate::NATIVE_ASPECT;
-            renderer.set_shape(aspect, sb4_settings::Vsync::Off);
-        }
-        let _ = PICTURE_ASPECT.set(aspect);
-        sb4_input::picture_shape(aspect as f32);
-        let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
-        // With frame generation the swapchain makes the pictures between the game's: not
-        // Starship's own interpolation too.
-        let mut pace = pace;
-        if renderer.generates_frames() {
-            pace.left_to_generation = pace.interpolate;
-            pace.interpolate = false;
-        }
-        let mut menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate, renderer.hdr(), renderer.gpu_names().to_vec());
-        let upscalers = crate::kits::offered(options.settings.kits.as_deref());
-        let generations = crate::kits::frame_generation_offered(options.settings.kits.as_deref());
-        let fetched = |u| upscalers.contains(&u);
-        menu.menu.set_kits(sb4_look::settings::Kits {
-            reflex: renderer.has_reflex(),
-            fsr: fetched(sb4_settings::Upscaler::Fsr),
-            xess: fetched(sb4_settings::Upscaler::Xess),
-            dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-            fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
-            dlss_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Dlss)
-                && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-            ray_tracing: renderer.has_ray_tracing(),
-        });
-        menu.screen = screen;
-        menu.menu.set_screen(screen);
-        let (tx, rx) = sync_channel::<Frame>(QUEUE);
-        let ahead = renderer.staging_ahead();
-        APP.with(|app| {
-            *app.borrow_mut() = Some(App {
-                renderer,
-                frames: rx,
-                hwnd,
-                title: options.title.clone(),
-                shown: 0,
-                intervals,
-                since: Instant::now(),
-                pace,
-                vr,
-                in_vr,
-                preview,
-                menu,
-                covers: (!framed && !placement::is_fullscreen()).then(|| options.display.clone()),
-                screen_watch: None,
-                shape: match (framed, options.display.window_mode) {
-                    (true, _) => WindowShape::Framed,
-                    (false, WindowMode::Fullscreen) => WindowShape::Fullscreen,
-                    (false, _) => WindowShape::Covering,
-                },
-            })
-        });
-
-        let _ = WINDOW.set((PostTarget(hwnd), std::thread::current().id()));
-        if let Some(host) = &options.menu_host {
-            let _ = HOST.set(host.0.clone());
-        }
-        let target = PostTarget(hwnd);
-        let mut handover = sb4_perf::Handover::default();
-        let sink: FrameSink = Box::new(move |frame| {
-            let target = &target;
-            ahead.want(crate::renderer::staging_bytes(&frame));
-            let shown = sb4_perf::measuring() && shows(&frame);
-            handover.begin();
-            let waiting = sb4_perf::timing();
-            WAITING.fetch_add(1, Ordering::Relaxed);
-            let sent = tx.send(frame).is_ok();
-            if !sent {
-                took_one();
-            }
-            // (While it waits, the game cannot queue its sound: see `Dsp::start_audio_buffer`.)
-            sb4_perf::slow("game thread waited for the renderer", waiting);
-            if sent {
-                let posting = sb4_perf::timing();
-                PostMessageW(target.0, WM_FRAMES, 0, 0);
-                sb4_perf::slow("game thread's frame message posted", posting);
-            }
-            handover.end(shown);
-        });
-        Ok((Display { hwnd, aspect, refresh_rate, vr: in_vr }, sink))
+/// Starts Vulkan, VR and the settings menu on the window `opened`.
+fn start(options: Options, opened: Opened) -> Result<(Display, FrameSink), String> {
+    let Opened { win, target, surface, size, framed, shape, covers, refresh_rate, screen, focused } = opened;
+    let display = &options.display;
+    // Windows tells a window when it gets the focus and loses it, not that it opened without:
+    // the player may be working in another program by now.
+    sb4_input::focus(focused);
+    platform::keep_awake(focused);
+    // (What holds the game still in the background, as the player chose, goes by it too.)
+    FOCUSED.with(|f| f.set(focused));
+    let mut settings = options.settings.clone();
+    settings.covers_monitor = !framed;
+    settings.refresh_rate = refresh_rate;
+    // HDR needs it on for the window's screen in Windows; "automatic" paper white is how
+    // bright Windows shows its own windows there. On Linux nothing says: the picture is HDR
+    // where the desktop offers it (see `gpu::pick_format`), at the settings' brightness.
+    settings.hdr = display.hdr || options.hdr_calibration;
+    settings.scrgb = display.hdr_signal == sb4_settings::HdrSignal::ScRgb;
+    if let (true, true, Some(why)) = (cfg!(windows), settings.hdr, sb4_look::hdr::why_not(screen)) {
+        eprintln!("[render] HDR is on in the settings, but the picture is SDR: {why}");
+        settings.hdr = false;
     }
+    settings.ten_bit = display.color_depth == sb4_settings::ColorDepth::Ten;
+    (settings.tone, settings.glow) = tone_of(display, screen);
+    if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
+        // Never narrower than 4:3: a narrower window shows that with bars above and below.
+        settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
+    }
+    let mut aspect = settings.aspect;
+    let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
+    let pace = Pace::new(
+        // Dumped frames are the game's own, unless asked to be blended.
+        settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
+        frame_interval(settings.frame_cap, settings.frame_cap_custom, settings.vsync, refresh_rate, VSYNC_MARGIN),
+        settings.dump.as_ref().and_then(|d| d.blend),
+    );
+    // VR: the headset's runtime makes the Vulkan device. Without a headset, or where its
+    // GPU cannot drive the window, the game is played on the monitor as the settings say.
+    let mut xr = match &options.vr {
+        Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
+        None => None,
+    };
+    let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
+        let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
+        Renderer::new(surface, size, options.validation, settings.clone(), overlay, host)
+    };
+    // The graphics driver may lose its device just as the game starts (a driver being replaced or
+    // set up again, or other programs coming and going on the card): a new one is asked for
+    // before the game gives up.
+    let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
+        let mut made = new_renderer(host);
+        for _ in 0..DEVICE_TRIES {
+            let Err(e) = &made else { break };
+            if !e.contains(DEVICE_LOST) {
+                break;
+            }
+            eprintln!("[render] {e}: trying again");
+            std::thread::sleep(Duration::from_millis(500));
+            made = new_renderer(host);
+        }
+        made
+    };
+    let mut renderer = match xr.as_ref().map(|x| new_renderer(Some(x as &dyn crate::gpu::VulkanHost))) {
+        Some(Ok(renderer)) => renderer,
+        Some(Err(e)) => {
+            eprintln!("VR: {e}; playing on the monitor");
+            xr = None;
+            new_renderer(None)?
+        }
+        None => new_renderer(None)?,
+    };
+    let vr = match (xr, &options.vr) {
+        (Some(xr), Some(vr_settings)) => {
+            Vr::start(xr, vr_settings.clone(), &mut renderer, options.game_files.clone(), options.hd_keys.clone(), options.settings_file.clone())
+                .map_err(|e| eprintln!("VR: {e}; playing on the monitor"))
+                .ok()
+        }
+        _ => None,
+    };
+    let in_vr = vr.is_some();
+    IN_HEADSET.store(in_vr, Ordering::Relaxed);
+    if in_vr {
+        // The game keeps its own 16:9 in the headset (native ultrawide is off), and the
+        // window, which only mirrors it, must not hold the headset's frames up waiting for
+        // the monitor.
+        aspect = crate::NATIVE_ASPECT;
+        renderer.set_shape(aspect, sb4_settings::Vsync::Off);
+    }
+    let _ = PICTURE_ASPECT.set(aspect);
+    sb4_input::picture_shape(aspect as f32);
+    let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
+    // With frame generation the swapchain makes the pictures between the game's: not
+    // Starship's own interpolation too.
+    let mut pace = pace;
+    if renderer.generates_frames() {
+        pace.left_to_generation = pace.interpolate;
+        pace.interpolate = false;
+    }
+    let mut menu = Menu::new(&options, in_vr, renderer.max_texture_side(), refresh_rate, renderer.hdr(), renderer.gpu_names().to_vec());
+    let upscalers = crate::kits::offered(options.settings.kits.as_deref());
+    let generations = crate::kits::frame_generation_offered(options.settings.kits.as_deref());
+    let fetched = |u| upscalers.contains(&u);
+    menu.menu.set_kits(sb4_look::settings::Kits {
+        reflex: renderer.has_reflex(),
+        fsr: fetched(sb4_settings::Upscaler::Fsr),
+        xess: fetched(sb4_settings::Upscaler::Xess),
+        dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+        fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
+        dlss_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Dlss)
+            && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
+        ray_tracing: renderer.has_ray_tracing(),
+    });
+    menu.screen = screen;
+    menu.menu.set_screen(screen);
+    let (tx, rx) = sync_channel::<Frame>(QUEUE);
+    let ahead = renderer.staging_ahead();
+    APP.with(|app| {
+        *app.borrow_mut() = Some(App {
+            renderer,
+            frames: rx,
+            win,
+            title: options.title.clone(),
+            shown: 0,
+            intervals,
+            since: Instant::now(),
+            pace,
+            vr,
+            in_vr,
+            preview,
+            menu,
+            covers,
+            screen_watch: None,
+            shape,
+        })
+    });
+
+    let _ = WINDOW.set((target, std::thread::current().id()));
+    if let Some(host) = &options.menu_host {
+        let _ = HOST.set(host.0.clone());
+    }
+    let mut handover = sb4_perf::Handover::default();
+    let sink: FrameSink = Box::new(move |frame| {
+        let target = &target;
+        ahead.want(crate::renderer::staging_bytes(&frame));
+        let shown = sb4_perf::measuring() && shows(&frame);
+        handover.begin();
+        let waiting = sb4_perf::timing();
+        WAITING.fetch_add(1, Ordering::Relaxed);
+        let sent = tx.send(frame).is_ok();
+        if !sent {
+            took_one();
+        }
+        // (While it waits, the game cannot queue its sound: see `Dsp::start_audio_buffer`.)
+        sb4_perf::slow("game thread waited for the renderer", waiting);
+        if sent {
+            let posting = sb4_perf::timing();
+            platform::post(&target, Wake::Frames);
+            sb4_perf::slow("game thread's frame message posted", posting);
+        }
+        handover.end(shown);
+    });
+    Ok((Display { aspect, refresh_rate, vr: in_vr }, sink))
 }
 
 impl Display {
@@ -2575,142 +2227,10 @@ impl Display {
         self.refresh_rate
     }
 
-    /// Runs the window until it is closed, then exits the process: handles messages, and
+    /// Runs the window until it is closed, then exits the process: handles its events, and
     /// between them draws frames between game frames while there are any to draw.
     pub fn run(self) -> ! {
-        let _ = self.hwnd;
-        let mut msg: MSG = unsafe { std::mem::zeroed() };
-        if self.vr {
-            self.run_vr(msg);
-        }
-        // Waits for a game frame's turn: the system timer, kept at 1 ms, woke the loop up to 2
-        // or 3 ms late (frames drawn as they come were then shown that much late); a timer of
-        // high resolution wakes it within a fraction of one. (Null where Windows has none,
-        // before Windows 10 1803: the system timer then.)
-        let timer = unsafe {
-            windows_sys::Win32::System::Threading::CreateWaitableTimerExW(
-                std::ptr::null(),
-                std::ptr::null(),
-                windows_sys::Win32::System::Threading::CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                windows_sys::Win32::System::Threading::TIMER_ALL_ACCESS,
-            )
-        };
-        loop {
-            let pumping = sb4_perf::timing();
-            let began = Instant::now();
-            // Input first: the game's frames come as posted messages, which Windows hands out
-            // before input; and the tick has its turn at least every `MESSAGES_EVERY`.
-            let mut cut = false;
-            while unsafe { next_message(&mut msg) } {
-                if msg.message == WM_QUIT {
-                    shutdown(0);
-                }
-                unsafe {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if began.elapsed() >= MESSAGES_EVERY {
-                    cut = true;
-                    break;
-                }
-            }
-            // With the frames drawn from messages (`WM_FRAMES`) in it: long means a frame with
-            // much to load, or the window system holding the thread up.
-            sb4_perf::slow_over("window messages handled", pumping, Duration::from_millis(50));
-            let ticking = sb4_perf::timing();
-            let wait = with_app(App::tick).flatten();
-            sb4_perf::slow_over("window tick", ticking, Duration::from_millis(50));
-            // Messages left waiting: not waited for (they are not new to `WaitMessage`).
-            if cut {
-                continue;
-            }
-            match wait {
-                // Frames waiting with no message to draw them by (see `App::draw_pending`):
-                // never waited for.
-                None if waiting() > 0 => unsafe {
-                    PostMessageW(self.hwnd, WM_FRAMES, 0, 0);
-                },
-                // Nothing to draw until the game's next frame, which comes as a message.
-                None => unsafe {
-                    WaitMessage();
-                },
-                // (In units of 100 ns, negative: from now.)
-                Some(wait)
-                    if wait >= Duration::from_millis(1)
-                        && !timer.is_null()
-                        && unsafe {
-                            windows_sys::Win32::System::Threading::SetWaitableTimer(timer, &-((wait.as_nanos() / 100) as i64), 0, None, std::ptr::null(), 0)
-                        } != 0 =>
-                unsafe {
-                    MsgWaitForMultipleObjects(1, &timer, 0, u32::MAX, QS_ALLINPUT);
-                },
-                Some(wait) if wait >= Duration::from_millis(1) => unsafe {
-                    // The host keeps the system timer at 1 ms, so this wakes close to on time;
-                    // the rest is waited out by the loop itself.
-                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
-                },
-                Some(wait) if !wait.is_zero() => std::thread::yield_now(),
-                Some(_) => {}
-            }
-        }
-    }
-}
-
-/// Takes the window thread's next message, input before the rest; false where there is none.
-unsafe fn next_message(msg: &mut MSG) -> bool {
-    unsafe {
-        PeekMessageW(msg, std::ptr::null_mut(), 0, 0, PM_REMOVE | PM_QS_INPUT) != 0 || PeekMessageW(msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0
-    }
-}
-
-impl Display {
-    /// VR: handles messages, and draws a frame each time the headset wants one (waiting on
-    /// the runtime sets the pace); while it shows nothing, waits for messages a little.
-    fn run_vr(&self, mut msg: MSG) -> ! {
-        loop {
-            while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-                if msg.message == WM_QUIT {
-                    shutdown(0);
-                }
-                unsafe {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-            // Quitting and failing release the app, so they come after it is let go.
-            match with_app(App::vr_frame) {
-                Some(VrStep::Drew) => {}
-                Some(VrStep::Exit) => shutdown(0),
-                Some(VrStep::Failed(e)) => fail(e),
-                Some(VrStep::Idle) | None => unsafe {
-                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 10, QS_ALLINPUT);
-                },
-            }
-        }
-    }
-}
-
-/// The launcher's look: rounded corners and a one-pixel edge in the blue of the title bar's sky.
-/// Windows before 11 ignores both and keeps its own frame.
-fn accent(hwnd: HWND) {
-    let corner = DWMWCP_ROUND;
-    // COLORREF: 0x00BBGGRR.
-    let [r, g, b, _] = sb4_look::ui::color::WINDOW_EDGE.to_array();
-    let border = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
-    // SAFETY: `hwnd` is this window's live handle; each attribute is passed with its own size.
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as _,
-            &corner as *const _ as *const _,
-            std::mem::size_of_val(&corner) as u32,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as _,
-            &border as *const _ as *const _,
-            std::mem::size_of_val(&border) as u32,
-        );
+        platform::run(self)
     }
 }
 

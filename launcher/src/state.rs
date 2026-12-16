@@ -817,6 +817,12 @@ impl State {
             return;
         }
         self.devices_checked = now;
+        // Linux: SDL hears of screens coming and going as its events are read, on this thread.
+        #[cfg(not(windows))]
+        {
+            sb4_sdl::catch_up();
+            let _ = sb4_look::monitors::read_through_sdl();
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send((crate::monitors::enumerate(), devices()));

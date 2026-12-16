@@ -272,13 +272,34 @@ fn desktop_size() -> Option<(f32, f32)> {
     (ok != 0 && size.0 >= 320.0 && size.1 >= 240.0).then_some(size)
 }
 
+/// Linux: the room on the primary screen without the desktop's panels, in points. SDL gives it
+/// in points on Wayland, and in pixels on X11, where the desktop's scale (as the window takes
+/// it too) makes them points.
 #[cfg(not(windows))]
 fn desktop_size() -> Option<(f32, f32)> {
-    None
+    let screen = sb4_sdl::screens().ok()?.into_iter().next()?;
+    let scale = if sb4_sdl::video_driver() == "x11" { sb4_sdl::content_scale(screen.id) } else { 1.0 };
+    let size = (screen.usable.w as f32 / scale, screen.usable.h as f32 / scale);
+    (size.0 >= 320.0 && size.1 >= 240.0).then_some(size)
+}
+
+/// Linux: the screens are read through SDL, as the game reads them, so the settings name them
+/// as it does. Started on this thread, before the window: SDL's video belongs to the thread
+/// that starts it, which asks it about the screens from then on.
+#[cfg(not(windows))]
+fn start_sdl() {
+    // Ctrl+C in a terminal, and the desktop's request to end, end the launcher as they would
+    // have: SDL would take them for itself.
+    sb4_sdl::hint(c"SDL_NO_SIGNAL_HANDLERS", c"1");
+    if let Err(e) = sb4_sdl::init(sb4_sdl::INIT_VIDEO).and_then(|()| sb4_look::monitors::read_through_sdl()) {
+        eprintln!("[launcher] the screens could not be read: {e}");
+    }
 }
 
 /// Starts the launcher and runs it until it closes.
 pub fn run(options: Options) -> Result<(), String> {
+    #[cfg(not(windows))]
+    start_sdl();
     let settings_path = options
         .settings_path
         .clone()
@@ -323,7 +344,9 @@ pub fn run(options: Options) -> Result<(), String> {
             .with_min_inner_size([smallest.0, smallest.1])
             // The title strip and edges are the launcher's own, drawn from the game's pieces.
             .with_decorations(false)
-            .with_icon(Arc::new(icon)),
+            .with_icon(Arc::new(icon))
+            // Linux: the desktop finds the launcher's entry (`sb4-launcher.desktop`) by this.
+            .with_app_id("sb4-launcher"),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: vulkan_only(),
         vsync: true,
@@ -1014,9 +1037,12 @@ fn raise_window_of(pid: u32) -> bool {
     true
 }
 
+/// Linux: a desktop gives the front only to the program the player is using (Wayland's never to
+/// another program's window): the game's window is left where it is. True while the game
+/// runs, so the launcher does not say its window is not open.
 #[cfg(not(windows))]
-fn raise_window_of(_pid: u32) -> bool {
-    false
+fn raise_window_of(pid: u32) -> bool {
+    crate::updates::update::process_alive(pid)
 }
 
 /// Returns once the desktop has shown its next refresh.

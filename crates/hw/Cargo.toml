@@ -12,5 +12,9 @@ sb4-hd = { path = "../hd" }
 sb4-audio = { path = "../audio" }
 sb4-perf = { path = "../perf" }
 
+[target.'cfg(not(windows))'.dependencies]
+# Linux: the player's time zone, the storage's lock, and catching faults for the crash report.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Time"] }

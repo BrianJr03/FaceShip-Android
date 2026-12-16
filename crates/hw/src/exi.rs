@@ -45,8 +45,14 @@ fn local_offset() -> i64 {
 }
 
 #[cfg(not(windows))]
-fn local_offset() -> i64 {
-    0
+pub(crate) fn local_offset() -> i64 {
+    // SAFETY: `localtime_r` fills the structure it is given; the zone is read from `TZ` or the
+    // system's, once.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() { 0 } else { i64::from(tm.tm_gmtoff) }
+    }
 }
 
 /// The time where the player is, in seconds since the console's clock began (2000-01-01): the

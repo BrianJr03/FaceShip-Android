@@ -102,14 +102,11 @@ pub fn drawing_now() -> String {
     let took = start().elapsed().saturating_sub(since).as_secs_f64();
     // The game's frames handed over and not yet taken: with the drawing thread waiting, they say
     // whether it waits for the game or the game for it.
-    #[cfg(windows)]
     let queued = match crate::window::waiting() {
         0 => String::new(),
         1 => ", with 1 of the game's frames in its queue".to_string(),
         n => format!(", with {n} of the game's frames in its queue"),
     };
-    #[cfg(not(windows))]
-    let queued = String::new();
     format!("the drawing thread has been {} for {took:.2} s{queued}", stage.words())
 }
 

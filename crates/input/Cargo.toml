@@ -8,6 +8,10 @@ description = "Host keyboard, mouse and gamepad, mapped through the player's bin
 [dependencies]
 sb4-settings = { path = "../settings" }
 
+[target.'cfg(not(windows))'.dependencies]
+# Linux: every gamepad is read through the system's SDL 3.
+sb4-sdl = { path = "../sdl" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

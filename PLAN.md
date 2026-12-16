@@ -2596,6 +2596,127 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
 laid out as Dolphin's Extract Entire Disc lays it out, `tmd.bin` and `ticket.bin` included: the
 game does not start without them.
 
+## Linux
+
+The game, the launcher and the builder kit build for x86-64 Linux (`x86_64-unknown-linux-gnu`),
+on Wayland or X11, with the same code as on Windows wherever the system does not matter. Where it
+does, the Windows code is kept as it was and Linux has a branch of its own:
+
+- **SDL 3, loaded at run time** (`crates/sdl`). The game's window, sound and gamepads, and the
+  launcher's sound and screens, go through the system's `libSDL3.so.0` (3.2 or newer). It is
+  opened with `dlopen` (one beside the program first), never linked, so nothing of SDL is needed
+  to build. SDL's video is started on the thread that draws the window (SDL takes that one as its
+  main thread). Its other parts (sound, gamepads) start from any thread, one at a time. Gamepad
+  events are left off for the window's event loop, and the gamepad thread updates the pads
+  itself.
+- **The window** (`crates/render/src/window.rs`). The pacing, the menus, VR and the frame logic
+  are shared. Windows' message loop and window procedure are in `window/win32.rs`, unchanged,
+  and SDL's event loop is in `window/sdl.rs`. The SDL window is made with `SDL_WINDOW_VULKAN`.
+  Its Wayland surface (`wl_display`, `wl_surface`) or X11 window (`Display`, `Window`) is handed
+  to the renderer, which makes the Vulkan surface itself (`VK_KHR_wayland_surface`,
+  `VK_KHR_xlib_surface`), as it does `VK_KHR_win32_surface` on Windows. Exclusive fullscreen
+  takes the screen's mode nearest the settings, borderless covers the screen, and a framed
+  window is sized in the screen's pixels. A minimised, hidden or covered window draws nothing
+  until it is seen again. Keys come as USB usages (`scancode::usb`), the same physical keys as
+  Windows' scan codes. The program's icon is `sb4-game.png` beside it, and the window's app id is
+  `sb4-game`. SDL catches SIGINT and SIGTERM as a request to close.
+- **Screens** (`crates/look/src/monitors.rs`): read through SDL, named as SDL names them (a
+  second screen of the same name gets " (2)"), with the modes in pixels. The launcher starts
+  SDL's video on its main thread before its own window, with SDL's signal handlers off.
+- **Sound** (`crates/audio/src/sdl.rs`): 32-bit float at the device's own rate, stereo or the
+  console's surround on four channels where the device has rear speakers (else folded into the
+  front, as on Windows). Both Wii Remote speakers are mixed in. On the default device it follows
+  the desktop's default, and opens the stream again where the new one has rear speakers and the
+  last did not (or the other way). A named device that is missing, or will not take the sound,
+  is played on the default until it comes back (or, as on Windows, for 30 s before it is tried
+  again). SDL's sound is started again later where the desktop's sound server was not up yet.
+  The launcher's own sound goes through SDL too (`sb4_sdl::Playback`), so its device list is the
+  game's. On Windows it is cpal on WASAPI, as before.
+- **Gamepads** (`crates/input/src/sdl.rs`): XInput is Windows', so on Linux every pad is read
+  through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
+  through gilrs (evdev), as on Windows.
+- **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
+  XeSS are Windows programs. `kit_program` gives none on Linux, so the rows are not shown, and a
+  settings file from Windows that names one is drawn without it, with a note saying why. Path
+  tracing uses the port's own denoiser. Reflex stays wherever the driver has
+  `VK_NV_low_latency2` (NVIDIA's). NVIDIA's Linux DLSS SDK was not fetched: that needs the user's
+  yes.
+- **HDR**: Vulkan's HDR10 colour space where the surface offers it (KDE Plasma 6 on Wayland, or
+  gamescope), with the brightness the settings and the calibration give. Linux does not say
+  whether a screen can show HDR, so the settings say that and leave HDR to the surface.
+- **VR**: the OpenXR runtime is found the Linux way, from `active_runtime.x86_64.json`, then
+  `active_runtime.json`, under `$XDG_CONFIG_HOME/openxr/1` and then each of `$XDG_CONFIG_DIRS`
+  (`/etc/xdg`). `XR_RUNTIME_JSON` still comes first. Time goes through
+  `XR_KHR_convert_timespec_time`. The launcher's Recenter writes a file the game looks for
+  (`$XDG_RUNTIME_DIR/sb4-recomp-vr-recenter`), where Windows uses a named event.
+- **Crash reports** (`crates/hw/src/crash.rs`): SIGSEGV, SIGBUS, SIGILL and SIGFPE are reported
+  with the faulting address and the thread's guest state. The handler then puts back the one
+  before it (Rust's, which tells a stack overflow) and lets the fault happen again. A fault on
+  another thread meanwhile waits for the first one's report, as on Windows. The same signal
+  sent by another program (`kill`) is not a fault: it goes on, unreported, to the handler
+  before. `abort()` is
+  reported too. The log's last lines are read from the file the error output goes to
+  (`/proc/self/fd/2`), as the launcher sets it up (`game.log`).
+- **Guest memory** (`crates/runtime/src/mem.rs`): the guest's 1 GiB of address space is
+  reserved as on Windows (`mmap` with no access, then the console's two memories made readable
+  and writable). An access outside them faults and is reported, as on Windows, instead of
+  reading zeros.
+- **Other**: the storage lock (`nand/.in-use`) uses `flock` (`File::try_lock`). Local time and
+  the save's clock come from the system's time zone (`localtime_r`). The performance overlay's
+  numbers come from `/proc`: processor time, memory, and the GPU's busy time where the kernel
+  driver counts its time (`drm-engine-*` in `fdinfo`: amdgpu, i915; not NVIDIA's driver, nor
+  Intel's xe, which counts cycles). The launcher finds a running game through `/proc/<pid>/exe`
+  (one moved aside or replaced by an update included). It cannot bring the game's window to the
+  front: Wayland lets no program do that.
+- **The builder kit**: `sb4.sh` builds `sb4` and runs it. `sb4 build` leaves out the kits and
+  SDL3.dll. It writes each program's icon as a PNG beside it (`--write-icon` and
+  `--write-game-icon` take a `.png`), says where the game's SDL 3 is, and puts
+  `sb4-launcher.desktop` (in the app menu) and `sb4-game.desktop` (hidden: it names the game's
+  window) in `$XDG_DATA_HOME/applications` unless given `--no-desktop`. README.md lists the
+  packages to install.
+
+**What was tried, and what was not.** This PC has no Linux with a graphics card. Everything was
+built and tested under WSL 1 (Ubuntu 24.04), which has no display, no GPU and no SDL 3. The
+launcher's gamepads (gilrs) need libudev's headers to build: libudev-dev was installed there with
+the user's yes (a link to the system's `libudev.so.1` stood in until then). The first test
+machine with a GPU is to be the user's Xbox Ally X20, over SSH. Done:
+
+- The workspace checks with no warnings for Linux, and so do its tests (`cargo check --workspace
+  --all-targets --target x86_64-unknown-linux-gnu`).
+- The game's own workspace, the 96 recompiled crates and the app, checks for Linux.
+- Every workspace test passes for Linux (973; 6 ignored), as on Windows (985; 7 ignored), with
+  the shader crate's.
+- `sb4 build --no-hd` runs from start to end, in a scratch copy of the checkout. It recompiles
+  the code and builds the launcher and the game in release. It writes both icons as PNGs from
+  the game's files, says SDL 3 is missing, and writes the two desktop entries (into a scratch
+  data folder).
+- The game built for Linux runs headless (`--headless --mute`, a fresh `nand` and settings of
+  its own). It boots, the DSP and the sound start, and it makes about 1100 frames in 20 s.
+- Every deliberate crash (`SB4_CRASH`: `panic`, `fault`, `overflow`, `guest-fault`) leaves a
+  report naming the thread. The guest's read outside its memory is told as that, so the
+  reserve works. A stack overflow's report is written on the signal stack, before Rust's own
+  message. A SIGSEGV sent with `kill` goes on unreported. (WSL 1 does not give the page fault's
+  error code, so there a write is reported as a read.)
+
+Not tried: opening the window (X11 or Wayland), drawing, sound, keyboard, mouse and pads, the
+launcher's window and its "Playing now", HDR, VR (no headset on Linux) and the HD texture pack
+builder (its crates were not fetched for Linux). Those need a Linux machine with a GPU and SDL 3.
+Known risks to look at there:
+
+- With FIFO (VSync on) on Wayland, a compositor that stops a hidden window's frame callbacks
+  without telling SDL (no `suspended` state) could hold the drawing thread at present until the
+  window shows again.
+- The launcher starts SDL's X11 connection before winit's. libX11 1.8 and newer make itself
+  thread-safe on its own, but an older one may not.
+- On X11 the launcher's first size is the screen's room divided by SDL's content scale (from
+  `Xft.dpi`), which is meant to be the scale winit takes too. That match has not been seen on a
+  scaled X11 desktop.
+- The launcher's screen list is read again only while its settings are open, as on Windows.
+- Two screens with the same name are told apart by SDL's order ("X", "X (2)"), which may not
+  hold from one run to the next.
+- A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
+  overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
+
 ## Phase 4: what exists (runtime core)
 
 `crates/hw` is the console behind the recompiled code. Run it with
@@ -3668,8 +3789,9 @@ headset, or where the runtime's GPU cannot drive the window, it is played on the
 usual.
 
 - **Runtime** (`crates/xr`): the runtime the system names as active (SteamVR, Meta's, Windows
-  Mixed Reality's), or the manifest in `XR_RUNTIME_JSON`, is loaded by `crates/xr/src/loader.rs`
-  itself, without the Khronos loader. The runtime makes the Vulkan device and paces the frames.
+  Mixed Reality's; on Linux Monado or SteamVR, from the XDG `openxr/1` folders, see *Linux*), or
+  the manifest in `XR_RUNTIME_JSON`, is loaded by `crates/xr/src/loader.rs` itself, without the
+  Khronos loader. The runtime makes the Vulkan device and paces the frames.
 - **The screen**: the game in its own 16:9 (native ultrawide is off in VR), 1 to 8 m wide, 0.6 to
   6 m away, flat or curved (Slight, Curved, Strong, Around you), recentred in front of where the
   player looks (both grips held a second, or the launcher's Recenter). Each eye's resolution is the

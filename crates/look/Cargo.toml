@@ -27,5 +27,9 @@ toml = "1"
 # The monitors and their display modes, for the Display page.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
+[target.'cfg(not(windows))'.dependencies]
+# The monitors and their display modes, read through SDL 3 on Linux.
+sb4-sdl = { path = "../sdl" }
+
 [dev-dependencies]
 sb4-formats = { path = "../formats", features = ["test-support"] }

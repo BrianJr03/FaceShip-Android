@@ -914,9 +914,13 @@ fn process_runs(id: u32) -> bool {
     }
 }
 
+/// Linux: its `/proc` entry is there, and it has not ended (a process that has ended but not
+/// been waited for is a zombie, `Z`, or dead, `X`).
 #[cfg(not(windows))]
-fn process_runs(_id: u32) -> bool {
-    false
+fn process_runs(id: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{id}/stat")) else { return false };
+    let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
+    !matches!(state, Some("Z" | "X") | None)
 }
 
 impl sb4_render::MenuHost for MenuHost {

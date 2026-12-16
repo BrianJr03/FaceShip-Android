@@ -1,8 +1,12 @@
 //! Audio output: one stream that mixes the game's looping music with its one-shot menu sounds.
 //! A new track fades in while the one before it fades out. Everything played comes from the
 //! game files; the launcher has no sound of its own.
+//!
+//! It plays where the game does, through the same system: WASAPI (through cpal) on Windows,
+//! SDL 3 on Linux, so the devices it lists are named as the game names them.
 
 use crate::assets::{Music, Sound};
+#[cfg(windows)]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -212,11 +216,22 @@ struct Devices {
     all: Vec<String>,
 }
 
+/// A stream playing on a device, and a device to open one on.
+#[cfg(windows)]
+type Output = cpal::Stream;
+#[cfg(windows)]
+type Device = cpal::Device;
+#[cfg(not(windows))]
+type Output = sb4_sdl::Playback;
+/// Linux: SDL's id for a device.
+#[cfg(not(windows))]
+type Device = u32;
+
 /// The launcher's audio output.
 pub struct Audio {
     shared: Arc<Shared>,
     /// Kept alive for as long as sound should play. `None` when no device could be opened.
-    stream: Option<cpal::Stream>,
+    stream: Option<Output>,
     voices: Option<Sender<Voice>>,
     device_rate: u32,
     /// The device name asked for; empty means the system default.
@@ -266,6 +281,7 @@ impl Audio {
     }
 
     /// Names of the output devices, in the order the system lists them.
+    #[cfg(windows)]
     pub fn output_devices() -> Vec<String> {
         let mut names = Vec::new();
         if let Ok(devices) = cpal::default_host().output_devices() {
@@ -278,6 +294,44 @@ impl Audio {
             }
         }
         names
+    }
+
+    #[cfg(not(windows))]
+    pub fn output_devices() -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (_, name) in sb4_sdl::playback_devices().unwrap_or_default() {
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// The device called `name`, if it is there.
+    #[cfg(windows)]
+    fn device_named(name: &str) -> Option<Device> {
+        cpal::default_host().output_devices().ok()?.find(|d| d.name().is_ok_and(|n| n == name))
+    }
+
+    #[cfg(not(windows))]
+    fn device_named(name: &str) -> Option<Device> {
+        sb4_sdl::playback_devices().ok()?.into_iter().find(|(_, there)| there == name).map(|(id, _)| id)
+    }
+
+    /// The system's default device, and its name.
+    #[cfg(windows)]
+    fn default_device() -> Option<(Device, Option<String>)> {
+        cpal::default_host().default_output_device().map(|d| {
+            let name = d.name().ok();
+            (d, name)
+        })
+    }
+
+    /// (SDL plays on the default device as it changes.)
+    #[cfg(not(windows))]
+    fn default_device() -> Option<(Device, Option<String>)> {
+        let name = sb4_sdl::playback_devices().ok().map(|_| sb4_sdl::device_name(sb4_sdl::DEFAULT_PLAYBACK));
+        name.map(|name| (sb4_sdl::DEFAULT_PLAYBACK, Some(name).filter(|n| !n.is_empty())))
     }
 
     pub fn requested_device(&self) -> &str {
@@ -319,7 +373,9 @@ impl Audio {
     /// Moves the sound when it belongs on another device than it plays on: the one asked for is
     /// back, or another was made the system's default.
     fn follow(&mut self, now: f64) {
-        if !self.requested.is_empty() && self.playing == self.requested {
+        // (SDL says nothing when the device a stream plays on goes, so on Linux the devices are
+        // always looked at.)
+        if cfg!(windows) && !self.requested.is_empty() && self.playing == self.requested {
             return;
         }
         let Some(look) = &self.look else {
@@ -327,7 +383,7 @@ impl Audio {
                 self.looked = now;
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
-                    let default = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+                    let default = Audio::default_device().and_then(|(_, name)| name);
                     let _ = tx.send(Devices { default, all: Audio::output_devices() });
                 });
                 self.look = Some(rx);
@@ -337,6 +393,14 @@ impl Audio {
         match look.try_recv() {
             Ok(devices) => {
                 self.look = None;
+                // On the default device, SDL moves the sound with the system's default itself.
+                #[cfg(not(windows))]
+                if let Some(name) = self.stream.as_ref().map(sb4_sdl::Playback::device_name).filter(|n| !n.is_empty() && *n != self.playing) {
+                    if self.status == format!("Playing on {}", self.playing) {
+                        self.status = format!("Playing on {name}");
+                    }
+                    self.playing = name;
+                }
                 let there = !self.requested.is_empty() && devices.all.contains(&self.requested);
                 // Taken out and put back, one that refused is asked again.
                 self.refused &= there;
@@ -365,14 +429,7 @@ impl Audio {
     fn open(&mut self) {
         self.stream = None;
         self.voices = None;
-        let host = cpal::default_host();
-        let named = if self.requested.is_empty() {
-            None
-        } else {
-            host.output_devices().ok().and_then(|mut devices| {
-                devices.find(|d| d.name().is_ok_and(|n| n == self.requested))
-            })
-        };
+        let named = if self.requested.is_empty() { None } else { Audio::device_named(&self.requested) };
         if let Some(device) = named {
             match self.open_on(device) {
                 Ok(name) => {
@@ -385,7 +442,7 @@ impl Audio {
                 }
             }
         }
-        let Some(device) = host.default_output_device() else {
+        let Some((device, _)) = Audio::default_device() else {
             self.status = "No audio output device found".into();
             return;
         };
@@ -398,7 +455,25 @@ impl Audio {
     }
 
     /// Plays on `device` from now on; its name, or why it cannot be.
-    fn open_on(&mut self, device: cpal::Device) -> Result<String, String> {
+    #[cfg(not(windows))]
+    fn open_on(&mut self, device: Device) -> Result<String, String> {
+        self.gone = Arc::default();
+        let (rate, _) = sb4_sdl::Playback::format(device)?;
+        let (tx, rx) = channel::<Voice>();
+        let mut mixer = Mixer::new(self.shared.clone(), rx, rate);
+        // Stereo: SDL places it on the device's own speakers.
+        let stream = sb4_sdl::Playback::open(device, rate, 2, Box::new(move |out| mixer.fill(out, 2)))?;
+        let name = Some(stream.device_name()).filter(|n| !n.is_empty()).unwrap_or_else(|| sb4_sdl::device_name(device));
+        self.stream = Some(stream);
+        self.voices = Some(tx);
+        self.device_rate = rate;
+        self.playing = name.clone();
+        Ok(name)
+    }
+
+    /// Plays on `device` from now on; its name, or why it cannot be.
+    #[cfg(windows)]
+    fn open_on(&mut self, device: Device) -> Result<String, String> {
         self.gone = Arc::default();
         let name = device.name().unwrap_or_else(|_| "Unknown device".into());
         let config = match device.default_output_config() {

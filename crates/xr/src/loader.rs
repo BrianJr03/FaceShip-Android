@@ -3,7 +3,10 @@
 //! manifest names its library, and the library hands over its `xrGetInstanceProcAddr`.
 //!
 //! Which runtime: the manifest in `XR_RUNTIME_JSON` if that is set, otherwise the one the
-//! registry names as active (`HKLM\SOFTWARE\Khronos\OpenXR\1`, `ActiveRuntime`).
+//! system names as active: on Windows the registry's (`HKLM\SOFTWARE\Khronos\OpenXR\1`,
+//! `ActiveRuntime`), on Linux the first `openxr/1/active_runtime.json` in the configuration
+//! folders, as the Khronos loader looks for it (`XDG_CONFIG_HOME`, then `XDG_CONFIG_DIRS`, then
+//! `/etc`; a file for this machine's architecture, `active_runtime.x86_64.json`, first in each).
 
 use openxr::sys;
 use std::path::{Path, PathBuf};
@@ -14,9 +17,14 @@ pub(crate) struct Runtime {
     /// The name its manifest gives, or the manifest's file name.
     pub name: String,
     /// Kept loaded while anything of the runtime's is in use; never let go before then.
-    #[cfg(windows)]
-    _library: windows_sys::Win32::Foundation::HMODULE,
+    _library: Library,
 }
+
+#[cfg(windows)]
+type Library = windows_sys::Win32::Foundation::HMODULE;
+/// Never unloaded, as on Windows: a runtime's own threads may outlive the session.
+#[cfg(not(windows))]
+type Library = std::mem::ManuallyDrop<libloading::Library>;
 
 // The library handle is only kept, never used from two threads at once.
 unsafe impl Send for Runtime {}
@@ -107,7 +115,26 @@ fn active_runtime() -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 fn active_runtime() -> Option<PathBuf> {
-    None
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let home = var("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".config")));
+    let dirs = var("XDG_CONFIG_DIRS").map_or_else(|| vec![PathBuf::from("/etc/xdg")], |dirs| std::env::split_paths(&dirs).collect());
+    runtime_manifests(home, dirs).into_iter().find(|path| path.is_file())
+}
+
+/// Where the Khronos loader looks for the active runtime's manifest on Linux, in its order:
+/// the user's configuration folder, the system's ones, then `/etc`; in each, the file for this
+/// machine's architecture before the plain one.
+#[cfg(any(not(windows), test))]
+fn runtime_manifests(home: Option<PathBuf>, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    home.into_iter()
+        .chain(dirs)
+        .chain(Some(PathBuf::from("/etc")))
+        .flat_map(|dir| {
+            let dir = dir.join("openxr").join("1");
+            [dir.join(format!("active_runtime.{arch}.json")), dir.join("active_runtime.json")]
+        })
+        .collect()
 }
 
 #[cfg(windows)]
@@ -129,15 +156,38 @@ fn open(library: &Path, name: String) -> Result<Runtime, String> {
     if module.is_null() {
         return Err(format!("load the VR runtime {name} ({}): error {}", library.display(), std::io::Error::last_os_error()));
     }
-    let fail = |message: String| {
-        unsafe { FreeLibrary(module) };
-        Err(message)
+    let found = unsafe { GetProcAddress(module, c"xrNegotiateLoaderRuntimeInterface".as_ptr().cast()) };
+    let negotiated = match found {
+        Some(negotiate) => negotiate_with(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Negotiate>(negotiate) }, &name),
+        None => Err(format!("the VR runtime {name} ({}) is not an OpenXR runtime", library.display())),
     };
-    let Some(negotiate) = (unsafe { GetProcAddress(module, c"xrNegotiateLoaderRuntimeInterface".as_ptr().cast()) }) else {
-        return fail(format!("the VR runtime {name} ({}) is not an OpenXR runtime", library.display()));
-    };
-    type Negotiate = unsafe extern "system" fn(*const sys::NegotiateLoaderInfo, *mut sys::NegotiateRuntimeRequest) -> sys::Result;
-    let negotiate: Negotiate = unsafe { std::mem::transmute(negotiate) };
+    match negotiated {
+        Ok(get_instance_proc_addr) => Ok(Runtime { get_instance_proc_addr, name, _library: module }),
+        Err(e) => {
+            unsafe { FreeLibrary(module) };
+            Err(e)
+        }
+    }
+}
+
+/// [`open`] on Linux: the library through the system's loader (`dlopen`), which finds a bare
+/// name on the library path and what a full path's library needs through its own run path.
+#[cfg(not(windows))]
+fn open(library: &Path, name: String) -> Result<Runtime, String> {
+    let module = unsafe { libloading::Library::new(library) }.map_err(|e| format!("load the VR runtime {name} ({}): {e}", library.display()))?;
+    let negotiate = unsafe { module.get::<Negotiate>(b"xrNegotiateLoaderRuntimeInterface\0") }
+        .map(|f| *f)
+        .map_err(|_| format!("the VR runtime {name} ({}) is not an OpenXR runtime", library.display()))?;
+    let get_instance_proc_addr = negotiate_with(negotiate, &name)?;
+    Ok(Runtime { get_instance_proc_addr, name, _library: std::mem::ManuallyDrop::new(module) })
+}
+
+/// `xrNegotiateLoaderRuntimeInterface`.
+type Negotiate = unsafe extern "system" fn(*const sys::NegotiateLoaderInfo, *mut sys::NegotiateRuntimeRequest) -> sys::Result;
+
+/// Agrees with the runtime `name` on the loader interface through its `negotiate`, and returns
+/// its `xrGetInstanceProcAddr`.
+fn negotiate_with(negotiate: Negotiate, name: &str) -> Result<sys::pfn::GetInstanceProcAddr, String> {
     let info = sys::NegotiateLoaderInfo {
         struct_type: sys::LoaderInterfaceStructs::LOADER_INFO,
         struct_version: sys::LOADER_INFO_STRUCT_VERSION as u32,
@@ -157,19 +207,12 @@ fn open(library: &Path, name: String) -> Result<Runtime, String> {
     };
     let result = unsafe { negotiate(&info, &mut request) };
     if result.into_raw() < 0 {
-        return fail(format!("the VR runtime {name} would not start: {result:?}"));
+        return Err(format!("the VR runtime {name} would not start: {result:?}"));
     }
     match request.get_instance_proc_addr {
-        Some(get_instance_proc_addr) if request.runtime_interface_version == 1 && request.runtime_api_version.major() == 1 => {
-            Ok(Runtime { get_instance_proc_addr, name, _library: module })
-        }
-        _ => fail(format!("the VR runtime {name} speaks a version of OpenXR this game does not")),
+        Some(get_instance_proc_addr) if request.runtime_interface_version == 1 && request.runtime_api_version.major() == 1 => Ok(get_instance_proc_addr),
+        _ => Err(format!("the VR runtime {name} speaks a version of OpenXR this game does not")),
     }
-}
-
-#[cfg(not(windows))]
-fn open(_library: &Path, _name: String) -> Result<Runtime, String> {
-    Err("VR is for Windows only".into())
 }
 
 #[cfg(test)]
@@ -193,11 +236,31 @@ mod tests {
         assert_eq!(json_string(r#"{"a": "name", "name": "B\u00e9"}"#, "name").as_deref(), Some("Bé"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn finds_the_library_beside_its_manifest() {
         let manifest = Path::new("C:\\Steam\\SteamVR\\steamxr_win64.json");
         assert_eq!(library_location(manifest, "bin\\vrclient_x64.dll"), Path::new("C:\\Steam\\SteamVR\\bin\\vrclient_x64.dll"));
         assert_eq!(library_location(manifest, "runtime.dll"), Path::new("runtime.dll"));
         assert_eq!(library_location(manifest, "D:\\xr\\runtime.dll"), Path::new("D:\\xr\\runtime.dll"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_the_library_beside_its_manifest() {
+        let manifest = Path::new("/home/al/.steam/steamvr/steamxr_linux64.json");
+        assert_eq!(library_location(manifest, "bin/linux64/vrclient.so"), Path::new("/home/al/.steam/steamvr/bin/linux64/vrclient.so"));
+        assert_eq!(library_location(manifest, "libruntime.so"), Path::new("libruntime.so"));
+        assert_eq!(library_location(manifest, "/opt/xr/libruntime.so"), Path::new("/opt/xr/libruntime.so"));
+    }
+
+    #[test]
+    fn the_active_runtime_is_looked_for_as_the_khronos_loader_does() {
+        let found = runtime_manifests(Some(PathBuf::from("/home/al/.config")), vec![PathBuf::from("/etc/xdg"), PathBuf::from("/usr/etc/xdg")]);
+        let at = |dir: &str| [format!("{dir}/openxr/1/active_runtime.x86_64.json"), format!("{dir}/openxr/1/active_runtime.json")];
+        let wanted: Vec<PathBuf> = ["/home/al/.config", "/etc/xdg", "/usr/etc/xdg", "/etc"].iter().flat_map(|dir| at(dir)).map(PathBuf::from).collect();
+        if cfg!(target_arch = "x86_64") {
+            assert_eq!(found, wanted);
+        }
     }
 }

@@ -11,6 +11,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod desktop;
 mod sdl;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
@@ -36,13 +37,17 @@ USAGE:
                                                   List instructions whose disassembly contains <text>
   sb4 recompile <main.dol | extracted-dir> [--out <dir>] [--parts <n>] [--config <file>]
                                                   Generate Rust for every function (default out: game/code)
-  sb4 build [extracted-dir] [--model <name>] [--no-hd] [--no-kits]
+  sb4 build [extracted-dir] [--model <name>] [--no-hd] [--no-kits] [--no-desktop]
                                                   Build everything, from the checkout: recompile the
                                                   game, make the HD texture pack, fetch the upscaler
-                                                  kits the game uses (hd/kits, checked against their
-                                                  pins), build the launcher and the game, each with
-                                                  its icon from the game's files (default folder:
-                                                  extracted), and put SDL's SDL3.dll beside the game
+                                                  kits the game uses (Windows: hd/kits, checked
+                                                  against their pins), build the launcher and the
+                                                  game, each with its icon from the game's files
+                                                  (default folder: extracted), and put SDL's SDL3.dll
+                                                  beside the game (Windows). On Linux the icons are
+                                                  PNG files beside the programs, the game uses the
+                                                  system's SDL 3, and the launcher is put in the
+                                                  desktop's app menu (not with --no-desktop)
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
@@ -62,7 +67,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["no-hd", "no-kits"];
+const SWITCHES: &[&str] = &["no-hd", "no-kits", "no-desktop"];
 
 fn parse_args(raw: &[String]) -> AnyResult<Args> {
     let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
@@ -140,6 +145,7 @@ fn run(raw: &[String]) -> AnyResult<()> {
         "build" | "hd-pack" => {
             let no_hd = args.flags.contains_key("no-hd");
             let no_kits = args.flags.contains_key("no-kits");
+            let no_desktop = args.flags.contains_key("no-desktop");
             let root = checkout_root()?;
             let game = root.join(args.positional.first().map(String::as_str).unwrap_or("extracted"));
             let model = args.flags.get("model").map(String::as_str);
@@ -147,12 +153,12 @@ fn run(raw: &[String]) -> AnyResult<()> {
             if command == "hd-pack" {
                 hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
             } else {
-                build(&root, &game, model, no_hd, no_kits)
+                build(&root, &game, model, no_hd, no_kits, no_desktop)
             }
         }
         "sdl" => {
             if !cfg!(windows) {
-                return Err("SDL3.dll is for the Windows game; elsewhere the game reads gamepads without it".into());
+                return Err("SDL3.dll is for the Windows game; on Linux the game uses the system's SDL 3 (libSDL3.so.0): install it with your system's packages".into());
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
@@ -258,9 +264,11 @@ fn hd_note(error: &dyn Error) -> String {
 }
 
 /// `sb4 build`: everything, in order, from the player's extracted game files.
-fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bool) -> AnyResult<()> {
+fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bool, no_desktop: bool) -> AnyResult<()> {
     let started = std::time::Instant::now();
-    let steps = 4 + usize::from(!no_hd) + usize::from(!no_kits) + usize::from(cfg!(windows));
+    // The upscaler kits are Windows programs: on Linux the game is built without them.
+    let kits = !no_kits && cfg!(windows);
+    let steps = 5 + usize::from(!no_hd) + usize::from(kits);
     let mut step = 0;
     let mut heading = |what: &str| {
         step += 1;
@@ -283,7 +291,7 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
 
     // The upscaler kits are their makers' programs, fetched here and never kept in the
     // repository; each is optional, so the game is built without one that cannot be fetched.
-    if !no_kits {
+    if kits {
         heading("Upscaler kits (hd/kits)");
         let manifest = root.join("tools").join("hd-pack").join("Cargo.toml");
         let kits = root.join("hd").join("kits");
@@ -301,8 +309,20 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
 
     // Each program's icon is a picture from the player's game files (its HD copy when the pack
     // is built): the ship for the launcher, the save file's icon for the game. A program whose
-    // icon cannot be written is built all the same.
-    heading("The programs' icons (launcher/icon.ico, game/app/icon.ico)");
+    // icon cannot be written is built all the same. On Windows each goes into its program file;
+    // on Linux it is a picture beside the program, which the game's window and the desktop's
+    // entries show.
+    let release = root.join("target").join("release");
+    let game_release = root.join("game").join("target").join("release");
+    let (game_icon, launcher_icon) = match cfg!(windows) {
+        true => (root.join("game").join("app").join("icon.ico"), root.join("launcher").join("icon.ico")),
+        false => (game_release.join("sb4-game.png"), release.join("sb4-launcher.png")),
+    };
+    heading(&format!(
+        "The programs' icons ({}, {})",
+        game_icon.strip_prefix(root).unwrap_or(&game_icon).display(),
+        launcher_icon.strip_prefix(root).unwrap_or(&launcher_icon).display()
+    ));
     let write_icon = |flag: &'static str, icon: &Path, program: &str| -> bool {
         let args = [os("run"), os("--release"), os("--quiet"), os("-p"), os("sb4-launcher"), os("--"), os(flag), game.as_os_str(), icon.as_os_str()];
         match run_step("writing the icon", root, "cargo", &args) {
@@ -316,8 +336,8 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
     };
     // The game's first: once the launcher's own icon is there, Cargo builds the launcher again
     // before running it.
-    write_icon("--write-game-icon", &root.join("game").join("app").join("icon.ico"), "the game");
-    if write_icon("--write-icon", &root.join("launcher").join("icon.ico"), "the launcher") {
+    write_icon("--write-game-icon", &game_icon, "the game");
+    if write_icon("--write-icon", &launcher_icon, "the launcher") && cfg!(windows) {
         // Building again puts the icon in the launcher's program file. The launcher is built
         // already: if this fails (a launcher left open cannot be written over), the game is
         // still built, and the launcher keeps the program file it has.
@@ -342,6 +362,9 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
             };
             println!("note: {e}; {kept}");
         }
+    } else {
+        heading("SDL 3 and the desktop's app menu");
+        linux_desktop(&release, &game_release, &launcher_icon, &game_icon, no_desktop);
     }
 
     println!("\nBuilt in {:.0} s. Start the launcher: target/release/sb4-launcher", started.elapsed().as_secs_f64());
@@ -349,6 +372,43 @@ fn build(root: &Path, game: &Path, model: Option<&str>, no_hd: bool, no_kits: bo
         println!("The HD texture pack is not finished: {HD_NOT_MADE}");
     }
     Ok(())
+}
+
+/// Linux: says where the game's SDL 3 is (or what to install), and puts the programs' entries
+/// in the desktop's app menu.
+fn linux_desktop(release: &Path, game_release: &Path, launcher_icon: &Path, game_icon: &Path, no_desktop: bool) {
+    match desktop::sdl3(game_release) {
+        Some(found) => println!("The game's SDL 3: {}", found.display()),
+        None => println!(
+            "note: SDL 3 (libSDL3.so.0, 3.2 or newer) was not found. The game needs it for its window, sound \
+             and gamepads: install your system's SDL 3 (libsdl3-0 on Debian and Ubuntu, SDL3 on Fedora, \
+             sdl3 on Arch), or put a libSDL3.so.0 you built beside the game"
+        ),
+    }
+    if no_desktop {
+        return;
+    }
+    let (launcher, game) = (release.join("sb4-launcher"), game_release.join("sb4-game"));
+    let entries = [
+        desktop::Entry {
+            id: "sb4-launcher",
+            name: "Starship Launcher",
+            comment: "Settings, game files and Play",
+            program: &launcher,
+            icon: launcher_icon,
+            listed: true,
+        },
+        desktop::Entry { id: "sb4-game", name: "Starship", comment: "The game, started from the launcher", program: &game, icon: game_icon, listed: false },
+    ];
+    match desktop::install(&entries) {
+        Ok(files) => {
+            for file in files {
+                println!("wrote {}", file.display());
+            }
+            println!("The launcher is in your desktop's app menu as Starship Launcher.");
+        }
+        Err(e) => println!("note: {e}; start the launcher from target/release/sb4-launcher"),
+    }
 }
 
 /// Where the game's program is built: `SDL3.dll` goes beside it in each (the debug folder only

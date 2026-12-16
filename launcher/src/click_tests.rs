@@ -659,6 +659,22 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.audio.master_volume, 0.3);
 }
 
+/// Linux: the kits are Windows programs, so none is offered, fetched or not.
+#[cfg(not(windows))]
+#[test]
+fn no_upscaler_is_offered_on_linux() {
+    let mut h = Harness::new("upscaler-linux");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("fsr")).unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    h.state.kits = Some(kits);
+    h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
+    assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no Ray Reconstruction");
+}
+
+#[cfg(windows)]
 #[test]
 fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() {
     let mut h = Harness::new("upscaler");
@@ -688,6 +704,7 @@ fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() 
 
 /// DLSS is offered where its kit was fetched and there is an NVIDIA card; NVIDIA is credited
 /// wherever its kit is.
+#[cfg(windows)]
 #[test]
 fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     let mut h = Harness::new("dlss");
@@ -731,6 +748,9 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(!h.state.settings.graphics.path_tracing);
     // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS).
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no DLSS, no Ray Reconstruction");
+    if !cfg!(windows) {
+        return;
+    }
     let kits = h.game.join("kits");
     std::fs::create_dir_all(kits.join("dlss")).unwrap();
     std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();

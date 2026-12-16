@@ -26,6 +26,10 @@ png = "0.17"
 sb4-formats = { path = "../formats", features = ["test-support"] }
 sb4-look = { path = "../look", features = ["test-support"] }
 
+[target.'cfg(not(windows))'.dependencies]
+# The Linux window, keyboard and mouse.
+sb4-sdl = { path = "../sdl" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

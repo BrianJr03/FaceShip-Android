@@ -19,3 +19,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Performance",
     "Win32_System_Registry",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+# The runtime's library, opened through the system's loader.
+libloading = "0.8"

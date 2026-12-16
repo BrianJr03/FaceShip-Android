@@ -1,7 +1,8 @@
 //! The game's window and its Vulkan renderer.
 //!
 //! The guest thread hands finished frames to a [`FrameSink`]; the window's message loop, on the
-//! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback.
+//! process's main thread, draws them. Vulkan is the only graphics API: there is no fallback. The
+//! window is Win32 on Windows and SDL 3 on Linux (X11 and Wayland).
 
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
@@ -30,11 +31,9 @@ mod stats;
 mod titlebar;
 pub mod kits;
 pub mod upscale;
-#[cfg(windows)]
 mod vr;
 mod watch;
 pub use watch::drawing_now;
-#[cfg(windows)]
 mod window;
 
 pub use renderer::{Dump, PathTracing, Settings};
@@ -154,54 +153,27 @@ const GATE_AT: usize = 1;
 /// The renderer is not kept waiting for it: the game makes its next frame (3.5 ms there) while
 /// the one taken is drawn. In a headset the game's frames are taken once a frame of the
 /// headset's, up to 14 ms after they come at 72 Hz: two may wait there, or the game would slow.
-#[cfg(windows)]
 pub fn frames_full() -> bool {
     window::waiting() >= if window::in_headset() { QUEUE } else { gate_at() }
 }
 
 /// [`GATE_AT`], or 1 or 2 as `SB4_FIELD_GATE` says (development aid, to compare; any other
 /// number is the default).
-#[cfg(windows)]
 fn gate_at() -> usize {
     static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *AT.get_or_init(|| {
         std::env::var("SB4_FIELD_GATE").ok().and_then(|v| v.trim().parse().ok()).filter(|n| (1..=QUEUE).contains(n)).unwrap_or(GATE_AT)
     })
 }
-#[cfg(not(windows))]
-pub fn frames_full() -> bool {
-    false
-}
-
 /// The game's own picture shape, which it keeps in a VR headset.
 pub const NATIVE_ASPECT: f64 = 16.0 / 9.0;
 
-#[cfg(windows)]
 pub use window::{Display, exit};
 
 /// Opens the window, starts Vulkan on it, and returns it with the sink the game's frames go
 /// into. Call on the thread that will run [`Display::run`].
-#[cfg(windows)]
 pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     window::create(options)
-}
-
-#[cfg(not(windows))]
-pub struct Display;
-
-#[cfg(not(windows))]
-impl Display {
-    pub fn run(self) -> ! {
-        unreachable!()
-    }
-
-    pub fn aspect(&self) -> f64 {
-        unreachable!()
-    }
-
-    pub fn refresh_rate(&self) -> Option<u32> {
-        unreachable!()
-    }
 }
 
 /// What the program does with the message when the renderer ends it over an error, before it
@@ -214,20 +186,9 @@ pub fn on_failure(hook: fn(&str)) {
 }
 
 /// The renderer is ending the program over `message`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn failing(message: &str) {
     if let Some(hook) = ON_FAILURE.get() {
         hook(message);
     }
 }
 
-/// Ends the process with `code`.
-#[cfg(not(windows))]
-pub fn exit(code: i32) -> ! {
-    std::process::exit(code)
-}
-
-#[cfg(not(windows))]
-pub fn create(_options: Options) -> Result<(Display, FrameSink), String> {
-    Err("this build has a window and Vulkan renderer for Windows only; run with --headless".into())
-}

@@ -3077,6 +3077,7 @@ name = "sb4-audio"
 version = "0.1.0"
 dependencies = [
  "sb4-runtime",
+ "sb4-sdl",
 ]
 
 [[package]]
@@ -3123,6 +3124,7 @@ dependencies = [
 name = "sb4-hw"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "sb4-audio",
  "sb4-disc",
  "sb4-gx",
@@ -3137,6 +3139,7 @@ name = "sb4-input"
 version = "0.1.0"
 dependencies = [
  "gilrs",
+ "sb4-sdl",
  "sb4-settings",
  "windows-sys 0.61.2",
 ]
@@ -3163,6 +3166,7 @@ dependencies = [
  "sb4-hd",
  "sb4-input",
  "sb4-look",
+ "sb4-sdl",
  "sb4-settings",
  "serde",
  "toml",
@@ -3179,6 +3183,7 @@ dependencies = [
  "sb4-disc",
  "sb4-formats",
  "sb4-hd",
+ "sb4-sdl",
  "sb4-settings",
  "serde",
  "toml",
@@ -3221,6 +3226,7 @@ dependencies = [
  "sb4-look",
  "sb4-perf",
  "sb4-runtime",
+ "sb4-sdl",
  "sb4-settings",
  "sb4-xr",
  "windows-sys 0.61.2",
@@ -3229,6 +3235,13 @@ dependencies = [
 [[package]]
 name = "sb4-runtime"
 version = "0.1.0"
+
+[[package]]
+name = "sb4-sdl"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+]
 
 [[package]]
 name = "sb4-settings"
@@ -3250,6 +3263,7 @@ name = "sb4-xr"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "libloading",
  "openxr",
  "sb4-input",
  "sb4-settings",

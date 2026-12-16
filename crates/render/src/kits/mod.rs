@@ -13,8 +13,12 @@ use std::path::{Path, PathBuf};
 
 use sb4_settings::Upscaler;
 
-/// A kit's program under `kits`, if the kit was fetched whole and has it.
+/// A kit's program under `kits`, if the kit was fetched whole and has it. The kits are Windows
+/// programs: on Linux none is offered (`sb4 build` fetches none there).
 fn kit_program(kits: &Path, upscaler: Upscaler, program: &str) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
     let id = upscaler.kit()?;
     let path = kits.join(id).join(program);
     (sb4_hd::kit_fetched(kits, id) && path.is_file()).then_some(path)
@@ -76,6 +80,7 @@ pub fn offered(kits: Option<&Path>) -> Vec<Upscaler> {
 pub(crate) struct Library {
     /// The module's handle (an `HMODULE`), as a number so that the renderer can move between
     /// threads.
+    #[cfg_attr(not(windows), allow(dead_code))]
     handle: usize,
     pub path: PathBuf,
 }
@@ -146,6 +151,21 @@ pub(crate) fn wide_text(text: *const u16) -> String {
 mod tests {
     use super::*;
 
+    /// (Linux: the kits are Windows programs, so none is offered there; see `kit_program`.)
+    #[cfg(not(windows))]
+    #[test]
+    fn no_kit_is_offered_on_linux() {
+        let kits = std::env::temp_dir().join(format!("sb4-render-kits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&kits);
+        std::fs::create_dir_all(kits.join("fsr")).unwrap();
+        std::fs::write(kits.join("fsr").join(ffx::LOADER), b"").unwrap();
+        std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
+        assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
+        let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_kit_is_offered_only_when_fetched_whole() {
         let kits = std::env::temp_dir().join(format!("sb4-render-kits-{}", std::process::id()));

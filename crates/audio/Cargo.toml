@@ -3,7 +3,11 @@ name = "sb4-audio"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "The game's audio program run at a high level (voice decoding, resampling and mixing), and sound output to the host through WASAPI"
+description = "The game's audio program run at a high level (voice decoding, resampling and mixing), and sound output to the host through WASAPI (SDL 3 on Linux)"
 
 [dependencies]
 sb4-runtime = { path = "../runtime" }
+
+[target.'cfg(not(windows))'.dependencies]
+# Linux: sound output through the system's SDL 3.
+sb4-sdl = { path = "../sdl" }

@@ -1,11 +1,13 @@
 //! Gamepads through SDL 3, for what XInput and the plain gamepad list cannot give: a
-//! PlayStation or Switch pad's motion sensors and touchpad, and their rumble.
+//! PlayStation or Switch pad's motion sensors and touchpad, and their rumble. On Linux every
+//! gamepad is read here.
 //!
-//! SDL is not linked: `SDL3.dll` is loaded when the program starts reading gamepads, if one
-//! lies beside the program, and its functions are called through the declarations below (SDL
-//! 3.2's, from its own headers; `bool` is C's, one byte). Without the file, or with one that
-//! is too old or lacks a function, there is no SDL and the gamepads XInput does not serve are
-//! read as before (`other.rs`).
+//! SDL is not linked: on Windows `SDL3.dll` is loaded when the program starts reading
+//! gamepads, if one lies beside the program, and its functions are called through the
+//! declarations below (SDL 3.2's, from its own headers; `bool` is C's, one byte). Without the
+//! file, or with one that is too old or lacks a function, there is no SDL and the gamepads
+//! XInput does not serve are read as before (`other.rs`). On Linux the system's SDL 3 is
+//! loaded (see `sb4_sdl`), and without it no gamepad is read.
 //!
 //! SDL runs on a thread of its own, which reads the gamepads every few milliseconds: SDL
 //! watches for gamepads coming and going through a window of that thread, which only that
@@ -14,7 +16,7 @@
 //! game's reads, and the thread keeps the motors' orders fresh.
 //!
 //! XInput's own gamepads stay XInput's (`xinput.rs`): SDL lists them too, as Xbox pads, and
-//! those are left out here so that none is read twice.
+//! those are left out here so that none is read twice (on Windows: Linux has no XInput).
 
 use std::io::Write as _;
 use crate::{Connected, Motion, Pad};
@@ -22,6 +24,7 @@ use sb4_settings::{PadAxis, PadButton, PadKind};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetProcAddress, LoadLibraryW};
 
 /// SDL's `SDL_Gamepad`, only ever held by pointer.
@@ -38,8 +41,10 @@ struct Guid {
 }
 
 /// `SDL_INIT_GAMEPAD` (which brings the joysticks and the events with it).
+#[cfg(windows)]
 const INIT_GAMEPAD: u32 = 0x0000_2000;
 /// The oldest SDL whose functions are declared here: 3.2.0, as `SDL_GetVersion` packs it.
+#[cfg(windows)]
 const OLDEST: c_int = 3_002_000;
 
 /// `SDL_GamepadType`.
@@ -100,6 +105,7 @@ struct Api {
     /// As `SDL_GetVersion` packs it.
     version: c_int,
     set_hint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
+    #[cfg(windows)]
     init: unsafe extern "C" fn(u32) -> bool,
     get_error: unsafe extern "C" fn() -> *const c_char,
     free: unsafe extern "C" fn(*mut c_void),
@@ -125,6 +131,7 @@ struct Api {
 }
 
 /// The file `name` beside the running program, as a wide string for the system.
+#[cfg(windows)]
 fn beside_the_program(name: &str) -> Option<Vec<u16>> {
     let mut path = [0u16; 1024];
     let length = unsafe { GetModuleFileNameW(std::ptr::null_mut(), path.as_mut_ptr(), path.len() as u32) } as usize;
@@ -137,6 +144,7 @@ impl Api {
     /// the search path could be anybody's) and looks up every function.
     // Each function's type is its field's.
     #[allow(clippy::missing_transmute_annotations)]
+    #[cfg(windows)]
     fn load() -> Result<Api, String> {
         let path = beside_the_program("SDL3.dll").ok_or("the program's own folder is unknown")?;
         let module = unsafe { LoadLibraryW(path.as_ptr()) };
@@ -184,6 +192,44 @@ impl Api {
         })
     }
 
+    /// Looks up every function in the system's SDL 3 (see `sb4_sdl`).
+    #[cfg(not(windows))]
+    fn load() -> Result<Api, String> {
+        // Each is a plain function pointer of the type its field declares.
+        macro_rules! function {
+            ($name:literal) => {
+                unsafe { sb4_sdl::function(concat!($name, "\0").as_bytes())? }
+            };
+        }
+        let version = sb4_sdl::version()?;
+        Ok(Api {
+            version,
+            set_hint: function!("SDL_SetHint"),
+            get_error: function!("SDL_GetError"),
+            free: function!("SDL_free"),
+            set_gamepad_events_enabled: function!("SDL_SetGamepadEventsEnabled"),
+            set_joystick_events_enabled: function!("SDL_SetJoystickEventsEnabled"),
+            update_gamepads: function!("SDL_UpdateGamepads"),
+            get_gamepads: function!("SDL_GetGamepads"),
+            get_gamepad_guid_for_id: function!("SDL_GetGamepadGUIDForID"),
+            open_gamepad: function!("SDL_OpenGamepad"),
+            close_gamepad: function!("SDL_CloseGamepad"),
+            gamepad_connected: function!("SDL_GamepadConnected"),
+            get_gamepad_name: function!("SDL_GetGamepadName"),
+            get_gamepad_vendor: function!("SDL_GetGamepadVendor"),
+            get_gamepad_type: function!("SDL_GetGamepadType"),
+            get_gamepad_button: function!("SDL_GetGamepadButton"),
+            get_gamepad_axis: function!("SDL_GetGamepadAxis"),
+            gamepad_has_sensor: function!("SDL_GamepadHasSensor"),
+            set_gamepad_sensor_enabled: function!("SDL_SetGamepadSensorEnabled"),
+            get_gamepad_sensor_data: function!("SDL_GetGamepadSensorData"),
+            get_num_gamepad_touchpads: function!("SDL_GetNumGamepadTouchpads"),
+            get_gamepad_touchpad_finger: function!("SDL_GetGamepadTouchpadFinger"),
+            rumble_gamepad: function!("SDL_RumbleGamepad"),
+        })
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn error(&self) -> String {
         let text = unsafe { (self.get_error)() };
         if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
@@ -292,7 +338,8 @@ impl Sdl {
                 match Reader::start(api) {
                     Ok(mut reader) => {
                         let v = reader.api.version;
-                        let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads the gamepads XInput does not", v / 1_000_000, v / 1000 % 1000, v % 1000);
+                        let which = if cfg!(windows) { "the gamepads XInput does not" } else { "the gamepads" };
+                        let _ = writeln!(std::io::stderr(), "[input] SDL {}.{}.{} reads {which}", v / 1_000_000, v / 1000 % 1000, v % 1000);
                         loop {
                             reader.poll(&theirs);
                             std::thread::sleep(POLL);
@@ -393,12 +440,22 @@ impl Reader {
         // Before it starts: gamepads are read whichever window is in front (the input host
         // drops what is pressed while the game's is not), SDL catches no signals, and its
         // device watching for XInput and DirectInput runs on a thread of its own.
-        for (name, value) in [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"), (c"SDL_NO_SIGNAL_HANDLERS", c"1"), (c"SDL_JOYSTICK_THREAD", c"1")] {
+        // (On Linux SDL was started by the game's window, whose signals it catches: Ctrl+C
+        // and the system asking the game to end close the window, which lets a save finish.)
+        #[cfg(windows)]
+        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"), (c"SDL_NO_SIGNAL_HANDLERS", c"1"), (c"SDL_JOYSTICK_THREAD", c"1")];
+        #[cfg(not(windows))]
+        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1")];
+        for (name, value) in hints {
             unsafe { (api.set_hint)(name.as_ptr(), value.as_ptr()) };
         }
+        #[cfg(windows)]
         if !unsafe { (api.init)(INIT_GAMEPAD) } {
             return Err(format!("SDL would not start: {}", api.error()));
         }
+        // (One start at a time with the window's and the sound's: see `sb4_sdl::init`.)
+        #[cfg(not(windows))]
+        sb4_sdl::init(sb4_sdl::INIT_GAMEPAD)?;
         // No events are taken from SDL: its gamepads are brought up to date at each poll, and
         // events left in its queue would only pile up.
         unsafe { (api.set_gamepad_events_enabled)(false) };
@@ -437,7 +494,7 @@ impl Reader {
             let sdl_kind = unsafe { (api.get_gamepad_type)(pad) };
             // XInput's own: SDL reads it through XInput (and marks it so), or calls it an Xbox pad.
             let guid = unsafe { (api.get_gamepad_guid_for_id)(id) };
-            let xinputs = guid.data[GUID_XINPUT.0] == GUID_XINPUT.1 || matches!(sdl_kind, kind::XBOX360 | kind::XBOXONE);
+            let xinputs = cfg!(windows) && (guid.data[GUID_XINPUT.0] == GUID_XINPUT.1 || matches!(sdl_kind, kind::XBOX360 | kind::XBOXONE));
             let kind = match sdl_kind {
                 kind::PS3..=kind::PS5 => PadKind::PlayStation,
                 kind::SWITCH_PRO..=kind::SWITCH_JOYCON_PAIR => PadKind::Switch,

@@ -46,7 +46,8 @@ pub fn cached(device: &str) -> Option<Screen> {
 /// Words for under the HDR switch: why the picture is not in HDR, if it would not be.
 pub fn why_not(screen: Option<Screen>) -> Option<&'static str> {
     match screen {
-        None => Some("Windows does not say whether this screen can show HDR."),
+        None if cfg!(windows) => Some("Windows does not say whether this screen can show HDR."),
+        None => Some("Linux does not say whether this screen can show HDR: the picture is HDR where the desktop offers it (KDE Plasma 6 on Wayland, gamescope), else SDR."),
         Some(Screen { capable: false, .. }) => Some("This screen cannot show HDR."),
         Some(Screen { on: false, .. }) => Some("HDR is off for this screen: turn it on in Windows' display settings."),
         Some(_) => None,

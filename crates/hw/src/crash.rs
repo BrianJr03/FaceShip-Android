@@ -135,6 +135,7 @@ fn home_folders() -> Vec<String> {
     if home.len() <= 3 {
         return Vec::new();
     }
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut homes = vec![home];
     #[cfg(windows)]
     if let Some(short) = short_path(&homes[0])
@@ -266,7 +267,7 @@ pub fn install(config: Config, mem: Option<Mem>) {
         }
     });
     if spawned.is_ok() {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         fault::install();
         // Until the machine puts its own in place (which adds the guest's state; see
         // `sb4_hw::install`), a panic is reported as it is.
@@ -332,7 +333,20 @@ fn announce(file: Option<PathBuf>) {
     }
 }
 
+/// The signals a report names (Linux: a fault's code is its signal).
+#[cfg(not(windows))]
+fn fault_name(code: u32) -> &'static str {
+    match code as i32 {
+        libc::SIGSEGV => "segmentation fault",
+        libc::SIGBUS => "bus error",
+        libc::SIGILL => "illegal instruction",
+        libc::SIGFPE => "arithmetic fault",
+        _ => "fault",
+    }
+}
+
 /// The exception codes a report names.
+#[cfg(windows)]
 fn fault_name(code: u32) -> &'static str {
     match code {
         0xC000_0005 => "access violation",
@@ -354,9 +368,13 @@ fn describe(kind: &Kind, mem: Option<Mem>) -> String {
     match kind {
         Kind::Panic { message, location } => format!("panic at {location}: {message}"),
         Kind::Error { message } => format!("the program ended itself over an error: {message}"),
-        Kind::Abort => "abort() was called (by code that is not the program's own Rust: a driver or a library)".into(),
+        Kind::Abort if cfg!(windows) => "abort() was called (by code that is not the program's own Rust: a driver or a library)".into(),
+        Kind::Abort => "abort() was called (by a driver or a library, or by Rust's own after a failure it printed)".into(),
         Kind::Fault { code, at, access } => {
-            let mut text = format!("{} ({code:#010x}) in host code at {at:#x}", fault_name(*code));
+            let mut text = match cfg!(windows) {
+                true => format!("{} ({code:#010x}) in host code at {at:#x}", fault_name(*code)),
+                false => format!("{} (signal {code}) in host code at {at:#x}", fault_name(*code)),
+            };
             if let Some((write, address)) = access {
                 let did = if *write { "writing" } else { "reading" };
                 match mem.and_then(|m| m.physical_of(*address)) {
@@ -479,10 +497,26 @@ fn tail_lines(text: &str, count: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(count)..].iter().map(|l| l.to_string()).collect()
 }
 
-/// The log's last lines, and where they were read from.
+/// The log's last lines, and where they were read from: the file the error output goes to.
 #[cfg(not(windows))]
-fn last_log_lines(_count: usize) -> (Vec<String>, String) {
-    (Vec::new(), "not read on this system".into())
+fn last_log_lines(count: usize) -> (Vec<String>, String) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(path) = std::fs::read_link("/proc/self/fd/2") else { return (Vec::new(), "the program has no log output".into()) };
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        return (Vec::new(), "the log goes to a terminal or another program, which has them".into());
+    }
+    // (The most of a log file that is read for its last lines.)
+    let tail = std::fs::File::open(&path).and_then(|mut file| {
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(256 << 10)))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    match tail {
+        Ok(text) => (tail_lines(&text, count), format!("from {}", path.display())),
+        Err(e) => (Vec::new(), format!("{} could not be read: {e}", path.display())),
+    }
 }
 
 #[cfg(windows)]
@@ -657,6 +691,91 @@ mod fault {
     }
 }
 
+/// Faults the host does not handle (Linux): signal handlers for the faults and for `abort()`,
+/// which report, then put back what was there before (Rust's own, which tells a stack
+/// overflow, or the system's) and let the fault come again, to end the program as it would
+/// have. They run on the thread's signal stack, which Rust gives every thread it starts.
+#[cfg(target_os = "linux")]
+mod fault {
+    use super::{Kind, announce, report};
+    use core::ffi::c_void;
+    use std::sync::OnceLock;
+
+    const FAULTS: [libc::c_int; 4] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE];
+
+    /// What each signal was handled by before.
+    static BEFORE: OnceLock<Vec<(libc::c_int, libc::sigaction)>> = OnceLock::new();
+
+    pub fn install() {
+        let mut before = Vec::new();
+        // SAFETY: the handlers are plain functions that live as long as the program; each
+        // structure is filled before it is given.
+        unsafe {
+            for (signal, handler) in FAULTS.iter().map(|&s| (s, faulted as *const () as usize)).chain([(libc::SIGABRT, aborted as *const () as usize)]) {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = handler;
+                action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                libc::sigemptyset(&mut action.sa_mask);
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(signal, &action, &mut old) == 0 {
+                    before.push((signal, old));
+                }
+            }
+        }
+        let _ = BEFORE.set(before);
+    }
+
+    /// Puts back what handled `signal` before.
+    fn put_back(signal: libc::c_int) {
+        if let Some((_, old)) = BEFORE.get().and_then(|b| b.iter().find(|(s, _)| *s == signal)) {
+            // SAFETY: `old` is what the system handed back for this signal.
+            unsafe { libc::sigaction(signal, old, std::ptr::null_mut()) };
+        }
+    }
+
+    /// The C runtime's `abort()` (by a driver or a library, or Rust's own after a failure it
+    /// has said): reported, then the runtime ends the program as it would have.
+    extern "C" fn aborted(signal: libc::c_int, _info: *mut libc::siginfo_t, _context: *mut c_void) {
+        announce(report(Kind::Abort));
+        put_back(signal);
+    }
+
+    /// Hands the fault over to be reported; returning, the fault comes again, to what handled it
+    /// before. (Put back only then: a fault on another thread meanwhile waits for this report,
+    /// as on Windows.) Kept small: after a stack overflow there is little stack to run on.
+    extern "C" fn faulted(signal: libc::c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+        // SAFETY: the system hands the handler the signal's information and the thread's state.
+        if unsafe { (*info).si_code } <= 0 {
+            // Not a fault but the signal sent (`kill`, `raise`): passed on, unreported, to what
+            // handled it before, once this handler returns.
+            put_back(signal);
+            unsafe { libc::raise(signal) };
+            return;
+        }
+        let (at, wrote) = unsafe { where_and_how(context) };
+        let address = unsafe { (*info).si_addr() } as usize;
+        let access = matches!(signal, libc::SIGSEGV | libc::SIGBUS).then_some((wrote, address));
+        announce(report(Kind::Fault { code: signal as u32, at, access }));
+        put_back(signal);
+    }
+
+    /// The faulting instruction's address, and whether it wrote, from the thread's state.
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn where_and_how(context: *mut c_void) -> (usize, bool) {
+        if context.is_null() {
+            return (0, false);
+        }
+        let state = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
+        // The page fault's error code says a write in its second bit.
+        (state.gregs[libc::REG_RIP as usize] as usize, state.gregs[libc::REG_ERR as usize] & 2 != 0)
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe fn where_and_how(_context: *mut c_void) -> (usize, bool) {
+        (0, false)
+    }
+}
+
 /// Development aid, `SB4_CRASH=<kind>@<seconds>`: fails on purpose that long after the start,
 /// to see the report that is kept: `panic` (a panic on a thread of the host's), `fault` (a
 /// write through a null pointer), `overflow` (a thread that runs out of stack), `guest-panic`
@@ -810,18 +929,28 @@ mod tests {
 
     #[test]
     fn faults_are_named_and_a_guest_access_is_told_from_a_host_one() {
-        let null = Kind::Fault { code: 0xC000_0005, at: 0x7FF6_1234_5678, access: Some((true, 0)) };
-        assert_eq!(describe(&null, None), "access violation (0xc0000005) in host code at 0x7ff612345678, writing host address 0x0");
-        let overflow = Kind::Fault { code: 0xC000_00FD, at: 0x10, access: None };
-        assert_eq!(describe(&overflow, None), "stack overflow (0xc00000fd) in host code at 0x10");
-        assert_eq!(describe(&Kind::Fault { code: 0x1234, at: 0, access: None }, None), "exception (0x00001234) in host code at 0x0");
+        // The system's code for a bad access, and how a report names it.
+        #[cfg(windows)]
+        let (bad_access, named) = (0xC000_0005, "access violation (0xc0000005)");
+        #[cfg(not(windows))]
+        let (bad_access, named) = (libc::SIGSEGV as u32, "segmentation fault (signal 11)");
+        let null = Kind::Fault { code: bad_access, at: 0x7FF6_1234_5678, access: Some((true, 0)) };
+        assert_eq!(describe(&null, None), format!("{named} in host code at 0x7ff612345678, writing host address 0x0"));
+        #[cfg(windows)]
+        {
+            let overflow = Kind::Fault { code: 0xC000_00FD, at: 0x10, access: None };
+            assert_eq!(describe(&overflow, None), "stack overflow (0xc00000fd) in host code at 0x10");
+            assert_eq!(describe(&Kind::Fault { code: 0x1234, at: 0, access: None }, None), "exception (0x00001234) in host code at 0x0");
+        }
+        #[cfg(not(windows))]
+        assert_eq!(describe(&Kind::Fault { code: 99, at: 0, access: None }, None), "fault (signal 99) in host code at 0x0");
         assert_eq!(describe(&Kind::Error { message: "no Vulkan device".into() }, None), "the program ended itself over an error: no Vulkan device");
         assert!(describe(&Kind::Abort, None).starts_with("abort() was called"));
         // An address inside the guest's reserved space is given as the guest's.
         let mem = Mem::new();
         let inside = mem.bytes(0x8000_0000, 1).unwrap().as_ptr() as usize + 0x0400_0000;
-        let read = Kind::Fault { code: 0xC000_0005, at: 0x10, access: Some((false, inside)) };
-        assert_eq!(describe(&read, Some(mem)), "access violation (0xc0000005) in host code at 0x10, reading guest physical address 0x04000000, outside the console's memory");
+        let read = Kind::Fault { code: bad_access, at: 0x10, access: Some((false, inside)) };
+        assert_eq!(describe(&read, Some(mem)), format!("{named} in host code at 0x10, reading guest physical address 0x04000000, outside the console's memory"));
     }
 
     #[test]

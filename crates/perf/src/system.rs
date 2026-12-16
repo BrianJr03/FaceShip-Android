@@ -41,6 +41,10 @@ pub fn latest() -> Snapshot {
 pub fn name_render_thread() {
     #[cfg(windows)]
     windows::RENDER_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    if let Some(id) = linux::this_thread() {
+        linux::RENDER_THREAD.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Starts the sampler thread if it is not running yet. It does nothing unless the full overlay
@@ -48,6 +52,179 @@ pub fn name_render_thread() {
 pub fn start_sampler() {
     #[cfg(windows)]
     windows::start();
+    #[cfg(target_os = "linux")]
+    linux::start();
+}
+
+/// Linux: the same numbers from `/proc`. The graphics card's load is what its driver says of
+/// the process's own use of each of its engines in nanoseconds (`drm-engine-*` in
+/// `/proc/self/fdinfo`, as `amdgpu`, `i915` and other kernel drivers count it), the busiest
+/// engine's. NVIDIA's own driver says nothing there, and Intel's `xe` counts cycles instead,
+/// which are not read.
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{LATEST, Snapshot};
+    use std::collections::HashMap;
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    pub static RENDER_THREAD: AtomicU32 = AtomicU32::new(0);
+    /// Clock ticks a second, as `/proc` counts processor time (`USER_HZ`, 100 on Linux).
+    const TICKS: f64 = 100.0;
+
+    pub fn start() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let _ = std::thread::Builder::new().name("perf-sampler".into()).spawn(run);
+        });
+    }
+
+    /// The calling thread's id, from `/proc/thread-self` (`<process>/task/<thread>`).
+    pub fn this_thread() -> Option<u32> {
+        std::fs::read_link("/proc/thread-self").ok()?.file_name()?.to_str()?.parse().ok()
+    }
+
+    /// The processor time a `stat` file counts (user and system), in ticks.
+    fn stat_ticks(text: &str) -> Option<u64> {
+        // The fields after the name, which is in brackets and may hold anything: the state is
+        // the third field, user and system time the fourteenth and fifteenth.
+        let fields: Vec<&str> = text.rsplit_once(')')?.1.split_whitespace().collect();
+        Some(fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?)
+    }
+
+    /// Per-thread processor time.
+    struct Threads {
+        /// For each thread of this process: its processor time at the last sample.
+        known: HashMap<u32, u64>,
+    }
+
+    impl Threads {
+        /// The thread that used the most processor time since the last call, as a share of one
+        /// processor over `wall` seconds, and its name (as it is now: a thread names itself once
+        /// it runs).
+        fn busiest(&mut self, wall: f64) -> Option<(f32, String)> {
+            let mut seen = HashMap::new();
+            let mut best: Option<(u64, u32)> = None;
+            for entry in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+                let Some(id) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+                let Some(ticks) = std::fs::read_to_string(entry.path().join("stat")).ok().as_deref().and_then(stat_ticks) else { continue };
+                if let Some(before) = self.known.get(&id) {
+                    let used = ticks.saturating_sub(*before);
+                    if best.is_none_or(|(most, _)| used > most) {
+                        best = Some((used, id));
+                    }
+                }
+                seen.insert(id, ticks);
+            }
+            self.known = seen;
+            let (used, id) = best?;
+            let name = match id == RENDER_THREAD.load(Ordering::Relaxed) {
+                true => "render".into(),
+                false => std::fs::read_to_string(format!("/proc/self/task/{id}/comm")).map(|n| n.trim().to_string()).unwrap_or_else(|_| format!("thread {id}")),
+            };
+            Some(((used as f64 / TICKS / wall.max(1e-3) * 100.0).clamp(0.0, 100.0) as f32, name))
+        }
+    }
+
+    /// A number of kibibytes `/proc` gives on the line beginning `key`, in bytes.
+    fn kib(text: &str, key: &str) -> Option<u64> {
+        let line = text.lines().find(|l| l.starts_with(key))?;
+        Some(line[key.len()..].trim().trim_end_matches("kB").trim().parse::<u64>().ok()? * 1024)
+    }
+
+    fn memory() -> (Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        // (A kernel older than 4.5 does not say: nor does WSL 1's.)
+        let private = kib(&status, "RssAnon:").map(|anon| anon + kib(&status, "VmSwap:").unwrap_or(0));
+        let total = kib(&info, "MemTotal:");
+        // What could be had without swapping, as the kernel reckons it; before 3.14, the free
+        // memory and the caches it can drop.
+        let available = kib(&info, "MemAvailable:").or_else(|| Some(kib(&info, "MemFree:")? + kib(&info, "Buffers:").unwrap_or(0) + kib(&info, "Cached:").unwrap_or(0)));
+        (private, kib(&status, "VmRSS:"), total.zip(available).map(|(t, a)| t.saturating_sub(a)), total)
+    }
+
+    /// The time each of the graphics card's engines has spent on this process, in
+    /// nanoseconds, as its driver says in the process's open files' `fdinfo`, divided by how
+    /// many of that engine it has.
+    fn gpu_times() -> HashMap<String, f64> {
+        let mut clients: HashMap<(String, String), (f64, f64)> = HashMap::new();
+        let Ok(files) = std::fs::read_dir("/proc/self/fdinfo") else { return HashMap::new() };
+        for file in files.flatten() {
+            let Ok(text) = std::fs::read_to_string(file.path()) else { continue };
+            let Some(client) = text.lines().find_map(|l| l.strip_prefix("drm-client-id:")).map(|c| c.trim().to_string()) else { continue };
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("drm-engine-capacity-") {
+                    if let Some((engine, n)) = rest.split_once(':') {
+                        let n = n.trim().parse::<f64>().unwrap_or(1.0).max(1.0);
+                        clients.entry((client.clone(), engine.to_string())).or_insert((0.0, 1.0)).1 = n;
+                    }
+                } else if let Some(rest) = line.strip_prefix("drm-engine-")
+                    && let Some((engine, time)) = rest.split_once(':')
+                    && let Some(ns) = time.trim().strip_suffix("ns").and_then(|n| n.trim().parse::<f64>().ok())
+                {
+                    clients.entry((client.clone(), engine.to_string())).or_insert((0.0, 1.0)).0 = ns;
+                }
+            }
+        }
+        let mut engines: HashMap<String, f64> = HashMap::new();
+        for ((_, engine), (ns, capacity)) in clients {
+            *engines.entry(engine).or_default() += ns / capacity;
+        }
+        engines
+    }
+
+    fn run() {
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        let mut threads = Threads { known: HashMap::new() };
+        let mut last: Option<(Instant, u64, HashMap<String, f64>)> = None;
+        loop {
+            if crate::mode() != crate::DEV {
+                // Counters measure since the last reading, so start afresh when the overlay comes back.
+                last = None;
+                threads.known.clear();
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            let now = Instant::now();
+            let cpu = std::fs::read_to_string("/proc/self/stat").ok().as_deref().and_then(stat_ticks);
+            let gpu = gpu_times();
+            let mut snapshot = Snapshot::default();
+            match (&last, cpu) {
+                (Some((then, before, gpu_before)), Some(total)) => {
+                    let wall = now.duration_since(*then).as_secs_f64();
+                    snapshot.process_cpu = Some((total.saturating_sub(*before) as f64 / TICKS / wall.max(1e-3) * 100.0 / processors).clamp(0.0, 100.0) as f32);
+                    snapshot.busiest_thread = threads.busiest(wall);
+                    let busiest = gpu.iter().filter_map(|(engine, ns)| Some(ns - gpu_before.get(engine)?)).fold(None, |most: Option<f64>, ns| Some(most.map_or(ns, |m| m.max(ns))));
+                    snapshot.gpu_usage = busiest.map(|ns| (ns / (wall * 1e9) * 100.0).clamp(0.0, 100.0) as f32);
+                }
+                _ => {
+                    threads.busiest(1.0);
+                }
+            }
+            last = cpu.map(|t| (now, t, gpu));
+            (snapshot.process_private, snapshot.process_working_set, snapshot.system_used, snapshot.system_total) = memory();
+            *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_threads_time_is_read_past_a_name_with_brackets_and_spaces() {
+            let stat = "1234 (a (b) c) R 1 2 3 4 5 6 7 8 9 10 250 50 0 0 20 0 1 0";
+            assert_eq!(stat_ticks(stat), Some(300));
+        }
+
+        #[test]
+        fn memory_is_read_in_kibibytes() {
+            assert_eq!(kib("VmRSS:\t  2048 kB\nRssAnon:\t1024 kB\n", "RssAnon:"), Some(1024 * 1024));
+        }
+    }
 }
 
 #[cfg(windows)]

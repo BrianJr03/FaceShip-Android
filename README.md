@@ -16,7 +16,8 @@ come from your extracted files, read at run time.
 
 ## Building
 
-Windows, a Vulkan 1.3 GPU and a recent stable Rust.
+Windows (or x86-64 Linux: see [Building on Linux](#building-on-linux)), a Vulkan 1.3 GPU and a
+recent stable Rust.
 
 ```
 cargo build --release -p sb4                      # the tools
@@ -85,10 +86,59 @@ If the checkout sits in a deep folder, the Windows linker can fail with `LNK1104
 characters). Point cargo's intermediate files somewhere short first, for example
 `set CARGO_BUILD_BUILD_DIR=C:\b\sb4`.
 
+## Building on Linux
+
+x86-64 Linux, on Wayland or X11, with a Vulkan 1.3 driver (Mesa's RADV or ANV, or NVIDIA's
+own) and a recent stable Rust. Besides those, the build needs a C toolchain, pkg-config and
+libudev's development files (the launcher reads gamepads through it). The game and the launcher
+need the Vulkan loader and SDL 3.2 or newer. SDL gives the game its window, sound and gamepads,
+and the launcher its sound and the list of screens. Both programs load SDL as they start, so no
+ALSA or PipeWire headers are needed: SDL plays through whatever the system uses.
+
+```
+sudo apt install build-essential pkg-config libudev-dev libvulkan1 mesa-vulkan-drivers libsdl3-0   # Debian 13, Ubuntu 25.04 and newer
+sudo dnf install gcc pkgconf-pkg-config systemd-devel vulkan-loader mesa-vulkan-drivers SDL3       # Fedora 42 and newer
+sudo pacman -S --needed base-devel systemd-libs vulkan-icd-loader sdl3                            # Arch, with vulkan-radeon, vulkan-intel or nvidia-utils
+```
+
+Ubuntu 24.04 and older have no SDL 3 package. Build SDL 3.2 or newer from
+[its source](https://github.com/libsdl-org/SDL/releases) and either install it, or put its
+`libSDL3.so.0` beside the game (`game/target/release`), where the game looks first.
+
+```
+sh sb4.sh build                                   # builds the tools, then everything, from extracted/
+```
+
+`sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
+the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their frame
+generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
+`target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
+`sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
+is in the desktop's app menu as Starship Launcher, and the game's window has its name and icon.
+`--no-desktop` leaves them out. The build also says where the game's SDL 3 is, or that none was
+found. The programs are `target/release/sb4-launcher` and `game/target/release/sb4-game`.
+
+What is different from Windows:
+
+- **Graphics.** The upscaler and frame generation rows are not shown. Path tracing uses the
+  port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
+- **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
+  gamescope. Elsewhere the picture is SDR. Linux does not say whether a screen can show HDR, so
+  the settings say so. The brightness comes from the settings and the HDR calibration.
+- **Windows and screens.** SDL uses Wayland where there is one, else X11
+  (`SDL_VIDEO_DRIVER=x11` picks X11). Screens are named as SDL names them.
+- **Sound.** The game and the launcher play on the device chosen in the settings, or follow the
+  desktop's default device. The console's surround goes to rear speakers where the device has
+  them.
+- **VR.** OpenXR runtimes are found the Linux way:
+  `~/.config/openxr/1/active_runtime.json`, then `/etc/xdg/openxr/1/`. For example, Monado or
+  SteamVR. It has not been tried with a headset.
+
 ## Playing
 
-Start `target/release/sb4-launcher.exe`, pick your extracted game folder if it does not find it
-on its own, set your controls, and press Play. The game can also be started on its own from
+Start `target/release/sb4-launcher.exe` (on Linux `target/release/sb4-launcher`, which `sb4
+build` also puts in the desktop's app menu as Starship Launcher), pick your extracted game folder
+if it does not find it on its own, set your controls, and press Play. The game can also be started on its own from
 `game/` with `target/release/sb4-game`; [PLAN.md](PLAN.md) lists its options.
 
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or

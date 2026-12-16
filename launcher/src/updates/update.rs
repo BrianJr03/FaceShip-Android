@@ -121,9 +121,12 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// Linux: its `/proc` entry is there, and it has not ended (a zombie, `Z`, has).
 #[cfg(not(windows))]
-fn process_alive(_pid: u32) -> bool {
-    true
+pub(crate) fn process_alive(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
+    !matches!(state, Some("Z" | "X"))
 }
 
 impl Drop for Lock {

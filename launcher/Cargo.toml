@@ -24,7 +24,6 @@ sb4-disc = { path = "../crates/disc" }
 sb4-input = { path = "../crates/input" }
 # Drawn through wgpu restricted to Vulkan (see `app::run`): the PC build renders with Vulkan only.
 eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
-cpal = "0.15"
 gilrs = "0.11"
 rfd = "0.15"
 png = "0.17"
@@ -32,7 +31,13 @@ serde = { version = "1", features = ["derive"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 toml = "1"
 
+[target.'cfg(not(windows))'.dependencies]
+# Linux: the screens, and the sound devices as the game names them, through the system's SDL 3.
+sb4-sdl = { path = "../crates/sdl" }
+
 [target.'cfg(windows)'.dependencies]
+# The launcher's own sound (on Linux it goes through SDL, as the game's does).
+cpal = "0.15"
 # The window's handle, to ask Windows for rounded corners and an orange edge.
 raw-window-handle = "0.6"
 windows-sys = { version = "0.59", features = [

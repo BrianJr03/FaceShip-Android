@@ -120,7 +120,8 @@ pub fn write_cpu(out: &mut String, cpu: &Cpu) {
 
 /// Reports a crash caused by a guest access outside the console's memory (the address space
 /// faults there by design): the guest address and the guest state of the faulting thread. The
-/// process still dies as before.
+/// process still dies as before. (Linux: the crash report's own fault handler, `crash::fault`,
+/// names the guest address and keeps the thread's guest state; nothing more is said here.)
 pub fn install_crash_report(mem: Mem) {
     #[cfg(windows)]
     crash::install(mem);

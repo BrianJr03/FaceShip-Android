@@ -168,10 +168,10 @@ pub(crate) fn local_time() -> (u32, u32, u32, u32, u32, u32) {
     (t.year.into(), t.month.into(), t.day.into(), t.hour.into(), t.minute.into(), t.second.into())
 }
 
-/// Elsewhere: the time in UTC.
+/// Elsewhere: the time in the player's time zone (see `exi::local_offset`).
 #[cfg(not(windows))]
 pub(crate) fn local_time() -> (u32, u32, u32, u32, u32, u32) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + crate::exi::local_offset();
     let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400) as u32);
     // Civil date from a day count, by Howard Hinnant's algorithm.
     let z = days + 719_468;

@@ -909,10 +909,13 @@ pub fn game_process_running(exe_name: &str) -> bool {
 }
 
 /// Whether `path` is the program file `exe`, or that file as an update has moved it aside
-/// (`sb4-game.exe.old`): the program goes on running from there.
-#[cfg(windows)]
+/// (`sb4-game.exe.old`): the program goes on running from there. (Names are told apart by
+/// case only where the system does: not on Windows.)
 fn is_program(path: &Path, exe: &Path) -> bool {
-    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let name = |path: &Path| {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if cfg!(windows) { name.to_ascii_lowercase() } else { name }
+    };
     let rest = name(path).strip_prefix(&name(exe)).map(str::to_string);
     let aside = rest.is_some_and(|rest| rest.is_empty() || rest.strip_prefix(".old").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())));
     aside && path.parent() == exe.parent()
@@ -945,9 +948,18 @@ pub fn process_running(exe: &Path) -> Option<u32> {
         .find(|&pid| path_of(pid).and_then(|path| fs::canonicalize(path).ok()).is_some_and(|path| is_program(&path, &wanted)))
 }
 
+/// Linux: through each process's `/proc/<id>/exe`, which names its program file (where it is
+/// now, if an update moved it aside; " (deleted)" after it, if it was taken away).
 #[cfg(not(windows))]
-pub fn process_running(_exe: &Path) -> Option<u32> {
-    None
+pub fn process_running(exe: &Path) -> Option<u32> {
+    let wanted = fs::canonicalize(exe).ok()?;
+    fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+        let path = fs::read_link(entry.path().join("exe")).ok()?;
+        let text = path.to_string_lossy();
+        let path = text.strip_suffix(" (deleted)").map_or_else(|| path.clone(), PathBuf::from);
+        is_program(&path, &wanted).then_some(pid)
+    })
 }
 
 /// The processes on the machine whose program has this file name.
@@ -2118,6 +2130,25 @@ mod tests {
     fn a_program_that_is_not_running_is_not_found() {
         assert!(!game_process_running("sb4-no-such-program.exe"));
         // A running program is found by its own file, not by a file elsewhere of the same name.
+        #[cfg(not(windows))]
+        {
+            let me = std::env::current_exe().unwrap();
+            assert_eq!(process_running(&me), Some(std::process::id()));
+            let twin = Folder::new("twin");
+            let copy = twin.0.join(me.file_name().unwrap());
+            fs::write(&copy, b"x").unwrap();
+            assert_eq!(process_running(&copy), None);
+            // One that an update has moved aside while it runs is still the game.
+            let exe = twin.0.join("probe");
+            fs::copy("/bin/sleep", &exe).unwrap();
+            let mut child = std::process::Command::new(&exe).arg("5").spawn().unwrap();
+            fs::rename(&exe, twin.0.join("probe.old1")).unwrap();
+            fs::write(&exe, b"the new one").unwrap();
+            let found = process_running(&exe);
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(found, Some(child.id()));
+        }
         #[cfg(windows)]
         {
             let me = std::env::current_exe().unwrap();

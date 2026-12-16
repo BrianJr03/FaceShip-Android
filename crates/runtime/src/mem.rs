@@ -74,6 +74,23 @@ mod sys {
     pub const PAGE_READWRITE: u32 = 0x04;
 }
 
+/// Linux: the guest's address space is reserved as Windows reserves it, nothing to be touched
+/// but the console's two memories, so that the game touching anything else faults (and is
+/// reported) instead of reading what lies there.
+#[cfg(target_os = "linux")]
+mod sys {
+    use core::ffi::{c_int, c_void};
+    unsafe extern "C" {
+        pub fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+        pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    }
+    pub const PROT_NONE: c_int = 0;
+    pub const PROT_READ_WRITE: c_int = 0x1 | 0x2;
+    /// `MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE`.
+    pub const RESERVE: c_int = 0x02 | 0x20 | 0x4000;
+    pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+}
+
 impl Mem {
     /// Allocates zeroed guest memory. It lives for the rest of the process.
     pub fn new() -> Mem {
@@ -88,7 +105,19 @@ impl Mem {
             }
             base
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let base = unsafe {
+            use sys::*;
+            let base = mmap(core::ptr::null_mut(), SPACE, PROT_NONE, RESERVE, -1, 0);
+            assert!(base != MAP_FAILED, "could not reserve guest address space");
+            let base = base as *mut u8;
+            for (start, size) in [(0u32, MEM1_SIZE), (MEM2_PHYS, MEM2_SIZE)] {
+                let made = mprotect(base.add(start as usize).cast(), size as usize, PROT_READ_WRITE);
+                assert!(made == 0, "could not commit guest memory");
+            }
+            base
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
         let base = unsafe {
             let layout = std::alloc::Layout::from_size_align(SPACE, 4096).unwrap();
             let base = std::alloc::alloc_zeroed(layout);
