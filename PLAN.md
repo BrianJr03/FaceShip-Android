@@ -2295,18 +2295,28 @@ a dated copy of what it replaces in `saves` beside the settings file; nothing is
 
 Saves from elsewhere (checked 16 Dec 2026; no Dolphin save was on this machine, so all with
 made-up files of the real layout, and the PC's own save for the game): a save is found as
-`GameData.bin` anywhere below a folder the player picks (Dolphin's user folder, its `Wii`, a
-portable Dolphin's folder with `User` inside, the title's folder, `data`) or as a file of any
-name; the places the launcher offers as Dolphin's are the registry's `UserConfigPath`, the
+`GameData.bin` in the places a console or Dolphin keeps it under a folder the player picks
+(Dolphin's user folder, its `Wii`, a portable Dolphin's folder with `User` inside, the title's
+folder, `data`), else in the nearest folder below it that has such places (a backup of a whole Wii
+is some folders down; the search is breadth first, in name order, seven folders deep and at most
+3,000 folders), or as a file of any name; the places the launcher offers as Dolphin's are the registry's `UserConfigPath`, the
 system's Documents folder as the system names it (OneDrive moves it), `%APPDATA%`, and each
 one's `NANDRootPath` from `Config/Dolphin.ini`. A console's `data.bin` (a Wii's SD card,
 `private/wii/title/SB4E`, or exported by Dolphin) has 0xF0C0 locked bytes, then a header of its
 length (0x70) and `Bk`, then locked files: the launcher recognised it by those letters at the
 file's start before, which no real one has, and so called a real one "not a save of this game".
-It cannot be opened without the console's keys, which the repository does not hold, so the
-message names the way round it (Dolphin's Import Wii Save). A save marked read-only (a card's or
-an archive's files come so) could be neither replaced nor deleted by the launcher on Windows; the
-mark now comes off first, the old save being backed up before. Another program holding the file
+It is opened with a key file the player supplies (`wiisave.rs`; Game Files, Save Options, Save
+Key File; `save_key` in the settings): 32 raw bytes or 64 hex digits, the AES key and then the
+starting value that lock the first 0xF0C0 bytes. The rest of the format (the "Bk" header, then each
+file as a 0x80-byte header that is not locked and its bytes, padded to 0x40 and locked with the
+starting value its header holds) is read from the published description of the archive, never
+tried on a real console's file (none was on this machine), and is tested against archives built
+by the tests with made-up keys (`Aes128::encrypt_cbc` was added to the disc crate for that). The
+file's picture file (banner.bin) comes from its locked first part. With no key, or a wrong one,
+the message says so and names the other way, Dolphin's Import Wii Save; a key chosen after a
+refused file tries that file again. A save marked read-only (a card's or an archive's files
+come so) could not be replaced by the launcher on Windows (renaming over it is refused, deleting
+it is not); the mark now comes off first, the old save being backed up before. Another program holding the file
 open is said so, a zip and a `SYSCONF` are said to be what they are, and an export called
 `GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344A and 5342344B are
 read as the North American game's file is; whether the game takes such a save is not known.
@@ -2322,7 +2332,8 @@ A save copied into the storage by hand with no `banner.bin` beside it (what one 
 Dolphin's folder open) got the same message from the game though it is whole; the game now puts
 a plain picture file of the size it checks beside such a save at its start
 (`hw::nand::stand_in_banner`; one of 0x72A0 bytes holding only `WIBN` was enough in a run), and
-writes the real one at its next save.
+writes the real one at its next save. A `banner.bin` that is there but shorter than 0x72A0 bytes
+is replaced the same way; one of that size or longer is left alone.
 
 **How the game saves, and how that is made safe** (`crates/hw/src/ios/fs.rs`,
 `crates/hw/src/saves.rs`). Seen with file logging (`-v`) on a run that makes a save and saves

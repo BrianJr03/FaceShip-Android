@@ -234,8 +234,11 @@ shows them. All of it is in `src/saves.rs`, which says how the file is laid out 
   and a file that another program has open (Dolphin does while it plays) says so. A Wii's own
   `data.bin` (from `private/wii/title/SB4E` on its SD card, or exported by Dolphin) is locked with
   the console's keys, which the project does not carry: it is recognised (by the `Bk` header after
-  its first 0xF0C0 bytes), also in the card's folders, and the message says to import it into Dolphin
-  first (Tools, Import Wii Save) and choose the `GameData.bin` Dolphin keeps. A save that passes is
+  its first 0xF0C0 bytes), also in the card's folders, and opened with a key file of yours (Save
+  Options, Save Key File: 32 bytes, or 64 hex digits, the key and then its starting value; the
+  launcher tries the file again once you choose one). Without one the message says to import it
+  into Dolphin first (Tools, Import Wii Save) and choose the `GameData.bin` Dolphin keeps. A save is
+  also looked for in the folders below the one you pick, nearest first. A save that passes is
   shown beside the one now in place and "Replace your save?" is asked, starting on "Keep mine"; a
   European, Japanese or Korean save (from the folder it is in, 53423450, 5342344A, 5342344B)
   says it may not work: its file is read the same way, but it has not been tried in this game. The save that was there is always copied to a
