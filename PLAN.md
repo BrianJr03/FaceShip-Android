@@ -1373,9 +1373,76 @@ With no upscaler the default picture is drawn as before.
   Both are cleared (no motion, full trust) as a frame begins and with each colour clear. What is
   solid writes them without blending, and what leaves them alone has their writing masked off
   (`motion_mode`, `MOTION_SOLID`, `MOTION_LEFT`, `MOTION_PASS`).
-  The game draws its interface into the same picture as the scene, so it is upscaled with it
-  (the mask tells the upscaler to take it as it is now), not drawn afterwards at the window's
-  size as a PC game's would be.
+  The game draws its interface into the same picture as the scene, so, drawn there, it is upscaled
+  with it (the mask tells the upscaler to take it as it is now) and shifted by the jitter with it.
+  Where it can be it is drawn over the upscaled picture instead (next).
+- **The interface over the upscaled picture** (`Split`, `split_run`, `Renderer::draw_over`): the
+  jittered, upscaled interface smeared and shimmered (text prompts flickered), however the mask
+  was set. Where the picture is shown on the window through a kit (or the stretch stand-in), the
+  draws `mark_interface` takes for the interface (HDR's list, worked out for the upscaler too:
+  `hud_kinds`) are left out of the scene's pass and drawn after the upscaler, in a pass of their
+  own over the picture it made, at the shown size: viewport and scissor scaled to it (a console
+  pixel is as many of its pixels as it is wide over the console picture), one sample, no motion
+  vectors (the pipelines are those of a draw with no upscaler, made ahead too), no jitter, and
+  textures with no upscaler bias, so their level of detail is the shown size's own. The
+  upscaler's picture is copied into `Upscale::moved` first (the kit's own stays what pictures
+  between are made of), which is what the interface is drawn on, and what the present pass shows;
+  for a picture between two of the kit's it is that image already. Frame generation and the
+  present pass take it as the picture.
+  - *Which pictures*: `split_run` (tests in `renderer.rs`) takes the first picture of a frame
+    when its interface is a run of draws up to where it is shown, with no draw the game marked as
+    interface left before it, no copy of the framebuffer or pixel the game reads back after the
+    run's first draw (they would be of a picture without it), and a display copy that leaves the
+    picture as it is (no filter or gamma). Draws held against depth (the game draws the pointer
+    and some HUD models so) go over it where the run first writes depth over all the picture
+    with a flat draw of a z texture (`Fills`), which is drawn again with them on a depth
+    attachment of the shown size. Any other picture has its interface drawn with the scene as
+    before, per picture: where it must, as the run is not at the picture's end (a draw that gives
+    its own depth, a copy after the interface) and while the upscaler has no picture of the
+    shown size to draw on (a first picture, a new size). A scene kept for pictures between two
+    game frames is made without the interface's draws, the choice being a part of its key; the
+    draws are recorded apart as well (`KeptUi`, a secondary command buffer run inside the pass
+    over the picture), for the pictures drawn alike, and read each picture's own words from the
+    GPU's memory, so they move between game frames as before (recorded for each picture, they
+    cost the render thread about a third as much again as the scene). Should the upscaler give
+    no picture after all, they are drawn into the render target at that point.
+  - *HDR*: the coverage marks (`hud_cover`) of such a picture are made at the shown size, in the
+    same buffers (made large enough for either; `Cover::stride` tells the present pass which
+    size a picture's marks are at), and the present pass reads them without the margin an
+    upscaler's reading needed.
+  - `SB4_UI_SPLIT=off` draws the interface with the scene as before (to compare).
+  - **Measured** (RX 7900 XT, FSR Quality, 1280x720 window, the game's own frames dumped one after
+    another: how much a pixel changes from one picture to the next, in 8-bit levels, on the
+    pixels of the interface's lettering and the one around each; a still scene, so what is left is
+    the jitter's doing and the scene's own motion). The hub's HUD over 71 pictures (life meter,
+    coin and star counts, star count top left, lives bottom left): before 8.33, 6.01, 9.98,
+    2.99; after 0.014, 0.91, 1.77, 0.72; with no upscaler 0.014, 0.91, 1.77, 0.70. In HDR 5.09,
+    4.57, 6.74, 2.31 -> 0.006, 0.71, 1.22, 0.57 (no upscaler 0.006, 0.70, 1.22, 0.56). XeSS 14.3,
+    10.8, 16.7, 5.3 -> 0.017, 0.98, 1.77, 0.78. FSR with path tracing (4 bounces, Ray
+    Reconstruction on) 8.33, 5.84, 9.98, 2.96 -> 0.014, 0.94, 1.77, 0.72; path tracing without an
+    upscaler is as without it (0.014, 0.94, 1.77, 0.70): the interface does not shimmer there,
+    since the tracer leaves flat draws out and nothing is jittered. A level's HUD (Honeyhop
+    Galaxy) 7.0, 8.2, 2.0, 6.4, 3.6 -> 0.03, 1.8, 0.4, 1.6, 0.7 (no upscaler 0.02, 1.8, 0.4, 1.6,
+    0.7). The title's copyright line over 41 pictures 19.1 -> 0.13 (no upscaler 0.12); its "Press"
+    prompt, which pulses by itself, 13.5 -> 4.5 (4.5). Enlarged crops of the lettering are as
+    smooth as without an upscaler, where they had been grainy. The same frame with the interface
+    over an FSR picture and with no upscaler in HDR is the same to 0.06 to 0.43 levels in the
+    interface's areas (paper white is kept), and pictures between two of the kit's (dumped with
+    `--dump-blend` and `SB4_DUMP_STEPS`) are the same with the scene kept or not. 95.6% of the
+    4,717 pictures from the title to the hub (FSR, SDR) had it drawn over the picture; the rest
+    (the opening logos, whose draws give their own depth, and pictures with no interface) had it
+    as before.
+    Speed (alone on the card, the hub's frames 2900 to 3400, window 1280x720, SDR, then at 3440x1440
+    in HDR; the machine was busy with other work throughout and runs of one build differed by
+    more than the builds): 699 -> 720 frames a second (the card's median time a picture 197 ->
+    191 us, the render thread's 210 -> 231 us), 506 -> 1,708 in a second pair, and 789 -> 789 in
+    HDR at 3440x1440 (gpu 755 -> 778 us, cpu 167 -> 180 us): no slowdown was measured, none
+    can be told from the noise either way.
+  - Not tried: DLSS (no NVIDIA card here); the Vulkan validation layer (not installed on this
+    machine); the pause menu and a dialogue box (the scripted `+` press did not open the pause menu
+    in the hub or a level here); a window being resized or its quality changed with the interface
+    split (the size checks leave a picture to the old way until the upscaler has pictures of the
+    new size).
 - **Where things were**: `interpolate::Pairing` pairs each draw with the same draw of the game
   frame before. With interpolation the picture shown before was some way between two game
   frames (`Pace::shown_at`, a game frame further back each time one arrives), and

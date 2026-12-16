@@ -513,10 +513,17 @@ impl Upscale {
         self.moved.as_ref()
     }
 
+    /// Whether the output and [`Upscale::moved`] are both made, `extent` in size and of one format.
+    pub(crate) fn pictures_fit(&self, extent: vk::Extent2D) -> bool {
+        match (&self.output, &self.moved) {
+            (Some(output), Some(moved)) => output.extent == extent && moved.extent == extent && output.format == moved.format,
+            _ => false,
+        }
+    }
+
     /// Makes what a picture between two of the kit's needs, where it is missing or of another
     /// size or format.
     pub(crate) fn fit_between(&mut self, gpu: &Gpu, alloc: &mut Allocator, garbage: &mut Vec<Image>) -> Result<(), String> {
-        use vk::ImageUsageFlags as U;
         let Some(output) = &self.output else { return Err("no picture to move on".into()) };
         if self.between.as_ref().is_none_or(|pass| pass.format != output.format) {
             if let Some(old) = self.between.take() {
@@ -525,8 +532,17 @@ impl Upscale {
             }
             self.between = Some(MovedPass::new(&gpu.device, output.format)?);
         }
+        self.fit_moved(gpu, alloc, garbage)
+    }
+
+    /// Makes the image of [`Upscale::moved`], where it is missing or of another size or format
+    /// than the output: it is also what the interface is drawn over (see `Split`), for a
+    /// picture the kit made, which is copied into it first.
+    pub(crate) fn fit_moved(&mut self, gpu: &Gpu, alloc: &mut Allocator, garbage: &mut Vec<Image>) -> Result<(), String> {
+        use vk::ImageUsageFlags as U;
+        let Some(output) = &self.output else { return Err("no picture to move on".into()) };
         if self.moved.as_ref().is_none_or(|m| m.extent != output.extent || m.format != output.format) {
-            let usage = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::SAMPLED;
+            let usage = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
             let made = gpu.create_image(alloc, output.format, output.extent, 1, usage, vk::ImageAspectFlags::COLOR)?;
             garbage.extend(self.moved.replace(made));
         }
