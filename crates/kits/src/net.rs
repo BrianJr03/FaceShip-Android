@@ -49,8 +49,14 @@ fn explain(url: &str, error: &ureq::Error) -> String {
 /// What a failed write of `path` says: a full drive in plain words, with what to do.
 pub fn file_error(path: &Path, error: &std::io::Error) -> String {
     let full = error.kind() == std::io::ErrorKind::StorageFull || matches!(error.raw_os_error(), Some(112 | 28));
+    // (30 is a read-only drive on Linux and macOS; on Windows it is another error.)
+    let read_only = cfg!(unix) && error.raw_os_error() == Some(30);
     if full {
         format!("{}: there is no room left on the drive; free some space and run the build again: what was fetched already is kept", path.display())
+    } else if read_only {
+        format!("{}: the drive is read-only, so nothing can be written there; choose a folder on a drive that can be written to", path.display())
+    } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+        format!("{}: this program is not allowed to write there; choose a folder in your own home folder", path.display())
     } else {
         format!("{}: {error}", path.display())
     }
@@ -143,6 +149,10 @@ mod tests {
         let full = file_error(Path::new("hd/kits/a.part"), &std::io::Error::from_raw_os_error(112));
         assert!(full.contains("no room left on the drive") && full.contains("free some space"), "{full}");
         assert_eq!(file_error(Path::new("x"), &std::io::Error::from(std::io::ErrorKind::NotFound)).starts_with("x: "), true);
+        let denied = file_error(Path::new("/usr/x"), &std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(denied.contains("not allowed to write") && denied.contains("home folder"), "{denied}");
+        #[cfg(unix)]
+        assert!(file_error(Path::new("/usr/x"), &std::io::Error::from_raw_os_error(30)).contains("read-only"));
         // A server that is not there, and one that says no.
         let gone = download_within("http://127.0.0.1:1/model", &part("gone"), &limits(400), MAX_DOWNLOAD).unwrap_err();
         // (Windows keeps trying a refused connection for a while: the short limit may end it first.)

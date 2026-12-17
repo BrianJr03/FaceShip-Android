@@ -93,17 +93,22 @@ fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
     env
 }
 
-/// The path with cargo's own folder (`~/.cargo/bin`) added, when cargo is not found on the path
+/// The path with cargo's own folder (`~/.cargo/bin`) in front, when cargo is not found on the path
 /// as it is but is there: a terminal opened before Rust was installed has no such entry.
 fn path_with_cargo() -> Option<OsString> {
-    if find_on_path("cargo", std::env::var_os("PATH").as_deref()).is_some() {
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")))?;
+    rustup_first(&home.join("bin"), &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// `path` with rustup's folder `bin` in front, when it has cargo and that is not the cargo found first
+/// on `path` already: where cargo is not on the path at all, and where another is first (an older Rust
+/// from the system's packages, which rustup's is meant to replace).
+fn rustup_first(bin: &Path, path: &OsStr) -> Option<OsString> {
+    let own = find_on_path("cargo", Some(bin.as_os_str()))?;
+    if find_on_path("cargo", Some(path)) == Some(own) {
         return None;
     }
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")))?;
-    let bin = home.join("bin");
-    find_on_path("cargo", Some(bin.as_os_str()))?;
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).ok()
+    std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(path))).ok()
 }
 
 /// Whether cargo is there to build with: on the path, or in its own folder (`~/.cargo/bin`).
@@ -242,7 +247,40 @@ fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString
     }
     let tail = tail.into_inner().unwrap().text();
     let hint = explain_failure(&tail).map(|hint| format!(". {hint}")).unwrap_or_default();
-    Err(format!("{what} failed ({status}){hint}"))
+    let cause = compiler_cause(&tail);
+    let cause = if cause.is_empty() { String::new() } else { format!("\nWhat the compiler said:\n{}", cause.join("\n")) };
+    Err(format!("{what} failed ({status}){hint}{cause}"))
+}
+
+/// The lines of a failed build's output that say what went wrong, as the compiler printed them
+/// (the first of each error and what follows it), for the window and the log: the last of the
+/// output is mostly crates that were stopped because another failed.
+pub fn compiler_cause(output: &str) -> Vec<String> {
+    let mut cause: Vec<String> = Vec::new();
+    let mut follows = 0;
+    for line in output.lines() {
+        let line = line.trim_end();
+        let shown = if line.chars().count() > 240 { format!("{}…", line.chars().take(240).collect::<String>()) } else { line.to_string() };
+        let inner = line.trim_start();
+        if line.starts_with("error") {
+            follows = 2;
+        } else if follows > 0 && inner.starts_with('=') {
+            follows -= 1;
+        } else if follows > 0 && (inner.starts_with('|') || inner.is_empty()) {
+            // The frame cargo draws around a note: skipped, the note after it is still part of the error.
+            continue;
+        } else {
+            follows = 0;
+            continue;
+        }
+        if !cause.contains(&shown) {
+            cause.push(shown);
+        }
+    }
+    // The compiler's own summary lines, each only a count of what was stopped.
+    cause.retain(|line| !line.contains("aborting due to") && !line.contains("build failed, waiting"));
+    cause.truncate(10);
+    cause
 }
 
 /// What to do about a build that failed, from the last of what it printed: the usual reasons a
@@ -255,6 +293,14 @@ pub fn explain_failure(output: &str) -> Option<&'static str> {
         Some("A program of this checkout is still running, so its file cannot be replaced: close the launcher and the game, then run `sb4 build` again")
     } else if has(&["LNK1104", "path too long", "os error 206", "filename or extension is too long"]) {
         Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Faceship")
+    } else if has(&["linker `cc` not found", "faceship-cc` not found"]) && cfg!(target_os = "linux") {
+        Some("There is no C compiler that works here. Run Faceship's setup again (or `sb4 build`): it downloads a C toolchain of its own into the toolchain folder, which needs no password, and builds with it")
+    } else if has(&["linker `cc` not found", "xcrun: error", "invalid active developer path"]) && cfg!(target_os = "macos") {
+        Some("Apple's command line tools are missing or not finished installing: run `xcode-select --install` in Terminal, wait for it to finish, then run setup again")
+    } else if has(&["Read-only file system", "os error 30"]) {
+        Some("The drive is read-only, so nothing can be written there: choose a folder on a drive that can be written to, and run setup again")
+    } else if has(&["Permission denied (os error 13)", "Operation not permitted (os error 1)"]) && cfg!(unix) {
+        Some("Linux would not let a program of the build run or be written, which happens on a drive mounted so that programs cannot run from it (an SD card often is) or in a folder you may not write to: use a folder in your home folder on the internal drive, and run setup again")
     } else if has(&["link.exe` not found", "linker `link.exe`", "LNK1181"]) {
         Some("The C++ build tools are missing: install the Visual Studio Build Tools with its \"Desktop development with C++\" part, then run `sb4 build` again")
     } else if has(&["failed to download", "failed to get", "Could not resolve host", "unable to update registry", "spurious network error", "failed to fetch"]) {
@@ -478,6 +524,23 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
             if wanted.hd { " (turn the HD texture pack off with --no-hd to save about 4)" } else { "" }
         )
         .into());
+    }
+    // macOS: Apple's compiler really compiles and links (the command line tools may be missing, or
+    // half installed).
+    #[cfg(target_os = "macos")]
+    if let Err(why) = crate::toolchain::system_cc_works() {
+        return Err(format!(
+            "the C compiler does not work ({}): Apple's command line tools are missing or broken. Run `xcode-select --install` in Terminal, wait for it to finish, then run `sb4 build` again",
+            why.lines().next().unwrap_or("it did not start")
+        )
+        .into());
+    }
+    // Linux: a C compiler that links, the system's or Faceship's own, which is fetched here when
+    // there is none (never a build that cannot succeed).
+    #[cfg(target_os = "linux")]
+    {
+        crate::toolchain::allows_programs(root)?;
+        crate::toolchain::ensure(root)?;
     }
     let running = running_programs(root);
     if !running.is_empty() {
@@ -823,6 +886,13 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
             println!("note: {e}; {kept}");
             sdl_failed = true;
         }
+        // A Mac with no Vulkan loader runs the game from here on MoltenVK alone, beside it.
+        #[cfg(target_os = "macos")]
+        if crate::bundle::homebrew_library("vulkan-loader", "libvulkan.1.dylib").is_none()
+            && let Err(e) = sdl::place_moltenvk(&root.join("sdl"), &crate::sdl_dirs(root))
+        {
+            println!("note: {e}");
+        }
         timings.add("SDL", t);
     }
 
@@ -957,6 +1027,10 @@ fn icon_files(root: &Path) -> (PathBuf, PathBuf) {
 fn desktop(root: &Path, no_desktop: bool) {
     use crate::desktop;
     let (release, game_release) = (root.join("target").join("release"), root.join("game").join("target").join("release"));
+    // SDL 3 where the system has none: Debian's package, unpacked here, beside the programs.
+    if let Err(e) = sdl::place(&root.join("sdl"), &crate::sdl_dirs(root)) {
+        println!("note: {e}");
+    }
     match desktop::sdl3(&game_release) {
         Some(found) => println!("The game's SDL 3: {}", found.display()),
         None => println!(
@@ -1150,6 +1224,33 @@ mod tests {
         assert_eq!(explain_failure("error[E0308]: mismatched types"), None);
     }
 
+    /// The end of the Steam Deck player's build, as the programs printed it.
+    const STEAM_DECK_BUILD: &str = "   Compiling quote v1.0.47\nerror: linker `cc` not found\n  |\n  = note: No such file or directory (os error 2)\n\nerror: could not compile `quote` (build script) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\nerror: linker `cc` not found\n  |\n  = note: No such file or directory (os error 2)\n\nerror: could not compile `serde_core` (build script) due to 1 previous error";
+
+    #[test]
+    fn a_failed_build_gives_the_lines_the_compiler_said_and_not_the_crates_stopped_after_it() {
+        assert_eq!(
+            compiler_cause(STEAM_DECK_BUILD),
+            [
+                "error: linker `cc` not found",
+                "  = note: No such file or directory (os error 2)",
+                "error: could not compile `quote` (build script) due to 1 previous error",
+                "error: could not compile `serde_core` (build script) due to 1 previous error"
+            ]
+        );
+        assert!(compiler_cause("Compiling a v1\nFinished").is_empty());
+        let long = format!("error: {}", "x".repeat(500));
+        assert!(compiler_cause(&long)[0].chars().count() <= 241);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_compiler_on_linux_says_setup_brings_one_and_a_drive_that_will_not_run_programs_is_named() {
+        assert!(explain_failure(STEAM_DECK_BUILD).unwrap().contains("toolchain of its own"));
+        assert!(explain_failure("error: could not execute process `build-script-build` (never executed)\nCaused by: Permission denied (os error 13)").unwrap().contains("programs cannot run from it"));
+        assert!(explain_failure("error: failed to write: Read-only file system (os error 30)").unwrap().contains("read-only"));
+    }
+
     /// A program that prints on both its outputs and ends with `code`.
     fn shell(script: &str) -> (&'static str, Vec<OsString>) {
         if cfg!(windows) { ("cmd", vec!["/C".into(), script.into()]) } else { ("sh", vec!["-c".into(), script.into()]) }
@@ -1189,6 +1290,28 @@ mod tests {
         assert_eq!(find_on_path("cargo", Some(path.as_os_str())), Some(bin.join(&name)), "second in the list");
         assert_eq!(find_on_path("cargo", None), None);
         let _ = std::fs::remove_dir_all(bin.parent().unwrap());
+    }
+
+    #[test]
+    fn rustups_cargo_goes_first_over_an_older_one_of_the_systems_packages() {
+        let root = dir("rustup-first");
+        let (bin, system) = (root.join("cargo-home").join("bin"), root.join("usr").join("bin"));
+        for folder in [&bin, &system] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+        let join = |parts: &[&Path]| std::env::join_paths(parts.iter().copied()).unwrap();
+        // No cargo in rustup's folder yet: nothing to put first.
+        assert_eq!(rustup_first(&bin, &join(&[&system])), None);
+        std::fs::write(bin.join(&name), b"rustup's").unwrap();
+        std::fs::write(system.join(&name), b"the system's").unwrap();
+        // The system's is first on the path: rustup's is put in front of it.
+        let path = join(&[&system, Path::new("/elsewhere")]);
+        assert_eq!(std::env::split_paths(&rustup_first(&bin, &path).unwrap()).next(), Some(bin.clone()));
+        // Already first, or later in the list but the only one: left alone, or put first.
+        assert_eq!(rustup_first(&bin, &join(&[&bin, &system])), None);
+        assert!(rustup_first(&bin, &join(&[Path::new("/elsewhere")])).is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
