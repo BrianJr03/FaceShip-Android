@@ -421,7 +421,7 @@ const EUROPE: &[(&str, Language, Change)] = &[
     (
         "CONT_10_2",
         Language::French,
-        change(0, &[Words(1, "télécommande Wii", "manette"), Words(1, "Stick directionnel du\nNunchuk", "{stick}")]),
+        change(0, &[Words(1, "télécommande Wii", "manette"), Words(1, "Stick directionnel du Nunchuk", "{stick}")]),
     ),
     ("CONT_10_2", Language::Spanish, change(0, &[Words(1, "mando de Wii", "control"), NunchukStick(1, "{stick}")])),
     // The shake, with its article before the remote's picture (French) or already as wanted.
@@ -563,6 +563,14 @@ fn spells(text: &[Piece], at: usize, word: &str) -> bool {
 /// The n-th remote picture's place.
 fn nth_picture(text: &[Piece], n: usize) -> Option<usize> {
     text.iter().enumerate().filter(|(_, p)| p.is_remote()).map(|(i, _)| i).nth(n.checked_sub(1)?)
+}
+
+/// Whether the pieces of `text` spell `words` at `at`, a space in them standing for a line break too
+/// (the game breaks its lines where they fit, and the same words fall on a different line in each
+/// message).
+fn spells_loosely(text: &[Piece], at: usize, words: &str) -> bool {
+    let words: Vec<u16> = words.encode_utf16().collect();
+    text.get(at..at + words.len()).is_some_and(|p| p.iter().zip(&words).all(|(p, &c)| if c == SPACE { p.is_space() } else { *p == Piece::Char(c) }))
 }
 
 /// The n-th place `word` is spelled.
@@ -728,7 +736,7 @@ fn rewrite(original: &[Piece], change: Change, language: Language, class: Class)
                 }
             }
             Edit::Words(n, find, put) => {
-                let at = nth_word(original, find, n).ok_or("the words to change are missing")?;
+                let at = (0..original.len()).filter(|&i| spells_loosely(original, i, find)).nth(n.checked_sub(1).ok_or("a count of nought")?).ok_or("the words to change are missing")?;
                 (at, at + find.encode_utf16().count(), put)
             }
             Edit::NunchukStick(n, put) => {
@@ -1237,6 +1245,10 @@ mod tests {
         // here: the structure of the game's messages, not its text).
         let notice = text("Le lien avec la télécommande Wii\nest coupé. Ne touchez pas au Stick directionnel du\nNunchuk.");
         let changed = rewrite(&notice, europe("CONT_10_2", Language::French), Language::French, Class::Pad).unwrap();
+        assert_eq!(show(&changed), "Le lien avec la manette\nest coupé. Ne touchez pas au S.");
+        // The same words with the line broken elsewhere.
+        let notice = text("Le lien avec la télécommande Wii\nest coupé. Ne touchez pas au Stick directionnel\ndu Nunchuk.");
+        let changed = rewrite(&notice, europe("CONT_10", Language::French), Language::French, Class::Pad).unwrap();
         assert_eq!(show(&changed), "Le lien avec la manette\nest coupé. Ne touchez pas au S.");
         let notice = text("Se ha cortado el enlace con\nel mando de Wii. Mueve la palanca de control del Nunchuk.");
         let changed = rewrite(&notice, europe("CONT_10", Language::Spanish), Language::Spanish, Class::Keys).unwrap();
