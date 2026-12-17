@@ -26,7 +26,7 @@ rust_ok() {
 
 # fetch <address> <file>
 fetch() {
-    if command -v curl >/dev/null 2>&1; then curl -fL --proto '=https' --retry 3 -o "$2" "$1"
+    if command -v curl >/dev/null 2>&1; then curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then wget --https-only -O "$2" "$1"
     else echo "Neither curl nor wget is here to download with: run the setup program instead." >&2; return 1; fi
 }

@@ -149,7 +149,7 @@ click the game, Convert File), which needs none.
 
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
 files, your choices and the HD pack. (Version 1.0.0 called itself Starship,
-and its files are named `FaceShip-Setup-v1.0.0-...`. A copy in a folder named Starship is updated
+and its files were named `Starship-Setup-v1.0.0-...`. A copy in a folder named Starship is updated
 where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
@@ -432,32 +432,40 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
 2026", has the numbers.
 
 - **Which Rust.** The stable one from [rust-lang.org](https://www.rust-lang.org), never nightly: the
-  code uses no unstable feature. Rust 1.99.1 is the oldest asked for, because 1.96.1, 1.97.1 and
-  1.99.1 are point releases that fixed compiler bugs (wrongly compiled code) which could silently
-  break a program built with the releases before them. Setup, `sb4 build` and `sh sb4.sh` update
-  an older Rust that came with rustup (`rustup update stable`) and say what to do for any other.
-  The newest stable one is fine, and is what rustup gives.
+  code uses no unstable feature. Rust 1.99.1 is the oldest asked for, because 1.96.1, 1.97.1,
+  1.98.1 and 1.99.1 are point releases that fixed bugs in the compiler (code it compiled wrongly),
+  and the newer the stable release, the fewer such bugs are left in it. Setup, `sb4 build` and
+  `sh sb4.sh` update an older Rust that came with rustup (`rustup update stable`) and say what to
+  do for any other. The newest stable one is fine, and is what rustup gives.
 - **What "unsafe" means.** Rust checks memory use for you, except in blocks marked `unsafe`, where
-  the programmer promises it by hand. It is not a label for dangerous software: every program that
-  talks to a graphics card, a window system or a C library (Vulkan, SDL, Windows) has such blocks,
-  and so does this one. Here they are in the graphics, window, audio, gamepad and system-call code,
-  and in the memory the recompiled game runs in. The crates that read your game's disc image and
-  files, the settings and the texture packs have none, and the compiler is told to refuse any
-  (`#![forbid(unsafe_code)]`).
+  the programmer promises it by hand. It is not a label for dangerous software, and not another
+  version of Rust: it is part of the stable language, and every program that talks to a graphics
+  card, a window system or a C library (Vulkan, SDL, Windows) has such blocks, as the libraries it
+  uses do. This project has 871 by hand, and about a quarter say in a comment why they are sound.
+  They are in the graphics, window, audio, gamepad and system-call code and in the memory the
+  recompiled game runs in, and the code that translates the game has about 50,000 more
+  (calls between its parts, written by `sb4 recompile`). The crates that read your game's disc
+  image and files, the settings, the texture packs and the downloads have none, and the compiler is
+  told to refuse any (`#![forbid(unsafe_code)]`); the readers are also tried with damaged and
+  hostile files in the tests.
 - **What it downloads, and from where.** All over https, from the maker's own page, and each file
   is compared with a fixed SHA-256 (a git object id for AMD's files) before it is used; one that
   does not match is deleted. Rust's installer (static.rust-lang.org, checked against the checksum
   rust-lang.org gives); the upscaler kits you choose, from AMD, Intel and NVIDIA's GitHub pages;
-  SDL 3 on Windows (libsdl-org's GitHub); the upscaling models for the HD pack, from their authors'
-  GitHub pages; the Rust libraries (crates.io, locked to exact versions by `Cargo.lock`). The
-  launcher's updates go through your own `git` to GitHub. On Linux and macOS setup asks before
-  installing system packages (your system's package manager, Homebrew); on Windows, before
-  installing Microsoft's build tools (winget).
+  SDL 3 (libsdl-org's GitHub on Windows and macOS, Debian's package archive on Linux); MoltenVK
+  (Khronos' GitHub, macOS); Zig, a C compiler, on a Linux that has none (ziglang.org); the
+  upscaling models for the HD pack, from their authors' GitHub pages; the Rust libraries
+  (crates.io, locked to exact versions by `Cargo.lock`). The launcher's updates go through your own
+  `git` to GitHub. On Linux and macOS setup asks before installing system packages (your system's
+  package manager, Homebrew); on Windows, before installing Microsoft's build tools (winget).
 - **What it sends.** Nothing but those requests, which carry no account, name or identifier of
   yours. The game and the launcher have no network code of their own (the only HTTP client is the
-  one that fetches the files above). If the Discord app is open on the same computer, the game
-  tells it the level you are in, your stars and your lives, and Discord shows them on your
-  profile; switch "Discord status" off on the Game page and it tells Discord nothing.
+  one in setup and the build tools that fetches the files above). The Discord status is on until
+  you switch "Discord status" off on the Game page. While it is on and the Discord app is open on
+  the same computer, the game tells that app (over a local pipe or socket, not the internet) the
+  level you are in, your stars and your lives, when you began playing, the game's name and the
+  game's process number; Discord then shows it on your profile. Off, the game does not even connect
+  to Discord.
 - **How to check.** `rustc --version`; `git grep -n "https://"` lists every address in the source;
   `cargo tree --locked` lists every library; `git grep -nw unsafe -- crates launcher tools` lists
   every `unsafe`; the pinned checksums are in `crates/kits/src/lib.rs`, `tools/hd-pack/src/models.rs`

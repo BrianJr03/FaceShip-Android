@@ -357,10 +357,16 @@ const OLD_NAME: &str = "Starship";
 /// under its old name, else Faceship in the home folder.
 pub(crate) fn suggested_folder() -> PathBuf {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    suggested_in(here, remembered_folder(), &home())
+}
+
+/// [`suggested_folder`] with the places it looks at given: the folder of this program, the one
+/// the last setup remembered, and the home folder.
+fn suggested_in(here: Option<PathBuf>, remembered: Option<PathBuf>, home: &Path) -> PathBuf {
     here.filter(|dir| is_install(dir))
-        .or_else(|| remembered_folder().filter(|dir| is_install(dir)))
-        .or_else(|| Some(home().join(OLD_NAME)).filter(|dir| is_install(dir)))
-        .unwrap_or_else(|| home().join("Faceship"))
+        .or_else(|| remembered.filter(|dir| is_install(dir)))
+        .or_else(|| Some(home.join(OLD_NAME)).filter(|dir| is_install(dir)))
+        .unwrap_or_else(|| home.join("Faceship"))
 }
 
 /// The folder Faceship really goes in for a chosen one, and whether the source is unpacked there
@@ -1381,6 +1387,22 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
 // At the end
 // ---------------------------------------------------------------------------------------------
 
+/// The script that makes the shortcuts, over the folders `SHORTCUT_FOLDERS` names.
+#[cfg(windows)]
+const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
+    foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
+    $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
+    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old } \
+    $path = Join-Path $dir 'Faceship.lnk'; \
+    if ((Test-Path -LiteralPath $path) -and ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER)) { Write-Output \"kept $path\"; continue } \
+    $link = $shell.CreateShortcut($path); \
+    $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
+    $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Faceship Launcher'; $link.Save(); \
+    Write-Output \"made $path\" }";
+/// The part of the script a test swaps for folders of its own, so that no desktop is touched.
+#[cfg(all(windows, test))]
+const SHORTCUT_FOLDERS: &str = "@([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))";
+
 /// Faceship's launcher on the desktop and in the Start menu, as shortcuts made by Windows' own
 /// scripting (the paths go in as variables, so that no name needs quoting).
 #[cfg(windows)]
@@ -1391,18 +1413,8 @@ fn add_shortcuts(root: &Path) {
     }
     // A shortcut named Faceship that starts another copy (one put there by hand, say) is left as
     // it is. One with the old name that starts this copy gives way to the new one.
-    let script = "$shell = New-Object -ComObject WScript.Shell; \
-        foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
-        $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
-        if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old } \
-        $path = Join-Path $dir 'Faceship.lnk'; \
-        if ((Test-Path -LiteralPath $path) -and ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER)) { Write-Output \"kept $path\"; continue } \
-        $link = $shell.CreateShortcut($path); \
-        $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
-        $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Faceship Launcher'; $link.Save(); \
-        Write-Output \"made $path\" }";
     let output = command("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT])
         .env("SB4_LAUNCHER", &launcher)
         .env("SB4_ROOT", root)
         .env("SB4_OLD_NAME", OLD_NAME)
@@ -1537,6 +1549,74 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
         assert_eq!(resolve_folder(&dir).unwrap().0, dir.join("Faceship"));
         std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// A copy made by version 1.0.0, which was called Starship, in a home folder of its own.
+    fn old_install(name: &str) -> (PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("sb4-setup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let install = home.join(OLD_NAME);
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join(MANIFEST), "Cargo.toml\ncrates/old/src/lib.rs\n").unwrap();
+        (home, install)
+    }
+
+    #[test]
+    fn a_copy_made_under_the_old_name_is_the_folder_offered_for_the_update() {
+        let (home, install) = old_install("offered");
+        // Where it is remembered, and where it is not (the home folder's Starship), and with
+        // another remembered folder that is no copy of Faceship at all.
+        assert_eq!(suggested_in(None, Some(install.clone()), &home), install);
+        assert_eq!(suggested_in(None, None, &home), install);
+        assert_eq!(suggested_in(None, Some(home.join("gone")), &home), install);
+        // Run from inside it: that one.
+        assert_eq!(suggested_in(Some(install.clone()), None, &home), install);
+        // Nothing of either name: a new Faceship folder.
+        assert_eq!(suggested_in(None, None, &home.join("elsewhere")), home.join("elsewhere").join("Faceship"));
+        // A folder the player points at that holds the old copy among other things gives the old copy.
+        std::fs::write(home.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(resolve_folder(&home).unwrap(), (install.clone(), true));
+        // And the old copy itself is taken as it is.
+        assert_eq!(resolve_folder(&install).unwrap(), (install, true));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_old_shortcut_of_this_copy_gives_way_and_another_copys_does_not() {
+        let (home, install) = old_install("shortcuts");
+        let (start, desktop) = (home.join("start"), home.join("desktop"));
+        std::fs::create_dir_all(&start).unwrap();
+        std::fs::create_dir_all(&desktop).unwrap();
+        let launcher = install.join("target").join("release").join("sb4-launcher.exe");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, b"MZ").unwrap();
+        let other = home.join("other.exe");
+        std::fs::write(&other, b"MZ").unwrap();
+        let shortcut = |path: &Path, target: &Path| {
+            let script = "$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:T_LINK); $l.TargetPath = $env:T_TARGET; $l.Save()";
+            let status = command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("T_LINK", path).env("T_TARGET", target).status().unwrap();
+            assert!(status.success());
+        };
+        // The Start menu has the old shortcut to this copy; the desktop has one called Faceship to another.
+        shortcut(&start.join("Starship.lnk"), &launcher);
+        shortcut(&desktop.join("Faceship.lnk"), &other);
+        let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP)");
+        let out = command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("SB4_LAUNCHER", &launcher)
+            .env("SB4_ROOT", &install)
+            .env("SB4_OLD_NAME", OLD_NAME)
+            .env("T_START", &start)
+            .env("T_DESKTOP", &desktop)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!start.join("Starship.lnk").exists(), "the old shortcut to this copy is gone");
+        assert!(start.join("Faceship.lnk").exists() && said.contains("made"), "{said}");
+        assert!(said.contains("kept") && desktop.join("Faceship.lnk").exists(), "the one to another copy stays: {said}");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

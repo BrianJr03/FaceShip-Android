@@ -3269,12 +3269,12 @@ matters for a program like this one:
 | 1.94.1 (March) | Cargo's `tar` (CVE-2026-33055, CVE-2026-33056) | Only for crates from other registries; crates.io is not affected |
 | 1.95.0 | musl patches (CVE-2026-6042, CVE-2026-40200) | No: the repository has no musl target |
 | 1.96.0 | Cargo, third-party registries (CVE-2026-5222, CVE-2026-5223) | No: only crates.io is used |
-| 1.96.1 | miscompiled MIR optimization; libssh2 in Cargo (CVE-2025-15661, CVE-2026-55199, CVE-2026-55200) | The miscompilation, yes: it is in every build. libssh2 only for git over ssh, which Cargo does not do here |
-| 1.97.1 | miscompiled LLVM optimization (older than 1.87) | Yes |
-| 1.98.1 | vtable with a null function pointer (only 1.98.0) | Yes for 1.98.0 |
-| 1.99.1 | `bool` returned through FFI not zero-extended on x86-64 | Yes: SDL 3's functions return C `bool` |
+| 1.96.1 (30 June) | miscompiled MIR optimization (the release notes and blog say no more of it); libssh2 in Cargo (CVE-2025-15661, CVE-2026-55199, CVE-2026-55200); Cargo's timeout and retry | The miscompilation, yes: it is in every build and its trigger is not published. libssh2 only for git over ssh, which Cargo does not do here |
+| 1.97.1 (16 July) | miscompiled LLVM optimization, "present since at least Rust 1.87", made likelier by a change in 1.97.0 that the release also disables | Yes: any build; its symptoms are not published |
+| 1.98.1 (3 September) | trait object vtable with a null function pointer where a function pointer belongs (only 1.98.0) | Yes for 1.98.0 |
+| 1.99.1 (15 October) | a Rust function that returns `bool` through FFI left bits 1 to 7 of the return register unspecified on x86-64 (the caller could see a value other than 0 or 1) | Not by a path found here: the bug is in functions Rust defines and C calls, and the project defines none that return `bool` (its calls of SDL's `bool` functions are the other direction). It is the floor all the same, because 1.97.1 and 1.98.1 are miscompilations of any code |
 | 1.100.0 | soundness of `sgx::waitqueue` | No: not a target here |
-| 1.100.1 | A regression of type inference, no security fix | No |
+| 1.100.1 (27 November) | a regression in which some types were not inferred as `Iterator`; no security fix | No |
 
 So the oldest Rust accepted is **1.99.1** (`OLDEST_RUST` in `tools/sb4/src/build.rs`, compared as
 major, minor and patch, a nightly or beta counting as older than its release). Setup, `sb4 build`
@@ -3303,24 +3303,27 @@ No crate with a fixed version is in a build, so there was nothing to update with
 --precise`; the lock files are unchanged. Yanked crates are not in OSV's data: not checked.
 `cargo update --dry-run` shows only small updates of the same versions, none for an advisory.
 
-**`unsafe` in the project** (blocks written by hand, outside the code the recompiler generates):
-713, in these crates, with what they are for.
+**`unsafe` in the project** (blocks written by hand, outside the code the recompiler generates, its examples and its
+tests): 871 `unsafe { }` blocks in these crates, counted again by a script on 17 December (a first
+count of 16 December said 713, and had left out files), with what they are for. The last column
+counts the `unsafe fn`, `unsafe impl` and `unsafe extern` declarations.
 
-| Crate | Blocks | For |
-|---|---|---|
-| render | 446 | Vulkan through `ash` (`gpu.rs` 118, `renderer.rs` 112, `trace.rs` 46); the upscaler kits' C interfaces (DLSS 88, FSR 24, XeSS 15); window code (SDL 41, Win32 34, macOS) |
-| input | 41 | SDL 3 (loaded as a library) and XInput function pointers |
-| perf | 39 | Windows system calls for thread, process and performance counters |
-| look | 35 | Windows monitor and HDR (DXGI, COM) calls |
-| sdl | 35 | SDL 3 through function pointers (window, sound, pads) |
-| launcher | 34 | Windows and macOS system calls (windows, process lists, capture) |
-| hw | 30 | Crash handler (signals, exception filters) and the console's services |
-| runtime | 17 | Guest memory: one reserved 1 GiB mapping, of which MEM1 and MEM2 are backed |
-| xr | 15 | OpenXR runtime loading and Vulkan hand-over |
-| tools/sb4 | 9 | Windows calls of the setup program (console, job objects, free disk space) |
-| audio | 5 (and 11 `unsafe fn`) | WASAPI through raw COM |
-| gx | 4 | Reading a vertex as bytes and back (plain floats and bytes, no padding) |
-| game/app | 3 | The game's entry point |
+| Crate | Blocks | Declarations | For |
+|---|---|---|---|
+| render | 580 | 117 | Vulkan through `ash` (`gpu.rs` 119, `renderer.rs` 112, `trace.rs` 46); the upscaler kits' C interfaces (DLSS 88, FSR 24 and 17, XeSS 15); window code (SDL 41, Win32 34, macOS 9); the title bar, window placement and painter (Windows calls) |
+| input | 41 | 27 | SDL 3 (loaded as a library) and XInput function pointers |
+| perf | 39 | 3 | Windows system calls for thread, process and performance counters |
+| launcher | 37 | 2 | Windows and macOS system calls (windows, process lists, capture) |
+| look | 35 | 11 | Windows monitor and HDR (DXGI, COM) calls |
+| sdl | 35 | 32 | SDL 3 through function pointers (window, sound, pads) |
+| hw | 30 | 19 | Crash handler (signals, exception filters), the console's services, the local time for saves |
+| runtime | 17 | 3 | Guest memory: one reserved 1 GiB mapping, of which MEM1 and MEM2 are backed |
+| tools/sb4 | 16 | 2 | Windows calls of the setup program (console, job objects, free disk space, Wine's version) |
+| xr | 15 | 3 | OpenXR runtime loading and Vulkan hand-over |
+| presence | 14 | 3 | The named pipe to Discord on Windows (Unix sockets elsewhere are plain Rust) |
+| audio | 5 | 35 | WASAPI through raw COM |
+| gx | 4 | 0 | Reading a vertex as bytes and back (plain floats and bytes, no padding) |
+| game/app | 3 | 10 | The game's entry point and its calls into the generated code |
 
 The generated game code (`game/code`, about 96 files on this PC) has about 50,000 more: its calls
 between parts of the program, which `sb4 recompile` writes.
@@ -3347,8 +3350,8 @@ Faults found by reading (parsers, allocations, sizes, loading) and what was done
 - `crates/kits/src/net.rs` fetched any address, `http` included, and followed a redirect to one.
   It is `https` only now (the tests use a local server over `http` through their own way in).
 - `// SAFETY:` comments were added where there were none in the guest memory (`runtime`) and the
-  mapped buffers (`render/gpu.rs`). Of the 713 blocks, 222 have such a comment within four lines
-  of them; the rest (`render` 382, `input`, `xr`, `audio`, `runtime`'s tests and others) do not.
+  mapped buffers (`render/gpu.rs`). Of the 871 blocks, 253 have such a comment within four lines
+  of them; the rest (`render` 515 of 580, `input` all 41, `xr` all 15, `audio` all 5, `runtime` 11 of 17, and others) do not.
   Their reasons are the same few (a function loaded from SDL, a Vulkan call with handles the code
   made) and are not yet written out: that is the work that is left.
 
@@ -4591,8 +4594,9 @@ three languages; switched in the menu it takes effect at once), and the launcher
   hangs only keeps that thread. Discord absent, started later, closed or restarted is found again every five seconds, quietly. At most one
   update in four seconds (Discord allows five in twenty), the newest wins, an unchanged activity is not sent again. As the game ends the
   activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
-- **What is sent**: the activity's name, type 0 (playing), `details`, `state`, the start time and the large picture's key `game`. Nothing else:
-  no user name, no file path. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
+- **What is sent**: the activity's name, type 0 (playing), `details`, `state`, the start time and the large picture's key `game`, and the game's process
+  number (`pid`, which Discord's own protocol asks for). Nothing else: no user name, no file path. With the status off the game does not connect at
+  all: `crates/presence` opens nothing until there is something to show, and switching it off clears what was shown and sends nothing more. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
   played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`, a name on two lines made one, furigana
   never part of it); the hub's name, as the language's own text calls it, for the hub ("Starship Mario", "Vaisseau Mario", "Astronave Mario",
   "Raumschiff Mario", "星船マリオ", "瑪利歐星艦"; read from the end of the sentence of the ship's button on the world map, `Layout_GalaxySelect.msbt`,
