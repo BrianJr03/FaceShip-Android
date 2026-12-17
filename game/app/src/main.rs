@@ -208,7 +208,7 @@ fn parse_options() -> Result<Options, String> {
         overlay: None,
         from_launcher: None,
     };
-    let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend) = (60, 0, None, None);
+    let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend, mut dump_between) = (60, 0, None, None, 0u32);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -243,7 +243,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--vsync" => options.render.vsync = sb4_settings::Vsync::On,
             "--dump-frames" => {
-                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, to: None, blend: None })
+                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, to: None, blend: None, steps: Vec::new() })
             }
             "--dump-every" => dump_every = value()?.parse().map_err(|_| "--dump-every takes a frame count".to_string())?,
             "--dump-from" => dump_from = value()?.parse().map_err(|_| "--dump-from takes a frame number".to_string())?,
@@ -252,6 +252,10 @@ fn parse_options() -> Result<Options, String> {
                 let text = value()?;
                 let t = text.parse::<f32>().ok().filter(|t| (0.0..=1.0).contains(t));
                 dump_blend = Some(t.ok_or(format!("--dump-blend takes a share from 0 to 1, not {text}"))?);
+            }
+            "--dump-between" => {
+                let text = value()?;
+                dump_between = text.parse().ok().filter(|n| (1..=15).contains(n)).ok_or(format!("--dump-between takes a number of pictures from 1 to 15, not {text}"))?;
             }
             "--vk-validation" => options.vk_validation = true,
             "--frame-log" => options.render.frame_log = Some(PathBuf::from(value()?)),
@@ -286,8 +290,15 @@ fn parse_options() -> Result<Options, String> {
         dump.from = dump_from;
         dump.to = dump_to;
         dump.blend = dump_blend;
-    } else if dump_blend.is_some() || dump_to.is_some() {
-        return Err("--dump-blend and --dump-to go with --dump-frames".into());
+        // The pictures between two game frames are drawn at even shares of the way to the next, the
+        // last of them being that frame: written out one after the other, as they are shown.
+        if dump_between > 0 {
+            let of = dump_between + 1;
+            dump.blend = Some(1.0 / of as f32);
+            dump.steps = (2..=of).map(|k| k as f32 / of as f32).collect();
+        }
+    } else if dump_blend.is_some() || dump_to.is_some() || dump_between > 0 {
+        return Err("--dump-blend, --dump-between and --dump-to go with --dump-frames".into());
     }
     // Without a window no frame is shown, so these would silently do nothing.
     if options.headless {
@@ -1382,7 +1393,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };

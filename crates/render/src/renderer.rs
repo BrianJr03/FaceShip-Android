@@ -706,6 +706,10 @@ pub struct Dump {
     /// Development aid: draw each frame this share of the way from the frame before, as
     /// frames between game frames are, rather than as the game made it.
     pub blend: Option<f32>,
+    /// Development aid (`--dump-between`): with `blend`, each game frame is drawn and written at
+    /// these shares of the way too, in this order (the last is 1: the game frame itself), as the
+    /// pictures shown between two game frames are.
+    pub steps: Vec<f32>,
 }
 
 struct PerFrame {

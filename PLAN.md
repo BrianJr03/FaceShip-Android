@@ -1481,6 +1481,17 @@ With no upscaler the default picture is drawn as before.
   Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
   kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
   picture go through it whatever the time. DLSS makes every picture: this has not been tried with it.
+  Water, looked at for flicker with `--dump-between 3` and `SB4_UPSCALE_EVERY=4` (Starshine Beach's
+  shore and Cosmic Cove's pool, Mario still in them; the mean change between pictures, of 255, and the
+  share of pixels that jump and jump back): with FSR the picture the kit makes differs by 0.35 from the
+  moved one before it, where the moved ones differ by 0.07 from each other (HDR10: 0.45 against 0.05),
+  most in the pool, its walls and what swims in it; with the light traced, shadows of things that
+  move step the same way (a moved picture is lit by the last light traced). It is what the motion
+  vectors do not carry (a texture scrolling over a surface, a shadow's caster moving) arriving
+  in the kit's pictures: its own steps, at its rate. Taking a fifth of the difference between what is
+  drawn and what the moved picture shows into the moved pictures, or all of it, or holding their colours
+  nearer to those drawn (no room past the nine pixels'), only moved the step to the pictures beside
+  it, or made them noisier (pixels that jump and jump back, four times as many). Left as it is.
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
@@ -2174,9 +2185,13 @@ validation layer says nothing, with the game's denoiser, with Ray Reconstruction
 
 - Only the nearest surface seen through at a pixel takes the traced light; those further back
   in the same pixel are drawn as in the open. Surfaces seen through get no bounces (the light
-  from around as in the open), and are lit from the side the light is. They cast shadows on
-  what the camera sees, not on what is seen in a bounce, and hide none of the light from
-  around.
+  from around as in the open), and are lit from the side the light is, by the middle of each
+  light (hard shadows): this layer is not denoised, and a point of the light that changed from
+  pixel to pixel and picture to picture (`even_pair`) speckled foam and spray where a shadow
+  ended in a checker of dots that came out different each picture (Starshine Beach's shore, seen
+  without an upscaler: 5.6 times the raster's up-and-back changes of a pixel, 1.0 times after).
+  They cast shadows on what the camera sees, not on what is seen in a bounce, and hide none of
+  the light from around.
 - Glows light only what the camera sees (not the surfaces bounces meet), and glowing surfaces
   (lava) others through each pixel's first bounce only (no shadow rays toward them: their light
   is gathered by chance and smoothed by the denoiser). A lit surface's own glow (an emissive
@@ -3137,7 +3152,11 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
-where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
+where the one before ended, and what does not flickers; `--dump-between <n>` (1 to 15) is `--dump-blend` at 1/(n+1) with
+the other shares dumped too, so that each game frame writes the n pictures shown between it and the one before, and itself
+last, in that order (`frame-<n>.png`, `frame-<n>-0.50.png`, ...: sort them by frame, then by share, as the first has none
+in its name), after the upscaler; `SB4_UPSCALE_EVERY=<n+1>` then has the kit make one of each n+1 and move the others on,
+as it does when pictures come several to a refresh; `SB4_DUMP_ONLY=100-106,900-906` dumps
 only those of the frames; with `SB4_DUMP_SHOWN=1` every picture shown from `--dump-from` to `--dump-to` is written in order as
 `shown-<n>-f<frame>.png`, after the upscaler, those between the game's frames too, which `tools/flicker.py` reads to count
 the pixels that flicker: with `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` there are three of each game frame, the

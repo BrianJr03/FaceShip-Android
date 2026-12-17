@@ -1403,7 +1403,13 @@ fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let s = surface(h.record, h.prim, h.bary, dir, h.t * trace.pixel_angle, false);
+    // (By the middle of each light, as `reflection` is: this layer is not denoised, and a point of
+    // the light that moved from pixel to pixel and from frame to frame (`even_pair`) speckled the
+    // foam and spray in the shadow's edge, a different speck each picture.)
+    let point = light_point;
+    light_point = vec2<f32>(0.5);
     let here = shares(s, -dir, h.record);
+    light_point = point;
     // (Half of what a solid there would be: smoke is lit through and through.)
     return vec4<f32>(mix(vec3<f32>(1.0), min(here.direct + here.around, vec3<f32>(MOST_RATIO)), 0.5), min(-s.position.z, TRACED_FARTHEST));
 }
