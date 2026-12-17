@@ -48,6 +48,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use sb4_code::at;
 use sb4_runtime::{Cpu, Mem, ps::Ps};
 
 /// The game's layout width on a 16:9 console.
@@ -61,16 +62,16 @@ const LAYOUT_SPACE_WIDTH: f32 = 608.0;
 
 /// The narrowing anchored panes get on a 16:9 console (608/812), in the game's constant data.
 /// Its only reader is the layout setup at 0x8047bb20, which hands it to each layout's draw info.
-const HUD_SCALE: u32 = 0x807e_14f4;
+const HUD_SCALE: u32 = at(0x807e_14f4);
 
 /// Layout units across a 16:9 picture for each unit layouts are made in (812/608), in the game's
 /// constant data. Its only reader, at 0x8047c8d0, places the sparkles and glows that go with a
 /// pane (a star bit collected by its counter) where the pane is.
-const EFFECT_SCALE: u32 = 0x807e_14f8;
+const EFFECT_SCALE: u32 = at(0x807e_14f8);
 
 /// Half the 16:9 layout width (406), in the game's constant data. Its only reader, at 0x80493cf0,
 /// makes the point in the middle of the screen the pointer starts from.
-const SCREEN_CENTRE_X: u32 = 0x807e_1738;
+const SCREEN_CENTRE_X: u32 = at(0x807e_1738);
 
 /// nw4r layout draw info: the anchors' narrowing across (from [`HUD_SCALE`]), the flag byte,
 /// and its "location adjust" bit.
@@ -96,10 +97,10 @@ const PANE_VISIBLE: u8 = 0x01;
 const PANE_LOCATION_ADJUST: u8 = 0x04;
 /// The class of a plain pane, which draws nothing itself, and of a picture (the others are text
 /// and windows).
-const NULL_PANE_VTABLE: u32 = 0x8070_c3a0;
-const PICTURE_VTABLE: u32 = 0x8070_c468;
+const NULL_PANE_VTABLE: u32 = at(0x8070_c3a0);
+const PICTURE_VTABLE: u32 = at(0x8070_c468);
 /// The class of a pane of text.
-const TEXT_VTABLE: u32 = 0x8070_c4e0;
+const TEXT_VTABLE: u32 = at(0x8070_c4e0);
 
 /// How wide, as a share of a 16:9 screen, a pane must be on a 16:9 console to count as made to
 /// cover it. The game's backdrops are 810 to 832 units wide, against 812 for the screen.
@@ -135,7 +136,7 @@ static TRACE: AtomicBool = AtomicBool::new(false);
 static STORY_PAGE_CAMERA: AtomicBool = AtomicBool::new(false);
 
 /// Where the scene draw's call to set the story-book page's 15° field of view returns to.
-const STORY_PAGE_FOVY_RETURN: u32 = 0x8045_251c;
+const STORY_PAGE_FOVY_RETURN: u32 = at(0x8045_251c);
 
 /// Development aid: print every layout pane's placement while `on` (`--trace-panes`).
 pub fn trace(on: bool) {

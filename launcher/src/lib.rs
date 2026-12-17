@@ -1,18 +1,21 @@
-//! The Starship launcher: settings, input remapping and game-file selection for the
+//! The Faceship launcher: settings, input remapping and game-file selection for the
 //! recompiled game. Everything it shows and plays (fonts, artwork, interface pieces, sound
 //! effects, music) is read from the player's own game files; it has nothing of its own, so it
 //! asks for the game folder with system dialogs first and only opens once it can draw itself
 //! from the game.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod app;
 pub mod audio;
 pub mod capture;
 pub mod extract;
+pub mod hdpack;
 pub mod icns;
 #[cfg(test)]
 mod click_tests;
 pub use sb4_formats as formats;
 pub mod pages;
+mod pads;
 pub mod saves;
 pub mod state;
 pub mod ui;

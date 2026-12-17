@@ -22,6 +22,7 @@
 //! (`SB4_UPSCALER=stretch`) only stretches the picture, to try the rest of the way without one.
 
 use crate::gpu::{Allocator, Gpu, Image, barrier, barriers};
+use crate::fsr3;
 use crate::kits::{self, dlss, ffx, xess};
 use crate::moved::{self, MovedPass};
 use ash::vk;
@@ -38,6 +39,9 @@ pub(crate) enum Backend {
     Stretch,
     /// AMD FSR 3.1, through the FidelityFX SDK's loader.
     Fsr(std::sync::Arc<ffx::Ffx>),
+    /// AMD FSR 3.1's upscaler as the renderer's own compute passes ([`fsr3`]): where AMD's program
+    /// is not there (Linux, macOS, a Windows build that did not fetch it), or when asked for.
+    OwnFsr,
     /// Intel XeSS.
     Xess(xess::Xess),
     /// NVIDIA DLSS, through NVIDIA Streamline (shared with its frame generation, which is
@@ -53,6 +57,9 @@ impl Backend {
     pub(crate) fn find(upscaler: sb4_settings::Upscaler, kits: Option<&Path>, dlss_generation: bool) -> Option<Backend> {
         if std::env::var("SB4_UPSCALER").is_ok_and(|v| v == "stretch") {
             return Some(Backend::Stretch);
+        }
+        if upscaler == sb4_settings::Upscaler::Fsr && (std::env::var_os("SB4_FSR_OWN").is_some() || kits.and_then(kits::fsr_program).is_none()) {
+            return Some(Backend::OwnFsr);
         }
         let program = match upscaler {
             sb4_settings::Upscaler::Off => return None,
@@ -81,6 +88,7 @@ impl Backend {
         match self {
             Backend::Stretch => "stretch (development aid)",
             Backend::Fsr(_) => "AMD FSR 3.1",
+            Backend::OwnFsr => "AMD FSR 3.1 (the port's own passes)",
             Backend::Xess(_) => "Intel XeSS",
             Backend::Dlss(_) => "NVIDIA DLSS",
         }
@@ -92,7 +100,7 @@ impl Backend {
             Backend::Xess(xess) => Some(xess),
             Backend::Fsr(ffx) => Some(ffx.as_ref()),
             Backend::Dlss(dlss) => Some(dlss.as_ref()),
-            Backend::Stretch => None,
+            Backend::Stretch | Backend::OwnFsr => None,
         }
     }
 
@@ -140,6 +148,7 @@ impl Backend {
 /// A kit's upscaler, made for one pair of sizes (XeSS's is readied again for others).
 enum Engine {
     Fsr(ffx::Context),
+    Own(fsr3::Context),
     Xess(xess::Context),
     Dlss(dlss::Context),
 }
@@ -363,6 +372,11 @@ pub(crate) struct Upscale {
     exposure: Option<Image>,
     exposure_set: std::cell::Cell<bool>,
     engine: Option<Engine>,
+    /// The pipelines of the port's own FSR, made with its first upscaler.
+    own: Option<fsr3::Passes>,
+    /// Development aid (`SB4_FSR_RCAS=<0 to 1>`): the port's own FSR sharpens its picture with
+    /// RCAS, as AMD's does where asked (the game's own sharpening is the present pass's).
+    rcas: Option<f32>,
     /// FSR's upscaler, made ahead for the sizes the first picture is expected to have.
     pub(crate) warming: Option<Warming>,
     /// The kits check what they are given, and say (with the validation layer).
@@ -414,6 +428,8 @@ impl Upscale {
             exposure: None,
             exposure_set: std::cell::Cell::new(false),
             engine: None,
+            own: None,
+            rcas: std::env::var("SB4_FSR_RCAS").ok().and_then(|v| v.trim().parse().ok()),
             warming: None,
             debug,
             active,
@@ -439,7 +455,7 @@ impl Upscale {
         if !self.uses_kit() {
             return 0.0;
         }
-        let more = if matches!(self.backend, Backend::Fsr(_) | Backend::Dlss(_)) { 1.0 } else { 0.0 };
+        let more = if matches!(self.backend, Backend::Fsr(_) | Backend::OwnFsr | Backend::Dlss(_)) { 1.0 } else { 0.0 };
         -self.ratio.log2() - more
     }
 
@@ -735,19 +751,19 @@ impl Upscale {
         let reconstructs = matches!(&self.backend, Backend::Dlss(dlss) if dlss.has_ray_reconstruction());
         let denoise = (job.guides.is_some() || self.wants_denoise && reconstructs) && !self.denoise_failed;
         if kit && (remade || self.engine.is_none() || denoise != self.denoising) {
-            let mut started = self.start_engine(gpu, self.kit_input, job.output, denoise);
+            let mut started = self.start_engine(gpu, alloc, self.kit_input, job.output, denoise);
             if let (true, Err(e)) = (denoise, &started) {
                 // DLSS's upscaler instead, and the game's own denoiser from the next picture.
                 eprintln!("[render] DLSS Ray Reconstruction: {e}: the game's own denoiser instead");
                 self.denoise_failed = true;
-                started = self.start_engine(gpu, self.kit_input, job.output, false);
+                started = self.start_engine(gpu, alloc, self.kit_input, job.output, false);
             }
             self.denoising = denoise && started.is_ok() && !self.denoise_failed;
             if let Err(e) = started {
                 eprintln!("[render] {}: {e}: stretched at this size", self.backend.label());
                 self.unfit = Some(sizes);
                 self.active = false;
-                self.stop_engine(gpu);
+                self.stop_engine(gpu, alloc);
                 return Ok(());
             }
             self.engine_sizes = Some(sizes);
@@ -757,16 +773,30 @@ impl Upscale {
 
     /// Makes (or readies again) the kit's upscaler for pictures drawn at `input` and shown at
     /// `output`, denoising them too where `denoise` (DLSS's only).
-    fn start_engine(&mut self, gpu: &Gpu, input: vk::Extent2D, output: vk::Extent2D, denoise: bool) -> Result<(), String> {
+    fn start_engine(&mut self, gpu: &Gpu, alloc: &mut Allocator, input: vk::Extent2D, output: vk::Extent2D, denoise: bool) -> Result<(), String> {
         let physical = gpu.physical;
         let device = gpu.device.handle();
         let started = std::time::Instant::now();
         // FSR's is made for its sizes: made again.
-        if matches!(self.backend, Backend::Fsr(_)) {
-            self.stop_engine(gpu);
+        if matches!(self.backend, Backend::Fsr(_) | Backend::OwnFsr) {
+            self.stop_engine(gpu, alloc);
         }
         let made = match &self.backend {
             Backend::Stretch => Ok(()),
+            Backend::OwnFsr => {
+                // The format it writes: the output's, or the kit's output image's.
+                let format = self.kit_output.as_ref().or(self.output.as_ref()).map(|image| image.format).ok_or("no picture to write")?;
+                if self.own.as_ref().is_some_and(|passes| passes.format != format) {
+                    if let Some(mut old) = self.own.take() {
+                        old.destroy(&gpu.device);
+                    }
+                }
+                if self.own.is_none() {
+                    self.own = Some(fsr3::Passes::new(gpu, format)?);
+                }
+                self.engine = Some(Engine::Own(fsr3::Context::new(gpu, alloc, input, output)?));
+                Ok(())
+            }
             Backend::Fsr(ffx) => {
                 // The one made ahead, if it is for these sizes (else let go of).
                 let ahead = self.warming.take().and_then(|warming| match (warming.made.join(), warming.sizes == (input, output)) {
@@ -826,12 +856,13 @@ impl Upscale {
     }
 
     /// Lets go of the kit's upscaler, once the GPU is done with it.
-    fn stop_engine(&mut self, gpu: &Gpu) {
+    fn stop_engine(&mut self, gpu: &Gpu, alloc: &mut Allocator) {
         self.engine_sizes = None;
         let Some(engine) = self.engine.take() else { return };
         let _ = gpu.wait_idle();
         match (engine, &self.backend) {
             (Engine::Fsr(context), Backend::Fsr(ffx)) => ffx.destroy(context),
+            (Engine::Own(context), Backend::OwnFsr) => context.destroy(gpu, alloc),
             (Engine::Xess(context), Backend::Xess(xess)) => xess.destroy(context),
             (Engine::Dlss(mut context), Backend::Dlss(dlss)) => dlss.free(&mut context),
             _ => {}
@@ -1050,6 +1081,25 @@ impl Upscale {
                 };
                 ffx.dispatch(context, cmd, &frame)
             }
+            (Backend::OwnFsr, Engine::Own(context)) => match &self.own {
+                Some(passes) => {
+                    let frame = fsr3::Frame {
+                        color: in_color.view,
+                        depth: in_depth.view,
+                        motion: in_motion.view,
+                        reactive: in_reactive.view,
+                        output: target.view,
+                        jitter: job.jitter,
+                        phases: phases(self.ratio),
+                        reset: job.reset,
+                        camera: job.camera.unwrap_or(SOME_CAMERA),
+                        sharpness: self.rcas,
+                    };
+                    context.dispatch(passes, d, cmd, &frame);
+                    Ok(())
+                }
+                None => Err("its passes are not made".into()),
+            },
             (Backend::Xess(xess), Engine::Xess(context)) => {
                 let image = |i: &Image| xess::Image { image: i.image, view: i.view, format: i.format, extent: i.extent };
                 let frame = xess::Frame {
@@ -1115,7 +1165,10 @@ impl Upscale {
 
     /// Lets go of the kit's upscaler and the images (with the GPU idle).
     pub(crate) fn destroy(&mut self, gpu: &Gpu, alloc: &mut Allocator) {
-        self.stop_engine(gpu);
+        self.stop_engine(gpu, alloc);
+        if let Some(mut passes) = self.own.take() {
+            passes.destroy(&gpu.device);
+        }
         if let Some(pass) = self.between.take() {
             pass.destroy(&gpu.device);
         }

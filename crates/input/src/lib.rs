@@ -3,6 +3,7 @@
 //!
 //! The window reports keys, mouse buttons, the cursor and focus as they happen; the game asks
 //! for a [`Remote`] whenever it reads its controller. Gamepads are read at that moment.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod device;
 pub mod kpad;
@@ -11,6 +12,9 @@ pub mod motion;
 mod other;
 pub mod scancode;
 mod sdl;
+/// The launcher reads its gamepads through the same SDL reader the game does, on Linux.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use sdl::Sdl as SdlPads;
 pub mod tilt;
 #[cfg(all(windows, not(test)))]
 mod xinput;

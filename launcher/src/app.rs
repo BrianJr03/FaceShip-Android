@@ -51,6 +51,12 @@ pub struct Options {
     /// Show the Updates screen as it is in this state: uptodate, norelease, available, changes,
     /// checking, updating, done, failed, offline, signin, interrupted, notcheckout (for screenshots).
     pub pretend_update: Option<String>,
+    /// Show the HD texture pack's rows as they are in this state (see `hdpack::pretend`; for
+    /// screenshots).
+    pub pretend_hd: Option<String>,
+    /// Show the game's program as built for another version than the files are, and a question
+    /// about it or a change under way or failed (see `updates::change::pretend`; for screenshots).
+    pub pretend_version: Option<String>,
     /// Open the drop-down list with this name once the window is up.
     pub open_list: Option<String>,
     /// Window size in points.
@@ -139,9 +145,9 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let header = crate::gamefiles::read_disc_header(&image)?;
-    if header.id != sb4_settings::GAME_ID {
-        return Err(format!("{}\n\nThis image is {}, not Super Mario Galaxy 2 ({}).", image.display(), header.id, sb4_settings::GAME_ID));
+    // Any of the versions of the game is good: the check says which this is, or why not.
+    if let crate::gamefiles::Check::Bad(why) = crate::gamefiles::check_disc_image(Some(&image)) {
+        return Err(format!("{}\n\n{why}", image.display()));
     }
     let key = if crate::extract::needs_key(&image)? {
         let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
@@ -531,6 +537,16 @@ impl LauncherApp {
         if let Some(name) = &options.pretend_update {
             crate::updates::pretend(&mut state.updates, name);
         }
+        if let Some(name) = &options.pretend_hd
+            && !crate::hdpack::pretend(&mut state.hd, name)
+        {
+            eprintln!("unknown --hd-state `{name}`");
+        }
+        if let Some(name) = &options.pretend_version
+            && !crate::updates::change::pretend(&mut state, name)
+        {
+            eprintln!("unknown --version-state `{name}`");
+        }
         state.saves.nand = options.nand.clone();
         state.saves.dolphin_roots = options.dolphin.clone().map(|d| vec![d]);
         state.saves.open_list = options.save_list.clone();
@@ -728,6 +744,7 @@ impl LauncherApp {
         }
         let busy = ctx.input(|i| i.pointer.any_down());
         self.state.tick_updates(now, self.options.screenshot.is_some() || self.options.pretend_update.is_some(), busy);
+        self.state.tick_hd(now);
 
         // Files can appear or vanish while the launcher is open; look again now and then.
         if now >= self.next_check {
@@ -1708,6 +1725,7 @@ fn draw_popup(state: &mut State, ctx: &egui::Context, cx: &Cx) {
 fn draw_overlays(state: &mut State, ctx: &egui::Context, cx: &Cx) {
     draw_popup(state, ctx, cx);
     state.draw_update_overlays(ctx, cx);
+    state.draw_hd_overlays(ctx, cx);
 
     // "Press a key or button" prompt.
     sb4_look::settings::draw_capture(&mut state.capture, ctx, cx, below_title(ctx, cx));
@@ -1893,7 +1911,7 @@ impl eframe::App for LauncherApp {
             if scripted || self.state.may_quit() {
                 // An update closed on purpose leaves no lock behind, so that the next start
                 // offers to go on or go back at once.
-                if self.state.updates.updating() {
+                if self.state.updates.building() {
                     let _ = std::fs::remove_file(&self.state.updates.files.lock);
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);

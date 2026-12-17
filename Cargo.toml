@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*", "launcher"]
 # The game workspace is separate: it contains generated code that only exists after `sb4 recompile`.
 # The HD pack builder is separate too: its GPU inference stack is large and needs a newer wgpu.
-exclude = ["game", "tools/hd-pack"]
+exclude = ["game", "tools/hd-pack", "tools/linux-test"]
 
 [workspace.package]
 edition = "2024"

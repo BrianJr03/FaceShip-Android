@@ -39,12 +39,12 @@ impl UpdateError {
             Self::GitMissing => format!(
                 "Git is not installed on this {}, so the launcher cannot ask GitHub for updates. Install {}, then check again.",
                 this_computer(),
-                if cfg!(target_os = "macos") { "Git (Xcode's command line tools, or Homebrew's git)" } else { "Git for Windows" }
+                if cfg!(target_os = "macos") { "Git (Xcode's command line tools, or Homebrew's git)" } else if cfg!(target_os = "linux") { "git with your system's packages (for example `sudo apt install git`)" } else { "Git for Windows" }
             ),
             Self::NoNetwork => "Could not reach GitHub. Check the internet connection, then check again.".into(),
             Self::NotSignedIn => "GitHub did not let git in. Sign in to GitHub in git, then check again.".into(),
             Self::TimedOut => "GitHub took too long to answer. Try again in a moment.".into(),
-            Self::NotCheckout => "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer Starship setup program.".into(),
+            Self::NotCheckout => "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer Faceship setup program.".into(),
             Self::NoOrigin => "This copy of the project has no GitHub address, so it cannot update itself.".into(),
             Self::CargoMissing => format!("Rust was not found on this {}, so the update cannot be built. Install it from rustup.rs, then try again.", this_computer()),
             Self::Refused(why) => why.clone(),
@@ -152,6 +152,16 @@ fn git_places() -> Vec<PathBuf> {
             [base.join("Git").join("cmd"), base.join("Programs").join("Git").join("cmd")]
         })
         .collect()
+}
+
+/// The Cargo the builds use (the updates, and the HD texture pack's): rustup's own (in cargo's folder) first, which is the Rust
+/// setup made sure is new enough, then any on the PATH or in the usual places (an older Rust from
+/// the system's packages may come first on the PATH). Anything that builds with Cargo finds it
+/// through this.
+pub fn find_cargo() -> Option<PathBuf> {
+    let file = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let homes = std::env::var_os("CARGO_HOME").map(PathBuf::from).into_iter().chain(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".cargo")));
+    homes.map(|home| home.join("bin").join(&file)).find(|path| path.is_file()).or_else(|| find_program("cargo", &cargo_places()))
 }
 
 /// Cargo's own folder, where its installer puts the programs, for a launcher started from a place

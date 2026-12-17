@@ -1,8 +1,9 @@
-//! Guest functions replaced by native code for SB4E01. The recompiler routes each address listed
+//! Guest functions replaced by native code. The recompiler routes each address listed
 //! as a `hook` in `sb4.cfg` to the `hle_<name>` function here; the translated original stays
 //! available as `orig_fn_<address>`.
 
 use sb4_audio::volumes::{Class, ClassVolumes};
+use sb4_code::at;
 use sb4_hw::report::{self, GuestArgs};
 use sb4_hw::sched;
 use sb4_runtime::{Cpu, Ps};
@@ -21,9 +22,9 @@ pub static VOLUMES: ClassVolumes = ClassVolumes::new();
 /// These are the game's three kinds of sound, and the three sections of its sound table: a
 /// sound's number has its section in the top byte (0 the effects, `SE_`; 1 the sequences,
 /// `BGM_` and `MBGM_`; 2 the streams, `STM_`).
-const MIX_OF_EFFECT: [u32; 2] = [0x8059_36d4, 0x8059_3800];
-const MIX_OF_SEQUENCE: u32 = 0x8059_5678;
-const MIX_OF_STREAM: u32 = 0x8059_72fc;
+const MIX_OF_EFFECT: [u32; 2] = [at(0x8059_36d4), at(0x8059_3800)];
+const MIX_OF_SEQUENCE: u32 = at(0x8059_5678);
+const MIX_OF_STREAM: u32 = at(0x8059_72fc);
 
 /// The sound effects that are music: the game plays the tune of its title screen and file
 /// select, and two short jingles, as system sound effects. By its own names for them, the
@@ -116,11 +117,11 @@ mod tests {
 
     #[test]
     fn sequences_and_streams_are_music_and_sound_effects_are_effects() {
-        // The Starship's tune as a sequence and as a stream; a jingle from the sequences.
+        // Starship Mario's tune as a sequence and as a stream; a jingle from the sequences.
         assert_eq!(sound_class(MIX_OF_SEQUENCE, || 0x0100_0073), Some(Class::Music));
         assert_eq!(sound_class(MIX_OF_SEQUENCE, || 0x0100_007e), Some(Class::Music));
         assert_eq!(sound_class(MIX_OF_STREAM, || 0x0200_0055), Some(Class::Music));
-        // A coin, Mario's voice, a seagull, the Starship's engine: at either call of the mix.
+        // A coin, Mario's voice, a seagull, Starship Mario's engine: at either call of the mix.
         for caller in MIX_OF_EFFECT {
             for number in [0x0000_0000, 0x0000_0020, 0x0001_0000, 0x0005_003f, 0x0005_04b1] {
                 assert_eq!(sound_class(caller, || number), Some(Class::Effects), "{number:#010x}");
@@ -143,7 +144,7 @@ mod tests {
 
     #[test]
     fn a_call_from_anywhere_else_is_left_alone() {
-        assert_eq!(sound_class(0x8059_36d0, || 0x0000_0117), None);
+        assert_eq!(sound_class(at(0x8059_36d0), || 0x0000_0117), None);
         assert_eq!(sound_class(0, || 0), None);
     }
 }

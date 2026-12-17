@@ -132,6 +132,10 @@ pub struct State {
     pub screen: Screen,
     pub tab: Tab,
     pub checks: GameChecks,
+    /// The version of the game the chosen files are (the game's program must be built for it).
+    pub files_version: Option<sb4_settings::Region>,
+    /// The version the chosen disc image is, where it can be read.
+    pub disc_version: Option<sb4_settings::Region>,
     pub monitors: Vec<Monitor>,
     pub audio_devices: Vec<String>,
     /// Both lists being read again on a thread, and when that was last begun.
@@ -172,6 +176,9 @@ pub struct State {
     pub sky: Sky,
     /// The menu cursor of each screen.
     pub cursors: [usize; 5],
+    /// Where the Game Files menu's Back item was when it was last drawn: Change Version comes and goes
+    /// before it, and the cursor that was on Back stays on Back.
+    pub files_back: usize,
     /// Checking for and installing new versions.
     pub updates: crate::updates::Updates,
     pub focus: Focus,
@@ -214,6 +221,8 @@ pub struct State {
     files_job: Option<(PathBuf, Receiver<Option<String>>)>,
     /// The disc image being extracted into a folder beside the launcher (Extract Disc).
     pub extraction: Option<crate::extract::Job>,
+    /// The HD texture pack: what is there, a build under way, removing it.
+    pub hd: crate::hdpack::Manager,
 }
 
 /// File name of the game program the launcher starts.
@@ -347,6 +356,8 @@ impl State {
         let texture_dump = Settings::texture_dump_dir(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
+            files_version: crate::gamefiles::chosen_version(&settings.game),
+            disc_version: settings.game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version),
             saved: settings.clone(),
             last_seen: settings.clone(),
             settings,
@@ -359,6 +370,7 @@ impl State {
                 since: -SKY_FADE,
             },
             cursors: [0; 5],
+            files_back: 0,
             updates,
             focus: Focus::Menu,
             row: 0,
@@ -407,6 +419,7 @@ impl State {
             files_scan: None,
             files_job: None,
             extraction: None,
+            hd: crate::hdpack::Manager::new(crate::hdpack::find_root(&launcher_dir)),
         }
     }
 
@@ -557,6 +570,15 @@ impl State {
     /// or shows a message saying what is missing and returns `None`.
     pub fn prepare_play(&mut self, now: f64, again: bool) -> Option<PathBuf> {
         self.want_play = false;
+        // The program is being written: whatever it says now, it is not one to start (and it could
+        // not be replaced under a game that runs).
+        if self.updates.change.running() {
+            self.show_modal("Not now", vec!["The game is being built for another version.".into(), "Play when it is done.".into()]);
+            return None;
+        }
+        if self.hd.building() {
+            self.show_toast("The HD texture pack is being made on the same graphics card: the game may run slowly.", now);
+        }
         // Every file counted again: one may have gone since the folder was chosen. (Not for the
         // game started again right after it ran from the same files: that counting was half a
         // second of waiting.)
@@ -594,15 +616,31 @@ impl State {
             );
             return None;
         }
+        // The game's program is of one version and refuses the files of another: it is changed
+        // first, with the player's yes where that means building it.
+        let program = self.game_exe.clone();
+        if let (Some(files), Some(built)) = (self.files_version, self.updates.change.built.region_now(&program))
+            && files != built
+        {
+            self.ask_version_change(files, now);
+            return None;
+        }
         Some(self.game_exe.clone())
+    }
+
+    /// Whether Extract Disc is to be offered: the image can be read, and the game folder is not a
+    /// whole one of the same version. (A folder that plays is never replaced by its own version, but a
+    /// player who owns another version's disc has no other way to its folder here.)
+    pub fn can_extract_now(&self) -> bool {
+        let other_version = self.disc_version.is_some_and(|disc| Some(disc) != self.files_version);
+        self.extraction.is_none() && self.checks.can_extract() && (!self.checks.ready() || other_version)
     }
 
     /// Starts taking the game out of the chosen disc image into a new folder beside the launcher
     /// (Extract Disc on the Game Files screen), when the image can be read and nothing is being
     /// extracted already.
     pub fn start_extraction(&mut self, now: f64) {
-        // Only for a player without a whole game folder: one that plays is never replaced.
-        if self.extraction.is_some() || !self.checks.can_extract() || self.checks.ready() {
+        if !self.can_extract_now() {
             return;
         }
         let Some(image) = self.settings.game.disc_image.clone() else { return };
@@ -710,6 +748,13 @@ impl State {
             _ => None,
         };
         self.checks = checks.with_missing_files(missing);
+        let version_before = self.files_version;
+        self.files_version = crate::gamefiles::chosen_version(&self.settings.game);
+        // The HD pack's lack of textures is of the version chosen: asked again for this one.
+        if self.files_version != version_before {
+            self.hd.files_changed();
+        }
+        self.disc_version = self.settings.game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
         // The game may be built while the launcher is open; look again where it could appear.
         if !self.game_exe.is_file() {
             if let Some(dir) = std::env::current_exe()
@@ -1085,7 +1130,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_launcher_in_an_app_bundle_looks_from_the_folder_that_holds_the_bundle() {
-        let bundle = std::path::Path::new("/code/target/release/Starship.app");
+        let bundle = std::path::Path::new("/code/target/release/Faceship.app");
         assert_eq!(program_dir(&bundle.join("Contents/MacOS/sb4-launcher")), Some(PathBuf::from("/code/target/release")));
         assert_eq!(program_dir(std::path::Path::new("/code/target/release/sb4-launcher")), Some(PathBuf::from("/code/target/release")));
         // The game it starts is the one in the bundle, whose folder is the launcher's own.

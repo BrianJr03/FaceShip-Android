@@ -1,29 +1,30 @@
-//! The macOS app: `target/release/Starship.app`, one double-clickable folder with the launcher,
+//! The macOS app: `target/release/Faceship.app`, one double-clickable folder with the launcher,
 //! the game and the libraries they load (the Vulkan loader, MoltenVK and SDL), so that it runs
 //! on a Mac without Homebrew. `sb4 build` makes it last, `sb4 app` alone.
 //!
 //! ```text
-//! Starship.app/Contents/Info.plist
+//! Faceship.app/Contents/Info.plist
 //!                       MacOS/sb4-launcher      what a double-click starts
 //!                       MacOS/sb4-game          what the launcher's Play starts
-//!                       Frameworks/libvulkan.1.dylib, libMoltenVK.dylib, MoltenVK_icd.json,
-//!                                  libSDL3.dylib (when Homebrew has SDL 3)
+//!                       Frameworks/libMoltenVK.dylib, MoltenVK_icd.json, libvulkan.1.dylib (when
+//!                                  Homebrew has the loader), libSDL3.dylib (when there is SDL 3)
 //!                       Resources/AppIcon.icns
 //! ```
 //!
 //! The game finds the loader and SDL in `../Frameworks` of its own folder, and hands MoltenVK to
-//! the loader itself (`crates/render/src/gpu.rs`); the bundle needs no environment variable.
+//! the loader itself, or loads it without one (`crates/render/src/gpu.rs`); the bundle needs no
+//! environment variable.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The folder's name, under `target/release`.
-pub const APP_NAME: &str = "Starship.app";
+pub const APP_NAME: &str = "Faceship.app";
 
 /// What the system knows the app by. It follows the project's address on GitHub, the usual
 /// choice of a project with no domain of its own; it must not change, because the system keeps
 /// the app's permissions and its place in the Dock under it.
-const IDENTIFIER: &str = "io.github.tangerineturtle1.starship";
+const IDENTIFIER: &str = "io.github.tangerineturtle1.faceship";
 
 /// The oldest macOS the programs are made for: the Rust programs ask for 11, MoltenVK for 12.
 /// The app asks for more when a library it carries does.
@@ -41,7 +42,8 @@ pub fn app_path(root: &Path) -> PathBuf {
 struct Parts {
     launcher: PathBuf,
     game: PathBuf,
-    loader: PathBuf,
+    /// The Vulkan loader: without one (a Mac with no Homebrew) the game loads MoltenVK itself.
+    loader: Option<PathBuf>,
     moltenvk: PathBuf,
     sdl: Option<PathBuf>,
 }
@@ -89,12 +91,12 @@ fn minimum_macos(path: &Path) -> Option<(u32, u32)> {
 fn info_plist(version: &str, minimum: (u32, u32)) -> String {
     let entries = [
         ("CFBundleDevelopmentRegion", "<string>en</string>".to_string()),
-        ("CFBundleDisplayName", "<string>Starship</string>".to_string()),
+        ("CFBundleDisplayName", "<string>Faceship</string>".to_string()),
         ("CFBundleExecutable", "<string>sb4-launcher</string>".to_string()),
         ("CFBundleIconFile", "<string>AppIcon</string>".to_string()),
         ("CFBundleIdentifier", format!("<string>{IDENTIFIER}</string>")),
         ("CFBundleInfoDictionaryVersion", "<string>6.0</string>".to_string()),
-        ("CFBundleName", "<string>Starship</string>".to_string()),
+        ("CFBundleName", "<string>Faceship</string>".to_string()),
         ("CFBundlePackageType", "<string>APPL</string>".to_string()),
         ("CFBundleShortVersionString", format!("<string>{version}</string>")),
         ("CFBundleVersion", format!("<string>{version}</string>")),
@@ -143,13 +145,15 @@ fn assemble(stage: &Path, parts: &Parts) -> Result<(), String> {
     }
     copy_file(&parts.launcher, &programs.join("sb4-launcher"))?;
     copy_file(&parts.game, &programs.join("sb4-game"))?;
-    copy_file(&parts.loader, &frameworks.join("libvulkan.1.dylib"))?;
+    if let Some(loader) = &parts.loader {
+        copy_file(loader, &frameworks.join("libvulkan.1.dylib"))?;
+    }
     copy_file(&parts.moltenvk, &frameworks.join("libMoltenVK.dylib"))?;
     if let Some(sdl) = &parts.sdl {
         copy_file(sdl, &frameworks.join("libSDL3.dylib"))?;
     }
     let mut minimum = LOWEST_MACOS;
-    let carried = [Some(&parts.launcher), Some(&parts.game), Some(&parts.loader), Some(&parts.moltenvk), parts.sdl.as_ref()];
+    let carried = [Some(&parts.launcher), Some(&parts.game), parts.loader.as_ref(), Some(&parts.moltenvk), parts.sdl.as_ref()];
     for file in carried.into_iter().flatten() {
         minimum = minimum.max(minimum_macos(file).unwrap_or(LOWEST_MACOS));
     }
@@ -167,7 +171,7 @@ fn run(what: &str, command: &mut Command) -> Result<(), String> {
     Err(format!("{what} failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()))
 }
 
-/// `sb4 app`: makes `target/release/Starship.app` from the launcher and the game as built, the
+/// `sb4 app`: makes `target/release/Faceship.app` from the launcher and the game as built, the
 /// libraries Homebrew has, and the icon from the player's game files in `game_folder`.
 pub fn make(root: &Path, game_folder: &Path) -> Result<(), String> {
     let launcher = root.join("target").join("release").join("sb4-launcher");
@@ -177,11 +181,16 @@ pub fn make(root: &Path, game_folder: &Path) -> Result<(), String> {
             return Err(format!("{} is not built: run `sb4 build` first", program.display()));
         }
     }
-    let loader = homebrew_library("vulkan-loader", "libvulkan.1.dylib").ok_or("the Vulkan loader was not found: brew install vulkan-loader molten-vk")?;
-    let moltenvk = homebrew_library("molten-vk", "libMoltenVK.dylib").ok_or("MoltenVK was not found: brew install molten-vk")?;
-    let sdl = homebrew_library("sdl3", "libSDL3.dylib");
+    // Homebrew's libraries where Homebrew has them; else the makers' own releases that setup
+    // downloaded into sdl/ (`libs.rs`). The loader is not needed: the game loads MoltenVK itself.
+    let cached = |file: &str| Some(root.join("sdl").join(file)).filter(|path| path.is_file());
+    let loader = homebrew_library("vulkan-loader", "libvulkan.1.dylib");
+    let moltenvk = homebrew_library("molten-vk", "libMoltenVK.dylib")
+        .or_else(|| cached("libMoltenVK.dylib"))
+        .ok_or("MoltenVK was not found: run setup again (it downloads it from Khronos), or `brew install molten-vk`")?;
+    let sdl = homebrew_library("sdl3", "libSDL3.dylib").or_else(|| cached("libSDL3.dylib"));
     if sdl.is_none() {
-        println!("note: brew install sdl3 for PlayStation and Switch pad features; the app is made without SDL");
+        println!("note: no SDL 3 (run setup again, or `brew install sdl3`) for PlayStation and Switch pad features; the app is made without SDL");
     }
     let parts = Parts { launcher: launcher.clone(), game, loader, moltenvk, sdl };
 
@@ -218,12 +227,38 @@ pub fn make(root: &Path, game_folder: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&app);
     std::fs::rename(&stage, &app).map_err(|e| format!("{}: {e}", app.display()))?;
     println!("made {}", app.display());
+    if remove_old_app(root) {
+        println!("removed the app of version 1.0.0 ({OLD_APP_NAME}), which Faceship.app replaces");
+    }
     Ok(())
+}
+
+/// The app's name until version 1.0.0.
+const OLD_APP_NAME: &str = "Starship.app";
+
+/// Removes the app that version 1.0.0 made in the checkout's `target/release`, which the new
+/// one takes the place of (it would go on running the old programs). Only that folder: an app
+/// the player moved elsewhere is theirs.
+fn remove_old_app(root: &Path) -> bool {
+    let old = app_path(root).with_file_name(OLD_APP_NAME);
+    old.is_dir() && std::fs::remove_dir_all(&old).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_of_version_1_0_0_is_removed_where_the_build_made_it_and_nowhere_else() {
+        let root = std::env::temp_dir().join(format!("sb4-old-app-{}", std::process::id()));
+        let release = root.join("target").join("release");
+        std::fs::create_dir_all(release.join(OLD_APP_NAME).join("Contents")).unwrap();
+        std::fs::create_dir_all(release.join(APP_NAME)).unwrap();
+        assert!(remove_old_app(&root));
+        assert!(!release.join(OLD_APP_NAME).exists() && release.join(APP_NAME).is_dir());
+        assert!(!remove_old_app(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sb4-bundle-{name}-{}", std::process::id()));
@@ -291,17 +326,22 @@ mod tests {
         let parts = Parts {
             launcher: file("launcher", macho(0x24, &[11 << 16, 0])),
             game: file("game", b"game".to_vec()),
-            loader: file("loader", macho(0x32, &[1, 15 << 16, 15 << 16, 0])),
+            loader: Some(file("loader", macho(0x32, &[1, 15 << 16, 15 << 16, 0]))),
             moltenvk: file("moltenvk", macho(0x32, &[1, 12 << 16, 12 << 16, 0])),
             sdl: Some(file("sdl", b"sdl".to_vec())),
         };
-        let stage = dir.join("Starship.app");
+        let stage = dir.join("Faceship.app");
         assemble(&stage, &parts).unwrap();
         for path in ["MacOS/sb4-launcher", "MacOS/sb4-game", "Frameworks/libvulkan.1.dylib", "Frameworks/libMoltenVK.dylib", "Frameworks/libSDL3.dylib", "Frameworks/MoltenVK_icd.json", "Info.plist"] {
             assert!(stage.join("Contents").join(path).is_file(), "{path}");
         }
         let plist = std::fs::read_to_string(stage.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("<string>15.0</string>"), "the loader's 15.0 is the highest: {plist}");
+        // Without a Vulkan loader (a Mac with no Homebrew) the app is made all the same: the game
+        // loads MoltenVK itself.
+        let bare = dir.join("Bare.app");
+        assemble(&bare, &Parts { launcher: parts.launcher.clone(), game: parts.game.clone(), loader: None, moltenvk: parts.moltenvk.clone(), sdl: None }).unwrap();
+        assert!(!bare.join("Contents/Frameworks/libvulkan.1.dylib").exists() && bare.join("Contents/Frameworks/libMoltenVK.dylib").is_file());
         // Without SDL, no library of it.
         let without = dir.join("Without.app");
         assemble(&without, &Parts { sdl: None, ..parts }).unwrap();

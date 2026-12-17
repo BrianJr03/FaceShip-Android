@@ -9,6 +9,7 @@
 //!
 //! On Windows the game loads `SDL3.dll` for its gamepads in its own way (`sb4_input`), and
 //! nothing here is used.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(not(windows))]
 mod unix {

@@ -19,6 +19,8 @@ use sb4_settings::{
 use std::cell::Cell;
 use std::path::PathBuf;
 
+mod versions;
+
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 3000.0));
 
@@ -95,6 +97,8 @@ impl Harness {
             ..Default::default()
         };
         self.state.update_capture(self.time, &[], &mut self.pads);
+        // (As the window does each frame.)
+        self.state.tick_hd(self.time);
         let Harness {
             ctx,
             state,
@@ -394,6 +398,491 @@ fn what_an_update_builds_is_chosen_from_the_menu_and_kept_in_the_checkout() {
     Choices { hd: Some(true), ..Choices::read(&checkout) }.write(&checkout).unwrap();
     h.state.updates.reread_choices();
     assert!(h.state.updates.wanted().get(Part::Hd));
+}
+
+/// A program that says what the pack builder says and takes `seconds` about it, as a script of
+/// this system (a test's builder).
+fn fake_builder(dir: &std::path::Path, seconds: u32, exit: i32) -> crate::updates::update::BuildCommand {
+    let lines = [
+        "[hd-pack] 40 textures to upscale (4.0 M texels), 0 already done",
+        "[hd-pack] 10/40 textures, 1.0/4.0 M texels, 12 s so far, about 36 s left",
+        "[hd-pack] 40/40 textures, 4.0/4.0 M texels, 14 s so far, about 0 s left",
+    ];
+    let (program, args, script) = if cfg!(windows) {
+        let mut text = String::from("@echo off\r\n");
+        text.push_str(&format!("echo {} 1>&2\r\n", lines[0]));
+        text.push_str(&format!("echo {} 1>&2\r\n", lines[1]));
+        text.push_str(&format!("ping -n {} 127.0.0.1 >nul\r\n", seconds + 1));
+        text.push_str(&format!("echo {} 1>&2\r\nexit /b {exit}\r\n", lines[2]));
+        ("cmd", vec!["/C".to_string()], ("fake-builder.cmd", text))
+    } else {
+        let text = format!("echo '{}' >&2\necho '{}' >&2\nsleep {seconds}\necho '{}' >&2\nexit {exit}\n", lines[0], lines[1], lines[2]);
+        ("sh", Vec::new(), ("fake-builder.sh", text))
+    };
+    let path = dir.join(script.0);
+    std::fs::write(&path, script.1).unwrap();
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    args.push(path.into_os_string());
+    crate::updates::update::BuildCommand { program: program.into(), args, dir: dir.to_path_buf(), env: Vec::new(), step: None }
+}
+
+/// A harness whose HD pack is looked after in a folder of its own, with a builder that is a script.
+fn hd_harness(name: &str) -> Harness {
+    let mut h = Harness::new(name);
+    let root = h.game.join("faceship");
+    std::fs::create_dir_all(root.join("hd")).unwrap();
+    h.state.hd = crate::hdpack::Manager::new(Some(crate::hdpack::Root { dir: root, can_build: true }));
+    h.state.settings.game.extracted_dir = Some(h.game.clone());
+    h
+}
+
+impl Harness {
+    /// Runs the pack's own tick until `done` is so, for at most `seconds`.
+    fn hd_until(&mut self, seconds: u64, mut done: impl FnMut(&State) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(&self.state) {
+            assert!(start.elapsed().as_secs() < seconds, "the pack's state never came to be");
+            self.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The rows take their places over a few frames (a note's lines follow the width the
+        // labels left, as measured the frame before).
+        for _ in 0..4 {
+            self.frame(vec![]);
+        }
+    }
+
+    /// Answers the pack's question with its first button (`yes`) or its second.
+    fn hd_answer(&mut self, yes: bool) {
+        self.frame(vec![]);
+        self.click(Id::new(("hd_ask_button".to_string(), usize::from(!yes))));
+    }
+}
+
+fn make_pack(root: &std::path::Path, textures: usize, recipe: u32) {
+    let pack = sb4_hd::pack_dir_in_checkout(root);
+    std::fs::create_dir_all(&pack).unwrap();
+    for i in 0..textures {
+        std::fs::write(pack.join(sb4_hd::file_name(i as u64)), vec![0u8; 2000]).unwrap();
+    }
+    std::fs::write(pack.join(sb4_hd::BUILD_NOTE), format!("version = {}\nrecipe = {recipe}\n", sb4_hd::PACK_VERSION)).unwrap();
+    std::fs::write(pack.join(sb4_hd::MANIFEST), sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures, versions: Vec::new() }.to_text()).unwrap();
+}
+
+#[test]
+fn the_graphics_page_asks_before_a_long_build_and_shows_how_it_goes() {
+    let mut h = hd_harness("hd-build");
+    let root = h.state.hd.root.clone().unwrap().dir;
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    let (main, remove) = (Id::new(("hd_pack_button", 0usize)), Id::new(("hd_pack_button", 1usize)));
+    h.frame(vec![]);
+    // Nothing there: Install, and nothing to remove.
+    let row = h.state.hd_row().unwrap();
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Install"));
+    assert!(row.remove.is_none());
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack not installed")));
+    assert!(row.notes.iter().any(|(_, text)| text.contains("downloads 4 models")), "{:?}", row.notes);
+    h.click(main);
+    // It asks first, telling what it takes, and nothing is started by asking.
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Build(crate::hdpack::BuildKind::Install)));
+    assert!(h.state.hd.job.is_none());
+    h.hd_answer(false);
+    assert!(h.state.hd.ask.is_none() && h.state.hd.job.is_none());
+    // Asked again and agreed to: the build runs, and says how far it is.
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 3, 0)]);
+    h.click(main);
+    h.hd_answer(true);
+    assert!(h.state.hd.job.is_some(), "{:?}", h.state.hd.outcome);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.as_ref().is_some_and(|m| m.done == 10)));
+    let row = h.state.hd_row().unwrap();
+    let (fraction, words) = row.bar.clone().unwrap();
+    assert!((fraction - 0.25).abs() < 1e-3 && words.starts_with("10 of 40 textures, about 36 s left"), "{fraction} {words}");
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Stop"));
+    assert!(row.remove.is_none(), "nothing to remove while it is made, and nothing made yet");
+    // The page draws it, and a click on Install again does nothing: the button is Stop now.
+    assert!(h.frame(vec![]) > 0);
+    // The build ends by itself: what it made is looked at.
+    make_pack(&root, 40, sb4_hd::manage::PACK_RECIPE);
+    h.hd_until(90, |s| s.hd.job.is_none());
+    assert!(matches!(h.state.hd.outcome, Some(crate::hdpack::Outcome::Made { textures: Some(40), .. })), "{:?}", h.state.hd.outcome);
+    // What was made is what updates keep up to date from now on, and the launcher uses it.
+    assert_eq!(sb4_hd::choices::Choices::read(&root).hd, Some(true));
+    assert!(h.state.hd.take_changed() || h.state.hd_pack.is_some() || h.state.hd.there.finished.is_some());
+    h.hd_until(30, |s| s.hd.there.finished.as_ref().is_some_and(|f| f.textures == 40));
+    let row = h.state.hd_row().unwrap();
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"));
+    assert_eq!(row.remove.as_ref().map(|(label, _)| label.as_str()), Some("Uninstall"));
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack installed: 40 textures")), "{:?}", row.notes);
+    assert!(h.frame(vec![]) > 0);
+    h.click(remove);
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Uninstall));
+    h.hd_answer(false);
+    assert!(sb4_hd::is_complete(&sb4_hd::pack_dir_in_checkout(&root)), "Keep It keeps it");
+}
+
+#[test]
+fn a_build_can_be_stopped_and_goes_on_with_later() {
+    let mut h = hd_harness("hd-stop");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    let stopped_at = std::time::Instant::now();
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_until(60, |s| s.hd.job.is_none());
+    assert!(stopped_at.elapsed().as_secs() < 15, "stopping ends the program at once, not when it is done");
+    assert_eq!(h.state.hd.outcome, Some(crate::hdpack::Outcome::Stopped));
+    // What it had made stays, and the button goes on from there. (The look the end of the build
+    // asked for is let finish first, or it could read the folder between the two files below.)
+    h.hd_until(30, |s| s.hd.looking_done());
+    let root = h.state.hd.root.clone().unwrap().dir;
+    let pack = sb4_hd::pack_dir_in_checkout(&root);
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(pack.join(sb4_hd::file_name(1)), vec![0u8; 100]).unwrap();
+    sb4_hd::manage::write_progress(&pack, sb4_hd::manage::Progress { done: 10, of: 40 });
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.partial.is_some());
+    let row = h.state.hd_row().unwrap();
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Continue"));
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("Not finished: 10 of 40 textures made")), "{:?}", row.notes);
+    assert!(row.notes.iter().any(|(_, text)| text.contains("goes on where it stopped")));
+}
+
+/// An update swaps the folders the pack builder is working in and builds the builder itself, and
+/// the launcher starting again at its end would end the build without a word: so an update waits
+/// for a build that is under way, and says so when it was asked for.
+#[test]
+fn an_update_waits_for_a_pack_build_under_way() {
+    let mut h = hd_harness("hd-update");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    h.state.toast = None;
+    h.state.updates.want_install = true;
+    h.state.tick_updates(h.time, false, false);
+    assert!(!h.state.updates.want_install && !h.state.updates.updating(), "the update did not start");
+    assert!(h.state.toast.is_some(), "and the player is told");
+    // Stopped: ended with the build, nothing left running.
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_until(60, |s| s.hd.job.is_none());
+}
+
+#[test]
+fn a_build_that_fails_says_why_in_plain_words() {
+    let mut h = hd_harness("hd-fail");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 1, 1)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(90, |s| s.hd.job.is_none());
+    let Some(crate::hdpack::Outcome::Failed(why)) = h.state.hd.outcome.clone() else { panic!("{:?}", h.state.hd.outcome) };
+    assert!(why.starts_with("The pack builder stopped:") && why.ends_with("See the log."), "{why}");
+    // No game files chosen: told before anything starts.
+    h.state.settings.game.extracted_dir = None;
+    h.state.hd.outcome = None;
+    h.state.hd_pressed(sb4_look::settings::PackPress::Main);
+    h.hd_until(15, |s| s.hd.ask.is_some());
+    h.hd_answer(true);
+    assert!(h.state.hd.job.is_none());
+    let Some(crate::hdpack::Outcome::Failed(why)) = h.state.hd.outcome.clone() else { panic!("{:?}", h.state.hd.outcome) };
+    assert!(why.contains("choose your extracted game folder"), "{why}");
+}
+
+#[test]
+fn a_running_game_makes_the_build_wait_until_it_ends() {
+    let mut h = hd_harness("hd-wait");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 1, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.state.game_running = true;
+    h.hd_answer(true);
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::WaitForGame(crate::hdpack::BuildKind::Install)));
+    h.hd_answer(true);
+    assert_eq!(h.state.hd.waiting, Some(crate::hdpack::BuildKind::Install));
+    h.state.tick_hd(h.time);
+    assert!(h.state.hd.job.is_none(), "it waits while the game runs");
+    assert!(h.state.hd_row().unwrap().notes.iter().any(|(_, text)| text.starts_with("Waiting for the game to end")));
+    h.state.game_running = false;
+    h.hd_until(30, |s| s.hd.job.is_some() || s.hd.outcome.is_some());
+    assert!(h.state.hd.waiting.is_none());
+}
+
+/// Makes the harness's game files the European version's, as far as the launcher looks at them.
+fn made_european(h: &Harness) {
+    let boot = h.game.join("sys").join("boot.bin");
+    let mut bytes = std::fs::read(&boot).expect("the test game has a boot.bin");
+    bytes[..6].copy_from_slice(b"SB4P01");
+    std::fs::write(&boot, bytes).unwrap();
+}
+
+#[test]
+fn a_pack_made_for_another_version_says_what_it_lacks_and_adds_it_without_making_the_whole_pack_again() {
+    let mut h = hd_harness("hd-add");
+    made_european(&h);
+    let root = h.state.hd.root.clone().unwrap().dir;
+    make_pack(&root, 30, sb4_hd::manage::PACK_RECIPE);
+    // What the builder says of the European files and this pack: 165 textures it has no copy for.
+    h.state.hd.lack_override = Some(Some(sb4_hd::manage::Lack { game_id: "SB4P01".into(), textures: Some(165), texels: Some(4_631_040) }));
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 2, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.lack.is_some());
+    let row = h.state.hd_row().unwrap();
+    // In a few words, with how many, and a button that makes them.
+    assert!(row.notes.iter().any(|(_, text)| text == "The pack lacks 165 textures of the version for Europe: Add Textures makes them."), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Add Textures"));
+    // A few minutes, not fifty, and little room.
+    let takes = row.notes.iter().map(|(_, text)| text.as_str()).find(|text| text.starts_with("Adding them takes about")).unwrap_or_else(|| panic!("{:?}", row.notes));
+    assert!(takes.starts_with("Adding them takes about 5 min"), "{takes}");
+    assert!(!row.notes.iter().any(|(_, text)| text.starts_with("Making it takes")), "{:?}", row.notes);
+    assert_eq!(h.state.hd.kind_for_test(), crate::hdpack::BuildKind::Add);
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Build(crate::hdpack::BuildKind::Add)));
+    h.hd_answer(true);
+    let job = h.state.hd.job.as_ref().expect("the build runs");
+    assert_eq!(job.kind, crate::hdpack::BuildKind::Add);
+    // It goes on in the pack itself: no new pack beside the finished one.
+    assert!(!h.state.hd.again_for_test());
+    // The textures are made; what the builder looks at then is a pack with nothing lacking.
+    h.state.hd.lack_override = Some(None);
+    h.hd_until(60, |s| s.hd.job.is_none());
+    let Some(crate::hdpack::Outcome::Added { textures, game_id, .. }) = h.state.hd.outcome.clone() else { panic!("{:?}", h.state.hd.outcome) };
+    assert_eq!((textures, game_id.as_str()), (Some(165), "SB4P01"));
+    h.hd_until(30, |s| s.hd.lack.is_none() && s.hd.looking_done());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("165 textures of the version for Europe were added to the HD texture pack")), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"), "with nothing lacking, Rebuild makes the whole pack again as before");
+    assert!(!row.notes.iter().any(|(_, text)| text.starts_with("The game is running")));
+    // A game that is running when it is done is told to be started again.
+    h.state.game_running = true;
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text == "The game is running: it shows these textures only when it is started again."), "{:?}", row.notes);
+    h.state.game_running = false;
+    // The words are said in the other languages too.
+    let french = |text: &str| sb4_look::words::say_in(sb4_settings::Language::French, text);
+    assert_eq!(french("Add Textures"), "Ajouter les textures");
+    assert_eq!(french("The pack lacks 165 textures of the version for Europe: Add Textures makes them."), "Il manque 165 textures au pack pour la version pour Europe : Ajouter les textures les construit.");
+}
+
+#[test]
+fn a_pack_made_before_the_versions_were_named_is_a_pack_of_the_first_and_lacks_the_others_by_its_manifest() {
+    let mut h = hd_harness("hd-add-manifest");
+    made_european(&h);
+    let root = h.state.hd.root.clone().unwrap().dir;
+    make_pack(&root, 30, sb4_hd::manage::PACK_RECIPE);
+    // The builder is not built here, so the manifest answers: a pack that does not say is made for
+    // the North American version, and lacks the European one's own textures (how many is not known).
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.lack.is_some());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text == "The pack was not made for the version for Europe: Add Textures makes the textures it has of its own."), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Add Textures"));
+    // With the North American files chosen again, nothing is lacking and nothing about it is said.
+    let boot = h.game.join("sys").join("boot.bin");
+    let mut bytes = std::fs::read(&boot).unwrap();
+    bytes[..6].copy_from_slice(b"SB4E01");
+    std::fs::write(&boot, bytes).unwrap();
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.lack.is_none() && s.hd.looking_done());
+    let row = h.state.hd_row().unwrap();
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"));
+    assert!(!row.notes.iter().any(|(_, text)| text.contains("lacks") || text.contains("was not made for")), "{:?}", row.notes);
+    // A pack of an older recipe is made again whole whichever version: nothing is said of what it lacks.
+    made_european(&h);
+    make_pack(&root, 30, 7);
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.finished.as_ref().is_some_and(|f| !f.up_to_date()) && s.hd.looking_done());
+    assert!(h.state.hd.lack.is_none());
+    assert_eq!(h.state.hd_row().unwrap().main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"));
+}
+
+#[test]
+fn a_swap_of_the_pack_cut_off_by_a_power_cut_is_finished_not_offered_as_a_whole_build() {
+    let mut h = hd_harness("hd-swap");
+    let root = h.state.hd.root.clone().unwrap().dir;
+    // `hd/pack` was moved to `hd/pack.old`, and `hd/pack.next` was finished, before the power went.
+    make_pack(&root, 7, sb4_hd::manage::PACK_RECIPE);
+    let pack = sb4_hd::pack_dir_in_checkout(&root);
+    let old = sb4_hd::sibling(&pack, "old");
+    std::fs::rename(&pack, &old).unwrap();
+    make_pack(&root, 9, sb4_hd::manage::PACK_RECIPE);
+    let next = sb4_hd::sibling(&pack, "next");
+    std::fs::rename(&pack, &next).unwrap();
+    assert!(!pack.exists());
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.there.finished.is_some());
+    // The new pack is in its place, the old one gone, and the row says what is there, not "not installed".
+    assert!(sb4_hd::is_complete(&pack) && !old.exists() && !next.exists());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack installed: 9 textures")), "{:?}", row.notes);
+    assert!(!row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack not installed")), "{:?}", row.notes);
+    // Cut off before the new pack was whole: the old one comes back.
+    std::fs::rename(&pack, &old).unwrap();
+    std::fs::create_dir_all(&next).unwrap();
+    std::fs::write(next.join("0000000000000001.dds"), b"half").unwrap();
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.finished.as_ref().is_some_and(|f| f.textures == 9) && s.hd.looking_done());
+    assert!(sb4_hd::is_complete(&pack) && !old.exists());
+}
+
+#[test]
+fn the_pack_is_taken_away_with_its_models_only_when_asked_and_updates_do_not_bring_it_back() {
+    let mut h = hd_harness("hd-uninstall");
+    let root = h.state.hd.root.clone().unwrap().dir;
+    make_pack(&root, 5, sb4_hd::manage::PACK_RECIPE);
+    let models = sb4_hd::manage::models_dir_in_checkout(&root);
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join(sb4_hd::manage::MODELS[2].0), vec![0u8; 50]).unwrap();
+    let mut choices = sb4_hd::choices::Choices::default();
+    choices.set(sb4_hd::choices::Part::Hd, true);
+    choices.write(&root).unwrap();
+    h.state.hd_pack = Some(sb4_hd::pack_dir_in_checkout(&root));
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.there.finished.is_some());
+    h.click(Id::new(("hd_pack_button", 1usize)));
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Uninstall));
+    h.hd_answer(true);
+    // The models are asked about apart.
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Models));
+    h.hd_answer(false);
+    h.hd_until(60, |s| matches!(s.hd.outcome, Some(crate::hdpack::Outcome::Removed(_))));
+    assert!(!sb4_hd::pack_dir_in_checkout(&root).exists());
+    assert!(h.state.hd_pack.is_none(), "the launcher goes on with the game's own textures at once");
+    assert!(models.join(sb4_hd::manage::MODELS[2].0).is_file(), "kept when asked to");
+    assert_eq!(sb4_hd::choices::Choices::read(&root).hd, Some(false));
+    assert!(!h.state.updates.wanted().hd || h.state.updates.checkout.is_err());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack removed")), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Install"));
+    assert!(row.remove.is_none() || row.remove.as_ref().is_some_and(|(label, _)| label == "Uninstall"));
+    // Again, with the models too.
+    make_pack(&root, 2, sb4_hd::manage::PACK_RECIPE);
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.finished.is_some());
+    h.state.hd.outcome = None;
+    h.state.hd_pressed(sb4_look::settings::PackPress::Remove);
+    h.hd_until(15, |s| s.hd.ask.is_some());
+    h.hd_answer(true);
+    h.hd_answer(true);
+    h.hd_until(60, |s| matches!(s.hd.outcome, Some(crate::hdpack::Outcome::Removed(_))));
+    assert!(!models.join(sb4_hd::manage::MODELS[2].0).exists());
+}
+
+/// With the real pack builder, on the graphics card: three textures made through the launcher's
+/// own buttons (made, then made again beside the first, which stays in use), and the pack taken
+/// away. Run by hand (`cargo test --release -p sb4-launcher real_builder -- --ignored`); it uses
+/// `hd/` of this checkout, with the models in `hd/models` so that nothing is downloaded.
+#[test]
+#[ignore = "runs the real pack builder on the graphics card, in hd/ of this checkout"]
+fn real_builder_makes_a_few_textures_and_the_pack_can_be_taken_away() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
+    let game = extracted_game().expect("an extracted game beside the checkout").root().unwrap().to_path_buf();
+    let mut h = Harness::new("hd-real");
+    h.state.hd = crate::hdpack::Manager::new(Some(crate::hdpack::Root { dir: root.clone(), can_build: true }));
+    h.state.hd.limit = Some("3".to_string());
+    h.state.settings.game.extracted_dir = Some(game);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(60, |s| s.hd.takes.is_some());
+    assert!(h.state.hd.there.is_absent(), "start without a pack in hd/pack");
+    let pack = sb4_hd::pack_dir_in_checkout(&root);
+    for (round, label) in [(0, "Install"), (1, "Rebuild")] {
+        let row = h.state.hd_row().unwrap();
+        assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some(label));
+        h.click(Id::new(("hd_pack_button", 0usize)));
+        h.hd_answer(true);
+        assert!(h.state.hd.job.is_some(), "{:?}", h.state.hd.outcome);
+        let mut shown = Vec::new();
+        h.hd_until(3000, |s| {
+            if let Some(job) = &s.hd.job {
+                let words = job.making.as_ref().map(|m| format!("{}/{}", m.done, m.of)).unwrap_or_else(|| format!("{:?}", job.phase));
+                if shown.last() != Some(&words) {
+                    eprintln!("round {round}: {words}");
+                    shown.push(words);
+                }
+            }
+            s.hd.job.is_none()
+        });
+        assert!(matches!(h.state.hd.outcome, Some(crate::hdpack::Outcome::Made { textures: Some(3), .. })), "{:?}", h.state.hd.outcome);
+        assert!(shown.iter().any(|w| w.contains('/')), "it said how far it was: {shown:?}");
+        assert!(sb4_hd::is_complete(&pack) && sb4_hd::manage::inspect(&root).partial.is_none());
+        assert!(!sb4_hd::sibling(&pack, "next").exists(), "the new one is in its place");
+    }
+    real_pack_is_taken_away(&mut h, &root);
+}
+
+/// The second half of the above, which can be run alone on the pack the first half made.
+#[test]
+#[ignore = "takes away the pack in hd/ of this checkout"]
+fn real_pack_is_removed_through_the_buttons() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
+    let mut h = Harness::new("hd-real-removal");
+    h.state.hd = crate::hdpack::Manager::new(Some(crate::hdpack::Root { dir: root.clone(), can_build: true }));
+    h.open_settings(Tab::Graphics);
+    h.hd_until(60, |s| s.hd.takes.is_some());
+    real_pack_is_taken_away(&mut h, &root);
+}
+
+fn real_pack_is_taken_away(h: &mut Harness, root: &std::path::Path) {
+    let pack = sb4_hd::pack_dir_in_checkout(root);
+    h.state.hd_pack = Some(pack.clone());
+    h.hd_until(60, |s| s.hd.there.finished.is_some() && s.hd.looking_done());
+    eprintln!("row after the builds: {:?}", h.state.hd_row());
+    h.click(Id::new(("hd_pack_button", 1usize)));
+    h.hd_answer(true);
+    h.hd_answer(false);
+    h.hd_until(60, |s| matches!(s.hd.outcome, Some(crate::hdpack::Outcome::Removed(_))));
+    assert!(!pack.exists() && h.state.hd_pack.is_none());
+    assert_eq!(sb4_hd::choices::Choices::read(root).hd, Some(false));
+    assert!(sb4_hd::manage::models_dir_in_checkout(root).is_dir(), "the models stay when asked to");
+}
+
+#[test]
+fn the_updates_menu_has_a_line_for_the_pack_that_opens_what_can_be_done() {
+    let mut h = updates_harness("updates-pack", "uptodate");
+    let root = h.game.join("faceship");
+    std::fs::create_dir_all(root.join("hd")).unwrap();
+    h.state.hd = crate::hdpack::Manager::new(Some(crate::hdpack::Root { dir: root.clone(), can_build: true }));
+    h.state.settings.game.extracted_dir = Some(h.game.clone());
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.frame(vec![]);
+    let line = |i: usize| Id::new("updates_menu").with(i);
+    let button = |i: usize| Id::new(("hd_manage_button".to_string(), i));
+    // Check, Update Now, the three settings, HD Texture Pack, then the pack's own line, DLSS, Back.
+    assert_eq!(h.state.hd_menu_value().as_deref(), Some("Not installed"));
+    h.click(line(6));
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Manage));
+    // The first button makes it, after asking; the last closes.
+    h.click(button(0));
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Build(crate::hdpack::BuildKind::Install)));
+    h.hd_answer(false);
+    h.click(line(6));
+    h.click(button(2));
+    assert!(h.state.hd.ask.is_none());
+    // Made: it says so, and the second button takes it away (after asking).
+    make_pack(&root, 3, sb4_hd::manage::PACK_RECIPE);
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.finished.is_some());
+    assert_eq!(h.state.hd_menu_value().as_deref(), Some("Installed"));
+    h.click(line(6));
+    h.click(button(1));
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Uninstall));
+    h.hd_answer(false);
+    assert!(sb4_hd::is_complete(&sb4_hd::pack_dir_in_checkout(&root)));
+    // A copy the setup program made is not a git checkout, and has the same line.
+    h.state.updates.checkout = Err(crate::updates::git::UpdateError::NotCheckout);
+    h.frame(vec![]);
+    assert!(h.state.hd_menu_value().is_some());
+    assert!(h.frame(vec![]) > 0);
+    // The line is not there where this copy has no place for a pack.
+    h.state.hd = crate::hdpack::Manager::default();
+    assert_eq!(h.state.hd_menu_value(), None);
 }
 
 #[test]
@@ -702,28 +1191,35 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.audio.master_volume, 0.3);
 }
 
-/// Off Windows the kits are Windows programs, so none is offered, fetched or not.
+/// Off Windows the kits are Windows programs, so none is offered, fetched or not: FSR is, as the
+/// game's own passes.
 #[cfg(not(windows))]
 #[test]
-fn no_upscaler_is_offered_off_windows() {
+fn fsr_alone_is_offered_off_windows() {
     let mut h = Harness::new("upscaler-off-windows");
     let kits = h.game.join("kits");
-    std::fs::create_dir_all(kits.join("fsr")).unwrap();
-    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    for kit in ["fsr", "xess", "dlss"] {
+        std::fs::create_dir_all(kits.join(kit)).unwrap();
+        std::fs::write(kits.join(kit).join(sb4_hd::KIT_STAMP), b"").unwrap();
+    }
     h.state.kits = Some(kits);
     h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
+    h.click(Id::new("upscaler").with(1usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Fsr);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no Ray Reconstruction");
 }
 
 #[cfg(windows)]
 #[test]
-fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() {
+fn fsr_is_offered_with_or_without_its_kit_and_stands_in_for_msaa() {
     let mut h = Harness::new("upscaler");
+    // No kit: FSR is the game's own passes.
     h.state.kits = None;
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no kit, no upscaler row");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(1usize)).is_some(), "FSR needs no kit");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
 
     // FSR's kit fetched (whole: its stamp written last), XeSS's not.
     let kits = h.game.join("kits");
@@ -757,11 +1253,17 @@ fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     h.state.kits = Some(kits.clone());
     h.state.gpus = vec!["AMD Radeon RX 7900 XTX".into()];
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no NVIDIA card, no DLSS");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "no NVIDIA card, no DLSS: Off and FSR only");
     h.state.gpus.push("NVIDIA GeForce RTX 4080".into());
     h.frame(vec![]);
-    h.click(Id::new("upscaler").with(1usize));
-    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Dlss);
+    let dlss = sb4_settings::Upscaler::Dlss;
+    for place in 1..3usize {
+        h.click(Id::new("upscaler").with(place));
+        if h.state.settings.graphics.upscaler == dlss {
+            break;
+        }
+    }
+    assert_eq!(h.state.settings.graphics.upscaler, dlss);
 
     // The credit is drawn (the launcher draws text with the game's font, as shapes of its own).
     let mut h = updates_harness("dlss-credit", "uptodate");
@@ -1413,7 +1915,7 @@ fn saves_harness(name: &str) -> (Harness, crate::saves::Place, PathBuf) {
     h.state.saves.nand = Some(nand.clone());
     h.state.saves.dolphin_roots = Some(vec![dolphin.clone()]);
     h.state.saves.own_game_only = true;
-    let place = Place { nand, backups: backups_beside(&h.state.settings_path) };
+    let place = Place { nand, backups: backups_beside(&h.state.settings_path), version: sb4_settings::Region::NorthAmerica };
     // A console that has been played has the picture file the game keeps beside its save.
     put(&place.data_dir().join("banner.bin"), &crate::saves::made::picture());
     h.click(Id::new("home_menu").with(1usize));
@@ -1923,12 +2425,13 @@ fn reset(h: &mut Harness) {
     h.state.updates = crate::updates::Updates::new(&h.state.settings_path);
     h.state.extraction = None;
     h.state.files_scan = None;
+    h.state.hd = crate::hdpack::Manager::default();
 }
 
 /// A path of a usual length on someone's PC: paths can be of any length, and are broken onto
 /// more lines where they are too long for one.
 fn long_path(rest: &str) -> PathBuf {
-    PathBuf::from(format!(r"C:\Users\Someone\Documents\Starship Recomp\{rest}"))
+    PathBuf::from(format!(r"C:\Users\Someone\Documents\Faceship Recomp\{rest}"))
 }
 
 /// The states the default settings do not show: other choices, the upscaler kits, the update
@@ -1992,6 +2495,19 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.texture_dump = long_path(r"AppData\Roaming\sb4-recomp\Dump\Textures\SB4E01");
         found.extend(look_at(h, &format!("HD pack, textures {on}"), graphics));
     }
+
+    // The HD pack's rows and questions, in each state they can be in: on the Graphics page, and
+    // on the Updates screen, in a checkout and in a copy the setup program made.
+    for name in crate::hdpack::PRETENDS {
+        reset(h);
+        assert!(crate::hdpack::pretend(&mut h.state.hd, name));
+        found.extend(look_at(h, &format!("HD pack {name}"), At::Page(Tab::Graphics, &[])));
+        assert!(crate::updates::pretend(&mut h.state.updates, "uptodate"));
+        found.extend(look_at(h, &format!("HD pack {name}"), At::Screen(Screen::Updates)));
+        assert!(crate::updates::pretend(&mut h.state.updates, "notcheckout"));
+        found.extend(look_at(h, &format!("HD pack {name}, no checkout"), At::Screen(Screen::Updates)));
+    }
+    reset(h);
 
     // A picture of another shape than the screen, both ways; a three-digit custom ratio; HDR
     // with ten bits and the brightest peak; a window.
@@ -2122,7 +2638,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         crate::updates::pretend(&mut h.state.updates, "updating");
         if let crate::updates::Status::Updating { progress, .. } = &mut h.state.updates.status {
             progress.feed(&crate::updates::logic::parse_build_line(heading));
-            progress.feed(&crate::updates::logic::parse_build_line("   Compiling sb4-launcher v0.1.0 (C:\\Users\\Someone\\Documents\\Starship\\launcher)"));
+            progress.feed(&crate::updates::logic::parse_build_line("   Compiling sb4-launcher v0.1.0 (C:\\Users\\Someone\\Documents\\Faceship\\launcher)"));
         }
         found.extend(look_at(h, heading, At::Screen(Screen::Updates)));
     }
@@ -2157,7 +2673,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     assert!(h.state.checks.can_extract() && !h.state.checks.ready(), "{:?}", h.state.checks);
     found.extend(look_at(h, "Disc image to extract", At::Screen(Screen::Files)));
     found.extend(look_at(h, "Disc image to extract", At::Screen(Screen::Home)));
-    h.state.extraction = Some(crate::extract::Job::pretend(image, long_path(r"Starship\game-files-2"), 1234, 3940));
+    h.state.extraction = Some(crate::extract::Job::pretend(image, long_path(r"Faceship\game-files-2"), 1234, 3940));
     found.extend(look_at(h, "Extracting", At::Screen(Screen::Files)));
     h.state.updates.ask_quit = true;
     found.extend(look_at(h, "Close during an extraction", At::Screen(Screen::Files)));
@@ -2195,6 +2711,34 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.show_modal(title, lines);
         found.extend(look_at(h, title, At::Screen(Screen::Home)));
     }
+    // Each other version's files, with a program built for another: the plate and the screens that
+    // say so, the question, a change under way, one that went through and one that failed; and the
+    // Game page's language row, which has the languages of the version.
+    for region in [sb4_settings::Region::Europe, sb4_settings::Region::Japan, sb4_settings::Region::Asia] {
+        versions::make_files_of(&h.game, region);
+        for state in ["mismatch", "asking", "running", "running-quick", "done", "failed"] {
+            reset(h);
+            h.state.settings.game.extracted_dir = Some(h.game.clone());
+            h.state.refresh_checks_now();
+            assert!(crate::updates::change::pretend(&mut h.state, state), "{state}");
+            let name = format!("{region:?}, {state}");
+            for screen in [Screen::Home, Screen::Files, Screen::Updates] {
+                found.extend(look_at(h, &name, At::Screen(screen)));
+            }
+            if state == "running" {
+                h.state.updates.ask_quit = true;
+                found.extend(look_at(h, &format!("{name}, closing"), At::Screen(Screen::Home)));
+            }
+        }
+        reset(h);
+        h.state.settings.game.extracted_dir = Some(h.game.clone());
+        h.state.refresh_checks_now();
+        h.state.settings.play.language = sb4_settings::Language::German;
+        found.extend(look_at(h, &format!("{region:?}'s languages"), At::Page(Tab::Game, &[])));
+        // The save of the version, and where it comes from.
+        found.extend(look_at(h, &format!("{region:?}'s save"), At::Screen(Screen::Files)));
+    }
+    versions::make_files_of(&h.game, sb4_settings::Region::NorthAmerica);
     // The longest toasts.
     for toast in [
         "That is Shoot, Tongue's input: choose another, or free it on the Controls page",
@@ -2269,7 +2813,7 @@ fn every_text_shows_in_full_in_french_and_spanish() {
         let Some(found) = sweep_in(language, folder) else { return };
         // The sweep drew the launcher's own words in the language, not in English.
         let said = |text: &str| sb4_look::words::say_in(language, text);
-        for text in ["Update installed", "Close during an update?", "Keep Extracting", "Binding: Fast-forward"] {
+        for text in ["Update installed", "Close during an update?", "Keep Extracting", "Binding: Fast-forward", "Install the HD texture pack?", "HD texture pack not installed. Install makes it from your own game files."] {
             assert!(SEEN.with(|seen| seen.borrow().contains(&said(text))), "{language:?}: the sweep never drew {:?}", said(text));
         }
         println!("{language:?}:\n{}", report(&found));
@@ -2299,6 +2843,15 @@ fn every_text_shows_in_full_at_every_window_size() {
         "Extracting the game from your disc image: 1234 of 3940 files",
         "Close during an extraction?",
         "Keep Extracting",
+        "HD texture pack not installed. Install makes it from your own game files.",
+        "Install the HD texture pack?",
+        "Uninstall the HD texture pack?",
+        "HD Pack",
+        "Build the game for the European version?",
+        "Game built for another version: Play changes it",
+        "Change Version",
+        "Close while the game is built?",
+        "This version of the game has one language.",
     ] {
         assert!(SEEN.with(|seen| seen.borrow().contains(text)), "the sweep never drew {text:?}");
     }

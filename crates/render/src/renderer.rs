@@ -747,7 +747,7 @@ fn keeps_scenes(dumping: bool) -> bool {
     match SET.get_or_init(|| std::env::var("SB4_KEEP_SCENES").ok()).as_deref() {
         Some("0") => false,
         Some("dumps") => true,
-        _ => !dumping,
+        _ => !dumping || shows_all(),
     }
 }
 
@@ -819,6 +819,10 @@ pub struct Dump {
     /// Development aid: draw each frame this share of the way from the frame before, as
     /// frames between game frames are, rather than as the game made it.
     pub blend: Option<f32>,
+    /// Development aid (`--dump-between`): with `blend`, each game frame is drawn and written at
+    /// these shares of the way too, in this order (the last is 1: the game frame itself), as the
+    /// pictures shown between two game frames are.
+    pub steps: Vec<f32>,
 }
 
 struct PerFrame {
@@ -1043,7 +1047,7 @@ fn shadow_darkening(state: &RenderState) -> bool {
 /// Whether a draw darkens what is seen by a copy of the framebuffer's alpha (see [`Shading::Copy`]):
 /// its colour blended by its alpha, which it takes from the copy, over all of it (tested against
 /// depth not at all, or always passing), with no depth written. The other way the game lays its
-/// shadows: on the Starship's deck, a copy of what its volumes left in alpha is taken, and drawn
+/// shadows: on Starship Mario's deck, a copy of what its volumes left in alpha is taken, and drawn
 /// over the picture as this. ([`cuts_by_alpha`] is drawn the same, but writes depth.)
 fn darkens_by_copy(state: &RenderState) -> bool {
     let (b, z) = (state.blend, state.depth);
@@ -1106,12 +1110,17 @@ fn shading(commands: &[Command]) -> impl Iterator<Item = Shading<'_>> {
 /// change nothing that is seen without it.
 ///
 /// And the draw that cuts what came before it to its volumes ([`cuts_by_alpha`]), if there is one,
-/// and whether there are any: those volumes are no shadows.
+/// and whether there are any: those volumes are no shadows, and neither is a darkening by a copy
+/// of them drawn before the cut (Haunty Halls takes a copy of the volumes' alpha, blurs it through
+/// smaller ones, darkens by the last, then cuts by the first: all of it the path's, none of it a
+/// shadow).
 fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>, Option<(usize, bool)>) {
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
     let mut any = false;
     let mut cut = None;
+    // The draws that were taken for a shadow by a copy (see above).
+    let mut by_copy: Vec<usize> = Vec::new();
     // The copies of the alpha that volumes left.
     let mut copied: Vec<u64> = Vec::new();
     for command in commands {
@@ -1130,9 +1139,12 @@ fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>,
             any = true;
         } else if cuts_by_alpha(s) {
             cut = Some((i, any));
+            shadows.retain(|i| !by_copy.contains(i));
             volumes.clear();
             any = false;
         } else if darkens_by_copy(s) && textures.iter().any(|t| t.id != 0 && copied.contains(&t.id)) {
+            by_copy.extend(&volumes);
+            by_copy.push(i);
             shadows.append(&mut volumes);
             shadows.push(i);
         } else if reads_framebuffer_alpha(s) {
@@ -2097,6 +2109,11 @@ pub struct Renderer {
     query_rows: [Option<usize>; FRAMES_IN_FLIGHT],
     /// Development aid: what to add to the name of a frame dumped once more (see `SB4_DUMP_STEPS`).
     pub dump_as: Option<String>,
+    /// Development aid (`SB4_DUMP_SHOWN`): how many pictures were written, as every picture that is
+    /// shown is, those between the game's frames too (none: the dump is of the game's own frames).
+    shown_dumped: Option<u64>,
+    /// The same at the game's real pace ([`shown_at_pace`]).
+    pace_dumps: PaceDumps,
     /// Staging buffers made before the frames that need them are drawn.
     ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
@@ -2664,6 +2681,26 @@ fn motion_mode(blend: u32, perspective: bool, of_picture: bool) -> u32 {
     }
 }
 
+/// Whether a blend mode mixes the colour in by the source's alpha, or adds it by that (the blends
+/// of what [`cuts_softly`] cuts).
+fn mixes_or_adds_by_alpha(b: u32) -> bool {
+    b & 1 != 0 && b >> 11 & 1 == 0 && b >> 3 & 1 != 0 && matches!((b >> 8 & 7, b >> 5 & 7), (4, 1 | 5))
+}
+
+/// Whether a draw of this blend kind may take a pass of its own for its motion alone (see `draw`):
+/// the interface's, and what [`cuts_softly`] cuts. Their pipelines are made ahead.
+fn has_motion_pass(blend: u32) -> bool {
+    draws_over(blend) || mixes_or_adds_by_alpha(blend)
+}
+
+/// Whether a draw in the scene shows shapes its alpha test cuts out of what it mixes in, or adds,
+/// by its alpha, writing no depth: the glints on the game's water (see `soft_cut` in `uber.wgsl`).
+/// `test` is its alpha test register. (Those that write no depth are drawn over the scene alone,
+/// so that a pixel they cover a part of hides nothing.)
+fn cuts_softly(state: &RenderState, test: Option<u32>) -> bool {
+    mixes_or_adds_by_alpha(state.blend) && state.depth >> 4 & 1 == 0 && !state.depth_from_texture && test.is_some_and(alpha_test_drops)
+}
+
 fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
     match f {
         0 => vk::BlendFactor::ZERO,
@@ -2691,6 +2728,67 @@ fn blended_by_alpha(state: &RenderState, six_bits: bool) -> u32 {
         (4, 1) => 1,
         (4, 5) => 2,
         _ => 0,
+    }
+}
+
+/// Development aid, `SB4_DUMP_SHOWN`: with `--dump-frames`, every picture that is shown from
+/// `--dump-from` to `--dump-to` (game frames) is written, in order, as `shown-<n>-f<frame>.png`:
+/// those between the game's frames too, which dumping leaves out otherwise (and the game's frames
+/// are drawn at the pace the settings give, with their frames between). Taken from what the
+/// window shows after the upscaler, so that what flickers on screen can be measured.
+pub fn shows_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_DUMP_SHOWN").is_some())
+}
+
+/// Development aid, `SB4_DUMP_SHOWN=pace:<n>`: as [`shows_all`], but the game goes on at its real
+/// pace: the first `n` pictures shown are kept in memory, with nothing waited for, and written
+/// once all are there. (What comes of many pictures being under way at once, or of when the
+/// upscaler has its turn, shows only so: writing a picture takes longer than many are shown.)
+fn shown_at_pace() -> Option<usize> {
+    static COUNT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| std::env::var("SB4_DUMP_SHOWN").ok()?.strip_prefix("pace:")?.parse().ok().filter(|&n| n > 0))
+}
+
+/// The pictures kept by [`shown_at_pace`]: `size` bytes each, a few to a buffer.
+#[derive(Default)]
+struct PaceDumps {
+    buffers: Vec<HostBuffer>,
+    size: u64,
+    each: usize,
+    /// The pictures copied so far: the game's frame, the size, whether the upscaler made it, and when.
+    taken: Vec<(u64, (u32, u32, Pixels), bool, Instant)>,
+}
+
+impl PaceDumps {
+    /// Where the next picture goes; None once all are there.
+    fn place(&mut self, gpu: &Gpu, count: usize, size: u64) -> Result<Option<(vk::Buffer, u64)>> {
+        const MOST: u64 = 1 << 30;
+        if self.buffers.is_empty() {
+            (self.size, self.each) = (size, (MOST / size).max(1) as usize);
+            for first in (0..count).step_by(self.each) {
+                let mut buffer = HostBuffer::null();
+                gpu.ensure_host_buffer(&mut buffer, size * self.each.min(count - first) as u64, vk::BufferUsageFlags::TRANSFER_DST)?;
+                self.buffers.push(buffer);
+            }
+        }
+        let next = self.taken.len();
+        Ok((next < count && size == self.size).then(|| (self.buffers[next / self.each].buffer, (next % self.each) as u64 * size)))
+    }
+
+    /// Writes them all out, the card being idle, and says when each was drawn.
+    fn write(&mut self, dir: &std::path::Path) {
+        for (i, &(frame, (w, h, pixels), upscaled, at)) in self.taken.iter().enumerate() {
+            let from = (i % self.each) * self.size as usize;
+            let bytes = &self.buffers[i / self.each].read(from + self.size as usize)[from..];
+            let path = dir.join(format!("shown-{:06}-f{frame}.png", i + 1));
+            if let Err(e) = write_png(&path, w, h, bytes, pixels) {
+                eprintln!("[render] could not write {}: {e}", path.display());
+            }
+            let ms = at.duration_since(self.taken[0].3).as_secs_f64() * 1000.0;
+            eprintln!("[shown] {} frame {frame} {ms:.2} ms{}", i + 1, if upscaled { ", whole" } else { "" });
+        }
+        eprintln!("[shown] {} pictures written", self.taken.len());
     }
 }
 
@@ -2742,6 +2840,15 @@ impl Renderer {
         let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         sb4_perf::milestone("Vulkan device made");
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
+        // The port's own FSR on a card that cannot run it: drawn at the window's own size, as with a
+        // kit that did not start (not smaller, and stretched).
+        let backend = backend.filter(|b| match (b, crate::fsr3::runs_here(&gpu)) {
+            (upscale::Backend::OwnFsr, Err(e)) => {
+                eprintln!("[render] FSR: {e}: drawn without it");
+                false
+            }
+            _ => true,
+        });
         // FSR's upscaler takes over a second to make, as long as the rest of the renderer and the
         // game's own start together: it is made meanwhile, for the sizes the first picture has.
         let warming = backend.as_ref().filter(|_| gpu.independent_blend).and_then(|backend| {
@@ -3220,6 +3327,8 @@ impl Renderer {
             query_rows: [None; FRAMES_IN_FLIGHT],
             ahead,
             dump_as: None,
+            shown_dumped: shows_all().then_some(0),
+            pace_dumps: PaceDumps::default(),
         };
         renderer.make_ahead();
         Ok(renderer)
@@ -4031,7 +4140,9 @@ impl Renderer {
             // writes the motion vectors alone (see `draw`): made ahead too, or the first such
             // draw makes it here (a quarter of a second, measured, on a cold driver cache). And
             // what is solid writes its own, unless it is made of the picture.
-            let over = with_motion && !depth_from_texture && draws_over(blend);
+            // (Those that add by alpha, too: the glints and sparks that are cut softly are marked
+            // for the upscaler in a pass of their own, see `cuts_softly`.)
+            let over = with_motion && !depth_from_texture && has_motion_pass(blend);
             let solid = with_motion && blend & 1 == 0 && (blend >> 1 & 1 == 0 || blend >> 12 & 0xF == 3) && blend >> 3 & 1 != 0;
             let more = [(over, MOTION_PASS), (solid, MOTION_SOLID)].map(|(made, motion)| made.then_some(PipelineKey { motion, ..key }));
             // HDR: the game's interface's draws take a pass that marks what they cover (`hud_kinds`).
@@ -4080,6 +4191,17 @@ impl Renderer {
                 self.failed.insert(done.key);
             }
         }
+    }
+
+    /// Where a dumped picture of `size` bytes is copied to.
+    fn dump_to(&mut self, size: u64) -> Result<(vk::Buffer, u64)> {
+        if let Some(count) = shown_at_pace()
+            && let Some(to) = self.pace_dumps.place(&self.gpu, count, size)?
+        {
+            return Ok(to);
+        }
+        self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+        Ok((self.readback.buffer, 0))
     }
 
     /// Whether game frame `number` is one to write out.
@@ -5003,6 +5125,11 @@ impl Renderer {
         self.gpu.ray_tracing.is_some()
     }
 
+    /// Whether the graphics card can run the game's own passes of FSR (see [`crate::fsr3`]).
+    pub fn runs_own_fsr(&self) -> bool {
+        crate::fsr3::runs_here(&self.gpu).is_ok()
+    }
+
     /// The settings menu: path tracing, from the next frame.
     pub fn set_path_tracing(&mut self, tracing: PathTracing) {
         if self.settings.path_tracing != tracing {
@@ -5348,13 +5475,18 @@ impl Renderer {
             let tracing = self.tracing_wanted();
             let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
             let times = if self.upscaled_of == frame.number { 3.0 } else { 1.2 };
-            let least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            let mut least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            if self.shown_dumped.is_some() && shown_at_pace().is_none() {
+                // (Dumping every picture: the kit makes the first of each game frame, as it does
+                // where the card has time for no more, whatever the dumping takes.)
+                least = if self.upscaled_of == frame.number { Duration::from_secs(3600) } else { Duration::ZERO };
+            }
             self.drawing = frame.number;
             let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
             self.upscaled_last = self.upscale.is_none();
             self.lit_again = false;
             if let Some(upscale) = &mut self.upscale {
-                upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate, least);
+                upscale.plan(allowed && (!dumping || upscale.plans_dumps() || self.shown_dumped.is_some()), refresh_rate, least);
             } else if tracing {
                 // With no upscaler the plan is the same, made here: a picture is traced when the
                 // last one traced is as old as the card takes to trace one (and three times that
@@ -5368,7 +5500,9 @@ impl Renderer {
                 // lit by the last light, the dumped ones among them, to look at such pictures.)
                 static DUMPED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
                 let dumped = *DUMPED.get_or_init(|| std::env::var("SB4_PT_BETWEEN_DUMPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-                let dumps = !dumping || dumped != 0;
+                // (Nor while every picture shown is dumped, `SB4_DUMP_SHOWN`: those are the
+                // pictures as they are shown.)
+                let dumps = !dumping || dumped != 0 || self.shown_dumped.is_some();
                 let may = (one_of_many || (dumping && dumped == 2)) && dumps && !self.trace_cut && motion_before.is_some() && !self.generates_frames();
                 let due = if dumping && dumped == 2 {
                     self.upscaled_of != frame.number.wrapping_sub(1)
@@ -5430,8 +5564,11 @@ impl Renderer {
         if game && queries == vk::QueryPool::null() {
             (self.gpu_ms, self.gpu_most) = (None, None);
         }
-        let dump_this = (first_time || self.dump_as.is_some())
+        let dump_this = (first_time || self.dump_as.is_some() || (show && self.shown_dumped.is_some()))
             && match pass {
+                Pass::Game if self.shown_dumped.is_some() => {
+                    show && self.settings.dump.as_ref().is_some_and(|d| frame.picture >= d.from && d.to.is_none_or(|to| frame.picture <= to)) && dump_only(frame.picture)
+                }
                 Pass::Game => self.dumps(frame.picture),
                 Pass::Preview => self.settings.dump.is_some(),
                 Pass::Eye { .. } => false,
@@ -6005,11 +6142,12 @@ impl Renderer {
                             let read = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                             barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, state, read);
                             let size = sc.extent.width as u64 * sc.extent.height as u64 * pixels.bytes();
-                            self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+                            let (to, offset) = self.dump_to(size)?;
                             let region = vk::BufferImageCopy::default()
+                                .buffer_offset(offset)
                                 .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                                 .image_extent(vk::Extent3D { width: sc.extent.width, height: sc.extent.height, depth: 1 });
-                            unsafe { d.cmd_copy_image_to_buffer(cmd, image, read.0, self.readback.buffer, &[region]) };
+                            unsafe { d.cmd_copy_image_to_buffer(cmd, image, read.0, to, &[region]) };
                             dumped = Some((sc.extent.width, sc.extent.height, pixels));
                             barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, read, present);
                         } else {
@@ -6020,13 +6158,14 @@ impl Renderer {
                         // The render target's own pixels (in HDR: the signal divided down).
                         let pixels = if self.color == Color::Eight { Pixels::Rgba8 } else { Pixels::Deep };
                         let size = src.extent.width as u64 * src.extent.height as u64 * pixels.bytes();
-                        self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+                        let (to, offset) = self.dump_to(size)?;
                         let region = vk::BufferImageCopy::default()
+                            .buffer_offset(offset)
                             .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                             .image_offset(vk::Offset3D { x: src.offset.x, y: src.offset.y, z: 0 })
                             .image_extent(vk::Extent3D { width: src.extent.width, height: src.extent.height, depth: 1 });
                         unsafe {
-                            d.cmd_copy_image_to_buffer(cmd, picture, to_src.0, self.readback.buffer, &[region]);
+                            d.cmd_copy_image_to_buffer(cmd, picture, to_src.0, to, &[region]);
                         }
                         dumped = Some((src.extent.width, src.extent.height, pixels));
                     }
@@ -6281,9 +6420,23 @@ impl Renderer {
                 let _ = read.reply.try_send(self.copy_back.read(end)[offset..].to_vec());
             }
         }
-        if let (Some((w, h, pixels)), Some(dump)) = (dumped, &self.settings.dump) {
+        if let (Some(picture), Some(count), Some(dump)) = (dumped, shown_at_pace(), &self.settings.dump) {
+            if self.pace_dumps.taken.len() < count {
+                self.pace_dumps.taken.push((frame.picture, picture, self.upscale.as_ref().is_none_or(|u| !u.goes_between()), entered));
+                if self.pace_dumps.taken.len() == count {
+                    let dir = dump.dir.clone();
+                    self.wait_idle()?;
+                    self.pace_dumps.write(&dir);
+                }
+            }
+        } else if let (Some((w, h, pixels)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let name = match pass {
+                Pass::Game if self.shown_dumped.is_some() => {
+                    let count = self.shown_dumped.get_or_insert(0);
+                    *count += 1;
+                    format!("shown-{:06}-f{}.png", count, frame.picture)
+                }
                 Pass::Game => format!("frame-{:06}{}.png", frame.picture, self.dump_as.as_deref().unwrap_or("")),
                 _ => format!("room-{:06}.png", frame.number & !crate::room::ROOM_IDS),
             };
@@ -6572,7 +6725,7 @@ impl Renderer {
     }
 
     /// Frame generation is at work: a picture is made between each two the game draws
-    /// (Starship's own interpolation stays off then).
+    /// (Faceship's own interpolation stays off then).
     pub fn generates_frames(&self) -> bool {
         self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()))
     }
@@ -8262,6 +8415,10 @@ impl Renderer {
         let of_picture = draw.textures.iter().any(|t| t.id & COPY_ID != 0);
         let word = if self.gpu.logic_op { s.blend } else { without_logic_op(s.blend) };
         let motion_mode = if self.motion_on { motion_mode(word, perspective, of_picture) } else { 0 };
+        // (The console's own picture keeps the console's edges: only with the smoothing or an
+        // upscaler that the player has chosen.)
+        let smooths = self.samples != vk::SampleCountFlags::TYPE_1 || self.motion_on;
+        let soft = smooths && perspective && cuts_softly(s, word_at(consts, blended, blocks.bp + 0xF3));
         let (blend, has_alpha) = blend_kind(word, s.has_alpha);
         let key = PipelineKey {
             blend,
@@ -8487,7 +8644,14 @@ impl Renderer {
                 ..Blocks::default()
             };
             // The interface's draws blend with the shader's second colour: a pass of their own.
-            let pass = (mode == 3 && !s.depth_from_texture).then(|| motion_words(3));
+            // (And glints on water are marked over more than they cover.)
+            // (Only where motion is written: the words are given for the light alone too, with
+            // no upscaler, and the render pass has no pictures of motion then.)
+            let pass = match mode {
+                3 if !s.depth_from_texture => Some(motion_words(3)),
+                0 if soft && self.motion_on => Some(motion_words(4)),
+                _ => None,
+            };
             (motion_words(mode), pass)
         } else {
             (Blocks::default(), None)
@@ -8512,7 +8676,9 @@ impl Renderer {
                 | self.upscale_take_back() << 24,
             native_x: native_x.max(1.0).to_bits(),
             native_y: down.max(1.0).to_bits(),
-            samples: self.samples.as_raw(),
+            // (Bit 9: a world map, where the far fade of the traced light is left out, see
+            // `traced_light`. `native_lod` has no bit left for it.)
+            samples: self.samples.as_raw() | u32::from(soft) << 8 | u32::from(crate::on_world_map()) << 9,
             pixel_x: (native_x / across).to_bits(),
             out_scale,
             hdr_units: bound.hdr_units,
@@ -8720,6 +8886,9 @@ impl Drop for Renderer {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
+        for buffer in &mut self.pace_dumps.buffers {
+            self.gpu.destroy_host_buffer(buffer);
+        }
         if let Some(buffer) = &mut self.motion_dump {
             self.gpu.destroy_host_buffer(buffer);
         }
@@ -8961,6 +9130,25 @@ mod tests {
         assert_eq!([WRITES, OVER, ADDED].map(|b| motion_mode(b, false, true)), [0, 0, 0]);
         // What writes depth alone writes no motion.
         assert_eq!(motion_mode(0, true, false), 0);
+    }
+
+    #[test]
+    fn what_is_cut_softly_has_its_motion_pass_made_ahead() {
+        // Every kind of draw the game makes that can be cut softly (water's glints mix in, sparks add
+        // by alpha), or the pass would be made by the drawing thread when the first one shows.
+        let mut soft = 0;
+        for &(blend, _, _, _, _) in KINDS {
+            let state = RenderState { blend, depth: 0x7, ..Default::default() };
+            if cuts_softly(&state, Some(0x64_2020)) {
+                soft += 1;
+                assert!(has_motion_pass(blend), "{blend:#x}");
+            }
+        }
+        assert!(soft >= 4);
+        // Not what writes depth, or has no blend.
+        assert!(!cuts_softly(&RenderState { blend: 0x4a9, depth: 0x17, ..Default::default() }, Some(0x64_2020)));
+        assert!(!cuts_softly(&RenderState { blend: 0x4a9, depth: 0x7, ..Default::default() }, Some(0x7_0000 | 7 << 19)));
+        assert!(!has_motion_pass(0x008));
     }
 
     #[test]
@@ -9212,7 +9400,7 @@ mod tests {
 
     #[test]
     fn a_darkening_by_a_copy_of_the_alpha_volumes_left_is_their_shadow() {
-        // The Starship's deck with Yoshi ridden: the volumes of the deck's shadows (Lubba's among
+        // Starship Mario's deck with Yoshi ridden: the volumes of the deck's shadows (Lubba's among
         // them), words written to alpha, a copy of the alpha, the darkening by it, its alpha
         // multiplied by itself, a copy of a corner, then Yoshi's shadow (the volumes, then the
         // darkenings by the framebuffer's alpha, but only every so often).
@@ -9257,6 +9445,50 @@ mod tests {
         // Nor is a darkening by another texture.
         let other = deck.iter().map(|&(i, s, t)| (i, s, if i == 200 { &by_colour } else { t })).collect::<Vec<_>>();
         assert_eq!(frame(&other, &copies), [] as [usize; 0]);
+    }
+
+    #[test]
+    fn haunty_halls_path_is_cut_to_its_volumes_not_darkened_as_a_shadow() {
+        // The order of Haunty Halls' draws and copies, read from the running game: the volumes
+        // the path is seen in (added to alpha), a copy of their alpha, others made from it through
+        // draws into alpha, a darkening by the last copy (no depth test) and the cut by the first
+        // (depth written); then the scene, and Mario's shadow (volumes, a copy, the darkening by it).
+        let id = |n: u64| COPY_ID | n;
+        let (c, d, e, f, g) = (id(12), id(13), id(14), id(15), id(16));
+        let tex = |t: u64| {
+            let mut b = [TextureBinding::default(); 8];
+            b[0].id = t;
+            b
+        };
+        let (none, by_c, by_d, by_e, by_f, by_g) = (tex(0), tex(c), tex(d), tex(e), tex(f), tex(g));
+        let state = |blend: u32, depth: u32| RenderState { blend, depth, ..Default::default() };
+        let mut draws = vec![(1, state(0x13118, 0x17), &none)];
+        for i in (30..40).step_by(2) {
+            draws.push((i, state(0x3135, 0xd), &none));
+            draws.push((i + 1, state(0x3815, 0xd), &none));
+        }
+        draws.extend([
+            (42, state(0x10, 0xe), &by_d),
+            (44, state(0x10, 0xe), &by_e),
+            (45, state(0x131, 0xe), &by_e),
+            (50, state(0x104b9, 0xe), &by_f),
+            (51, state(0x154a9, 0x1f), &by_c),
+            (52, state(0x1311c, 0x17), &none),
+            (102, state(0x3135, 0xd), &none),
+            (103, state(0x3815, 0xd), &none),
+            (110, state(0x100b0, 0xd), &none),
+            (118, state(0x154b9, 0xf), &by_g),
+            (165, state(0x3108, 0x17), &none),
+        ]);
+        let copies = [(40, c), (41, d), (43, e), (49, f), (111, g)];
+        let all = |draws: &[(usize, RenderState, &[TextureBinding; 8])]| {
+            let mut all: Vec<(usize, Shading)> = draws.iter().map(|(i, s, t)| (*i, Shading::Draw(*i, s, &t[..]))).collect();
+            all.extend(copies.iter().map(|&(i, id)| (i, Shading::Copy(id, true))));
+            all.sort_by_key(|(i, _)| *i);
+            game_shadows(all.into_iter().map(|(_, s)| s))
+        };
+        // The path's volumes and the darkening are no shadow: only the cut, and what follows it.
+        assert_eq!(all(&draws), (vec![102, 103, 118], Some((51, true))));
     }
 
     #[test]

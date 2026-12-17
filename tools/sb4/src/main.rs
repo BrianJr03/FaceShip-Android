@@ -3,6 +3,7 @@
 //! Built with the `gui` feature (the release's setup programs), it is a windowed program on
 //! Windows: started with nothing it opens setup's window, and given a command it writes to the
 //! terminal it was started from.
+#![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 use sb4_disc::{
@@ -11,24 +12,26 @@ use sb4_disc::{
 };
 use sb4_dol::Dol;
 use sb4_ppc::{Ins, Op};
+use sb4_settings::Region;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod archive;
 mod build;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod bundle;
 #[cfg(feature = "gui")]
 mod gui;
+mod libs;
+mod linux;
 mod sdl;
 mod setup;
+mod toolchain;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
-
-/// The one game these tools build for: its six-character disc ID.
-const GAME_ID: &str = "SB4E01";
 
 const USAGE: &str = "\
 sb4 — recompilation tools
@@ -50,14 +53,14 @@ USAGE:
                                                   Generate Rust for every function (default out: game/code)
   sb4 build [extracted-dir] [--model <name>] [--hd | --no-hd] [--dlss | --no-dlss]
             [--fsr | --no-fsr] [--xess | --no-xess] [--no-kits] [--sequential] [--dry-run]
-            [--no-desktop]
+            [--no-desktop] [--game-only]
                                                   Build everything, from the checkout: recompile the
                                                   game, make the HD texture pack, fetch the upscaler
                                                   kits, build the launcher and the game, each with its
                                                   icon from the game's files (default folder:
                                                   extracted), and put SDL's library (SDL3.dll, or
                                                   libSDL3.dylib on macOS) beside the game; on macOS
-                                                  last the app, target/release/Starship.app. The kits
+                                                  last the app, target/release/Faceship.app. The kits
                                                   are for Windows; macOS has no icons in its programs
                                                   (the app has one); on Linux the icons are PNG files
                                                   beside the programs, the game uses the system's
@@ -72,22 +75,28 @@ USAGE:
                                                   leaves what is built or fetched in use. --no-kits
                                                   fetches no kit this time only; --sequential builds
                                                   one program at a time; --dry-run says what would be
-                                                  built and builds nothing
+                                                  built and builds nothing. --game-only builds the
+                                                  game's program alone, for game files of another
+                                                  version of the game than the one it was built for
+                                                  (the launcher, the HD pack and the kits serve all);
+                                                  one built before from the same sources is put back
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
             [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
                                                   system's build tools where they are missing, put
                                                   the game's files in extracted/ (from a disc image,
-                                                  or a folder, found by itself beside this program or
-                                                  in Downloads, Desktop or Documents), build as
+                                                  or a folder, of any of the four versions, found by
+                                                  itself beside this program or in Downloads, Desktop
+                                                  or Documents; a second version goes in its own
+                                                  folder, extracted-<game ID>/), build as
                                                   `sb4 build` does, add shortcuts (Windows) and start
                                                   the launcher. The release's setup program (sb4 with
                                                   the release's source in it) does this when started
-                                                  with nothing, first unpacking Starship into a folder
-                                                  (default: Starship in the home folder; --out).
+                                                  with nothing, first unpacking Faceship into a folder
+                                                  (default: Faceship in the home folder; --out).
                                                   --yes agrees beforehand to the installs it would
                                                   ask about
-  sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Starship.app,
+  sb4 app [extracted-dir]                         Make the macOS app alone, target/release/Faceship.app,
                                                   from the launcher and the game as built: both
                                                   programs, the Vulkan loader, MoltenVK and SDL from
                                                   Homebrew (brew install vulkan-loader molten-vk
@@ -116,7 +125,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-start", "yes"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "game-only", "no-shortcuts", "no-start", "yes"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -173,12 +182,25 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // The C toolchain's scripts run this program as a compiler and linker (`toolchain.rs`): at
+    // once, before anything of the setup or the build is looked at.
+    if raw.first().map(String::as_str) == Some("zig-wrap") {
+        return ExitCode::from(toolchain::wrap(&raw[1..]).clamp(0, 255) as u8);
+    }
     #[cfg(all(windows, feature = "gui"))]
     if !raw.is_empty() {
         // A windowed program has no console: what a command says goes to the terminal it was
         // started from, if any (its programs' output too: they share it).
         // SAFETY: takes a constant, and only attaches.
         unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    }
+    // The Windows setup program started through Wine or Proton: told at once where the Linux one is.
+    #[cfg(windows)]
+    if setup::is_setup_program()
+        && let Some(wine) = setup::wine_version()
+    {
+        setup::tell_wine(&setup::wine_notice(&wine));
+        return ExitCode::FAILURE;
     }
     if raw.is_empty() && setup::is_setup_program() {
         // The setup program, started with nothing: by a double-click, most often. Its window,
@@ -198,7 +220,7 @@ fn main() -> ExitCode {
         }
         let result = setup::run(&Args { positional: Vec::new(), flags: HashMap::new() }, true);
         if let Err(e) = &result {
-            eprintln!("\nerror: {e}");
+            print_error(&e.to_string(), "\nerror");
         }
         setup::pause();
         return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
@@ -206,9 +228,19 @@ fn main() -> ExitCode {
     match run(&raw) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            print_error(&e.to_string(), "error");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prints an error: its first line after `label: `, and the lines that follow (what the compiler
+/// said, say) indented, which setup's window reads as parts of the same error.
+fn print_error(message: &str, label: &str) {
+    let mut lines = message.lines();
+    eprintln!("{label}: {}", lines.next().unwrap_or(""));
+    for line in lines {
+        eprintln!("  {line}");
     }
 }
 
@@ -250,7 +282,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             let out = args.flags.get("out").map(String::as_str).unwrap_or("game/code");
             let parts = args.flags.get("parts").map(|s| s.parse::<usize>()).transpose()?.unwrap_or(96);
             let config = args.flags.get("config").map(String::as_str).unwrap_or("game/sb4.cfg");
-            recompile(&dol, Path::new(out), parts, Path::new(config))
+            let region = region_map(Path::new(pos(0, "main.dol path")?), Path::new(config))?;
+            recompile(&dol, Path::new(out), parts, Path::new(config), region)
         }
         "functions" if args.flags.contains_key("from") => {
             let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
@@ -282,8 +315,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             Err("the app is made on macOS only".into())
         }
         "sdl" => {
-            if !build::SDL_BESIDE_GAME {
-                return Err("SDL is placed beside the Windows and macOS games; on Linux the game uses the system's SDL 3 (libSDL3.so.0): install it with your system's packages".into());
+            if !build::SDL_BESIDE_GAME && !build::DESKTOP {
+                return Err("SDL is placed beside the programs on Windows, macOS and Linux only".into());
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
@@ -310,17 +343,25 @@ fn checkout_root() -> AnyResult<PathBuf> {
         .ok_or_else(|| "run this from the checkout (the folder with game/ and tools/)".into())
 }
 
-/// Whether `dir` is a Starship checkout (or a folder setup unpacked Starship into).
+/// Whether `dir` is a Faceship checkout (or a folder setup unpacked Faceship into).
 fn is_checkout(dir: &Path) -> bool {
     dir.join("game").join("Cargo.toml").is_file() && dir.join("tools").join("hd-pack").join("Cargo.toml").is_file()
 }
 
-/// Fails with a plain sentence when `found`, a game ID, is not the game these tools build for.
+/// Fails with a plain sentence when `found`, a game ID, is not a version of the game these tools
+/// build from.
 fn require_game(found: &str, what: &str) -> AnyResult<()> {
-    if found == GAME_ID {
+    if Region::from_game_id(found).is_some() {
         return Ok(());
     }
-    Err(format!("{what} is the game {found}, but Starship is made for {GAME_ID} only; use a copy of {GAME_ID}").into())
+    let known: Vec<String> = Region::ALL.iter().map(|region| format!("{}, {}", region.game_id(), region.name())).collect();
+    let known = known.join("; ");
+    Err(match sb4_settings::unknown_version(found) {
+        Some("Korea") => format!("{what} is the Korean version of the game ({found}): the Korean version is not supported yet. Use a copy of {known}"),
+        Some(_) => format!("{what} is a version of the game ({found}) that is not supported. Use a copy of {known}"),
+        None => format!("{what} is another game ({found}), not Super Mario Galaxy 2. Use a copy of {known}"),
+    }
+    .into())
 }
 
 /// Checks the game's ID in `sys/boot.bin` of an extracted folder (or beside a `main.dol` given
@@ -363,10 +404,11 @@ fn build_options(args: &Args) -> AnyResult<build::Options> {
     options.sequential = args.flags.contains_key("sequential");
     options.dry_run = args.flags.contains_key("dry-run");
     options.no_desktop = args.flags.contains_key("no-desktop");
+    options.game_only = args.flags.contains_key("game-only");
     Ok(options)
 }
 
-/// Where the game's program is built: SDL's library goes beside it in each (the debug folder only
+/// Where SDL's library goes beside the programs: the game's in each (the debug folder only
 /// when there is one).
 pub(crate) fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     let target = root.join("game").join("target");
@@ -374,6 +416,10 @@ pub(crate) fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     if target.join("debug").is_dir() {
         dirs.push(target.join("debug"));
     }
+    // The launcher reads the screens and plays its sound through SDL 3 on Linux, and looks beside
+    // its own program first, as the game does.
+    #[cfg(target_os = "linux")]
+    dirs.push(root.join("target").join("release"));
     dirs
 }
 
@@ -641,11 +687,45 @@ fn functions(dol: &Dol, list_indirect: bool) -> AnyResult<()> {
     Ok(())
 }
 
-fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path) -> AnyResult<()> {
+/// Where the things that `config_path` speaks of are in the executable that `path` names: the map
+/// in `regions`, beside the configuration, of its very file, else of its game ID (an executable
+/// that was changed).
+fn region_map(path: &Path, config_path: &Path) -> AnyResult<sb4_recomp::RegionMap> {
+    use sha2::{Digest, Sha256};
+    let file = dol_file(path)?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let sum = hex(&Sha256::digest(&bytes));
+    let dir = config_path.with_file_name("regions");
+    let mut maps = Vec::new();
+    for region in Region::ALL {
+        let path = dir.join(format!("{}.map", region.game_id()));
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        maps.push(sb4_recomp::RegionMap::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?);
+    }
+    if let Some(map) = maps.iter().find(|map| map.sha256 == sum) {
+        return Ok(map.clone());
+    }
+    let id = std::fs::read(file.with_file_name("boot.bin")).ok().and_then(|boot| Some(String::from_utf8_lossy(boot.get(..6)?).into_owned()));
+    let Some(map) = id.and_then(|id| maps.into_iter().find(|map| map.game == id)) else {
+        return Err(format!("{} is not the program of a version of the game that is known (its SHA-256 is {sum}), and there is no boot.bin beside it to say which it is", file.display()).into());
+    };
+    println!("note: this main.dol is not the one {} was sold with (its SHA-256 is {sum}); it is taken for a changed one of that version", map.game);
+    Ok(map)
+}
+
+/// The version of the game that the extracted folder `game` holds, for the checkout `root`.
+fn region_of(root: &Path, game: &Path) -> AnyResult<Region> {
+    let map = region_map(game, &root.join("game").join("sb4.cfg"))?;
+    Ok(Region::from_game_id(&map.game).ok_or_else(|| format!("{} is not a version of the game that is known", map.game))?)
+}
+
+fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path, region: sb4_recomp::RegionMap) -> AnyResult<()> {
     let started = std::time::Instant::now();
+    println!("Version:        {}", region.game);
     let config = if config_path.is_file() {
         let text = std::fs::read_to_string(config_path)?;
-        sb4_recomp::Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?
+        let config = sb4_recomp::Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+        config.moved(&region).map_err(|e| format!("{}: {e}", config_path.display()))?
     } else {
         println!("note: no config at {}; generating a plain translation", config_path.display());
         sb4_recomp::Config::default()
@@ -657,7 +737,7 @@ fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path) -> AnyResu
             return Err(format!("{}: {addr:#010x} is not a function entry", config_path.display()).into());
         }
     }
-    let options = sb4_recomp::Options { parts, config, ..Default::default() };
+    let options = sb4_recomp::Options { parts, config, region, ..Default::default() };
     let stats = sb4_recomp::generate(&analysis, dol.entry, out, &options)?;
     println!("Functions:      {}", stats.functions);
     println!("Instructions:   {}", stats.instructions);
@@ -713,8 +793,10 @@ mod tests {
         std::fs::write(dir.join("sys").join("boot.bin"), b"SB4E01 more").unwrap();
         assert!(check_game_folder(&dir).is_ok());
         std::fs::write(dir.join("sys").join("boot.bin"), b"SB4P01 more").unwrap();
+        assert!(check_game_folder(&dir).is_ok(), "Europe's");
+        std::fs::write(dir.join("sys").join("boot.bin"), b"SB4K01 more").unwrap();
         let said = check_game_folder(&dir).unwrap_err().to_string();
-        assert!(said.contains("SB4P01") && said.contains("SB4E01"), "{said}");
+        assert!(said.contains("SB4K01") && said.contains("Korea") && said.contains("SB4E01") && said.contains("SB4P01"), "{said}");
         assert!(check_game_folder(&dir.join("sys").join("main.dol")).is_err(), "a main.dol given by itself");
         std::fs::create_dir_all(dir.join("files")).unwrap();
         assert!(check_game_folder(&dir.join("files")).is_err(), "the files folder");

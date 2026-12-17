@@ -1,5 +1,6 @@
 //! The console behind the recompiled code: guest threads, interrupts, timers, hardware
 //! registers, and the system-software services the game's SDK calls.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[macro_use(eprintln)]
 extern crate sb4_runtime;

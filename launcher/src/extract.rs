@@ -19,7 +19,9 @@ pub const FOLDER: &str = "game-files";
 /// Left in a folder the launcher extracts into: names the image, and marks a `.partial` folder
 /// as the launcher's own, to clear away when an extraction is started again after one was cut
 /// off (the program closed, the power gone).
-const MARKER: &str = "extracted-by-starship.txt";
+const MARKER: &str = "extracted-by-faceship.txt";
+/// The same, as versions before the launcher's new name wrote it.
+const OLD_MARKER: &str = "extracted-by-starship.txt";
 
 /// Whether the image keeps the game encrypted, so that reading it needs the console's common
 /// key: WBFS, ISO and CISO images do; WIA and RVZ keep the data decrypted.
@@ -66,7 +68,7 @@ pub fn run(
     }
     let making = partial(dest);
     if making.exists() {
-        if making.join(MARKER).is_file() {
+        if [MARKER, OLD_MARKER].iter().any(|marker| making.join(marker).is_file()) {
             // What an extraction that was cut off left: the launcher's own, started again.
             std::fs::remove_dir_all(&making).map_err(|e| format!("{} can't be cleared away: {e}", making.display()))?;
         } else if std::fs::remove_dir(&making).is_err() {
@@ -77,7 +79,7 @@ pub fn run(
     }
     let made = (|| {
         std::fs::create_dir_all(&making)?;
-        std::fs::write(making.join(MARKER), format!("Extracted by the Starship launcher from {}\n", image.display()))?;
+        std::fs::write(making.join(MARKER), format!("Extracted by the Faceship launcher from {}\n", image.display()))?;
         let summary = sb4_disc::extract_image(image, key.as_ref(), &making, |done, total, _| {
             if progress(done, total) {
                 Ok(())

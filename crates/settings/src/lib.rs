@@ -10,15 +10,19 @@
 //! settings.graphics.msaa = 4;
 //! settings.save().unwrap();
 //! ```
+#![forbid(unsafe_code)]
 
 mod bindings;
+pub mod built;
 mod play;
+mod region;
 
 pub use bindings::{
     Action, AxisDirection, Bindings, GamepadBind, Hand, InputBind, Key, MouseButton, PadAxis, PadButton,
     PadKind, ParseBindError, Slot, VrInput, VrPad, Way, swap_face_buttons,
 };
 
+pub use region::{DiscLanguage, Region, unknown_version};
 pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name};
 
 use serde::{Deserialize, Serialize};
@@ -28,10 +32,13 @@ use std::path::{Path, PathBuf};
 /// Game ID the tools and the launcher accept.
 pub const GAME_ID: &str = "SB4E01";
 
+/// The most a settings file is read to be: they are a few kilobytes, so more is not one.
+const MOST_SETTINGS_BYTES: u64 = 8 << 20;
+
 /// Folder name under the per-user configuration directory.
 pub const APP_DIR_NAME: &str = "sb4-recomp";
 
-/// The app bundle (`Starship.app`) that the program `exe` runs from, when it is one of the
+/// The app bundle (`Faceship.app`) that the program `exe` runs from, when it is one of the
 /// programs in the bundle's `Contents/MacOS` folder.
 pub fn app_bundle(exe: &Path) -> Option<&Path> {
     let macos = exe.parent()?;
@@ -188,6 +195,12 @@ impl Settings {
         Self::texture_dump_dir_among(beside, usual, std::env::temp_dir().join(APP_DIR_NAME))
     }
 
+    /// The folder a version of the game dumps its textures into: [`Settings::texture_dump_dir`]
+    /// with the version's game ID in it, as Dolphin names a game's dump folder.
+    pub fn texture_dump_dir_for(settings_file: &Path, game_id: &str) -> PathBuf {
+        Self::texture_dump_dir(settings_file).join(game_id)
+    }
+
     /// The first of the folders given that is a whole path outside any git repository, with
     /// `texture-dump` in it; `last` whatever it is.
     fn texture_dump_dir_among(beside: Option<PathBuf>, usual: Option<PathBuf>, last: PathBuf) -> PathBuf {
@@ -207,7 +220,13 @@ impl Settings {
 
     /// Reads `path`, reporting why it could not be used.
     pub fn load_from(path: &Path) -> Result<Self, SettingsError> {
-        let text = std::fs::read_to_string(path)?;
+        use std::io::Read;
+        // A settings file is a few kilobytes: one far larger is not one, and is not read whole.
+        let mut text = String::new();
+        std::fs::File::open(path)?.take(MOST_SETTINGS_BYTES + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > MOST_SETTINGS_BYTES {
+            return Err(SettingsError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, "the file is too large to be a settings file")));
+        }
         Self::from_toml(&text)
     }
 
@@ -2155,13 +2174,13 @@ mod tests {
 
     #[test]
     fn a_program_in_an_app_bundle_is_told_from_one_beside_it() {
-        let bundle = Path::new("/Applications/Starship.app");
+        let bundle = Path::new("/Applications/Faceship.app");
         assert_eq!(app_bundle(&bundle.join("Contents/MacOS/sb4-game")), Some(bundle));
-        assert_eq!(app_bundle(Path::new("/code/target/release/Starship.app/Contents/MacOS/sb4-launcher")), Some(Path::new("/code/target/release/Starship.app")));
+        assert_eq!(app_bundle(Path::new("/code/target/release/Faceship.app/Contents/MacOS/sb4-launcher")), Some(Path::new("/code/target/release/Faceship.app")));
         // Beside the bundle, in a folder that only looks like one, or too near the root.
         assert_eq!(app_bundle(Path::new("/code/target/release/sb4-game")), None);
-        assert_eq!(app_bundle(Path::new("/Applications/Starship.app/Contents/Resources/sb4-game")), None);
-        assert_eq!(app_bundle(Path::new("/Applications/Starship/Contents/MacOS/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/Applications/Faceship.app/Contents/Resources/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/Applications/Faceship/Contents/MacOS/sb4-game")), None);
         assert_eq!(app_bundle(Path::new("/sb4-game")), None);
     }
 
@@ -2685,6 +2704,15 @@ mod tests {
         mine.vr = VrSettings::default();
         mine.sanitize();
         assert_eq!(read, mine);
+    }
+
+    #[test]
+    fn a_file_far_larger_than_any_settings_file_is_refused_unread() {
+        let path = temp_file("huge");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_len(MOST_SETTINGS_BYTES + 1).unwrap();
+        assert!(matches!(Settings::load_from(&path), Err(SettingsError::Io(_))));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     #[test]

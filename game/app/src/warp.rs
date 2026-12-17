@@ -1,7 +1,7 @@
 //! Development aids for reaching places in the game: `--stage <name>[:<scenario>]` takes the game straight into a galaxy,
 //! the way its world map does; `--place` puts Mario somewhere in the level and `--trace-mario` prints where he is.
 //!
-//! Once the Starship's scene is running (and some frames after it, so Mario stands at the front), the main loop's
+//! Once Starship Mario's scene is running (and some frames after it, so Mario stands at the front), the main loop's
 //! frame hook asks for the galaxy as the world map's choice does (`GameSequenceFunction::requestChangeScenarioSelect`:
 //! the game scene of that stage loads with the scenario select open) and then answers the select as a click on the
 //! scenario's star does, so the level starts with its intro camera as if the player had picked it. Without these
@@ -10,12 +10,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use sb4_code::at;
 use sb4_runtime::Cpu;
 
 unsafe extern "Rust" {
     /// `GameSystem::frameLoop(this)`: one frame of the main loop (input, update, draw).
     safe fn orig_fn_804b6a70(c: &mut Cpu);
-    /// `MR::isStageMarioFaceShip()`: the current stage is the Starship.
+    /// `MR::isStageMarioFaceShip()`: the current stage is Starship Mario.
     safe fn fn_80056a20(c: &mut Cpu);
     /// `MR::getSceneController()`.
     safe fn fn_80056540(c: &mut Cpu);
@@ -33,7 +34,7 @@ unsafe extern "Rust" {
     safe fn fn_8004f180(c: &mut Cpu);
     /// `GameSequenceFunction::requestChangeScenarioSelect(stageName)`: what the world map does when a galaxy is chosen.
     safe fn fn_804d68d0(c: &mut Cpu);
-    /// Which world the Starship is in, `(world)`, from 1; and the request for that world's map.
+    /// Which world Starship Mario is in, `(world)`, from 1; and the request for that world's map.
     safe fn fn_804d3f10(c: &mut Cpu);
     safe fn fn_804d6460(c: &mut Cpu);
 }
@@ -48,7 +49,7 @@ struct Request {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Waiting for Mario to be on the Starship.
+    /// Waiting for Mario to be on Starship Mario.
     WaitForShip,
     /// The galaxy is asked for; waiting for its scenario select.
     WaitForSelect,
@@ -61,12 +62,14 @@ struct State {
     places: Vec<(u64, [f32; 3])>,
     /// `--trace-mario`: the shown frames in which Mario's position is printed.
     trace: Option<std::ops::RangeInclusive<u64>>,
+    /// `--peek`: the frames, when shown, at which the memory the hooks use is printed (each once).
+    peeks: Vec<u64>,
     /// The number of the last frame shown, as the frame sink counts it.
     shown: Option<Arc<AtomicU64>>,
     step: Step,
     /// Main loop frames so far.
     frames: u64,
-    /// Frames the Starship's scene has been running.
+    /// Frames Starship Mario's scene has been running.
     on_ship: u64,
     /// Frames since the galaxy was asked for.
     since_request: u64,
@@ -75,7 +78,7 @@ struct State {
 /// Set once any option asks for something, so that without them the hook only runs the game's own frame.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-static STATE: Mutex<State> = Mutex::new(State { request: None, places: Vec::new(), trace: None, shown: None, step: Step::WaitForShip, frames: 0, on_ship: 0, since_request: 0 });
+static STATE: Mutex<State> = Mutex::new(State { request: None, places: Vec::new(), trace: None, peeks: Vec::new(), shown: None, step: Step::WaitForShip, frames: 0, on_ship: 0, since_request: 0 });
 
 /// Where Mario's holder keeps his actor, and the actor the part that moves him.
 const HOLDER_MARIO: u32 = 0x14;
@@ -89,12 +92,12 @@ const SELECT_LAYOUT: u32 = 0x18;
 const LAYOUT_CHOSEN_SCENARIO: u32 = 0x2c;
 const LAYOUT_CHOSEN: u32 = 0x34;
 
-/// The layout's states `WaitScenarioSelect` (waiting for a click on a star) and `Decide` (a star was clicked), as offsets
-/// from `r13` of the nerve objects.
-const NERVE_WAIT_SELECT: u32 = (-7020i32) as u32;
-const NERVE_DECIDE: u32 = (-7012i32) as u32;
+/// The layout's states `WaitScenarioSelect` (waiting for a click on a star) and `Decide` (a star was clicked): their nerve
+/// objects.
+const NERVE_WAIT_SELECT: u32 = at(0x807d_57b4);
+const NERVE_DECIDE: u32 = at(0x807d_57bc);
 
-/// Frames on the Starship before the galaxy is asked for (Mario has stood up from the ship's fly-by by then).
+/// Frames on Starship Mario before the galaxy is asked for (Mario has stood up from the ship's fly-by by then).
 const SHIP_SETTLE_FRAMES: u64 = 240;
 
 /// `--stage`: the galaxy's name (a folder of the game's `StageData`) and scenario, from the main loop frame `not_before` on.
@@ -134,6 +137,31 @@ pub fn trace_mario(frames: std::ops::RangeInclusive<u64>) {
     STATE.lock().unwrap().trace = Some(frames);
 }
 
+/// The data the hooks read and write in the game's memory, by the American version's address and where it is in this one.
+/// (`at` fails to compile for an address this version has no counterpart of.)
+const PEEKED: [(&str, u32, u32); 14] = [
+    ("the game system (an object pointer)", 0x807d_0da4, at(0x807d_0da4)),
+    ("the video library's remote-idle mark", 0x807d_6824, at(0x807d_6824)),
+    ("KPAD, channel 0's block", 0x8075_0a00, at(0x8075_0a00)),
+    ("KPAD, channel 0's connect callback", 0x8075_103c, at(0x8075_103c)),
+    ("KPAD, channel 0's repeat state", 0x8075_0a00 + 0x5EC, at(0x8075_0a00) + 0x5EC),
+    ("WPAD, the table of the channels' blocks", 0x8079_1c10, at(0x8079_1c10)),
+    ("WPAD, channel 0's block", 0x8079_2c40, at(0x8079_2c40)),
+    ("WPAD, channel 0's extension callback", 0x8079_2c40 + 0x8E4, at(0x8079_2c40) + 0x8E4),
+    ("WPAD, the rumble setting", 0x807d_6b20, at(0x807d_6b20)),
+    ("WPAD, the speaker volume (a byte, last of the word)", 0x807d_6b1c, at(0x807d_6b1c)),
+    ("the game's speaker records", 0x8072_b728, at(0x8072_b728)),
+    ("the boot scene's wait-for-system nerve", 0x807d_5350, at(0x807d_5350)),
+    ("the scenario select's wait nerve", 0x807d_57b4, at(0x807d_57b4)),
+    ("the layout pane vtable (null pane)", 0x8070_c3a0, at(0x8070_c3a0)),
+];
+
+/// `--peek`: print what the memory the hooks use holds, as it is when the frame is shown.
+pub fn peek(frame: u64) {
+    ACTIVE.store(true, Ordering::Relaxed);
+    STATE.lock().unwrap().peeks.push(frame);
+}
+
 /// The counter of shown frames that `--place` and `--trace-mario` follow.
 pub fn follow(shown: Arc<AtomicU64>) {
     STATE.lock().unwrap().shown = Some(shown);
@@ -151,6 +179,8 @@ fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub fn hle_frame_loop(c: &mut Cpu) {
     orig_fn_804b6a70(c);
+    crate::presence::tell_renderer(c);
+    crate::presence::sample(c);
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -164,6 +194,13 @@ pub fn hle_frame_loop(c: &mut Cpu) {
     let shown = state.shown.as_ref().map_or(0, |shown| shown.load(Ordering::Relaxed));
     if state.step == Step::Done || state.request.is_none() {
         place_and_trace(c, state, shown);
+    }
+    if let Some(&frame) = state.peeks.iter().find(|&&frame| shown >= frame) {
+        state.peeks.retain(|&f| f != frame);
+        for (what, american, here) in PEEKED {
+            let words: Vec<String> = (0..8).map(|k| if sb4_runtime::Mem::is_ram(here + 4 * k, 4) { format!("{:08x}", c.mem.r32(here + 4 * k)) } else { "--------".into() }).collect();
+            eprintln!("[peek] frame {shown}: {american:08x} is at {here:08x} here ({what}): {}", words.join(" "));
+        }
     }
     (c.r[1], c.r[3], c.r[4]) = saved;
 }
@@ -206,7 +243,7 @@ fn place_and_trace(c: &mut Cpu, state: &mut State, shown: u64) {
     }
 }
 
-/// The walk to the galaxy: wait for the Starship, ask for the galaxy, then answer its scenario select.
+/// The walk to the galaxy: wait for Starship Mario, ask for the galaxy, then answer its scenario select.
 fn request_step(c: &mut Cpu, state: &mut State) {
     let Some(request) = state.request.as_ref() else { return };
     let (stage, scenario, not_before) = (request.stage.clone(), request.scenario, request.not_before);
@@ -240,13 +277,11 @@ fn request_step(c: &mut Cpu, state: &mut State) {
             state.since_request += 1;
             let scene = c.mem.r32(controller + SELECT_SCENE);
             let layout = if scene != 0 { c.mem.r32(scene + SELECT_LAYOUT) } else { 0 };
-            let wait = c.r[13].wrapping_add(NERVE_WAIT_SELECT);
-            if layout != 0 && call(c, fn_8047a430, layout, wait) != 0 {
+            if layout != 0 && call(c, fn_8047a430, layout, NERVE_WAIT_SELECT) != 0 {
                 // What the click's handler (`ScenarioSelectLayout::trySelect` and its caller) does.
                 c.mem.w32(layout + LAYOUT_CHOSEN_SCENARIO, scenario);
                 c.mem.w8(layout + LAYOUT_CHOSEN, 1);
-                let decide = c.r[13].wrapping_add(NERVE_DECIDE);
-                call(c, fn_8047a420, layout, decide);
+                call(c, fn_8047a420, layout, NERVE_DECIDE);
                 eprintln!("[warp] scenario {scenario} chosen {} frames after", state.since_request);
                 state.step = Step::Done;
             }

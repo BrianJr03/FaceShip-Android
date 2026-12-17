@@ -1168,6 +1168,9 @@ var<private> see_through_shine: vec4<f32>;
 // for the surfaces paths meet (each of their shadow rays met grass cards and particles, which
 // doubled the time the light took).
 var<private> shadow_mask: u32 = MASK_SCENE;
+// How far from the surface seen through its light's shadow rays start looking (0 for all others):
+// see `LAYER_CLEARANCE`.
+var<private> shadow_start: f32 = 0.0;
 // And how far a shadow ray looks (timing aid for now).
 var<private> shadow_reach: f32 = 1e30;
 
@@ -1733,6 +1736,7 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
                 continue;
             }
         }
+        start = max(start, shadow_start);
         var through = vec3<f32>(1.0);
         var end = min(reach, shadow_reach);
         // The game's lights from afar go with the camera: they stand above and behind it, where
@@ -1948,6 +1952,15 @@ fn light_along(h: Hit, dir: vec3<f32>, width: f32, ambient: vec3<f32>) -> vec3<f
 // there by it, if it is as far (see `traced_light` in uber.wgsl). As `cs_trace` gives a solid
 // surface's, but with the light from around as in the open (no rays look for what hides it, as
 // a surface seen through is in the open more than not): no noise, so not denoised.
+// The sea, a shore's shallows, and the foam the game lays on them are sheets a few units apart,
+// and the sea floor just under. A shadow ray from the sheet seen through that began at the usual
+// hair's breadth met them, or the sheet itself, by where the waves put each: a pale patch with a
+// ragged edge, lit where the ray got out and shaded where it did not, whose shape changed with
+// the camera from one picture to the next. Its rays start this many offsets out instead (about
+// 40 units at 3000 from the camera, 5 at 300): past what lies against it, short of anything that
+// casts a shadow of its own.
+const LAYER_CLEARANCE: f32 = 32.0;
+
 fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
     see_through_shine = vec4<f32>(0.0);
     see_through_alpha = 0.125;
@@ -1972,7 +1985,15 @@ fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let s = surface(h.record, h.prim, h.bary, dir, h.t * trace.pixel_angle, false);
+    // (By the middle of each light, as `reflection` is: this layer is not denoised, and a point of
+    // the light that moved from pixel to pixel and from frame to frame (`even_pair`) speckled the
+    // foam and spray in the shadow's edge, a different speck each picture.)
+    let point = light_point;
+    light_point = vec2<f32>(0.5);
+    shadow_start = ray_offset(s.position) * LAYER_CLEARANCE;
     let here = shares(s, -dir, h.record);
+    shadow_start = 0.0;
+    light_point = point;
     // (Half of what a solid there would be: smoke is lit through and through.)
     return vec4<f32>(mix(vec3<f32>(1.0), min(here.direct + here.around, vec3<f32>(MOST_RATIO)), 0.5), min(-s.position.z, TRACED_FARTHEST));
 }

@@ -1,7 +1,9 @@
-# SB4E01 Static Recompilation — Plan
+# Faceship: a Static Recompilation of Super Mario Galaxy 2 — Plan
 
-Target: the user's own disc image of the USA release (game ID `SB4E01`, internal name
-`SUPER MARIO GALAXY MORE`), stored as WBFS. Everything is written in Rust.
+Target: the user's own copy of the game, of any of its four versions (North America's `SB4E01`,
+Europe's `SB4P01`, Japan's `SB4J01`, Asia's `SB4W01`: see "The game's versions"), as a disc image
+or extracted. North America's disc's internal name is `SUPER MARIO GALAXY MORE`. Everything is
+written in Rust.
 
 ## Goals
 
@@ -112,6 +114,64 @@ and condition-register, carry and overflow semantics follow the ISA exactly (the
 forms, `addo` and the like, set XER's OV and SO from the operands as they were; the game has
 none, but they are no longer a stop). `eciwx` and `ecowx`, which need an external device the
 Wii does not have, stop the game with a message if they are ever reached; the game has neither.
+
+## The game's versions
+
+Four versions of the game can be built from: North America's (`SB4E01`), Europe's (`SB4P01`), Japan's (`SB4J01`) and Asia's
+(`SB4W01`, in traditional Chinese). Korea's (`SB4K01`) is recognised and refused in words: no copy of it was there to make a map from.
+Their levels, art and saves are the same but for texts and what has text in it (Europe's differs by 165 textures, Japan's by 114, Asia's
+by 103 and five zones' small changes); their programs are the same code compiled again, so everything in them stands elsewhere.
+
+- **Addresses.** `game/sb4.cfg`, the hooks and every fixed address in `game/app` are written once, as America's. `game/regions/<ID>.map`
+  says where each stretch of America's program is in the version's (`range <from> <to> <moved>`: four for Europe and Japan, 69 for Asia),
+  with the SHA-256 of the `main.dol` it is for. The recompiler names a function by its American address wherever it has one
+  (`fn_own_<address>` where it has none), so the hooks link in every version; data goes through `sb4_code::at(<American address>)`, a
+  `const fn` of the generated table, so it costs nothing at run time. `tools/region-map.py` made the maps, by matching the two programs'
+  functions and data, and `--check game/app/src` looks every address the hooks use up in both. `--peek f<frame>` prints what the
+  game's memory holds at those addresses, for a comparison between versions.
+- **The console.** `crates/settings/src/region.rs` has what else differs: the languages, the folder of each on the disc, the save's title
+  folder, and the number the console's language setting has to hold (Asia's discs are for Japan's consoles: 0, or the game finds no text).
+  `setting.txt` is made for the version's console (`EUR`/`PAL`, `JPN`, `USA`), and made again when another version is started.
+- **One build is of one version**, as the code is made from one disc. The game's program carries a mark of its version
+  (`crates/settings/src/built.rs`), and refuses game files of another. `sb4 build <folder> --game-only` makes the program for the
+  version in the folder, alone: the launcher, the HD pack and the kits serve all. Each version's program is kept in
+  `game/target/release/versions`, and is put back in a third of a second when the sources are the same (on a Ryzen 7 5800X3D the
+  first build of another version takes two minutes; newer sources take away the copies of the old).
+- **Setup and the launcher** (`tools/sb4/src/setup.rs`, `gui.rs`). Setup finds a disc image or folder of any of the four (in the
+  places it looks: beside itself, the folder it was started in, Downloads, Desktop, Documents, the home folder), names it ("Super Mario
+  Galaxy 2, Europe (SB4P01)"; the line it prints is "Game found: SB4P01, Europe (RVZ image)"), and where it finds several, in the order
+  of the versions with North America first, asks which. Given a copy on the command line it takes that one, whatever is in the folder.
+  Nobody to ask (the window runs it so): the version in use stays. A Korean copy is refused with "the Korean version is not supported
+  yet", another game as another game. A `.7z` archive is not read (the name says so; found as the only thing, the words say to unpack
+  it first).
+  **Where the files go:** the first version's in `extracted/` as always, each next version's in `extracted-<ID>/`
+  (`extracted-SB4P01`, with its own `.partial` and `.old-N` names); a version whose files are in the folder already is not extracted or
+  copied again, and no game files are ever deleted. Before this, setup took `extracted/` whatever it held and ignored the copy it was
+  given, so a player who ran it with another version's disc got the first version's game again.
+  **Changed to another version:** when the game's program (`built_for`) is of another version than the chosen, setup says that the copy
+  is changed, that the saves stay (each version has its own) and where the other version's files stay; the whole build runs then
+  (setup does not use `--game-only`). **The launcher is told the folder** by its settings (`game.extracted_dir`): written only where it
+  has none and the files are not in `extracted/` (which it adopts by itself), or where its choice is a folder of this copy (another
+  version's); a folder the player chose elsewhere stays theirs, and a settings file that cannot be read is not written over.
+  Tried end to end on 17 December (Windows, the setup program built with the source in it, `--yes --no-start --no-shortcuts --no-hd --no-kits`,
+  the network shut so that nothing but the build's own libraries was needed): Europe's RVZ into an empty folder (extracted in `extracted/`,
+  built for Europe), then America's extracted folder over it: setup said the copy is changed to North America and that Europe's files stay,
+  put America's in `extracted-SB4E01/`, wrote that folder into the settings (of a folder given in place of the user's `%APPDATA%`), and the
+  game's program carries America's mark. Not tried: the questions in a terminal (the choice among several copies), the setup window with
+  several versions, any Linux or macOS run.
+- **In the launcher** (`launcher/src/updates/change.rs`). The game files of any of the four are taken (`gamefiles.rs`: the disc's or the
+  folder's game ID says which, "Game found: SB4P01, Europe"; Korea's is refused in words), and every place that said the North American
+  game's name, ID or save folder says the version chosen's. The program's version is read from its mark on a thread, once for each
+  state of the file. Where it is not the files', Home's plate says so, the Game Files and Updates screens have Change Version, and Play
+  asks instead of starting. The kept program is put in place at once (never on a Mac, where the app is made again, and never while the
+  game runs: Windows cannot write over its program, and the launcher does not move a running game aside); else, after a question,
+  `cargo build -p sb4` and `sb4 build <folder> --game-only` run as an update's build does (same lock, log and progress; closing asks
+  first; refused while an update, the pack or the game runs, and an update or a pack build wait for it), and the program is read again
+  at the end to see that it is of the version asked for. A failed build leaves the old program, which the screens say is of its
+  own version. Saves are per version in the storage (`<nand>/title/00010000/<title folder>`), with each version's backups apart
+  (`Region::backups_in`: `saves` for North America's, `saves/SB4P01` and so on; the game's backups of the save as it was go to the same
+  place), the language row has the version's languages (one for Japan and Asia, shown and not changeable; a language chosen for
+  another version is not written over), and Import Save offers the other versions' saves in the launcher's own storage.
 
 ## Threads and timing
 
@@ -243,7 +303,7 @@ port widens the game by changing that one number rather than every projection:
     colour, and the projection when its type is unchanged. Of the texture matrices, those that
     place a texture by where a surface is or faces (the shine on a Star Bit, light and shadow
     cast on the ground) and those that place a copy of the picture (the world map zooms away as
-    one when a level or the Starship is entered). Left as the later frame has them, they ran a
+    one when a level or Starship Mario is entered). Left as the later frame has them, they ran a
     frame ahead and slid back with the surface sixty times a second: shines flickered, and the
     whole map shook. Those that move a texture over its surface are blended where it moves by up
     to a 32nd of its width (rivers, lava, waterfalls, conveyor belts): further than that it has
@@ -331,7 +391,7 @@ Two things to know before measuring:
   block of its own size, so it leaves no holes too small for the next. When a frame uploads more than 16 MiB (HD textures), texture data
   goes into the staging buffer on up to four threads. A frame whose new textures and kept
   geometry need a bigger staging buffer than its slot has finds one already made: the game's
-  side asks for it, on a thread of its own, when it sends the frame (the Starship's arrival
+  side asks for it, on a thread of its own, when it sends the frame (Starship Mario's arrival
   takes 21 MiB, and a buffer that size took the driver 5 ms to make while the frame waited).
   The buffers for kept geometry start at 17 MiB of vertices and 2 MiB of indices, each further
   one twice the one before up to 132 and 16 MiB (the first used to be that big, for the 4 MiB
@@ -340,7 +400,7 @@ Two things to know before measuring:
   loaded: 106 → 77 MB), besides one over 64 MiB going as soon as frames need a quarter of it.
   The button prompts' lettering keeps only the font sheets it draws from (the game's own or the
   HD pack's, not both for each size).
-- **Arriving at the Starship** (the file select's Start to control returned, `--frame-log`, 3440×1440,
+- **Arriving at Starship Mario** (the file select's Start to control returned, `--frame-log`, 3440×1440,
   4× MSAA, uncapped): the ship's models and textures (105,000 vertices, 79 textures, 21 MiB with the
   vertices) show up in one game frame. They used to be decoded again in each of the next ten
   frames, until their memory had gone ten frames unchanged (see *Kept geometry*): the game
@@ -459,10 +519,10 @@ held by the graphics card.
   graphics card's, before and after alike.
 - The theater room without a headset (`SB4_VR_PREVIEW`, a room frame per game frame, taken
   beside the same other program): drawing a room frame takes the render thread 0.08–0.10 ms and
-  the graphics card 0.04–0.07 ms (97 draws in World 1's room, 125 on the Starship), but making
-  it takes 0.39 ms (World 1) to 0.80 ms (Starship), per eye: every model is posed and its
+  the graphics card 0.04–0.07 ms (97 draws in World 1's room, 125 on Starship Mario), but making
+  it takes 0.39 ms (World 1) to 0.80 ms (Starship Mario), per eye: every model is posed and its
   animations worked out again for each eye. That is the next thing to take up for the headset
-  (not measured in one). GPU memory with a room: 746 → 654 MB (Starship), 686 → 557 MB
+  (not measured in one). GPU memory with a room: 746 → 654 MB (Starship Mario), 686 → 557 MB
   (World 1).
 - Start-up to the first picture, warm: 0.35–0.46 s, before and after.
 - Launcher (the build of the same day, on a copy of the settings): window after 0.7 s, 6% of a
@@ -557,7 +617,7 @@ Before → after, average frame rate:
   several cores (the same bytes as before, tested).
 - The frame counter alone no longer starts the system sampler or the GPU timing: only the full
   overlay shows them. The overlay's pictures go straight into the staging buffer.
-- The theater room works out each model's draw matrices once for both eyes: Starship 815 → 731 µs a
+- The theater room works out each model's draw matrices once for both eyes: Starship Mario 815 → 731 µs a
   room frame (World 1 358 → 348 µs), the card's time 55 → 39 µs.
 - `pipelines.bin` (version 2, version 1 files still read): checked with a fast hash, read and
   written without extra copies, not written again when nothing changed. The compiling threads now
@@ -672,7 +732,7 @@ HomeCenter, the triangles in Flipsville's sky) but one: the sun's glare shining 
 
 Measured on an RTX 5090 with its player's settings: 5120x2160 windowed, DLSS Performance with Ray
 Reconstruction, four bounces, HDR10 (1500 nits, paper white 480), Reflex, interpolation on, along
-the route from the title into the Starship (`bench/run.sh`, seconds 40 to 70, the driver's shader
+the route from the title into Starship Mario (`bench/run.sh`, seconds 40 to 70, the driver's shader
 cache warm). Game frames a second, and the card's median time for a picture:
 
 | | Game fps | Card (ms) |
@@ -718,7 +778,7 @@ its light are what cost.
   `sb4_render::frames_full`): where drawing fell behind the game (path tracing at 20 frames a
   second), the guest's video field came on time and the game thread then blocked handing its
   frame over, inside a field, while the sound it had queued for that field ran out: the sound
-  cut out, or a track played only its start (title to the Starship). Now the video field
+  cut out, or a track played only its start (title to Starship Mario). Now the video field
   interrupt itself waits, 1 ms at a time and at most 1 s, while the renderer holds as many of
   the game's frames as it takes (`QUEUE`), so the game's time and its sound slow down together.
   At 20 frames a second: 740 buffers the game had not queued in time and 314 silent 20 ms
@@ -729,8 +789,8 @@ its light are what cost.
 - **Frame generation**: it starts over (no frame made between a picture and one from long
   before) after a gap of more than 250 ms and when the menu closes, makes no frames while the
   menu is open, and presents without waiting for the screen with FSR's as with DLSS's. While it
-  makes none (it failed) the frames between the game's are Starship's again, and its again once
-  it does; a minimised window, which has no swapchain, changes neither (it had turned Starship's
+  makes none (it failed) the frames between the game's are Faceship's again, and its again once
+  it does; a minimised window, which has no swapchain, changes neither (it had turned Faceship's
   back on for good, so both ran after it was restored). Along the route with path tracing (70 s,
   the window behind others): DLSS's made no picture at all before (2632 shown, all the game's,
   29 game frames a second) and 1583 now (5087 shown for 3504, 49.5 a second); FSR's 3054 (6780 for
@@ -807,7 +867,7 @@ three pictures to fit in 85% of a game frame, 4.7 ms each, and Ray Reconstructio
 - **The picture is the same**: a test shader that shaded each camera pixel both ways (the code
   before and after) and marked where any of the surface's colour, normal, place, lift, ambient
   light, highlight or motion differed by over 1/1024 marked no pixel in 15 frames from the title
-  to the Starship; the same test with every pixel marked lit 52% of the picture (the rest is
+  to Starship Mario; the same test with every pixel marked lit 52% of the picture (the rest is
   sky and interface, drawn by the raster pass).
 - **Where the rest goes** (each left out in turn, timed side by side): the camera's shadow rays
   0.47 ms, the shadow rays of the surfaces paths meet 0.31, the camera's colour and reflections
@@ -859,7 +919,7 @@ looked wrong, frame interpolation going off, and path tracing coming on late.
   with HD textures off too (`C:\dev\sb4-test\ptlook\ys-seam*.png`): how the game's sky model is drawn,
   not the light. The black bar is the flyover's own letterbox.
   Looked into on 16 December at 3141x1346 (21:9), in raster and with path tracing, HD textures on
-  and off, Yoshi Star's flyover and the Starship hub (walked round and under the ship), with the
+  and off, Yoshi Star's flyover and Starship Mario's hub (walked round and under the ship), with the
   draws of a picture skipped or their textures unbound one by one (a development hook, not kept):
   the sky is two draws of one dome (Yoshi Star: 860 vertices in 540 triangles, a draw's 1620
   indices; the hub: draw 11 of the picture, 1548), both textures read in it (unit 0 clamped down,
@@ -926,7 +986,7 @@ ledges and characters grainy, shadows that come in late, edges with a second out
 - **The trace in two, and a new denoiser** (*Path tracing*, "Two kinds of light"). The old denoiser
   told a surface by its distance from the camera, 1% of it a pixel: a ledge or a floor at a slant
   found nothing like itself round it and stayed as traced; shadows were gathered with the light
-  from around, over 32 pictures. The card's times, the same view of the Starship, medians:
+  from around, over 32 pictures. The card's times, the same view of Starship Mario, medians:
 
 | | Structures | Trace | Denoiser | Picture | Game fps |
 |---|---|---|---|---|---|
@@ -1014,6 +1074,23 @@ the next it is 5.7 ms in the middle and 7.1 at the 99th. With FSR's frame genera
 traced and the screen gets 120 a second, so it is better left off on such a card. What is left in a
 traced picture is mostly rays: 3.0 ms for the light that comes straight and 2.0 for the light from
 around, at 2283x898.
+
+**Flicker, measured (16 December, evening).** `SB4_DUMP_SHOWN=1` with `--dump-frames` writes every picture the window
+shows after the upscaler, in order, and `tools/flicker.py` counts the pixels that go above (or below) all the pixels
+within two of them in the pictures before and after, one picture or one game frame (three pictures) away, by more than
+14 of 255 in luma, not counting the HUD's corners; `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` give three pictures a
+game frame, the first made by the kit and traced, whatever the card's load. The hub and the 52 galaxies, 40 game
+frames standing still and 40 walking forward, 1720x720, FSR Quality, path tracing with four bounces, against the plain
+raster picture (no upscaler, no path tracing) drawn the same way: path tracing and FSR add next to nothing that the
+raster picture does not have (the mean over the stages of the pixels flickering from game frame to game frame while
+moving: 25.9 and 24.3 in ten thousandths), apart from the light of what is seen through: far layers (Dig Mine's nebula
+and Cloudy Court's clouds: the far clouds' branch) and, standing still, the clouds under Puzzle Plank, whose planks'
+shadows on them were a different stipple each picture (the light of a surface seen through is not denoised): 784 of
+every 10000 cells of 64 pixels flickered where the raster picture had 91. `traced_light` in `uber.wgsl` now averages that
+light over the 5 by 5 pixels round it that show the same surface: 94. XeSS, FSR and no upscaler come out alike
+(Yoshi Star, Puzzle Plank, Dig Mine), as does no frames between (the last two); so does HDR10 in Yoshi Star. Fast turns (Abekobe,
+Jungle Glider, Flower Highland) read high with or without path tracing: a pixel moves further than the measure
+follows. Not measured: the water (another branch), 3424x1346 beyond the hub and Yoshi Star, DLSS.
 
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 
@@ -1593,6 +1670,29 @@ the highlights setting says how much.
 
 ## Upscalers, motion vectors and Reflex
 
+- **Own FSR** (`crates/render/src/fsr3.rs`, `shaders/fsr.wgsl`, `fsr.spv`/`fsr16.spv`): AMD's FSR 3.1
+  upscaler passes (FidelityFX SDK 1.1.4, MIT; its notice is in the shader) as compute passes the
+  renderer runs itself: prepare inputs (dilated depth and motion, previous nearest depth in a
+  storage buffer, farthest depth, luma), farthest depth at half size, the shading change pyramid
+  (three levels in one workgroup, no atomic counter) and pass, reactivity (disocclusion, motion
+  divergence, accumulation count, thin-feature locks), luma instability, accumulate (Lanczos
+  upsample, Lanczos history reprojection, variance box, locks) and RCAS (off; the present pass sharpens, as with
+  the kit; `SB4_FSR_RCAS=<0 to 1>` turns it on). Left out, as the kit is given exposure 1: auto exposure
+  and its luminance pyramid. The picture is the game's gamma encoded signal: made linear on load and
+  encoded again on output. It is used for FSR where AMD's program is not there (Linux, macOS, Windows
+  without the kit) or with `SB4_FSR_OWN=1`; the output is written by compute shaders in the
+  format of the picture (8 bits, or the 16-bit floats of the kit's output image, two builds of the
+  shader by `OUT16`). It needs `shaderStorageImageExtendedFormats` and every working image's format as a storage and
+  sampled image (`fsr3::runs_here`); where the card lacks either, the log says so, the game is drawn at the window's own size
+  (not smaller and stretched) and the game's own menu does not offer FSR, with a note of its own. (The launcher, which does
+  not know the card, offers it always.) Not run on a card that lacks it: no such card here.
+  Measured on the RX 7900 XT against AMD's program, same scenes and settings (1720x720, Quality):
+  mean difference 0.7 to 1.3 levels of 255 (PSNR 33 to 40 dB), change from picture to picture
+  equal within 5% (still and moving, SDR, HDR10, with and without path tracing); in HDR 0.38
+  levels of 255. Cost (3440x1440 window, hub, every picture through the upscaler, `-x`, the card's median time a
+  picture, two runs each): own 1.22 and 1.70 ms, AMD's 1.24 and 1.62 ms: the same within the runs' noise.
+  A 1280x800 window starts and draws (the Steam Deck's size; not its GPU). Not measured: Linux, macOS, an NVIDIA or Intel card, the Steam Deck.
+
 **Where it stands (2026-12-15):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
 XeSS (SDK 3.0.2, its program reporting 2.0.2) and NVIDIA DLSS super resolution and DLAA
 (through NVIDIA Streamline 2.14.16) are bound and run on Vulkan, each from its kit, which
@@ -1630,6 +1730,49 @@ With no upscaler the default picture is drawn as before.
   Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
   kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
   picture go through it whatever the time. DLSS makes every picture: this has not been tried with it.
+  Water, looked at for flicker with `--dump-between 3` and `SB4_UPSCALE_EVERY=4` (Starshine Beach's
+  shore and Cosmic Cove's pool, Mario still in them; the mean change between pictures, of 255, and the
+  share of pixels that jump and jump back): with FSR the picture the kit makes differs by 0.35 from the
+  moved one before it, where the moved ones differ by 0.07 from each other (HDR10: 0.45 against 0.05),
+  most in the pool, its walls and what swims in it; with the light traced, shadows of things that
+  move step the same way (a moved picture is lit by the last light traced). It is what the motion
+  vectors do not carry (a texture scrolling over a surface, a shadow's caster moving) arriving
+  in the kit's pictures: its own steps, at its rate. Taking a fifth of the difference between what is
+  drawn and what the moved picture shows into the moved pictures, or all of it, or holding their colours
+  nearer to those drawn (no room past the nine pixels'), only moved the step to the pictures beside
+  it, or made them noisier (pixels that jump and jump back, four times as many). Left as it is.
+  A second cause was found swimming on Starshine Beach's open sea (second round, path tracing): the
+  shadow rays of the layer seen through began a hair from the sheet, and the sheets of the sea, its
+  shallows and its foam, and the sea floor, lie a few units apart, so which of them a ray met
+  followed the waves and the camera: a pale patch with a ragged edge that changed shape from picture
+  to picture (not in raster, nor with `SB4_PT_DEBUG=16`, which leaves the layer out; gone with its
+  shadow rays off). `LAYER_CLEARANCE` in `pathtrace.wgsl` starts them 32 offsets out (40 units at
+  3000 from the camera). In the patch's region (400x200 pixels), FSR with path tracing, 183 pictures
+  as shown: 0.78% of pixels jumping by over 12 before, 0.23% after; up and back 0.035% before, 0.010%
+  after; the whole picture's figures barely move (0.068% and 0.063%), as the patch is faint (10 to 20
+  of 255) and small.
+  The third and the plainest (17 December), seen only with the pictures side by side at full size: **the
+  white glints**. The game cuts them, and the pale patches round them, out of two patterns that slide
+  over each other with the alpha test (below 40 or above 160 of 255, joined by "one of the two"), so
+  they are another shape each frame, with edges a pixel hard. They are mixed in, so the upscalers were
+  told nothing of them, and took the last picture's glint for detail of this one: in Cosmic Cove's
+  pool every glint was torn, with ragged edges, gaps and leftover lines, other ones each picture. Now
+  (`cuts_softly`, with MSAA or an upscaler on; the plain picture keeps the console's edges) such a draw
+  fades across the cut over one of the console's pixels (`soft_cut` in `uber.wgsl`), and is drawn once
+  more into the upscaler's mask, over a little more than it covers, so that where a glint was a
+  picture ago is not trusted either (mode 4 of `motion_out`). They are whole, as without an upscaler:
+  160 pictures swimming at 3424x1346 with FSR and path tracing, pixels off the pictures before and
+  after, in ten thousandths: 37 in the game's own picture, 15 now (11 with them torn, as a torn one
+  is fainter). That there are so many of them is the game's: drawn at the console's size the pool
+  has the same ones. The easy way to that pool: `--stage StarCreekGalaxy:1@f1400 --stick 0,1@f2900`.
+  And what shallow, bright water reflects (the palm and the flowers on Starshine Beach's islands) was
+  added to its colour, and came out as white cut-outs along the shore: it counts as far as there is
+  room to white now (`traced_light`), which on dark water is all of it.
+  Which draws are cut softly (a sweep of 52 galaxies and the hub, 18 December): the glints' pattern
+  (test `below 40 or above 160`, in every level with water), foam and spray at shores, the game's flames and smoke
+  (`above 0`, no visible change), and a few alpha-cut mixed layers (`above 32`); looked at with the soft cut
+  on and off at 3440x1440 with MSAA, none came out worse. The pass that marks them for the upscaler is of a
+  pipeline made ahead of time for the blends that add by alpha, too (`has_motion_pass`).
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
@@ -1923,7 +2066,7 @@ With no upscaler the default picture is drawn as before.
   - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
     given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
     with DLSS. Without one, or with another, the row is greyed with a note and the game is shown
-    without it. Starship's own frame interpolation is off while it is at work (one or the other).
+    without it. Faceship's own frame interpolation is off while it is at work (one or the other).
   - It is handed what the upscaler's kit read (`Upscale::record`'s `then`): the copies, or the
     render target's own depth and motion vectors where the kit reads them in place
     (`Upscale::copied`: the picture drawn from the top left, not with DLSS), with the size drawn.
@@ -2040,8 +2183,8 @@ addresses, non-uniform descriptor indexing and the limits below; in the launcher
 ask Vulkan itself, where wgpu lists a Vulkan adapter with ray queries. It changes at once. It
 works in the levels: checked in scripted runs, set against the raster picture, in Yoshi Star
 Galaxy, Sky Station, and the galaxies `KachikochiLavaGalaxy` (lava), `TeresaLabyrinthGalaxy` (a
-dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), and in the
-Starship hub; Vulkan only, as the rest.
+dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), and in
+Starship Mario's hub; Vulkan only, as the rest.
 With DLSS as the upscaler, NVIDIA's DLSS Ray Reconstruction denoises the light where it can run
 (a switch under Lighting, on by default); otherwise, and on AMD and Intel cards, the game's own
 denoiser does. Since 17 December surfaces are lit as what they are made of (Lighting: Materials,
@@ -2061,7 +2204,7 @@ path tracing alone and FSR without it, nothing reported.
 
 **When drawing falls behind (15 Dec):** the first play of the joined build (5120x2160 borderless,
 DLSS Performance with Ray Reconstruction, 4 bounces, HDR10, frame interpolation on) was closed by
-Windows as hung (exit code 0xCFFFFFFF, an Application Hang event) in the Starship hub: with frame
+Windows as hung (exit code 0xCFFFFFFF, an Application Hang event) in Starship Mario's hub: with frame
 interpolation each game frame was drawn twice (as the game made it, unshown, then one between
 shown), each taking some 20 ms of the card, so the game came down to 22 frames a second and the
 window's `draw_pending` always found the next game frame waiting and never went back to its
@@ -2071,6 +2214,11 @@ from `Renderer::picture_cost`: the card's time for a picture, timed while path t
 drawing thread's for one shown where longer): where two pictures take more than 85% of the time
 between game frames for 10 game frames, the game's frames are drawn as they come; frames between
 come back where three fit, after 2 s, twice as long each time they fall behind again soon after.
+(Since 17 December three of them, one traced and two moved on, have to take 80% of the time to come back, having been left at
+85%: it was four at 85%, which a traced picture of 8 ms never gave, so that in the hub, at 3424x1346 with four bounces, a few
+seconds at 12 ms were followed by three minutes at 60 pictures a second instead of 175. And the time between game frames it goes by
+is the shortest of the last 20: with the latest alone, a game held up by the drawing, whose frames come a field late every few,
+was never found to be behind for ten in a row.)
 A picture between two game frames costs the thread far more than one drawn as it came while path
 tracing (8.7 ms against 1.8 ms at 1280x720: its scene is found and laid out again), which slowed
 the game to 49 frames a second at 1920x1080, DLSS Quality, 2 bounces, before. Checked with the
@@ -2148,6 +2296,24 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
 - *The game's own shadows are left out where the light is traced*: its shadow volumes (drawn
   into the framebuffer's alpha) and the darkening by them, which fell straight down, over the
   traced shadows, which fall from the light.
+  Haunty Halls' hidden path is not one of them: a darkening by a copy of the volumes' alpha that
+  comes before the draw cutting the picture to those volumes belongs to the path (`game_shadows`).
+- *Far surfaces fade to the game's own light*: the pictures of the traced light hold half floats, so
+  distances are clamped to 65000 (the world maps' sea lies further, and its shadows need a match).
+  The light traced on sheets of far clouds (Cloudy Court, some 200000 off) and on Dig Mine's far
+  layer is noise, as grain on them, so from 100000 on it fades to the light as in the open (whole
+  at 160000). Not on the world maps: the game tells the renderer whether its scene is one (every
+  fourth main loop frame, from its stage name, `sb4_render::set_world_map`; bit 9 of the shader's
+  `samples`), and there the sea, up to a million off, keeps the shadows traced on it, in the
+  overview and the zoomed view alike (they were taken off at first, by the fade alone). A distance
+  rule cannot tell them apart (the sea is further than the clouds), and averaging the light over
+  the pixels round it, which kept the sea's shadows, did not stop Dig Mine's layer flashing (moving,
+  ten-thousandths of pixels flickering at game rate: 25, with the fade 5). With the flag, 1720x720 /
+  1280x800, no HD textures (they arrive at other frames in each run), path tracing: world 1's map
+  differs from v1.0.0's picture by 0.02 levels of 255 on average (the fade alone: 0.75; world 3:
+  0.04 and 1.2), its zoomed view by 0.24 (the fade: 3.8; worlds 2, 4 and 5 differ by their nebulas'
+  animation, whichever build), and
+  Cloudy Court and Dig Mine flicker as with the fade (10 and 5; v1.0.0 38 and 26).
 - *What is seen through and the game's glows are in the scene too*: grass cards, leaves, smoke,
   particles and water let the light through as much as what is behind them shows through them
   (what their alpha leaves, and their colour in the rest, as the console blends them: a dark
@@ -2391,6 +2557,24 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   of the rows the scene's camera draws on, those the way the light is denoised uses, let go
   of when path tracing is off; and with no upscaler the pictures between two traced are lit
   by the last light too, as with one. See the eleventh pass under "Performance".
+- **Where two lines of work met** (17 December: the materials and the tracer's memory and
+  pacing on one branch, the four versions, the own FSR and the fixes for water and far clouds
+  on the other, merged). The world maps' flag is bit 9 of the shader's `samples`: bit 23 of
+  `native_lod`, which both had taken, says that the tracer gives a draw its highlights, and
+  that word is full. `traced_light` clamps to the traced pictures' rows, then fades what is
+  far; the nearest surface seen through is averaged over the pixels round it, and those
+  behind it take its light as traced. The pass that marks water's glints for the upscalers
+  is drawn only where motion is written: with no upscaler a picture lit again has the words
+  of the picture before for the light alone, and that pass went into a render pass with no
+  pictures of motion (the validation layer said so on Starshine Beach with four samples a
+  pixel, every other picture lit again; nothing since). The count of the pictures that fit
+  goes by the game's steady pace (`Pace::steady_period`), as the other rule does. The maps
+  of the pack's surfaces are the builder's own files for the launcher (their size, and
+  taking the pack away), are carried over with the other versions' textures when a pack is
+  made again, and are made once the pack is in place: maps that cannot be made are said, and
+  are no failed pack. Left: a pack that has no maps yet gets them from `sb4 build` or
+  `sb4-hd-pack maps`, not from the launcher's row, whose Rebuild makes the whole pack again;
+  and the Materials row has no French or Spanish words.
 - **Limits checked**: 4096 + 16 sampled images and 512 + 16 samplers per stage, 42 storage
   buffers, 12 storage images, a storage buffer range of 256 MiB (the geometry arenas are read
   whole).
@@ -2451,9 +2635,13 @@ validation layer says nothing, with the game's denoiser, with Ray Reconstruction
 - Only the nearest surface seen through at a pixel has its light traced; those further back
   in the same pixel take its light, or the solid surface's behind them, where they are near
   either, and are drawn as in the open otherwise. Surfaces seen through get no bounces (the light
-  from around as in the open), and are lit from the side the light is. They cast shadows on
-  what the camera sees, not on what is seen in a bounce, and hide none of the light from
-  around.
+  from around as in the open), and are lit from the side the light is, by the middle of each
+  light (hard shadows): this layer is not denoised, and a point of the light that changed from
+  pixel to pixel and picture to picture (`even_pair`) speckled foam and spray where a shadow
+  ended in a checker of dots that came out different each picture (Starshine Beach's shore, seen
+  without an upscaler: 5.6 times the raster's up-and-back changes of a pixel, 1.0 times after).
+  They cast shadows on what the camera sees, not on what is seen in a bounce, and hide none of
+  the light from around.
 - Glows light only what the camera sees (not the surfaces bounces meet), and surfaces that
   give light of their own (lava) others through the paths that meet them (no shadow rays
   toward them: their light is gathered by chance and smoothed by the denoiser). A lit
@@ -2611,6 +2799,51 @@ and 25 because they were small; all of them have copies now.
   leave. In the game, whatever the pack holds: a draw that reads a texture as numbers (an
   indirect map's offsets, a depth texture) binds the exact original, and framebuffer copies
   and textures the game makes while it runs are not in the pack at all.
+- **One pack for every version** (SB4E01, SB4P01, SB4J01, SB4W01; 17 Dec): a copy is found by the
+  key of what is in the texture, so a pack made from the North American files works with the
+  European, Japanese and Asian programs as it is: what the versions share (3,517 of Europe's
+  3,682 textures, 3,410 of Japan's 3,524 and of Asia's 3,513) has its copy, and what each has
+  of its own (Europe 165, Japan 114, Asia 103; their translated pictures, font sheets and
+  controller-strap pictures, Asia's title logo) keeps the game's own, which the game says once in
+  its log. `sb4-hd-pack build <that version's files>` makes those and keeps everything there:
+  a pack built the same way is added to in place, never cleared for being another version's
+  (`prepare` clears only a pack of another stamp), and a pack made anew beside a finished one
+  (`--again`, an older recipe of the same stamp) copies in what the old one holds of textures
+  the new one was not made for (`carry_over_other_versions`; a pack of another recipe is not
+  carried, its copies are not this recipe's). The manifest (`pack.toml`) gains
+  `versions = "SB4E01 SB4P01"`, the game IDs whose files a whole build was made from (not a
+  `--limit` or `--only` one); a manifest without the line, a pack of recipe 8 and older, stays
+  valid and is a pack made for SB4E01. Its `textures` counts what is in the pack, not what the
+  last build's files hold. `sb4-hd-pack missing <files> --pack <dir>` says how many textures a
+  build from those files would make (3 s): against a pack that has all of America's it says 165, 114 and 103
+  with 4.63, 2.66 and 3.31 million texels, as `run/fg-play/hd-summary.txt` counts them.
+  The launcher asks it (`manage::lacking`, once for the files chosen and the pack as it is, kept
+  while neither changes) and, for a pack of the recipe made now that lacks something, says so
+  ("The pack lacks 165 textures of the version for Europe") with what making them takes, and its
+  button is *Add Textures*, which runs the build without `--again`, in place. Without the builder
+  built, the manifest's versions answer, without a number. Measured (the owner's recipe 6 pack,
+  copied and stamped as recipe 8 for the test, as a pack of recipe 8 America's would be; the
+  builder alone on the card by the scripts' lock, two runs each): Europe's files made 324 copies
+  (4.9 M texels, 161 of them America's textures that a recipe 6 pack does not have) in 436 and
+  378 s with the models' start, Japan's 114 in 117 and 107 s, Asia's 82 (21 more came out the
+  same picture and are left as they are) in 122 and 115 s; 38,000 texels a second for a version's own
+  textures, 15,000 with the older ones among them, 35 to 105 s to start; the pack grew by 292 MB
+  (28 bytes a texel). The launcher says about 5 min for Europe's own (20,000 texels a second and
+  90 s: over for the other two, which took 2). The new copies were laid beside their originals
+  (German, Japanese and traditional Chinese text of the controller-strap pictures and the Asian title logo):
+  sharper, no invented letters. Not tried: a pack that is wholly America's recipe 8 (the
+  owner's is recipe 6, and is not to be rebuilt), so the Europe figure includes the 161.
+  The game shows the pack of each version; a pack of another is told in its log.
+  The room: a whole pack is 1.31 GB, the models 276 MB, and the builder's own build folder
+  (`tools/hd-pack/target`, a clean release build, 12 min) 3.16 GB; a rebuild needs the new pack
+  beside the old one. So `PACK_ROOM_GB` is 1.5, `BUILDER_ROOM_GB` 3.3 (asked only while the builder is not built)
+  and the models are asked for apart, in the launcher and in `sb4 build` (4 GB was none of these).
+  A swap cut off between `pack` becoming `pack.old` and `pack.next` becoming `pack` is finished by
+  the launcher at its next look (`manage::finish_swap`, under the build lock, the builder's own
+  `settle`); a build is started with a pipe on its input and `--watch-stdin`, and ends when
+  the launcher ends however abruptly (the system closes the pipe; also Cargo, by
+  `PR_SET_PDEATHSIG` on Linux; not run on Linux or macOS); and a finished build says that a game
+  that is running shows the textures from its next start.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),
@@ -2621,8 +2854,8 @@ and 25 because they were small; all of them have copies now.
   console did, and without those levels a sky's stars sparkle as the head moves.
 - **Painted mip levels** (see *Painted mip levels* under graphics): a texture whose levels are
   painted to change with distance is picked level by level as the console picks them, so the
-  chain above is no use to it. Such textures (101, among them cloud layers, lava and the
-  Starship's turf) get a second copy (recipe 8): the game's own levels, each four times the
+  chain above is no use to it. Such textures (101, among them cloud layers, lava and
+  Starship Mario's turf) get a second copy (recipe 8): the game's own levels, each four times the
   size of the game's level, under `sb4_hd::painted_key`, a hash of the usual key and every one
   of the game's levels. The game asks for it and samples it at the console's levels (where the
   colour is painted the sampler's bias takes back the two levels a texture four times the size
@@ -2636,7 +2869,7 @@ and 25 because they were small; all of them have copies now.
   shares a largest level with others, and the builder makes a copy for each way its levels are
   painted (99 copies for 95 textures; the other six are of one colour or keep the game's own
   for the usual reasons). With them, the sky's average colour over the clouds is the original's to
-  a tenth of a level (frames 2,800 to 3,200 of a Yoshi Star run at 1920x1080), and the Starship's
+  a tenth of a level (frames 2,800 to 3,200 of a Yoshi Star run at 1920x1080), and Starship Mario's
   far clouds are the same clouds, sharper. `SB4_PAINTED_HD=0` leaves the copies unused; a pack
   built without them (recipe 7) says so in the log, and the textures keep the game's own.
 - **Files**: one BC7 DDS per texture in `hd/pack`, named by a 64-bit XXH3 of the texture's format, size, palette and largest level's
@@ -2698,8 +2931,8 @@ and 25 because they were small; all of them have copies now.
   the game's drawn art (136 copies; the other five are blank). Of 638 textures the game bound in
   eleven runs (title, hub, a world map, eight galaxies), 628 were ones the scanner listed before
   it read the Mii parts; the other ten were such parts, blank buffers, a 4x4 built into the
-  program and textures made while the game runs. In a run through the file select and the
-  Starship, six of the seven textures bound that the scanner did not list were Mii parts, found
+  program and textures made while the game runs. In a run through the file select and
+  Starship Mario, six of the seven textures bound that the scanner did not list were Mii parts, found
   in the file at the offsets the reader gives them.
 - **Material maps** (17 December, `tools/hd-pack/src/maps.rs`; for the path tracer, see
   "Materials" under "Path tracing"): after the colour copies, the builder says of every
@@ -2880,7 +3113,12 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   which a texture is left out until the game decodes it anew (after it has gone unused a
   while, or changed). A run writes 20,000 files at most, and the first file that cannot be written (a full disk) stops the dump for the run;
   both are said once in the log. A file that is already in the folder, or in a folder
-  inside it, is not written again, so a pack maker can sort them. A texture the player's pack
+  inside it, is not written again, so a pack maker can sort them. Each version dumps into a folder
+  named for its game ID under `texture-dump` (`SB4P01`, as Dolphin names it), and a texture dumped
+  by another version or by an earlier game into `texture-dump` itself counts as dumped. A pack
+  in Dolphin's layout, a folder for each ID and `SB4` for any version, is read whole (textures are found by content), with
+  the player's own version's folder first where two have a picture for one texture, then `SB4`
+  (`Pack::scan_for`). A texture the player's pack
   has a picture for is left out, as in Dolphin. A texture with painted smaller levels is written with
   them, `<name>_arb.png` and `<name>_arb_mip<n>.png`; others with their largest level alone
   (Dolphin writes every level of every texture by default, and marks `_arb` by a measure of
@@ -2997,14 +3235,17 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   rustup, its installer checked against rust-lang.org's `.sha256`; on Windows the C++ build tools
   through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
   Homebrew's), unpacks the source into a folder
-  (`~/Starship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
-  is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
+  (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
+  is gone), puts the game's files in `extracted/` (a second version's in `extracted-<ID>/`), builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
   checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
   Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
-  started by hand with the tag. Never the game's program, the HD pack, the kits, the icons or
+  started by hand with the tag (which sets `RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Faceship"`
+  before `cargo build --release --locked -p sb4 --features gui`; no script of the repository builds the Windows and Linux ones, so the
+  same two flags, with the home folder's `.cargo` and the checkout's path of that PC, are to be set by hand when they are built: a setup
+  program built without them holds the build PC's folders in its panic messages and its debug information). Never the game's program, the HD pack, the kits, the icons or
   anything else made from the game's files.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
@@ -3021,8 +3262,8 @@ id>` and stays out of the way; when the game ends with exit code 64 (Restart Gam
 it again.
 
 - **Play** (`[play]`): `in_background` (`keep_running`, `pause`, `mute`: what the game does while
-  its window is not the one in use), `language` (`english`, `french`, `spanish`: the
-  languages the USA disc has, see *Language*), `fast_forward_speed` (2, 3, 4 or 8, see
+  its window is not the one in use), `language` (`english`, `french`, `spanish`, `german`,
+  `italian`: the languages the version of the game has, see *Language*), `fast_forward_speed` (2, 3, 4 or 8, see
   *Fast-forward*; its two inputs are `[input] fast_forward_key` and `fast_forward_button`) and
   `text_speed` (`normal`, `fast`, `faster`, `instant`, see *Text speed*). On
   the Game page of the settings screen, in the launcher and in the game.
@@ -3104,8 +3345,9 @@ refused file tries that file again. A save marked read-only (a card's or an arch
 come so) could not be replaced by the launcher on Windows (renaming over it is refused, deleting
 it is not); the mark now comes off first, the old save being backed up before. Another program holding the file
 open is said so, a zip and a `SYSCONF` are said to be what they are, and an export called
-`GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344A and 5342344B are
-read as the North American game's file is; whether the game takes such a save is not known.
+`GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344a, 53423457 and 5342344B are
+read as the North American game's file is. (Runs showed that a save of one version loads in the others; the launcher now says where a save
+is from and that it works here, and offers the other version's save in its own storage. Only Korea's, not supported, is not promised.)
 Tried in the game (16 Dec, file select at 640x360, frames 640 to 1100): the PC's save copied
 from a folder laid out as Dolphin's (`Wii/title/00010000/53423445/data`), from a portable
 Dolphin's (`Dolphin-x64/User/Wii/...`), from the European folder's `GameData.bin`, and from a
@@ -3342,7 +3584,7 @@ hardware ones in perspective, as this port does. It shows on large triangles clo
 a soft difference of up to 20 of 255 (a rock face of GoroRockGalaxy, the grass of a close-up).
 
 Every mission but the green stars' was gone through this way on 2026-12-14 (each star and 20 to 30
-places of it), with the title, the file select, the opening story, the Starship, the eight world
+places of it), with the title, the file select, the opening story, Starship Mario, the eight world
 maps and the credits.
 
 A frame's draws can be left out by overwriting their commands in the file with zeros (no-ops):
@@ -3357,9 +3599,9 @@ drawing ever more of a frame with both finds the first draw that differs.
 | 2 | Instruction decoding | Every instruction in the executable's text sections decodes | Done: 1,637,736 words, none undecoded in the main code section |
 | 3 | Function discovery and code generation | All functions found, jump tables resolved; generated crates compile | Done: 50,013 functions, 157 switch tables, 96 code crates |
 | 4 | Runtime core | Boots to the game's main loop headless, guest debug prints visible in the console | Done: the main loop runs at 60 frames per second and the game's own debug output prints |
-| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | Done: the title screen, file select, the opening story's 3D scenes, the Starship, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials were checked in every level against recorded frames (see *Checking pictures against the console's*) |
+| 5 | Graphics | GX to Vulkan: first logos, then title screen, then a full level with correct materials | Done: the title screen, file select, the opening story's 3D scenes, Starship Mario, the World 1 map and the first galaxy (Yoshi Star Galaxy) render at 60 game frames a second; materials were checked in every level against recorded frames (see *Checking pictures against the console's*) |
 | 6 | Input, audio, saves | Playable with a controller, music and effects, saving works | In progress: input done (one Wii Remote with Nunchuk from keyboard and mouse, Xbox pads, PlayStation and other pads; prompts show the buttons of what is played on); music and effects play; saves open |
-| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, the Starship, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
+| 7 | Ultrawide | 21:9 and 32:9 with no stretching, no edge pop-in, HUD placed correctly | Done for the menus, Starship Mario, the World 1 map, the scenario select and the first galaxy, checked at 21:9 and 32:9 |
 | 8 | Uncapped framerate | Smooth at 144/240 Hz with game speed unchanged | Done: frames between game frames by blending transforms; caps and vsync hold (144, 30, 165 Hz measured) |
 | 9 | Launcher integration and polish | Launcher starts the game with its settings; performance pass | Done: the display, graphics (MSAA added), control and audio settings (the device and the master, music and effects volumes) reach the game; about 560 frames a second uncapped |
 | 10 | HD texture pack | Every texture upscaled 4x per side at build time, on by default, switchable in the launcher; the launcher uses it too | Done: recipe 8 gives every texture with a picture in it a copy (3,399, the Mii face parts among them; 78 of one colour and 76 that would be the same picture keep the game's own), and the 95 of them with painted mip levels a copy for each way their levels are painted (99), made from the texture with the console's dither taken out, by four models (HDcube3 for strong lines; finer detail only where it, PBRify V4 and HDcubeDigital-A agree; HDcube-Alpha for transparency and font letters), held to what the original supports; about 50 minutes on a Radeon RX 7900 XT (1.31 GB), and a recipe 7 pack is brought up to recipe 8 in place in about 8; game and launcher load it, and the switch turns it off for both |
@@ -3407,10 +3649,19 @@ finished pack stays in use and untouched, a kit stays fetched; turning the pack 
 was made, so what the launcher shows is what is built. `sb4 build` says at its end what was
 installed and what not, and how to add it; `--dry-run` says what it would build.
 
+**The launcher looks after the pack too** (`launcher/src/hdpack.rs`, decisions in `crates/hd/src/manage.rs`; see
+`launcher/README.md`, "The HD texture pack"): the Graphics page's HD textures row and the Updates screen's
+HD Pack line say what is there (read from `hd/pack`, `hd/pack.next` and the builder's `hd/pack.progress`), what
+making it takes (time, 1.5 GB less what is made, 3.3 GB more while the builder is not built, and the models not on the drive: the four files of
+`manage::MODELS`, 276 MB, with a test in `tools/hd-pack` that they are the builder's), and install, rebuild
+(`sb4-hd-pack build --again`: made anew in `hd/pack.next` beside a finished pack, which stays in use), continue,
+stop and uninstall them. Uninstalling removes only inside `hd/` (links as links), the manifest first, and writes `hd = no`
+in `hd/choices.txt`. `manage::PACK_RECIPE` is the builder's `RECIPE` (a test says so).
+
 Before a long build starts `sb4 build` checks what has a plain remedy: cargo (also found in
 `~/.cargo/bin` when the terminal's path lacks it), the game files, room on the drive for what is not on it yet (a
 clean build of the three workspaces came to 3.3 GB, so 3.7 with a margin; 1 GB for a rebuild or an
-update; each kit and the pack add theirs, 4 GB for the pack, only while they are missing), a folder shallow enough for Windows' 260 characters (the longest file path of the
+update; each kit and the pack add theirs, 1.5 GB for the pack with 0.28 for the models and 3.3 for the pack builder's own build, only while they are missing), a folder shallow enough for Windows' 260 characters (the longest file path of the
 checkout's own folders, with a short folder for cargo's files when the checkout is deeper than
 110), and the launcher or game not running (their program files cannot be replaced). A cargo
 step that fails anyway is read for the same causes (a full drive, a running program, a path too
@@ -3446,7 +3697,7 @@ compare), HD pack off, DLSS off:
 | `sb4 build` after a change in `sb4-look` | about 70 s, 207 CPU s (+ 10 s the next time) | 52 s, 205 CPU s |
 | `sb4 build`, nothing changed | 13 s | 6 s |
 
-Tried and left as it was: `opt-level = 1` for the whole game (a clean build: 1,564 CPU s against 1,800, 13% less; but the game thread's busy time, the route from the title to the Starship with `-x`, was 5.68 ms against 5.30 ms per game frame, 7% more, one run each on a quiet PC: the generated code is the game's hot path, so the profile stays `opt-level = 2`; `codegen-units` was not tried, as the 97 code crates already fill the cores until the last 54 s, the renderer and the program itself); `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
+Tried and left as it was: `opt-level = 1` for the whole game (a clean build: 1,564 CPU s against 1,800, 13% less; but the game thread's busy time, the route from the title to Starship Mario with `-x`, was 5.68 ms against 5.30 ms per game frame, 7% more, one run each on a quiet PC: the generated code is the game's hot path, so the profile stays `opt-level = 2`; `codegen-units` was not tried, as the 97 code crates already fill the cores until the last 54 s, the renderer and the program itself); `debug = "line-tables-only"` in place of `debug = 1` (a clean launcher:
 877 CPU s against 851, no gain); `rust-lld` (`rust-lld.exe` links the game here, with no `LIB`
 set, 5.9 to 7.6 s against 7.3 to 8.2 s for the relink of the game's program with `link.exe`:
 1.5 s; set as the target's linker it rebuilds every crate once, as it does build scripts, 844
@@ -3467,8 +3718,17 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
-where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
-only those of the frames), `--replay <folder or .dff file>` (draws recorded frames instead of
+where the one before ended, and what does not flickers; `--dump-between <n>` (1 to 15) is `--dump-blend` at 1/(n+1) with
+the other shares dumped too, so that each game frame writes the n pictures shown between it and the one before, and itself
+last, in that order (`frame-<n>.png`, `frame-<n>-0.50.png`, ...: sort them by frame, then by share, as the first has none
+in its name), after the upscaler; `SB4_UPSCALE_EVERY=<n+1>` then has the kit make one of each n+1 and move the others on,
+as it does when pictures come several to a refresh; `SB4_DUMP_ONLY=100-106,900-906` dumps
+only those of the frames; with `SB4_DUMP_SHOWN=1` every picture shown from `--dump-from` to `--dump-to` is written in order as
+`shown-<n>-f<frame>.png`, after the upscaler, those between the game's frames too, which `tools/flicker.py` reads to count
+the pixels that flicker: with `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` there are three of each game frame, the
+first made by the kit and traced, whatever the card's load; `SB4_DUMP_SHOWN=pace:<n>` keeps the first n pictures in memory
+with nothing waited for and writes them once all are there, with the time each was drawn, so that the game goes on at its real pace),
+`--replay <folder or .dff file>` (draws recorded frames instead of
 running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
@@ -3495,18 +3755,21 @@ the run scripted only, so the keyboard, mouse and gamepad are ignored; so does `
 `--point2 <x>,<y>@f<frame>` and `--hold2 <button>:<frames>@f<frame>` (a second player, there
 from the first of them on, whose remote points and holds buttons as `--point` and `--hold` make
 the first player's; `--leave2 f<frame>` takes that player away again),
-`--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on the Starship for a few seconds,
+`--stage <galaxy>[:<scenario>][@f<frame>]` (once Mario has stood on Starship Mario for a few seconds,
 and not before that main loop frame (counted in the game's own main loop frames, unlike the shown frames of
 the other options; the hub script's request goes out at 1313), goes to that galaxy and scenario, 1 when not given, as the world
 map does: the game's own request for a galaxy, then the scenario select answered as a click on
 the scenario's star would; the level loads, its intro camera plays and Mario can then be moved.
 Galaxy names are the folders of `StageData`, as `IslandFleetGalaxy` (Sky Station) or `YosshiHomeGalaxy` (Yoshi Star);
-it needs a save that has reached the Starship hub (the scenario need not be open in it); a galaxy
+it needs a save that has reached Starship Mario's hub (the scenario need not be open in it); a galaxy
 that is not on the disc, or a scenario beyond the galaxy's own, is refused before the game starts;
 the world maps, `WorldMap01Galaxy` to `WorldMap08Galaxy`, are gone to as the game goes to them, without a select;
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
 level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
-(prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`
+(prints where Mario is in those frames, for finding such coordinates), `--peek f<frame>` (prints what
+the memory the hooks use holds in that frame: each data address the hooks read or write, by the American
+version's address, where it is in this version, and eight words there; for checking another version's map
+of addresses), `--trace-gx <frame>[-<last>]`
 (prints every draw, its textures and render state, and every framebuffer copy, with its filter and gamma, in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
@@ -3519,6 +3782,12 @@ about frame 2840): `--press A@f530 --press B@f530 --press LEFT@f770 --press RIGH
 --point 0.28,0.6@f1500 --press A@f1560 --point 0.5,0.78@f1800 --press A@f1860 --press A@f2300
 --press A@f2600`.
 
+**Starting from a given save.** The game keeps its save in `<nand>/title/00010000/53423445/data/GameData.bin` (12,448 bytes, the
+same file the launcher's Saves page imports and exports), and writes to it. To test with a finished game (the 100 % save of 242 stars), make a
+copy of a storage folder, put the file there under that name, and pass the copy with `--nand <copy>`; never the real `game/nand`, and never
+put a player's save in the repository. `sb4-launcher --nand <copy>` does the same for the launcher's Saves page. The hub route above then
+chooses file 1, which the save fills.
+
 **Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
 workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
 winit's `unicode-segmentation`) push paths over the limit. The game build avoids them (shaders
@@ -3528,6 +3797,128 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
 `extracted/` holds the files from your own disc image (`DATA/sys/main.dol`, `DATA/files/…`),
 laid out as Dolphin's Extract Entire Disc lays it out, `tmd.bin` and `ticket.bin` included: the
 game does not start without them.
+
+## Is it safe? The audit of 16 December 2026
+
+Players asked whether the project uses an "unsafe" Rust. What is true, as found on 16 December
+2026 (the README has the short version for players).
+
+**The toolchain.** Stable Rust only: nothing in the repository uses a nightly feature
+(no `#![feature]`, `cargo-features`, `RUSTC_BOOTSTRAP` or `-Z` flag; no `rust-toolchain` file; the
+only `.cargo/config.toml` is `game/.cargo/config.toml`, which sets `target-cpu`). The oldest Rust
+the setup took was 1.95. Read from Rust's `RELEASES.md` and blog for 1.93 to 1.100.1, what
+matters for a program like this one:
+
+| Release | Fix | Matters here |
+|---|---|---|
+| 1.94.1 (March) | Cargo's `tar` (CVE-2026-33055, CVE-2026-33056) | Only for crates from other registries; crates.io is not affected |
+| 1.95.0 | musl patches (CVE-2026-6042, CVE-2026-40200) | No: the repository has no musl target |
+| 1.96.0 | Cargo, third-party registries (CVE-2026-5222, CVE-2026-5223) | No: only crates.io is used |
+| 1.96.1 (30 June) | miscompiled MIR optimization (the release notes and blog say no more of it); libssh2 in Cargo (CVE-2025-15661, CVE-2026-55199, CVE-2026-55200); Cargo's timeout and retry | The miscompilation, yes: it is in every build and its trigger is not published. libssh2 only for git over ssh, which Cargo does not do here |
+| 1.97.1 (16 July) | miscompiled LLVM optimization, "present since at least Rust 1.87", made likelier by a change in 1.97.0 that the release also disables | Yes: any build; its symptoms are not published |
+| 1.98.1 (3 September) | trait object vtable with a null function pointer where a function pointer belongs (only 1.98.0) | Yes for 1.98.0 |
+| 1.99.1 (15 October) | a Rust function that returns `bool` through FFI left bits 1 to 7 of the return register unspecified on x86-64 (the caller could see a value other than 0 or 1) | Not by a path found here: the bug is in functions Rust defines and C calls, and the project defines none that return `bool` (its calls of SDL's `bool` functions are the other direction). It is the floor all the same, because 1.97.1 and 1.98.1 are miscompilations of any code |
+| 1.100.0 | soundness of `sgx::waitqueue` | No: not a target here |
+| 1.100.1 (27 November) | a regression in which some types were not inferred as `Iterator`; no security fix | No |
+
+So the oldest Rust accepted is **1.99.1** (`OLDEST_RUST` in `tools/sb4/src/build.rs`, compared as
+major, minor and patch, a nightly or beta counting as older than its release). Setup, `sb4 build`
+(its preflight), `sb4.sh` and the macOS setup workflow ask for it. A Rust that came with rustup is
+updated with `rustup update stable` (setup asks first; `sb4 build` and `sb4.sh` say so and do it);
+if it is still older after that (the default toolchain is pinned), the message says to run
+`rustup default stable`. Any other Rust gets a message to install rustup's. The launcher's update
+runs `sb4 build`, so it goes through the same check; its own message for a missing cargo is
+unchanged. Not done: pinning one exact Rust in a `rust-toolchain.toml`, which would make every
+player download it and which the owner has not asked for.
+
+**The crates.** Names and versions only, to OSV (`api.osv.dev/v1/querybatch`, crates.io), for the
+three lock files (499, 370 and 712 packages; 476, 255 and 706 of them from crates.io). Hits, and
+whether the project's use is touched (`cargo tree --target all -e all` on each workspace):
+
+| Lock file | Crate | Advisory | Kind | In the build? |
+|---|---|---|---|---|
+| root | paste 1.0.15 | RUSTSEC-2024-0436 | unmaintained | Yes, as a macro that runs while building (it makes names for other crates' code); no code of it is in the programs. There is no fixed version: the crates that use it (the GPU libraries, `burn`) would have to move to its fork `pastey` |
+| root, game | ttf-parser 0.25.1 | RUSTSEC-2026-0192 | unmaintained | Yes, in the launcher and the game: egui's text drawing (`cargo tree` of both workspaces). It reads the fonts the programs give it, not files from the network. No vulnerability is listed; moving off it means a newer egui |
+| root | zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1 | RUSTSEC-2026-0370, -0371, -0372 | unmaintained (merged into zbus 6) | Linux only: file dialogs through `rfd` and `ashpd`. No vulnerability; the next `rfd` that uses zbus 6 removes them |
+| hd-pack | chrono 0.4.46 | RUSTSEC-2026-0543 | unmaintained | No: in the lock file, not in the build |
+| hd-pack | zip 0.6.6 (8 advisories) | GHSA-8hxf-qr8p-62x4 and others | vulnerabilities, fixed in 9.0.0 and 9.0.5 | No: it comes from `tch`, an optional part of `burn` that is off. The build uses zip 9.9.0, which has the fixes |
+| hd-pack | zstd-safe 5.0.2 (9 advisories) | RUSTSEC-2026-0395 to -0406 | vulnerabilities, fixed in 7.4.0 and 8.2.0 | No: same, not in the build |
+
+No crate with a fixed version is in a build, so there was nothing to update with `cargo update
+--precise`; the lock files are unchanged. Yanked crates are not in OSV's data: not checked.
+`cargo update --dry-run` shows only small updates of the same versions, none for an advisory.
+
+**`unsafe` in the project** (blocks written by hand, outside the code the recompiler generates, its examples and its
+tests): 871 `unsafe { }` blocks in these crates, counted again by a script on 17 December (a first
+count of 16 December said 713, and had left out files), with what they are for. The last column
+counts the `unsafe fn`, `unsafe impl` and `unsafe extern` declarations.
+
+| Crate | Blocks | Declarations | For |
+|---|---|---|---|
+| render | 580 | 117 | Vulkan through `ash` (`gpu.rs` 119, `renderer.rs` 112, `trace.rs` 46); the upscaler kits' C interfaces (DLSS 88, FSR 24 and 17, XeSS 15); window code (SDL 41, Win32 34, macOS 9); the title bar, window placement and painter (Windows calls) |
+| input | 41 | 27 | SDL 3 (loaded as a library) and XInput function pointers |
+| perf | 39 | 3 | Windows system calls for thread, process and performance counters |
+| launcher | 37 | 2 | Windows and macOS system calls (windows, process lists, capture) |
+| look | 35 | 11 | Windows monitor and HDR (DXGI, COM) calls |
+| sdl | 35 | 32 | SDL 3 through function pointers (window, sound, pads) |
+| hw | 30 | 19 | Crash handler (signals, exception filters), the console's services, the local time for saves |
+| runtime | 17 | 3 | Guest memory: one reserved 1 GiB mapping, of which MEM1 and MEM2 are backed |
+| tools/sb4 | 16 | 2 | Windows calls of the setup program (console, job objects, free disk space, Wine's version) |
+| xr | 15 | 3 | OpenXR runtime loading and Vulkan hand-over |
+| presence | 14 | 3 | The named pipe to Discord on Windows (Unix sockets elsewhere are plain Rust) |
+| audio | 5 | 35 | WASAPI through raw COM |
+| gx | 4 | 0 | Reading a vertex as bytes and back (plain floats and bytes, no padding) |
+| game/app | 3 | 10 | The game's entry point and its calls into the generated code |
+
+The generated game code (`game/code`, about 96 files on this PC) has about 50,000 more: its calls
+between parts of the program, which `sb4 recompile` writes.
+
+No crate that reads a file a player can load has `unsafe`: `disc`, `formats`, `assets`, `dol`,
+`j3d`, `hd`, `ppc`, `recomp`, `kits`, `settings`, the shader tool and the HD pack builder now have
+`#![forbid(unsafe_code)]`, and the others have `#![deny(unsafe_op_in_unsafe_fn)]` (an `unsafe fn`
+must name each unsafe operation in a block of its own, with its reason). The one module that
+cannot yet is `crates/audio/src/wasapi.rs`, which keeps its `allow` (every function of the file
+is a COM call; it needs a pass of its own).
+
+Faults found by reading (parsers, allocations, sizes, loading) and what was done:
+
+- `Mem::write_bytes` (guest memory) asked whether the range was RAM with the host slice's length
+  cut to 32 bits, so a slice of 4 GiB and a few bytes passed for one of a few bytes and was copied
+  whole. It asks with the whole length now (test: `a_host_buffer_of_over_four_gigabytes_...`).
+- `HostBuffer::write`, `write_many` and `words_mut` (the mapped GPU buffers) added offset and
+  length without a check: in a release build the sum wraps, and the check passed. They use a
+  checked sum. `HostBuffer::read` made a slice from a null pointer for a buffer never made, which
+  is not allowed even for no bytes; it returns an empty slice. (Test in `gpu.rs`.)
+- The names of a disc's files are made safe for the host's folders (`sanitize` in `crates/disc/src/fst.rs`),
+  but a name ending in dots or spaces, such as `.. `, is the way up on Windows. They are replaced now.
+- `Settings::load_from` read a file whole at any size; it reads at most 8 MiB.
+- `crates/kits/src/net.rs` fetched any address, `http` included, and followed a redirect to one.
+  It is `https` only now (the tests use a local server over `http` through their own way in).
+- `// SAFETY:` comments were added where there were none in the guest memory (`runtime`) and the
+  mapped buffers (`render/gpu.rs`). Of the 871 blocks, 253 have such a comment within four lines
+  of them; the rest (`render` 515 of 580, `input` all 41, `xr` all 15, `audio` all 5, `runtime` 11 of 17, and others) do not.
+  Their reasons are the same few (a function loaded from SDL, a Vulkan call with handles the code
+  made) and are not yet written out: that is the work that is left.
+
+What was looked at and found sound: the disc readers (WBFS, CISO, WIA and RVZ) cap every size they
+read and check the sums; Yaz0, the J3D, BCSV, BRFNT, AST, BAA and JAudio readers cap their counts
+before they allocate and read through checked lookups; the community texture reader (PNG, DDS)
+has size limits and checks them before decoding; the downloads of the kits, SDL and the models
+are pinned and compared before use, written to a `.part` file and renamed; the zip files are
+read for named files only, to names the code chose (never to a name the archive gives), with a
+size cap; rustup's installer is made in a folder only this user can write (Linux, macOS) or the
+user's own temporary folder (Windows), is compared with rust-lang.org's checksum before it runs,
+and runs from there.
+
+Not fixed, with the reasons: `Mem::bytes` returns a `&'static [u8]` over memory the game's threads
+may be writing, which Rust calls a data race even though the game's own accesses are plain words
+(it is how the graphics stream reads a command buffer; a copy would cost time on every draw, and
+performance may not change); a Rust nightly is not refused, only counted as older than its
+release; the mutable `main` addresses of four of the HD models (`raw.githubusercontent.com/.../main/`)
+are not pinned to a commit, so a changed upstream file stops the download (it is never used
+unchecked); rustup's checksum comes from the same server as the installer (rust-lang.org's own
+practice; the installer then installs from the same site). The Linux and macOS code was checked
+only by reading: it was not built here.
 
 ## Linux
 
@@ -3567,10 +3958,12 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   game's. On Windows it is cpal on WASAPI, as before.
 - **Gamepads** (`crates/input/src/sdl.rs`): XInput is Windows', so on Linux every pad is read
   through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
-  through gilrs (evdev), as on Windows.
+  through the same SDL reader (`launcher/src/pads.rs`, over `sb4_input::SdlPads`), so that building needs no libudev and no pkg-config; gilrs is Windows' and macOS' only.
 - **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
-  XeSS are Windows programs. `kit_program` gives none on Linux, so the rows are not shown, and a
-  settings file from Windows that names one is drawn without it, with a note saying why. Path
+  XeSS are Windows programs. `kit_program` gives none on Linux, so their rows are not shown, and a
+  settings file from Windows that names one is drawn without it, with a note saying why. The
+  exception is the FSR upscaler, which is offered everywhere and is the game's own passes (see
+  *Own FSR* under "Upscalers"); it has not been run on Linux. Path
   tracing uses the port's own denoiser. Reflex stays wherever the driver has
   `VK_NV_low_latency2` (NVIDIA's). NVIDIA's Linux DLSS SDK was not fetched: that needs the user's
   yes.
@@ -3605,12 +3998,11 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   SDL3.dll. It writes each program's icon as a PNG beside it (`--write-icon` and
   `--write-game-icon` take a `.png`), says where the game's SDL 3 is, and puts
   `sb4-launcher.desktop` (in the app menu) and `sb4-game.desktop` (hidden: it names the game's
-  window) in `$XDG_DATA_HOME/applications` unless given `--no-desktop`. README.md lists the
-  packages to install.
+  window) in `$XDG_DATA_HOME/applications` unless given `--no-desktop`. Building needs no package of the system (see "Building with nothing from the system"); README.md lists what running needs.
 
 **What was tried, and what was not.** This PC has no Linux with a graphics card. Everything was
 built and tested under WSL 1 (Ubuntu 24.04), which has no display, no GPU and no SDL 3. The
-launcher's gamepads (gilrs) need libudev's headers to build: libudev-dev was installed there with
+launcher's gamepads (then gilrs) needed libudev's headers to build: libudev-dev was installed there with
 the user's yes (a link to the system's `libudev.so.1` stood in until then). The first test
 machine with a GPU is to be the user's Xbox Ally X20, over SSH. Done:
 
@@ -3650,6 +4042,113 @@ Known risks to look at there:
 - A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
   overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
 
+### Building with nothing from the system (Linux and macOS setup)
+
+A Steam Deck player's log (SteamOS: Arch-based, read-only, no password set by default, no C
+compiler, no system headers or C library development files, and pacman's work lost at each update)
+showed setup's `pkexec pacman` refused, setup going on with no compiler, and cargo stopping with
+"linker `cc` not found" and exit status 101. The setup therefore asks the system for nothing it
+can get itself, and never starts a build that cannot link.
+
+- **The C toolchain** (`tools/sb4/src/toolchain.rs`). What compiles C in the two lock files for
+  Linux: `bzip2-sys` and `liblzma-sys` (the disc readers), `aws-lc-sys` (the TLS library under
+  ureq, built by its `cc` builder, so no CMake) and nothing else needing a compiler: `libudev-sys`
+  went with gilrs (above), `alsa-sys` is not built on Linux (the launcher's sound is SDL's),
+  `wayland-sys`, `x11-dl` and `xkbcommon-dl` load their libraries with dlopen (their `pkg-config`
+  build dependency is not run), and the HD pack builder's lock has no more than those. Whether the
+  system's `cc` works is decided by compiling and linking a small program that includes the C
+  library's headers (`system_cc_works`), not by looking for a file: SteamOS may have a `cc` that
+  cannot link. Where it cannot, setup downloads Zig 0.15.2 from ziglang.org (checked against the
+  SHA-256 in its `download/index.json`; 54 MB, about 0.4 GB unpacked) into `toolchain/` of the
+  install folder, unpacks it with its own xz and tar readers (`archive.rs`: SteamOS may have
+  neither program, and nothing in a hostile archive may leave the folder), and points cargo at it with
+  a marked block in `<install>/.cargo/config.toml`: the linker, and `CC`, `CXX` and `AR` for the
+  `cc` crate. Every cargo run under that folder uses it with nothing set by hand: the launcher
+  and the game builds, the HD pack builder's, and the launcher's own updates. Each tool is a
+  small script that runs `sb4 zig-wrap <zig> <tool> ...`, which does what `cargo-zigbuild` does
+  (its `linker_args.rs`, read for rustc 1.99 to 1.100 and Zig 0.15.2; none of it was run on Linux):
+  `-lgcc_s` becomes `-lunwind` (Zig has no libgcc_s), `--target`, `-target` and `-lgcc` are dropped,
+  and the options Zig's linker driver would stop the link on as "unsupported linker arg" are left
+  out (`-Wl,--no-undefined-version`, which rustc passes with every proc macro's version script,
+  `-Wl,-znostart-stop-gc`, `-Wl,-O1`, `-Wl,-plugin-opt*`, the Cortex-A53 fixes; `-Wp,` but -MD,
+  -MMD and -MT; `-Wl,--undefined=X` is `-Wl,-u,X`; a file given as `-Wl,<path>` is a plain input),
+  CPU names are spelled as Zig does (`-march=x86-64-v3` is `x86_64_v3`; GCC's aarch64 `-march=armv8-a+crypto`
+  is `-mcpu=generic+crypto`). What rustc 1.90 and later add for x86-64 (`-B<sysroot>/gcc-ld`,
+  `-fuse-ld=lld`, the self-contained lld) is passed on as it is, as `cargo-zigbuild` does, and so are
+  `-nodefaultlibs`, `-Wl,--as-needed`, `-Wl,-Bstatic`/`-Bdynamic`, `-Wl,-z,noexecstack`,
+  `-Wl,--eh-frame-hdr`, `-Wl,--strip-debug`, `-pie` and `-static-pie` (all of them in a test, none run
+  against Zig here). Zig is
+  told `-target <arch>-linux-gnu.2.17` (so no header or library of the system's C library is
+  looked for, which is the point: the target glibc is the oldest Rust's standard library runs
+  on), `-fno-sanitize=undefined` (Zig turns it on at -O0, which the C of those crates is not
+  written to pass) and, when linking, `-g` (without it Zig strips the program, and the
+  backtraces name nothing). rustc's response file (`@.../linker-arguments`, for a long link line)
+  is read as rustc writes it (a backslash before each space and backslash) and written as Zig
+  reads it (a Windows command line's quoting), which matters for a folder with a space in its name.
+  The copy of `sb4` that the scripts run is replaced when a different `sb4` runs setup or a build,
+  so that an older copy's mending does not stay. The scripts quote the install folder as one shell word, so spaces,
+  brackets and apostrophes in its path are what they are. `sb4.sh` does the same before `sb4` can
+  be built, with a shell version of the scripts (the same options, without response files: the
+  tools it builds link with short lines) and the same pin (a test keeps the two equal). The
+  folder is tested first for allowing programs to run (an SD card is often mounted `noexec`, and
+  the build runs programs it makes there): a clear error says to choose a folder on the internal
+  drive. The cargo block puts each variable in its own `[env.NAME]` table, so that it can be added
+  after a player's own `[env]`. What cannot be done with Zig's glibc 2.17: a call to a function
+  newer than 2.17 does not link (`getentropy` 2.25, `memfd_create` and `copy_file_range` 2.27,
+  `close_range` 2.34); aws-lc 0.48 asks for `getentropy` only when `linux/random.h` is missing
+  (`HAVE_LINUX_RANDOM_H`, which Zig's Linux headers satisfy) and uses `syscall(__NR_getrandom)`
+  and its own `getauxval` fall-back, and Rust's standard library takes the newer ones weakly.
+  On NixOS (no `/lib64/ld-linux-x86-64.so.2`) a program made here does not start, and setup says so
+  in words (nix-ld).
+- **Why Zig, and not the others** (judged from the makers' pages; none was downloaded). A Bootlin
+  toolchain is a plain gcc that rustc drives as it drives `cc`, with no wrapper and a sysroot of
+  its own, but it is built for one glibc (and one architecture) per archive, so the programs it
+  links need that glibc or newer on the player's system, which a pinned old one does not
+  guarantee for SteamOS and a new one does not for Ubuntu 24.04; and nothing in it replaces a C
+  library's headers for the build's own use unless it is the sysroot. conda-forge's compilers need conda or
+  its package format (`.conda`, a zip of zstd-compressed tars) and a resolve of dependencies, each
+  package its own download and hash. Zig is one archive and one pin from ziglang.org's own
+  index, carries clang, lld, the headers and linking stubs of every glibc version (so one file
+  builds for glibc 2.17 and runs on any newer), is the same program on both processors, and
+  `cargo-zigbuild` has shown which of rustc's arguments it does not take. The cost is about 400 MB
+  and the wrapper above.
+- **SDL 3** (`libs.rs`). SDL's releases have no Linux binary, and building it from source needs
+  CMake, and X11 and Wayland headers that SteamOS lacks. Where the system's `libSDL3.so.0` does
+  not load or is older than 3.2, Debian 13's `libsdl3-0` (3.2.10, from deb.debian.org; its SHA-256
+  from packages.debian.org) is fetched, its library taken out of the `.deb` with the same
+  archive readers, and put beside the launcher and the game, where `sb4_sdl` and the game look
+  first. If Debian replaces that file the pin needs a new one; the error says SDL could not be
+  fetched and the build goes on.
+- **Packages.** The system's own packages are used only for what cannot be got otherwise: the Vulkan
+  loader (and an SDL package where one exists, tried before the download), each as its own
+  command, with root, `sudo` at a terminal (or without a password) or `pkexec`'s desktop window,
+  never on SteamOS or an image-based system (`linux.rs`: `plan` is a function of what was found, tested with
+  a Steam Deck, an Ubuntu 24.04 and an Arch without `base-devel`). A refused password or a
+  failed install is said, and the build goes on.
+- **Rust.** `rustup-init` as before, with `RUSTUP_INIT_SKIP_PATH_CHECK` so that a Rust from the
+  system's packages does not stop it, and rustup's folder (`~/.cargo/bin`) is put first on the
+  builds' PATH and used by the launcher's updates, so that a too old system Rust is passed over
+  with no password and nothing removed.
+- **macOS.** `xcode-select --install` is started and waited for (every 5 seconds, 90 minutes at
+  most, with a word each two minutes on what to press), then setup goes on. MoltenVK comes from
+  Khronos' `MoltenVK-macos.tar` and SDL 3 from SDL's `.dmg` (mounted with `hdiutil attach`,
+  copied from, detached), each checked against the SHA-256 GitHub lists, into `sdl/`; Homebrew's
+  are used where installed. The game loads `libMoltenVK.dylib` itself where there is no Vulkan
+  loader (`ash::Entry::load_from` on it: MoltenVK exports all of Vulkan), so no loader is needed;
+  with one, the old direct-driver path is unchanged.
+- **Errors.** A failed build says what went wrong, in the window and the log: the compiler's
+  `error` lines (`compiler_cause`) after the cargo exit status, with what to do about the usual
+  causes (`explain_failure`: no compiler, a full or read-only drive, a drive that does not allow
+  programs, no network). A Windows setup program started under Wine or Proton says at once that
+  the Linux one is needed, and where it is.
+
+None of this has been run on a Linux or a Mac: this PC has none. The logic that can be run
+without one is in plain functions with tests that run on Windows (`archive`, `toolchain`,
+`libs`, `linux`, `launcher/src/pads.rs`), and the Linux and macOS code is type-checked for
+`x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` (C compiled by a stand-in, since there is
+no cross compiler). The steps to try it on a fresh Ubuntu 24.04, an Arch with no `base-devel` and
+a SteamOS-like system are in the lead's notes for this work.
+
 ## macOS
 
 The macOS port (Apple Silicon) came in on its own branch, `macos-port`, whose commit says what
@@ -3661,7 +4160,7 @@ HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray traci
 upscaler kits and frame generation, Reflex and VR.
 
 **The macOS release work** (merged from `macos-release`): `sb4 build` ends by making
-`target/release/Starship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
+`target/release/Faceship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
 loader, MoltenVK and SDL copied in, signed ad hoc; HDR through EDR (extended linear sRGB, the
 headroom from AppKit); a Low latency mode in Reflex's place (two drawables, each frame started
 as the one before is shown); fullscreen that switches the display to the chosen mode, given back
@@ -3717,7 +4216,8 @@ been run on a Mac.
 - **Crash reports that are kept** (`crash.rs`). A failure leaves a file,
   `crashes\crash-YYYYMMDD-HHMMSS.txt` beside the settings file (the newest ten are kept): when,
   the program's version (the package's, and the commit it was built from, with `+` if files
-  were changed since: `game/app/build.rs`), the program and its options, what happened, the
+  were changed since: `game/app/build.rs`, and the game it is built from, as `SB4W01 (Asia)`: the
+  guest state's addresses are that version's own), the program and its options, what happened, the
   guest state (the failing thread's registers and guest call stack when it was running the
   game's code, and every guest thread), the settings the game started with, and the last 200
   lines of the log. Things that went wrong earlier in the run without ending it (a save that
@@ -3809,7 +4309,7 @@ errors.
   unchanged. Memory is watched in 256-byte chunks, hashed when first needed after each display
   list call (the game's code runs between calls and may write). A run is kept the first time it
   is seen, as the memory a level has just loaded is written once and then stays as it is
-  (decoding the Starship's models again in each of ten frames, as waiting for them to settle
+  (decoding Starship Mario's models again in each of ten frames, as waiting for them to settle
   did, made the game miss ten frames as it appeared). Memory that changes again soon after it
   changed (skinned vertices, lists built every frame) is not kept again until it has gone 10
   frames unchanged: those runs are decoded into the frame each time. Kept runs unused for 600
@@ -3949,7 +4449,7 @@ errors.
   the memory an old full-screen copy went to, the only texture seen to overlap a copy in 51
   galaxies. `SB4_COPIES=ram` writes every copy to memory as it is made and reads all textures
   from there, the console's own way (slower, and at the console's resolution): for finding a
-  copy the game's code reads, and it checks the way back: on the Starship at 640×456 its picture
+  copy the game's code reads, and it checks the way back: on Starship Mario at 640×456 its picture
   is the default's but for what moves between two runs. `SB4_COPIES=gpu` never writes one. A
   frame cut short this way does not count as a picture: dumps, scripted presses and traces go
   by display copies (`Frame::picture`).
@@ -4053,7 +4553,7 @@ render thread's time a frame.
   speed counts the pictures the screen is given, the generated ones too: the rate, the average,
   the lows, the frame time and the graph (a generated picture is half the time between two drawn
   ones, so the frame time reads 8.3 ms for 60 drawn, not 16.7). *Drawn* is the renderer's own
-  pictures, those between game frames from Starship's interpolation counted (each is shown).
+  pictures, those between game frames from Faceship's interpolation counted (each is shown).
   Which pictures were generated comes from what the swapchain says it has shown since the last:
   FSR's swapchain gives a running count of the pictures it has handed on, generated ones with the
   game's (`FsrChain::shown`; the count the log at the end gives), read after each present; where
@@ -4281,7 +4781,7 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   - **The second player's buttons** in the game's text: the messages that tell that player
     what to press use the first player's pictures of A, B and the remote (the shake). Seven
     do: the pause menu's five pages on Co-Star Mode (`Layout_P2Manual`), the guide shown as
-    the second player joins (`SupportPlayGuidance_Text`) and the Starship Luma's word on what a
+    the second player joins (`SupportPlayGuidance_Text`) and Starship Mario's Luma's word on what a
     friend can do (`Tico061`). While there is a second player they are handed to the game
     (as the rewritten messages are, see *The game's text* under *Button prompts*) with three
     other pictures in those places, and in the words for that player's kind of controller.
@@ -4400,7 +4900,7 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   None of this has been tried with a device in hand yet. `--headless`, scripted runs and `--mute` play
   nothing; `--dump-audio` writes a WAV.
 - **The device is kept awake** (`Awake`, 16 Dec): its player missed the first half second of the
-  sound as the Starship loads. The sound the game makes is whole there, and its player listens
+  sound as Starship Mario loads. The sound the game makes is whole there, and its player listens
   through monitors on DisplayPort and HDMI and over S/PDIF, which commonly mute on a stream of
   nothing but zeros (a load is silent) and take about half a second to come back. A silence is now
   given a hiss of a step or two of a 16-bit sample, some 90 dB below full. Not heard to help yet:
@@ -4429,8 +4929,8 @@ ported from Dolphin's `Zelda.cpp` (GPL-2.0-or-later).
   over about 100 ms, and the DSP ramps each voice from one of its frames to the next, so
   nothing clicks; at 100 % the hook changes nothing.
 
-Checked with `--dump-audio` on a trip from the title screen through the file select and the
-Starship into the first galaxy: every sound's number was in the section its call came from
+Checked with `--dump-audio` on a trip from the title screen through the file select and
+Starship Mario into the first galaxy: every sound's number was in the section its call came from
 (effects 0, sequences 1, streams 2); at full volumes the dump is the unchanged game's sample for
 sample (over the title screen, where two runs can be lined up; later the effects fall on
 different samples of the music from run to run, with or without the hook); with the music at 0
@@ -4474,7 +4974,7 @@ the thread that stood in for the device was not run for that long (those runs al
 log, which may have held it up). To see what that does to a
 sound, a stand-in device (a debugging tap, not kept: the real feeder on a thread woken every 10 ms,
 a 20 ms buffer, what it hands over written to a WAV) was kept from running for 400 ms every 6 s
-from the eighth, along the title, file select and Starship route, path tracing on, 100 s, three
+from the eighth, along the title, file select and Starship Mario route, path tracing on, 100 s, three
 runs each. Before: 6.3, 6.6 and 6.3 s of the game's sound thrown away, and at all 44 stalls that
 could be matched against the DSP's own dump the device came back at the content 0.39 s on (all of
 what was made while it was away but the newest 40 ms was gone). After: nothing thrown away (20,000
@@ -4613,7 +5113,7 @@ not found in a form that can be switched on safely:
 
 ## Language
 
-The USA disc has the game in English, French and Spanish (`LocalizeData/UsEnglish`,
+North America's disc has the game in English, French and Spanish (`LocalizeData/UsEnglish`,
 `UsFrench`, `UsSpanish`: the message files, the fonts and a few layouts), and picks by the
 console's language setting, which it asks the system configuration for once, as it starts
 (`IPL.LNG` in `shared2/sys/SYSCONF`: 1 English, 3 French, 4 Spanish). The Game page of the
@@ -4647,6 +5147,70 @@ every-text-in-full sweep and the F2 menu's run in French and Spanish as well as 
 every window size and shape: nothing is cut, shrunk or overlapped. Left in English: names
 (devices, monitors, headsets, upscalers, the music's tracks), commit subjects, Git's and
 Windows' own messages, and the sound roles in the list of what the launcher found.
+
+## Discord status
+
+While the game runs, the player's Discord can show that they play Super Mario Galaxy 2, the level and mission they are in, their stars and
+their lives, and for how long. It is on by default (Game page, "Discord status", in the launcher's settings and the game's F2 menu, in the
+three languages; switched in the menu it takes effect at once), and the launcher itself shows nothing.
+
+- **The connection** is `crates/presence`, with no outside crates: Discord's local IPC (the named pipe `\\.\pipe\discord-ipc-0` to `9` on
+  Windows; the socket `discord-ipc-0` to `9` in `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`, `TEMP`, `/tmp` and the Flatpak and Snap folders under them
+  elsewhere), the handshake (opcode 0, `{"v":1,"client_id":...}`, answered by READY), `SET_ACTIVITY` frames (opcode 1), ping and pong (3 and 4) and
+  close (2). It all runs on a thread named `discord`. `Presence::set` only stores the newest activity and returns: nothing the thread meets can
+  slow the game. Every read and write has a time limit (Windows: overlapped I/O, cancelled on time; Unix: socket timeouts), so a Discord that
+  hangs only keeps that thread. With nothing to show (the status switched off) it does not even connect: Discord is told nothing, not that the game runs. Discord absent, started later, closed or restarted is found again every five seconds, quietly. At most one
+  update in four seconds (Discord allows five in twenty), the newest wins, an unchanged activity is not sent again. As the game ends the
+  activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
+- **What is sent**: type 0 (playing), `details`, `state`, the start time (in seconds, as Discord's own libraries send it), the large picture's key
+  `game`, and the game's process number (`pid`, which Discord's own protocol asks for). Not the activity's name: Discord shows the application's.
+  Nothing else: no user name, no file path. With the status off the game does not connect at all: `crates/presence` opens nothing until there is
+  something to show, and switching it off clears what was shown and sends nothing more. Every text is made to fit what Discord takes before it is
+  sent (`sb4_presence::fit`: control characters and line breaks become one space, at most 128 characters with an ellipsis, nothing under two
+  characters), since Discord refuses a whole activity for one text too long or too short. `details` is the galaxy's name and the mission's, as the
+  game's own message files say them in the language it is played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by
+  `sb4_look::status`, a name on two lines made one, furigana never part of it). A Green Star's scenario has no name of its own in the message files:
+  the game calls it `GreenStar1` to `3` by its place among the galaxy's Green Stars, which `ScenarioData.bcsv` of the stage's `Scenario.arc` says
+  (`PowerStarType` is `Green`), so "Cosmic Cove Galaxy - Green Star 2". Where a message holds the player's name (a control code of group 5: "Comme un
+  [name] dans l'eau"), Mario's is put in; other codes are dropped. Stages the game has no name for (the opening in Peach's castle, the credits, the
+  Bowser scenes between galaxies) show "Super Mario Galaxy 2". For the hub it is the hub's name, as the language's own text calls it ("Starship
+  Mario", "Vaisseau Mario", "Astronave Mario", "Raumschiff Mario", "星船マリオ", "瑪利歐星艦"; read from the end of the sentence of the ship's
+  button on the world map, `Layout_GalaxySelect.msbt`, and the language's table where that is not there); for the title screen and the file select
+  "In the menus" (in the language's words); for a world map "Starship Mario: World 3" (the hub's name, the world's name in the game's words; the
+  eighth map, `WorldMap08Galaxy`, has no name in the game: just the hub's). `state` is "242 stars, 4 lives" (singular for one, in French and
+  Spanish too; "Sterne"/"Leben", "stelle"/"vite", "スター 242、残機 4" and "星星 242，殘機 4": not "ライフ" and "生命", which the game's own text
+  uses for the hearts); on the title screen and the file select, which have no counts, it is left out.
+- **Where the game's facts come from** (`game/app/src/presence.rs`, run between two frames of the main loop once in half a second): the scene
+  controller's record (`*(*(r13 - 0x657c) + 0x24)`: stage name at `+0x40`, scenario number at `+0x80`; the title screen and the file select are the
+  stage `FileSelect`), `MR::isStageMarioFaceShip` (`80056a20`) for the hub, and the two functions the HUD's counters are filled by: the total of
+  Power Stars (`80024d50`, the star counter's initial value) and the lives (`80023880`, the "PlayerLeft" counter's). Checked against what the
+  game's counters show on screen, with the 100 % save (242 stars, 4 lives) and the early save (one star), in the hub and a level.
+- **The Discord application**: `sb4_presence::APPLICATION_ID` is 1582909150076084306, an application of the project's own (the number is public,
+  no secret); were it empty, the feature would be off (the Game page would say so) and nothing would start. `SB4_DISCORD_APP_ID` gives one for a test, and `SB4_DISCORD_IPC` the only place to connect to (a socket's
+  path, a pipe's name) so that a test never reaches a real Discord. What Discord shows as the title ("Playing Super Mario Galaxy 2") is the
+  application's name in the developer portal, so the application must be named "Super Mario Galaxy 2"; the port sends no `name` of its own (the
+  plain IPC's documentation does not list one, and a field Discord does not know is a risk for no gain).
+  How one is made (another application's number goes between the quotes of `APPLICATION_ID` in `crates/presence/src/lib.rs`), and what is set there:
+  1. Open discord.com/developers/applications, sign in, "New Application", name it `Super Mario Galaxy 2`, accept the terms.
+  2. On "General Information", copy the "Application ID" (a number of 17 to 19 digits).
+  3. "Rich Presence", "Art Assets", "Add Image(s)": upload a square picture (at least 512 by 512; 1024 by 1024 is best) and give it the key
+     `game` (exactly: `LARGE_IMAGE_KEY`). It may take a few minutes to show. The picture is uploaded to Discord, never put in the repository.
+  4. Optional: "Rich Presence", "Visualizer" shows what the status looks like; a game must be running for Discord to show it for real.
+- **Run against the stand-in** (the hub route, the 100 % save and the early one, English, French, Spanish): title and file select, the hub, a level
+  with its mission, a world map ("Starship Mario: World 2"), the clearing and the close as the game ends; with no pipe at all and with a
+  stand-in that hangs the game runs as before (exclusive, 60 s, same route: 3520 frames finished with the status off, 3577 with a hanging
+  Discord). Walks run since, with a trace of what the game reported every half second: hub, level, the Power Star, back in the hub (the star count
+  rose with the star, before the hub's scene, and the stand-in had "2 stars" while the level was still shown); hub, level, five deaths, game over,
+  hub (lives 4, 3, 2, 1, 0, and 4 again in the hub); hub, world map; a French run; the 100 % save started from a bare storage folder holding only
+  `GameData.bin`. While the scenario select is open the game holds -1 as the scenario: the galaxy alone is said. Not done: a real Discord (never
+  connected to one), Linux and macOS (the code builds for both, with `cargo check --target`, but was run on neither), a Green Star seen in a running
+  game (asked for scenario 5 of Cosmic Cove, the game started 2; the names are checked against the disc's data only), the pause menu's exit and the
+  world map's way back to the hub (`--press +`, `--hold +:6` and `--press B` did nothing in four tries), coins giving a life, the F2 menu's switch
+  seen in a running game (the switch off at the start and the off-and-on in the library are tested).
+- **Tests**: `cargo test -p sb4-presence` runs against a stand-in Discord (`crates/presence/src/standin.rs`: a pipe server on Windows, a socket
+  elsewhere) that checks the frames: handshake, activity, newest-wins, no repeat, ping, restart, late start, no Discord, a hanging one, the
+  clearing as it ends. `cargo run -p sb4-presence --example standin -- <name> [hang] [log]` is the same as a program, for running the game
+  against it (`SB4_DISCORD_APP_ID=1 SB4_DISCORD_IPC=<name>`).
 
 ## Button prompts
 
@@ -4714,17 +5278,24 @@ left shows that, an action with nothing bound a question mark.
     thumb is on it. Which picture is which was read from the guides' own animations.
 - **The game's text** (`crates/look/src/messages.rs`, `game/app/src/messages.rs`): with
   another kind of controller than the Wii's, the messages that speak of the remote in a way
-  the others do not fit are handed to the game in a form for that controller, in English,
-  French and Spanish. The game takes every message through one routine of its message
+  the others do not fit are handed to the game in a form for that controller, in each language
+  of each version (America's English, French and Spanish; Europe's English, French, German,
+  Italian and Spanish, and its Dutch folder, which is Europe's English text; Japan's Japanese;
+  Asia's traditional Chinese). The game takes every message through one routine of its message
   library (`LMS_GetText`, 804df960, hooked in `game/sb4.cfg`); when the text it returns is one
   of those messages, the text for the controller in use is put in memory the game never uses
   (`sb4_hw::boot::PORT_MEMORY`, the top 256 KiB of MEM2) and handed back instead. The message
   files are never changed. Nothing of the game's text is in the program: the messages are
   found by archive, file and label, each checked for the number of remote pictures it
   should have (one that does not is left as it is and logged), and what changes is said by
-  position (the n-th picture, the clause around it, the remote's name, the words for the
-  Nunchuk's stick) and filled with our own words, or the stick's or the pointer's picture.
-  Lines are kept no wider than the message's widest and a page at four lines at most. Text
+  position (the n-th picture, the clause around it, the remote's name, words found by their
+  letters, the words for the Nunchuk's stick) and filled with our own words, or the stick's or
+  the pointer's picture. Japanese and Chinese are cut at their own marks (full-width marks,
+  a row of middle dots), have no spaces and in Japanese furigana, which a change keeps
+  whole and may make over new kanji. Lines are kept no wider than the message's widest (a
+  letter more in Japanese and Chinese is let be, where a full-width letter is two wide; there
+  they are broken at a space, after a mark, else between letters, never inside furigana's
+  kanji) and a page at four lines at most. Text
   differs by kind only (a gamepad, the keyboard and mouse, a headset), as the pictures in it
   are painted per pad and binding:
   - Fluzzard and the Star Ball (8 messages: a signboard, the lessons, a tip): the stick for the
@@ -4737,6 +5308,22 @@ left shows that, an action with nothing bound a question mark.
     taken out (in English with the "the" before the shake's picture, which the game's other
     "shake [remote]" do without; Spanish keeps "agita el", as its others do). The port's remote
     never runs low or stops answering, so of these only Rock Mario's is seen.
+  What each message says is in `crates/look/src/messages/table.rs`, one row a message with a
+  field a language and what is different in Europe's English, French and Spanish: every
+  message of every language of every version is changed or said to be fine as it is. Europe's differ from America's word for word (and "mando", "ratón" in its
+  Spanish, "télécommande Wii" in its French); German, Italian, Japanese and Chinese name the
+  remote beside the shake's picture in most of the messages that teach the spin, where the
+  name is taken out (and the Nunchuk's name beside its picture in the signs on the camera and
+  on getting off Yoshi). 46 messages are listed (24 in America's text, the rest only in the
+  other versions' or only with a name beside the shake's picture); of the 14 more in America's
+  text that have the shake's picture and no name, none needs a change. The tests read the
+  files of the versions they are pointed at (`extracted/` in the checkout, and the folders
+  named by the environment variable `FACESHIP_TEST_GAMES`, separated as `PATH` is) and
+  say so when a message is missing, not as the table has it, or not listed; without files they
+  check the table and the cutting only.
+  `cargo run --release -p sb4-look --example messages -- <the game's folder>` prints every
+  message as it is and for each kind of controller, with those fine as they are and those left
+  as they are and why, from any version's files.
   `SB4_MESSAGE_DUMP=<file>` writes every message changed and what it says for each kind (it
   holds the game's text: keep it beside the game files, never in the repository); the log
   says how many messages have text for the controller and which were left as they are.
@@ -4746,7 +5333,7 @@ left shows that, an action with nothing bound a question mark.
   keyboard and an Xbox pad in English, a Switch pad in French and an Xbox pad in Spanish; the
   off-screen pointer notice with the mouse; Rock Mario's notice with an Xbox pad, the
   keyboard, VR and `wii` in English, a Switch pad in French and a PlayStation pad in Spanish.
-  The rest (the Starship's three Lumas, which a save this early does not have yet, the
+  The rest (Starship Mario's three Lumas, which a save this early does not have yet, the
   castle's Toad in the opening, the second player's page) only in the message dump.
 - **In the launcher and the F2 menu**: the hints at the foot (`page::button_hints`) show A and
   B, Cross and Circle, or Enter and Esc. Those are what work the port's menus, whatever the
@@ -4760,6 +5347,13 @@ left shows that, an action with nothing bound a question mark.
   - The camera notice's D-pad (`CameraInfo`, which shows the camera's state rather than a
     button to press).
   - Text shown by a test stage of the game's own, never played.
+- **Every version's fonts** (`cargo run --release -p sb4-look --example prompt_sheet -- <game folder> <out>`):
+  the picture fonts of America's, Europe's, Japan's and Asia's discs have the same cells (36x35), glyphs and art, the
+  sheets the prompts paint come out byte for byte the same in all eleven languages, and the layout pictures
+  (`IconAButton`, the guidance cards) are the same files; only Asia's message font has its baseline a pixel higher.
+  Looked at in Japan's game with Xbox prompts: the title's "Ⓐと[RT]をおしてください" sits on the line and as large as
+  the text, and the file select's pointer notice reads in Japanese. Not looked at in a run: Asia's and Europe's
+  games, the Star Ball's lesson and the second player's page.
 - **French and Spanish** are painted the same way: their picture fonts are found by the same
   keys (ten prompt textures in each language, as in English). Looked at in runs of the opening
   in each language with the Xbox pictures: the title's prompt to press A and RT, in each
@@ -4867,12 +5461,12 @@ usual.
   facing the bow, where the seat first was, the screen hid the deck with its chimney and tree,
   Lubba stood over the seat and the wheel was at the player's back; a seat above the stern,
   looking over the whole deck as the game's camera does, the player turned down in the headset
-  (they liked the worlds' seats). The Starship's new seat was judged on the headset-free preview.
+  (they liked the worlds' seats). Starship Mario's new seat was judged on the headset-free preview.
   The room's stream starts from zeroed XF memory, so `sb4_j3d::feed::Picture::begin` loads the
   identity texture and post-transform matrices (`GX_IDENTITY`, `GX_PTIDENTITY`) that the game's
   `GXInit` would. On a world map the scenery all round is `WorldMapNNSky`: the world's suns, planets
   and galaxies as the game sets them round Starship Mario while the ship is in that world, made to
-  be looked at in every direction from the middle (the Starship theme uses World 1's). The map
+  be looked at in every direction from the middle (the Starship Mario theme uses World 1's). The map
   screen's own backdrop (`WorldMapNNModel` under the stars of `VR_GrandGalaxy`) is the same scenery
   built as a stage set for the map's camera, far off and facing one way: from a seat among the
   routes its textures are stretched into streaks, its sheets of cloud and bands of stars end in
@@ -4892,9 +5486,9 @@ usual.
   opened gate is gone from the map (its `Open.bck` ends with nothing). Placed waiting
   (`Standby.bck`), World S's first gate filled the view below the seat. Gates by the player's own
   save would need the room to read the save, and then the galaxies and routes too.
-  The streaks overhead in World 1's sky (the Starship theme's too, which is that sky) and round
+  The streaks overhead in World 1's sky (the Starship Mario theme's too, which is that sky) and round
   World 6's black hole are the skies as the game has them, a texture projected through the dome
-  (texture matrix mode 8): the game's first-person view on the Starship shows the same when it
+  (texture matrix mode 8): the game's first-person view on Starship Mario shows the same when it
   looks up. World 2's pale beams are its sun's rays and World S's flat green its sky's own colour.
   A review of frames from a video of the theater named a straight horizontal cut across the top
   of a night sky on the game's screen, darker above it; it is not in the room previews, and in a

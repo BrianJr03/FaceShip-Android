@@ -6,7 +6,8 @@
 //! depend on each other run together: the launcher and the game compile side by side while the
 //! kits download, and the second builds (each with its icon) go side by side too.
 
-use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, sdl};
+use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, region_map, region_of, sdl};
+use sb4_settings::{Region, built::Programs};
 use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, HD_TIME_SHORT, Part, Wanted};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -29,6 +30,9 @@ pub struct Options {
     pub dry_run: bool,
     /// `--no-desktop` (Linux): no entries in the desktop's app menu.
     pub no_desktop: bool,
+    /// `--game-only`: the game's program alone, for game files of another version (see
+    /// [`build_game_only`]).
+    pub game_only: bool,
 }
 
 /// What `sb4 build` says of the HD texture pack when it could not be made.
@@ -93,17 +97,22 @@ fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
     env
 }
 
-/// The path with cargo's own folder (`~/.cargo/bin`) added, when cargo is not found on the path
+/// The path with cargo's own folder (`~/.cargo/bin`) in front, when cargo is not found on the path
 /// as it is but is there: a terminal opened before Rust was installed has no such entry.
 fn path_with_cargo() -> Option<OsString> {
-    if find_on_path("cargo", std::env::var_os("PATH").as_deref()).is_some() {
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")))?;
+    rustup_first(&home.join("bin"), &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// `path` with rustup's folder `bin` in front, when it has cargo and that is not the cargo found first
+/// on `path` already: where cargo is not on the path at all, and where another is first (an older Rust
+/// from the system's packages, which rustup's is meant to replace).
+fn rustup_first(bin: &Path, path: &OsStr) -> Option<OsString> {
+    let own = find_on_path("cargo", Some(bin.as_os_str()))?;
+    if find_on_path("cargo", Some(path)) == Some(own) {
         return None;
     }
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")))?;
-    let bin = home.join("bin");
-    find_on_path("cargo", Some(bin.as_os_str()))?;
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).ok()
+    std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(path))).ok()
 }
 
 /// Whether cargo is there to build with: on the path, or in its own folder (`~/.cargo/bin`).
@@ -115,6 +124,66 @@ pub(crate) fn cargo_found() -> bool {
 pub(crate) fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(path?).map(|dir| dir.join(&file)).find(|candidate| candidate.is_file())
+}
+
+/// A Rust version as `(major, minor, patch, is_release)`; a nightly, beta or development build
+/// of a version is older than its release, which has the point releases' fixes.
+pub(crate) type RustVersion = (u32, u32, u32, bool);
+
+/// The oldest Rust that Faceship asks for: 1.99.1. Its dependencies need 1.95 and its code the
+/// 2024 edition's `let` chains, but Rust's point releases 1.96.1 (a miscompiled MIR
+/// optimization), 1.97.1 (a miscompiled LLVM optimization) and 1.99.1 (a `bool` returned
+/// through FFI, as SDL does, not zero-extended on x86-64) fix compiler bugs that can silently
+/// break the game, so an older Rust is not used. 1.100.0 and newer have all of them.
+pub(crate) const OLDEST_RUST: RustVersion = (1, 99, 1, true);
+
+/// `OLDEST_RUST` as a player reads it.
+pub(crate) fn oldest_rust_text() -> String {
+    rust_version_text(OLDEST_RUST)
+}
+
+/// A version as written, `1.99.1`.
+pub(crate) fn rust_version_text(version: RustVersion) -> String {
+    format!("{}.{}.{}{}", version.0, version.1, version.2, if version.3 { "" } else { " (a pre-release)" })
+}
+
+/// Rust's version as `rustc --version` or `cargo --version` says it, `rustc 1.99.1 (…)`.
+pub(crate) fn rust_version(text: &str) -> Option<RustVersion> {
+    let word = text.split_whitespace().nth(1)?;
+    let (numbers, pre) = match word.split_once('-') {
+        Some((numbers, _)) => (numbers, true),
+        None => (word, false),
+    };
+    let mut numbers = numbers.split('.');
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?, !pre))
+}
+
+/// Makes sure the cargo found is a Rust that is new enough. A Rust that came with rustup is
+/// updated to the newest stable one (the only channel used, never nightly); any other is
+/// reported with what to do. A cargo that does not run is reported by the caller.
+fn ensure_rust(root: &Path) -> AnyResult<()> {
+    let version = |root: &Path| {
+        let out = command("cargo").arg("--version").envs(child_env(root, "cargo")).output().ok()?;
+        rust_version(&String::from_utf8_lossy(&out.stdout))
+    };
+    let Some(found) = version(root) else { return Ok(()) };
+    if found >= OLDEST_RUST {
+        return Ok(());
+    }
+    let oldest = oldest_rust_text();
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")));
+    let cargo = find_on_path("cargo", std::env::var_os("PATH").as_deref()).or_else(|| find_on_path("cargo", home?.join("bin").as_os_str().into()));
+    let rustup = cargo.and_then(|cargo| find_on_path("rustup", cargo.parent()?.as_os_str().into()));
+    let Some(rustup) = rustup else {
+        return Err(format!("Rust {} is here, and Faceship needs {oldest} or newer (older ones have compiler bugs that were fixed since). This Rust did not come with rustup: install Rust from https://rustup.rs, then run `sb4 build` again", rust_version_text(found)).into());
+    };
+    println!("Rust {} is here, and Faceship needs {oldest} or newer: updating it (rustup update stable).", rust_version_text(found));
+    let updated = command(rustup).args(["update", "stable"]).status().is_ok_and(|status| status.success());
+    match version(root) {
+        Some(now) if now >= OLDEST_RUST => Ok(()),
+        _ if updated => Err(format!("Rust is still older than {oldest} after the update: its default is probably not the stable one. Run `rustup default stable`, then run `sb4 build` again").into()),
+        _ => Err(format!("`rustup update stable` did not succeed: run it in a terminal (Faceship needs Rust {oldest} or newer), then run `sb4 build` again").into()),
+    }
 }
 
 /// A checkout deep enough that Cargo's files in its `target` folder (and in
@@ -242,7 +311,40 @@ fn run_tagged(tag: &str, what: &str, dir: &Path, program: &str, args: &[OsString
     }
     let tail = tail.into_inner().unwrap().text();
     let hint = explain_failure(&tail).map(|hint| format!(". {hint}")).unwrap_or_default();
-    Err(format!("{what} failed ({status}){hint}"))
+    let cause = compiler_cause(&tail);
+    let cause = if cause.is_empty() { String::new() } else { format!("\nWhat the compiler said:\n{}", cause.join("\n")) };
+    Err(format!("{what} failed ({status}){hint}{cause}"))
+}
+
+/// The lines of a failed build's output that say what went wrong, as the compiler printed them
+/// (the first of each error and what follows it), for the window and the log: the last of the
+/// output is mostly crates that were stopped because another failed.
+pub fn compiler_cause(output: &str) -> Vec<String> {
+    let mut cause: Vec<String> = Vec::new();
+    let mut follows = 0;
+    for line in output.lines() {
+        let line = line.trim_end();
+        let shown = if line.chars().count() > 240 { format!("{}…", line.chars().take(240).collect::<String>()) } else { line.to_string() };
+        let inner = line.trim_start();
+        if line.starts_with("error") {
+            follows = 2;
+        } else if follows > 0 && inner.starts_with('=') {
+            follows -= 1;
+        } else if follows > 0 && (inner.starts_with('|') || inner.is_empty()) {
+            // The frame cargo draws around a note: skipped, the note after it is still part of the error.
+            continue;
+        } else {
+            follows = 0;
+            continue;
+        }
+        if !cause.contains(&shown) {
+            cause.push(shown);
+        }
+    }
+    // The compiler's own summary lines, each only a count of what was stopped.
+    cause.retain(|line| !line.contains("aborting due to") && !line.contains("build failed, waiting"));
+    cause.truncate(10);
+    cause
 }
 
 /// What to do about a build that failed, from the last of what it printed: the usual reasons a
@@ -254,7 +356,15 @@ pub fn explain_failure(output: &str) -> Option<&'static str> {
     } else if has(&["Access is denied", "os error 5)", "os error 32", "being used by another process"]) {
         Some("A program of this checkout is still running, so its file cannot be replaced: close the launcher and the game, then run `sb4 build` again")
     } else if has(&["LNK1104", "path too long", "os error 206", "filename or extension is too long"]) {
-        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Starship")
+        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Faceship")
+    } else if has(&["linker `cc` not found", "faceship-cc` not found"]) && cfg!(target_os = "linux") {
+        Some("There is no C compiler that works here. Run Faceship's setup again (or `sb4 build`): it downloads a C toolchain of its own into the toolchain folder, which needs no password, and builds with it")
+    } else if has(&["linker `cc` not found", "xcrun: error", "invalid active developer path"]) && cfg!(target_os = "macos") {
+        Some("Apple's command line tools are missing or not finished installing: run `xcode-select --install` in Terminal, wait for it to finish, then run setup again")
+    } else if has(&["Read-only file system", "os error 30"]) {
+        Some("The drive is read-only, so nothing can be written there: choose a folder on a drive that can be written to, and run setup again")
+    } else if has(&["Permission denied (os error 13)", "Operation not permitted (os error 1)"]) && cfg!(unix) {
+        Some("Linux would not let a program of the build run or be written, which happens on a drive mounted so that programs cannot run from it (an SD card often is) or in a folder you may not write to: use a folder in your home folder on the internal drive, and run setup again")
     } else if has(&["link.exe` not found", "linker `link.exe`", "LNK1181"]) {
         Some("The C++ build tools are missing: install the Visual Studio Build Tools with its \"Desktop development with C++\" part, then run `sb4 build` again")
     } else if has(&["failed to download", "failed to get", "Could not resolve host", "unable to update registry", "spurious network error", "failed to fetch"]) {
@@ -396,8 +506,9 @@ const REBUILD_GB: f64 = 1.0;
 const FSR_GB: f64 = 0.1;
 const XESS_GB: f64 = 0.1;
 const DLSS_GB: f64 = 0.8;
-/// What the HD texture pack adds (the pack, its copy while it is replaced, and the models).
-const PACK_GB: f64 = 4.0;
+/// What the HD texture pack adds: the pack, the models (276 MB) and, until it is built, the pack
+/// builder's own build folder (see `sb4_hd::manage::BUILDER_ROOM_GB`).
+const MODELS_GB: f64 = 0.28;
 
 /// What the drive must have free for this build: only what is not on it yet, so that a build that
 /// changes little is not refused for room that it does not use.
@@ -407,7 +518,8 @@ pub fn needed_gb(root: &Path, wanted: &Wanted) -> f64 {
         && root.join("game").join("target").join("release").join(format!("sb4-game{suffix}")).is_file();
     let kits = root.join("hd").join("kits");
     let missing = |wanted: bool, id: &str, gb: f64| if wanted && !kits.join(id).is_dir() { gb } else { 0.0 };
-    let pack = if wanted.hd && !root.join("hd").join("pack").is_dir() { PACK_GB } else { 0.0 };
+    let builder = if sb4_hd::manage::builder_in_checkout(root).is_file() { 0.0 } else { sb4_hd::manage::BUILDER_ROOM_GB };
+    let pack = if wanted.hd && !root.join("hd").join("pack").is_dir() { sb4_hd::manage::PACK_ROOM_GB + MODELS_GB + builder } else { 0.0 };
     (if built { REBUILD_GB } else { CLEAN_BUILD_GB })
         + missing(wanted.fsr, "fsr", FSR_GB)
         + missing(wanted.xess, "xess", XESS_GB)
@@ -424,7 +536,7 @@ pub fn longest_path(root: &Path) -> usize {
             let name = entry.file_name();
             let path = entry.path();
             // Build output and the player's own game files are not the source's.
-            if depth == 0 && ["target", "hd", "extracted", "sdl", ".git", "nand"].iter().any(|skip| name == *skip) {
+            if depth == 0 && (["target", "hd", "sdl", ".git", "nand"].iter().any(|skip| name == *skip) || name.to_string_lossy().starts_with("extracted")) {
                 continue;
             }
             if name == "target" {
@@ -453,6 +565,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     if !cargo.is_ok_and(|out| out.status.success()) {
         return Err("cargo was not found. Install Rust from https://rustup.rs (the default choices are right), open a new terminal so that it is on the path, and run `sb4 build` again".into());
     }
+    ensure_rust(root)?;
     if !game.is_dir() {
         return Err(format!(
             "there is no game folder at {}. Extract your game first (the launcher's Game Files screen does it, or `sb4 extract <disc image>`), then run `sb4 build <folder>`; the folder holds `sys` and `files`",
@@ -467,7 +580,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     let longest = longest_path(root);
     if longest > 255 {
         return Err(format!(
-            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\Starship and run `sb4 build` there"
+            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\Faceship and run `sb4 build` there"
         )
         .into());
     }
@@ -478,6 +591,23 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
             if wanted.hd { " (turn the HD texture pack off with --no-hd to save about 4)" } else { "" }
         )
         .into());
+    }
+    // macOS: Apple's compiler really compiles and links (the command line tools may be missing, or
+    // half installed).
+    #[cfg(target_os = "macos")]
+    if let Err(why) = crate::toolchain::system_cc_works() {
+        return Err(format!(
+            "the C compiler does not work ({}): Apple's command line tools are missing or broken. Run `xcode-select --install` in Terminal, wait for it to finish, then run `sb4 build` again",
+            why.lines().next().unwrap_or("it did not start")
+        )
+        .into());
+    }
+    // Linux: a C compiler that links, the system's or Faceship's own, which is fetched here when
+    // there is none (never a build that cannot succeed).
+    #[cfg(target_os = "linux")]
+    {
+        crate::toolchain::allows_programs(root)?;
+        crate::toolchain::ensure(root)?;
     }
     let running = running_programs(root);
     if !running.is_empty() {
@@ -530,7 +660,120 @@ const RECOMPILE_PARTS: usize = 96;
 /// The file in `game/code` that says what its code was made from.
 const CODE_STAMP: &str = "made-from.txt";
 
-/// What the generated code depends on: the game's executable, the recompiler's configuration,
+/// A sum of everything the game's program is built from but the player's game files, and the icon
+/// made of them: two builds with the same one differ only where the versions of the game do. None
+/// where a file cannot be read. (The icon is there from the first build's end on: with it, the sum
+/// was another then, and the first version's program was not known again.)
+pub fn game_sources(root: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    fn add(hash: &mut Sha256, root: &Path, path: &Path) -> std::io::Result<()> {
+        if path.is_dir() {
+            let mut inside: Vec<_> = std::fs::read_dir(path)?.map(|entry| entry.map(|e| e.path())).collect::<Result<_, _>>()?;
+            inside.sort();
+            return inside.iter().filter(|p| !p.ends_with("target") && **p != icon_files(root).0).try_for_each(|p| add(hash, root, p));
+        }
+        let bytes = std::fs::read(path)?;
+        hash.update(path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
+        hash.update([0]);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    let game = root.join("game");
+    for part in [root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("crates"), game.join("Cargo.toml"), game.join("Cargo.lock"), game.join("sb4.cfg"), game.join("regions"), game.join("app")] {
+        add(&mut hash, root, &part).ok()?;
+    }
+    if let Ok(rustc) = command("rustc").arg("--version").envs(child_env(root, "cargo")).output() {
+        hash.update(rustc.stdout);
+    }
+    Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The game's program, and those kept for its other versions.
+pub fn game_programs(root: &Path) -> Programs {
+    Programs::in_folder(root.join("game").join("target").join("release"))
+}
+
+/// Makes `game/code` from the player's game files, or finds that it holds what they give already.
+fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
+    let (code, config) = (root.join("game").join("code"), root.join("game").join("sb4.cfg"));
+    let stamp = recompile_stamp(&dol_file(game)?, &config, RECOMPILE_PARTS);
+    if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
+        println!("Up to date: made already from these game files by this sb4 (game/code).");
+        return Ok(());
+    }
+    forget_stamp(&code);
+    recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?)?;
+    if let Some(stamp) = &stamp {
+        // Kept for the next build, which skips the whole step when nothing it depends on changed.
+        let _ = std::fs::write(code.join(CODE_STAMP), stamp);
+    }
+    Ok(())
+}
+
+/// Takes away the note of what `code` was made from, before it is made again: a recompile that is
+/// stopped half way leaves some files of the new version among those of the old one, and the old
+/// note would then say that all of it is the old version's.
+fn forget_stamp(code: &Path) {
+    let _ = std::fs::remove_file(code.join(CODE_STAMP));
+}
+
+/// Keeps a copy of the game's program that was just built for `region`, so that the player can come
+/// back to this version from another without a build. One that cannot be kept is a build more, then.
+fn keep_program(root: &Path, region: Region, sources: Option<&str>) {
+    if let Some(sources) = sources
+        && let Err(e) = game_programs(root).keep(region, sources)
+    {
+        println!("note: no copy of the game's program could be kept for {}: {e}", region.name());
+    }
+}
+
+/// Puts in place the program kept for `region` when it was built from these `sources`: whether it did.
+fn put_back(programs: &Programs, region: Region, sources: Option<&str>) -> AnyResult<bool> {
+    if !sources.is_some_and(|sources| programs.has(region, sources)) {
+        return Ok(false);
+    }
+    // (It may be the one in place already: an update that brought nothing new to the game.)
+    if programs.sources().as_deref() == sources && sb4_settings::built::built_for(&programs.program()) == Some(region) {
+        return Ok(true);
+    }
+    programs.bring_back(region).map_err(|e| format!("the game's program could not be changed (is the game open?): {e}"))?;
+    Ok(true)
+}
+
+/// `sb4 build --game-only`: the game's program for the version of the game that `game` holds, and
+/// nothing else of the build. What the launcher runs when the player picks game files of another
+/// version than the program was built for. One built before from the same sources is brought back
+/// instead.
+fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
+    let started = Instant::now();
+    preflight(root, game, &Wanted::default())?;
+    let region = region_of(root, game)?;
+    let (programs, sources) = (game_programs(root), game_sources(root));
+    let steps = 1 + usize::from(APP_BUNDLE);
+    if put_back(&programs, region, sources.as_deref())? {
+        println!("\n==> [1/{steps}] The game for {}, built before from the same sources", region.name());
+    } else {
+        let steps = steps + 1;
+        println!("\n==> [1/{steps}] Recompiling the game's code for {} (game/code)", region.name());
+        recompile_for(root, game)?;
+        println!("\n==> [2/{steps}] Building the game for {} (game/target/release)", region.name());
+        programs.begin();
+        run_tagged("game", "building the game", &root.join("game"), "cargo", &["build".into(), "--release".into()], &game_jobs_env(cores()))?;
+        keep_program(root, region, sources.as_deref());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        println!("\n==> The app (target/release/Faceship.app)");
+        crate::bundle::make(root, game).map_err(|e| format!("the app could not be made: {e}"))?;
+    }
+    println!("\nThe game is the one for {} now ({}).", region.name(), seconds(started.elapsed()));
+    Ok(())
+}
+
+/// What the generated code depends on: the game's executable, the recompiler's configuration and
+/// its maps of the game's versions,
 /// this program itself (a newer recompiler makes other code) and the number of parts. None where
 /// any of them cannot be read.
 pub fn recompile_stamp(dol: &Path, config: &Path, parts: usize) -> Option<String> {
@@ -539,6 +782,10 @@ pub fn recompile_stamp(dol: &Path, config: &Path, parts: usize) -> Option<String
     hash.update(std::fs::read(dol).ok()?);
     hash.update([0]);
     hash.update(std::fs::read(config).unwrap_or_default());
+    for region in sb4_settings::Region::ALL {
+        hash.update([0]);
+        hash.update(std::fs::read(config.with_file_name("regions").join(format!("{}.map", region.game_id()))).unwrap_or_default());
+    }
     hash.update([0]);
     hash.update(std::fs::read(std::env::current_exe().ok()?).ok()?);
     hash.update((parts as u64).to_le_bytes());
@@ -590,7 +837,7 @@ pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
 /// The file name SDL 3 has beside the game on this system.
 pub const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
 
-/// Whether the build ends by making the app (`target/release/Starship.app`): on macOS it does.
+/// Whether the build ends by making the app (`target/release/Faceship.app`): on macOS it does.
 pub const APP_BUNDLE: bool = cfg!(target_os = "macos");
 
 /// The environment variable the launcher sets when it runs from the app, so that a build that
@@ -693,12 +940,15 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         lines.push(format!("  {:<18} {state}", "SDL 3"));
     }
     #[cfg(target_os = "macos")]
-    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/Starship.app" } else { "no: run `sb4 app`" }));
+    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/Faceship.app" } else { "no: run `sb4 app`" }));
     lines
 }
 
 /// `sb4 build`.
 pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
+    if options.game_only {
+        return build_game_only(root, game);
+    }
     let started = Instant::now();
     let can_ask = on_a_terminal() && !options.dry_run;
     let (choices, wanted, changed) = settle(root, options, can_ask, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
@@ -731,16 +981,16 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
 
     heading("Recompiling the game's code (game/code)");
     let t = Instant::now();
-    let (code, config) = (root.join("game").join("code"), root.join("game").join("sb4.cfg"));
-    let stamp = recompile_stamp(&dol_file(game)?, &config, RECOMPILE_PARTS);
-    if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
-        println!("Up to date: made already from these game files by this sb4 (game/code).");
+    let (region, sources) = (region_of(root, game)?, game_sources(root));
+    // A program built before for this version from the same sources is put back instead of built
+    // again, which is most of a full build: the code for it is not made again either.
+    let programs = game_programs(root);
+    let kept = put_back(&programs, region, sources.as_deref())?;
+    if kept {
+        println!("The game for {} was built before from the same sources: that program is put back, not built again.", region.name());
     } else {
-        recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config)?;
-        if let Some(stamp) = &stamp {
-            // Kept for the next build, which skips the whole step when nothing it depends on changed.
-            let _ = std::fs::write(code.join(CODE_STAMP), stamp);
-        }
+        recompile_for(root, game)?;
+        programs.begin();
     }
     timings.add("recompile", t);
 
@@ -781,7 +1031,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env));
             let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
-            code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+            code_built = if kept { Ok(()) } else { run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env) };
             launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             if let Some(fetch) = fetch {
                 kits_failed = fetch.join().unwrap_or_default();
@@ -789,7 +1039,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         });
     } else {
         launcher_built = run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env);
-        if launcher_built.is_ok() {
+        if launcher_built.is_ok() && !kept {
             code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
         }
         kits_failed = fetch_kits(root, &kits);
@@ -802,7 +1052,11 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     timings.add("launcher and game", t);
 
     if ICONS {
-        icons(root, game, &mut heading, &mut timings, together, (&launcher_args, &launcher_env), (&game_dir, &game_args, &game_env))?;
+        icons(root, game, kept, &mut heading, &mut timings, together, (&launcher_args, &launcher_env), (&game_dir, &game_args, &game_env))?;
+    }
+
+    if !kept {
+        keep_program(root, region, sources.as_deref());
     }
 
     // Optional: a game without SDL 3 beside it reads gamepads as it always has, so a download
@@ -823,6 +1077,13 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
             println!("note: {e}; {kept}");
             sdl_failed = true;
         }
+        // A Mac with no Vulkan loader runs the game from here on MoltenVK alone, beside it.
+        #[cfg(target_os = "macos")]
+        if crate::bundle::homebrew_library("vulkan-loader", "libvulkan.1.dylib").is_none()
+            && let Err(e) = sdl::place_moltenvk(&root.join("sdl"), &crate::sdl_dirs(root))
+        {
+            println!("note: {e}");
+        }
         timings.add("SDL", t);
     }
 
@@ -836,7 +1097,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     // target/release as they were.
     #[cfg(target_os = "macos")]
     {
-        heading("The app (target/release/Starship.app)");
+        heading("The app (target/release/Faceship.app)");
         let t = Instant::now();
         if let Err(e) = crate::bundle::make(root, game) {
             // An update run from the app itself is told to fail here: it would restart from the
@@ -873,6 +1134,7 @@ type Cargo<'a> = (&'a [OsString], &'a [(&'static str, String)]);
 fn icons(
     root: &Path,
     game: &Path,
+    game_kept: bool,
     heading: &mut dyn FnMut(&str),
     timings: &mut Timings,
     together: bool,
@@ -921,15 +1183,17 @@ fn icons(
     let t = Instant::now();
     let mut relaunched: Result<(), String> = Ok(());
     let built: Result<(), String>;
+    // The program put back has its icon in it, and cargo would build it again for sources it takes to be new.
+    let build_game = || if game_kept { Ok(()) } else { run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env) };
     if together && launcher_icon {
         built = std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env));
-            let built = run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env);
+            let built = build_game();
             relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             built
         });
     } else {
-        built = run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env);
+        built = build_game();
         if launcher_icon {
             relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env);
         }
@@ -957,6 +1221,10 @@ fn icon_files(root: &Path) -> (PathBuf, PathBuf) {
 fn desktop(root: &Path, no_desktop: bool) {
     use crate::desktop;
     let (release, game_release) = (root.join("target").join("release"), root.join("game").join("target").join("release"));
+    // SDL 3 where the system has none: Debian's package, unpacked here, beside the programs.
+    if let Err(e) = sdl::place(&root.join("sdl"), &crate::sdl_dirs(root)) {
+        println!("note: {e}");
+    }
     match desktop::sdl3(&game_release) {
         Some(found) => println!("The game's SDL 3: {}", found.display()),
         None => println!(
@@ -973,20 +1241,20 @@ fn desktop(root: &Path, no_desktop: bool) {
     let entries = [
         desktop::Entry {
             id: "sb4-launcher",
-            name: "Starship Launcher",
+            name: "Faceship Launcher",
             comment: "Settings, game files and Play",
             program: &launcher,
             icon: &launcher_icon,
             listed: true,
         },
-        desktop::Entry { id: "sb4-game", name: "Starship", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
+        desktop::Entry { id: "sb4-game", name: "Faceship", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
     ];
     match desktop::install(&entries) {
         Ok(files) => {
             for file in files {
                 println!("wrote {}", file.display());
             }
-            println!("The launcher is in your desktop's app menu as Starship Launcher.");
+            println!("The launcher is in your desktop's app menu as Faceship Launcher.");
         }
         Err(e) => println!("note: {e}; start the launcher from target/release/sb4-launcher"),
     }
@@ -1020,6 +1288,58 @@ mod tests {
         let mut out = Vec::new();
         let answers = ask(parts, defaults, &mut typed.as_bytes(), &mut out);
         (answers, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn the_sum_of_the_games_sources_is_of_the_sources_alone() {
+        let root = std::env::temp_dir().join(format!("sb4-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        assert_eq!(game_sources(&root), None, "nothing is there");
+        for file in ["Cargo.toml", "Cargo.lock", "crates/a/src/lib.rs", "game/Cargo.toml", "game/Cargo.lock", "game/sb4.cfg", "game/regions/SB4E01.map", "game/app/src/main.rs"] {
+            write(file, file);
+        }
+        let sum = game_sources(&root).unwrap();
+        // What a build leaves beside them, the icon from the player's files among it, is none of them.
+        write("crates/a/target/x", "built");
+        write("game/code/p000/src/lib.rs", "the game's");
+        std::fs::write(icon_files(&root).0, "icon").unwrap_or_default();
+        assert_eq!(game_sources(&root).unwrap(), sum);
+        write("crates/a/src/lib.rs", "changed");
+        assert_ne!(game_sources(&root).unwrap(), sum);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_full_build_puts_back_the_program_kept_for_the_version_when_the_sources_are_the_same() {
+        let dir = std::env::temp_dir().join(format!("sb4-putback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let programs = Programs::in_folder(&dir);
+        let program = |region: Region| String::from_utf8(sb4_settings::built::mark(region.game_id()).to_vec()).unwrap();
+        for region in [Region::NorthAmerica, Region::Europe] {
+            programs.begin();
+            std::fs::write(programs.program(), program(region)).unwrap();
+            programs.keep(region, "one").unwrap();
+        }
+        let there = || std::fs::read_to_string(programs.program()).unwrap();
+        let europe = program(Region::Europe);
+        assert_eq!(there(), europe);
+        assert!(!put_back(&programs, Region::NorthAmerica, None).unwrap(), "sources that cannot be read");
+        assert!(!put_back(&programs, Region::NorthAmerica, Some("two")).unwrap(), "other sources");
+        assert!(!put_back(&programs, Region::Japan, Some("one")).unwrap(), "no program of that version");
+        assert_eq!(there(), europe);
+        assert!(put_back(&programs, Region::NorthAmerica, Some("one")).unwrap());
+        assert_eq!((there(), programs.sources().as_deref()), (program(Region::NorthAmerica), Some("one")));
+        // The one in place already is left as it is.
+        std::fs::write(programs.program(), program(Region::NorthAmerica) + " itself").unwrap();
+        assert!(put_back(&programs, Region::NorthAmerica, Some("one")).unwrap());
+        assert!(there().ends_with("itself"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1099,7 +1419,7 @@ mod tests {
         let root = dir("hd-off");
         let pack = sb4_hd::pack_dir_in_checkout(&root);
         std::fs::create_dir_all(&pack).unwrap();
-        let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures: 7 };
+        let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures: 7, versions: Vec::new() };
         std::fs::write(pack.join(sb4_hd::MANIFEST), manifest.to_text()).unwrap();
         std::fs::write(pack.join("0000000000000001.dds"), b"dds").unwrap();
         let mut options = Options::default();
@@ -1150,6 +1470,33 @@ mod tests {
         assert_eq!(explain_failure("error[E0308]: mismatched types"), None);
     }
 
+    /// The end of the Steam Deck player's build, as the programs printed it.
+    const STEAM_DECK_BUILD: &str = "   Compiling quote v1.0.47\nerror: linker `cc` not found\n  |\n  = note: No such file or directory (os error 2)\n\nerror: could not compile `quote` (build script) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\nerror: linker `cc` not found\n  |\n  = note: No such file or directory (os error 2)\n\nerror: could not compile `serde_core` (build script) due to 1 previous error";
+
+    #[test]
+    fn a_failed_build_gives_the_lines_the_compiler_said_and_not_the_crates_stopped_after_it() {
+        assert_eq!(
+            compiler_cause(STEAM_DECK_BUILD),
+            [
+                "error: linker `cc` not found",
+                "  = note: No such file or directory (os error 2)",
+                "error: could not compile `quote` (build script) due to 1 previous error",
+                "error: could not compile `serde_core` (build script) due to 1 previous error"
+            ]
+        );
+        assert!(compiler_cause("Compiling a v1\nFinished").is_empty());
+        let long = format!("error: {}", "x".repeat(500));
+        assert!(compiler_cause(&long)[0].chars().count() <= 241);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_compiler_on_linux_says_setup_brings_one_and_a_drive_that_will_not_run_programs_is_named() {
+        assert!(explain_failure(STEAM_DECK_BUILD).unwrap().contains("toolchain of its own"));
+        assert!(explain_failure("error: could not execute process `build-script-build` (never executed)\nCaused by: Permission denied (os error 13)").unwrap().contains("programs cannot run from it"));
+        assert!(explain_failure("error: failed to write: Read-only file system (os error 30)").unwrap().contains("read-only"));
+    }
+
     /// A program that prints on both its outputs and ends with `code`.
     fn shell(script: &str) -> (&'static str, Vec<OsString>) {
         if cfg!(windows) { ("cmd", vec!["/C".into(), script.into()]) } else { ("sh", vec!["-c".into(), script.into()]) }
@@ -1178,6 +1525,19 @@ mod tests {
     }
 
     #[test]
+    fn rust_versions_are_read_and_compared() {
+        assert_eq!(rust_version("rustc 1.100.1 (3acc79c0c 2026-11-27)"), Some((1, 100, 1, true)));
+        assert_eq!(rust_version("cargo 1.99.1 (abc 2026-10-15)"), Some((1, 99, 1, true)));
+        assert_eq!(rust_version("rustc 1.101.0-nightly (abc 2026-12-01)"), Some((1, 101, 0, false)));
+        assert_eq!(rust_version("rustc 1.75"), None);
+        assert_eq!(rust_version(""), None);
+        // The point release is what counts: 1.99.0 has the bug 1.99.1 fixes.
+        assert!((1, 95, 0, true) < OLDEST_RUST && (1, 99, 0, true) < OLDEST_RUST && (1, 99, 1, false) < OLDEST_RUST);
+        assert!((1, 99, 1, true) >= OLDEST_RUST && (1, 100, 0, true) >= OLDEST_RUST && (1, 101, 0, false) >= OLDEST_RUST && (2, 0, 0, true) >= OLDEST_RUST);
+        assert_eq!(oldest_rust_text(), "1.99.1");
+    }
+
+    #[test]
     fn cargo_is_found_where_rustup_puts_it_when_the_path_lacks_it() {
         let bin = dir("cargo-home").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -1192,9 +1552,31 @@ mod tests {
     }
 
     #[test]
+    fn rustups_cargo_goes_first_over_an_older_one_of_the_systems_packages() {
+        let root = dir("rustup-first");
+        let (bin, system) = (root.join("cargo-home").join("bin"), root.join("usr").join("bin"));
+        for folder in [&bin, &system] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let name = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+        let join = |parts: &[&Path]| std::env::join_paths(parts.iter().copied()).unwrap();
+        // No cargo in rustup's folder yet: nothing to put first.
+        assert_eq!(rustup_first(&bin, &join(&[&system])), None);
+        std::fs::write(bin.join(&name), b"rustup's").unwrap();
+        std::fs::write(system.join(&name), b"the system's").unwrap();
+        // The system's is first on the path: rustup's is put in front of it.
+        let path = join(&[&system, Path::new("/elsewhere")]);
+        assert_eq!(std::env::split_paths(&rustup_first(&bin, &path).unwrap()).next(), Some(bin.clone()));
+        // Already first, or later in the list but the only one: left alone, or put first.
+        assert_eq!(rustup_first(&bin, &join(&[&bin, &system])), None);
+        assert!(rustup_first(&bin, &join(&[Path::new("/elsewhere")])).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_checkout_in_a_deep_folder_gets_cargo_files_in_a_short_one() {
         let deep = PathBuf::from(format!("C:\\{}", "a-folder\\".repeat(14)));
-        let short = PathBuf::from("C:\\Starship");
+        let short = PathBuf::from("C:\\Faceship");
         assert_eq!(long_checkout(&deep), cfg!(windows));
         assert!(!long_checkout(&short));
         if cfg!(windows) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
@@ -1237,6 +1619,10 @@ mod tests {
         assert!(!code_is_current(&code, Some(&stamp)), "made, but not noted as made from these");
         std::fs::write(code.join(CODE_STAMP), &stamp).unwrap();
         assert!(code_is_current(&code, Some(&stamp)));
+        // A recompile for another version that is stopped half way must not leave the note of the old one.
+        forget_stamp(&code);
+        assert!(!code_is_current(&code, Some(&stamp)));
+        std::fs::write(code.join(CODE_STAMP), &stamp).unwrap();
         // Another game file, another configuration, another number of parts: made again.
         std::fs::write(&dol, b"dol two").unwrap();
         assert!(!code_is_current(&code, recompile_stamp(&dol, &config, 96).as_deref()));
@@ -1317,7 +1703,7 @@ mod tests {
         let dlss = Wanted { dlss: true, ..Wanted::default() };
         let hd = Wanted { hd: true, ..Wanted::default() };
         assert!(needed_gb(&root, &dlss) > rebuild + 0.5);
-        assert!(needed_gb(&root, &hd) >= rebuild + 4.0);
+        assert!(needed_gb(&root, &hd) >= rebuild + 4.5, "the pack, the models and the builder's own build");
         std::fs::create_dir_all(root.join("hd").join("kits").join("dlss")).unwrap();
         std::fs::create_dir_all(root.join("hd").join("pack")).unwrap();
         assert_eq!(needed_gb(&root, &dlss), rebuild);
@@ -1342,7 +1728,7 @@ mod tests {
         assert!(said.contains("no: run `sb4 app`"), "{said}");
         let app = crate::bundle::app_path(&root);
         std::fs::create_dir_all(&app).unwrap();
-        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/Starship.app"));
+        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/Faceship.app"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

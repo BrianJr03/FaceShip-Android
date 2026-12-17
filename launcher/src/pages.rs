@@ -17,19 +17,8 @@ use sb4_look::settings;
 pub use sb4_look::settings::{Layout, layout};
 
 /// The recompilation's name.
-pub const APP_NAME: &str = "Starship";
-pub const LAUNCHER_NAME: &str = "Starship Launcher";
-
-/// The region a game id is for, from its fourth letter.
-fn region(game_id: &str) -> &'static str {
-    match game_id.as_bytes().get(3) {
-        Some(b'E') => "North America",
-        Some(b'P') => "Europe",
-        Some(b'J') => "Japan",
-        Some(b'K') => "Korea",
-        _ => "Unknown region",
-    }
-}
+pub const APP_NAME: &str = "Faceship";
+pub const LAUNCHER_NAME: &str = "Faceship Launcher";
 
 impl State {
     /// The menu moves this frame, unless a list, prompt or message has them.
@@ -39,6 +28,7 @@ impl State {
             || self.capture.is_some()
             || self.dialog.is_some()
             || self.update_question_up()
+            || self.hd_question_up()
             || self.saves.busy()
         {
             NavInput::default()
@@ -299,14 +289,21 @@ impl State {
         let painter = ui.painter();
         let mut lines: Vec<(Color32, String)> = Vec::new();
         if self.checks.ready() {
-            let id = sb4_settings::GAME_ID;
-            lines.push((color::PLATE_TEXT, format!("Installed - {}", region(id))));
+            // The version the files are of: the one that will be played.
+            let region = self.files_version.unwrap_or_default();
+            lines.push((color::PLATE_TEXT, format!("Installed - {}", region.name())));
         } else {
             lines.push((color::ORANGE_DEEP, "Game files needed".to_string()));
         }
         if !self.game_built {
             let exe = crate::state::game_exe_name();
             lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
+        }
+        // The program is of another version than the files: the plate says so, and Play asks.
+        if self.version_mismatch().is_some()
+            && matches!(self.updates.change.status, crate::updates::change::Status::Idle | crate::updates::change::Status::Done { .. })
+        {
+            lines.push((color::ORANGE_DEEP, "Game built for another version: Play changes it".to_string()));
         }
         if self.settings.graphics.hd_textures && self.hd_pack.is_none() {
             lines.push((color::ORANGE_DEEP, "HD textures not built".to_string()));
@@ -365,22 +362,33 @@ impl State {
         const RELOAD: usize = 4;
         const IMPORT: usize = 5;
         const OPTIONS: usize = 6;
-        const BACK: usize = 7;
+        // The game's program for the version of the files, where it is another: before Back.
+        let mismatch = self.version_mismatch();
+        let version = mismatch.map(|_| OPTIONS + 1);
+        let back = OPTIONS + 1 + usize::from(mismatch.is_some());
         // The save's lists open over the window at the right.
         let anchor_width = (l.panel.width() - 80.0 * cx.s).max(200.0 * cx.s);
         self.saves.anchor = Some(Rect::from_min_size(l.panel.min + vec2(40.0 * cx.s, 96.0 * cx.s), vec2(anchor_width, 40.0 * cx.s)));
         self.poll_saves(cx.time);
         let can_reload = self.checks.extracted_dir.is_usable() && !self.look_loading;
-        let items = [
+        let mut items = vec![
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
-            MenuItem::new("Extract Disc").enabled(self.checks.can_extract() && !self.checks.ready() && self.extraction.is_none()),
+            MenuItem::new("Extract Disc").enabled(self.can_extract_now()),
             MenuItem::new("Reload Look").enabled(can_reload),
             MenuItem::new("Import Save"),
             MenuItem::new("Save Options"),
-            MenuItem::new("Back").back(),
         ];
+        if mismatch.is_some() {
+            items.push(MenuItem::new("Change Version").enabled(!self.updates.busy()));
+        }
+        items.push(MenuItem::new("Back").back());
+        // Back moves when the line before it comes or goes: a cursor that was on it goes with it.
+        if self.files_back != back && *self.cursor() == self.files_back && self.files_back != 0 {
+            *self.cursor() = back;
+        }
+        self.files_back = back;
         if nav.back {
             cx.sfx(Sfx::Back);
             self.go(Screen::Home, cx.time);
@@ -397,7 +405,12 @@ impl State {
             Some(RELOAD) => self.want_reload_look = true,
             Some(IMPORT) => self.open_import_list(cx.time),
             Some(OPTIONS) => self.open_options_list(cx.time),
-            Some(BACK) => self.go(Screen::Home, cx.time),
+            Some(i) if Some(i) == version => {
+                if let Some((files, _)) = mismatch {
+                    self.ask_version_change(files, cx.time);
+                }
+            }
+            Some(i) if i == back => self.go(Screen::Home, cx.time),
             _ => {}
         }
         // The path of the item the bar is on is marked in the window.
@@ -427,6 +440,9 @@ impl State {
                 "An extracted game folder, or a disc image to extract one from (with its key file, for a .wbfs or .iso).",
                 color::DIM,
             );
+            // Where the program is built for another version than the files are: said first, where
+            // the files are chosen.
+            state.game_program_version_rows(ui, cx, rows);
             rows.space(8.0);
             for (target, label, hint) in [
                 (
@@ -457,7 +473,7 @@ impl State {
                 };
                 rows.note(ui, cx, &text, color::ACCENT);
                 rows.note(ui, cx, &format!("Into {}", job.dest.display()), color::FAINT);
-            } else if state.checks.can_extract() && !state.checks.ready() {
+            } else if state.can_extract_now() {
                 rows.note(
                     ui,
                     cx,
@@ -595,6 +611,9 @@ impl State {
             }
         };
         let choose_pack = std::cell::Cell::new(false);
+        // What the pack is, what making it takes and its buttons, under the HD textures switch.
+        self.hd_seen();
+        settings::set_pack_row(ui.ctx(), self.hd_row());
         let pack_files = self.texture_pack_count();
         let dump_folder = self.texture_dump.clone();
         // The kits are Windows programs: the game uses none on macOS or Linux, whatever is in the
@@ -618,11 +637,13 @@ impl State {
             // the card it draws with has it). On a Mac the row is the game's own low latency, which
             // the game uses where its MoltenVK can wait for a present (as recent ones can; the
             // game's own menu asks the device, and its row says what it needs). An
-            // upscaler where `sb4 build` fetched its kit; the kits are Windows programs, so a Mac
-            // offers none of them.
+            // upscaler where `sb4 build` fetched its kit (XeSS, DLSS; the kits are Windows
+            // programs); FSR is offered everywhere, as the game runs its own passes of it where
+            // AMD's program is not there.
             kits: settings::Kits {
                 reflex: cfg!(target_os = "macos") || self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
+                fsr: true,
+                fsr_kit: cfg!(windows) && kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
                 xess: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
                 // DLSS runs on NVIDIA's RTX cards only.
                 dlss: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
@@ -632,6 +653,7 @@ impl State {
                 // Path tracing, where a card traces rays (the game checks the one it draws with).
                 ray_tracing: self.ray_tracing,
             },
+            region: self.files_version.unwrap_or_default(),
         };
         let cursor = self.screen.index();
         let back = settings::settings_screen(
@@ -663,6 +685,9 @@ impl State {
         );
         if choose_pack.get() {
             self.browse(PathTarget::TexturePack);
+        }
+        if let Some(press) = settings::take_pack_press(ui.ctx()) {
+            self.hd_pressed(press);
         }
         if back.is_some() {
             self.go(Screen::Home, cx.time);
@@ -851,8 +876,6 @@ mod tests {
         });
         assert_eq!(page::key_step(left), -1);
         assert_eq!(page::key_step(select), 0);
-        assert_eq!(region("SB4E01"), "North America");
-        assert_eq!(region("SB4P01"), "Europe");
     }
 
     #[test]

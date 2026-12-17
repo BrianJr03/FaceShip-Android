@@ -68,6 +68,9 @@ impl Fst {
         };
 
         let mut fst = Fst::default();
+        // The bytes of all the paths made so far: a table of directories inside directories, each
+        // entry one more name on its parent's path, would otherwise cost the square of its length.
+        let mut path_bytes = 0usize;
         // (path, index one past the directory's last entry)
         let mut stack: Vec<(String, usize)> = Vec::new();
         for i in 1..total {
@@ -78,6 +81,10 @@ impl Fst {
             let name = name_at((be32(e, 0) & 0x00FF_FFFF) as usize)?;
             let parent = stack.last().map(|(p, _)| p.as_str()).unwrap_or("");
             let path = if parent.is_empty() { name } else { format!("{parent}/{name}") };
+            path_bytes += path.len();
+            if path.len() > MOST_PATH || path_bytes > MOST_PATH_BYTES {
+                return Err(Error::Format("FST paths are too long to be a disc's".into()));
+            }
             if e[0] != 0 {
                 let end = be32(e, 8) as usize;
                 if end <= i || end > total {
@@ -93,6 +100,20 @@ impl Fst {
     }
 }
 
+/// The longest path of a disc's file the table may hold (the game's own are under 100 bytes), and
+/// the most all of its paths may come to.
+const MOST_PATH: usize = 1024;
+const MOST_PATH_BYTES: usize = 256 << 20;
+
+/// Names Windows opens as a device whatever the folder or extension: writing a file of one of
+/// them writes to the device and leaves no file.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'0'..=b'9'))
+}
+
 /// Makes one path component safe to create on the host (no separators, no traversal).
 fn sanitize(name: &str) -> String {
     let cleaned: String = name
@@ -101,7 +122,12 @@ fn sanitize(name: &str) -> String {
         .collect();
     match cleaned.as_str() {
         "" | "." | ".." => "_".into(),
-        _ => cleaned,
+        // Windows drops the dots and spaces that end a name, so `.. ` would be `..` there.
+        _ if is_device_name(&cleaned) => format!("_{cleaned}"),
+        _ => match cleaned.trim_end_matches(['.', ' ']).len() {
+            kept if kept == cleaned.len() => cleaned,
+            kept => format!("{}{}", &cleaned[..kept], "_".repeat(cleaned.len() - kept)),
+        },
     }
 }
 
@@ -136,7 +162,46 @@ mod tests {
     #[test]
     fn sanitizes_traversal() {
         assert_eq!(sanitize(".."), "_");
+        assert_eq!(sanitize(".. "), "___", "Windows would read this as a way up");
+        assert_eq!(sanitize("a. "), "a__");
+        assert_eq!(sanitize(". ."), "___");
         assert_eq!(sanitize("a/b"), "a_b");
         assert_eq!(sanitize("ok.arc"), "ok.arc");
+    }
+
+    #[test]
+    fn a_name_windows_opens_as_a_device_is_not_one() {
+        for name in ["NUL", "nul.txt", "Con", "AUX.bin", "COM1", "lpt9.x", "NUL .txt", "PRN"] {
+            assert_eq!(sanitize(name), format!("_{name}"));
+        }
+        for name in ["NULL", "COM", "COM10", "console.bin", "lpt", "ok.nul"] {
+            assert_eq!(sanitize(name), name);
+        }
+    }
+
+    #[test]
+    fn directories_inside_directories_without_end_are_refused_before_they_cost_the_square() {
+        // 60,000 entries, each a directory inside the one before it, all called "a": the last path is 120,000 bytes long.
+        let n = 60_000usize;
+        let mut data = entry(true, 0, 0, n as u32 + 1);
+        for _ in 1..=n {
+            data.extend(entry(true, 0, 0, n as u32 + 1));
+        }
+        data.extend_from_slice(b"a\0");
+        let started = std::time::Instant::now();
+        assert!(Fst::parse(&data).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_name_that_points_past_the_table_or_an_entry_that_points_back_is_refused() {
+        let mut data = entry(true, 0, 0, 3);
+        data.extend(entry(false, 0x00FF_FFFF, 0, 1));
+        data.extend(entry(true, 0, 0, 1));
+        data.extend_from_slice(b"\0");
+        assert!(Fst::parse(&data).is_err());
+        let mut data = entry(true, 0, 0, u32::MAX);
+        data.extend_from_slice(&[0; 24]);
+        assert!(Fst::parse(&data).is_err());
     }
 }

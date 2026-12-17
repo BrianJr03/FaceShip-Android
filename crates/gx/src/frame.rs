@@ -51,7 +51,8 @@ pub struct Blocks {
     pub native_lod: u32,
     pub native_x: u32,
     pub native_y: u32,
-    /// Samples a pixel of the render target.
+    /// Samples a pixel of the render target, in the low eight bits; above them the renderer's
+    /// own bits (see uber.wgsl's `samples`).
     pub samples: u32,
     /// A console pixel's width in framebuffer pixels across (an `f32`'s bits): 1, or less where
     /// the picture is wider than the console's and the framebuffer is stretched over it. Lines

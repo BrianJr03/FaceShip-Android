@@ -7,7 +7,7 @@ use crate::settings::{CaptureKind, Host, Pages};
 use crate::ui::widgets::{self, BindState, Rows};
 use crate::ui::{Cx, Sfx, color};
 use egui::{Id, Rect, Ui, vec2};
-use sb4_settings::{FAST_FORWARD_SPEEDS, InBackground, Language, TextSpeed};
+use sb4_settings::{FAST_FORWARD_SPEEDS, InBackground, Region, TextSpeed};
 
 impl Pages<'_> {
     pub fn game(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
@@ -29,14 +29,25 @@ impl Pages<'_> {
 
         rows.space(8.0);
         rows.heading(ui, cx, "Language");
-        let languages = Language::ALL;
-        let labels: Vec<&str> = languages.iter().map(|l| l.label()).collect();
-        let current = languages.iter().position(|l| *l == play.language);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Game language", "language", &labels, current, true) {
-            play.language = languages[i];
+        // The languages the version has. A version with one says so, and is no choice; and a choice
+        // made for another version is not written over: it comes back with that version.
+        let languages = host.region.languages();
+        if languages.is_empty() {
+            let name = match host.region {
+                Region::Asia => "Traditional Chinese",
+                _ => "Japanese",
+            };
+            page::choice_row(ui, cx, rows, "Game language", "language", &[name], Some(0), false);
+            rows.note(ui, cx, "This version of the game has one language.", color::FAINT);
+        } else {
+            let labels: Vec<&str> = languages.iter().map(|l| l.label()).collect();
+            let current = languages.iter().position(|l| *l == play.language).or(Some(0));
+            if let Some(i) = page::choice_row(ui, cx, rows, "Game language", "language", &labels, current, true) {
+                play.language = languages[i];
+            }
+            let language = play.language;
+            host.next_start(ui, cx, rows, |r| r.play.language != language, "The language changes the next time the game starts.");
         }
-        let language = play.language;
-        host.next_start(ui, cx, rows, |r| r.play.language != language, "The language changes the next time the game starts.");
 
         rows.space(8.0);
         rows.heading(ui, cx, "Text");
@@ -47,6 +58,15 @@ impl Pages<'_> {
             play.text_speed = speeds[i];
         }
         rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT);
+
+        rows.space(8.0);
+        rows.heading(ui, cx, "Discord");
+        page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
+        if sb4_presence::Presence::available() {
+            rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT);
+        } else {
+            rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT);
+        }
 
         rows.space(8.0);
         rows.heading(ui, cx, "Fast-forward");

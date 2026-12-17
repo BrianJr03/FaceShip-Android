@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 // A release build has no console window of its own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -8,7 +9,7 @@ use sb4_launcher::state::Screen;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-sb4-launcher [options]: the Starship launcher
+sb4-launcher [options]: the Faceship launcher
 
   --settings <file>              use this settings file instead of the default one
   --silent                       do not open an audio device
@@ -47,6 +48,16 @@ Options for scripted screenshots:
   --updates-state <name>         show the Updates screen in a state that is hard to reach:
                                  uptodate, norelease, available, changes, checking, updating,
                                  done, failed, offline, signin, interrupted, notcheckout
+  --hd-state <name>              show the HD texture pack's rows (on the Graphics page and the
+                                 Updates screen) in a state that is hard to reach: none,
+                                 installed, older, partial, partial-size, replacing, tool,
+                                 downloading, starting, making, making-first, stopping, waiting,
+                                 failed, failed-other, stopped, made, removed; or a question:
+                                 asking-manage, asking-install, asking-rebuild, asking-continue, asking-game,
+                                 asking-uninstall, asking-models
+  --version-state <name>         show the game's program as built for another version than the
+                                 game files are, in a state that is hard to reach: mismatch,
+                                 asking, running, running-quick, done, failed
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
@@ -66,7 +77,7 @@ Options for scripted screenshots:
 ";
 
 /// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
-const GAME_ICON: &str = "ObjectData/SaveIconBanner.arc:SaveIcon00.bti";
+const GAME_ICON: &str = "SaveIcon00.bti";
 
 /// Lets a release build (which has no console) print to the terminal it was started from. False
 /// when it was not started from one: nobody sees what is printed then.
@@ -123,6 +134,8 @@ fn run() -> Result<(), String> {
                 }
             }
             "--updates-state" => options.pretend_update = Some(value(&mut i, "--updates-state")?),
+            "--hd-state" => options.pretend_hd = Some(value(&mut i, "--hd-state")?),
+            "--version-state" => options.pretend_version = Some(value(&mut i, "--version-state")?),
             flag @ ("--check-updates" | "--install-update") => update_run = Some(flag == "--install-update"),
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,
@@ -197,7 +210,10 @@ fn run() -> Result<(), String> {
                 sb4_launcher::formats::hd::use_pack(pack.as_deref());
                 let picture = match flag {
                     "--write-icon" => assets::ship_picture(&game).ok_or("the game's picture of the ship was not found in that folder"),
-                    _ => assets::load_image(&game, GAME_ICON).ok_or("the game's save-file icon was not found in that folder"),
+                    _ => sb4_launcher::saves::SAVE_ICON_ARCHIVES
+                        .iter()
+                        .find_map(|archive| assets::load_image(&game, &format!("{archive}:{GAME_ICON}")))
+                        .ok_or("the game's save-file icon was not found in that folder"),
                 };
                 let picture = picture?;
                 if picture.width != picture.height {

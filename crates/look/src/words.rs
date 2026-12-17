@@ -126,6 +126,18 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Text", "Texte", "Texto"),
     ("Text speed", "Vitesse du texte", "Velocidad del texto"),
     ("How fast the words appear when someone talks.", "La vitesse d'affichage des mots quand quelqu'un parle.", "Lo rápido que aparecen las palabras cuando alguien habla."),
+    ("Discord", "Discord", "Discord"),
+    ("Discord status", "Statut Discord", "Estado de Discord"),
+    (
+        "Your Discord shows the level you are in, your stars and your lives, while the game runs.",
+        "Votre Discord affiche le niveau où vous êtes, vos étoiles et vos vies, pendant que le jeu tourne.",
+        "Tu Discord muestra el nivel en el que estás, tus estrellas y tus vidas mientras el juego está en marcha.",
+    ),
+    (
+        "This build has no Discord application yet, so nothing is shown on Discord.",
+        "Cette version n'a pas encore d'application Discord : rien n'est affiché sur Discord.",
+        "Esta versión aún no tiene aplicación de Discord, así que no se muestra nada en Discord.",
+    ),
     ("Fast-forward", "Avance rapide", "Avance rápido"),
     ("Speed", "Vitesse", "Velocidad"),
     (
@@ -160,9 +172,24 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Su kit no se ha descargado (`sb4 build --fsr` lo descarga): se muestra sin él.",
     ),
     (
-        "The upscalers' kits are Windows programs: here the game is drawn without one.",
-        "Les kits de mise à l'échelle sont des programmes Windows : ici, le jeu est rendu sans.",
-        "Los kits de escalado son programas de Windows: aquí el juego se dibuja sin ellos.",
+        "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them.",
+        "Les kits de XeSS et de DLSS sont des programmes Windows : ici, le jeu est rendu sans eux.",
+        "Los kits de XeSS y de DLSS son programas de Windows: aquí el juego se dibuja sin ellos.",
+    ),
+    (
+        "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. AMD's own program, where it is fetched, is used instead.",
+        "Ici, FSR est la version du jeu de la mise à l'échelle d'AMD (source d'AMD, licence MIT) : rien à télécharger. Le programme d'AMD, là où il est téléchargé, est utilisé à la place.",
+        "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar. El programa de AMD, donde se ha descargado, se usa en su lugar.",
+    ),
+    (
+        "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download.",
+        "Ici, FSR est la version du jeu de la mise à l'échelle d'AMD (source d'AMD, licence MIT) : rien à télécharger.",
+        "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar.",
+    ),
+    (
+        "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.",
+        "Cette carte graphique ne peut pas exécuter le FSR du jeu (elle ne sait pas écrire d'images 16 bits depuis des shaders de calcul) : rendu sans.",
+        "Esta tarjeta gráfica no puede ejecutar el FSR propio del juego (no sabe escribir imágenes de 16 bits desde shaders de cálculo): se dibuja sin él.",
     ),
     (
         "Frame generation's kits are Windows programs: here the game is shown without it.",
@@ -443,6 +470,329 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("The game's own textures, as the console shows them.", "Les textures du jeu, comme la console les affiche.", "Las texturas del juego, como las muestra la consola."),
     ("HD textures come on the next time the game starts.", "Les textures HD s'activent au prochain démarrage du jeu.", "Las texturas HD se activan la próxima vez que se inicie el juego."),
+    // Looking after the HD texture pack: its rows, buttons and questions.
+    ("HD pack", "Pack HD", "Paquete HD"),
+    ("Remove", "Retirer", "Quitar"),
+    ("Install", "Installer", "Instalar"),
+    ("Rebuild", "Reconstruire", "Rehacer"),
+    ("Continue", "Continuer", "Continuar"),
+    // Adding the textures of one more version of the game to the pack.
+    ("Add Textures", "Ajouter les textures", "Añadir texturas"),
+    ("Add textures", "À compléter", "Por completar"),
+    ("Add the textures of this version?", "Ajouter les textures de cette version ?", "¿Añadir las texturas de esta versión?"),
+    (
+        "The pack lacks {} textures of the version for {}: Add Textures makes them.",
+        "Il manque {} textures au pack pour la version pour {} : Ajouter les textures les construit.",
+        "Al paquete le faltan {} texturas de la versión para {}: Añadir texturas las crea.",
+    ),
+    (
+        "The pack was not made for the version for {}: Add Textures makes the textures it has of its own.",
+        "Le pack n'a pas été construit pour la version pour {} : Ajouter les textures construit celles qui lui sont propres.",
+        "El paquete no se creó para la versión para {}: Añadir texturas crea las que son propias de ella.",
+    ),
+    (
+        "Adding them takes about {}, and about {} of room on the drive. The models are on the drive already.",
+        "Les ajouter prend environ {}, et environ {} d'espace sur le disque. Les modèles sont déjà sur le disque.",
+        "Añadirlas lleva unos {}, y unos {} de espacio en el disco. Los modelos ya están en el disco.",
+    ),
+    (
+        "Adding them takes about {}, about {} of room on the drive, and it downloads {} models ({}).",
+        "Les ajouter prend environ {}, environ {} d'espace sur le disque, et télécharge {} modèles ({}).",
+        "Añadirlas lleva unos {}, unos {} de espacio en el disco, y descarga {} modelos ({}).",
+    ),
+    (
+        "It makes copies, from your own game files, of the textures of the version for {} that the pack has none of, and adds them to the pack.",
+        "Il construit, à partir de vos fichiers de jeu, des copies des textures de la version pour {} dont le pack n'a aucune, et les ajoute au pack.",
+        "Crea, a partir de tus archivos del juego, copias de las texturas de la versión para {} que el paquete aún no tiene, y las añade al paquete.",
+    ),
+    (
+        "The textures that are in the pack stay as they are. A game that is running shows the new ones when it is started again.",
+        "Les textures du pack restent telles quelles. Un jeu en cours montre les nouvelles quand il est relancé.",
+        "Las texturas del paquete se quedan como están. Un juego en marcha muestra las nuevas cuando se vuelve a iniciar.",
+    ),
+    (
+        "{} textures of the version for {} were added to the HD texture pack, in {}.",
+        "{} textures de la version pour {} ont été ajoutées au pack de textures HD, en {}.",
+        "Se añadieron {} texturas de la versión para {} al paquete de texturas HD, en {}.",
+    ),
+    (
+        "The textures of the version for {} were added to the HD texture pack, in {}.",
+        "Les textures de la version pour {} ont été ajoutées au pack de textures HD, en {}.",
+        "Se añadieron las texturas de la versión para {} al paquete de texturas HD, en {}.",
+    ),
+    (
+        "The game is running: it shows these textures only when it is started again.",
+        "Le jeu tourne : il ne montrera ces textures qu'à son prochain démarrage.",
+        "El juego está en marcha: solo mostrará estas texturas cuando se vuelva a iniciar.",
+    ),
+    (
+        "The build goes on while you use the launcher. Stop ends it, and Add Textures goes on where it stopped; closing the launcher stops it too.",
+        "La construction continue pendant que vous utilisez le lanceur. Arrêter l'interrompt, et Ajouter les textures reprend où elle s'est arrêtée ; fermer le lanceur l'arrête aussi.",
+        "La creación sigue mientras usas el lanzador. Detener la interrumpe y Añadir texturas sigue donde se detuvo; cerrar el lanzador también la detiene.",
+    ),
+    (
+        "Waiting for the game to end, then the textures are added: it uses the same graphics card.",
+        "En attente de la fin du jeu, puis les textures sont ajoutées : il utilise la même carte graphique.",
+        "Esperando a que termine el juego; luego se añaden las texturas: usa la misma tarjeta gráfica.",
+    ),
+    ("Stop", "Arrêter", "Detener"),
+    ("Build Now", "Lancer", "Empezar ya"),
+    ("Uninstall", "Désinstaller", "Desinstalar"),
+    ("HD Pack", "Pack HD", "Paquete HD"),
+    ("HD Texture Pack", "Textures HD", "Texturas HD"),
+    ("What an update builds", "Ce que construit une mise à jour", "Lo que crea una actualización"),
+    ("Not installed", "Non installé", "Sin instalar"),
+    ("Older", "Ancien", "Antiguo"),
+    ("Not finished", "Non terminé", "Sin terminar"),
+    ("Building", "En cours", "Creando"),
+    ("Waiting", "En attente", "En espera"),
+    ("HD texture pack not installed. Install makes it from your own game files.", "Pack de textures HD non installé. Installer le construit à partir de vos fichiers de jeu.", "Paquete de texturas HD sin instalar. Instalar lo crea a partir de tus archivos del juego."),
+    ("HD texture pack installed: {} textures, {}.", "Pack de textures HD installé : {} textures, {}.", "Paquete de texturas HD instalado: {} texturas, {}."),
+    (
+        "HD texture pack installed: {} textures, {}. It was made with an older recipe: Rebuild brings it up to date, and this one stays in use until the new one is whole.",
+        "Pack de textures HD installé : {} textures, {}. Il a été construit avec une ancienne recette : Reconstruire le met à jour, et celui-ci reste utilisé jusqu'à ce que le nouveau soit complet.",
+        "Paquete de texturas HD instalado: {} texturas, {}. Se creó con una receta anterior: Rehacer lo actualiza, y este sigue en uso hasta que el nuevo esté completo.",
+    ),
+    (
+        "A new one is not finished: {} of {} textures made. Continue goes on where it stopped; the pack in use stays until it is whole.",
+        "Un nouveau n'est pas terminé : {} textures sur {}. Continuer reprend où il s'est arrêté ; le pack utilisé reste en place jusqu'à ce qu'il soit complet.",
+        "Uno nuevo no está terminado: {} texturas de {}. Continuar sigue donde se detuvo; el paquete en uso se mantiene hasta que esté completo.",
+    ),
+    (
+        "A new one is not finished: {} made so far. Continue goes on where it stopped; the pack in use stays until it is whole.",
+        "Un nouveau n'est pas terminé : {} déjà construits. Continuer reprend où il s'est arrêté ; le pack utilisé reste en place jusqu'à ce qu'il soit complet.",
+        "Uno nuevo no está terminado: {} creados hasta ahora. Continuar sigue donde se detuvo; el paquete en uso se mantiene hasta que esté completo.",
+    ),
+    (
+        "Not finished: {} of {} textures made. Continue goes on where it stopped.",
+        "Non terminé : {} textures sur {}. Continuer reprend où il s'est arrêté.",
+        "Sin terminar: {} texturas de {}. Continuar sigue donde se detuvo.",
+    ),
+    (
+        "Not finished: {} made so far. Continue goes on where it stopped.",
+        "Non terminé : {} déjà construits. Continuer reprend où il s'est arrêté.",
+        "Sin terminar: {} creados hasta ahora. Continuar sigue donde se detuvo.",
+    ),
+    (
+        "A pack left by an older version is in the way: it is made again from the start.",
+        "Un pack laissé par une ancienne version gêne : il est reconstruit depuis le début.",
+        "Un paquete dejado por una versión anterior estorba: se rehace desde el principio.",
+    ),
+    (
+        "Making it takes {}, and about {} of room on the drive. The models are on the drive already.",
+        "La construction prend {}, et environ {} d'espace sur le disque. Les modèles sont déjà sur le disque.",
+        "Crearlo lleva {}, y unos {} de espacio en el disco. Los modelos ya están en el disco.",
+    ),
+    (
+        "Making it takes {}, about {} of room on the drive, and it downloads {} models ({}).",
+        "La construction prend {}, environ {} d'espace sur le disque, et télécharge {} modèles ({}).",
+        "Crearlo lleva {}, unos {} de espacio en el disco, y descarga {} modelos ({}).",
+    ),
+    (
+        "about 50 minutes on a fast graphics card, much longer on a slow one",
+        "environ 50 minutes sur une carte graphique rapide, bien plus sur une lente",
+        "unos 50 minutos con una tarjeta gráfica rápida, mucho más con una lenta",
+    ),
+    ("Stopping...", "Arrêt en cours...", "Deteniendo..."),
+    (
+        "The build goes on while you use the launcher. Stop ends it, and Continue goes on where it stopped; closing the launcher stops it too. The pack in use stays until the new one is whole.",
+        "La construction continue pendant que vous utilisez le lanceur. Arrêter l'interrompt, et Continuer reprend où elle s'est arrêtée ; fermer le lanceur l'arrête aussi. Le pack utilisé reste en place jusqu'à ce que le nouveau soit complet.",
+        "La creación sigue mientras usas el lanzador. Detener la interrumpe y Continuar sigue donde se detuvo; cerrar el lanzador también la detiene. El paquete en uso se mantiene hasta que el nuevo esté completo.",
+    ),
+    (
+        "The game is running: it uses the same graphics card as the build, so both slow down. Stop the build, or close the game.",
+        "Le jeu tourne : il utilise la même carte graphique que la construction, donc les deux ralentissent. Arrêtez la construction, ou fermez le jeu.",
+        "El juego está en marcha: usa la misma tarjeta gráfica que la creación, así que ambos van más lentos. Detén la creación o cierra el juego.",
+    ),
+    (
+        "Waiting for the game to end, then the installation starts: it uses the same graphics card.",
+        "En attente de la fin du jeu, puis l'installation démarre : elle utilise la même carte graphique.",
+        "Esperando a que termine el juego; luego empieza la instalación: usa la misma tarjeta gráfica.",
+    ),
+    (
+        "Waiting for the game to end, then the rebuild starts: it uses the same graphics card.",
+        "En attente de la fin du jeu, puis la reconstruction démarre : elle utilise la même carte graphique.",
+        "Esperando a que termine el juego; luego empieza la reconstrucción: usa la misma tarjeta gráfica.",
+    ),
+    (
+        "Waiting for the game to end, then the build goes on: it uses the same graphics card.",
+        "En attente de la fin du jeu, puis la construction reprend : elle utilise la même carte graphique.",
+        "Esperando a que termine el juego; luego sigue la creación: usa la misma tarjeta gráfica.",
+    ),
+    ("Removing the pack...", "Suppression du pack...", "Quitando el paquete..."),
+    ("The HD texture pack is made: {} textures, in {}.", "Le pack de textures HD est construit : {} textures, en {}.", "El paquete de texturas HD está creado: {} texturas, en {}."),
+    ("The HD texture pack is made: in {}.", "Le pack de textures HD est construit : en {}.", "El paquete de texturas HD está creado: en {}."),
+    (
+        "The build was stopped. Continue goes on where it stopped.",
+        "La construction a été arrêtée. Continuer la reprend où elle s'est arrêtée.",
+        "La creación se detuvo. Continuar sigue donde se detuvo.",
+    ),
+    (
+        "HD texture pack removed: {} freed. The game and the launcher use the game's own textures.",
+        "Pack de textures HD supprimé : {} libérés. Le jeu et le lanceur utilisent les textures du jeu.",
+        "Paquete de texturas HD quitado: {} liberados. El juego y el lanzador usan las texturas del propio juego.",
+    ),
+    (
+        "HD texture pack removed: {} freed. The game and the launcher use the game's own textures. {} files are in use by a program and go with the next removal or build.",
+        "Pack de textures HD supprimé : {} libérés. Le jeu et le lanceur utilisent les textures du jeu. {} fichiers sont utilisés par un programme et partiront à la prochaine suppression ou construction.",
+        "Paquete de texturas HD quitado: {} liberados. El juego y el lanzador usan las texturas del propio juego. {} archivos los usa un programa y se irán con la próxima eliminación o creación.",
+    ),
+    ("Could not keep the choice in {}: {e}", "Impossible de garder le choix dans {} : {e}", "No se ha podido guardar la elección en {}: {e}"),
+    (
+        "This copy has no source to make the pack with: `sb4 build --hd` in a copy with the source makes it.",
+        "Cette copie n'a pas le code source pour construire le pack : `sb4 build --hd`, dans une copie qui l'a, le construit.",
+        "Esta copia no tiene el código fuente para crear el paquete: `sb4 build --hd`, en una copia que lo tenga, lo crea.",
+    ),
+    (
+        "An update is being installed: it makes the HD texture pack itself, if it is on.",
+        "Une mise à jour est en cours d'installation : elle construit elle-même le pack de textures HD, s'il est activé.",
+        "Se está instalando una actualización: ella misma crea el paquete de texturas HD, si está activado.",
+    ),
+    (
+        "There is not enough room on the drive: {} GB free, and making the pack needs about {} GB. Free some space and try again.",
+        "Il n'y a pas assez de place sur le disque : {} Go libres, et la construction du pack demande environ {} Go. Libérez de l'espace et réessayez.",
+        "No hay espacio suficiente en el disco: {} GB libres, y crear el paquete necesita unos {} GB. Libera espacio e inténtalo de nuevo.",
+    ),
+    (
+        "There is not enough room on the drive. Free some space and try again.",
+        "Il n'y a pas assez de place sur le disque. Libérez de l'espace et réessayez.",
+        "No hay espacio suficiente en el disco. Libera espacio e inténtalo de nuevo.",
+    ),
+    (
+        "Another build of the HD texture pack is at work. Wait until it is done, or stop it, and try again.",
+        "Une autre construction du pack de textures HD est en cours. Attendez qu'elle finisse, ou arrêtez-la, puis réessayez.",
+        "Otra creación del paquete de texturas HD está en marcha. Espera a que termine, o deténla, e inténtalo de nuevo.",
+    ),
+    (
+        "The new HD texture pack is finished but cannot take the place of the old one while the game has its files open. Close the game and press Continue: it puts the new one in place without making anything again.",
+        "Le nouveau pack de textures HD est terminé mais ne peut pas remplacer l'ancien tant que le jeu a ses fichiers ouverts. Fermez le jeu et appuyez sur Continuer : il met le nouveau en place sans rien reconstruire.",
+        "El nuevo paquete de texturas HD está terminado pero no puede ocupar el lugar del anterior mientras el juego tenga sus archivos abiertos. Cierra el juego y pulsa Continuar: pone el nuevo en su sitio sin rehacer nada.",
+    ),
+    (
+        "No game files were found in the extracted game folder. Choose it again on the Game Files screen.",
+        "Aucun fichier de jeu n'a été trouvé dans le dossier de jeu extrait. Choisissez-le de nouveau sur l'écran Fichiers du jeu.",
+        "No se encontraron archivos del juego en la carpeta del juego extraído. Elígela de nuevo en la pantalla Archivos del juego.",
+    ),
+    (
+        "Something could not be downloaded: check the network connection and try again. What was downloaded is kept.",
+        "Un téléchargement a échoué : vérifiez la connexion réseau et réessayez. Ce qui a été téléchargé est conservé.",
+        "No se pudo descargar algo: comprueba la conexión de red e inténtalo de nuevo. Lo descargado se conserva.",
+    ),
+    (
+        "A downloaded model did not match its checksum, so it was not used. Try again; if it happens again, the model's page may have changed.",
+        "Un modèle téléchargé ne correspondait pas à sa somme de contrôle, il n'a donc pas été utilisé. Réessayez ; si cela se reproduit, la page du modèle a peut-être changé.",
+        "Un modelo descargado no coincidía con su suma de comprobación, así que no se usó. Inténtalo de nuevo; si vuelve a pasar, la página del modelo puede haber cambiado.",
+    ),
+    (
+        "The C++ build tools are missing: install the Visual Studio Build Tools with its \"Desktop development with C++\" part, then try again.",
+        "Les outils de compilation C++ manquent : installez les Visual Studio Build Tools avec leur partie « Desktop development with C++ », puis réessayez.",
+        "Faltan las herramientas de compilación de C++: instala las Visual Studio Build Tools con su parte «Desktop development with C++» y vuelve a intentarlo.",
+    ),
+    (
+        "The system's C compiler is missing, which building needs: install your system's build tools (on Debian or Ubuntu, the build-essential package), then try again.",
+        "Le compilateur C du système manque, ce dont la construction a besoin : installez les outils de compilation de votre système (sous Debian ou Ubuntu, le paquet build-essential), puis réessayez.",
+        "Falta el compilador de C del sistema, que hace falta para crear: instala las herramientas de compilación de tu sistema (en Debian o Ubuntu, el paquete build-essential) y vuelve a intentarlo.",
+    ),
+    (
+        "A file of the pack builder is in use by another program. Close the programs of this copy that run, then try again.",
+        "Un fichier du constructeur de pack est utilisé par un autre programme. Fermez les programmes de cette copie qui tournent, puis réessayez.",
+        "Otro programa está usando un archivo del creador del paquete. Cierra los programas de esta copia que estén en marcha e inténtalo de nuevo.",
+    ),
+    (
+        "The graphics card could not be used for the upscaling: it needs Vulkan (Metal on a Mac) and up-to-date drivers. See the log.",
+        "La carte graphique n'a pas pu servir à l'agrandissement : il faut Vulkan (Metal sur un Mac) et des pilotes à jour. Voir le journal.",
+        "No se pudo usar la tarjeta gráfica para la ampliación: hace falta Vulkan (Metal en un Mac) y controladores al día. Consulta el registro.",
+    ),
+    ("The pack builder stopped: {}. See the log.", "Le constructeur de pack s'est arrêté : {}. Voir le journal.", "El creador del paquete se detuvo: {}. Consulta el registro."),
+    ("The build stopped unexpectedly. See the log.", "La construction s'est arrêtée de façon inattendue. Voir le journal.", "La creación se detuvo de forma inesperada. Consulta el registro."),
+    ("Removing the pack stopped unexpectedly.", "La suppression du pack s'est arrêtée de façon inattendue.", "La eliminación del paquete se detuvo de forma inesperada."),
+    (
+        "Rust (Cargo) was not found, and the pack builder is built with it. Install it from rustup.rs, or run the setup program again, then try again.",
+        "Rust (Cargo) est introuvable, et le constructeur de pack est construit avec. Installez-le depuis rustup.rs, ou relancez le programme d'installation, puis réessayez.",
+        "No se encuentra Rust (Cargo), con el que se crea el creador del paquete. Instálalo desde rustup.rs, o vuelve a ejecutar el programa de instalación, e inténtalo de nuevo.",
+    ),
+    (
+        "The pack is made from your own game files, so choose your extracted game folder on the Game Files screen first.",
+        "Le pack est construit à partir de vos propres fichiers de jeu : choisissez d'abord votre dossier de jeu extrait sur l'écran Fichiers du jeu.",
+        "El paquete se crea con tus propios archivos del juego: elige primero tu carpeta del juego extraído en la pantalla Archivos del juego.",
+    ),
+    ("The pack is made from your own game files. {why}", "Le pack est construit à partir de vos fichiers de jeu. {why}", "El paquete se crea con tus propios archivos del juego. {why}"),
+    (
+        "The pack is made from your own game files, and the chosen folder has no 'sys' folder. Extract the game again.",
+        "Le pack est construit à partir de vos fichiers de jeu, et le dossier choisi n'a pas de dossier 'sys'. Extrayez de nouveau le jeu.",
+        "El paquete se crea con tus archivos del juego, y la carpeta elegida no tiene carpeta 'sys'. Vuelve a extraer el juego.",
+    ),
+    (
+        "The HD texture pack is being made on the same graphics card: the game may run slowly.",
+        "Le pack de textures HD est en construction sur la même carte graphique : le jeu peut être lent.",
+        "El paquete de texturas HD se está creando en la misma tarjeta gráfica: el juego puede ir lento.",
+    ),
+    ("{} of {} textures, about {} left, {} so far", "{} textures sur {}, encore {} environ, {} écoulées", "{} texturas de {}, quedan unos {}, van {}"),
+    ("{} of {} textures, working out the time left, {} so far", "{} textures sur {}, calcul du temps restant, {} écoulées", "{} texturas de {}, calculando el tiempo restante, van {}"),
+    ("Downloading the models: {}, {} so far", "Téléchargement des modèles : {}, {} écoulées", "Descargando los modelos: {}, van {}"),
+    (
+        "Building the pack builder with Cargo (the first time takes a while): {} so far",
+        "Construction du constructeur de pack avec Cargo (la première fois, cela prend du temps) : {} écoulées",
+        "Creando el creador del paquete con Cargo (la primera vez tarda un rato): van {}",
+    ),
+    (
+        "Starting: reading your game's textures and the models, {} so far",
+        "Démarrage : lecture des textures de votre jeu et des modèles, {} écoulées",
+        "Empezando: leyendo las texturas de tu juego y los modelos, van {}",
+    ),
+    ("Install the HD texture pack?", "Installer le pack de textures HD ?", "¿Instalar el paquete de texturas HD?"),
+    ("Make the HD texture pack again?", "Reconstruire le pack de textures HD ?", "¿Rehacer el paquete de texturas HD?"),
+    ("Finish the HD texture pack?", "Terminer le pack de textures HD ?", "¿Terminar el paquete de texturas HD?"),
+    (
+        "It upscales every texture of your game on the graphics card, from your own game files.",
+        "Il agrandit chaque texture de votre jeu sur la carte graphique, à partir de vos propres fichiers de jeu.",
+        "Amplía cada textura de tu juego en la tarjeta gráfica, a partir de tus propios archivos del juego.",
+    ),
+    (
+        "It makes the whole pack again from your own game files. The pack in use stays in use until the new one is whole.",
+        "Il reconstruit tout le pack à partir de vos fichiers de jeu. Le pack utilisé reste en place jusqu'à ce que le nouveau soit complet.",
+        "Rehace todo el paquete a partir de tus archivos del juego. El paquete en uso sigue en uso hasta que el nuevo esté completo.",
+    ),
+    ("It goes on where it stopped. {} of {} textures are made.", "Il reprend où il s'est arrêté. {} textures sur {} sont faites.", "Sigue donde se detuvo. Hay {} texturas hechas de {}."),
+    ("It goes on where it stopped.", "Il reprend où il s'est arrêté.", "Sigue donde se detuvo."),
+    ("You can use the launcher meanwhile.", "Vous pouvez utiliser le lanceur pendant ce temps.", "Puedes usar el lanzador mientras tanto."),
+    ("Wait for the Game", "Attendre le jeu", "Esperar al juego"),
+    (
+        "Making the pack uses the same graphics card as the game, so both would be slow.",
+        "Construire le pack utilise la même carte graphique que le jeu, donc les deux seraient lents.",
+        "Crear el paquete usa la misma tarjeta gráfica que el juego, así que ambos irían lentos.",
+    ),
+    (
+        "The build can wait until the game has ended, and start by itself then.",
+        "La construction peut attendre la fin du jeu, et démarrer d'elle-même alors.",
+        "La creación puede esperar a que termine el juego, y empezar sola entonces.",
+    ),
+    ("Uninstall the HD texture pack?", "Désinstaller le pack de textures HD ?", "¿Desinstalar el paquete de texturas HD?"),
+    ("Keep It", "Le garder", "Conservarlo"),
+    (
+        "It removes the pack ({}) and what is left of an unfinished one.",
+        "Il supprime le pack ({}) et ce qui reste d'un pack inachevé.",
+        "Quita el paquete ({}) y lo que quede de uno sin terminar.",
+    ),
+    (
+        "The game and the launcher use the game's own textures from then on, also while the game runs, and updates do not make the pack again.",
+        "Le jeu et le lanceur utilisent alors les textures du jeu, même pendant que le jeu tourne, et les mises à jour ne reconstruisent pas le pack.",
+        "El juego y el lanzador usan entonces las texturas del propio juego, también mientras el juego está en marcha, y las actualizaciones no vuelven a crear el paquete.",
+    ),
+    (
+        "Your own texture pack folder and texture dumps are not touched.",
+        "Votre dossier de pack de textures et vos exports de textures ne sont pas touchés.",
+        "Tu carpeta de paquete de texturas y tus volcados de texturas no se tocan.",
+    ),
+    ("Remove the models too?", "Supprimer aussi les modèles ?", "¿Quitar también los modelos?"),
+    ("Remove Them", "Les supprimer", "Quitarlos"),
+    ("Keep Them", "Les garder", "Conservarlos"),
+    (
+        "They are {} that were downloaded to make the pack, and nothing else uses them.",
+        "Ils font {} et ont été téléchargés pour construire le pack ; rien d'autre ne les utilise.",
+        "Ocupan {}, se descargaron para crear el paquete y nada más los usa.",
+    ),
+    ("Making the pack again downloads them again.", "Reconstruire le pack les télécharge de nouveau.", "Volver a crear el paquete los descarga otra vez."),
     ("Graphics card", "Carte graphique", "Tarjeta gráfica"),
     (
         "The graphics card changes the next time the game starts.",
@@ -677,6 +1027,7 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("North America", "Amérique du Nord", "Norteamérica"),
     ("Europe", "Europe", "Europa"),
     ("Japan", "Japon", "Japón"),
+    ("Asia", "Asie", "Asia"),
     ("Korea", "Corée", "Corea"),
     ("Unknown region", "Région inconnue", "Región desconocida"),
     ("Game Folder", "Dossier du jeu", "Carpeta del juego"),
@@ -1225,9 +1576,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("GitHub took too long to answer. Try again in a moment.", "GitHub a mis trop de temps à répondre. Réessayez dans un instant.", "GitHub ha tardado demasiado en responder. Inténtalo de nuevo en un momento."),
     (
-        "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer Starship setup program.",
-        "Cette copie du lanceur n'est pas dans une copie de travail git du projet : elle ne peut pas se mettre à jour. Pour la mettre à jour, lancez un programme d'installation de Starship plus récent.",
-        "Esta copia del lanzador no está dentro de una copia de trabajo de git del proyecto, así que no puede actualizarse. Para actualizarla, ejecuta un programa de instalación de Starship más reciente.",
+        "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer Faceship setup program.",
+        "Cette copie du lanceur n'est pas dans une copie de travail git du projet : elle ne peut pas se mettre à jour. Pour la mettre à jour, lancez un programme d'installation de Faceship plus récent.",
+        "Esta copia del lanzador no está dentro de una copia de trabajo de git del proyecto, así que no puede actualizarse. Para actualizarla, ejecuta un programa de instalación de Faceship más reciente.",
     ),
     (
         "This copy of the project has no GitHub address, so it cannot update itself.",
@@ -1321,24 +1672,19 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Exported your save to {name}", "Sauvegarde exportée vers {name}", "Partida exportada a {name}"),
     ("That is the same save as the one you have.", "C'est la même sauvegarde que la vôtre.", "Es la misma partida que ya tienes."),
     (
-        "Where it comes from is not known. It must be from the North American game.",
-        "Son origine est inconnue. Elle doit venir du jeu nord-américain.",
-        "No se sabe de dónde viene. Debe ser del juego norteamericano.",
+        "Where it comes from is not known. If it is from one of the game's versions, it works here.",
+        "Son origine est inconnue. Si elle vient d'une des versions du jeu, elle marche ici.",
+        "No se sabe de dónde viene. Si es de una de las versiones del juego, sirve aquí.",
     ),
     (
-        "It comes from the European game; yours is the North American one,",
-        "Elle vient du jeu européen ; le vôtre est le jeu nord-américain,",
-        "Viene del juego europeo; el tuyo es el norteamericano,",
+        "It comes from the {} game, and works in this version too.",
+        "Elle vient du jeu {} et marche aussi dans cette version.",
+        "Viene del juego {} y también sirve en esta versión.",
     ),
     (
-        "It comes from the Japanese game; yours is the North American one,",
-        "Elle vient du jeu japonais ; le vôtre est le jeu nord-américain,",
-        "Viene del juego japonés; el tuyo es el norteamericano,",
-    ),
-    (
-        "It comes from the Korean game; yours is the North American one,",
-        "Elle vient du jeu coréen ; le vôtre est le jeu nord-américain,",
-        "Viene del juego coreano; el tuyo es el norteamericano,",
+        "It comes from the Korean game, which is not supported yet,",
+        "Elle vient du jeu coréen, qui n'est pas encore pris en charge,",
+        "Viene del juego coreano, que aún no es compatible,",
     ),
     ("so the game may not accept it.", "donc le jeu pourrait la refuser.", "así que puede que el juego no la acepte."),
     ("Your present save is kept first as a backup.", "Votre sauvegarde actuelle est d'abord gardée en copie.", "Tu partida actual se guarda antes como copia."),
@@ -1374,9 +1720,15 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Can't open the file: {e}", "Impossible d'ouvrir le fichier : {e}", "No se puede abrir el archivo: {e}"),
     ("The file is too small to be a disc image", "Le fichier est trop petit pour être une image disque", "El archivo es demasiado pequeño para ser una imagen de disco"),
     ("File not found", "Fichier introuvable", "Archivo no encontrado"),
-    ("Wrong game: this disc is {}, expected {GAME_ID}", "Mauvais jeu : ce disque est {}, {GAME_ID} attendu", "Juego equivocado: este disco es {}, se esperaba {GAME_ID}"),
-    ("{GAME_ID} found, but the disc header is unusual: {}", "{GAME_ID} trouvé, mais l'en-tête du disque est inhabituel : {}", "{GAME_ID} encontrado, pero la cabecera del disco es inusual: {}"),
-    ("Game found: {GAME_ID} ({} image)", "Jeu trouvé : {GAME_ID} (image {})", "Juego encontrado: {GAME_ID} (imagen {})"),
+    (
+        "Wrong game: this disc is {}, expected Super Mario Galaxy 2 ({})",
+        "Mauvais jeu : ce disque est {}, Super Mario Galaxy 2 ({}) attendu",
+        "Juego equivocado: este disco es {}, se esperaba Super Mario Galaxy 2 ({})",
+    ),
+    ("{}, {} found, but the disc header is unusual: {}", "{}, {} trouvé, mais l'en-tête du disque est inhabituel : {}", "{}, {} encontrado, pero la cabecera del disco es inusual: {}"),
+    ("Game found: {}, {} ({} image)", "Jeu trouvé : {}, {} (image {})", "Juego encontrado: {}, {} (imagen {})"),
+    ("The Korean version is not supported yet ({})", "La version coréenne n'est pas encore prise en charge ({})", "La versión coreana aún no es compatible ({})"),
+    ("This version of the game is not supported yet ({})", "Cette version du jeu n'est pas encore prise en charge ({})", "Esta versión del juego aún no es compatible ({})"),
     ("That is a folder, not a key file", "C'est un dossier, pas un fichier de clé", "Es una carpeta, no un archivo de clave"),
     ("Key file found", "Fichier de clé trouvé", "Archivo de clave encontrado"),
     (
@@ -1394,14 +1746,19 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Pas de fichiers du jeu ici : choisissez le dossier qui contient « files » et « sys »",
         "No hay archivos del juego aquí: elige la carpeta que contiene «files» y «sys»",
     ),
-    ("Wrong game: this folder is {id}, expected {GAME_ID}", "Mauvais jeu : ce dossier est {id}, {GAME_ID} attendu", "Juego equivocado: esta carpeta es {id}, se esperaba {GAME_ID}"),
+    (
+        "Wrong game: this folder is {}, expected Super Mario Galaxy 2 ({})",
+        "Mauvais jeu : ce dossier est {}, Super Mario Galaxy 2 ({}) attendu",
+        "Juego equivocado: esta carpeta es {}, se esperaba Super Mario Galaxy 2 ({})",
+    ),
     ("Game data found, but sys/main.dol is missing", "Données du jeu trouvées, mais sys/main.dol manque", "Datos del juego encontrados, pero falta sys/main.dol"),
     (
         "Not a whole extraction: {} missing. Extract the game again.",
         "Extraction incomplète : {} manquant. Extrayez de nouveau le jeu.",
         "Extracción incompleta: falta {}. Vuelve a extraer el juego.",
     ),
-    ("Extracted game found: {GAME_ID}", "Jeu extrait trouvé : {GAME_ID}", "Juego extraído encontrado: {GAME_ID}"),
+    ("Extracted game found: {}, {}", "Jeu extrait trouvé : {}, {}", "Juego extraído encontrado: {}, {}"),
+    ("Extracted game found", "Jeu extrait trouvé", "Juego extraído encontrado"),
     (
         "1 of the disc's {all} files is missing or cut short, such as {first}. Extract the game again.",
         "1 des {all} fichiers du disque manque ou est tronqué : {first}. Extrayez de nouveau le jeu.",
@@ -1510,6 +1867,161 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Esta copia tiene {n} cambios propios que GitHub no tiene y actualizar podría perderlos, así que no se ha cambiado nada.",
     ),
     ("{}  ({} x {lines})", "{}  ({} x {lines})", "{}  ({} x {lines})"),
+    // Versions of the game: a game's version is the region it was sold in.
+    ("North American", "nord-américain", "norteamericano"),
+    ("European", "européen", "europeo"),
+    ("Japanese", "japonais", "japonés"),
+    ("Asian", "asiatique", "asiático"),
+    ("Traditional Chinese", "chinois traditionnel", "chino tradicional"),
+    ("This version of the game has one language.", "Cette version du jeu n'a qu'une langue.", "Esta versión del juego tiene un solo idioma."),
+    ("The save of the {} game", "La sauvegarde du jeu {}", "La partida del juego {}"),
+    ("Bring my save from the {} game: {}", "Reprendre ma sauvegarde du jeu {} : {}", "Traer mi partida del juego {}: {}"),
+    ("Game built for another version: Play changes it", "Jeu construit pour une autre version : Jouer le change", "Juego creado para otra versión: Jugar lo cambia"),
+    ("Building the game for {}: step {} of {}", "Construction du jeu pour {} : étape {} sur {}", "Creando el juego para {}: paso {} de {}"),
+    ("Building the game: step {} of {}", "Construction du jeu : étape {} sur {}", "Creando el juego: paso {} de {}"),
+    ("Changing the game to {}", "Changement du jeu pour {}", "Cambiando el juego a {}"),
+    ("Changing to {}", "Changement pour {}", "Cambiando a {}"),
+    ("The change to {} did not work", "Le changement pour {} n'a pas marché", "El cambio a {} no ha funcionado"),
+    ("Change Version", "Changer de version", "Cambiar de versión"),
+    ("Game version", "Version du jeu", "Versión del juego"),
+    ("Game files", "Fichiers du jeu", "Archivos del juego"),
+    ("Built for", "Construit pour", "Creado para"),
+    ("Not built", "Non construit", "Sin crear"),
+    ("Changed to", "Changé pour", "Cambiado a"),
+    ("Putting the game's program for {} in place...", "Mise en place du programme du jeu pour {}...", "Poniendo en su sitio el programa del juego para {}..."),
+    (
+        "The game cannot be played until this is done, which takes some minutes the first time for each version. Closing the launcher stops it; the game's program stays as it was.",
+        "On ne peut pas jouer tant que ce n'est pas fini, ce qui prend quelques minutes la première fois pour chaque version. Fermer le lanceur l'arrête ; le programme du jeu reste comme il était.",
+        "No se puede jugar hasta que termine, y tarda unos minutos la primera vez de cada versión. Cerrar el lanzador lo detiene; el programa del juego queda como estaba.",
+    ),
+    (
+        "The game cannot be played until it is done. The Updates screen shows how far it is.",
+        "On ne peut pas jouer tant que ce n'est pas fini. L'écran Mises à jour montre l'avancement.",
+        "No se puede jugar hasta que termine. La pantalla Actualizaciones muestra cómo va.",
+    ),
+    ("Building the game for {}: step {} of {}: {}", "Construction du jeu pour {} : étape {} sur {} : {}", "Creando el juego para {}: paso {} de {}: {}"),
+    ("The game's program is still there, and built for {}.", "Le programme du jeu est toujours là, construit pour {}.", "El programa del juego sigue ahí, creado para {}."),
+    ("The game's program could not be read: build the game again.", "Le programme du jeu n'a pas pu être lu : construisez de nouveau le jeu.", "No se ha podido leer el programa del juego: vuelve a crearlo."),
+    (
+        "Your game files are of {}, and the game was built for {}. Play asks to change it, or choose Change Version.",
+        "Vos fichiers du jeu sont de {}, et le jeu a été construit pour {}. Jouer propose de le changer, ou choisissez Changer de version.",
+        "Tus archivos del juego son de {}, y el juego se creó para {}. Jugar propone cambiarlo, o elige Cambiar de versión.",
+    ),
+    (
+        "It is built for {}, and your game files are of {}. Play changes it, or choose Change Version.",
+        "Il est construit pour {}, et vos fichiers du jeu sont de {}. Jouer le change, ou choisissez Changer de version.",
+        "Está creado para {}, y tus archivos del juego son de {}. Jugar lo cambia, o elige Cambiar de versión.",
+    ),
+    ("Close while the game is built?", "Fermer pendant la construction du jeu ?", "¿Cerrar mientras se crea el juego?"),
+    ("Keep Building", "Continuer", "Seguir creando"),
+    ("The game is being built for another version.", "Le jeu est en cours de construction pour une autre version.", "Se está creando el juego para otra versión."),
+    (
+        "If you close the launcher now it stops, and the game's program",
+        "Si vous fermez le lanceur maintenant, la construction s'arrête, et le programme du jeu",
+        "Si cierras el lanzador ahora se detiene, y el programa del juego",
+    ),
+    (
+        "stays as it was. Changing again goes on from what was built.",
+        "reste comme il était. Un nouveau changement reprend là où on en était.",
+        "queda como estaba. Un nuevo cambio sigue desde lo ya creado.",
+    ),
+    ("the North American version", "la version nord-américaine", "la versión norteamericana"),
+    ("the European version", "la version européenne", "la versión europea"),
+    ("the Japanese version", "la version japonaise", "la versión japonesa"),
+    ("the Asian version", "la version asiatique", "la versión asiática"),
+    ("Build the game for {}?", "Construire le jeu pour {} ?", "¿Crear el juego para {}?"),
+    ("Recompiling the game's code for {}", "Recompilation du code du jeu pour {}", "Recompilando el código del juego para {}"),
+    ("Building the game for {}", "Construction du jeu pour {}", "Creando el juego para {}"),
+    ("The game for {}, built before from the same sources", "Le jeu pour {}, déjà construit à partir des mêmes sources", "El juego para {}, creado antes con las mismas fuentes"),
+    ("Putting the game's program for this version in place", "Mise en place du programme du jeu pour cette version", "Poniendo en su sitio el programa del juego para esta versión"),
+    ("Your game files are of {},", "Vos fichiers du jeu sont de {},", "Tus archivos del juego son de {},"),
+    ("and the game was built for {}.", "et le jeu a été construit pour {}.", "y el juego se creó para {}."),
+    ("Your game files are of {}.", "Vos fichiers du jeu sont de {}.", "Tus archivos del juego son de {}."),
+    (
+        "The game has to be built once for each version, which takes some minutes.",
+        "Le jeu doit être construit une fois pour chaque version, ce qui prend quelques minutes.",
+        "El juego se crea una vez para cada versión, y tarda unos minutos.",
+    ),
+    (
+        "You can use the launcher meanwhile, but not play. Changing back later takes a second.",
+        "Vous pouvez utiliser le lanceur entre-temps, mais pas jouer. Revenir plus tard prend une seconde.",
+        "Puedes usar el lanzador mientras tanto, pero no jugar. Volver después tarda un segundo.",
+    ),
+    ("Build", "Construire", "Crear"),
+    ("Not Now", "Pas maintenant", "Ahora no"),
+    ("The game is built for {} now, but your game files are of another version", "Le jeu est construit pour {}, mais vos fichiers du jeu sont d'une autre version", "El juego está creado para {}, pero tus archivos del juego son de otra versión"),
+    ("The game is built for {} now: press Play", "Le jeu est construit pour {} : appuyez sur Jouer", "El juego está creado para {}: pulsa Jugar"),
+    ("The game can't be changed", "Le jeu ne peut pas être changé", "No se puede cambiar el juego"),
+    ("Not now", "Pas maintenant", "Ahora no"),
+    (
+        "The game's program cannot be changed while it runs: Windows does not allow",
+        "Le programme du jeu ne peut pas être changé pendant qu'il tourne : Windows ne le",
+        "El programa del juego no se puede cambiar mientras funciona: Windows no lo",
+    ),
+    (
+        "it, and the launcher does not move a running game out of the way.",
+        "permet pas, et le lanceur ne déplace pas un jeu en cours.",
+        "permite, y el lanzador no aparta un juego en marcha.",
+    ),
+    ("Close the game first, then try again.", "Fermez d'abord le jeu, puis réessayez.", "Cierra primero el juego y vuelve a intentarlo."),
+    (
+        "Go on with the update or go back first, on the Updates screen: it builds the game as well.",
+        "Terminez la mise à jour ou revenez en arrière d'abord, dans l'écran Mises à jour : elle construit aussi le jeu.",
+        "Continúa la actualización o vuelve atrás primero, en la pantalla Actualizaciones: también crea el juego.",
+    ),
+    ("An update is installed", "Une mise à jour est installée", "Hay una actualización instalada"),
+    (
+        "Restart the launcher first, to use it: then change the game's version.",
+        "Redémarrez d'abord le lanceur pour l'utiliser : changez ensuite la version du jeu.",
+        "Reinicia primero el lanzador para usarla: después cambia la versión del juego.",
+    ),
+    ("Change the game's version when it is done.", "Changez la version du jeu quand c'est fini.", "Cambia la versión del juego cuando termine."),
+    ("The HD texture pack is being made or removed.", "Le pack de textures HD est en cours de construction ou de suppression.", "Se está creando o quitando el paquete de texturas HD."),
+    ("Change the game's version when it is done, or stop it first.", "Changez la version du jeu quand c'est fini, ou arrêtez-le d'abord.", "Cambia la versión del juego cuando termine, o detenlo primero."),
+    (
+        "The game is being built for another version: make the HD texture pack when that is done.",
+        "Le jeu est en cours de construction pour une autre version : faites le pack de textures HD ensuite.",
+        "Se está creando el juego para otra versión: crea el paquete de texturas HD cuando termine.",
+    ),
+    (
+        "This copy of Faceship was made without the project's files, so it can only",
+        "Cette copie de Faceship a été faite sans les fichiers du projet, elle ne peut donc",
+        "Esta copia de Faceship se hizo sin los archivos del proyecto, así que solo puede",
+    ),
+    ("play the version it was built for.", "jouer que la version pour laquelle elle a été construite.", "jugar la versión para la que se creó."),
+    (
+        "To play another, make a new copy with the Faceship setup program.",
+        "Pour en jouer une autre, faites une nouvelle copie avec le programme d'installation de Faceship.",
+        "Para jugar otra, haz una copia nueva con el programa de instalación de Faceship.",
+    ),
+    (
+        "The game's program is not where the build puts it, so changing it would",
+        "Le programme du jeu n'est pas où la construction le met : le changer",
+        "El programa del juego no está donde lo deja la compilación, así que cambiarlo",
+    ),
+    ("not change the one that starts: {}", "ne changerait pas celui qui démarre : {}", "no cambiaría el que arranca: {}"),
+    (
+        "The game is built from your own game files, so choose your extracted game folder on the Game Files screen first.",
+        "Le jeu est construit à partir de vos propres fichiers du jeu : choisissez d'abord votre dossier de jeu extrait dans l'écran Fichiers du jeu.",
+        "El juego se crea a partir de tus propios archivos del juego: elige primero tu carpeta del juego extraída en la pantalla Archivos del juego.",
+    ),
+    (
+        "The game is built from your own game files, and the chosen folder has no 'sys' folder. Extract the game again.",
+        "Le jeu est construit à partir de vos propres fichiers du jeu, et le dossier choisi n'a pas de dossier « sys ». Extrayez de nouveau le jeu.",
+        "El juego se crea a partir de tus propios archivos del juego, y la carpeta elegida no tiene carpeta «sys». Vuelve a extraer el juego.",
+    ),
+    ("The game has to be built for the {} version, once, with Rust's tools,", "Le jeu doit être construit une fois pour la version {}, avec les outils de Rust,", "El juego se tiene que crear una vez para la versión {}, con las herramientas de Rust,"),
+    ("and Rust was not found on this {}.", "et Rust est introuvable sur ce {}.", "y no se encuentra Rust en este {}."),
+    ("Install it from rustup.rs, then try again.", "Installez-le depuis rustup.rs, puis réessayez.", "Instálalo desde rustup.rs y vuelve a intentarlo."),
+    ("The game could not be built for {}: {} failed.", "Le jeu n'a pas pu être construit pour {} : {} a échoué.", "No se ha podido crear el juego para {}: {} ha fallado."),
+    ("The game could not be built for {}: {} failed: {}", "Le jeu n'a pas pu être construit pour {} : {} a échoué : {}", "No se ha podido crear el juego para {}: {} ha fallado: {}"),
+    ("The build ended, but the game's program is {}, not built for {}.", "La construction est finie, mais le programme du jeu est {}, pas construit pour {}.", "La compilación terminó, pero el programa del juego está {}, no creado para {}."),
+    ("The change stopped unexpectedly. See the log.", "Le changement s'est arrêté de façon inattendue. Voir le journal.", "El cambio se detuvo inesperadamente. Mira el registro."),
+    (
+        "The game's program for this version could not be put in place ({}). The one that was there is still there.",
+        "Le programme du jeu pour cette version n'a pas pu être mis en place ({}). Celui qui était là y est toujours.",
+        "No se ha podido poner en su sitio el programa del juego para esta versión ({}). El que estaba sigue ahí.",
+    ),
     ("Esc", "Échap", "Esc"),
 ];
 
@@ -1569,9 +2081,25 @@ fn tables() -> &'static Tables {
 }
 
 /// The table's column for `language`; none for English, which the table is written in.
+/// A size such as `3.9 GB` or `276 MB` (the launcher's `size_words`) said the way the language
+/// writes it: French has Go and Mo, and both French and Spanish a decimal comma.
+fn size_said(column: usize, value: &str) -> Option<String> {
+    let (number, unit) = value.split_once(' ')?;
+    if !matches!(unit, "GB" | "MB") || number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let unit = match (column, unit) {
+        (0, "GB") => "Go",
+        (0, _) => "Mo",
+        _ => unit,
+    };
+    Some(format!("{} {unit}", number.replace('.', ",")))
+}
+
 fn column(language: Language) -> Option<usize> {
     match language {
-        Language::English => None,
+        // (The game is in German and Italian on Europe's disc; the port's own words are not.)
+        Language::English | Language::German | Language::Italian => None,
         Language::French => Some(0),
         Language::Spanish => Some(1),
     }
@@ -1608,6 +2136,7 @@ impl Tables {
                 match self.whole[column].get(value) {
                     Some(said) => out += said,
                     None => match (depth, value.is_empty()) {
+                        _ if size_said(column, value).is_some() => out += &size_said(column, value).unwrap_or_default(),
                         (0, false) => out += self.with_values_at(column, value, 1).as_deref().unwrap_or(value),
                         _ => out += value,
                     },
@@ -1708,6 +2237,14 @@ mod tests {
     }
 
     #[test]
+    fn a_size_in_a_sentence_is_written_the_way_the_language_does() {
+        let text = "HD texture pack installed: 4380 textures, 3.9 GB.";
+        assert_eq!(words(Language::French).say(text), "Pack de textures HD installé : 4380 textures, 3,9 Go.");
+        assert_eq!(words(Language::Spanish).say(text).matches("3,9 GB").count(), 1);
+        assert_eq!(words(Language::English).say(text), text);
+    }
+
+    #[test]
     fn english_is_as_it_is_and_the_others_are_looked_up() {
         assert_eq!(words(Language::English).say("Speakers"), "Speakers");
         assert_eq!(words(Language::French).say("Speakers"), "Haut-parleurs");
@@ -1766,6 +2303,20 @@ mod tests {
             assert_eq!(count(english), count(french), "{english} / {french}");
             assert_eq!(count(english), count(spanish), "{english} / {spanish}");
             assert!(!french.is_empty() && !spanish.is_empty(), "{english}");
+        }
+    }
+
+    /// The notes under the Upscaler row are plain constants of the settings page: one changed there
+    /// without its line here would be English for a French or Spanish player.
+    #[test]
+    fn the_notes_under_the_upscaler_row_are_translated() {
+        use crate::settings::{DLSS_UPDATER_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, upscaler_missing_note};
+        use sb4_settings::Upscaler;
+        let notes = [FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, FSR_CARD_NOTE, DLSS_UPDATER_NOTE, upscaler_missing_note(Upscaler::Fsr), upscaler_missing_note(Upscaler::Xess), upscaler_missing_note(Upscaler::Dlss)];
+        for note in notes {
+            for language in [Language::French, Language::Spanish] {
+                assert_ne!(say_in(language, note), note, "{note:?} is English in {language:?}");
+            }
         }
     }
 

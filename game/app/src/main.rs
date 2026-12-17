@@ -1,11 +1,13 @@
 //! The game executable: loads the game's code and boot state into guest memory, installs the
 //! console layer, and runs the recompiled entry point.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
 mod hooks;
 mod messages;
+mod presence;
 mod remote;
 mod removed;
 mod text;
@@ -25,8 +27,8 @@ use std::time::{Duration, Instant};
 /// Guest calls nest as host calls, so the guest's first thread gets a deep host stack.
 const MAIN_THREAD_STACK: usize = 256 << 20;
 
-/// Guest OS routines the runtime calls into, for SB4E01.
-const GUEST_OS: GuestOs = GuestOs { dispatch_interrupt: 0x805b_9ea0, decrementer_callback: 0x805b_4670 };
+/// Guest OS routines the runtime calls into.
+const GUEST_OS: GuestOs = GuestOs { dispatch_interrupt: sb4_code::at(0x805b_9ea0), decrementer_callback: sb4_code::at(0x805b_4670) };
 
 struct Options {
     /// `--disc`: the folder holding the game's `sys` and `files` (found when not given).
@@ -63,12 +65,15 @@ struct Options {
     presses: Vec<(When, u32)>,
     /// Development aid: buttons held for a number of frames from a frame on.
     holds: Vec<Hold>,
-    /// Development aid: the galaxy (and scenario) to go to from the Starship, and from which frame.
+    /// Development aid: the galaxy (and scenario) to go to from Starship Mario, and from which frame.
     stage: Option<(String, u32, u64)>,
     /// Development aid: put Mario here (the level's own coordinates) when this frame is shown.
     places: Vec<(u64, [f32; 3])>,
     /// Development aid: print where Mario is in these frames.
     trace_mario: Option<std::ops::RangeInclusive<u64>>,
+    /// Development aid: print what the game's memory holds at the addresses the hooks use when
+    /// these frames are shown.
+    peeks: Vec<u64>,
     /// Development aid: where the remote points (picture coordinates) from a frame on.
     points: Vec<(u64, [f32; 2])>,
     /// Development aid: where the Nunchuk stick is held from a frame on.
@@ -118,6 +123,7 @@ impl Options {
         self.scripted()
             || self.stage.is_some()
             || !self.places.is_empty()
+            || !self.peeks.is_empty()
             || self.trace_mario.is_some()
             || self.trace_gx.is_some()
             || self.trace_panes.is_some()
@@ -196,6 +202,7 @@ fn parse_options() -> Result<Options, String> {
         holds: Vec::new(),
         stage: None,
         places: Vec::new(),
+        peeks: Vec::new(),
         trace_mario: None,
         points: Vec::new(),
         sticks: Vec::new(),
@@ -209,7 +216,7 @@ fn parse_options() -> Result<Options, String> {
         overlay: None,
         from_launcher: None,
     };
-    let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend) = (60, 0, None, None);
+    let (mut dump_every, mut dump_from, mut dump_to, mut dump_blend, mut dump_between) = (60, 0, None, None, 0u32);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -221,6 +228,10 @@ fn parse_options() -> Result<Options, String> {
             "--press" => options.presses.push(parse_press(&value()?)?),
             "--hold" => options.holds.push(parse_hold(&value()?)?),
             "--place" => options.places.push(parse_place(&value()?)?),
+            "--peek" => {
+                let text = value()?;
+                options.peeks.push(text.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or(format!("--peek takes f<frame>, not {text}"))?)
+            }
             "--trace-mario" => options.trace_mario = Some(parse_frames(&value()?).map_err(|e| format!("--trace-mario {e}"))?),
             "--stage" => options.stage = Some(parse_stage(&value()?)?),
             "--point" => options.points.push(parse_point(&value()?)?),
@@ -244,7 +255,7 @@ fn parse_options() -> Result<Options, String> {
             }
             "--vsync" => options.render.vsync = sb4_settings::Vsync::On,
             "--dump-frames" => {
-                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, to: None, blend: None })
+                options.render.dump = Some(sb4_render::Dump { dir: PathBuf::from(value()?), every: 0, from: 0, to: None, blend: None, steps: Vec::new() })
             }
             "--dump-every" => dump_every = value()?.parse().map_err(|_| "--dump-every takes a frame count".to_string())?,
             "--dump-from" => dump_from = value()?.parse().map_err(|_| "--dump-from takes a frame number".to_string())?,
@@ -253,6 +264,10 @@ fn parse_options() -> Result<Options, String> {
                 let text = value()?;
                 let t = text.parse::<f32>().ok().filter(|t| (0.0..=1.0).contains(t));
                 dump_blend = Some(t.ok_or(format!("--dump-blend takes a share from 0 to 1, not {text}"))?);
+            }
+            "--dump-between" => {
+                let text = value()?;
+                dump_between = text.parse().ok().filter(|n| (1..=15).contains(n)).ok_or(format!("--dump-between takes a number of pictures from 1 to 15, not {text}"))?;
             }
             "--vk-validation" => options.vk_validation = true,
             "--frame-log" => options.render.frame_log = Some(PathBuf::from(value()?)),
@@ -287,13 +302,20 @@ fn parse_options() -> Result<Options, String> {
         dump.from = dump_from;
         dump.to = dump_to;
         dump.blend = dump_blend;
-    } else if dump_blend.is_some() || dump_to.is_some() {
-        return Err("--dump-blend and --dump-to go with --dump-frames".into());
+        // The pictures between two game frames are drawn at even shares of the way to the next, the
+        // last of them being that frame: written out one after the other, as they are shown.
+        if dump_between > 0 {
+            let of = dump_between + 1;
+            dump.blend = Some(1.0 / of as f32);
+            dump.steps = (2..=of).map(|k| k as f32 / of as f32).collect();
+        }
+    } else if dump_blend.is_some() || dump_to.is_some() || dump_between > 0 {
+        return Err("--dump-blend, --dump-between and --dump-to go with --dump-frames".into());
     }
     // Without a window no frame is shown, so these would silently do nothing.
     if options.headless {
-        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() || options.trace_mario.is_some() || !options.places.is_empty() {
-            return Err("--trace-gx, --trace-panes, --trace-mario, --place and --dump-frames need the window: leave out --headless".into());
+        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() || options.trace_mario.is_some() || !options.places.is_empty() || !options.peeks.is_empty() {
+            return Err("--trace-gx, --trace-panes, --trace-mario, --place, --peek and --dump-frames need the window: leave out --headless".into());
         }
         if options.presses.iter().any(|(when, _)| matches!(when, When::Frame(_))) {
             return Err("presses at a frame (<button>@f<frame>) need the window: leave out --headless".into());
@@ -903,7 +925,7 @@ fn load_texture_pack(graphics: &sb4_settings::GraphicsSettings) {
     };
     let read = move || {
         let pack = folder.map(|folder| {
-            let pack = sb4_hd::community::Pack::scan(&folder);
+            let pack = sb4_hd::community::Pack::scan_for(&folder, Some(sb4_code::GAME_ID));
             eprintln!("Texture pack: {} textures in {} (read while the game runs)", pack.len(), folder.display());
             sb4_render::texture_pack_counted(&folder, pack.len());
             pack
@@ -997,6 +1019,9 @@ impl sb4_render::MenuHost for MenuHost {
         if after.play.text_speed != before.play.text_speed {
             text::set_speed(after.play.text_speed);
         }
+        if after.play.discord_status != before.play.discord_status {
+            presence::set_enabled(after.play.discord_status);
+        }
         // The game's own mix of its music and its effects.
         let mix = |s: &sb4_settings::Settings| (s.audio.music_volume, s.audio.effects_volume);
         if mix(after) != mix(before) {
@@ -1018,7 +1043,7 @@ impl sb4_render::MenuHost for MenuHost {
         // Dumping started or stopped: at once. Started, every texture in use is decoded again
         // at the next frame, so the ones on screen are written too.
         if after.graphics.dump_textures != before.graphics.dump_textures {
-            let dump = after.graphics.dump_textures.then(|| match sb4_hd::dump::Dumper::start(&self.dump_folder) {
+            let dump = after.graphics.dump_textures.then(|| match sb4_hd::dump::Dumper::start_in_version_folder(&self.dump_folder) {
                 Ok(dump) => {
                     eprintln!("Dumping textures to {} ({} files there already)", self.dump_folder.display(), dump.known());
                     Some(dump)
@@ -1061,6 +1086,8 @@ impl sb4_render::MenuHost for MenuHost {
     }
 
     fn before_exit(&self) {
+        // The Discord status is cleared first: it takes a moment, and nothing is waited for longer than that.
+        presence::stop();
         sb4_hw::finish_saving();
     }
 
@@ -1190,11 +1217,20 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
 /// The program's version as a crash report gives it: the package's, and the commit it was
 /// built from when the build knew one.
 fn version() -> String {
-    match option_env!("SB4_COMMIT") {
+    let program = match option_env!("SB4_COMMIT") {
         Some(commit) => format!("{} (commit {commit})", env!("CARGO_PKG_VERSION")),
         None => env!("CARGO_PKG_VERSION").to_string(),
+    };
+    // Which game it is built from: the guest state's addresses are that version's own, and each
+    // version has its own places for things.
+    match sb4_settings::Region::from_game_id(sb4_code::GAME_ID) {
+        Some(region) => format!("{program}, game {} ({})", sb4_code::GAME_ID, region.name()),
+        None => format!("{program}, game {}", sb4_code::GAME_ID),
     }
 }
+
+/// Says in the program's file which version of the game it holds, for the launcher to read.
+static BUILT_FOR: [u8; sb4_settings::built::MARK_LEN] = sb4_settings::built::mark(sb4_code::GAME_ID);
 
 /// Ends the program over an error: its message, and a crash report of it.
 fn fail(message: String) -> ExitCode {
@@ -1387,7 +1423,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--peek f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -1452,6 +1488,9 @@ fn main() -> ExitCode {
     if let Some(frames) = options.trace_mario.clone() {
         warp::trace_mario(frames);
     }
+    for &frame in &options.peeks {
+        warp::peek(frame);
+    }
     warp::follow(shown.clone());
     if let Some(frames) = options.trace_panes.clone() {
         let shown = shown.clone();
@@ -1496,6 +1535,21 @@ fn main() -> ExitCode {
         Err(e) => return fail(e.to_string()),
     };
 
+    // (Every version's program starts at the same address, so that does not tell them apart.)
+    let id = String::from_utf8_lossy(boot_bin.get(..6).unwrap_or_default()).into_owned();
+    std::hint::black_box(&BUILT_FOR); // (Or the linker would leave out what nothing reads.)
+    let Some(region) = sb4_settings::Region::from_game_id(sb4_code::GAME_ID) else {
+        return fail(format!("the recompiled code is of {}, a version of the game that is not known; run `sb4 recompile` again", sb4_code::GAME_ID));
+    };
+    if id != sb4_code::GAME_ID {
+        return fail(format!(
+            "these game files are {} and this program was built from {} ({}): build Faceship again from these files (`sb4 build <folder>`), or choose the others in the launcher",
+            sb4_settings::Region::from_game_id(&id).map_or(id.clone(), |other| format!("{id} ({})", other.name())),
+            sb4_code::GAME_ID,
+            region.name()
+        ));
+    }
+
     sb4_hw::diag::milestone("game program and boot files read");
     let mem = Mem::new();
     sb4_hw::crash::attach_memory(mem);
@@ -1514,9 +1568,10 @@ fn main() -> ExitCode {
     let paths = Paths {
         disc: disc.clone(),
         nand: nand.clone(),
-        save_backups: Some((settings_file.with_file_name("saves"), "GameData.bin".into())),
-        // The language chosen on the Game page: the game reads it once, as it starts.
-        language: Some(settings.play.language.console_code()),
+        save_backups: Some((region.backups_in(&settings_file.with_file_name("saves")), "GameData.bin".into())),
+        // The language chosen on the Game page, if this version has it: the game reads it once, as
+        // it starts.
+        language: Some(region.language(settings.play.language).console_code),
         // So is the console's sound setting, from the Audio page's speakers.
         surround: match settings.audio.speakers {
             sb4_settings::Speakers::Stereo => sb4_hw::Surround::Off,
@@ -1567,6 +1622,15 @@ fn main() -> ExitCode {
     match &hd_pack {
         Some((dir, keys)) => {
             eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display());
+            // One pack serves every version (a texture is found by what is in it), but the copies
+            // of a version's own textures are made from that version's files.
+            if let Some(manifest) = sb4_hd::read_manifest(dir).filter(|m| !m.is_made_for(region.game_id())) {
+                eprintln!(
+                    "HD texture pack: made for {} only: this version's own textures ({}: its own title pictures and signs, for one) keep the game's own until the launcher's HD texture pack row adds them (it makes them from these game files)",
+                    manifest.made_for().iter().map(|id| sb4_settings::Region::from_game_id(id).map_or(id.as_str(), |r| r.name())).collect::<Vec<_>>().join(", "),
+                    region.name()
+                );
+            }
             // The copies for painted mip levels (unless SB4_PAINTED_HD=0): said once when the
             // game and the pack are not of one mind about them.
             match (sb4_hd::painted_switch(), sb4_hd::has_painted_copies(dir)) {
@@ -1600,7 +1664,7 @@ fn main() -> ExitCode {
                 None
             }
             Some(folder) => {
-                let pack = sb4_hd::community::Pack::scan(folder);
+                let pack = sb4_hd::community::Pack::scan_for(folder, Some(region.game_id()));
                 let twice = if pack.duplicates > 0 { format!(" ({} more files have a name another file has, and are left out)", pack.duplicates) } else { String::new() };
                 eprintln!("Texture pack: {} textures in {}{twice}", pack.len(), folder.display());
                 texture_pack_files = Some(pack.len());
@@ -1613,8 +1677,8 @@ fn main() -> ExitCode {
     let texture_dump = if options.headless || !settings.graphics.dump_textures {
         None
     } else {
-        let folder = sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path));
-        match sb4_hd::dump::Dumper::start(&folder) {
+        let folder = sb4_settings::Settings::texture_dump_dir_for(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path), region.game_id());
+        match sb4_hd::dump::Dumper::start_in_version_folder(&folder) {
             Ok(dump) => {
                 eprintln!("Dumping textures to {} ({} files there already)", folder.display(), dump.known());
                 Some(dump)
@@ -1629,6 +1693,9 @@ fn main() -> ExitCode {
     sb4_hw::diag::milestone("texture packs read");
     // What starting the game takes, once the window's shape is known (see `Start`).
     let hud_at_edges = settings.display.hud == sb4_settings::HudPlacement::Edges;
+    if options.replay.is_none() && !options.headless {
+        presence::start(disc.join("files"), region.language(settings.play.language), settings.play.discord_status);
+    }
     let start = Arc::new(Start {
         mem,
         entry: dol.entry,
@@ -1660,7 +1727,7 @@ fn main() -> ExitCode {
     } else {
         widescreen::set_path_tracing(settings.graphics.path_tracing);
         let render_options = sb4_render::Options {
-            title: "Starship".into(),
+            title: "Faceship".into(),
             settings: sb4_render::Settings {
                 aspect: fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT),
                 scale: options.scale.unwrap_or(settings.graphics.internal().0),
@@ -1714,7 +1781,7 @@ fn main() -> ExitCode {
             menu_host: Some(sb4_render::MenuHostRef(Arc::new(MenuHost {
                 sound,
                 from_launcher: options.from_launcher,
-                dump_folder: sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
+                dump_folder: sb4_settings::Settings::texture_dump_dir_for(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path), region.game_id()),
                 hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
             }))),
             hdr_calibration: options.hdr_calibration,
@@ -1774,6 +1841,12 @@ mod tests {
             pending: AtomicUsize::new(0),
             holding: AtomicBool::new(false),
         })
+    }
+
+    #[test]
+    fn a_crash_report_names_the_game_it_was_built_from() {
+        let text = version();
+        assert!(text.starts_with(env!("CARGO_PKG_VERSION")) && text.contains(sb4_code::GAME_ID), "{text}");
     }
 
     #[test]

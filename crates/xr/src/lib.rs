@@ -4,6 +4,7 @@
 //!
 //! The runtime decides the pace in VR: [`Session::wait`] returns when it is time to draw the
 //! next frame, and says when that frame will be seen.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 mod controls;
 mod loader;

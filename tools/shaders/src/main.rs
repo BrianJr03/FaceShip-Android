@@ -11,6 +11,7 @@
 //!
 //! A shader's own directive, a comment line too: `//#fuse` lets the driver fuse float
 //! multiplications and additions (see `specialisation_constants`).
+#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,9 @@ pub fn shaders() -> Vec<Shader> {
         .map(|name| Shader { sources: vec![dir.join(format!("{name}.wgsl"))], defines: &[], spv: dir.join(format!("{name}.spv")) })
         .collect();
     list.push(Shader { sources: vec![dir.join("uber.wgsl"), dir.join("pathtrace.wgsl")], defines: &["PATHTRACE"], spv: dir.join("pathtrace.spv") });
+    // The FSR upscaler writes its picture in the format of the one it is given (8 bits, or 16-bit floats).
+    list.push(Shader { sources: vec![dir.join("fsr.wgsl")], defines: &[], spv: dir.join("fsr.spv") });
+    list.push(Shader { sources: vec![dir.join("fsr.wgsl")], defines: &["OUT16"], spv: dir.join("fsr16.spv") });
     list
 }
 

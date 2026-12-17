@@ -1,7 +1,8 @@
-# FaceShip
+# Faceship
 
-A static recompilation, in Rust, of the USA release of a Wii game (game ID `SB4E01`), with a
-Vulkan renderer and its own launcher. Every PowerPC function in the game's executable is
+A static recompilation, in Rust, of a Wii game, Super Mario Galaxy 2, from your own copy of its
+disc: the North American, European, Japanese or Asian version (see
+[The game's versions](#the-games-versions)), with a Vulkan renderer and its own launcher. Every PowerPC function in the game's executable is
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
@@ -13,7 +14,8 @@ PC with a GPU or on a Mac.
 
 - **The whole game.** Every one of the 250 missions and the eight world maps has been visited on
   Windows, with the game's music and sound (the Wii Remote speaker's sounds come from the PC's
-  speakers), its three languages (English, French, Spanish) and its saves.
+  speakers), its languages (the North American disc's English, French and Spanish; see
+  [The game's versions](#the-games-versions) for the others) and its saves.
 - **Any screen.** Any aspect ratio (16:9, 21:9, 32:9 or custom) with the 3D view widened, not
   stretched, and the menus covering the whole width. Windowed, borderless or exclusive
   fullscreen, on any screen.
@@ -21,7 +23,8 @@ PC with a GPU or on a Mac.
   uncapped or up to a cap, so the picture moves at your screen's rate.
 - **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
-  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS. NVIDIA
+  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
+  and macOS the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
   Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
@@ -36,7 +39,9 @@ PC with a GPU or on a Mac.
   can be rebound, with button prompts for the pad in use. A second player can join on a second
   pad, the mouse or a VR headset's controllers (Co-Star Mode).
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
-  saves kept with backups, and crash reports that are kept.
+  saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
+  stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
+  the button prompts follow the game's language, in all seven of them.
 - **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
 - **The launcher.** Dressed in the game's own graphics, music and sounds (read from your files
   at run time), with every setting, the controls, the game files, the saves and updates.
@@ -51,7 +56,8 @@ has no use for.
 | Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
-| DLSS, FSR 3, XeSS, frame generation | yes | no | no |
+| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes (not yet run on a Mac) |
+| DLSS, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
 | HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
@@ -66,7 +72,8 @@ This repository and its releases hold no game code, data, assets or console keys
 program is made on your PC from your own copy of the game, so it is never in a release. The
 launcher's look and sound also come from your game files, read at run time.
 
-You need your own copy of the game, extracted to a folder: `extracted/` in the checkout. Either
+You need your own copy of the game, of any of its versions, extracted to a folder: `extracted/` in
+the checkout (a second version goes in `extracted-<game ID>/`, such as `extracted-SB4P01/`). Either
 let the tools do it:
 
 ```
@@ -84,14 +91,51 @@ The recompiler reads the extracted folder and generates the game's code into `ga
 folder, the extracted files, saves (`game/nand`), the HD pack and build output are all
 git-ignored and stay on your machine.
 
+## The game's versions
+
+Four versions of the disc can be used. A disc image or an extracted folder of any of them is
+found and named by the setup program, and the launcher.
+
+| Version | Game ID | Languages |
+|---|---|---|
+| North America | `SB4E01` | English, French, Spanish |
+| Europe | `SB4P01` | English, French, German, Italian, Spanish |
+| Japan | `SB4J01` | Japanese |
+| Asia (Taiwan and Hong Kong) | `SB4W01` | Traditional Chinese |
+
+Korea's (`SB4K01`) is not supported yet: setup says so. Another game is refused, and a `.7z`
+archive is not read (unpack it first, then give setup the disc image or folder that comes out).
+
+- **The same in all four:** the levels, the art and the music, the controls, the graphics, the HD
+  texture pack (one pack serves all four) and the saves: a save made in one version also loads in
+  the others, though each version keeps its own.
+- **What differs:** the game's own text and fonts, and so its languages (the table above; Japan's
+  and Asia's have one, so the language setting cannot be changed there), about a hundred
+  textures that have words in them (Europe's 165, Japan's 114, Asia's 103), and the game's
+  program, which is built from your disc and is for one version at a time. The launcher's own
+  words are in English, French and Spanish, and in English for the other languages. The button
+  prompts and the Discord status are in the game's language, in all seven: English, French,
+  German, Italian, Spanish, Japanese and Chinese.
+- **Changing version:** run the setup program again with the other disc image or folder (it
+  asks which one when it finds several). The copy is changed to that version: the first
+  version's game files stay in `extracted/`, the next one's go in `extracted-<game ID>/`, no
+  save is touched, and the game's program is built again for the new version, some minutes the
+  first time for each. In the launcher, choose the other version's folder on the Game Files
+  screen: Play then offers to put the right program in place, in a second where it was built
+  before. In a checkout, `sb4 build <folder> --game-only` makes the game's program for that
+  folder's version and nothing else.
+
 ## Installing
 
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `FaceShip-Setup-v1.0.0-windows-x64.exe`
-- Linux, x86-64 (experimental): `FaceShip-Setup-v1.0.0-linux-x86_64`
-- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.0.0-macos-arm64`
+- Windows 10 and 11: `Faceship-Setup-v<version>-windows-x64.exe`
+- Linux, x86-64 (experimental): `Faceship-Setup-v<version>-linux-x86_64`
+- macOS, Apple Silicon (experimental): `Faceship-Setup-v<version>-macos-arm64`
+
+(The files of 1.0.0 are named `FaceShip-Setup-v1.0.0-...`, with a capital S: the commands
+below take either with `*Setup*`.)
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -99,37 +143,50 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x FaceShip-Setup-v1.0.0-linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x *Setup*linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
+  On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop). Playing in
+  Game Mode has not been tried.
 - **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
-  `xattr -d com.apple.quarantine FaceShip-Setup-v1.0.0-macos-arm64`, then
-  `chmod +x FaceShip-Setup-v1.0.0-macos-arm64` and `./FaceShip-Setup-v1.0.0-macos-arm64`.
+  `xattr -d com.apple.quarantine *Setup*macos-arm64`, then
+  `chmod +x *Setup*macos-arm64` and `./*Setup*macos-arm64`.
 
-A small window opens, with everything on one page: your game (found by itself, or chosen with
-a button or dropped on the window), the Wii's common key if your image is encrypted, where
-FaceShip goes (a `FaceShip` folder in your home folder, unless you choose another), the optional
+A small window opens, with everything on one page: your game (found by itself and named, with a
+list to choose from where several versions are found; or chosen with a button or dropped on the
+window), the Wii's common key if your image is encrypted, where
+Faceship goes (a `Faceship` folder in your home folder, unless you choose another), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
 showing how far it has got:
 
 1. It installs what building needs where it is missing: Rust (from rust-lang.org, checked
    against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
-   (through winget, about 5 GB); on Linux, the system's packages (the desktop asks for your
-   password); on macOS, Homebrew's packages.
-2. It unpacks FaceShip's source, which it carries, into its folder.
-3. It extracts your game into `extracted/` there.
+   (through winget, about 5 GB); on Linux, a C toolchain of its own (Zig, from ziglang.org,
+   about 54 MB) and SDL 3 (Debian's build of it) where the system has none, downloaded into
+   Faceship's folder with no password; on macOS, Apple's command line tools (it starts their
+   installer and waits for it), and MoltenVK and SDL 3 from their makers' releases. What it
+   will install is said in the window before Install is pressed, with the sizes.
+2. It unpacks Faceship's source, which it carries, into its folder.
+3. It extracts your game into `extracted/` there (or `extracted-<game ID>/` where another
+   version is in `extracted/` already).
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
 5. It adds the shortcuts. Then Play starts the launcher.
 
-What it printed is kept in `setup-log.txt` in FaceShip's folder.
+What it printed is kept in `setup-log.txt` in Faceship's folder.
 
 What each system needs first:
 
 - **Windows:** nothing; the setup program installs the rest.
-- **Linux:** SDL 3.2 or newer, which Ubuntu 24.04 and older have no package of (see
-  [Building on Linux](#building-on-linux)); without it the game builds but cannot start.
-- **macOS:** [Homebrew](https://brew.sh). Where Apple's command line tools are missing, the setup
-  program starts their install, which macOS does in a window of its own; then run it again.
+- **Linux:** the Vulkan loader (`libvulkan.so.1`), which comes with the graphics driver (a Steam
+  Deck has it). Nothing else: no compiler, no `pkg-config`, no development packages, no
+  password. Where there is no working C compiler (SteamOS has none), setup downloads its own;
+  where there is no SDL 3 (Ubuntu 24.04 and older), it downloads that too.
+- **macOS:** nothing. Setup starts Apple's command line tools' installer where they are
+  missing, which macOS shows in a window of its own (press Install, agree, wait), and goes on
+  by itself when it is done. Homebrew's packages are used where they are installed.
+
+If a Windows setup program is started on Linux through Wine or Proton, it says so at once and
+tells where the Linux one is: use the Linux one.
 
 The first time takes about 15 minutes on a recent PC: more when Rust or the build tools are
 installed first, and about 50 minutes more on a fast GPU for the HD texture pack. Your game is
@@ -138,10 +195,11 @@ If your image is encrypted and you have no key file, make an RVZ image of it wit
 click the game, Convert File), which needs none.
 
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
-files, your choices and the HD pack. To add or leave out an optional part, run it again and
+files, your choices and the HD pack. (Version 1.0.0 was called
+Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`FaceShip-Setup-v1.0.0-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`Faceship-Setup-v<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -155,7 +213,7 @@ they fetch the new source and build it from your game files (see [Updates](#upda
 ## Building
 
 Windows (or macOS: see [macOS](#macos); or x86-64 Linux: see
-[Building on Linux](#building-on-linux)), a Vulkan 1.3 GPU and a recent stable Rust
+[Building on Linux](#building-on-linux)), a Vulkan 1.3 GPU and a stable Rust of 1.99.1 or newer
 ([rustup](https://rustup.rs); on Windows with the Visual Studio Build Tools' C++ workload, which
 rustup offers to install).
 
@@ -178,7 +236,10 @@ once what each is for, how long or how big, and its default (DLSS only where the
 card); a build with no terminal asks nothing and takes the defaults. The choice is kept in
 `hd/choices.txt` for the next build and for the launcher's updates, whose Updates screen has the
 HD texture pack and NVIDIA DLSS as rows. Turning a part off never removes what is built or
-fetched: a finished pack stays in use, and turning it on again goes on where it stopped.
+fetched: a finished pack stays in use, and turning it on again goes on where it stopped. The
+launcher also installs, rebuilds and uninstalls the pack itself (Graphics settings, HD textures; Updates, HD Pack):
+it says what is there, what making it takes and the models it downloads, asks first, builds
+in the background with a bar, and an uninstall frees the room and keeps updates from making it again.
 `sb4 build --dry-run` says what would be built.
 
 **Upscaler kits.** Each is its maker's own program, fetched from the maker's release page into
@@ -204,7 +265,7 @@ download fails, the build still finishes and those pads are read without these f
 
 **HD texture pack** (optional, as above). Every texture stored in your game files (models, menus, HUD, fonts, effects)
 upscaled 4x per side on your GPU by neural networks, with the game's own mipmaps rebuilt to
-match, and compressed as BC7 into `hd/pack` (about 1.2 GB). The console's dither is taken out
+match, and compressed as BC7 into `hd/pack` (about 1.3 GB). The console's dither is taken out
 of each texture first, so the networks do not redraw it as hatching; a copy takes strong lines
 from one faithful network and finer detail only where every network draws it, so what one of
 them invents (cells on stone, strokes on bark) does not get in; it may sharpen only where the
@@ -252,19 +313,23 @@ The macOS port is new. It was built and run on an Apple Silicon Mac with a stand
 game's generated code, but the full game has not been run on one yet, so expect rough edges:
 the app, HDR, Low latency, fullscreen modes and the GPU load below were tried with small test
 programs and tests, not yet with the full game.
-It needs an Apple Silicon Mac, a recent stable Rust and [Homebrew](https://brew.sh)'s Vulkan
-loader and MoltenVK (which draws Vulkan through Metal). SDL 3 is optional, for gamepad motion,
-touchpad and vibration. The setup program installs these; by hand:
+It needs an Apple Silicon Mac, a recent stable Rust and Apple's command line tools. Homebrew is not
+needed: setup starts the tools' installer where they are missing (macOS shows it in a window of
+its own; setup waits for it and goes on by itself), and gets MoltenVK (which draws Vulkan through
+Metal) from Khronos' release on GitHub and SDL 3 from SDL's own `.dmg`, checked against the
+SHA-256 GitHub lists for each, into `sdl/`. Homebrew's own are used where they are installed. The
+game loads MoltenVK itself where there is no Vulkan loader, so no loader is needed. SDL 3 is
+optional, for gamepad motion, touchpad and vibration. By hand, with Homebrew:
 
 ```
-brew install vulkan-loader molten-vk sdl3
+brew install molten-vk sdl3
 cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
-`sb4 build` on a Mac ends by making `target/release/FaceShip.app`: one app with the launcher and
-the game, which plays on a Mac without Homebrew, because the Vulkan loader, MoltenVK and SDL are
-copied into it. Start it by double-clicking it, or with `open target/release/FaceShip.app`.
+`sb4 build` on a Mac ends by making `target/release/Faceship.app`: one app with the launcher and
+the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and the Vulkan loader, where Homebrew has it) are
+copied into it. Start it by double-clicking it, or with `open target/release/Faceship.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
 game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
 right-click, Open. It asks for the macOS the copied libraries were built for (Homebrew's, on the
@@ -279,7 +344,7 @@ programs also run on their own as before: `target/release/sb4-launcher` and
 
 `sb4 build` leaves out what is for Windows: the upscaler kits, which are Windows libraries (it
 does not ask about them), and the programs' `.ico` icons. For gamepads it copies Homebrew's
-`libSDL3.dylib` beside the game; without SDL installed it says `brew install sdl3` and goes on,
+`libSDL3.dylib` beside the game (or SDL's own release, which setup downloads); without SDL it goes on,
 and the pads are read without motion, touchpad and vibration. `sb4 sdl` does that step alone.
 `SB4_SDL3_PATH` names another SDL 3 library, and `SB4_VULKAN_LIB` another Vulkan loader. The HD
 texture pack is made on the Mac's GPU through Metal, with the same models and the same checks.
@@ -312,46 +377,59 @@ The performance overlay's GPU load on a Mac is the whole graphics card's, marked
 (macOS keeps no figure for one program), so other apps using it raise it too. Where macOS gives
 none, the overlay estimates the game's own, marked "GPU", as before.
 
-Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS, FSR and XeSS and their frame
-generation (Windows libraries), and VR. In the game, Cmd+, opens the settings menu as F2 does,
+Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS and XeSS and the frame
+generation (Windows libraries), and VR. The FSR upscaler is the game's own passes. In the game, Cmd+, opens the settings menu as F2 does,
 and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
 `~/Library/Application Support/sb4-recomp`.
 
 ## Building on Linux
 
+To try the Linux setup on your own PC or a Steam Deck and report back, see [tools/linux-test](tools/linux-test/README.md).
+
 x86-64 Linux, on Wayland or X11, with a Vulkan 1.3 driver (Mesa's RADV or ANV, or NVIDIA's
-own) and a recent stable Rust. Besides those, the build needs a C toolchain, pkg-config and
-libudev's development files (the launcher reads gamepads through it). The game and the launcher
-need the Vulkan loader and SDL 3.2 or newer. SDL gives the game its window, sound and gamepads,
-and the launcher its sound and the list of screens. Both programs load SDL as they start, so no
-ALSA or PipeWire headers are needed: SDL plays through whatever the system uses.
+own) and a stable Rust of 1.99.1 or newer (`sh sb4.sh` offers to install or update it). Building needs nothing from the system's packages: not `pkg-config`,
+not libudev's development files (the launcher reads gamepads through SDL, as the game does), and
+not a C compiler that works, which a Steam Deck lacks. Some crates the build uses compile C
+(bzip2, lzma and the TLS library), so `sh sb4.sh` and the setup program test the system's `cc` by
+compiling and linking a small program, and where it cannot, download Zig (ziglang.org, 0.15.2,
+checked against its SHA-256) into `toolchain/` and point cargo at it, through `.cargo/config.toml`
+(a block between two marked lines, which you may delete to build with the system's compiler
+again). That needs no password and touches nothing of the system. The folder must allow programs
+to run from it (an SD card mounted `noexec` does not). The game and the launcher need the Vulkan
+loader and SDL 3.2 or newer at run time. SDL gives the game its window, sound and gamepads, and
+the launcher its sound, its gamepads and the list of screens. Both programs load SDL as they
+start, so no ALSA or PipeWire headers are needed: SDL plays through whatever the system uses.
 
 ```
-sudo apt install build-essential pkg-config libudev-dev libvulkan1 mesa-vulkan-drivers libsdl3-0   # Debian 13, Ubuntu 25.04 and newer
-sudo dnf install gcc pkgconf-pkg-config systemd-devel vulkan-loader mesa-vulkan-drivers SDL3       # Fedora 42 and newer
-sudo pacman -S --needed base-devel systemd-libs vulkan-icd-loader sdl3                            # Arch, with vulkan-radeon, vulkan-intel or nvidia-utils
+sudo apt install libvulkan1 mesa-vulkan-drivers libsdl3-0    # Debian 13, Ubuntu 25.04 and newer
+sudo dnf install vulkan-loader mesa-vulkan-drivers SDL3      # Fedora 42 and newer
+sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan-radeon, vulkan-intel or nvidia-utils
 ```
 
-Ubuntu 24.04 and older have no SDL 3 package. Build SDL 3.2 or newer from
-[its source](https://github.com/libsdl-org/SDL/releases) and either install it, or put its
-`libSDL3.so.0` beside the game (`game/target/release`), where the game looks first.
+None of that is needed for the build, only to run, and the SDL package not at all: where the
+system has no SDL 3 (Ubuntu 24.04 and older), the build puts Debian 13's `libSDL3.so.0` (SDL
+3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
+first. On SteamOS nothing is installed into the system at all: its files are read-only and an
+update would wipe them.
 
 ```
 sh sb4.sh build                                   # builds the tools, then everything, from extracted/
 ```
 
-`sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
+`sb4.sh` builds `sb4` (fetching the C toolchain first where the system has no working compiler) and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
 the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
-frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
+frame generation are Windows programs; the FSR upscaler is the game's own) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
-is in the desktop's app menu as FaceShip Launcher, and the game's window has its name and icon.
+is in the desktop's app menu as Faceship Launcher, and the game's window has its name and icon.
 `--no-desktop` leaves them out. The build also says where the game's SDL 3 is, or that none was
 found. The programs are `target/release/sb4-launcher` and `game/target/release/sb4-game`.
 
 What is different from Windows:
 
-- **Graphics.** The upscaler and frame generation rows are not shown. Path tracing uses the
+- **Graphics.** The AMD FSR 3.1 upscaler is there: the game runs its own passes of it (AMD's
+  source, MIT licence), with nothing to download. The XeSS and DLSS rows and frame generation are
+  not shown (their kits are Windows programs). Path tracing uses the
   port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
   gamescope. Elsewhere the picture is SDR. Linux does not say whether a screen can show HDR, so
@@ -368,7 +446,7 @@ What is different from Windows:
 ## Playing
 
 Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
-`sb4 build` on Linux also puts in the desktop's app menu as FaceShip Launcher), pick your game
+`sb4 build` on Linux also puts in the desktop's app menu as Faceship Launcher), pick your game
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
 launcher stays open while you play. The game can also be started on its own: from `game/`, run
 `target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
@@ -380,8 +458,13 @@ game's own options, and Quit Game. Settings are kept in one file the launcher an
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures
 come before the HD pack's copies; a texture it has no picture for, or whose file cannot be read,
-keeps the HD pack's copy (or the game's own). To make one, turn on Dump textures there (the game then writes
-each texture it shows to `texture-dump` beside the settings file), or write them all at once with
+keeps the HD pack's copy (or the game's own). A pack laid out as Dolphin has it, a folder for
+each game ID (`SB4E01`, `SB4P01`, `SB4J01`, `SB4W01`, or `SB4` for any version), is read whole,
+as a texture is the same picture in every version: where two folders have a picture for the
+same texture, the one of the version you play comes first, then `SB4`. To make one, turn on
+Dump textures there (the game then writes each texture it shows to `texture-dump` beside the
+settings file, in a folder named for the version, `SB4E01` for instance; a texture another
+version dumped already is not dumped again), or write them all at once with
 `sb4-hd-pack export <game-folder> <out-folder>`; [PLAN.md](PLAN.md), "Texture packs and texture
 dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the
 repository.
@@ -396,32 +479,67 @@ with `sb4 build` from your own game files, keeping your choices of the optional 
 launcher holds no password or token: it goes through the git program, signed in as you are.
 See [launcher/README.md](launcher/README.md), "Updates".
 
+## Is it safe?
+
+Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audit of 16 December
+2026", has the numbers.
+
+- **Which Rust.** The stable one from [rust-lang.org](https://www.rust-lang.org), never nightly: the
+  code uses no unstable feature. Rust 1.99.1 is the oldest asked for, because 1.96.1, 1.97.1,
+  1.98.1 and 1.99.1 are point releases that fixed bugs in the compiler (code it compiled wrongly),
+  and the newer the stable release, the fewer such bugs are left in it. Setup, `sb4 build` and
+  `sh sb4.sh` update an older Rust that came with rustup (`rustup update stable`) and say what to
+  do for any other. The newest stable one is fine, and is what rustup gives.
+- **What "unsafe" means.** Rust checks memory use for you, except in blocks marked `unsafe`, where
+  the programmer promises it by hand. It is not a label for dangerous software, and not another
+  version of Rust: it is part of the stable language, and every program that talks to a graphics
+  card, a window system or a C library (Vulkan, SDL, Windows) has such blocks, as the libraries it
+  uses do. This project has 871 by hand, and about a quarter say in a comment why they are sound.
+  They are in the graphics, window, audio, gamepad and system-call code and in the memory the
+  recompiled game runs in, and the code that translates the game has about 50,000 more
+  (calls between its parts, written by `sb4 recompile`). The crates that read your game's disc
+  image and files, the settings, the texture packs and the downloads have none, and the compiler is
+  told to refuse any (`#![forbid(unsafe_code)]`); the readers are also tried with damaged and
+  hostile files in the tests.
+- **What it downloads, and from where.** All over https, from the maker's own page, and each file
+  is compared with a fixed SHA-256 (a git object id for AMD's files) before it is used; one that
+  does not match is deleted. Rust's installer (static.rust-lang.org, checked against the checksum
+  rust-lang.org gives); the upscaler kits you choose, from AMD, Intel and NVIDIA's GitHub pages;
+  SDL 3 (libsdl-org's GitHub on Windows and macOS, Debian's package archive on Linux); MoltenVK
+  (Khronos' GitHub, macOS); Zig, a C compiler, on a Linux that has none (ziglang.org); the
+  upscaling models for the HD pack, from their authors' GitHub pages; the Rust libraries
+  (crates.io, locked to exact versions by `Cargo.lock`). The launcher's updates go through your own
+  `git` to GitHub. On Linux and macOS setup asks before installing system packages (your system's
+  package manager, Homebrew); on Windows, before installing Microsoft's build tools (winget).
+- **What it sends.** Nothing but those requests, which carry no account, name or identifier of
+  yours. The game and the launcher have no network code of their own (the only HTTP client is the
+  one in setup and the build tools that fetches the files above). The Discord status is on until
+  you switch "Discord status" off on the Game page. While it is on and the Discord app is open on
+  the same computer, the game tells that app (over a local pipe or socket, not the internet) the
+  level you are in, your stars and your lives, when you began playing, the game's name and the
+  game's process number; Discord then shows it on your profile. Off, the game does not even connect
+  to Discord.
+- **How to check.** `rustc --version`; `git grep -n "https://"` lists every address in the source;
+  `cargo tree --locked` lists every library; `git grep -nw unsafe -- crates launcher tools` lists
+  every `unsafe`; the pinned checksums are in `crates/kits/src/lib.rs`, `tools/hd-pack/src/models.rs`
+  and `tools/sb4/src/sdl.rs`.
+
 ## Status
 
-1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
-been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
-measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
-built and run under WSL), but it has not yet been run with a window, a GPU and sound. The macOS
-port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
-yet run on a Mac. Expect rough edges on both. The Windows setup program was run from a disc's
-files to a built launcher; the Linux one was run under WSL up to the build; the macOS one is
-built by GitHub Actions and has not yet been run.
-Known gaps:
+1.0.0 is the first release. On Windows the whole game plays and each option above was tried in
+the game; Linux and macOS are as the table under Platforms says, so expect rough edges there. The
+macOS setup program is built by GitHub Actions and has not been run. Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux, the window, drawing, sound and pads have not yet been seen on a PC with a GPU; the
-  HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
-  tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
-- On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
-  HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
-  Mac.
+- On Linux the HD texture pack builder has not been tried (build with `sb4 build --no-hd`), and
+  HDR needs KDE Plasma 6 on Wayland or gamescope.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 
 ## License
 
-FaceShip's own code is free software under the GNU General Public License, version 3 or (at your
+Faceship's own code is free software under the GNU General Public License, version 3 or (at your
 option) any later version; see [LICENSE](LICENSE). It covers this project's code only. The game,
 its code and its assets belong to their owners and are not part of this repository or its
 releases.

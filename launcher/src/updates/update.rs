@@ -3,7 +3,7 @@
 //! disc, so it can never be downloaded: it is made here). Each step stops safely at the first
 //! failure and goes back to what was there before.
 
-use super::git::{self, Found, Git, UpdateError, find_program};
+use super::git::{self, Found, Git, UpdateError};
 use super::logic::{self, Aside, BuildLine, Follow, Progress};
 use sb4_hd::choices::{Choices, Part, Wanted};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ impl Files {
 }
 
 /// How long a lock goes without a sign of life before the update holding it counts as gone.
-const LOCK_STALE: Duration = Duration::from_secs(45);
+pub(super) const LOCK_STALE: Duration = Duration::from_secs(45);
 /// How often a running update shows it is alive, however long one of its steps takes.
 const BEAT: Duration = Duration::from_secs(5);
 
@@ -187,14 +187,14 @@ pub fn interrupted(files: &Files) -> Option<Saved> {
 }
 
 /// A text file the build's output is written to, a line at a time.
-struct Log(Option<std::fs::File>);
+pub(super) struct Log(Option<std::fs::File>);
 
 impl Log {
-    fn open(path: &Path) -> Log {
+    pub(super) fn open(path: &Path) -> Log {
         Log(std::fs::File::create(path).ok())
     }
 
-    fn line(&mut self, text: &str) {
+    pub(super) fn line(&mut self, text: &str) {
         if let Some(file) = &mut self.0 {
             let _ = writeln!(file, "{text}");
         }
@@ -329,6 +329,24 @@ fn long_checkout(dir: &Path) -> bool {
     cfg!(windows) && dir.as_os_str().len() > 110
 }
 
+/// What a program that builds with `cargo` (found as [`git::find_cargo`] says) is started with:
+/// no colours or progress bars in what it prints, its folder first on the `PATH` (the project's
+/// own build command starts Cargo by its name, and it may have been found off the `PATH`), and
+/// a short folder for Cargo's files where the checkout's own is deep.
+pub fn cargo_env(cargo: &Path, checkout: &Path) -> Vec<(String, String)> {
+    let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
+    if let Some(dir) = cargo.parent() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(with) = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path))) {
+            env.push(("PATH".into(), with.to_string_lossy().into_owned()));
+        }
+    }
+    if long_checkout(checkout) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+        env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
+    }
+    env
+}
+
 /// Everything an update needs to know.
 #[derive(Clone)]
 pub struct Plan {
@@ -359,24 +377,14 @@ impl Plan {
     /// the choices not made left to their defaults.
     pub fn for_checkout(checkout: &Path, follow: Follow, settings: &Path, extracted: &Path, choices: &Choices, wanted: &Wanted) -> Result<Plan, UpdateError> {
         let no_hd = !wanted.hd;
-        let cargo = find_program("cargo", &git::cargo_places()).ok_or(UpdateError::CargoMissing)?;
+        let cargo = git::find_cargo().ok_or(UpdateError::CargoMissing)?;
         let release = checkout.join("target").join("release");
-        let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
-        // The project's own build command starts cargo by its name, and it may have been found off
-        // the PATH.
-        if let Some(dir) = cargo.parent() {
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            if let Ok(with) = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path))) {
-                env.push(("PATH".into(), with.to_string_lossy().into_owned()));
-            }
-        }
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut env = cargo_env(&cargo, checkout);
         // From inside the app the update must make the app again, or it restarts from the old one.
         #[cfg(target_os = "macos")]
         if std::env::current_exe().is_ok_and(|exe| sb4_settings::app_bundle(&exe).is_some()) {
             env.push(("SB4_APP_REQUIRED".to_string(), "1".to_string()));
-        }
-        if long_checkout(checkout) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
-            env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
         }
         let tool = BuildCommand {
             program: cargo,
@@ -465,7 +473,7 @@ fn only_names_the_step(line: &str) -> bool {
 
 /// Runs one program of the build, feeding what it prints to the progress and calling `meanwhile`
 /// about twice a second. Returns its exit code and the last line that said what went wrong.
-fn run_command(
+pub(super) fn run_command(
     command: &BuildCommand,
     job: Option<&Job>,
     log: &mut Log,
@@ -575,7 +583,7 @@ fn run_command(
 }
 
 /// Cuts a line of the build's complaint to something that fits a screen.
-fn short_line(text: &str) -> String {
+pub(super) fn short_line(text: &str) -> String {
     let text = text.trim();
     let text = text.strip_prefix("error: ").unwrap_or(text);
     if text.chars().count() > 150 {

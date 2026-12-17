@@ -60,13 +60,12 @@ pub fn frame_generation_offered(kits: Option<&Path>) -> Vec<sb4_settings::FrameG
     offered
 }
 
-/// The upscalers on offer with the kits in `kits`: those fetched. Off always.
+/// The upscalers on offer with the kits in `kits`: Off and FSR always (FSR is the renderer's
+/// own passes where AMD's program is not there, see `crate::fsr3`), and XeSS and DLSS where
+/// their kits were fetched.
 pub fn offered(kits: Option<&Path>) -> Vec<Upscaler> {
-    let mut offered = vec![Upscaler::Off];
+    let mut offered = vec![Upscaler::Off, Upscaler::Fsr];
     if let Some(kits) = kits {
-        if fsr_program(kits).is_some() {
-            offered.push(Upscaler::Fsr);
-        }
         if xess_program(kits).is_some() {
             offered.push(Upscaler::Xess);
         }
@@ -152,8 +151,8 @@ pub(crate) fn wide_text(text: *const u16) -> String {
 mod tests {
     use super::*;
 
-    /// (macOS and Linux: the kits are Windows programs, so none is offered there, even one that
-    /// is there whole; see `kit_program`.)
+    /// (macOS and Linux: the kits are Windows programs, so none is loaded there, even one that
+    /// is there whole; see `kit_program`. FSR is offered all the same, as the renderer's own.)
     #[test]
     #[cfg(not(windows))]
     fn no_kit_is_offered_off_windows() {
@@ -163,7 +162,7 @@ mod tests {
         std::fs::write(kits.join("fsr").join(ffx::LOADER), b"").unwrap();
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
-        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
+        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr]);
         assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
         let _ = std::fs::remove_dir_all(&kits);
     }
@@ -173,14 +172,15 @@ mod tests {
     fn a_kit_is_offered_only_when_fetched_whole() {
         let kits = std::env::temp_dir().join(format!("sb4-render-kits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&kits);
-        assert_eq!(offered(None), vec![sb4_settings::Upscaler::Off]);
-        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
+        // (FSR is the renderer's own where the kit is not there.)
+        assert_eq!(offered(None), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr]);
+        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr]);
         std::fs::create_dir_all(kits.join("fsr")).unwrap();
         std::fs::write(kits.join("fsr").join(ffx::LOADER), b"").unwrap();
-        // Not finished: no stamp.
-        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
+        // Not finished: no stamp, so AMD's program is not used.
+        assert!(fsr_program(&kits).is_none());
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
-        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr]);
+        assert!(fsr_program(&kits).is_some());
         // FSR's frame generation only with its own program beside the loader.
         assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
         std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();

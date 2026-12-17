@@ -1,4 +1,5 @@
 //! `sb4-hd-pack`: builds the HD texture pack from the game's own textures.
+#![forbid(unsafe_code)]
 
 mod audit;
 mod clean;
@@ -28,7 +29,7 @@ sb4-hd-pack — HD texture pack builder
 USAGE:
   sb4-hd-pack build <game-folder> [--pack <dir>] [--models <dir>] [--model <name>] [--drawn-model <name>]
                     [--alpha-model <name>] [--agreeing-model <name>] [--limit <n>] [--only <text,...>]
-                    [--full-precision]
+                    [--full-precision] [--again]
                          Build the HD texture pack (default folders: hd/pack and hd/models).
                          --drawn-model is the faithful model that draws strong lines; finer
                          detail is kept where it, --model (made for material surfaces) and
@@ -39,8 +40,15 @@ USAGE:
                          The models run in half precision on a graphics card that can, as long
                          as they draw what they do in full precision on a test picture;
                          --full-precision runs them in full precision all the same (slower).
+                         --again makes the whole pack anew beside a finished one, which stays
+                         in use until the new one is whole (one begun that way is gone on with)
                          --limit and --only (file or texture names containing any of the texts)
                          build part of the pack, for trying things out
+                         The pack is one for every version of the game: a build from another
+                         version's files adds that version's own textures to what is there, and
+                         the manifest says which versions it was made for
+                         --watch-stdin ends the build when its standard input is closed (the
+                         launcher that started it has ended)
   sb4-hd-pack audit <game-folder> [--pack <dir>] [--worst <n>] [--min-detail <0-255>] [--sheets <out-folder>] [--by-excess] [--spread] [--only <text,...>]
                          Compare each HD copy, at the original's size, with the original, and list
                          the textures whose fine detail (grain, dither) it kept least, or with
@@ -68,6 +76,11 @@ USAGE:
                          or whose colour copy changed; does nothing when up to date. --sheets
                          writes each texture's colour and maps side by side as PNG instead,
                          to look at
+  sb4-hd-pack missing <game-folder> [--pack <dir>]
+                         Say how many of the textures in the game's files the pack has no copy for
+                         and would make (and how many texels they hold): `missing <n> of <m>
+                         textures, <t> M texels, <game id>`. The launcher asks it of a pack made
+                         from another version's files, to tell what making this version's own adds
   sb4-hd-pack models     List the models the pack can be built with
   sb4-hd-pack kits [--dir <dir>] [--all | <kit>...] [--list]
                          Fetch the upscaler kits the game has bindings for (default folder:
@@ -169,6 +182,7 @@ fn run(args: &[String]) -> Result<(), String> {
             eprintln!("{} distinct textures, {:.1} M texels", found.len(), texels as f64 / 1e6);
             Ok(())
         }
+        Some("missing") => missing(args),
         Some("stock") => {
             let root = scan::game_root(Path::new(arg(1)?)).ok_or("no game files (sys/main.dol and files/) there")?;
             let pack = args.get(2).map(String::as_str).unwrap_or("hd/pack");
@@ -537,11 +551,15 @@ fn build(args: &[String]) -> Result<(), String> {
     let mut limit = usize::MAX;
     let mut only: Vec<String> = Vec::new();
     let mut full_precision = false;
+    let mut again = false;
+    let mut watch_stdin = false;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             "--full-precision" => full_precision = true,
+            "--again" => again = true,
+            "--watch-stdin" => watch_stdin = true,
             "--pack" => pack_dir = value()?,
             "--models" => models_dir = value()?,
             "--model" => model_id = value()?,
@@ -556,6 +574,10 @@ fn build(args: &[String]) -> Result<(), String> {
     }
     let game = game.ok_or_else(|| USAGE.to_string())?;
     let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
+    if watch_stdin {
+        sb4_hd::manage::exit_when_stdin_closes("the program that started the build has ended");
+    }
+    let game_id = scan::game_id(&root);
     let find = |id: &str| models::find(id).ok_or_else(|| format!("unknown model {id}; `sb4-hd-pack models` lists them"));
     let set = models::Set { surface: find(&model_id)?, drawn: find(&drawn_id)?, alpha: find(&alpha_id)?, agreeing: find(&agreeing_id)? };
     let pack_dir = Path::new(&pack_dir);
@@ -568,13 +590,15 @@ fn build(args: &[String]) -> Result<(), String> {
         return Err(waiting);
     }
     let mut found = scan::scan(&root);
+    let all = found.len();
     // (A build of some of the textures, a development aid, leaves the maps alone.)
-    let whole = only.is_empty() && limit >= found.len();
+    let whole = only.is_empty() && limit >= all;
     keep_only(&mut found, &only);
     found.truncate(limit);
+    let version = pack::For { game_id: game_id.as_deref(), whole: found.len() == all };
     // Up to date: finished for these models with every texture there, each made the way the
     // review's list says.
-    if let Some(m) = sb4_hd::read_manifest(pack_dir) {
+    if let Some(m) = sb4_hd::read_manifest(pack_dir).filter(|_| !again) {
         let stamp = std::fs::read_to_string(pack_dir.join("build.txt")).unwrap_or_default();
         if m.model == set.label()
             && stamp == pack::stamp(&set)
@@ -582,9 +606,15 @@ fn build(args: &[String]) -> Result<(), String> {
             // and nothing made another way than the review's list asks now
             && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
+            // (A pack that has every texture of these files is made for their version, whoever made it.)
+            pack::record_version(pack_dir, version)?;
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
             // (Its maps may not be: made by an earlier builder that had none, or another way.)
-            return if whole { make_maps(&found, pack_dir) } else { Ok(()) };
+            if whole {
+                maps_or_say(&found, pack_dir);
+            }
+            let _ = std::fs::remove_file(sb4_hd::manage::progress_file(pack_dir));
+            return Ok(());
         }
     }
     let loading = Instant::now();
@@ -608,11 +638,13 @@ fn build(args: &[String]) -> Result<(), String> {
     let started = Instant::now();
     // A pack built another way than the finished one is made beside it (`<pack>.next`), which
     // stays in use until the new one is done.
-    let work = pack::place(pack_dir, &pack::stamp(&set));
+    // (With `--again` a finished pack is not added to but made anew beside itself, the new one
+    // gone on with where an earlier `--again` stopped.)
+    let work = if again && sb4_hd::is_complete(pack_dir) { sb4_hd::sibling(pack_dir, "next") } else { pack::place(pack_dir, &pack::stamp(&set)) };
     if work != pack_dir {
         eprintln!("[hd-pack] building the new pack in {}; {} stays in use until it is finished", work.display(), pack_dir.display());
     }
-    let summary = pack::build(&found, &up, &work, &set)?;
+    let summary = pack::build(&found, &up, &work, &set, version)?;
     eprintln!(
         "[hd-pack] done in {:.0} s: {} textures made again because the review's list changed for them; \
          {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
@@ -635,8 +667,23 @@ fn build(args: &[String]) -> Result<(), String> {
             None => eprintln!("[hd-pack] the new pack is in place in {}", pack_dir.display()),
         }
     }
-    // What each texture's surface is made of, for the path tracer, from the copies now in place.
-    if whole { make_maps(&found, pack_dir) } else { Ok(()) }
+    // What each texture's surface is made of, for the path tracer, from the copies now in place
+    // (before the note of how far the build is goes: the launcher takes the pack for finished
+    // when that is gone).
+    if whole {
+        maps_or_say(&found, pack_dir);
+    }
+    let _ = std::fs::remove_file(sb4_hd::manage::progress_file(pack_dir));
+    Ok(())
+}
+
+/// [`make_maps`] after a build: the pack is finished and in place by then, so maps that cannot
+/// be made (no room left on the drive, say) are said and are no failed pack. The next build,
+/// or `sb4-hd-pack maps`, makes what is missing.
+fn maps_or_say(found: &[scan::Found], pack_dir: &Path) {
+    if let Err(e) = make_maps(found, pack_dir) {
+        eprintln!("[hd-pack] the pack is in place, but the maps of its surfaces for the path tracer were not all made: {e}. `sb4-hd-pack maps` makes them");
+    }
 }
 
 /// Makes the maps of the surfaces' materials in `pack_dir` (see [`maps`]) for the textures
@@ -703,4 +750,26 @@ fn maps_command(args: &[String]) -> Result<(), String> {
 /// are of one colour).
 fn needs_file(f: &scan::Found) -> bool {
     pack::worth_upscaling(&f.texture, &upscale::decode_level(&f.texture, 0))
+}
+
+/// `missing`: how many textures of the game's files the pack in `--pack` (default `hd/pack`) has
+/// no copy for and no note that it is left as it is, not counting those of one colour, which are
+/// left as they are. These are what a build from these files makes.
+fn missing(args: &[String]) -> Result<(), String> {
+    let mut game = None;
+    let mut pack_dir = "hd/pack".to_string();
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--pack" => pack_dir = it.next().cloned().ok_or("--pack needs a value")?,
+            other if !other.starts_with("--") && game.is_none() => game = Some(other.to_string()),
+            other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
+        }
+    }
+    let game = game.ok_or_else(|| USAGE.to_string())?;
+    let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
+    let found = scan::scan(&root);
+    let (count, texels) = pack::lacking(&found, Path::new(&pack_dir), &|f| needs_file(f));
+    println!("missing {count} of {} textures, {:.2} M texels, {}", found.len(), texels as f64 / 1e6, scan::game_id(&root).unwrap_or_else(|| "unknown".to_string()));
+    Ok(())
 }

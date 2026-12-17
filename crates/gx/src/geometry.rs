@@ -24,7 +24,7 @@ const CHUNKS: usize = ((MEM1_SIZE + MEM2_SIZE) >> CHUNK_SHIFT) as usize;
 /// Frames a chunk must have gone unchanged before geometry made from it is kept, and the
 /// fewer it must when it has changed only once (or long since): memory a level has just loaded
 /// is written once and then stays as it is, and decoding what it holds again in each of ten
-/// frames takes longer than a frame for a model the size of the Starship's.
+/// frames takes longer than a frame for a model the size of Starship Mario's.
 const STABLE_FRAMES: u32 = 10;
 const STABLE_FRAMES_NEW: u32 = 0;
 

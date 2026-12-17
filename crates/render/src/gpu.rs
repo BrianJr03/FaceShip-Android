@@ -359,9 +359,17 @@ impl HostBuffer {
         HostBuffer { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), size: 0, ptr: std::ptr::null_mut() }
     }
 
+    /// Whether `len` bytes from `offset` lie inside the buffer. (A sum that overflows is not
+    /// inside: in a release build it would wrap to a small number and pass.)
+    fn holds(&self, offset: usize, len: usize) -> bool {
+        offset.checked_add(len).is_some_and(|end| end as u64 <= self.size)
+    }
+
     /// Copies `data` to the start of the buffer, which must be large enough.
     pub fn write(&mut self, offset: usize, data: &[u8]) {
-        assert!(offset + data.len() <= self.size as usize);
+        assert!(self.holds(offset, data.len()), "a write of {} bytes at {offset} is outside the buffer", data.len());
+        // SAFETY: the range is inside the mapping (checked above), and `data` is host memory
+        // that cannot overlap the GPU's mapping.
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(offset), data.len()) };
     }
 
@@ -370,7 +378,7 @@ impl HostBuffer {
     /// bandwidth.
     pub fn write_many(&mut self, copies: &[(usize, &[u8])]) {
         for &(offset, data) in copies {
-            assert!(offset + data.len() <= self.size as usize);
+            assert!(self.holds(offset, data.len()), "a write of {} bytes at {offset} is outside the buffer", data.len());
         }
         let total: usize = copies.iter().map(|c| c.1.len()).sum();
         let threads = (total / PER_THREAD).clamp(1, MAX_THREADS);
@@ -386,6 +394,7 @@ impl HostBuffer {
         unsafe impl Sync for Target {}
         impl Target {
             fn write(&self, offset: usize, data: &[u8]) {
+                // SAFETY: inside the mapping (see above); the ranges the threads write do not overlap.
                 unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.0.add(offset), data.len()) };
             }
         }
@@ -406,14 +415,21 @@ impl HostBuffer {
     }
 
     pub fn read(&self, len: usize) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, len.min(self.size as usize)) }
+        let len = len.min(self.size as usize);
+        // (A buffer that was never made has no mapping: a null pointer is not a slice, not even
+        // an empty one.)
+        if len == 0 || self.ptr.is_null() {
+            return &[];
+        }
+        // SAFETY: inside the mapping, which lives as long as the buffer.
+        unsafe { std::slice::from_raw_parts(self.ptr, len) }
     }
 
     /// `words` 32-bit words of the buffer from byte `offset` (a multiple of four) on, to be
     /// written: the buffer must be large enough. This is the GPU's memory, which may be slow to
     /// read back and to write out of order: write each word once, in order, and read none.
     pub fn words_mut(&mut self, offset: usize, words: usize) -> &mut [u32] {
-        assert!(offset % 4 == 0 && offset + 4 * words <= self.size as usize);
+        assert!(offset % 4 == 0 && words.checked_mul(4).is_some_and(|bytes| self.holds(offset, bytes)));
         if words == 0 {
             return &mut [];
         }
@@ -754,7 +770,27 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     places
 }
 
-/// The app's `Frameworks` folder (`Starship.app/Contents/Frameworks`, beside the program's own
+/// Where MoltenVK is looked for on macOS when there is no loader, in order: what the player
+/// names, beside the game, in the app's frameworks, and where Homebrew puts it.
+#[cfg(target_os = "macos")]
+fn moltenvk_places() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut places = Vec::new();
+    if let Some(named) = std::env::var_os("SB4_MOLTENVK_LIB").filter(|v| !v.is_empty()) {
+        places.push(PathBuf::from(named));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+        places.push(dir.join("libMoltenVK.dylib"));
+    }
+    if let Some(frameworks) = frameworks_dir() {
+        places.push(frameworks.join("libMoltenVK.dylib"));
+    }
+    places.push(PathBuf::from("/opt/homebrew/lib/libMoltenVK.dylib"));
+    places.push(PathBuf::from("/usr/local/lib/libMoltenVK.dylib"));
+    places
+}
+
+/// The app's `Frameworks` folder (`Faceship.app/Contents/Frameworks`, beside the program's own
 /// `MacOS` folder), where the bundle keeps its Vulkan loader, MoltenVK and SDL.
 #[cfg(target_os = "macos")]
 fn frameworks_dir() -> Option<std::path::PathBuf> {
@@ -906,9 +942,22 @@ fn load_vulkan() -> Result<Loader> {
                 return Ok(Loader { entry, driver });
             }
         }
-        unsafe { ash::Entry::load() }
-            .map(|entry| Loader { entry, driver: None })
-            .map_err(|e| format!("the Vulkan loader (libvulkan.1.dylib) is not available: {e}; install it with: brew install vulkan-loader molten-vk"))
+        let loader_error = match unsafe { ash::Entry::load() } {
+            Ok(entry) => return Ok(Loader { entry, driver: None }),
+            Err(e) => e,
+        };
+        // No Vulkan loader on the Mac (it has no Homebrew): MoltenVK, which exports the whole of
+        // Vulkan itself, is used directly. It is the only driver there is on a Mac, so nothing is
+        // lost by the loader's absence.
+        for place in moltenvk_places() {
+            if let Ok(entry) = unsafe { ash::Entry::load_from(&place) } {
+                eprintln!("[render] no Vulkan loader: MoltenVK is used directly ({})", place.display());
+                return Ok(Loader { entry, driver: None });
+            }
+        }
+        Err(format!(
+            "neither the Vulkan loader (libvulkan.1.dylib: {loader_error}) nor MoltenVK (libMoltenVK.dylib) was found: run Faceship's setup again, which downloads MoltenVK, or `brew install molten-vk`"
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -970,6 +1019,10 @@ pub struct Gpu {
     /// Blending can be a logic operation (`logicOp`). Without it, the draws that ask for one are
     /// drawn as plain copies.
     pub logic_op: bool,
+    /// Compute shaders can write images of the formats beyond the mandatory few
+    /// (`shaderStorageImageExtendedFormats`: one and two 16-bit channels, one 8-bit channel), which
+    /// the port's own FSR upscaler keeps its working images in.
+    pub storage_extended_formats: bool,
     /// Samplers can bias the level of detail (`mipLodBias`), which every full Vulkan device can
     /// and a subset one (MoltenVK) says. Without it the bias is left out.
     pub sampler_lod_bias: bool,
@@ -1494,10 +1547,12 @@ impl Gpu {
         let independent_blend = supported.independent_blend == vk::TRUE;
         // Blending that is a logic operation: not on every GPU (not Apple's).
         let logic_op = supported.logic_op == vk::TRUE;
+        let storage_extended_formats = supported.shader_storage_image_extended_formats == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
             .independent_blend(independent_blend)
             .logic_op(logic_op)
+            .shader_storage_image_extended_formats(storage_extended_formats)
             .dual_src_blend(true)
             .sampler_anisotropy(true)
             .fragment_stores_and_atomics(fragment_atomics)
@@ -1758,6 +1813,7 @@ impl Gpu {
             low_latency,
             independent_blend,
             logic_op,
+            storage_extended_formats,
             sampler_lod_bias,
             kit_ready,
             fg_queues,
@@ -2346,6 +2402,17 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buffer_never_made_reads_as_empty_and_takes_no_write_that_overflows() {
+        let mut none = HostBuffer::null();
+        assert!(none.read(16).is_empty());
+        assert!(none.holds(0, 0) && !none.holds(0, 1));
+        // The sum wraps to 0 in a release build, which the old check let through.
+        assert!(!none.holds(usize::MAX, 1) && !none.holds(1, usize::MAX));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| none.write(usize::MAX, &[1])));
+        assert!(caught.is_err(), "a write past the end must be refused");
+    }
 
     #[test]
     fn swapchain_asks_for_one_image_over_the_least_unless_it_is_to_be_the_fewest() {

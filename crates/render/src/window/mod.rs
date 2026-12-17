@@ -339,6 +339,8 @@ struct Menu {
     paced: (sb4_settings::FramerateCap, u32, sb4_settings::Vsync),
     in_vr: bool,
     dumping: bool,
+    /// The shares of the way to a game frame its dump is also written at (see `Dump::steps`).
+    dump_steps: Vec<f32>,
     /// A change not yet written to the file: the settings before it and after it. Changes
     /// that follow each other closely (a slider being dragged) are written together.
     unsaved: Option<(Settings, Settings)>,
@@ -462,6 +464,8 @@ impl Menu {
             screen: None,
             gpus,
             kits: Default::default(),
+            // The files the game plays from say which version it is (it takes no others).
+            region: sb4_look::gamefiles::GameDir::locate(&options.game_files).and_then(|game| game.region()).unwrap_or_default(),
         };
         let menu = SettingsMenu::new(running, Some(look), max_texture_side);
         let now = Instant::now();
@@ -480,6 +484,7 @@ impl Menu {
             paced: (options.settings.frame_cap, options.settings.frame_cap_custom, options.settings.vsync),
             in_vr,
             dumping: options.settings.dump.is_some(),
+            dump_steps: options.settings.dump.as_ref().map(|d| d.steps.clone()).unwrap_or_default(),
             unsaved: None,
             next_save: now,
             save_failed: false,
@@ -897,7 +902,8 @@ struct Pace {
     /// are (`Renderer::traces_some`): one for each of the screen's refreshes. More, which the screen
     /// would not show, took the card from the next traced one, and the game waited for that.
     /// Where every picture shown is traced (`Renderer::traces_every`), half the time between game
-    /// frames: one between each two.
+    /// frames: one between each two. With no upscaler, the time between game frames shared out
+    /// among as many pictures as the renderer counts (`traced_shown`).
     between_traced: Option<Duration>,
     /// With no upscaler while the scene is path traced: how many of a game frame's pictures the
     /// card has time for, as the renderer counts them (`Renderer::shown_of_traced`). It decides
@@ -907,8 +913,11 @@ struct Pace {
     counted: bool,
     /// How many pictures' cost must fit between game frames for frames between to come back (see
     /// [`Pace::keep_up`]): four, where a picture between costs less than one drawn as it came,
-    /// and [`TRACED_BACK`] where each is traced, which costs as much.
+    /// [`TRACED_BACK`] where each is traced, which costs as much, and [`TRACED_SOME_BACK`]
+    /// where one of them is.
     back_pictures: f64,
+    /// The time between the latest game frames, for [`Pace::steady_period`].
+    periods: std::collections::VecDeque<f64>,
     /// The game frame before the one being shown, the one being shown, and how their draws pair.
     before: Option<Arc<Frame>>,
     current: Option<Arc<Frame>>,
@@ -1040,6 +1049,7 @@ impl Pace {
             again_after: KEEPS_UP_AGAIN_AFTER,
             behind_due: None,
             back_pictures: 4.0,
+            periods: Default::default(),
         }
     }
 
@@ -1055,6 +1065,16 @@ impl Pace {
         {
             self.period = gap.max(MIN_PERIOD);
         }
+    }
+
+    /// The game's own pace: the shortest of the latest times between its frames. (A game held up
+    /// by the drawing has a frame a field late now and then, whose longer time made what did not
+    /// fit seem to, and nothing was ever given up for ten frames in a row: the game went on at 51
+    /// frames a second.) The count of the pictures that fit while the scene is path traced with
+    /// no upscaler goes by it too: by the latest time alone, a game it had slowed had room for
+    /// more.
+    fn steady_period(&self) -> f64 {
+        self.periods.iter().copied().fold(self.period, f64::min)
     }
 
     /// Whether drawing keeps up with the game for frames between its own, from what a picture
@@ -1075,6 +1095,11 @@ impl Pace {
     /// drawn besides. That count has its own margins and its own wait before more are tried, and
     /// nothing here is added to them: two rules never agreed on when frames between come back.
     fn keep_up(&mut self, cost: Option<f32>) -> Option<bool> {
+        // (The game's latest paces, for `steady_period`: whichever rule decides.)
+        self.periods.push_back(self.period);
+        if self.periods.len() > PERIODS {
+            self.periods.pop_front();
+        }
         if let Some(shown) = self.traced_shown.filter(|_| self.interpolate && self.fixed.is_none()) {
             (self.turning, self.counted) = (0, true);
             let behind = shown < 2;
@@ -1091,7 +1116,7 @@ impl Pace {
             return std::mem::take(&mut self.behind).then_some(false);
         };
         self.since_turn = self.since_turn.saturating_add(1);
-        let share = f64::from(cost) / 1000.0 / self.period;
+        let share = f64::from(cost) / 1000.0 / self.steady_period();
         let turn = if self.behind { self.back_pictures * share < KEEPS_UP } else { 3.0 * share > KEEPS_UP };
         self.turning = if turn { self.turning + 1 } else { 0 };
         if self.turning < if self.behind { self.again_after } else { FALLS_BEHIND_AFTER } {
@@ -1193,14 +1218,21 @@ const GAME_PERIOD: f64 = 1.0 / 60.0;
 
 /// Frame interpolation is left (see [`Pace::keep_up`]) where three pictures take more than this
 /// share of the time between game frames for this many game frames in a row, and taken up again
-/// where four take less for this many.
+/// where four take less for this many ([`TRACED_BACK`], [`TRACED_SOME_BACK`] while path tracing).
 const KEEPS_UP: f64 = 0.85;
 const FALLS_BEHIND_AFTER: u32 = 10;
+/// How many game frames back [`Pace::keep_up`] looks for the game's own pace.
+const PERIODS: usize = 20;
 /// Where every picture shown is traced, frames between come back where three fit in this much
 /// less than they are left at: a picture drawn as it came costs as much as one between, and four
 /// never fit again (path tracing with no upscaler, or Ray Reconstruction as it was, every picture
 /// traced, 5.2 ms a picture, left them for good).
 const TRACED_BACK: f64 = 3.4;
+/// And where one of the three is traced and two are moved on from it: those are taken for a fifth
+/// of the traced one while none is made, and cost half that, so there is room in the figure
+/// itself. (Four never fitted at 3424x1346 with four bounces, 8 to 9 ms for one traced: a few
+/// seconds of a heavier view, at 12 ms, left the game at 60 pictures a second for minutes.)
+const TRACED_SOME_BACK: f64 = 3.2;
 const KEEPS_UP_AGAIN_AFTER: u32 = 120;
 const KEEPS_UP_AGAIN_MOST: u32 = 3600;
 
@@ -1373,8 +1405,9 @@ impl App {
         // (No more than the screen shows of a game frame: one, where it shows sixty a second. A
         // fiftieth of a picture is given away: the time between game frames is measured, and a
         // hair more than one of the screen's pictures is not two.)
-        let most = (self.pace.period * refresh - 0.02).ceil().clamp(1.0, 32.0) as u32;
-        let fitting = self.renderer.shown_of_traced((self.pace.period * 1000.0) as f32, most);
+        let steady = self.pace.steady_period();
+        let most = (steady * refresh - 0.02).ceil().clamp(1.0, 32.0) as u32;
+        let fitting = self.renderer.shown_of_traced((steady * 1000.0) as f32, most);
         self.pace.traced_shown = fitting;
         self.pace.between_traced = if let Some(shown) = fitting {
             Some(Duration::from_secs_f64((self.pace.period / f64::from(shown.max(1))).max(1.0 / refresh)))
@@ -1385,9 +1418,9 @@ impl App {
         } else {
             None
         };
-        self.pace.back_pictures = if every { TRACED_BACK } else { 4.0 };
+        self.pace.back_pictures = if every { TRACED_BACK } else if self.pace.between_traced.is_some() { TRACED_SOME_BACK } else { 4.0 };
         // Pictures between the game's frames were left to frame generation: while it makes none
-        // (it failed, and says why) they are Starship's own again, and its again once it does (a
+        // (it failed, and says why) they are Faceship's own again, and its again once it does (a
         // swapchain made again). A minimised window, which has no swapchain, says nothing.
         if self.pace.left_to_generation
             && let Some(generating) = self.renderer.frames_generated_now()
@@ -1634,10 +1667,11 @@ impl App {
         self.menu.stale = false;
         self.count_shown();
         // Development aid: the same frame dumped again at other shares of the way to it.
-        if self.pace.fixed.is_some()
-            && let Ok(steps) = std::env::var("SB4_DUMP_STEPS")
-        {
-            for step in steps.split(',').filter_map(|s| s.trim().parse::<f32>().ok()) {
+        if self.pace.fixed.is_some() {
+            let from_env = std::env::var("SB4_DUMP_STEPS").ok();
+            let from_env = from_env.iter().flat_map(|steps| steps.split(',')).filter_map(|s| s.trim().parse::<f32>().ok());
+            let steps: Vec<f32> = self.menu.dump_steps.iter().copied().chain(from_env).collect();
+            for step in steps {
                 let pace = &mut self.pace;
                 let (Some(current), Some(before), Some(pairing)) = (pace.current.as_ref(), &pace.before, &pace.pairing) else { return };
                 self.renderer.dump_as = Some(format!("-{step:.2}"));
@@ -2269,7 +2303,7 @@ fn finish_create(
     let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
     let pace = Pace::new(
         // Dumped frames are the game's own, unless asked to be blended.
-        settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
+        settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some() || (crate::renderer::shows_all() && settings.interpolate)),
         frame_interval(settings.frame_cap, settings.frame_cap_custom, settings.vsync, refresh_rate, VSYNC_MARGIN),
         settings.dump.as_ref().and_then(|d| d.blend),
     );
@@ -2337,7 +2371,7 @@ fn finish_create(
     sb4_input::picture_shape(aspect as f32);
     let preview = if in_vr { None } else { Preview::from_env(&options, &mut renderer) };
     // With frame generation the swapchain makes the pictures between the game's: not
-    // Starship's own interpolation too.
+    // Faceship's own interpolation too.
     let mut pace = pace;
     if renderer.generates_frames() {
         pace.left_to_generation = pace.interpolate;
@@ -2347,9 +2381,12 @@ fn finish_create(
     let upscalers = crate::kits::offered(options.settings.kits.as_deref());
     let generations = crate::kits::frame_generation_offered(options.settings.kits.as_deref());
     let fetched = |u| upscalers.contains(&u);
+    let fsr_kit = options.settings.kits.as_deref().and_then(crate::kits::fsr_program).is_some() && std::env::var_os("SB4_FSR_OWN").is_none();
     menu.menu.set_kits(sb4_look::settings::Kits {
         reflex: renderer.has_reflex(),
-        fsr: fetched(sb4_settings::Upscaler::Fsr),
+        // (Offered with AMD's program, or where the card runs the game's own passes of it.)
+        fsr: fetched(sb4_settings::Upscaler::Fsr) && (fsr_kit || renderer.runs_own_fsr()),
+        fsr_kit,
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),
@@ -2477,7 +2514,8 @@ mod tests {
             pace.came_behind(Some(start + Duration::from_millis(100) * n / 3));
         }
         assert!((pace.period - 1.0 / 30.0).abs() < 0.001);
-        for _ in 1..pace.again_after {
+        // (Once its last frames at 60 a second are far enough back.)
+        for _ in 1..pace.again_after + PERIODS as u32 - 1 {
             assert_eq!(pace.keep_up(Some(6.0)), None);
         }
         assert_eq!(pace.keep_up(Some(6.0)), Some(false));
@@ -2486,10 +2524,14 @@ mod tests {
         pace.came_behind(Some(start + Duration::from_secs(4)));
         assert!((pace.period - 1.0 / 30.0).abs() < 0.001);
         pace.period = GAME_PERIOD;
-        for _ in 0..FALLS_BEHIND_AFTER {
-            pace.keep_up(Some(9.0));
+        // A game held up by the drawing has a frame a field late every few: that is not its pace,
+        // and what does not fit is given up all the same.
+        for n in 0..FALLS_BEHIND_AFTER {
+            pace.period = if n % 5 == 4 { 2.0 * GAME_PERIOD } else { GAME_PERIOD };
+            pace.keep_up(Some(5.1));
         }
         assert!(pace.behind);
+        pace.period = GAME_PERIOD;
         // Nothing measured any more (path tracing turned off): frames between at once.
         assert_eq!(pace.keep_up(None), Some(false));
         // Every picture traced: they come back where three fit with a little to spare (two traced
@@ -2508,6 +2550,21 @@ mod tests {
             assert_eq!(pace.keep_up(Some(3.9)), None);
         }
         assert_eq!(pace.keep_up(None), None);
+        // One picture of three traced: they are left where it takes 12.2 ms and those between 1.05
+        // (a third of 14.3 ms each), and come back once it takes 9 again (with those between
+        // taken for a fifth of that while none is made), not before.
+        pace.back_pictures = TRACED_SOME_BACK;
+        for _ in 0..FALLS_BEHIND_AFTER {
+            pace.keep_up(Some(14.3 / 3.0));
+        }
+        assert!(pace.behind);
+        for _ in 0..200 {
+            assert_eq!(pace.keep_up(Some(1.4 * 9.6 / 3.0)), None);
+        }
+        for _ in 1..pace.again_after {
+            assert_eq!(pace.keep_up(Some(1.4 * 9.0 / 3.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(1.4 * 9.0 / 3.0)), Some(false));
         // Without frame interpolation, or at a fixed share, never behind.
         for mut pace in [Pace::new(false, None, None), Pace::new(true, None, Some(0.5))] {
             for _ in 0..50 {

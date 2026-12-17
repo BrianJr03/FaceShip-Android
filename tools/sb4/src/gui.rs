@@ -1,6 +1,6 @@
-//! The setup program's window: Starship's setup in one small window, for the release's setup
+//! The setup program's window: Faceship's setup in one small window, for the release's setup
 //! programs (built with the `gui` feature). One page asks what `setup.rs` asks in a terminal (the
-//! game, where Starship goes, the optional parts) and says what is installed first. Install runs
+//! game, where Faceship goes, the optional parts) and says what is installed first. Install runs
 //! this program again, out of sight, as `setup --yes --no-start ...` with the answers, and the
 //! window shows how far that has got from what it prints; at the end Play starts the launcher.
 //! The window is drawn with Vulkan (Metal on macOS); where none can be opened, setup asks its
@@ -8,6 +8,7 @@
 
 use crate::build;
 use crate::setup::{self, Game};
+use sb4_settings::Region;
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Rounding, Stroke, TextStyle, vec2};
 use sb4_hd::choices::{Choices, Part, Wanted};
 use std::io::Read;
@@ -18,7 +19,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The Starship star: the window's icon and the picture at its top.
+/// The Faceship star: the window's icon and the picture at its top.
 const STAR: &[u8] = include_bytes!("../setup-icon.png");
 
 const SIZE: [f32; 2] = [560.0, 610.0];
@@ -43,8 +44,8 @@ pub fn run() -> bool {
     let backends = if cfg!(target_os = "macos") { eframe::wgpu::Backends::METAL } else { eframe::wgpu::Backends::VULKAN };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Starship {} setup", env!("CARGO_PKG_VERSION")))
-            .with_app_id("starship-setup")
+            .with_title(format!("Faceship {} setup", env!("CARGO_PKG_VERSION")))
+            .with_app_id("faceship-setup")
             .with_inner_size(SIZE)
             .with_resizable(false)
             .with_maximize_button(false)
@@ -60,7 +61,7 @@ pub fn run() -> bool {
     let flag = opened.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         eframe::run_native(
-            "Starship setup",
+            "Faceship setup",
             options,
             Box::new(move |cc| {
                 flag.store(true, Ordering::SeqCst);
@@ -104,16 +105,31 @@ enum Page {
 /// places, what building needs that is missing, and whether there is an NVIDIA card (DLSS's
 /// default).
 struct Scan {
-    games: Vec<PathBuf>,
-    installs: Result<Vec<(String, bool)>, String>,
+    games: Vec<(PathBuf, Region)>,
+    archives: Vec<PathBuf>,
+    installs: Result<Needs, String>,
     nvidia: bool,
+}
+
+/// What building needs that is missing, as the window says it: each install (its words, whether it
+/// accepts Microsoft's licence, the room it takes in gigabytes), and what else the player is told.
+struct Needs {
+    list: Vec<(String, bool, f64)>,
+    notes: Vec<String>,
 }
 
 fn scan() -> Scan {
     let installs = setup::planned_installs()
-        .map(|list| list.iter().map(|install| (install.describe(), install.is_microsoft())).collect())
+        .map(|needs| Needs { list: needs.list.iter().map(|install| (install.describe(), install.is_microsoft(), install.gb())).collect(), notes: needs.notes })
         .map_err(|e| capital(&e.to_string()));
-    Scan { games: setup::found_games(), installs, nvidia: sb4_hd::choices::nvidia_card() }
+    let games = setup::found_games()
+        .into_iter()
+        .map(|found| match found.game {
+            Game::Image(path) => (path, found.region),
+            Game::Folder(path) => (path, found.region),
+        })
+        .collect();
+    Scan { games, archives: setup::found_archives(), installs, nvidia: sb4_hd::choices::nvidia_card() }
 }
 
 enum GameState {
@@ -165,17 +181,24 @@ struct Setup {
     star: egui::TextureHandle,
     page: Page,
     scan: Option<Receiver<Scan>>,
-    games: Vec<PathBuf>,
+    /// The copies of the game found in the usual places, each with its version, and the 7-Zip
+    /// archives that look like the game (which setup cannot read).
+    games: Vec<(PathBuf, Region)>,
+    archives: Vec<PathBuf>,
     /// What is installed first, each with whether it is Microsoft's (and so its licence); `None`
     /// while it is still looked at.
-    installs: Option<Result<Vec<(String, bool)>, String>>,
+    installs: Option<Result<Needs, String>>,
     nvidia: bool,
-    /// The folder chosen, and where Starship really goes in it, with whether the source is
+    /// The folder chosen, and where Faceship really goes in it, with whether the source is
     /// unpacked there (not into a git checkout).
     folder: PathBuf,
     root: Result<(PathBuf, bool), String>,
     have_game: bool,
+    /// The versions whose game files are in the folder already, and the one in use.
+    here: Vec<Region>,
+    in_use: Option<Region>,
     game: Option<PathBuf>,
+    game_region: Option<Region>,
     game_state: GameState,
     key: KeyState,
     wanted: Wanted,
@@ -207,12 +230,16 @@ impl Setup {
             page: Page::Choose,
             scan: None,
             games: Vec::new(),
+            archives: Vec::new(),
             installs: None,
             nvidia: false,
             folder: PathBuf::new(),
             root: Err(String::new()),
             have_game: false,
+            here: Vec::new(),
+            in_use: None,
             game: None,
+            game_region: None,
             game_state: GameState::NotChosen,
             key: KeyState::NotNeeded,
             wanted: Wanted::default(),
@@ -247,11 +274,14 @@ impl Setup {
         self.installs = Some(scan.installs);
         self.nvidia = scan.nvidia;
         self.games = scan.games;
+        self.archives = scan.archives;
         if !self.touched {
             self.wanted = self.defaults();
         }
+        // Where the folder has a game already, that is the one used until another is chosen.
         if self.game.is_none()
-            && let Some(first) = self.games.first().cloned()
+            && !self.have_game
+            && let Some((first, _)) = self.games.first().cloned()
         {
             self.set_game(first);
         }
@@ -272,7 +302,16 @@ impl Setup {
     fn set_folder(&mut self, folder: PathBuf) {
         self.folder = std::path::absolute(&folder).unwrap_or(folder);
         self.root = setup::resolve_folder(&self.folder).map_err(|e| capital(&e));
-        self.have_game = matches!(&self.root, Ok((root, _)) if setup::extracted_game(root).is_some());
+        let have = match &self.root {
+            Ok((root, _)) => setup::games_in(root),
+            Err(_) => Vec::new(),
+        };
+        self.have_game = !have.is_empty();
+        self.in_use = match &self.root {
+            Ok((root, _)) if self.have_game => setup::game_version_in_use(root),
+            _ => None,
+        };
+        self.here = have.into_iter().map(|(region, _)| region).collect();
         if !self.touched {
             self.wanted = self.defaults();
         }
@@ -281,7 +320,9 @@ impl Setup {
 
     fn set_game(&mut self, path: PathBuf) {
         self.key = KeyState::NotNeeded;
-        self.game_state = match setup::identify(&path) {
+        let inspected = setup::inspect(&path);
+        self.game_region = inspected.as_ref().ok().map(|found| found.region);
+        self.game_state = match inspected.map(|found| found.game) {
             Ok(Game::Image(image)) => match setup::needs_key(&image) {
                 Ok(false) => GameState::Ready,
                 Ok(true) => {
@@ -317,14 +358,24 @@ impl Setup {
         if let Err(e) = &self.root {
             return Some(e.clone());
         }
-        if self.have_game {
+        if self.have_game && self.game.is_none() {
             return None;
         }
         match (&self.game_state, &self.key) {
             (GameState::NotChosen, _) => Some("Choose your game first.".into()),
-            (GameState::Bad(_), _) => Some("Choose a copy of Super Mario Galaxy 2 (USA).".into()),
+            (GameState::Bad(_), _) => Some("Choose a copy of Super Mario Galaxy 2 (North America, Europe, Japan or Asia).".into()),
             (_, KeyState::Needed | KeyState::Bad(_)) => Some("Choose the Wii common key first.".into()),
             _ => None,
+        }
+    }
+
+    /// Whether the game's files have to be put in the folder: not where the version chosen (or,
+    /// with none chosen, the one there) has its files in it already.
+    fn game_to_put(&self) -> bool {
+        match (&self.game, self.game_region) {
+            (None, _) => !self.have_game,
+            (Some(_), Some(region)) => !self.here.contains(&region),
+            (Some(_), None) => true,
         }
     }
 
@@ -332,11 +383,11 @@ impl Setup {
     fn space(&self) -> Option<(f64, Option<f64>)> {
         let Ok((root, _)) = &self.root else { return None };
         let mut need = build::needed_gb(root, &self.wanted);
-        if !self.have_game {
+        if self.game_to_put() {
             need += setup::GAME_GB;
         }
-        if matches!(&self.installs, Some(Ok(list)) if list.iter().any(|(what, _)| what.starts_with("Rust"))) {
-            need += setup::RUST_GB;
+        if let Some(Ok(needs)) = &self.installs {
+            need += needs.list.iter().map(|(_, _, gb)| gb).sum::<f64>();
         }
         Some((need, build::free_space_gb(root)))
     }
@@ -358,9 +409,7 @@ impl Setup {
         if cfg!(windows) && !self.shortcuts {
             command.arg("--no-shortcuts");
         }
-        if !self.have_game
-            && let Some(game) = &self.game
-        {
+        if let Some(game) = &self.game {
             if let KeyState::Ready(key) = &self.key {
                 command.arg("--common-key").arg(key);
             }
@@ -522,7 +571,7 @@ impl Setup {
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Starship").size(27.0).strong().color(TEXT));
+                ui.label(RichText::new("Faceship").size(27.0).strong().color(TEXT));
                 ui.label(RichText::new(line).color(DIM));
             });
         });
@@ -532,41 +581,53 @@ impl Setup {
     fn choose_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         self.header(ui, &format!("Setup {}: builds the game from your own copy", env!("CARGO_PKG_VERSION")));
 
+        // Install and what is said about it stay at the bottom; the cards scroll above it, for
+        // where the version, the path and the notes take more room than the window has.
+        egui::TopBottomPanel::bottom("footer").frame(egui::Frame::none()).show_separator_line(false).show_inside(ui, |ui| self.footer(ui, action));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.cards(ui, action));
+    }
+
+    fn cards(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         card(ui, "Your game", |ui| {
-            if self.have_game {
-                status(ui, "✔", GOOD, "Your game's files are in this folder already.");
-                return;
-            }
-            match &self.game_state {
-                GameState::NotChosen => {
-                    ui.label(RichText::new("Choose your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder, or drop it on this window.").color(DIM));
-                }
-                GameState::Ready => {
-                    if let Some(game) = &self.game {
-                        // A disc image by its name, in its folder; a game folder by its path.
-                        if game.is_dir() {
-                            status(ui, "✔", GOOD, "Your extracted game folder");
-                            ui.add(egui::Label::new(RichText::new(game.display().to_string()).small().color(DIM)).truncate());
-                        } else {
-                            let name = game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| game.display().to_string());
-                            status(ui, "✔", GOOD, &name);
-                            if let Some(dir) = game.parent() {
-                                ui.add(egui::Label::new(RichText::new(dir.display().to_string()).small().color(DIM)).truncate());
+            if self.game.is_none() && self.have_game {
+                let names: Vec<&str> = self.here.iter().map(|region| region.name()).collect();
+                status(ui, "✔", GOOD, &format!("Your game's files are in this folder already: {}.", names.join(" and ")));
+            } else {
+                match &self.game_state {
+                    GameState::NotChosen => {
+                        ui.label(RichText::new("Choose your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder, or drop it on this window. Any version works: North America, Europe, Japan or Asia.").color(DIM));
+                        if self.games.is_empty() && !self.archives.is_empty() {
+                            let name = self.archives[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            status(ui, "⚠", WARN, &format!("{name} is a .7z archive, which is not read: unpack it first."));
+                        }
+                    }
+                    GameState::Ready => {
+                        if let (Some(game), Some(region)) = (&self.game, self.game_region) {
+                            status(ui, "✔", GOOD, &setup::version_name(region));
+                            let shown = elide(ui, &game.display().to_string(), TextStyle::Small);
+                            ui.add(egui::Label::new(RichText::new(shown).small().color(DIM)).truncate()).on_hover_text(game.display().to_string());
+                            if self.here.contains(&region) {
+                                ui.label(RichText::new("Its files are in this folder already: they are used as they are.").small().color(DIM));
+                            } else if self.have_game && self.in_use.is_some_and(|used| used != region) {
+                                ui.label(RichText::new("Faceship is changed to this version. Saves and the other version's files stay.").small().color(DIM));
                             }
                         }
                     }
+                    GameState::Bad(e) => status(ui, "✖", BAD, e),
                 }
-                GameState::Bad(e) => status(ui, "✖", BAD, e),
             }
-            if self.games.len() > 1 {
-                let shown = self.game.as_ref().and_then(|g| g.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if self.games.len() > 1 || (self.have_game && !self.games.is_empty()) {
+                let shown = match self.game.as_ref() {
+                    Some(game) => game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    None => "Copies found…".to_string(),
+                };
                 egui::ComboBox::from_id_salt("found")
                     .selected_text(shown)
                     .width(ui.available_width() - 8.0)
                     .show_ui(ui, |ui| {
-                        for found in &self.games {
+                        for (found, region) in &self.games {
                             let selected = self.game.as_ref() == Some(found);
-                            if ui.selectable_label(selected, found.display().to_string()).clicked() && !selected {
+                            if ui.selectable_label(selected, format!("{}: {}", region.name(), found.display())).clicked() && !selected {
                                 *action = Some(Action::Game(found.clone()));
                             }
                         }
@@ -591,7 +652,7 @@ impl Setup {
                     if let KeyState::Bad(e) = &self.key {
                         status(ui, "✖", BAD, e);
                     } else {
-                        status(ui, "⚠", WARN, "This disc image is encrypted: reading it needs the Wii common key, which Starship does not include.");
+                        status(ui, "⚠", WARN, "This disc image is encrypted: reading it needs the Wii common key, which Faceship does not include.");
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Choose key file…").clicked() {
@@ -608,13 +669,13 @@ impl Setup {
             match &self.root {
                 Ok((root, false)) => {
                     let _ = root;
-                    ui.label(RichText::new("A git checkout of Starship: it is built as it is.").small().color(DIM));
+                    ui.label(RichText::new("A git checkout of Faceship: it is built as it is.").small().color(DIM));
                 }
                 Ok((root, true)) if *root != self.folder => {
-                    ui.label(RichText::new(format!("That folder has other things in it, so Starship goes in {}.", root.display())).small().color(DIM));
+                    ui.label(RichText::new(format!("That folder has other things in it, so Faceship goes in {}.", root.display())).small().color(DIM));
                 }
                 Ok((root, true)) if setup::is_install(root) => {
-                    ui.label(RichText::new("Starship is here already: it is updated, and your game's files and choices are kept.").small().color(DIM));
+                    ui.label(RichText::new("Faceship is here already: it is updated, and your game's files and choices are kept.").small().color(DIM));
                 }
                 Ok(_) => {}
                 Err(e) => status(ui, "✖", BAD, e),
@@ -647,7 +708,7 @@ impl Setup {
             let what = match kind {
                 Pick::Image | Pick::GameFolder => "Your disc image or game folder",
                 Pick::Key => "The key file",
-                Pick::Folder => "Where Starship goes",
+                Pick::Folder => "Where Faceship goes",
             };
             let mut done = false;
             ui.horizontal(|ui| {
@@ -663,49 +724,56 @@ impl Setup {
                 }
             }
         }
+    }
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let not_ready = self.not_ready();
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let install = egui::Button::new(RichText::new("Install").size(18.0).strong().color(Color32::WHITE)).fill(BLUE).min_size(vec2(150.0, 40.0));
-                    let response = ui.add_enabled(not_ready.is_none(), install);
-                    if response.clicked() {
-                        *action = Some(Action::Install);
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let line = match &not_ready {
-                            Some(why) if self.installs.is_none() => RichText::new(why).color(DIM),
-                            Some(why) => RichText::new(why).color(WARN),
-                            None => RichText::new(time_line(self.wanted.hd)).color(DIM),
-                        };
-                        ui.add(egui::Label::new(line).wrap());
-                    });
-                });
-            });
-            ui.add_space(6.0);
-            if let Some((need, free)) = self.space {
-                let line = match free {
-                    Some(free) if free < need => RichText::new(format!("Needs about {need:.0} GB of space, and only {free:.0} GB is free there.")).color(WARN),
-                    Some(free) => RichText::new(format!("Needs about {need:.0} GB of space ({free:.0} GB free).")).color(DIM),
-                    None => RichText::new(format!("Needs about {need:.0} GB of space.")).color(DIM),
-                };
-                ui.label(line.small());
+    /// What is said below the cards, and Install.
+    fn footer(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        ui.add_space(6.0);
+        let not_ready = self.not_ready();
+        // What this system is, and what is missing that setup cannot install, said before
+        // Install is pressed.
+        if let Some(Ok(needs)) = &self.installs {
+            for note in &needs.notes {
+                ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
             }
-            if let Some(Ok(installs)) = &self.installs
-                && !installs.is_empty()
-            {
+            if !needs.list.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    let names: Vec<&str> = installs.iter().map(|(what, _)| what.as_str()).collect();
+                    let names: Vec<&str> = needs.list.iter().map(|(what, _, _)| what.as_str()).collect();
                     ui.label(RichText::new(format!("Installed first: {}.", names.join(", "))).small().color(DIM));
-                    if installs.iter().any(|(_, microsoft)| *microsoft) {
+                    if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
                         ui.label(RichText::new(" Installing accepts ").small().color(DIM));
                         ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
                         ui.label(RichText::new(" for them.").small().color(DIM));
                     }
                 });
             }
+        }
+        if let Some((need, free)) = self.space {
+            let line = match free {
+                Some(free) if free < need => RichText::new(format!("Needs about {need:.0} GB of space, and only {free:.0} GB is free there.")).color(WARN),
+                Some(free) => RichText::new(format!("Needs about {need:.0} GB of space ({free:.0} GB free).")).color(DIM),
+                None => RichText::new(format!("Needs about {need:.0} GB of space.")).color(DIM),
+            };
+            ui.label(line.small());
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let install = egui::Button::new(RichText::new("Install").size(18.0).strong().color(Color32::WHITE)).fill(BLUE).min_size(vec2(150.0, 40.0));
+                let response = ui.add_enabled(not_ready.is_none(), install);
+                if response.clicked() {
+                    *action = Some(Action::Install);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let line = match &not_ready {
+                        Some(why) if self.installs.is_none() => RichText::new(why).color(DIM),
+                        Some(why) => RichText::new(why).color(WARN),
+                        None => RichText::new(time_line(self.wanted.hd)).color(DIM),
+                    };
+                    ui.add(egui::Label::new(line).wrap());
+                });
+            });
         });
     }
 
@@ -744,14 +812,14 @@ impl Setup {
         if finished.ok {
             self.header(ui, "Setup is finished");
             card(ui, "Ready", |ui| {
-                ui.label(RichText::new("✔  Starship is ready to play.").size(20.0).strong().color(GOOD));
+                ui.label(RichText::new("✔  Faceship is ready to play.").size(20.0).strong().color(GOOD));
                 if finished.took > Duration::ZERO {
                     ui.label(RichText::new(format!("Set up in {}.", clock(finished.took))).color(DIM));
                 }
                 let later = if cfg!(windows) && self.shortcuts {
-                    "To play later, use the Starship shortcut on your desktop or in the Start menu.".to_string()
+                    "To play later, use the Faceship shortcut on your desktop or in the Start menu.".to_string()
                 } else if cfg!(target_os = "linux") {
-                    "To play later, start Starship Launcher from your app menu.".to_string()
+                    "To play later, start Faceship Launcher from your app menu.".to_string()
                 } else {
                     match &finished.root {
                         Some(root) => format!("To play later, start {}.", setup::launcher_path(root).display()),
@@ -759,7 +827,7 @@ impl Setup {
                     }
                 };
                 ui.add(egui::Label::new(RichText::new(later).color(DIM)).wrap());
-                ui.add(egui::Label::new(RichText::new("To update Starship later, run a newer setup program and choose the same folder.").small().color(DIM)).wrap());
+                ui.add(egui::Label::new(RichText::new("To update Faceship later, run a newer setup program and choose the same folder.").small().color(DIM)).wrap());
                 if let Some(note) = &finished.note {
                     ui.add_space(4.0);
                     status(ui, "⚠", WARN, note);
@@ -933,6 +1001,28 @@ fn status(ui: &mut egui::Ui, mark: &str, colour: Color32, text: &str) {
     });
 }
 
+/// `path` shortened in its middle to fit the room there is, so that its end, the name of the
+/// folder or file, is what stays.
+fn elide(ui: &egui::Ui, path: &str, style: TextStyle) -> String {
+    let font = style.resolve(ui.style());
+    let width = ui.available_width();
+    let wide = |text: &str| ui.fonts(|fonts| fonts.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x);
+    if wide(path) <= width {
+        return path.to_string();
+    }
+    let chars: Vec<char> = path.chars().collect();
+    // The start up to its first separator (a drive, or the first folder).
+    let head_len = chars.iter().skip(1).position(|c| matches!(c, '/' | '\\')).map_or(0, |at| at + 2).min(chars.len());
+    let head: String = chars[..head_len].iter().collect();
+    let shown = |tail: usize| format!("{head}…{}", chars[chars.len() - tail..].iter().collect::<String>());
+    let (mut fits, mut over) = (0, chars.len() - head_len);
+    while fits < over {
+        let middle = (fits + over).div_ceil(2);
+        if wide(&shown(middle)) <= width { fits = middle } else { over = middle - 1 }
+    }
+    shown(fits)
+}
+
 /// A path, with a Change button at the end of its line.
 fn path_row(ui: &mut egui::Ui, path: &str, mut change: impl FnMut()) {
     ui.horizontal(|ui| {
@@ -941,7 +1031,8 @@ fn path_row(ui: &mut egui::Ui, path: &str, mut change: impl FnMut()) {
                 change();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(path).strong()).truncate());
+                let shown = elide(ui, path, TextStyle::Body);
+                ui.add(egui::Label::new(RichText::new(shown).strong()).truncate()).on_hover_text(path);
             });
         });
     });
@@ -1049,9 +1140,9 @@ impl Progress {
                     self.begin(0.0, 0.12, 240.0);
                     "Installing what building needs"
                 }
-                "Starship's source" => {
+                "Faceship's source" => {
                     self.begin(0.12, 0.14, 3.0);
-                    "Unpacking Starship"
+                    "Unpacking Faceship"
                 }
                 "The game's files" => {
                     self.begin(0.14, 0.25, 0.0);
@@ -1092,6 +1183,12 @@ impl Progress {
             return;
         } else if let Some(error) = line.strip_prefix("error: ") {
             self.error = Some(error.to_string());
+        } else if let Some(more) = line.strip_prefix("  ").filter(|_| self.error.is_some()) {
+            // What follows an error, indented: what the compiler said (`print_error`).
+            if let Some(error) = &mut self.error {
+                error.push('\n');
+                error.push_str(more);
+            }
         } else if let Some(folder) = line.strip_prefix("Folder: ") {
             self.root = Some(PathBuf::from(folder));
         }
@@ -1282,7 +1379,7 @@ fn pick_native(kind: Pick, start: Option<&Path>, frame: &eframe::Frame) -> Optio
         Pick::Image => dialog.set_title("Your disc image").add_filter("Disc images", setup::IMAGE_EXTENSIONS).add_filter("All files", &["*"]).pick_file(),
         Pick::GameFolder => dialog.set_title("Your extracted game folder").pick_folder(),
         Pick::Key => dialog.set_title("The Wii common key").pick_file(),
-        Pick::Folder => dialog.set_title("Where Starship goes").pick_folder(),
+        Pick::Folder => dialog.set_title("Where Faceship goes").pick_folder(),
     }
 }
 
@@ -1302,7 +1399,7 @@ fn pick_linux(kind: Pick, start: Option<&Path>) -> Option<PathBuf> {
         Pick::Image => "Your disc image",
         Pick::GameFolder => "Your extracted game folder",
         Pick::Key => "The Wii common key",
-        Pick::Folder => "Where Starship goes",
+        Pick::Folder => "Where Faceship goes",
     };
     let patterns: Vec<String> = setup::IMAGE_EXTENSIONS.iter().flat_map(|e| [format!("*.{e}"), format!("*.{}", e.to_ascii_uppercase())]).collect();
     let mut command = if build::find_on_path("zenity", path.as_deref()).is_some() {
@@ -1348,8 +1445,8 @@ mod tests {
     #[test]
     fn progress_follows_what_setup_prints() {
         let mut progress = Progress::default();
-        progress.line("Folder: /home/a/Starship");
-        assert_eq!(progress.root.as_deref(), Some(Path::new("/home/a/Starship")));
+        progress.line("Folder: /home/a/Faceship");
+        assert_eq!(progress.root.as_deref(), Some(Path::new("/home/a/Faceship")));
         progress.line("== The game's files");
         assert_eq!(progress.stage, "Copying the game's files");
         progress.line("  50%");
@@ -1363,10 +1460,13 @@ mod tests {
         progress.began = Some(Instant::now() - Duration::from_secs(100_000));
         assert!((progress.shown() - 0.92).abs() < 1e-3);
         // A stage never takes the bar back.
-        progress.line("== Starship's source");
+        progress.line("== Faceship's source");
         assert!(progress.shown() > 0.9);
         progress.line("error: the build failed");
         assert_eq!(progress.error.as_deref(), Some("the build failed"));
+        // What follows it, indented, is part of it: what the compiler said.
+        progress.line("  error: linker `cc` not found");
+        assert_eq!(progress.error.as_deref(), Some("the build failed\nerror: linker `cc` not found"));
         assert!(!progress.log.iter().any(|line| line.ends_with('%')));
     }
 

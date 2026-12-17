@@ -44,7 +44,8 @@ impl InBackground {
     }
 }
 
-/// The language the game is in: the ones the USA disc has.
+/// The language the game is in: those a version of it lets its player choose (see [`crate::Region`]
+/// for which has which). The launcher and the menus are in it too where they have its words.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
@@ -52,10 +53,12 @@ pub enum Language {
     English,
     French,
     Spanish,
+    German,
+    Italian,
 }
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::English, Self::French, Self::Spanish];
+    pub const ALL: [Self; 5] = [Self::English, Self::French, Self::Spanish, Self::German, Self::Italian];
 
     /// Its name, in itself.
     pub fn label(self) -> &'static str {
@@ -63,24 +66,8 @@ impl Language {
             Self::English => "English",
             Self::French => "Français",
             Self::Spanish => "Español",
-        }
-    }
-
-    /// The console's number for it: what its language setting (`IPL.LNG`) holds.
-    pub fn console_code(self) -> u8 {
-        match self {
-            Self::English => 1,
-            Self::French => 3,
-            Self::Spanish => 4,
-        }
-    }
-
-    /// The folder of the disc's `LocalizeData` the game reads for it.
-    pub fn folder(self) -> &'static str {
-        match self {
-            Self::English => "UsEnglish",
-            Self::French => "UsFrench",
-            Self::Spanish => "UsSpanish",
+            Self::German => "Deutsch",
+            Self::Italian => "Italiano",
         }
     }
 }
@@ -139,11 +126,13 @@ pub struct PlaySettings {
     pub fast_forward_speed: u32,
     /// How fast the game's text appears.
     pub text_speed: TextSpeed,
+    /// Whether the player's Discord shows what they are playing (while the game runs).
+    pub discord_status: bool,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
-        PlaySettings { in_background: InBackground::default(), language: Language::default(), fast_forward_speed: 4, text_speed: TextSpeed::default() }
+        PlaySettings { in_background: InBackground::default(), language: Language::default(), fast_forward_speed: 4, text_speed: TextSpeed::default(), discord_status: true }
     }
 }
 
@@ -247,8 +236,10 @@ mod tests {
     }
 
     #[test]
-    fn languages_have_the_consoles_numbers_and_the_discs_folders() {
-        assert_eq!(Language::ALL.map(Language::console_code), [1, 3, 4]);
-        assert_eq!(Language::ALL.map(Language::folder), ["UsEnglish", "UsFrench", "UsSpanish"]);
+    fn the_discord_status_is_on_unless_it_is_turned_off() {
+        assert!(Settings::from_toml("version = 2\n").unwrap().play.discord_status);
+        let off = Settings::from_toml("[play]\ndiscord_status = false\n").unwrap();
+        assert!(!off.play.discord_status);
+        assert!(off.to_toml().unwrap().contains("discord_status = false"));
     }
 }

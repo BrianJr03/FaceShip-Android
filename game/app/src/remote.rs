@@ -20,8 +20,9 @@
 //! callbacks a little later (as the Bluetooth link would), and the clean mix is taken just
 //! before it is encoded and played on the host.
 //!
-//! Addresses are for SB4E01 (see `game/sb4.cfg`).
+//! Addresses are the American version's (see `game/sb4.cfg`); `sb4_code::at` is where they are in this one.
 
+use sb4_code::at;
 use sb4_input::kpad::{self, Repeat, STATUS_SIZE, Synth};
 use sb4_input::tilt::{Lever, Ride};
 use sb4_runtime::{Cpu, Mem};
@@ -44,13 +45,13 @@ unsafe extern "Rust" {
 
 /// The video library's mark that no remote has been used since the last field (`VIResetRFIdle`
 /// clears it). While it stands, the console counts towards dimming the picture.
-const REMOTE_IDLE: u32 = 0x807d_6824;
+const REMOTE_IDLE: u32 = at(0x807d_6824);
 
 /// The channels that can have a remote: the first player's and the second player's.
 const REMOTES: usize = 2;
 /// KPAD's block for channel 0; each channel's follows the one before (the library multiplies
 /// the channel by this size, as at 80547f08).
-const KPAD_CHANNEL0: u32 = 0x8075_0a00;
+const KPAD_CHANNEL0: u32 = at(0x8075_0a00);
 const KPAD_CHANNEL_SIZE: u32 = 1672;
 /// In a channel's block: the game's connect callback, set with `KPADSetConnectCallback`.
 const KPAD_CONNECT_CALLBACK: u32 = 0x63C;
@@ -60,21 +61,21 @@ const KPAD_CONNECT_CALLBACK: u32 = 0x63C;
 const KPAD_REPEAT: u32 = 0x5EC;
 /// WPAD's block for channel 0, and its table of every channel's block (the library loads a
 /// channel's from it, as at 805eb5e8).
-const WPAD_CHANNEL0: u32 = 0x8079_2c40;
-const WPAD_BLOCKS: u32 = 0x8079_1c10;
+const WPAD_CHANNEL0: u32 = at(0x8079_2c40);
+const WPAD_BLOCKS: u32 = at(0x8079_1c10);
 /// In a channel's block: the extension callback the game sets with `WPADSetExtensionCallback`.
 const WPAD_EXTENSION_CALLBACK: u32 = 0x8E4;
 /// The game's system object; its controller holder is at `[[this] + 0x20] + 0x24`.
-const GAME_SYSTEM: u32 = 0x807d_0da4;
+const GAME_SYSTEM: u32 = at(0x807d_0da4);
 /// The console setting "Wii Remote rumble" as WPAD loaded it (a 32-bit BOOL).
-const MOTOR_ENABLED: u32 = 0x807d_6b20;
+const MOTOR_ENABLED: u32 = at(0x807d_6b20);
 
 /// The game's own speaker state, one 64-byte record per channel; the first 32 bytes after the
 /// two flag bytes are the WENC encoder's state for the channel.
-const SPEAKER_CHANNEL0: u32 = 0x8072_b728;
+const SPEAKER_CHANNEL0: u32 = at(0x8072_b728);
 const SPEAKER_CHANNEL_SIZE: u32 = 64;
 /// The speaker volume WPAD loaded from the console's settings (`BT.SPKV`, 0 to 127).
-const SPEAKER_VOLUME: u32 = 0x807d_6b1f;
+const SPEAKER_VOLUME: u32 = at(0x807d_6b1f);
 /// The speaker's sample rate: what the remote's configuration (rate value 2000) makes of its
 /// 12 MHz clock, and the rate the game's waves are made for.
 const SPEAKER_RATE: u32 = 6000;
@@ -121,8 +122,8 @@ static READERS: Mutex<[Option<Reader>; REMOTES]> = Mutex::new([None, None]);
 /// to, for each of its four callers. Nothing else in the game reads it: the Star Ball's tilt
 /// reader (through a jump, so the return is into the reader), the picture of the remote in the
 /// Star Ball's lesson, Fluzzard's flight, and Fluzzard's lesson.
-const TILT_OF_STAR_BALL: [u32; 2] = [0x8044_0974, 0x8044_80d0];
-const TILT_OF_FLUZZARD: [u32; 2] = [0x8043_0808, 0x8043_2258];
+const TILT_OF_STAR_BALL: [u32; 2] = [at(0x8044_0974), at(0x8044_80d0)];
+const TILT_OF_FLUZZARD: [u32; 2] = [at(0x8043_0808), at(0x8043_2258)];
 
 /// The stick as the game last read it, and the tilt that follows it.
 struct Tilt {
@@ -590,9 +591,9 @@ mod tests {
 
     #[test]
     fn each_channel_has_its_own_blocks() {
-        assert_eq!(kpad_block(0) + KPAD_CONNECT_CALLBACK, 0x8075_103c);
-        assert_eq!(kpad_block(1), 0x8075_1088);
-        assert_eq!(kpad_block(1) + KPAD_REPEAT, 0x8075_1674);
+        assert_eq!(kpad_block(0) + KPAD_CONNECT_CALLBACK, at(0x8075_103c));
+        assert_eq!(kpad_block(1), at(0x8075_1088));
+        assert_eq!(kpad_block(1) + KPAD_REPEAT, at(0x8075_1674));
         // The encoder's state is two bytes into a channel's 64-byte speaker record.
         assert_eq!(speaker_channel(SPEAKER_CHANNEL0 + 2), Some(0));
         assert_eq!(speaker_channel(SPEAKER_CHANNEL0 + 66), Some(1));
@@ -606,12 +607,12 @@ mod tests {
     #[test]
     fn only_the_star_ball_and_fluzzard_are_given_a_tilt() {
         // The Star Ball's tilt reader and its lesson's picture; Fluzzard's flight and lesson.
-        assert_eq!(tilt_ride(0x8044_0974), Some(Ride::StarBall));
-        assert_eq!(tilt_ride(0x8044_80d0), Some(Ride::StarBall));
-        assert_eq!(tilt_ride(0x8043_0808), Some(Ride::Fluzzard));
-        assert_eq!(tilt_ride(0x8043_2258), Some(Ride::Fluzzard));
+        assert_eq!(tilt_ride(at(0x8044_0974)), Some(Ride::StarBall));
+        assert_eq!(tilt_ride(at(0x8044_80d0)), Some(Ride::StarBall));
+        assert_eq!(tilt_ride(at(0x8043_0808)), Some(Ride::Fluzzard));
+        assert_eq!(tilt_ride(at(0x8043_2258)), Some(Ride::Fluzzard));
         // The instruction before one of them, a call from native code, anything else.
-        for caller in [0x8044_0970, 0, 0x8002_9f48, 0x804c_e9ec] {
+        for caller in [at(0x8044_0970), 0, at(0x8002_9f48), at(0x804c_e9ec)] {
             assert_eq!(tilt_ride(caller), None, "{caller:#010x}");
         }
     }

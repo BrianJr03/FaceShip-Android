@@ -112,14 +112,14 @@ mod tests {
     fn an_entry_starts_its_program_whatever_its_folder_is_called() {
         let entry = Entry {
             id: "sb4-launcher",
-            name: "Starship Launcher",
+            name: "Faceship Launcher",
             comment: "Settings, game files and Play",
             program: Path::new("/home/me/my games/50% \"done\"/$x/target/release/sb4-launcher"),
             icon: Path::new("/home/me/my games/sb4-launcher.png"),
             listed: true,
         };
         let text = text(&entry);
-        assert!(text.starts_with("[Desktop Entry]\nType=Application\nName=Starship Launcher\n"), "{text}");
+        assert!(text.starts_with("[Desktop Entry]\nType=Application\nName=Faceship Launcher\n"), "{text}");
         // Quoted; the quote and the dollar escaped for the quotes, each backslash then escaped
         // again for the file, and the percent sign doubled.
         assert!(text.contains("Exec=\"/home/me/my games/50%% \\\\\"done\\\\\"/\\\\$x/target/release/sb4-launcher\"\n"), "{text}");
