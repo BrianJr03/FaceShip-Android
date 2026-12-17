@@ -357,8 +357,19 @@ const OLD_NAME: &str = "Starship";
 /// Faceship folder already, else where the last setup put it, else where one is in the home folder
 /// under its old name, else Faceship in the home folder.
 pub(crate) fn suggested_folder() -> PathBuf {
-    let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    suggested_in(here, remembered_folder(), &home())
+    suggested_in(program_folder(), remembered_folder(), &home())
+}
+
+/// The folder a player sees this program in: its own, or, for the setup program of macOS, which
+/// is an app (`<folder>/Faceship Setup.app/Contents/MacOS/<program>`), the folder the app is in.
+pub(crate) fn program_folder() -> Option<PathBuf> {
+    folder_of_program(&std::env::current_exe().ok()?)
+}
+
+fn folder_of_program(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let app = dir.parent().and_then(Path::parent).filter(|app| dir.ends_with("Contents/MacOS") && app.extension().is_some_and(|ext| ext == "app"));
+    Some(app.and_then(Path::parent).unwrap_or(dir).to_path_buf())
 }
 
 /// [`suggested_folder`] with the places it looks at given: the folder of this program, the one
@@ -503,9 +514,7 @@ pub(crate) fn identify(path: &Path) -> Result<Game, String> {
 /// was started from, and in Downloads, the desktop, Documents and the home folder (not below them).
 pub(crate) fn found_games() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-        places.push(dir);
-    }
+    places.extend(program_folder());
     places.extend(std::env::current_dir().ok());
     let home = home();
     places.extend(["Downloads", "Desktop", "Documents"].iter().map(|name| home.join(name)));
@@ -625,7 +634,7 @@ pub(crate) fn needs_key(image: &Path) -> AnyResult<bool> {
 /// the disc.
 pub(crate) fn find_key_file(image: &Path) -> Option<PathBuf> {
     let mut places: Vec<PathBuf> = image.parent().map(Path::to_path_buf).into_iter().collect();
-    places.extend(std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)));
+    places.extend(program_folder());
     for place in places {
         let Ok(entries) = std::fs::read_dir(&place) else { continue };
         for entry in entries.flatten() {
@@ -1649,6 +1658,15 @@ pub(crate) fn start_launcher(launcher: &Path, root: &Path) -> std::io::Result<()
     command.spawn().map(drop)
 }
 
+/// macOS, where the app was started with no terminal (a double-click) and its window could not
+/// open: opens the program again in Terminal, so that it can ask its questions there. The copy
+/// it opens has a terminal, so it never opens another.
+#[cfg(target_os = "macos")]
+pub fn reopen_in_terminal() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    Command::new("open").args(["-a", "Terminal"]).arg(&exe).status().is_ok_and(|status| status.success())
+}
+
 /// Where a Linux desktop started this program with no terminal (a double-click in a file
 /// manager): opens it again in one, so that it can ask its questions. False when none is found.
 /// The copy it opens has a terminal, so it never opens another.
@@ -1674,6 +1692,22 @@ pub fn reopen_in_terminal() -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The setup program of macOS is an app: "beside the program" is beside the app, where a
+    /// player would put their disc image, not inside it.
+    #[test]
+    fn beside_the_program_is_beside_the_app_it_is_in() {
+        use std::path::{Path, PathBuf};
+        let folder = |exe: &str| super::folder_of_program(Path::new(exe));
+        assert_eq!(folder("/Users/a/Downloads/Faceship Setup.app/Contents/MacOS/faceship-setup"), Some(PathBuf::from("/Users/a/Downloads")));
+        assert_eq!(folder("/home/a/Downloads/Faceship-Setup-v1.0.1-linux-x86_64"), Some(PathBuf::from("/home/a/Downloads")));
+        // A folder that only looks like an app's, and a program one level too deep or too high.
+        assert_eq!(folder("/Users/a/Contents/MacOS/sb4"), Some(PathBuf::from("/Users/a/Contents/MacOS")));
+        assert_eq!(folder("/Users/a/X.app/Contents/MacOS/bin/sb4"), Some(PathBuf::from("/Users/a/X.app/Contents/MacOS/bin")));
+        assert_eq!(folder("/Users/a/X.app/Contents/sb4"), Some(PathBuf::from("/Users/a/X.app/Contents")));
+        // An app at the top of a drive has no folder above it to look in but the top itself.
+        assert_eq!(folder("/X.app/Contents/MacOS/sb4"), Some(PathBuf::from("/")));
+    }
+
     /// Microsoft's installer is waited for: the tools are looked for while it is at work, and a
     /// little longer, and no longer than the most.
     #[test]

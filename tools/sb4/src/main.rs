@@ -176,7 +176,9 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    // (Finder gave the programs it started a process serial number, `-psn_0_12345`, on older
+    // macOS: it is no command, and with it the setup program would not open its window.)
+    let raw: Vec<String> = std::env::args().skip(1).filter(|arg| !arg.starts_with("-psn_")).collect();
     // The C toolchain's scripts run this program as a compiler and linker (`toolchain.rs`): at
     // once, before anything of the setup or the build is looked at.
     if raw.first().map(String::as_str) == Some("zig-wrap") {
@@ -209,7 +211,7 @@ fn main() -> ExitCode {
         unsafe {
             windows_sys::Win32::System::Console::AllocConsole();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !build::on_a_terminal() && setup::reopen_in_terminal() {
             return ExitCode::SUCCESS;
         }
