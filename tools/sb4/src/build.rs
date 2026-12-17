@@ -658,16 +658,17 @@ const RECOMPILE_PARTS: usize = 96;
 /// The file in `game/code` that says what its code was made from.
 const CODE_STAMP: &str = "made-from.txt";
 
-/// A sum of everything the game's program is built from but the player's game files and icon: two
-/// builds with the same one differ only where the versions of the game do. None where a file
-/// cannot be read.
+/// A sum of everything the game's program is built from but the player's game files, and the icon
+/// made of them: two builds with the same one differ only where the versions of the game do. None
+/// where a file cannot be read. (The icon is there from the first build's end on: with it, the sum
+/// was another then, and the first version's program was not known again.)
 pub fn game_sources(root: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     fn add(hash: &mut Sha256, root: &Path, path: &Path) -> std::io::Result<()> {
         if path.is_dir() {
             let mut inside: Vec<_> = std::fs::read_dir(path)?.map(|entry| entry.map(|e| e.path())).collect::<Result<_, _>>()?;
             inside.sort();
-            return inside.iter().filter(|p| !p.ends_with("target")).try_for_each(|p| add(hash, root, p));
+            return inside.iter().filter(|p| !p.ends_with("target") && **p != icon_files(root).0).try_for_each(|p| add(hash, root, p));
         }
         let bytes = std::fs::read(path)?;
         hash.update(path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
@@ -681,8 +682,9 @@ pub fn game_sources(root: &Path) -> Option<String> {
     for part in [root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("crates"), game.join("Cargo.toml"), game.join("Cargo.lock"), game.join("sb4.cfg"), game.join("regions"), game.join("app")] {
         add(&mut hash, root, &part).ok()?;
     }
-    let rustc = command("rustc").arg("--version").envs(child_env(root, "cargo")).output().ok()?;
-    hash.update(rustc.stdout);
+    if let Ok(rustc) = command("rustc").arg("--version").envs(child_env(root, "cargo")).output() {
+        hash.update(rustc.stdout);
+    }
     Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -1251,6 +1253,30 @@ mod tests {
         let mut out = Vec::new();
         let answers = ask(parts, defaults, &mut typed.as_bytes(), &mut out);
         (answers, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn the_sum_of_the_games_sources_is_of_the_sources_alone() {
+        let root = std::env::temp_dir().join(format!("sb4-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        assert_eq!(game_sources(&root), None, "nothing is there");
+        for file in ["Cargo.toml", "Cargo.lock", "crates/a/src/lib.rs", "game/Cargo.toml", "game/Cargo.lock", "game/sb4.cfg", "game/regions/SB4E01.map", "game/app/src/main.rs"] {
+            write(file, file);
+        }
+        let sum = game_sources(&root).unwrap();
+        // What a build leaves beside them, the icon from the player's files among it, is none of them.
+        write("crates/a/target/x", "built");
+        write("game/code/p000/src/lib.rs", "the game's");
+        std::fs::write(icon_files(&root).0, "icon").unwrap_or_default();
+        assert_eq!(game_sources(&root).unwrap(), sum);
+        write("crates/a/src/lib.rs", "changed");
+        assert_ne!(game_sources(&root).unwrap(), sum);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

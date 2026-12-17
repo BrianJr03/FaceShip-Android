@@ -2005,7 +2005,7 @@ from `Renderer::picture_cost`: the card's time for a picture, timed while path t
 drawing thread's for one shown where longer): where two pictures take more than 85% of the time
 between game frames for 10 game frames, the game's frames are drawn as they come; frames between
 come back where three fit, after 2 s, twice as long each time they fall behind again soon after.
-(Since 17 December three of them, one traced and two moved on, have to take 75% of the time to come back, having been left at
+(Since 17 December three of them, one traced and two moved on, have to take 80% of the time to come back, having been left at
 85%: it was four at 85%, which a traced picture of 8 ms never gave, so that in the hub, at 3424x1346 with four bounces, a few
 seconds at 12 ms were followed by three minutes at 60 pictures a second instead of 175. And the time between game frames it goes by
 is the shortest of the last 20: with the latest alone, a game held up by the drawing, whose frames come a field late every few,
