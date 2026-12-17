@@ -4695,6 +4695,10 @@ left shows that, an action with nothing bound a question mark.
   should have (one that does not is left as it is and logged), and what changes is said by
   position (the n-th picture, the clause around it, the remote's name, the words for the
   Nunchuk's stick) and filled with our own words, or the stick's or the pointer's picture.
+  Europe's French and Spanish word nine of them differently from America's (the remote is
+  "télécommande Wii" and "mando de Wii"): those have changes of their own (`EUROPE`, by
+  label). Only English, French and Spanish have any; German, Italian, Japanese and Chinese
+  keep the game's text, whose pictures are painted all the same.
   Lines are kept no wider than the message's widest and a page at four lines at most. Text
   differs by kind only (a gamepad, the keyboard and mouse, a headset), as the pictures in it
   are painted per pad and binding:

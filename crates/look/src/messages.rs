@@ -136,6 +136,9 @@ enum Edit {
     WordBeforePicture(usize, &'static str),
     /// The words for the n-th Nunchuk's stick.
     NunchukStick(usize, &'static str),
+    /// The n-th place these words are spelled (a name the game words its own way in a
+    /// version), as it is, with nothing beside it taken along.
+    Words(usize, &'static str, &'static str),
 }
 
 /// What changes in a message in one language: how many pictures of the Wii Remote it has (a
@@ -156,8 +159,15 @@ struct Target {
 }
 
 impl Target {
-    fn change(&self, language: Language) -> Change {
-        self.changes[language as usize]
+    /// What changes in the language of this folder of the game's text: Europe's French and
+    /// Spanish are worded differently from America's, and have their own changes where that
+    /// matters ([`EUROPE`]).
+    fn change(&self, folder: &str, language: Language) -> Change {
+        let europe = folder.to_ascii_lowercase().starts_with("eu");
+        europe
+            .then(|| EUROPE.iter().find(|(label, of, _)| *label == self.label && *of == language).map(|(.., change)| *change))
+            .flatten()
+            .unwrap_or(self.changes[language as usize])
     }
 
     /// Whether it speaks to the second player, whose buttons it shows.
@@ -183,7 +193,7 @@ const fn change(pictures: usize, edits: &'static [Edit]) -> Change {
     Change { pictures, edits }
 }
 
-use Edit::{Clause, Name, NameAndWordBefore, NunchukStick, Picture, PictureAndWordBefore, WordBeforePicture};
+use Edit::{Clause, Name, NameAndWordBefore, NunchukStick, Picture, PictureAndWordBefore, WordBeforePicture, Words};
 
 /// The messages that speak of the Wii Remote in a way the other controllers do not fit. Those
 /// of the game's test stages, which are never played, are left out.
@@ -393,6 +403,32 @@ const TARGETS: &[Target] = &[
             change(1, &[Name(1, "")]),
         ],
     },
+];
+
+/// The messages of Europe's French and Spanish that are not worded as America's are: the remote
+/// has a name of its own there ("télécommande Wii", "mando de Wii"), the Nunchuk's stick another,
+/// and some of the remote's pictures stand where America's has its name. The same messages as
+/// above, by label, with what changes in them there. Europe's English is America's.
+const EUROPE: &[(&str, Language, Change)] = &[
+    ("2PGuidance001", Language::French, change(2, &[Words(1, "télécommandes Wii ", "manettes"), Picture(1, ""), Picture(2, "manette")])),
+    ("2PGuidance001", Language::Spanish, change(1, &[Words(1, "mandos de Wii", "controles"), Picture(1, "control")])),
+    (
+        "CONT_10",
+        Language::French,
+        change(0, &[Words(1, "télécommande Wii", "manette"), Words(1, "Stick directionnel du Nunchuk", "{stick}")]),
+    ),
+    ("CONT_10", Language::Spanish, change(0, &[Words(1, "mando de Wii", "control"), NunchukStick(1, "{stick}")])),
+    (
+        "CONT_10_2",
+        Language::French,
+        change(0, &[Words(1, "télécommande Wii", "manette"), Words(1, "Stick directionnel du\nNunchuk", "{stick}")]),
+    ),
+    ("CONT_10_2", Language::Spanish, change(0, &[Words(1, "mando de Wii", "control"), NunchukStick(1, "{stick}")])),
+    // The shake, with its article before the remote's picture (French) or already as wanted.
+    ("InformationObserverRock", Language::French, change(1, &[WordBeforePicture(1, "")])),
+    ("InformationObserverRock", Language::Spanish, change(1, &[])),
+    // Spanish has no name beside the picture here.
+    ("TamakoroTutorial_Flow005", Language::Spanish, change(1, &[Picture(1, "{stick}")])),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -691,6 +727,10 @@ fn rewrite(original: &[Piece], change: Change, language: Language, class: Class)
                     (at, end, put)
                 }
             }
+            Edit::Words(n, find, put) => {
+                let at = nth_word(original, find, n).ok_or("the words to change are missing")?;
+                (at, at + find.encode_utf16().count(), put)
+            }
             Edit::NunchukStick(n, put) => {
                 let at = nth_word(original, NUNCHUK, n).ok_or("the Nunchuk's name is missing")?;
                 let mut start = at;
@@ -846,7 +886,7 @@ impl Rewrites {
                     out.skipped.push(format!("{place}: not found"));
                     continue;
                 };
-                out.add(&folder, place, original, target.change(language), language, target.for_second());
+                out.add(&folder, place, original, target.change(&folder, language), language, target.for_second());
             }
         }
         out
@@ -1161,13 +1201,13 @@ mod tests {
     fn every_target_has_a_change_that_makes_sense_in_each_language() {
         for target in TARGETS {
             for language in [Language::English, Language::French, Language::Spanish] {
-                let change = target.change(language);
+                let change = target.change("UsEnglish", language);
                 // One with no edits changes only for the second player, and so speaks to that player.
                 assert!(!change.edits.is_empty() || target.for_second(), "{} {:?}", target.label, language);
                 for edit in change.edits {
                     let picture = match *edit {
                         Picture(n, _) | PictureAndWordBefore(n, _) | WordBeforePicture(n, _) | Clause { picture: n, .. } => Some(n),
-                        Name(..) | NameAndWordBefore(..) | NunchukStick(..) => None,
+                        Name(..) | NameAndWordBefore(..) | NunchukStick(..) | Words(..) => None,
                     };
                     if let Some(n) = picture {
                         assert!(n >= 1 && n <= change.pictures, "{} {:?}: picture {n} of {}", target.label, language, change.pictures);
@@ -1175,6 +1215,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn europes_french_and_spanish_have_their_own_changes_where_the_wording_differs() {
+        // Each is a message of the list, and picture edits stay within the pictures it has.
+        for (label, language, change) in EUROPE {
+            let target = TARGETS.iter().find(|t| t.label == *label).unwrap_or_else(|| panic!("{label} is not a target"));
+            assert!(matches!(language, Language::French | Language::Spanish), "{label}");
+            for edit in change.edits {
+                if let Picture(n, _) | WordBeforePicture(n, _) = *edit {
+                    assert!(n >= 1 && n <= change.pictures, "{label} {language:?}");
+                }
+            }
+            // America's folders keep America's changes, Europe's English too.
+            assert_eq!(target.change("UsFrench", *language).edits.len(), target.changes[*language as usize].edits.len());
+            assert_eq!(target.change("EuEnglish", Language::English).edits.len(), target.changes[0].edits.len());
+        }
+        let europe = |label: &str, language| EUROPE.iter().find(|(l, of, _)| *l == label && *of == language).map(|(.., change)| *change).unwrap();
+        // The remote named "télécommande Wii" and the Nunchuk's stick as Europe words it (made up
+        // here: the structure of the game's messages, not its text).
+        let notice = text("Le lien avec la télécommande Wii\nest coupé. Ne touchez pas au Stick directionnel du\nNunchuk.");
+        let changed = rewrite(&notice, europe("CONT_10_2", Language::French), Language::French, Class::Pad).unwrap();
+        assert_eq!(show(&changed), "Le lien avec la manette\nest coupé. Ne touchez pas au S.");
+        let notice = text("Se ha cortado el enlace con\nel mando de Wii. Mueve la palanca de control del Nunchuk.");
+        let changed = rewrite(&notice, europe("CONT_10", Language::Spanish), Language::Spanish, Class::Keys).unwrap();
+        assert_eq!(show(&changed), "Se ha cortado el enlace con\nel control. Mueve la S.");
+        // Two remotes by name and by picture, then the second one's picture alone.
+        let two = text("Con <>dos mandos de Wii pueden jugar@. Pulsa en el @.");
+        assert_eq!(rewrite(&two, europe("2PGuidance001", Language::Spanish), Language::Spanish, Class::Pad), Err("not the number of remote pictures expected"));
+        let one = text("Con dos mandos de Wii pueden jugar. Pulsa en el @.");
+        assert_eq!(show(&rewrite(&one, europe("2PGuidance001", Language::Spanish), Language::Spanish, Class::Pad).unwrap()), "Con dos controles pueden jugar. Pulsa en el control.");
+        let missing = text("Se ha cortado el enlace con el mando.");
+        assert_eq!(rewrite(&missing, europe("CONT_10", Language::Spanish), Language::Spanish, Class::Pad), Err("the words to change are missing"));
     }
 
     #[test]
