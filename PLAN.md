@@ -1515,6 +1515,16 @@ With no upscaler the default picture is drawn as before.
   drawn and what the moved picture shows into the moved pictures, or all of it, or holding their colours
   nearer to those drawn (no room past the nine pixels'), only moved the step to the pictures beside
   it, or made them noisier (pixels that jump and jump back, four times as many). Left as it is.
+  A second cause was found swimming on Starshine Beach's open sea (second round, path tracing): the
+  shadow rays of the layer seen through began a hair from the sheet, and the sheets of the sea, its
+  shallows and its foam, and the sea floor, lie a few units apart, so which of them a ray met
+  followed the waves and the camera: a pale patch with a ragged edge that changed shape from picture
+  to picture (not in raster, nor with `SB4_PT_DEBUG=16`, which leaves the layer out; gone with its
+  shadow rays off). `LAYER_CLEARANCE` in `pathtrace.wgsl` starts them 32 offsets out (40 units at
+  3000 from the camera). In the patch's region (400x200 pixels), FSR with path tracing, 183 pictures
+  as shown: 0.78% of pixels jumping by over 12 before, 0.23% after; up and back 0.035% before, 0.010%
+  after; the whole picture's figures barely move (0.068% and 0.063%), as the patch is faint (10 to 20
+  of 255) and small.
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
