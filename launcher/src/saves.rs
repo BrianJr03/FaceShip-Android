@@ -2915,4 +2915,19 @@ mod tests {
         fs::remove_file(game.0.join("files/ObjectData/SaveIconBanner.arc")).unwrap();
         assert_eq!(compose_banner(&GameDir::locate(&game.0).unwrap()), None);
     }
+
+    /// Development aid: `SB4_REAL_SAVE=<a GameData.bin> cargo test -p sb4-launcher a_real_save -- --ignored --nocapture` takes a real
+    /// save through the Saves page's own steps (pick, check, import into a temporary console storage) and says what it found.
+    #[test]
+    #[ignore]
+    fn a_real_save_is_taken_in_by_the_saves_page() {
+        let Some(path) = std::env::var_os("SB4_REAL_SAVE") else { return };
+        let candidate = open_candidate(Path::new(&path)).unwrap_or_else(|why| panic!("refused: {why:?}"));
+        println!("{} | {:?}", candidate.summary.line(), candidate.region);
+        let folder = Folder::new("real");
+        let place = folder.place();
+        import(&place, &candidate.bytes, Some(b"banner"), Stamp::now()).unwrap();
+        assert_eq!(fs::read(place.save_file()).unwrap(), fs::read(&path).unwrap());
+        assert!(matches!(read_present(&place), Present::Valid(_)), "{:?}", read_present(&place));
+    }
 }
