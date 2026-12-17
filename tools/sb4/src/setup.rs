@@ -138,7 +138,8 @@ pub(crate) enum Game {
 /// Something to install before building, agreed to while the questions were asked.
 #[derive(Debug)]
 pub(crate) enum Install {
-    /// Visual Studio Build Tools with the C++ workload, through winget.
+    /// Visual Studio Build Tools with the C++ workload, through winget, or by Microsoft's own
+    /// installer where winget is not there or does not do it.
     #[cfg(windows)]
     BuildTools,
     /// The C++ tools added to the Visual Studio at this path, by its installer.
@@ -862,16 +863,24 @@ impl Install {
         match self {
             #[cfg(windows)]
             Install::BuildTools => {
-                let workload = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+                // Through winget where it is there and does it; where it is not (a Windows
+                // without the Store's programs), or leaves the tools out, by Microsoft's own
+                // installer, which is what winget runs.
                 let status = command("winget")
                     .args(["install", "--id", "Microsoft.VisualStudio.2022.BuildTools", "--exact", "--source", "winget"])
-                    .args(["--accept-package-agreements", "--accept-source-agreements", "--override", workload])
+                    .args(["--accept-package-agreements", "--accept-source-agreements", "--override", BUILD_TOOLS_WORKLOAD])
                     .status();
-                if let Err(e) = status {
-                    return Err(format!("winget could not start: {e}. {}", cpp_by_hand()).into());
+                match status {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => println!("winget stopped ({status})."),
+                    Err(e) => println!("winget could not start ({e})."),
                 }
-                if !msvc_found() {
-                    return Err(format!("the C++ build tools were not installed. {}", cpp_by_hand()).into());
+                let mut restart = false;
+                if !cpp_tools_once_installed() {
+                    restart = build_tools_by_installer(None)?;
+                }
+                if !cpp_tools_once_installed() {
+                    return Err(format!("the C++ build tools were not installed{}. {}", restart_first(restart), cpp_by_hand()).into());
                 }
                 println!("Microsoft C++ build tools: installed.");
             }
@@ -880,11 +889,26 @@ impl Install {
                 let status = command(vs_installer_dir().join("setup.exe"))
                     .args(["modify", "--installPath", path, "--add", workload, "--includeRecommended", "--passive", "--norestart"])
                     .status();
-                if let Err(e) = status {
-                    return Err(format!("the Visual Studio Installer could not start: {e}. {}", cpp_by_hand()).into());
+                let mut restart = match status {
+                    Ok(status) => status.code() == Some(RESTART_FIRST),
+                    Err(e) => {
+                        println!("The Visual Studio Installer could not start ({e}).");
+                        false
+                    }
+                };
+                // (Its installer hands the work to a process with the administrator's rights
+                // and may be back before that is done: asked at once, the tools were "not
+                // added" while they were still coming.)
+                if !cpp_tools_once_installed() {
+                    // It did not add them: Microsoft's installer of the Build Tools, which
+                    // changes the Build Tools that are there, or puts them beside another
+                    // Visual Studio.
+                    println!("The Visual Studio Installer did not add the C++ tools: trying Microsoft's installer of the Build Tools.");
+                    let its_own = (*workload == BUILD_TOOLS_CPP).then_some(path.as_str());
+                    restart |= build_tools_by_installer(its_own)?;
                 }
-                if !msvc_found() {
-                    return Err(format!("the C++ tools were not added to Visual Studio. {}", cpp_by_hand()).into());
+                if !cpp_tools_once_installed() {
+                    return Err(format!("the C++ tools were not added to Visual Studio{}. {}", restart_first(restart), cpp_by_hand()).into());
                 }
                 println!("Microsoft C++ build tools: added.");
             }
@@ -1101,9 +1125,161 @@ fn msvc_found() -> bool {
     vswhere(Some("Microsoft.VisualStudio.Component.VC.Tools.x86.x64"), "installationPath").is_some()
 }
 
+/// What to do where setup could not install the C++ tools. (The page this named,
+/// visualstudio.microsoft.com/visual-cpp-build-tools, is gone, 404 on 17 December 2026; the
+/// installer itself is where it was.)
 #[cfg(windows)]
 fn cpp_by_hand() -> &'static str {
-    "Install Visual Studio Build Tools with \"Desktop development with C++\" from https://visualstudio.microsoft.com/visual-cpp-build-tools/, then run setup again"
+    "If the Visual Studio Installer is still at work, let it finish and run setup again. Else install Visual Studio Build \
+     Tools with \"Desktop development with C++\": download and run Microsoft's installer, \
+     https://aka.ms/vs/17/release/vs_BuildTools.exe (also on https://visualstudio.microsoft.com/downloads/ under \"Tools \
+     for Visual Studio\"), tick \"Desktop development with C++\" there, then run setup again"
+}
+
+/// Microsoft's own installer of the Build Tools (a small program that fetches the rest), which
+/// winget runs too.
+#[cfg(windows)]
+const BUILD_TOOLS_INSTALLER: &str = "https://aka.ms/vs/17/release/vs_BuildTools.exe";
+
+/// What that installer is told: the C++ tools and what Microsoft recommends with them (the
+/// Windows SDK), with a small window that shows how far it is, and to stay until it is done.
+#[cfg(any(windows, test))]
+const BUILD_TOOLS_WORKLOAD: &str = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+
+/// The C++ tools as the Build Tools name them (a whole Visual Studio names its own
+/// `Microsoft.VisualStudio.Workload.NativeDesktop`).
+#[cfg(any(windows, test))]
+const BUILD_TOOLS_CPP: &str = "Microsoft.VisualStudio.Workload.VCTools";
+
+/// What Microsoft's installer of the Build Tools is started with: to install them, or, where
+/// Build Tools without the C++ tools are at `build_tools`, to add the tools to those.
+#[cfg(any(windows, test))]
+fn installer_args(build_tools: Option<&str>) -> Vec<String> {
+    match build_tools {
+        None => BUILD_TOOLS_WORKLOAD.split_whitespace().map(String::from).collect(),
+        Some(path) => ["modify", "--installPath", path, "--add", BUILD_TOOLS_CPP, "--includeRecommended", "--passive", "--norestart", "--wait"].map(String::from).to_vec(),
+    }
+}
+
+/// What Microsoft's installers end with when Windows is to be restarted before what they
+/// installed is whole.
+#[cfg(windows)]
+const RESTART_FIRST: i32 = 3010;
+
+#[cfg(windows)]
+fn restart_first(restart: bool) -> &'static str {
+    if restart { " (Microsoft's installer asks for Windows to be restarted first: restart, then run setup again)" } else { "" }
+}
+
+/// The Build Tools by Microsoft's installer itself: downloaded from Microsoft into a new folder
+/// of its own, run only if Windows finds Microsoft's signature on it whole, and waited for.
+/// With `build_tools`, the Build Tools at that path get the C++ tools added instead. Says
+/// whether it asked for Windows to be restarted.
+#[cfg(windows)]
+fn build_tools_by_installer(build_tools: Option<&str>) -> AnyResult<bool> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("faceship-setup-{}-{nanos}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| format!("a folder for Microsoft's installer could not be made ({}): {e}", dir.display()))?;
+    let result = (|| -> AnyResult<bool> {
+        let file = dir.join("vs_BuildTools.exe");
+        println!("Downloading {BUILD_TOOLS_INSTALLER} ...");
+        sb4_kits::net::download_capped(BUILD_TOOLS_INSTALLER, &file, 64 << 20)?;
+        if !signed_by_microsoft(&file) {
+            return Err(format!("what {BUILD_TOOLS_INSTALLER} gave is not a program signed by Microsoft, so it was not run. {}", cpp_by_hand()).into());
+        }
+        println!("Starting Microsoft's installer: Windows asks to let it make changes.");
+        let args = installer_args(build_tools);
+        let status = match command(&file).args(&args).status() {
+            // (Windows starts no program that asks for the administrator's rights in its own
+            // file this way, error 740: through the shell, then, which asks for them.)
+            Err(e) if e.raw_os_error() == Some(740) => start_as_administrator(&file, &args),
+            other => other,
+        };
+        match status {
+            Ok(status) if status.success() => Ok(false),
+            Ok(status) if status.code() == Some(RESTART_FIRST) => Ok(true),
+            Ok(status) => Err(format!("Microsoft's installer stopped ({status}). {}", cpp_by_hand()).into()),
+            Err(e) => Err(format!("Microsoft's installer could not start: {e}. {}", cpp_by_hand()).into()),
+        }
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// Whether Windows finds a whole signature of Microsoft's on a program (Authenticode, asked of
+/// PowerShell, which every Windows has).
+#[cfg(windows)]
+fn signed_by_microsoft(file: &Path) -> bool {
+    let ask = "$s = Get-AuthenticodeSignature -LiteralPath $env:FACESHIP_SIGNED; \
+               if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -like '*O=Microsoft Corporation*') { exit 0 }; exit 1";
+    command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ask])
+        .env("FACESHIP_SIGNED", file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A program started with the administrator's rights, which Windows asks for, and waited for.
+#[cfg(windows)]
+fn start_as_administrator(file: &Path, args: &[String]) -> std::io::Result<std::process::ExitStatus> {
+    // (No argument of ours has a quote in it; a path may have spaces.)
+    let line = args.iter().map(|arg| if arg.contains(' ') { format!("\"{arg}\"") } else { arg.clone() }).collect::<Vec<_>>().join(" ");
+    let start = "$p = Start-Process -FilePath $env:FACESHIP_START -ArgumentList $env:FACESHIP_ARGS -Verb RunAs -Wait -PassThru; if ($p) { exit $p.ExitCode }; exit 1";
+    command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", start]).env("FACESHIP_START", file).env("FACESHIP_ARGS", line).status()
+}
+
+/// The programs of Microsoft's installers of Visual Studio, by their names in small letters.
+#[cfg(any(windows, test))]
+const INSTALLER_PROGRAMS: [&str; 6] = ["vs_installer.exe", "vs_installershell.exe", "vs_installerservice.exe", "vs_setup_bootstrapper.exe", "vs_buildtools.exe", "setup.exe"];
+
+/// Whether `tasks` (what `tasklist /FO CSV /NH` prints) has one of Microsoft's installers of
+/// Visual Studio in it. `own` is this program's own name, which is not one of them whatever it
+/// is called (a setup program renamed `setup.exe` would wait for itself).
+#[cfg(any(windows, test))]
+fn installer_among(tasks: &str, own: Option<&str>) -> bool {
+    let own = own.map(str::to_ascii_lowercase);
+    tasks.lines().filter_map(|line| line.split('"').nth(1)).map(str::to_ascii_lowercase).any(|name| INSTALLER_PROGRAMS.contains(&name.as_str()) && Some(&name) != own.as_ref())
+}
+
+/// Whether one of Microsoft's installers of Visual Studio is running.
+#[cfg(windows)]
+fn installer_at_work() -> bool {
+    let Ok(out) = command("tasklist").args(["/FO", "CSV", "/NH"]).output() else { return false };
+    let own = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()));
+    installer_among(&String::from_utf8_lossy(&out.stdout), own.as_deref())
+}
+
+/// Whether the C++ tools are there once Microsoft's installer is done: looked for now, and
+/// while an installer is still at work, for two hours at most.
+#[cfg(windows)]
+fn cpp_tools_once_installed() -> bool {
+    if msvc_found() {
+        return true;
+    }
+    if installer_at_work() {
+        println!("Microsoft's installer is still at work: waiting for it to finish.");
+    }
+    found_once_done(&msvc_found, &installer_at_work, std::time::Duration::from_secs(5), std::time::Duration::from_secs(2 * 3600))
+}
+
+/// `found`, asked every `pause` for as long as an installer is `at_work` (and six times more
+/// after it was last seen: it starts its parts one after another), `most` at the longest.
+#[cfg(any(windows, test))]
+fn found_once_done(found: &dyn Fn() -> bool, at_work: &dyn Fn() -> bool, pause: std::time::Duration, most: std::time::Duration) -> bool {
+    let began = std::time::Instant::now();
+    let mut idle = 0;
+    loop {
+        if found() {
+            return true;
+        }
+        idle = if at_work() { 0 } else { idle + 1 };
+        if idle > 6 || began.elapsed() >= most {
+            return false;
+        }
+        std::thread::sleep(pause);
+    }
 }
 
 #[cfg(windows)]
@@ -1119,7 +1295,8 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
         let workload = if build_tools { "Microsoft.VisualStudio.Workload.VCTools" } else { "Microsoft.VisualStudio.Workload.NativeDesktop" };
         say(&format!(
             "Visual Studio is installed ({path}) without its C++ tools, which the game is compiled with. Its installer can add \
-             them (\"Desktop development with C++\", a few GB); Windows asks to let it make changes. {licence}"
+             them (\"Desktop development with C++\", a few GB), and where it does not, Microsoft's installer of the Build \
+             Tools is downloaded and does; Windows asks to let it make changes. {licence}"
         ));
         if !ask.install("Add them now?") {
             return Err(cpp_by_hand().into());
@@ -1128,14 +1305,11 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
     }
     say(&format!(
         "The game is compiled with Microsoft's C++ build tools (Visual Studio Build Tools: the compiler, the linker and the \
-         Windows SDK, about 5 GB), free and installed by Windows' own winget; Windows asks to let the installer make \
-         changes. {licence}"
+         Windows SDK, about 5 GB), free and installed by Windows' own winget, or by Microsoft's installer where winget is \
+         not there; Windows asks to let the installer make changes. {licence}"
     ));
     if !ask.install("Install them now?") {
         return Err(cpp_by_hand().into());
-    }
-    if command("winget").arg("--version").stdout(Stdio::null()).status().is_err() {
-        return Err(format!("winget is not on this PC. {}", cpp_by_hand()).into());
     }
     Ok(Some(Install::BuildTools))
 }
@@ -1500,6 +1674,75 @@ pub fn reopen_in_terminal() -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Microsoft's installer is waited for: the tools are looked for while it is at work, and a
+    /// little longer, and no longer than the most.
+    #[test]
+    fn the_cpp_tools_are_looked_for_until_microsofts_installer_is_done() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let none = Duration::ZERO;
+        let long = Duration::from_secs(3600);
+        // There already: not asked twice.
+        let asked = Cell::new(0);
+        assert!(super::found_once_done(&|| { asked.set(asked.get() + 1); true }, &|| false, none, long));
+        assert_eq!(asked.get(), 1);
+        // The installer works for twenty looks, and the tools are there after it: found.
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| looks.get() > 20, &|| { looks.set(looks.get() + 1); looks.get() <= 20 }, none, long));
+        // It came back at once and went on under another name for three looks: still found.
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| { looks.set(looks.get() + 1); looks.get() > 3 }, &|| false, none, long));
+        // Nothing at work and nothing there: given up after a few looks, not waited out.
+        let looks = Cell::new(0);
+        assert!(!super::found_once_done(&|| { looks.set(looks.get() + 1); false }, &|| false, none, long));
+        assert_eq!(looks.get(), 7);
+        // An installer that never ends: no longer than the most.
+        assert!(!super::found_once_done(&|| false, &|| true, Duration::from_millis(1), Duration::from_millis(20)));
+    }
+
+    /// Microsoft's installer is told to install the Build Tools with the C++ tools, or to add
+    /// them to Build Tools that are there, and to stay until it is done either way.
+    #[test]
+    fn microsofts_installer_installs_the_cpp_tools_or_adds_them_to_the_build_tools_there() {
+        let install = super::installer_args(None);
+        assert_eq!(install, ["--wait", "--passive", "--add", "Microsoft.VisualStudio.Workload.VCTools", "--includeRecommended"]);
+        let path = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools";
+        let add = super::installer_args(Some(path));
+        assert_eq!(add[..3], ["modify", "--installPath", path]);
+        assert!(add.windows(2).any(|pair| pair == ["--add", super::BUILD_TOOLS_CPP]));
+        assert!(add.iter().any(|arg| arg == "--wait") && add.iter().any(|arg| arg == "--passive"));
+        assert!(super::BUILD_TOOLS_WORKLOAD.contains(super::BUILD_TOOLS_CPP));
+    }
+
+    /// Microsoft's installers are known by their names in the list of running programs, and
+    /// this program is not one of them even when it was renamed to one of those names.
+    #[test]
+    fn microsofts_installers_are_found_among_the_running_programs_and_this_one_is_not_one() {
+        let idle = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"explorer.exe\",\"4120\",\"Console\",\"1\",\"180,112 K\"\r\n";
+        assert!(!super::installer_among(idle, None));
+        assert!(!super::installer_among("", None));
+        let working = format!("{idle}\"setup.exe\",\"9912\",\"Console\",\"1\",\"95,004 K\"\r\n");
+        assert!(super::installer_among(&working, None));
+        assert!(super::installer_among(&working, Some("Faceship-Setup-v1.0.1-windows-x64.exe")));
+        // Renamed to setup.exe, this program is what was seen: not an installer of Microsoft's.
+        assert!(!super::installer_among(&working, Some("Setup.exe")));
+        // The one that fetches the rest, as it is named when it is downloaded.
+        assert!(super::installer_among(&format!("{idle}\"vs_BuildTools.exe\",\"77\",\"Console\",\"1\",\"9 K\"\r\n"), Some("setup.exe")));
+        // A name that only holds one of them is another program.
+        assert!(!super::installer_among("\"mysetup.exe\",\"5\",\"Console\",\"1\",\"9 K\"\r\n", None));
+    }
+
+    /// The page setup used to send people to is gone: what it says now is where the installer is.
+    #[cfg(windows)]
+    #[test]
+    fn what_to_do_by_hand_names_an_address_that_is_there() {
+        let text = super::cpp_by_hand();
+        assert!(!text.contains("visual-cpp-build-tools"));
+        assert!(text.contains(super::BUILD_TOOLS_INSTALLER) && super::BUILD_TOOLS_INSTALLER.starts_with("https://"));
+        assert!(super::BUILD_TOOLS_WORKLOAD.split_whitespace().any(|word| word == "Microsoft.VisualStudio.Workload.VCTools"));
+        assert!(super::BUILD_TOOLS_WORKLOAD.split_whitespace().any(|word| word == "--wait"));
+    }
+
     use super::*;
 
     #[test]
