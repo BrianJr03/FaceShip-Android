@@ -2672,9 +2672,19 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   SDL, the toolchain and its wrapper), and with it the new name in the programs. macOS:
   1.0.0's setup program was the program's bare file, which a download leaves without the
   permission to run, so a double-click did not start it, and the README's Terminal lines
-  named a file the release did not have. None of the three installs could be run on this PC
-  as a player meets them (it has Microsoft's tools, a C compiler under WSL and no Mac): see
-  the commits' own notes for what was tried.
+  named a file the release did not have. Tried on 17 December: the macOS workflow as a trial
+  of the branch built the app on GitHub's macOS 26 runner and opened it as a double-click does,
+  and its window came up (the picture is the run's artifact). Under WSL (Ubuntu 24.04) the
+  Linux setup program, on a path with no compiler, linker, pkg-config or package manager and
+  with the game's files, said there was no C compiler, fetched Zig 0.15.2 (its SHA-256
+  matched), unpacked its 18104 files, and then stopped at its own test of the toolchain: Zig
+  does not run under WSL 1 ("failed to check cache ... Unexpected", also for a bare `zig cc`),
+  and this PC has no WSL 2 (virtualization is off). So a build with the toolchain cannot be
+  run on this PC at all: `.github/workflows/linux-toolchain-trial.yml` does it on a real
+  kernel, in a bare Ubuntu 24.04 with no compiler (sb4.sh from nothing, then `sb4 toolchain`,
+  the launcher, the setup program with its window, SDL 3, and the tests), started by hand or by
+  pushing a branch named trial/<anything>. `sb4 toolchain` is the build's first step on Linux
+  alone, added for that trial. Microsoft's installs were not run (this PC has the tools).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository

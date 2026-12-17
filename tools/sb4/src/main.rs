@@ -108,6 +108,10 @@ USAGE:
                                                   for PlayStation and Switch pads' motion, touchpad
                                                   and vibration. On macOS it copies Homebrew's
                                                   libSDL3.dylib (brew install sdl3) instead
+  sb4 toolchain                                   Linux: make sure of a C compiler alone, as a build
+                                                  does first: the system's where it works, else
+                                                  Faceship's own (Zig, from ziglang.org, checked
+                                                  against its SHA-256) fetched into toolchain/
 
 Disc images may be ISO, WBFS, CISO, WIA or RVZ. The common key file holds the 16-byte Wii
 common key (raw bytes or 32 hex digits). It is not included with these tools; WIA and RVZ
@@ -316,6 +320,18 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
+        }
+        "toolchain" => {
+            // What a build does first on Linux, alone: nothing where the system's compiler
+            // works, else Faceship's own, fetched or its scripts written again.
+            #[cfg(target_os = "linux")]
+            {
+                let root = checkout_root()?;
+                toolchain::allows_programs(&root)?;
+                Ok(toolchain::ensure(&root)?)
+            }
+            #[cfg(not(target_os = "linux"))]
+            Err("Faceship's own C toolchain is for Linux: Windows builds with Microsoft's tools, macOS with Apple's".into())
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");

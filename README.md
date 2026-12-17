@@ -469,9 +469,12 @@ copy that 1.0.0 set up is found and updated where it is):
   an app in a zip, `Faceship Setup`, and it no longer needs Homebrew.
 
 How far these repairs were tried: on Windows, everything but Microsoft's installs themselves
-(the PC they were made on has the tools); on Linux, the programs and their tests under WSL
-with the system's compiler, not yet the download of the C toolchain and SDL 3 nor a build with
-them; on macOS, nothing yet on a Mac.
+(the PC they were made on has the tools). On Linux, the programs and their tests under WSL with
+the system's compiler, and the setup program on a path with no compiler, where it fetched,
+checked and unpacked its own toolchain; a build with that toolchain could not be run there (it
+is WSL 1, where Zig does not run). On macOS, the app was built, unpacked and opened on GitHub's
+macOS 26 runner, where its window came up; the question macOS asks at the first start of a
+download, and a whole setup, have not been tried on a Mac.
 
 Known gaps:
 

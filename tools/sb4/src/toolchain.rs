@@ -678,7 +678,19 @@ fn fetch_zig(layout: &Layout) -> Result<(), String> {
 /// What the wrapped compiler does with a program, to know the whole chain works: the same test as
 /// for the system's `cc`, through the scripts cargo is pointed at.
 fn probe_toolchain(layout: &Layout) -> Result<(), String> {
-    try_cc(layout.script("cc").as_os_str(), "zig").map_err(|e| format!("the toolchain was installed but does not build a test program: {e}"))
+    try_cc(layout.script("cc").as_os_str(), "zig").map_err(|e| format!("the toolchain was installed but does not build a test program: {e}{}", wsl1_words()))
+}
+
+/// Said with that failure under WSL 1, which is Windows answering Linux's calls and not a Linux
+/// kernel: Zig asks for calls it does not have, and fails on every file ("failed to check
+/// cache ... Unexpected"; seen with Zig 0.15.2 on 17 December 2026).
+fn wsl1_words() -> &'static str {
+    // (WSL 1 names its kernel "...-Microsoft"; WSL 2's is "...-microsoft-standard-WSL2".)
+    if std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|release| release.contains("Microsoft")) {
+        "\nThis is WSL 1, where Zig does not run. Install the system's compiler instead (sudo apt install build-essential) and run this again, or use WSL 2."
+    } else {
+        ""
+    }
 }
 
 /// Installs the toolchain in the checkout and points cargo at it, or says why not.
