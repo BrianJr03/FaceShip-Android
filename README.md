@@ -113,8 +113,11 @@ showing how far it has got:
 
 1. It installs what building needs where it is missing: Rust (from rust-lang.org, checked
    against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
-   (through winget, about 5 GB); on Linux, the system's packages (the desktop asks for your
-   password); on macOS, Homebrew's packages.
+   (through winget, about 5 GB); on Linux, a C toolchain of its own (Zig, from ziglang.org,
+   about 54 MB) and SDL 3 (Debian's build of it) where the system has none, downloaded into
+   Faceship's folder with no password; on macOS, Apple's command line tools (it starts their
+   installer and waits for it), and MoltenVK and SDL 3 from their makers' releases. What it
+   will install is said in the window before Install is pressed, with the sizes.
 2. It unpacks Faceship's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there.
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
@@ -125,10 +128,16 @@ What it printed is kept in `setup-log.txt` in Faceship's folder.
 What each system needs first:
 
 - **Windows:** nothing; the setup program installs the rest.
-- **Linux:** SDL 3.2 or newer, which Ubuntu 24.04 and older have no package of (see
-  [Building on Linux](#building-on-linux)); without it the game builds but cannot start.
-- **macOS:** [Homebrew](https://brew.sh). Where Apple's command line tools are missing, the setup
-  program starts their install, which macOS does in a window of its own; then run it again.
+- **Linux:** the Vulkan loader (`libvulkan.so.1`), which comes with the graphics driver (a Steam
+  Deck has it). Nothing else: no compiler, no `pkg-config`, no development packages, no
+  password. Where there is no working C compiler (SteamOS has none), setup downloads its own;
+  where there is no SDL 3 (Ubuntu 24.04 and older), it downloads that too.
+- **macOS:** nothing. Setup starts Apple's command line tools' installer where they are
+  missing, which macOS shows in a window of its own (press Install, agree, wait), and goes on
+  by itself when it is done. Homebrew's packages are used where they are installed.
+
+If a Windows setup program is started on Linux through Wine or Proton, it says so at once and
+tells where the Linux one is: use the Linux one.
 
 The first time takes about 15 minutes on a recent PC: more when Rust or the build tools are
 installed first, and about 50 minutes more on a fast GPU for the HD texture pack. Your game is
@@ -252,18 +261,22 @@ The macOS port is new. It was built and run on an Apple Silicon Mac with a stand
 game's generated code, but the full game has not been run on one yet, so expect rough edges:
 the app, HDR, Low latency, fullscreen modes and the GPU load below were tried with small test
 programs and tests, not yet with the full game.
-It needs an Apple Silicon Mac, a recent stable Rust and [Homebrew](https://brew.sh)'s Vulkan
-loader and MoltenVK (which draws Vulkan through Metal). SDL 3 is optional, for gamepad motion,
-touchpad and vibration. The setup program installs these; by hand:
+It needs an Apple Silicon Mac, a recent stable Rust and Apple's command line tools. Homebrew is not
+needed: setup starts the tools' installer where they are missing (macOS shows it in a window of
+its own; setup waits for it and goes on by itself), and gets MoltenVK (which draws Vulkan through
+Metal) from Khronos' release on GitHub and SDL 3 from SDL's own `.dmg`, checked against the
+SHA-256 GitHub lists for each, into `sdl/`. Homebrew's own are used where they are installed. The
+game loads MoltenVK itself where there is no Vulkan loader, so no loader is needed. SDL 3 is
+optional, for gamepad motion, touchpad and vibration. By hand, with Homebrew:
 
 ```
-brew install vulkan-loader molten-vk sdl3
+brew install molten-vk sdl3
 cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
 `sb4 build` on a Mac ends by making `target/release/Faceship.app`: one app with the launcher and
-the game, which plays on a Mac without Homebrew, because the Vulkan loader, MoltenVK and SDL are
+the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and the Vulkan loader, where Homebrew has it) are
 copied into it. Start it by double-clicking it, or with `open target/release/Faceship.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
 game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
@@ -279,7 +292,7 @@ programs also run on their own as before: `target/release/sb4-launcher` and
 
 `sb4 build` leaves out what is for Windows: the upscaler kits, which are Windows libraries (it
 does not ask about them), and the programs' `.ico` icons. For gamepads it copies Homebrew's
-`libSDL3.dylib` beside the game; without SDL installed it says `brew install sdl3` and goes on,
+`libSDL3.dylib` beside the game (or SDL's own release, which setup downloads); without SDL it goes on,
 and the pads are read without motion, touchpad and vibration. `sb4 sdl` does that step alone.
 `SB4_SDL3_PATH` names another SDL 3 library, and `SB4_VULKAN_LIB` another Vulkan loader. The HD
 texture pack is made on the Mac's GPU through Metal, with the same models and the same checks.
@@ -320,27 +333,36 @@ and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
 ## Building on Linux
 
 x86-64 Linux, on Wayland or X11, with a Vulkan 1.3 driver (Mesa's RADV or ANV, or NVIDIA's
-own) and a recent stable Rust. Besides those, the build needs a C toolchain, pkg-config and
-libudev's development files (the launcher reads gamepads through it). The game and the launcher
-need the Vulkan loader and SDL 3.2 or newer. SDL gives the game its window, sound and gamepads,
-and the launcher its sound and the list of screens. Both programs load SDL as they start, so no
-ALSA or PipeWire headers are needed: SDL plays through whatever the system uses.
+own) and a recent stable Rust. Building needs nothing from the system's packages: not `pkg-config`,
+not libudev's development files (the launcher reads gamepads through SDL, as the game does), and
+not a C compiler that works, which a Steam Deck lacks. Some crates the build uses compile C
+(bzip2, lzma and the TLS library), so `sh sb4.sh` and the setup program test the system's `cc` by
+compiling and linking a small program, and where it cannot, download Zig (ziglang.org, 0.15.2,
+checked against its SHA-256) into `toolchain/` and point cargo at it, through `.cargo/config.toml`
+(a block between two marked lines, which you may delete to build with the system's compiler
+again). That needs no password and touches nothing of the system. The folder must allow programs
+to run from it (an SD card mounted `noexec` does not). The game and the launcher need the Vulkan
+loader and SDL 3.2 or newer at run time. SDL gives the game its window, sound and gamepads, and
+the launcher its sound, its gamepads and the list of screens. Both programs load SDL as they
+start, so no ALSA or PipeWire headers are needed: SDL plays through whatever the system uses.
 
 ```
-sudo apt install build-essential pkg-config libudev-dev libvulkan1 mesa-vulkan-drivers libsdl3-0   # Debian 13, Ubuntu 25.04 and newer
-sudo dnf install gcc pkgconf-pkg-config systemd-devel vulkan-loader mesa-vulkan-drivers SDL3       # Fedora 42 and newer
-sudo pacman -S --needed base-devel systemd-libs vulkan-icd-loader sdl3                            # Arch, with vulkan-radeon, vulkan-intel or nvidia-utils
+sudo apt install libvulkan1 mesa-vulkan-drivers libsdl3-0    # Debian 13, Ubuntu 25.04 and newer
+sudo dnf install vulkan-loader mesa-vulkan-drivers SDL3      # Fedora 42 and newer
+sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan-radeon, vulkan-intel or nvidia-utils
 ```
 
-Ubuntu 24.04 and older have no SDL 3 package. Build SDL 3.2 or newer from
-[its source](https://github.com/libsdl-org/SDL/releases) and either install it, or put its
-`libSDL3.so.0` beside the game (`game/target/release`), where the game looks first.
+None of that is needed for the build, only to run, and the SDL package not at all: where the
+system has no SDL 3 (Ubuntu 24.04 and older), the build puts Debian 13's `libSDL3.so.0` (SDL
+3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
+first. On SteamOS nothing is installed into the system at all: its files are read-only and an
+update would wipe them.
 
 ```
 sh sb4.sh build                                   # builds the tools, then everything, from extracted/
 ```
 
-`sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
+`sb4.sh` builds `sb4` (fetching the C toolchain first where the system has no working compiler) and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
 the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
 frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts

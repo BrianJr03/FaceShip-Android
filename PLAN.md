@@ -3213,7 +3213,7 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   game's. On Windows it is cpal on WASAPI, as before.
 - **Gamepads** (`crates/input/src/sdl.rs`): XInput is Windows', so on Linux every pad is read
   through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
-  through gilrs (evdev), as on Windows.
+  through the same SDL reader (`launcher/src/pads.rs`, over `sb4_input::SdlPads`), so that building needs no libudev and no pkg-config; gilrs is Windows' and macOS' only.
 - **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
   XeSS are Windows programs. `kit_program` gives none on Linux, so the rows are not shown, and a
   settings file from Windows that names one is drawn without it, with a note saying why. Path
@@ -3251,12 +3251,11 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   SDL3.dll. It writes each program's icon as a PNG beside it (`--write-icon` and
   `--write-game-icon` take a `.png`), says where the game's SDL 3 is, and puts
   `sb4-launcher.desktop` (in the app menu) and `sb4-game.desktop` (hidden: it names the game's
-  window) in `$XDG_DATA_HOME/applications` unless given `--no-desktop`. README.md lists the
-  packages to install.
+  window) in `$XDG_DATA_HOME/applications` unless given `--no-desktop`. Building needs no package of the system (see "Building with nothing from the system"); README.md lists what running needs.
 
 **What was tried, and what was not.** This PC has no Linux with a graphics card. Everything was
 built and tested under WSL 1 (Ubuntu 24.04), which has no display, no GPU and no SDL 3. The
-launcher's gamepads (gilrs) need libudev's headers to build: libudev-dev was installed there with
+launcher's gamepads (then gilrs) needed libudev's headers to build: libudev-dev was installed there with
 the user's yes (a link to the system's `libudev.so.1` stood in until then). The first test
 machine with a GPU is to be the user's Xbox Ally X20, over SSH. Done:
 
@@ -3295,6 +3294,90 @@ Known risks to look at there:
   hold from one run to the next.
 - A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
   overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
+
+### Building with nothing from the system (Linux and macOS setup)
+
+A Steam Deck player's log (SteamOS: Arch-based, read-only, no password set by default, no C
+compiler, no system headers or C library development files, and pacman's work lost at each update)
+showed setup's `pkexec pacman` refused, setup going on with no compiler, and cargo stopping with
+"linker `cc` not found" and exit status 101. The setup therefore asks the system for nothing it
+can get itself, and never starts a build that cannot link.
+
+- **The C toolchain** (`tools/sb4/src/toolchain.rs`). What compiles C in the two lock files for
+  Linux: `bzip2-sys` and `liblzma-sys` (the disc readers), `aws-lc-sys` (the TLS library under
+  ureq, built by its `cc` builder, so no CMake) and nothing else needing a compiler: `libudev-sys`
+  went with gilrs (above), `alsa-sys` is not built on Linux (the launcher's sound is SDL's),
+  `wayland-sys`, `x11-dl` and `xkbcommon-dl` load their libraries with dlopen (their `pkg-config`
+  build dependency is not run), and the HD pack builder's lock has no more than those. Whether the
+  system's `cc` works is decided by compiling and linking a small program that includes the C
+  library's headers (`system_cc_works`), not by looking for a file: SteamOS may have a `cc` that
+  cannot link. Where it cannot, setup downloads Zig 0.15.2 from ziglang.org (checked against the
+  SHA-256 in its `download/index.json`; 54 MB, about 0.4 GB unpacked) into `toolchain/` of the
+  install folder, unpacks it with its own xz and tar readers (`archive.rs`: SteamOS may have
+  neither program, and nothing in a hostile archive may leave the folder), and points cargo at it with
+  a marked block in `<install>/.cargo/config.toml`: the linker, and `CC`, `CXX` and `AR` for the
+  `cc` crate. Every cargo run under that folder uses it with nothing set by hand: the launcher
+  and the game builds, the HD pack builder's, and the launcher's own updates. Each tool is a
+  small script that runs `sb4 zig-wrap <zig> <tool> ...`, which does what `cargo-zigbuild` does:
+  `-lgcc_s` becomes `-lunwind` (Zig has no libgcc_s), `--target` and `-lgcc` are dropped, Zig is
+  told `-target <arch>-linux-gnu.2.17` (so no header or library of the system's C library is
+  looked for, which is the point: the target glibc is the oldest Rust's standard library runs
+  on), `-fno-sanitize=undefined` (Zig turns it on at -O0, which the C of those crates is not
+  written to pass), and response files (`@file`, which rustc writes for a long link line) are
+  mended line by line. The scripts quote the install folder as one shell word, so spaces,
+  brackets and apostrophes in its path are what they are. `sb4.sh` does the same before `sb4` can
+  be built, with a shell version of the scripts and the same pin (a test keeps the two equal). The
+  folder is tested first for allowing programs to run (an SD card is often mounted `noexec`, and
+  the build runs programs it makes there): a clear error says to choose a folder on the internal
+  drive.
+- **Why Zig, and not the others** (judged from the makers' pages; none was downloaded). A Bootlin
+  toolchain is a plain gcc that rustc drives as it drives `cc`, with no wrapper and a sysroot of
+  its own, but it is built for one glibc (and one architecture) per archive, so the programs it
+  links need that glibc or newer on the player's system, which a pinned old one does not
+  guarantee for SteamOS and a new one does not for Ubuntu 24.04; and nothing in it replaces a C
+  library's headers for the build's own use unless it is the sysroot. conda-forge's compilers need conda or
+  its package format (`.conda`, a zip of zstd-compressed tars) and a resolve of dependencies, each
+  package its own download and hash. Zig is one archive and one pin from ziglang.org's own
+  index, carries clang, lld, the headers and linking stubs of every glibc version (so one file
+  builds for glibc 2.17 and runs on any newer), is the same program on both processors, and
+  `cargo-zigbuild` has shown which of rustc's arguments it does not take. The cost is about 400 MB
+  and the wrapper above.
+- **SDL 3** (`libs.rs`). SDL's releases have no Linux binary, and building it from source needs
+  CMake, and X11 and Wayland headers that SteamOS lacks. Where the system's `libSDL3.so.0` does
+  not load or is older than 3.2, Debian 13's `libsdl3-0` (3.2.10, from deb.debian.org; its SHA-256
+  from packages.debian.org) is fetched, its library taken out of the `.deb` with the same
+  archive readers, and put beside the launcher and the game, where `sb4_sdl` and the game look
+  first. If Debian replaces that file the pin needs a new one; the error says SDL could not be
+  fetched and the build goes on.
+- **Packages.** The system's own packages are used only for what cannot be got otherwise: the Vulkan
+  loader (and an SDL package where one exists, tried before the download), each as its own
+  command, with root, `sudo` at a terminal (or without a password) or `pkexec`'s desktop window,
+  never on SteamOS or an image-based system (`linux.rs`: `plan` is a function of what was found, tested with
+  a Steam Deck, an Ubuntu 24.04 and an Arch without `base-devel`). A refused password or a
+  failed install is said, and the build goes on.
+- **Rust.** `rustup-init` as before, with `RUSTUP_INIT_SKIP_PATH_CHECK` so that a Rust from the
+  system's packages does not stop it, and rustup's folder (`~/.cargo/bin`) is put first on the
+  builds' PATH and used by the launcher's updates, so that a too old system Rust is passed over
+  with no password and nothing removed.
+- **macOS.** `xcode-select --install` is started and waited for (every 5 seconds, 90 minutes at
+  most, with a word each two minutes on what to press), then setup goes on. MoltenVK comes from
+  Khronos' `MoltenVK-macos.tar` and SDL 3 from SDL's `.dmg` (mounted with `hdiutil attach`,
+  copied from, detached), each checked against the SHA-256 GitHub lists, into `sdl/`; Homebrew's
+  are used where installed. The game loads `libMoltenVK.dylib` itself where there is no Vulkan
+  loader (`ash::Entry::load_from` on it: MoltenVK exports all of Vulkan), so no loader is needed;
+  with one, the old direct-driver path is unchanged.
+- **Errors.** A failed build says what went wrong, in the window and the log: the compiler's
+  `error` lines (`compiler_cause`) after the cargo exit status, with what to do about the usual
+  causes (`explain_failure`: no compiler, a full or read-only drive, a drive that does not allow
+  programs, no network). A Windows setup program started under Wine or Proton says at once that
+  the Linux one is needed, and where it is.
+
+None of this has been run on a Linux or a Mac: this PC has none. The logic that can be run
+without one is in plain functions with tests that run on Windows (`archive`, `toolchain`,
+`libs`, `linux`, `launcher/src/pads.rs`), and the Linux and macOS code is type-checked for
+`x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` (C compiled by a stand-in, since there is
+no cross compiler). The steps to try it on a fresh Ubuntu 24.04, an Arch with no `base-devel` and
+a SteamOS-like system are in the lead's notes for this work.
 
 ## macOS
 
