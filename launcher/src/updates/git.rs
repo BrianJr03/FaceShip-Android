@@ -154,9 +154,10 @@ fn git_places() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Cargo as an update builds with it: rustup's own (in cargo's folder) first, which is the Rust
+/// The Cargo the builds use (the updates, and the HD texture pack's): rustup's own (in cargo's folder) first, which is the Rust
 /// setup made sure is new enough, then any on the PATH or in the usual places (an older Rust from
-/// the system's packages may come first on the PATH).
+/// the system's packages may come first on the PATH). Anything that builds with Cargo finds it
+/// through this.
 pub fn find_cargo() -> Option<PathBuf> {
     let file = format!("cargo{}", std::env::consts::EXE_SUFFIX);
     let homes = std::env::var_os("CARGO_HOME").map(PathBuf::from).into_iter().chain(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".cargo")));
@@ -177,13 +178,6 @@ pub fn cargo_places() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     places.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     places
-}
-
-/// The Cargo the builds use (the updates, and the HD texture pack's): on the `PATH`, or in one of
-/// [`cargo_places`]. Anything that builds with Cargo finds it through this, so that a toolchain
-/// kept somewhere else is found by all of them once it is looked for here.
-pub fn find_cargo() -> Option<PathBuf> {
-    find_program("cargo", &cargo_places())
 }
 
 /// The result of a git command.

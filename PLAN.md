@@ -4589,24 +4589,23 @@ three languages; switched in the menu it takes effect at once), and the launcher
   activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
 - **What is sent**: the activity's name, type 0 (playing), `details`, `state`, the start time and the large picture's key `game`. Nothing else:
   no user name, no file path. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
-  played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`); "Starship Mario" for the hub, the
-  title screen and the file select; "Starship Mario: World 3" (the world's name in the game's words) for a world map. `state` is "242 stars,
+  played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`); "Starship Mario" for the hub, "In the
+  menus" for the title screen and the file select; "Starship Mario: World 3" (the world's name in the game's words) for a world map. `state` is "242 stars,
   4 lives" (singular for one, in French and Spanish too); on the title screen and the file select, which have no counts, it is left out.
 - **Where the game's facts come from** (`game/app/src/presence.rs`, run between two frames of the main loop once in half a second): the scene
   controller's record (`*(*(r13 - 0x657c) + 0x24)`: stage name at `+0x40`, scenario number at `+0x80`; the title screen and the file select are the
   stage `FileSelect`), `MR::isStageMarioFaceShip` (`80056a20`) for the hub, and the two functions the HUD's counters are filled by: the total of
   Power Stars (`80024d50`, the star counter's initial value) and the lives (`80023880`, the "PlayerLeft" counter's). Checked against what the
   game's counters show on screen, with the 100 % save (242 stars, 4 lives) and the early save (one star), in the hub and a level.
-- **The Discord application**: `sb4_presence::APPLICATION_ID` is empty until the owner makes one; with it empty the feature is off (the Game page
-  says so plainly) and nothing starts. `SB4_DISCORD_APP_ID` gives one for a test, and `SB4_DISCORD_IPC` the only place to connect to (a socket's
+- **The Discord application**: `sb4_presence::APPLICATION_ID` is 1582909150076084306, an application of the project's own (the number is public,
+  no secret); were it empty, the feature would be off (the Game page would say so) and nothing would start. `SB4_DISCORD_APP_ID` gives one for a test, and `SB4_DISCORD_IPC` the only place to connect to (a socket's
   path, a pipe's name) so that a test never reaches a real Discord. Discord's documentation (checked 16 December 2026) says the Social SDK can
   override the displayed name with `Activity::SetName`, and the Embedded App SDK's says the name is always the application's; it does not say
   what the plain IPC's `name` does, so the port sends it, and the application should be named "Super Mario Galaxy 2" so that it reads right
   either way.
-  What the owner has to do:
+  How one is made (another application's number goes between the quotes of `APPLICATION_ID` in `crates/presence/src/lib.rs`), and what is set there:
   1. Open discord.com/developers/applications, sign in, "New Application", name it `Super Mario Galaxy 2`, accept the terms.
-  2. On "General Information", copy the "Application ID" (a number of 17 to 19 digits) and put it between the quotes of `APPLICATION_ID` in
-     `crates/presence/src/lib.rs`. It is public: it is no secret.
+  2. On "General Information", copy the "Application ID" (a number of 17 to 19 digits).
   3. "Rich Presence", "Art Assets", "Add Image(s)": upload a square picture (at least 512 by 512; 1024 by 1024 is best) and give it the key
      `game` (exactly: `LARGE_IMAGE_KEY`). It may take a few minutes to show. The picture is uploaded to Discord, never put in the repository.
   4. Optional: "Rich Presence", "Visualizer" shows what the status looks like; a game must be running for Discord to show it for real.

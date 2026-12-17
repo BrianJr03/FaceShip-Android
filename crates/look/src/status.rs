@@ -31,12 +31,19 @@ pub enum Place<'a> {
 pub struct StageNames {
     galaxies: HashMap<String, String>,
     missions: HashMap<String, String>,
+    /// What stands for the title screen and the file select, in the language.
+    menus: &'static str,
 }
 
 impl StageNames {
     /// Reads them from the game's `files` folder, in the language's own folder.
     pub fn read(game: &GameDir, language: Language) -> StageNames {
-        let mut names = StageNames::default();
+        let menus = match language {
+            Language::English => "In the menus",
+            Language::French => "Dans les menus",
+            Language::Spanish => "En los menús",
+        };
+        let mut names = StageNames { menus, ..Default::default() };
         let Some(archive) = open_archive(game, &format!("LocalizeData/{}/{MESSAGES}", language.folder())) else { return names };
         for (file, prefix, into) in [("GalaxyName.msbt", "GalaxyName_", 0), ("ScenarioName.msbt", "ScenarioName_", 1)] {
             let Some(messages) = archive.find_suffix(file).and_then(|f| msbt::decode(archive.bytes(f))) else { continue };
@@ -53,7 +60,7 @@ impl StageNames {
 
     pub fn from_pairs(galaxies: &[(&str, &str)], missions: &[(&str, &str)]) -> StageNames {
         let table = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        StageNames { galaxies: table(galaxies), missions: table(missions) }
+        StageNames { galaxies: table(galaxies), missions: table(missions), menus: "In the menus" }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -63,7 +70,8 @@ impl StageNames {
     /// The first line of the status.
     pub fn details(&self, place: Place) -> String {
         match place {
-            Place::Menu | Place::Ship => SHIP.to_string(),
+            Place::Menu => self.menus.to_string(),
+            Place::Ship => SHIP.to_string(),
             Place::Map(stage) => match self.galaxies.get(stage) {
                 Some(world) => format!("{SHIP}: {world}"),
                 None => SHIP.to_string(),
@@ -108,7 +116,7 @@ mod tests {
         assert_eq!(names.details(Place::Map("WorldMap02Galaxy")), "Starship Mario: World 2");
         assert_eq!(names.details(Place::Map("WorldMap05Galaxy")), "Starship Mario");
         assert_eq!(names.details(Place::Ship), "Starship Mario");
-        assert_eq!(names.details(Place::Menu), "Starship Mario");
+        assert_eq!(names.details(Place::Menu), "In the menus");
     }
 
     #[test]

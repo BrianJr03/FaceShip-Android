@@ -1048,28 +1048,35 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.audio.master_volume, 0.3);
 }
 
-/// Off Windows the kits are Windows programs, so none is offered, fetched or not.
+/// Off Windows the kits are Windows programs, so none is offered, fetched or not: FSR is, as the
+/// game's own passes.
 #[cfg(not(windows))]
 #[test]
-fn no_upscaler_is_offered_off_windows() {
+fn fsr_alone_is_offered_off_windows() {
     let mut h = Harness::new("upscaler-off-windows");
     let kits = h.game.join("kits");
-    std::fs::create_dir_all(kits.join("fsr")).unwrap();
-    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    for kit in ["fsr", "xess", "dlss"] {
+        std::fs::create_dir_all(kits.join(kit)).unwrap();
+        std::fs::write(kits.join(kit).join(sb4_hd::KIT_STAMP), b"").unwrap();
+    }
     h.state.kits = Some(kits);
     h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
+    h.click(Id::new("upscaler").with(1usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Fsr);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no Ray Reconstruction");
 }
 
 #[cfg(windows)]
 #[test]
-fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() {
+fn fsr_is_offered_with_or_without_its_kit_and_stands_in_for_msaa() {
     let mut h = Harness::new("upscaler");
+    // No kit: FSR is the game's own passes.
     h.state.kits = None;
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no kit, no upscaler row");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(1usize)).is_some(), "FSR needs no kit");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "Off and FSR only");
 
     // FSR's kit fetched (whole: its stamp written last), XeSS's not.
     let kits = h.game.join("kits");
@@ -1103,11 +1110,17 @@ fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     h.state.kits = Some(kits.clone());
     h.state.gpus = vec!["AMD Radeon RX 7900 XTX".into()];
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no NVIDIA card, no DLSS");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "no NVIDIA card, no DLSS: Off and FSR only");
     h.state.gpus.push("NVIDIA GeForce RTX 4080".into());
     h.frame(vec![]);
-    h.click(Id::new("upscaler").with(1usize));
-    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Dlss);
+    let dlss = sb4_settings::Upscaler::Dlss;
+    for place in 1..3usize {
+        h.click(Id::new("upscaler").with(place));
+        if h.state.settings.graphics.upscaler == dlss {
+            break;
+        }
+    }
+    assert_eq!(h.state.settings.graphics.upscaler, dlss);
 
     // The credit is drawn (the launcher draws text with the game's font, as shapes of its own).
     let mut h = updates_harness("dlss-credit", "uptodate");

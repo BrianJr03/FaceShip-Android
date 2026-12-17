@@ -18,9 +18,9 @@ use link::Link;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// The Discord application's id (from discord.com/developers, made by the owner of the port). Empty until there is one:
-/// the feature is then quiet. `SB4_DISCORD_APP_ID` gives another one, for tests.
-pub const APPLICATION_ID: &str = "";
+/// The Discord application's id (from discord.com/developers, made by the owner of the port). It is public, no secret. Were
+/// it empty, the feature would be quiet. `SB4_DISCORD_APP_ID` gives another one, for tests.
+pub const APPLICATION_ID: &str = "1582909150076084306";
 
 /// The name of the key of the large picture that the application's Rich Presence art has to be uploaded under.
 pub const LARGE_IMAGE_KEY: &str = "game";

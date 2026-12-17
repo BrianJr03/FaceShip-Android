@@ -455,7 +455,9 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
   installing Microsoft's build tools (winget).
 - **What it sends.** Nothing but those requests, which carry no account, name or identifier of
   yours. The game and the launcher have no network code of their own (the only HTTP client is the
-  one that fetches the files above).
+  one that fetches the files above). If the Discord app is open on the same computer, the game
+  tells it the level you are in, your stars and your lives, and Discord shows them on your
+  profile; switch "Discord status" off on the Game page and it tells Discord nothing.
 - **How to check.** `rustc --version`; `git grep -n "https://"` lists every address in the source;
   `cargo tree --locked` lists every library; `git grep -nw unsafe -- crates launcher tools` lists
   every `unsafe`; the pinned checksums are in `crates/kits/src/lib.rs`, `tools/hd-pack/src/models.rs`
