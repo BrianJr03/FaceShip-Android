@@ -71,6 +71,9 @@ struct Options {
     places: Vec<(u64, [f32; 3])>,
     /// Development aid: print where Mario is in these frames.
     trace_mario: Option<std::ops::RangeInclusive<u64>>,
+    /// Development aid: print what the game's memory holds at the addresses the hooks use when
+    /// these frames are shown.
+    peeks: Vec<u64>,
     /// Development aid: where the remote points (picture coordinates) from a frame on.
     points: Vec<(u64, [f32; 2])>,
     /// Development aid: where the Nunchuk stick is held from a frame on.
@@ -120,6 +123,7 @@ impl Options {
         self.scripted()
             || self.stage.is_some()
             || !self.places.is_empty()
+            || !self.peeks.is_empty()
             || self.trace_mario.is_some()
             || self.trace_gx.is_some()
             || self.trace_panes.is_some()
@@ -197,6 +201,7 @@ fn parse_options() -> Result<Options, String> {
         holds: Vec::new(),
         stage: None,
         places: Vec::new(),
+        peeks: Vec::new(),
         trace_mario: None,
         points: Vec::new(),
         sticks: Vec::new(),
@@ -222,6 +227,10 @@ fn parse_options() -> Result<Options, String> {
             "--press" => options.presses.push(parse_press(&value()?)?),
             "--hold" => options.holds.push(parse_hold(&value()?)?),
             "--place" => options.places.push(parse_place(&value()?)?),
+            "--peek" => {
+                let text = value()?;
+                options.peeks.push(text.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or(format!("--peek takes f<frame>, not {text}"))?)
+            }
             "--trace-mario" => options.trace_mario = Some(parse_frames(&value()?).map_err(|e| format!("--trace-mario {e}"))?),
             "--stage" => options.stage = Some(parse_stage(&value()?)?),
             "--point" => options.points.push(parse_point(&value()?)?),
@@ -304,8 +313,8 @@ fn parse_options() -> Result<Options, String> {
     }
     // Without a window no frame is shown, so these would silently do nothing.
     if options.headless {
-        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() || options.trace_mario.is_some() || !options.places.is_empty() {
-            return Err("--trace-gx, --trace-panes, --trace-mario, --place and --dump-frames need the window: leave out --headless".into());
+        if options.trace_gx.is_some() || options.trace_panes.is_some() || options.render.dump.is_some() || options.trace_mario.is_some() || !options.places.is_empty() || !options.peeks.is_empty() {
+            return Err("--trace-gx, --trace-panes, --trace-mario, --place, --peek and --dump-frames need the window: leave out --headless".into());
         }
         if options.presses.iter().any(|(when, _)| matches!(when, When::Frame(_))) {
             return Err("presses at a frame (<button>@f<frame>) need the window: leave out --headless".into());
@@ -1400,7 +1409,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--peek f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -1464,6 +1473,9 @@ fn main() -> ExitCode {
     }
     if let Some(frames) = options.trace_mario.clone() {
         warp::trace_mario(frames);
+    }
+    for &frame in &options.peeks {
+        warp::peek(frame);
     }
     warp::follow(shown.clone());
     if let Some(frames) = options.trace_panes.clone() {
