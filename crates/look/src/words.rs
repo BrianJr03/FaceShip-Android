@@ -1845,6 +1845,21 @@ fn tables() -> &'static Tables {
 }
 
 /// The table's column for `language`; none for English, which the table is written in.
+/// A size such as `3.9 GB` or `276 MB` (the launcher's `size_words`) said the way the language
+/// writes it: French has Go and Mo, and both French and Spanish a decimal comma.
+fn size_said(column: usize, value: &str) -> Option<String> {
+    let (number, unit) = value.split_once(' ')?;
+    if !matches!(unit, "GB" | "MB") || number.is_empty() || !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let unit = match (column, unit) {
+        (0, "GB") => "Go",
+        (0, _) => "Mo",
+        _ => unit,
+    };
+    Some(format!("{} {unit}", number.replace('.', ",")))
+}
+
 fn column(language: Language) -> Option<usize> {
     match language {
         // (The game is in German and Italian on Europe's disc; the port's own words are not.)
@@ -1885,6 +1900,7 @@ impl Tables {
                 match self.whole[column].get(value) {
                     Some(said) => out += said,
                     None => match (depth, value.is_empty()) {
+                        _ if size_said(column, value).is_some() => out += &size_said(column, value).unwrap_or_default(),
                         (0, false) => out += self.with_values_at(column, value, 1).as_deref().unwrap_or(value),
                         _ => out += value,
                     },
@@ -1982,6 +1998,14 @@ mod tests {
         let words = Words::default();
         words.set(language);
         words
+    }
+
+    #[test]
+    fn a_size_in_a_sentence_is_written_the_way_the_language_does() {
+        let text = "HD texture pack installed: 4380 textures, 3.9 GB.";
+        assert_eq!(words(Language::French).say(text), "Pack de textures HD installé : 4380 textures, 3,9 Go.");
+        assert_eq!(words(Language::Spanish).say(text).matches("3,9 GB").count(), 1);
+        assert_eq!(words(Language::English).say(text), text);
     }
 
     #[test]

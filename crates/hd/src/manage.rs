@@ -135,20 +135,16 @@ pub fn recipe_of(pack: &Path) -> Option<u32> {
     text.lines().find_map(|line| line.strip_prefix("recipe = ")?.trim().parse().ok())
 }
 
-/// How many picture files a folder holds, and how many bytes the files in it are. Links are
-/// neither followed nor counted.
+/// How many picture files a folder holds, and how many bytes the files the builder made in it
+/// are (the player's own files there are not the pack's). Links are not followed.
 pub fn measure(dir: &Path) -> (usize, u64) {
     let (mut files, mut bytes) = (0, 0);
     let Ok(entries) = std::fs::read_dir(dir) else { return (0, 0) };
     for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_file() {
-            files += usize::from(entry.file_name().to_string_lossy().ends_with(".dds"));
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) && is_builders(&name) {
+            files += usize::from(name.ends_with(".dds"));
             bytes += entry.metadata().map_or(0, |m| m.len());
-        } else if kind.is_dir() {
-            let (inner_files, inner_bytes) = measure(&entry.path());
-            files += inner_files;
-            bytes += inner_bytes;
         }
     }
     (files, bytes)
@@ -156,7 +152,7 @@ pub fn measure(dir: &Path) -> (usize, u64) {
 
 /// Whether a folder holds anything a build made (pictures, or the builder's own note).
 fn begun(dir: &Path) -> bool {
-    dir.join(crate::BUILD_NOTE).is_file() || std::fs::read_dir(dir).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".dds"))))
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| is_builders(&e.file_name().to_string_lossy()))))
 }
 
 /// What of the pack is in a checkout: the finished one, a begun one, and the models. Reads the
@@ -252,29 +248,39 @@ fn delete_link(path: &Path) -> bool {
     std::fs::remove_file(path).is_ok() || std::fs::remove_dir(path).is_ok()
 }
 
-/// Deletes the files below `dir` (not through links), counting the bytes freed and the files
-/// that stay; the folders go when they are empty.
+/// The name of the list the builder keeps of how each copy was made, in the pack's folder.
+pub const MADE_NOTE: &str = "made.txt";
+
+/// Whether a file in the pack's folder is one the builder makes: a copy (a sixteen-digit key and
+/// `.dds`, with `.tmp` while it is written), the marker beside one (`.original`), and its three
+/// notes. Anything else there is the player's own and stays, as the builder itself leaves it.
+fn is_builders(name: &str) -> bool {
+    let keyed = |stem: &str| stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let stem = name.strip_suffix(".dds.tmp").or_else(|| name.strip_suffix(".dds")).or_else(|| name.strip_suffix(".original"));
+    stem.is_some_and(keyed) || [crate::MANIFEST, crate::BUILD_NOTE, MADE_NOTE].contains(&name)
+}
+
+/// Deletes the files the builder made in `dir` (a folder of the pack's has no folders in it, and
+/// a link or a folder in it is the player's), counting the bytes freed and the files that stay.
 fn delete_below(dir: &Path, freed: &mut u64, stuck: &mut usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_symlink() {
-            if !delete_link(&path) {
-                *stuck += 1;
-            }
-        } else if kind.is_dir() {
-            delete_below(&path, freed, stuck);
-            let _ = std::fs::remove_dir(&path);
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) || !is_builders(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let size = entry.metadata().map_or(0, |m| m.len());
+        if delete_file(&path) {
+            *freed += size;
         } else {
-            let size = entry.metadata().map_or(0, |m| m.len());
-            if delete_file(&path) {
-                *freed += size;
-            } else {
-                *stuck += 1;
-            }
+            *stuck += 1;
         }
     }
+}
+
+/// Whether everything in `dir` is the builder's, so that the folder can be moved as a whole.
+fn only_builders(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().all(|e| e.file_type().is_ok_and(|kind| kind.is_file()) && is_builders(&e.file_name().to_string_lossy())))
 }
 
 /// Removes a folder of the pack's: first what makes it a finished pack (its manifest), so that
@@ -291,11 +297,13 @@ fn remove_pack_folder(dir: &Path) -> (u64, usize) {
     }
     let _ = std::fs::remove_file(dir.join(crate::MANIFEST));
     let _ = std::fs::remove_file(dir.join(crate::BUILD_NOTE));
-    // Out of the way of the game and of a build, which look at the pack's own name.
+    // Out of the way of the game and of a build, which look at the pack's own name (only a folder
+    // with nothing of the player's in it: that stays where it is).
     let gone = if dir.extension().is_some_and(|e| e == "removing") { dir.to_path_buf() } else { crate::sibling(dir, "removing") };
-    let target = if gone == dir || (!gone.exists() && std::fs::rename(dir, &gone).is_ok()) { gone } else { dir.to_path_buf() };
+    let target = if gone == dir || (only_builders(dir) && !gone.exists() && std::fs::rename(dir, &gone).is_ok()) { gone } else { dir.to_path_buf() };
     let (mut freed, mut stuck) = (0, 0);
     delete_below(&target, &mut freed, &mut stuck);
+    // (Only when empty: a folder with the player's files in it stays.)
     if stuck == 0 {
         let _ = std::fs::remove_dir(&target);
     }
@@ -329,9 +337,10 @@ pub fn uninstall(checkout: &Path, models: bool) -> Result<Removed, String> {
         Err(_) => return Ok(Removed::default()),
     }
     let pack = crate::pack_dir_in_checkout(checkout);
-    // A build at work holds the lock for as long as it runs; nothing is removed under it.
+    // A build at work holds the lock for as long as it runs; nothing is removed under it. (Made
+    // here when it is not there yet, so that a build that starts meanwhile finds it held.)
     let lock_path = crate::sibling(&pack, "lock");
-    let lock = match std::fs::OpenOptions::new().write(true).open(&lock_path) {
+    let lock = match std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path) {
         Ok(file) => match file.try_lock() {
             Ok(()) => Some(file),
             Err(std::fs::TryLockError::WouldBlock) => return Err("A build of the HD texture pack is at work. Stop it first.".to_string()),
@@ -523,14 +532,16 @@ mod tests {
             assert!(!pack.exists());
             assert!(elsewhere.join("keep.txt").is_file(), "what the link pointed at is untouched");
         }
-        // A link inside the pack, too.
+        // A link inside the pack is not the builder's: it and what it points at stay.
         finished_pack(&pack, 1, 8);
         let linked = link(&pack.join("inner"), &elsewhere);
         uninstall(&dir, false).unwrap();
-        assert!(!pack.exists());
+        assert!(inspect(&dir).is_absent());
         if linked {
-            assert!(elsewhere.join("keep.txt").is_file());
+            assert!(elsewhere.join("keep.txt").is_file() && pack.join("inner").exists());
+            let _ = std::fs::remove_dir(pack.join("inner"));
         }
+        let _ = std::fs::remove_dir_all(&pack);
         // hd/ itself a link: nothing is removed through it.
         let _ = std::fs::remove_dir_all(dir.join("hd"));
         let linked = link(&dir.join("hd"), &elsewhere);
@@ -579,6 +590,61 @@ mod tests {
         sweep(&dir);
         assert!(inspect(&dir).is_absent());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only what the builder made goes, also from a pack folder the player has put their own
+    /// files in; the folder stays where it is, and a later sweep does not take them either.
+    #[test]
+    fn the_players_own_files_in_the_pack_folder_stay() {
+        let dir = checkout("own");
+        let pack = crate::pack_dir_in_checkout(&dir);
+        finished_pack(&pack, 3, 8);
+        std::fs::write(pack.join("made.txt"), b"x").unwrap();
+        std::fs::write(pack.join(format!("{}.original", &crate::file_name(2)[..16])), b"x").unwrap();
+        let own = ["notes.txt", "tex1_64x64_abc_9.dds", "0123456789abcdef.png", "0123456789abcdeg.dds"];
+        for name in own {
+            std::fs::write(pack.join(name), b"mine").unwrap();
+        }
+        std::fs::create_dir_all(pack.join("mine")).unwrap();
+        std::fs::write(pack.join("mine").join("a.dds"), b"mine").unwrap();
+        let removed = uninstall(&dir, false).unwrap();
+        assert_eq!(removed.left_in_use, 0);
+        let left: Vec<String> = std::fs::read_dir(&pack).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left.len(), own.len() + 1, "{left:?}");
+        assert!(own.iter().all(|name| pack.join(name).is_file()) && pack.join("mine").join("a.dds").is_file());
+        assert!(!crate::sibling(&pack, "removing").exists(), "their files are not moved either");
+        assert!(inspect(&dir).is_absent() && !crate::is_complete(&pack));
+        sweep(&dir);
+        assert!(pack.join("notes.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files that are read-only go, and a path past the 260 characters old Windows programs stop at
+    /// is no hindrance.
+    #[test]
+    fn read_only_files_and_long_paths_are_no_hindrance() {
+        let mut dir = checkout("long");
+        for _ in 0..4 {
+            dir = dir.join("a-folder-with-a-rather-long-name-to-pass-two-hundred-and-sixty-characters");
+        }
+        std::fs::create_dir_all(dir.join("hd")).unwrap();
+        let pack = crate::pack_dir_in_checkout(&dir);
+        finished_pack(&pack, 3, 8);
+        for i in 0..2 {
+            let path = pack.join(crate::file_name(i));
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+        assert!(pack.join(crate::file_name(0)).to_string_lossy().len() > 260);
+        let removed = uninstall(&dir, false).unwrap();
+        assert_eq!((removed.left_in_use, removed.bytes >= 3000), (0, true), "{removed:?}");
+        assert!(inspect(&dir).is_absent() && !pack.exists());
+        let mut top = dir.clone();
+        for _ in 0..4 {
+            top = top.parent().unwrap().to_path_buf();
+        }
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
