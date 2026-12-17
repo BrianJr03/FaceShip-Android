@@ -3526,18 +3526,41 @@ can get itself, and never starts a build that cannot link.
   a marked block in `<install>/.cargo/config.toml`: the linker, and `CC`, `CXX` and `AR` for the
   `cc` crate. Every cargo run under that folder uses it with nothing set by hand: the launcher
   and the game builds, the HD pack builder's, and the launcher's own updates. Each tool is a
-  small script that runs `sb4 zig-wrap <zig> <tool> ...`, which does what `cargo-zigbuild` does:
-  `-lgcc_s` becomes `-lunwind` (Zig has no libgcc_s), `--target` and `-lgcc` are dropped, Zig is
+  small script that runs `sb4 zig-wrap <zig> <tool> ...`, which does what `cargo-zigbuild` does
+  (its `linker_args.rs`, read for rustc 1.99 to 1.100 and Zig 0.15.2; none of it was run on Linux):
+  `-lgcc_s` becomes `-lunwind` (Zig has no libgcc_s), `--target`, `-target` and `-lgcc` are dropped,
+  and the options Zig's linker driver would stop the link on as "unsupported linker arg" are left
+  out (`-Wl,--no-undefined-version`, which rustc passes with every proc macro's version script,
+  `-Wl,-znostart-stop-gc`, `-Wl,-O1`, `-Wl,-plugin-opt*`, the Cortex-A53 fixes; `-Wp,` but -MD,
+  -MMD and -MT; `-Wl,--undefined=X` is `-Wl,-u,X`; a file given as `-Wl,<path>` is a plain input),
+  CPU names are spelled as Zig does (`-march=x86-64-v3` is `x86_64_v3`; GCC's aarch64 `-march=armv8-a+crypto`
+  is `-mcpu=generic+crypto`). What rustc 1.90 and later add for x86-64 (`-B<sysroot>/gcc-ld`,
+  `-fuse-ld=lld`, the self-contained lld) is passed on as it is, as `cargo-zigbuild` does, and so are
+  `-nodefaultlibs`, `-Wl,--as-needed`, `-Wl,-Bstatic`/`-Bdynamic`, `-Wl,-z,noexecstack`,
+  `-Wl,--eh-frame-hdr`, `-Wl,--strip-debug`, `-pie` and `-static-pie` (all of them in a test, none run
+  against Zig here). Zig is
   told `-target <arch>-linux-gnu.2.17` (so no header or library of the system's C library is
   looked for, which is the point: the target glibc is the oldest Rust's standard library runs
   on), `-fno-sanitize=undefined` (Zig turns it on at -O0, which the C of those crates is not
-  written to pass), and response files (`@file`, which rustc writes for a long link line) are
-  mended line by line. The scripts quote the install folder as one shell word, so spaces,
+  written to pass) and, when linking, `-g` (without it Zig strips the program, and the
+  backtraces name nothing). rustc's response file (`@.../linker-arguments`, for a long link line)
+  is read as rustc writes it (a backslash before each space and backslash) and written as Zig
+  reads it (a Windows command line's quoting), which matters for a folder with a space in its name.
+  The copy of `sb4` that the scripts run is replaced when a different `sb4` runs setup or a build,
+  so that an older copy's mending does not stay. The scripts quote the install folder as one shell word, so spaces,
   brackets and apostrophes in its path are what they are. `sb4.sh` does the same before `sb4` can
-  be built, with a shell version of the scripts and the same pin (a test keeps the two equal). The
+  be built, with a shell version of the scripts (the same options, without response files: the
+  tools it builds link with short lines) and the same pin (a test keeps the two equal). The
   folder is tested first for allowing programs to run (an SD card is often mounted `noexec`, and
   the build runs programs it makes there): a clear error says to choose a folder on the internal
-  drive.
+  drive. The cargo block puts each variable in its own `[env.NAME]` table, so that it can be added
+  after a player's own `[env]`. What cannot be done with Zig's glibc 2.17: a call to a function
+  newer than 2.17 does not link (`getentropy` 2.25, `memfd_create` and `copy_file_range` 2.27,
+  `close_range` 2.34); aws-lc 0.48 asks for `getentropy` only when `linux/random.h` is missing
+  (`HAVE_LINUX_RANDOM_H`, which Zig's Linux headers satisfy) and uses `syscall(__NR_getrandom)`
+  and its own `getauxval` fall-back, and Rust's standard library takes the newer ones weakly.
+  On NixOS (no `/lib64/ld-linux-x86-64.so.2`) a program made here does not start, and setup says so
+  in words (nix-ld).
 - **Why Zig, and not the others** (judged from the makers' pages; none was downloaded). A Bootlin
   toolchain is a plain gcc that rustc drives as it drives `cc`, with no wrapper and a sysroot of
   its own, but it is built for one glibc (and one architecture) per archive, so the programs it

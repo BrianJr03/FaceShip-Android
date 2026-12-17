@@ -136,69 +136,219 @@ pub fn script_text(layout: &Layout, kind: &str) -> String {
     )
 }
 
-/// One argument as Zig is to get it: none for what Zig takes no part in, another for what it
-/// names differently.
-fn mend(arg: &str) -> Option<&str> {
-    match arg {
-        // Zig has no libgcc_s: its own unwinder, which has the same functions, is libunwind.
-        "-lgcc_s" | "-lgcc_eh" => Some("-lunwind"),
-        // The compiler's runtime is built in.
-        "-lgcc" => None,
-        // The target is given to Zig once, by the wrapper, with its glibc.
-        arg if arg.starts_with("--target=") => None,
-        arg => Some(arg),
+/// What follows an argument that Zig is to be given as it is, or not at all.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Next {
+    #[default]
+    Filter,
+    Keep,
+    Skip,
+}
+
+/// The arguments for Zig from those a compiler or linker was called with. What it changes is what
+/// `cargo-zigbuild` found Zig 0.15 refuses or misreads of what rustc 1.99 and later, and the `cc`
+/// crate, pass: Zig has no libgcc_s (its unwinder is libunwind); the target is given once, by the
+/// wrapper; some linker options are unknown to Zig's linker driver and would stop the link as
+/// "unsupported linker arg" (`--no-undefined-version`, which rustc passes with the version script
+/// of every proc macro, is one); and CPU names are spelled with underscores (`x86-64-v3` is
+/// `x86_64_v3`). Whatever is not named here is passed on as it is.
+pub struct Mender {
+    arch: String,
+    next: Next,
+}
+
+impl Mender {
+    pub fn new(arch: &str) -> Mender {
+        Mender { arch: arch.to_string(), next: Next::Filter }
+    }
+
+    /// The arguments Zig gets for one: none, the same, or others.
+    pub fn arg(&mut self, arg: &str) -> Vec<String> {
+        match std::mem::take(&mut self.next) {
+            Next::Keep => return vec![arg.to_string()],
+            Next::Skip => return Vec::new(),
+            Next::Filter => {}
+        }
+        if arg.starts_with("-Xarch_") {
+            // clang reads what follows itself: its CPU names are not Zig's.
+            self.next = Next::Keep;
+            return vec![arg.to_string()];
+        }
+        if arg == "-target" || arg == "-Wl,--dynamic-list" || arg == "-Wl,-exported_symbols_list" {
+            // The target is the wrapper's. Zig 0.15 does not take the other two, with the file as
+            // the next argument.
+            self.next = Next::Skip;
+            return Vec::new();
+        }
+        match arg {
+            "-lgcc_s" | "-lgcc_eh" => return vec!["-lunwind".to_string()],
+            // The compiler's runtime is built in.
+            "-lgcc" => return Vec::new(),
+            // Zig 0.12 and later ignore rustc's optimisation level for the linker, with a warning.
+            "-Wl,-O1" => return Vec::new(),
+            "-Wl,--no-undefined-version" | "-Wl,-znostart-stop-gc" | "-Wl,--fix-cortex-a53-843419" | "-mfix-cortex-a53-843419" | "-Wl,--no-rosegment" => return Vec::new(),
+            _ => {}
+        }
+        if arg.starts_with("--target=") || arg.starts_with("-Wl,-plugin-opt") || arg.starts_with("-Wl,--dynamic-list,") || arg.starts_with("-Wl,-exported_symbols_list,") {
+            return Vec::new();
+        }
+        if let Some(symbol) = arg.strip_prefix("-Wl,--undefined=") {
+            return vec![format!("-Wl,-u,{symbol}")];
+        }
+        // Zig takes only -Wp,-MD, -Wp,-MMD and -Wp,-MT.
+        if arg.starts_with("-Wp,") && !["-Wp,-MD", "-Wp,-MMD", "-Wp,-MT"].iter().any(|ok| arg.starts_with(ok)) {
+            return Vec::new();
+        }
+        // An input file that reached the linker through `-Wl,` (a library bundled whole, as
+        // `-Wl,--whole-archive -Wl,<path> -Wl,--no-whole-archive`): Zig matches every such value
+        // against the options it knows, so the file goes in as a plain input.
+        if let Some(path) = arg.strip_prefix("-Wl,").filter(|path| !path.starts_with('-') && !path.contains(',') && Path::new(path).is_file()) {
+            return vec![path.to_string()];
+        }
+        if let Some(value) = arg.strip_prefix("-march=") {
+            return self.cpu("-march", value);
+        }
+        for flag in ["-mcpu", "-mtune"] {
+            if let Some(value) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+                return self.cpu(flag, value);
+            }
+        }
+        vec![arg.to_string()]
+    }
+
+    /// `-march=`, `-mcpu=` and `-mtune=` with a CPU or an architecture name.
+    fn cpu(&self, flag: &str, value: &str) -> Vec<String> {
+        let (name, features) = value.split_once('+').map_or((value, String::new()), |(name, rest)| (name, format!("+{rest}")));
+        if self.arch == "aarch64" && flag == "-march" && name.starts_with("armv") {
+            // An architecture of GCC's naming is Zig's generic CPU with the extensions named.
+            let mut out = vec![format!("-mcpu=generic{}", aarch64_features(&features))];
+            if features.split('+').any(|ext| ext == "crypto") {
+                out.extend(["-Xassembler".to_string(), format!("-march={value}")]);
+            }
+            return out;
+        }
+        let features = if self.arch == "aarch64" { aarch64_features(&features) } else { features };
+        vec![format!("{flag}={}{features}", name.replace('-', "_"))]
+    }
+
+    /// The same for a whole list.
+    #[cfg(test)]
+    pub fn args<'a>(&mut self, args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        args.into_iter().flat_map(|arg| self.arg(arg)).collect()
     }
 }
 
+/// aarch64 extensions as Zig's `-mcpu` spells them: `+noX` is `-X`, and a few have another name.
+fn aarch64_features(features: &str) -> String {
+    let mut out = String::new();
+    for ext in features.split('+').filter(|ext| !ext.is_empty() && *ext != "none") {
+        let (sign, name) = match ext.strip_prefix("no") {
+            Some(name) if !name.is_empty() => ('-', name),
+            _ => ('+', ext),
+        };
+        let name = match name {
+            "fp" => "fp_armv8",
+            "fp16" => "fullfp16",
+            "simd" => "neon",
+            "profile" => "spe",
+            "rng" => "rand",
+            "memtag" => "mte",
+            "jscvt" => "jsconv",
+            "fcma" => "complxnum",
+            other => other,
+        };
+        out.push(sign);
+        out.push_str(&name.replace('-', "_"));
+    }
+    out
+}
+
 /// The arguments for Zig from those a compiler or linker was called with.
+#[cfg(test)]
 pub fn mend_args(args: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len());
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "-target" {
-            args.next();
-        } else if let Some(arg) = mend(arg) {
-            out.push(arg.to_string());
+    Mender::new(std::env::consts::ARCH).args(args.iter().map(String::as_str))
+}
+
+/// A line of rustc's response file for the linker as the argument it holds: rustc writes one
+/// argument to a line, with each backslash and each space escaped by a backslash.
+pub fn unescape_response_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(chars.next().unwrap_or(c));
+        } else {
+            out.push(c);
         }
     }
     out
 }
 
-/// The text of a response file (`@file`, which rustc uses when a link line is too long) with the
-/// same changes made line by line; none when nothing in it changes.
-pub fn mend_response(text: &str) -> Option<String> {
-    let mut changed = false;
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        match mend(line) {
-            Some(same) if same == line => out.push_str(line),
-            Some(other) => {
-                changed = true;
-                out.push_str(other);
+/// One argument as a line of a response file that Zig reads: it takes them by the rules of a
+/// Windows command line (spaces and double quotes group, a backslash counts before a quote only).
+/// A single quote cannot be kept whatever is done, as Zig takes it for a quote too.
+pub fn quote_response_arg(arg: &str) -> String {
+    if !(arg.is_empty() || arg.starts_with('#') || arg.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'')) {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(2 * slashes + 1));
+                slashes = 0;
+                out.push('"');
             }
-            None => {
-                changed = true;
-                continue;
+            _ => {
+                out.push_str(&"\\".repeat(slashes));
+                slashes = 0;
+                out.push(c);
             }
         }
-        out.push('\n');
     }
-    changed.then_some(out)
+    out.push_str(&"\\".repeat(2 * slashes));
+    out.push('"');
+    out
+}
+
+/// The text of rustc's response file for the linker (`@file`, which rustc uses when a link line is
+/// too long for the system) as Zig is to read it: each argument unescaped, mended, and quoted
+/// again. The state of `mender` goes on from the command line into the file.
+pub fn mend_response(text: &str, mender: &mut Mender) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        for arg in mender.arg(&unescape_response_line(line)) {
+            out.push_str(&quote_response_arg(&arg));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// What Zig is run with before the arguments of the call it stands in for (`args`, as they were
+/// given).
+pub fn zig_prefix(kind: &str, args: &[String]) -> Vec<String> {
+    let mut out = vec![kind.to_string()];
+    if matches!(kind, "cc" | "c++") {
+        out.extend(["-target".to_string(), zig_target()]);
+        // Zig turns the undefined-behaviour checks on at no optimisation, which the C of the
+        // crates built here (zlib's, bzip2's, the TLS library's) is not written to pass.
+        out.push("-fno-sanitize=undefined".to_string());
+        // A program is linked without its symbols unless Zig is told to keep them, and the
+        // panic backtraces and crash reports of the launcher and the game name functions by them.
+        if !args.iter().any(|arg| matches!(arg.as_str(), "-c" | "-E" | "-S" | "-M" | "-MM")) {
+            out.push("-g".to_string());
+        }
+    }
+    out
 }
 
 /// The command a wrapped tool runs: Zig's own program and the arguments it gets.
+#[cfg(test)]
 pub fn zig_args(kind: &str, args: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    match kind {
-        "cc" | "c++" => {
-            out.push(kind.to_string());
-            out.extend(["-target".to_string(), zig_target()]);
-            // Zig turns the undefined-behaviour checks on at no optimisation, which the C of the
-            // crates built here (zlib's, bzip2's, the TLS library's) is not written to pass.
-            out.push("-fno-sanitize=undefined".to_string());
-        }
-        other => out.push(other.to_string()),
-    }
+    let mut out = zig_prefix(kind, args);
     out.extend(mend_args(args));
     out
 }
@@ -211,23 +361,28 @@ pub fn wrap(args: &[String]) -> i32 {
     };
     let zig = PathBuf::from(zig);
     let layout = Layout { dir: zig.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default() };
+    let mut mender = Mender::new(std::env::consts::ARCH);
     let mut mended = Vec::new();
     let mut made = Vec::new();
     for arg in &args[2..] {
-        let rewritten = arg.strip_prefix('@').and_then(|file| {
+        // rustc's response file for a long link line is rewritten as Zig reads such files.
+        let rewritten = arg.strip_prefix('@').filter(|file| file.ends_with("linker-arguments")).and_then(|file| {
             let text = std::fs::read_to_string(file).ok()?;
-            let new = mend_response(&text)?;
             let path = layout.cache().join(format!("response-{}-{}.txt", std::process::id(), made.len()));
             std::fs::create_dir_all(layout.cache()).ok()?;
-            std::fs::write(&path, new).ok()?;
+            std::fs::write(&path, mend_response(&text, &mut mender)).ok()?;
             made.push(path.clone());
             Some(format!("@{}", path.display()))
         });
-        mended.push(rewritten.unwrap_or_else(|| arg.clone()));
+        match rewritten {
+            Some(file) => mended.push(file),
+            None => mended.extend(mender.arg(arg)),
+        }
     }
     let cache = layout.cache();
     let status = std::process::Command::new(&zig)
-        .args(zig_args(kind, &mended))
+        .args(zig_prefix(kind, &args[2..]))
+        .args(&mended)
         .env("ZIG_GLOBAL_CACHE_DIR", &cache)
         .env("ZIG_LOCAL_CACHE_DIR", &cache)
         .status();
@@ -262,7 +417,7 @@ pub fn config_block(layout: &Layout, triple: &str) -> String {
     let path = |kind: &str| toml_string(&layout.script(kind).to_string_lossy());
     let env = triple.replace('-', "_");
     format!(
-        "{CONFIG_BEGIN}\n[target.{triple}]\nlinker = {cc}\n\n[env]\nCC_{env} = {cc}\nCXX_{env} = {cxx}\nAR_{env} = {ar}\nRANLIB_{env} = {ranlib}\n# The TLS library builds with the C compiler, and needs no CMake.\nAWS_LC_SYS_CMAKE_BUILDER = \"0\"\n{CONFIG_END}\n",
+        "{CONFIG_BEGIN}\n[target.{triple}]\nlinker = {cc}\n\n[env.CC_{env}]\nvalue = {cc}\n\n[env.CXX_{env}]\nvalue = {cxx}\n\n[env.AR_{env}]\nvalue = {ar}\n\n[env.RANLIB_{env}]\nvalue = {ranlib}\n\n# The TLS library builds with the C compiler, and needs no CMake.\n[env.AWS_LC_SYS_CMAKE_BUILDER]\nvalue = \"0\"\n{CONFIG_END}\n",
         cc = path("cc"),
         cxx = path("c++"),
         ar = path("ar"),
@@ -361,6 +516,18 @@ pub fn last_lines(text: &str, count: usize) -> String {
     lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
+/// What to add to "the program could not run" when a program that was linked fine does not start
+/// because the system has no dynamic loader at the usual place (NixOS has none: its programs are
+/// made to find their own).
+fn loader_hint(error: &std::io::Error) -> String {
+    let loader = if std::env::consts::ARCH == "aarch64" { "/lib/ld-linux-aarch64.so.1" } else { "/lib64/ld-linux-x86-64.so.2" };
+    if cfg!(target_os = "linux") && error.kind() == std::io::ErrorKind::NotFound && !Path::new(loader).exists() {
+        format!(" (this system has no {loader}, where programs made by anyone but NixOS look for the C library: on NixOS turn on `programs.nix-ld.enable = true` in its configuration, or run setup inside `steam-run` or a Distrobox container)")
+    } else {
+        String::new()
+    }
+}
+
 /// Compiles and links the probe with `cc` (a program name or path), and runs it when it can.
 fn try_cc(cc: &std::ffi::OsStr, label: &str) -> Result<(), String> {
     let dir = probe_dir(label)?;
@@ -376,7 +543,7 @@ fn try_cc(cc: &std::ffi::OsStr, label: &str) -> Result<(), String> {
         match command(dir.join("probe")).output() {
             Ok(run) if String::from_utf8_lossy(&run.stdout).starts_with("ok") => Ok(()),
             Ok(run) => Err(format!("the test program ran but said {:?}", String::from_utf8_lossy(&run.stdout))),
-            Err(e) => Err(format!("the test program was built but could not run: {e}")),
+            Err(e) => Err(format!("the test program was built but could not run: {e}{}", loader_hint(&e))),
         }
     })();
     let _ = std::fs::remove_dir_all(&dir);
@@ -417,11 +584,24 @@ pub fn allows_programs(dir: &Path) -> Result<(), String> {
 // Installing
 // ---------------------------------------------------------------------------------------------
 
+/// Whether the copy of this program that the scripts run is the one that is running: a newer
+/// setup program mends more of the compilers' arguments than an older one did, and the copy must
+/// not stay the old one.
+fn tool_is_current(layout: &Layout) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return true };
+    match (archive::sha256_file(&layout.tool()), archive::sha256_file(&exe)) {
+        (Ok(have), Ok(own)) => have == own,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    }
+}
+
 /// Whether the files of the toolchain are all in place, and Zig runs.
 fn installed(layout: &Layout) -> bool {
     let zig = layout.zig();
     zig.is_file()
         && layout.tool().is_file()
+        && tool_is_current(layout)
         && KINDS.iter().all(|kind| layout.script(kind).is_file())
         && command(&zig).arg("version").output().is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == ZIG_VERSION)
 }
@@ -553,6 +733,10 @@ mod tests {
         Layout { dir: PathBuf::from("/run/media/deck/SD1/Backups/Recomps/Super Mario Galaxy 2 (Faceship)/Faceship's [files]/toolchain") }
     }
 
+    fn mended(arch: &str, args: &[&str]) -> Vec<String> {
+        Mender::new(arch).args(args.iter().copied())
+    }
+
     #[test]
     fn rustcs_arguments_are_made_ones_zig_takes() {
         let args: Vec<String> = ["-m64", "obj.o", "-Wl,--as-needed", "-lgcc_s", "-lutil", "--target=x86_64-unknown-linux-gnu", "-target", "x86_64-linux-gnu", "-lgcc", "-lc"].map(String::from).to_vec();
@@ -560,13 +744,70 @@ mod tests {
         let cc = zig_args("cc", &["a.c".to_string(), "-c".to_string()]);
         assert_eq!(cc[..3], ["cc".to_string(), "-target".to_string(), format!("{}-linux-gnu.{GLIBC}", std::env::consts::ARCH)]);
         assert!(cc.contains(&"-fno-sanitize=undefined".to_string()) && cc.ends_with(&["a.c".to_string(), "-c".to_string()]));
+        // Compiling does not keep symbols, linking does.
+        assert!(!cc.contains(&"-g".to_string()) && zig_args("cc", &["a.o".to_string()]).contains(&"-g".to_string()));
         assert_eq!(zig_args("ar", &["cq".to_string(), "lib.a".to_string()]), ["ar", "cq", "lib.a"]);
     }
 
     #[test]
-    fn a_response_file_is_mended_line_by_line_and_left_alone_when_nothing_changes() {
-        assert_eq!(mend_response("-m64\nobj one.o\n-lgcc_s\n--target=x\n-lc\n").unwrap(), "-m64\nobj one.o\n-lunwind\n-lc\n");
-        assert_eq!(mend_response("-m64\nobj.o\n-lc\n"), None);
+    fn what_rustc_1_99_passes_a_linker_on_linux_is_taken_or_mended() {
+        // The link line of a proc macro and of a program as rustc passes them to the linker driver
+        // of x86_64-unknown-linux-gnu (self-contained lld: -B and -fuse-ld), after cargo-zigbuild's list.
+        let line = [
+            "-m64", "-Wl,--version-script=/t/list", "-Wl,--no-undefined-version", "-Wl,-znostart-stop-gc", "-B/rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld", "-fuse-ld=lld", "-nodefaultlibs", "-Wl,--as-needed", "-Wl,-Bstatic",
+            "libstd.rlib", "-Wl,-Bdynamic", "-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc", "-Wl,--eh-frame-hdr", "-Wl,-z,noexecstack", "-Wl,-O1", "-Wl,--strip-debug", "-pie", "-Wl,--gc-sections", "-static-pie", "-Wl,-z,relro,-z,now",
+        ];
+        let got = mended("x86_64", &line);
+        for gone in ["-Wl,--no-undefined-version", "-Wl,-znostart-stop-gc", "-Wl,-O1"] {
+            assert!(!got.iter().any(|arg| arg == gone), "{gone} is passed to Zig");
+        }
+        assert!(got.contains(&"-lunwind".to_string()) && !got.contains(&"-lgcc_s".to_string()));
+        // What Zig reads the same as clang is passed on untouched.
+        for kept in ["-fuse-ld=lld", "-nodefaultlibs", "-Wl,--as-needed", "-Wl,-Bstatic", "-Wl,-Bdynamic", "-Wl,--eh-frame-hdr", "-Wl,-z,noexecstack", "-Wl,--strip-debug", "-pie", "-Wl,--version-script=/t/list", "-B/rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld"] {
+            assert!(got.contains(&kept.to_string()), "{kept} is lost");
+        }
+        assert_eq!(got.len(), line.len() - 3);
+    }
+
+    #[test]
+    fn what_the_cc_crate_passes_a_compiler_is_taken_or_mended() {
+        let got = mended("x86_64", &["--target=x86_64-unknown-linux-gnu", "-m64", "-ffunction-sections", "-fdata-sections", "-fPIC", "-gdwarf-4", "-fno-omit-frame-pointer", "-march=x86-64-v3", "-mtune=x86-64", "-Wp,-U_FORTIFY_SOURCE", "-Wp,-MD,x.d", "-c", "x.S", "-o", "x.o"]);
+        assert_eq!(got, ["-m64", "-ffunction-sections", "-fdata-sections", "-fPIC", "-gdwarf-4", "-fno-omit-frame-pointer", "-march=x86_64_v3", "-mtune=x86_64", "-Wp,-MD,x.d", "-c", "x.S", "-o", "x.o"]);
+        assert_eq!(mended("aarch64", &["-march=armv8-a+crypto+nosimd", "-mcpu=cortex-a76+fp16"]), ["-mcpu=generic+crypto-neon", "-Xassembler", "-march=armv8-a+crypto+nosimd", "-mcpu=cortex_a76+fullfp16"]);
+        assert_eq!(mended("aarch64", &["-march=armv8-a", "-mfix-cortex-a53-843419", "-Wl,--fix-cortex-a53-843419"]), ["-mcpu=generic"]);
+        assert_eq!(mended("x86_64", &["-Xarch_x86_64", "-march=x86-64-v3", "-Wl,--undefined=main"]), ["-Xarch_x86_64", "-march=x86-64-v3", "-Wl,-u,main"]);
+        // An option and the file that follows it, which Zig 0.15 does not take, go together.
+        assert_eq!(mended("x86_64", &["-Wl,--dynamic-list", "/t/list", "-lc", "-Wl,--dynamic-list,/t/other"]), ["-lc"]);
+    }
+
+    #[test]
+    fn a_file_that_reached_the_linker_through_wl_goes_in_as_an_input() {
+        let dir = std::env::temp_dir().join(format!("faceship-mend-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("libwhole one.a");
+        std::fs::write(&archive, b"!<arch>\n").unwrap();
+        let wl = format!("-Wl,{}", archive.display());
+        assert_eq!(mended("x86_64", &["-Wl,--whole-archive", &wl, "-Wl,--no-whole-archive", "-Wl,-soname,libx.so"]), ["-Wl,--whole-archive", &archive.to_string_lossy(), "-Wl,--no-whole-archive", "-Wl,-soname,libx.so"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rustcs_response_file_is_read_as_rustc_wrote_it_and_written_as_zig_reads_it() {
+        // rustc escapes each space and backslash with a backslash, one argument to a line.
+        assert_eq!(unescape_response_line("/run/media/deck/SD\\ 1/a\\ (b)/x.o"), "/run/media/deck/SD 1/a (b)/x.o");
+        assert_eq!(unescape_response_line("a\\\\b"), "a\\b");
+        // Zig reads a Windows command line's rules: quotes group, and a backslash counts before a quote.
+        assert_eq!(quote_response_arg("plain.o"), "plain.o");
+        assert_eq!(quote_response_arg("with space.o"), "\"with space.o\"");
+        assert_eq!(quote_response_arg("a b\\"), "\"a b\\\\\"");
+        assert_eq!(quote_response_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(quote_response_arg("#x"), "\"#x\"");
+        let text = "-m64\n/p/SD\\ 1/a\\ (b)/x.o\n-lgcc_s\n-Wl,--no-undefined-version\n--target=x\n-lc\n";
+        assert_eq!(mend_response(text, &mut Mender::new("x86_64")), "-m64\n\"/p/SD 1/a (b)/x.o\"\n-lunwind\n-lc\n");
+        // An option that takes the next line is carried across from the command line.
+        let mut mender = Mender::new("x86_64");
+        let _ = mender.arg("-Xarch_x86_64");
+        assert_eq!(mend_response("-march=x86-64-v3\n", &mut mender), "-march=x86-64-v3\n");
     }
 
     #[test]
@@ -587,9 +828,9 @@ mod tests {
         assert!(block.starts_with(CONFIG_BEGIN) && block.trim_end().ends_with(CONFIG_END));
         assert!(block.contains(&format!("[target.x86_64-unknown-linux-gnu]\nlinker = {}", toml_string(&layout().script("cc").to_string_lossy()))));
         for key in ["CC_x86_64_unknown_linux_gnu", "CXX_x86_64_unknown_linux_gnu", "AR_x86_64_unknown_linux_gnu", "RANLIB_x86_64_unknown_linux_gnu"] {
-            assert!(block.contains(&format!("{key} = ")), "{key}");
+            assert!(block.contains(&format!("[env.{key}]\nvalue = ")), "{key}");
         }
-        assert!(block.contains("AWS_LC_SYS_CMAKE_BUILDER = \"0\""));
+        assert!(block.contains("[env.AWS_LC_SYS_CMAKE_BUILDER]\nvalue = \"0\""));
         // The text is valid TOML in the parts that matter: quoted strings with backslashes escaped.
         assert_eq!(toml_string("a\\b\"c"), "\"a\\\\b\\\"c\"");
     }
@@ -630,6 +871,28 @@ mod tests {
         assert!(script.contains(&format!("ZIG_VERSION={ZIG_VERSION}")) && script.contains(&format!("GLIBC={GLIBC}")));
     }
 
+
+    #[test]
+    fn the_copy_the_scripts_run_is_replaced_when_it_is_not_this_program() {
+        let dir = std::env::temp_dir().join(format!("faceship-tool-{}", std::process::id()));
+        let layout = Layout { dir: dir.join("toolchain") };
+        std::fs::create_dir_all(layout.bin()).unwrap();
+        assert!(!tool_is_current(&layout), "no copy at all");
+        std::fs::write(layout.tool(), b"an older sb4").unwrap();
+        assert!(!tool_is_current(&layout), "another program");
+        std::fs::copy(std::env::current_exe().unwrap(), layout.tool()).unwrap();
+        assert!(tool_is_current(&layout));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_for_want_of_a_loader_is_told_for_nixos() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let hint = loader_hint(&missing);
+        // On a system with the loader at its usual place there is nothing to add.
+        assert_eq!(hint.is_empty(), !cfg!(target_os = "linux") || Path::new(if std::env::consts::ARCH == "aarch64" { "/lib/ld-linux-aarch64.so.1" } else { "/lib64/ld-linux-x86-64.so.2" }).exists());
+        assert!(loader_hint(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)).is_empty());
+    }
     #[test]
     fn the_last_lines_that_matter_are_kept() {
         assert_eq!(last_lines("a\n\nb\nc\nd\n", 2), "c\nd");

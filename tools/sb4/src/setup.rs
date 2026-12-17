@@ -907,10 +907,15 @@ impl Install {
                 // A package may have given it by now; else Debian's, kept in sdl/ and put beside the
                 // programs once they are built. It is for running, not for building: a download that
                 // fails does not stop the build, and the end says what is missing.
-                if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST)
-                    && let Err(e) = crate::libs::linux_sdl(&root.join("sdl"))
-                {
-                    say(&format!("SDL 3 could not be fetched ({e}). The build goes on, and the game does not start until SDL 3 is installed."));
+                if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST) {
+                    match crate::libs::linux_sdl(&root.join("sdl")) {
+                        Ok(library) => {
+                            if let Err(e) = crate::libs::sdl_loads(&library) {
+                                say(&format!("SDL 3 was fetched but does not load on this system ({e}). {}. The build goes on.", crate::libs::sdl_load_hint(&e)));
+                            }
+                        }
+                        Err(e) => say(&format!("SDL 3 could not be fetched ({e}). The build goes on, and the game does not start until SDL 3 is installed.")),
+                    }
                 }
             }
             #[cfg(target_os = "macos")]
@@ -1210,6 +1215,14 @@ fn install_apple_tools() -> AnyResult<()> {
     let started = std::time::Instant::now();
     let mut told = 0;
     while !apple_tools_ready() {
+        // Tools that are there but whose licence nobody agreed to (a full Xcode) do not become
+        // ready by waiting: Apple's compiler says so, and only a password can agree to it.
+        if command("xcode-select").arg("-p").output().is_ok_and(|out| out.status.success())
+            && let Err(why) = crate::toolchain::system_cc_works()
+            && why.to_ascii_lowercase().contains("license")
+        {
+            return Err("Xcode's licence has not been agreed to: run `sudo xcodebuild -license` in Terminal, then run setup again".into());
+        }
         let minutes = started.elapsed().as_secs() / 60;
         if minutes >= 90 {
             return Err("Apple's command line tools were not installed within 90 minutes: run `xcode-select --install` in Terminal, finish it, then run setup again".into());
