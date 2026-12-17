@@ -93,6 +93,7 @@ fn a_ping_is_answered_with_the_same_payload() {
     let n = name("e");
     let standin = Standin::start(&n, Mode::Normal);
     let presence = Presence::start_with("1", Some(n), fast()).unwrap();
+    presence.set(Some(activity("a", "")));
     assert!(standin.wait(5.0, |g| !g.is_empty()));
     standin.ping();
     assert!(standin.wait(3.0, |g| g.iter().any(|f| f.opcode == frame::PONG && f.json.contains("ping"))));
@@ -197,4 +198,27 @@ fn switching_the_status_off_clears_it_and_on_again_shows_the_newest() {
     presence.set(None);
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(sets(&standin).len(), 4);
+}
+
+#[test]
+fn with_nothing_to_show_discord_is_not_even_greeted() {
+    let n = name("j");
+    let standin = Standin::start(&n, Mode::Normal);
+    let presence = Presence::start_with("1", Some(n), fast()).unwrap();
+    // The status is off from the start: asked for nothing, or for nothing again.
+    presence.set(None);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(standin.connections(), 0);
+    assert!(standin.frames().is_empty());
+    // Switched on: it connects then.
+    presence.set(Some(activity("level", "")));
+    assert!(standin.wait(5.0, |_| !sets(&standin).is_empty()));
+    // Ending while idle is quick too, and says nothing.
+    let n = name("k");
+    let standin = Standin::start(&n, Mode::Normal);
+    let idle = Presence::start_with("1", Some(n), fast()).unwrap();
+    let began = Instant::now();
+    drop(idle);
+    assert!(began.elapsed() < Duration::from_millis(300));
+    assert!(standin.frames().is_empty());
 }

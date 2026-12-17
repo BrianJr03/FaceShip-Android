@@ -4590,7 +4590,7 @@ three languages; switched in the menu it takes effect at once), and the launcher
   elsewhere), the handshake (opcode 0, `{"v":1,"client_id":...}`, answered by READY), `SET_ACTIVITY` frames (opcode 1), ping and pong (3 and 4) and
   close (2). It all runs on a thread named `discord`. `Presence::set` only stores the newest activity and returns: nothing the thread meets can
   slow the game. Every read and write has a time limit (Windows: overlapped I/O, cancelled on time; Unix: socket timeouts), so a Discord that
-  hangs only keeps that thread. Discord absent, started later, closed or restarted is found again every five seconds, quietly. At most one
+  hangs only keeps that thread. With nothing to show (the status switched off) it does not even connect: Discord is told nothing, not that the game runs. Discord absent, started later, closed or restarted is found again every five seconds, quietly. At most one
   update in four seconds (Discord allows five in twenty), the newest wins, an unchanged activity is not sent again. As the game ends the
   activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
 - **What is sent**: type 0 (playing), `details`, `state`, the start time (in seconds, as Discord's own libraries send it) and the large

@@ -7,7 +7,8 @@
 //! in the time Discord allows (the newest wins) and clears the activity when the game ends; if the game is killed, the end of
 //! the connection does that.
 //!
-//! Nothing but what [`Activity`] holds is sent: no name, no path.
+//! Nothing but what [`Activity`] holds is sent: no name, no path. And nothing at all, not even a connection, while there is nothing to show
+//! (the status switched off).
 
 pub mod frame;
 pub mod link;
@@ -207,6 +208,10 @@ enum Ended {
 impl Worker {
     fn run(self) {
         loop {
+            // Nothing is said to Discord, not even who is here, until there is something to show.
+            if self.idle() {
+                break;
+            }
             if let Some(mut link) = self.connect() {
                 if let Ended::Stop = self.session(&mut *link) {
                     break;
@@ -219,6 +224,15 @@ impl Worker {
         let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
         shared.done = true;
         self.inner.wake.notify_all();
+    }
+
+    /// Waits until something is to be shown. True if asked to stop meanwhile.
+    fn idle(&self) -> bool {
+        let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
+        while !shared.stop && shared.wanted.is_none() {
+            shared = self.inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
+        }
+        shared.stop
     }
 
     /// Waits up to `time` (less if asked to stop). True if asked to stop.
