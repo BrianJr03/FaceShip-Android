@@ -54,6 +54,9 @@ pub struct Options {
     /// Show the HD texture pack's rows as they are in this state (see `hdpack::pretend`; for
     /// screenshots).
     pub pretend_hd: Option<String>,
+    /// Show the game's program as built for another version than the files are, and a question
+    /// about it or a change under way or failed (see `updates::change::pretend`; for screenshots).
+    pub pretend_version: Option<String>,
     /// Open the drop-down list with this name once the window is up.
     pub open_list: Option<String>,
     /// Window size in points.
@@ -142,9 +145,9 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let header = crate::gamefiles::read_disc_header(&image)?;
-    if header.id != sb4_settings::GAME_ID {
-        return Err(format!("{}\n\nThis image is {}, not Super Mario Galaxy 2 ({}).", image.display(), header.id, sb4_settings::GAME_ID));
+    // Any of the versions of the game is good: the check says which this is, or why not.
+    if let crate::gamefiles::Check::Bad(why) = crate::gamefiles::check_disc_image(Some(&image)) {
+        return Err(format!("{}\n\n{why}", image.display()));
     }
     let key = if crate::extract::needs_key(&image)? {
         let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
@@ -538,6 +541,11 @@ impl LauncherApp {
             && !crate::hdpack::pretend(&mut state.hd, name)
         {
             eprintln!("unknown --hd-state `{name}`");
+        }
+        if let Some(name) = &options.pretend_version
+            && !crate::updates::change::pretend(&mut state, name)
+        {
+            eprintln!("unknown --version-state `{name}`");
         }
         state.saves.nand = options.nand.clone();
         state.saves.dolphin_roots = options.dolphin.clone().map(|d| vec![d]);
@@ -1903,7 +1911,7 @@ impl eframe::App for LauncherApp {
             if scripted || self.state.may_quit() {
                 // An update closed on purpose leaves no lock behind, so that the next start
                 // offers to go on or go back at once.
-                if self.state.updates.updating() {
+                if self.state.updates.building() {
                     let _ = std::fs::remove_file(&self.state.updates.files.lock);
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);

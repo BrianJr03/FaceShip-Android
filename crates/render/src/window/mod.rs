@@ -464,6 +464,8 @@ impl Menu {
             screen: None,
             gpus,
             kits: Default::default(),
+            // The files the game plays from say which version it is (it takes no others).
+            region: sb4_look::gamefiles::GameDir::locate(&options.game_files).and_then(|game| game.region()).unwrap_or_default(),
         };
         let menu = SettingsMenu::new(running, Some(look), max_texture_side);
         let now = Instant::now();

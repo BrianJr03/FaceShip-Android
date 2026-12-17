@@ -55,6 +55,9 @@ Options for scripted screenshots:
                                  failed, failed-other, stopped, made, removed; or a question:
                                  asking-manage, asking-install, asking-rebuild, asking-continue, asking-game,
                                  asking-uninstall, asking-models
+  --version-state <name>         show the game's program as built for another version than the
+                                 game files are, in a state that is hard to reach: mismatch,
+                                 asking, running, running-quick, done, failed
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
@@ -132,6 +135,7 @@ fn run() -> Result<(), String> {
             }
             "--updates-state" => options.pretend_update = Some(value(&mut i, "--updates-state")?),
             "--hd-state" => options.pretend_hd = Some(value(&mut i, "--hd-state")?),
+            "--version-state" => options.pretend_version = Some(value(&mut i, "--version-state")?),
             flag @ ("--check-updates" | "--install-update") => update_run = Some(flag == "--install-update"),
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,

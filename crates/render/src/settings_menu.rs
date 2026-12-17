@@ -188,6 +188,8 @@ pub struct Running {
     pub gpus: Vec<String>,
     /// What of the graphics card makers' kits the game can use as it runs.
     pub kits: settings::Kits,
+    /// The version of the game being played.
+    pub region: sb4_settings::Region,
 }
 
 /// The screen's shape: the picture's width for its height, and the most pixels a point covers
@@ -813,6 +815,7 @@ impl SettingsMenu {
                     screen: Some(running.screen),
                     gpus: &running.gpus,
                     kits: running.kits,
+                    region: running.region,
                 },
                 in_headset: running.in_headset,
                 recenter: &recenter,
@@ -1032,7 +1035,7 @@ mod tests {
     fn menu(headset: bool, name: &str) -> SettingsMenu {
         let root = sb4_look::assets::tests::build_test_game(&format!("render-settings-menu-{name}"));
         let look = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, screen: None, gpus: Vec::new(), kits: Default::default() };
+        let running = Running { settings: Settings::default(), vr_page: headset, in_headset: headset, hd_pack: true, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, screen: None, gpus: Vec::new(), kits: Default::default(), region: Default::default() };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
         while matches!(menu.look, Look::Loading(_)) && waited.elapsed() < Duration::from_secs(20) {
@@ -1709,7 +1712,7 @@ mod tests {
     fn asked_to_open_while_its_look_is_read_it_opens_once_read_without_the_presses_made_before() {
         let root = sb4_look::assets::tests::build_test_game("render-settings-menu-early");
         let files = LookFiles { files: root.join("files"), hd_pack: None, overrides: ThemeOverrides::default() };
-        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, screen: None, gpus: Vec::new(), kits: Default::default() };
+        let running = || Running { settings: Settings::default(), vr_page: false, in_headset: false, hd_pack: false, texture_pack_files: None, texture_dump: PathBuf::new(), hdr_active: false, screen: None, gpus: Vec::new(), kits: Default::default(), region: Default::default() };
         let mut menu = SettingsMenu::new(running(), None, 8192);
         let (tx, rx) = channel();
         menu.look = Look::Loading(rx);

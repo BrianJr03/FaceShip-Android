@@ -248,6 +248,8 @@ pub struct Host<'a> {
     pub gpus: &'a [String],
     /// What of the graphics card makers' kits can be offered.
     pub kits: Kits,
+    /// The version of the game the files are of: it decides the languages the game is offered in.
+    pub region: sb4_settings::Region,
 }
 
 /// What of the graphics card makers' kits the game can use: in the game, what its graphics
@@ -3400,6 +3402,7 @@ mod tests {
             screen: None,
             gpus: &[],
             kits: Kits::default(),
+            region: Default::default(),
         };
         let mut pages = Pages {
             settings: &mut settings,

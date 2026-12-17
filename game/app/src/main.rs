@@ -1563,7 +1563,7 @@ fn main() -> ExitCode {
     let paths = Paths {
         disc: disc.clone(),
         nand: nand.clone(),
-        save_backups: Some((settings_file.with_file_name("saves"), "GameData.bin".into())),
+        save_backups: Some((region.backups_in(&settings_file.with_file_name("saves")), "GameData.bin".into())),
         // The language chosen on the Game page, if this version has it: the game reads it once, as
         // it starts.
         language: Some(region.language(settings.play.language).console_code),

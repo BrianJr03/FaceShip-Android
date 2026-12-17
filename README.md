@@ -1,6 +1,7 @@
 # Faceship
 
-A static recompilation, in Rust, of the USA release of a Wii game (game ID `SB4E01`), with a
+A static recompilation, in Rust, of a Wii game, from your own copy of its North American, European, Japanese or
+Asian release (game IDs `SB4E01`, `SB4P01`, `SB4J01` and `SB4W01`), with a
 Vulkan renderer and its own launcher. Every PowerPC function in the game's executable is
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.

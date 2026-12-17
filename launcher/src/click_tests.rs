@@ -19,6 +19,8 @@ use sb4_settings::{
 use std::cell::Cell;
 use std::path::PathBuf;
 
+mod versions;
+
 /// Tall enough that every page fits without scrolling, so every control can be clicked.
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 3000.0));
 
@@ -1792,7 +1794,7 @@ fn saves_harness(name: &str) -> (Harness, crate::saves::Place, PathBuf) {
     h.state.saves.nand = Some(nand.clone());
     h.state.saves.dolphin_roots = Some(vec![dolphin.clone()]);
     h.state.saves.own_game_only = true;
-    let place = Place { nand, backups: backups_beside(&h.state.settings_path) };
+    let place = Place { nand, backups: backups_beside(&h.state.settings_path), version: sb4_settings::Region::NorthAmerica };
     // A console that has been played has the picture file the game keeps beside its save.
     put(&place.data_dir().join("banner.bin"), &crate::saves::made::picture());
     h.click(Id::new("home_menu").with(1usize));
@@ -2588,6 +2590,34 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.show_modal(title, lines);
         found.extend(look_at(h, title, At::Screen(Screen::Home)));
     }
+    // Each other version's files, with a program built for another: the plate and the screens that
+    // say so, the question, a change under way, one that went through and one that failed; and the
+    // Game page's language row, which has the languages of the version.
+    for region in [sb4_settings::Region::Europe, sb4_settings::Region::Japan, sb4_settings::Region::Asia] {
+        versions::make_files_of(&h.game, region);
+        for state in ["mismatch", "asking", "running", "running-quick", "done", "failed"] {
+            reset(h);
+            h.state.settings.game.extracted_dir = Some(h.game.clone());
+            h.state.refresh_checks_now();
+            assert!(crate::updates::change::pretend(&mut h.state, state), "{state}");
+            let name = format!("{region:?}, {state}");
+            for screen in [Screen::Home, Screen::Files, Screen::Updates] {
+                found.extend(look_at(h, &name, At::Screen(screen)));
+            }
+            if state == "running" {
+                h.state.updates.ask_quit = true;
+                found.extend(look_at(h, &format!("{name}, closing"), At::Screen(Screen::Home)));
+            }
+        }
+        reset(h);
+        h.state.settings.game.extracted_dir = Some(h.game.clone());
+        h.state.refresh_checks_now();
+        h.state.settings.play.language = sb4_settings::Language::German;
+        found.extend(look_at(h, &format!("{region:?}'s languages"), At::Page(Tab::Game, &[])));
+        // The save of the version, and where it comes from.
+        found.extend(look_at(h, &format!("{region:?}'s save"), At::Screen(Screen::Files)));
+    }
+    versions::make_files_of(&h.game, sb4_settings::Region::NorthAmerica);
     // The longest toasts.
     for toast in [
         "That is Shoot, Tongue's input: choose another, or free it on the Controls page",
@@ -2696,6 +2726,11 @@ fn every_text_shows_in_full_at_every_window_size() {
         "Install the HD texture pack?",
         "Uninstall the HD texture pack?",
         "HD Pack",
+        "Build the game for the European version?",
+        "Game built for North America: Play changes it",
+        "Change Version",
+        "Close while the game is built?",
+        "This version of the game has one language.",
     ] {
         assert!(SEEN.with(|seen| seen.borrow().contains(text)), "the sweep never drew {text:?}");
     }
