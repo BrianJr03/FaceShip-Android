@@ -662,6 +662,7 @@ fn game_in_use(root: &Path) -> Option<(Region, PathBuf)> {
 }
 
 /// The version of the game's files in `root` that the copy plays from.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(crate) fn game_version_in_use(root: &Path) -> Option<Region> {
     game_in_use(root).map(|(region, _)| region)
 }
@@ -670,6 +671,25 @@ pub(crate) fn game_version_in_use(root: &Path) -> Option<Region> {
 struct Chosen {
     game: Game,
     region: Region,
+}
+
+/// Asks which of `count` copies (numbered from 1) to use, through `ask`, which gives the answer
+/// to a question, or `None` where nobody can answer. Enter and nobody take `default`; `None` is
+/// 0, for another copy than those listed.
+fn which_copy(ask: &mut dyn FnMut(&str) -> Option<String>, count: usize, default: usize, named: &dyn Fn(usize) -> String) -> Option<usize> {
+    loop {
+        let question = format!("Which one? Type its number (Enter for {}, or 0 for another):", default + 1);
+        let Some(answer) = ask(&question) else {
+            println!("Nobody can answer, so setup takes number {}: {}.", default + 1, named(default));
+            return Some(default);
+        };
+        match answer.parse::<usize>() {
+            _ if answer.is_empty() => return Some(default),
+            Ok(0) => return None,
+            Ok(n) if n <= count => return Some(n - 1),
+            _ => println!("Please type a number from 0 to {count}."),
+        }
+    }
 }
 
 fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
@@ -728,18 +748,9 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
             for (i, option) in options.iter().enumerate() {
                 println!("  {}. {}", i + 1, label(option));
             }
-            loop {
-                let question = format!("Which one? Type its number (Enter for {}, or 0 for another):", default + 1);
-                let Some(answer) = ask.line(&question) else {
-                    println!("Nobody can answer, so setup takes number {}: {}.", default + 1, version_name(options[default].0));
-                    return Ok(chosen(&options[default]));
-                };
-                match answer.parse::<usize>() {
-                    _ if answer.is_empty() => return Ok(chosen(&options[default])),
-                    Ok(0) => break,
-                    Ok(n) if n <= options.len() => return Ok(chosen(&options[n - 1])),
-                    _ => println!("Please type a number from 0 to {}.", options.len()),
-                }
+            let named = |n: usize| version_name(options[n].0);
+            if let Some(n) = which_copy(&mut |question| ask.line(question), options.len(), default, &named) {
+                return Ok(chosen(&options[n]));
             }
         }
     }
@@ -1743,6 +1754,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_question_of_which_copy_takes_a_number_enter_nobody_and_zero() {
+        let named = |n: usize| format!("copy {n}");
+        let asked = |answers: &[&str], count: usize, default: usize| {
+            let mut left = answers.iter().map(|a| a.to_string());
+            let mut questions = 0;
+            let chosen = which_copy(&mut |_| { questions += 1; left.next() }, count, default, &named);
+            (chosen, questions)
+        };
+        assert_eq!(asked(&["2"], 4, 0), (Some(1), 1));
+        assert_eq!(asked(&["4"], 4, 0), (Some(3), 1));
+        assert_eq!(asked(&[""], 4, 2), (Some(2), 1), "Enter takes the one offered");
+        assert_eq!(asked(&["0"], 4, 0), (None, 1), "0 is for another copy");
+        assert_eq!(asked(&[], 4, 1), (Some(1), 1), "the end of the input takes the one offered");
+        assert_eq!(asked(&["rubbish", "5", "-1", "1.5", "3"], 4, 0), (Some(2), 5), "what is not a number from 0 to 4 asks again");
+        assert_eq!(asked(&["x"], 3, 2), (Some(2), 2), "the end of the input after rubbish takes the one offered");
+    }
+
+    #[test]
     fn dragged_paths_lose_their_quotes_and_escapes() {
         assert_eq!(unquote("  \"C:\\Games\\My Disc.wbfs\" "), "C:\\Games\\My Disc.wbfs");
         assert_eq!(unquote("& 'C:\\Games\\My Disc.rvz'"), "C:\\Games\\My Disc.rvz");
@@ -2019,7 +2048,7 @@ mod tests {
 pub(crate) fn wine_notice(wine: &str) -> String {
     format!(
         "This is Faceship's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: Faceship has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
-         Download Faceship-Setup-{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+         Download Faceship-Setup-v{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
         env!("CARGO_PKG_VERSION")
     )
 }

@@ -120,16 +120,20 @@ archive is not read (unpack it first, then give setup the disc image or folder t
   save is touched, and the game's program is built again for the new version, some minutes the
   first time for each. In the launcher, choose the other version's folder on the Game Files
   screen: Play then offers to put the right program in place, in a second where it was built
-  before.
+  before. In a checkout, `sb4 build <folder> --game-only` makes the game's program for that
+  folder's version and nothing else.
 
 ## Installing
 
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `Faceship-Setup-<version>-windows-x64.exe`
-- Linux, x86-64 (experimental): `Faceship-Setup-<version>-linux-x86_64`
-- macOS, Apple Silicon (experimental): `Faceship-Setup-<version>-macos-arm64`
+- Windows 10 and 11: `Faceship-Setup-v<version>-windows-x64.exe`
+- Linux, x86-64 (experimental): `Faceship-Setup-v<version>-linux-x86_64`
+- macOS, Apple Silicon (experimental): `Faceship-Setup-v<version>-macos-arm64`
+
+(The files of 1.0.0 are named `FaceShip-Setup-v1.0.0-...`, with a capital S: the commands
+below take either with `*Setup*`.)
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -137,11 +141,13 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x Faceship-Setup-*-linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x *Setup*linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
+  On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop). Playing in
+  Game Mode has not been tried.
 - **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
-  `xattr -d com.apple.quarantine Faceship-Setup-*-macos-arm64`, then
-  `chmod +x Faceship-Setup-*-macos-arm64` and `./Faceship-Setup-*-macos-arm64`.
+  `xattr -d com.apple.quarantine *Setup*macos-arm64`, then
+  `chmod +x *Setup*macos-arm64` and `./*Setup*macos-arm64`.
 
 A small window opens, with everything on one page: your game (found by itself and named, with a
 list to choose from where several versions are found; or chosen with a button or dropped on the
@@ -187,12 +193,11 @@ If your image is encrypted and you have no key file, make an RVZ image of it wit
 click the game, Convert File), which needs none.
 
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
-files, your choices and the HD pack. (Version 1.0.0 called itself Starship,
-and its files were named `Starship-Setup-v1.0.0-...`. A copy in a folder named Starship is updated
-where it is.) To add or leave out an optional part, run it again and
+files, your choices and the HD pack. (Version 1.0.0 was called
+Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`Faceship-Setup-<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`Faceship-Setup-v<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -519,24 +524,14 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
 
 ## Status
 
-1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
-been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
-measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
-built and run under WSL), but it has not yet been run with a window, a GPU and sound. The macOS
-port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
-yet run on a Mac. Expect rough edges on both. The Windows setup program was run from a disc's
-files to a built launcher; the Linux one was run under WSL up to the build; the macOS one is
-built by GitHub Actions and has not yet been run.
-Known gaps:
+1.0.0 is the first release. On Windows the whole game plays and each option above was tried in
+the game; Linux and macOS are as the table under Platforms says, so expect rough edges there. The
+macOS setup program is built by GitHub Actions and has not been run. Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux, the window, drawing, sound and pads have not yet been seen on a PC with a GPU; the
-  HD texture pack builder has not been tried (build with `sb4 build --no-hd`); VR has not been
-  tried with a headset; and HDR needs KDE Plasma 6 on Wayland or gamescope.
-- On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
-  HDR goes through EDR. `sb4 build` makes `Faceship.app`, which has not yet been tried on another
-  Mac.
+- On Linux the HD texture pack builder has not been tried (build with `sb4 build --no-hd`), and
+  HDR needs KDE Plasma 6 on Wayland or gamescope.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 

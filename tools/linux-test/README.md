@@ -9,8 +9,8 @@ no Rust knowledge: run the script, send back what it wrote, and say what you saw
 - Your own copy of the game, of any of the four versions (North America, Europe, Japan, Asia): a
   disc image (RVZ and WIA need no key; WBFS, ISO and CISO also need the Wii's common key as a file) or
   an extracted folder. A `.7z` archive is not read: unpack it first.
-- A checkout of Faceship (`git clone`, or the source of a release unpacked), with this folder in it.
-- About 8 GB of free room where the script puts its work (your home folder by default; on a Steam Deck
+- A checkout of Faceship (`git clone https://github.com/tangerineturtle1/Faceship`, or the source of a release unpacked), with this folder in it.
+- About 8 GB of free room (another 5 GB if your game is an extracted folder, which the script copies; a disc image is used where it is) where the script puts its work (your home folder by default; on a Steam Deck
   prefer the internal drive first), and an internet connection: setup downloads Rust (rustup, into
   your home folder, as it does for any player) and, where the system has no working C compiler, Zig
   (54 MB) and, where it has no SDL 3, Debian's SDL 3 (under 1 MB). Nothing is installed into the system.
@@ -41,12 +41,12 @@ no Rust knowledge: run the script, send back what it wrote, and say what you saw
    script then says it skipped that and still hides the compiler.
 
 3. **The real program, by hand**, once: the setup program of a release
-   (`Faceship-Setup-<version>-linux-x86_64`, `chmod +x`, double-click or start it). Its window needs
+   (`Faceship-Setup-v<version>-linux-x86_64`, `chmod +x`, double-click or start it). Its window needs
    Vulkan; without a display it asks in a terminal. Try its game choice with two versions in
    Downloads: it must list them with their names ("Super Mario Galaxy 2, Europe (SB4P01)") and ask which.
 
-4. **Play**: start the launcher (`target/release/sb4-launcher` in the work folder's
-   `the source here`, or Faceship Launcher in the app menu), look at the Controls page, press Play, and
+4. **Play**: start the launcher (`target/release/sb4-launcher` in the folder named
+   `the source here` inside the work folder, or Faceship Launcher in the app menu), look at the Controls page, press Play, and
    play a minute: a window, a picture, sound, a pad that moves the menus.
 
 The script copies the checkout (without `target`, `.git`, `toolchain`, `sdl` and game files) into a
@@ -69,7 +69,7 @@ you heard, which pad, and anything that looked wrong. `RESULT.txt` has one line 
   `setup-run2.txt` (what setup printed), `system.txt` (the system), `after-run1.txt` (what setup
   made), `ldd-*.txt` (libraries), `game-headless.txt`.
 - Setup's own: `setup-log.txt` in the install folder (the windowed setup program writes it; for the
-  script it is in `the source here`).
+  script it is in the folder named `the source here` inside the work folder).
 - The game's: `game.log` in the settings folder (`~/.config/sb4-recomp/`, or `<work folder>/xdg/config/sb4-recomp/`
   for the script's runs), with `crashes/` beside it.
 
