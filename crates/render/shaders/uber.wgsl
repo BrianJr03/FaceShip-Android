@@ -2176,8 +2176,31 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         // (as far in front of the camera: `here.z` is w), else as in the open.
         // (Not where it shows a copy of the screen, water or ice, which is given what it
         // reflects alone: bit 22.)
-        let layer = textureLoad(traced_see_through, place, 0);
+        var layer = textureLoad(traced_see_through, place, 0);
         let same = layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5 && (pc.native_lod & 0x400000u) == 0u;
+        if (same) {
+            // The light of a surface seen through is not denoised, and the edges of the shadows on
+            // it (a sea of clouds under floating planks) are traced with a ray or so a pixel: each
+            // picture's was a different stipple. Averaged over the pixels round it that show the
+            // same surface (5 by 5, the nearer the more), the stipple is a smooth edge.
+            var sum = layer.rgb;
+            var weights = 1.0;
+            let size = vec2<i32>(textureDimensions(traced_diffuse));
+            for (var i = 0; i < 25; i++) {
+                let d = vec2<i32>(i % 5 - 2, i / 5 - 2);
+                let q = place + d;
+                if (i == 12 || any(q < vec2<i32>(0)) || any(q >= size)) {
+                    continue;
+                }
+                let l = textureLoad(traced_see_through, q, 0);
+                if (l.a > 0.0 && abs(l.a - far) <= far * 0.03 + 0.5) {
+                    let w = exp(-0.35 * f32(dot(d, d)));
+                    sum += l.rgb * w;
+                    weights += w;
+                }
+            }
+            layer = vec4<f32>(sum / weights, layer.a);
+        }
         diffuse = select(vec3<f32>(1.0), layer.rgb, same);
         specular = vec3<f32>(0.0);
         // And what it reflects, if it is the surface that does (as far in front of the camera),
