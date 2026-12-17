@@ -703,12 +703,20 @@ fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
         println!("Up to date: made already from these game files by this sb4 (game/code).");
         return Ok(());
     }
+    forget_stamp(&code);
     recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?)?;
     if let Some(stamp) = &stamp {
         // Kept for the next build, which skips the whole step when nothing it depends on changed.
         let _ = std::fs::write(code.join(CODE_STAMP), stamp);
     }
     Ok(())
+}
+
+/// Takes away the note of what `code` was made from, before it is made again: a recompile that is
+/// stopped half way leaves some files of the new version among those of the old one, and the old
+/// note would then say that all of it is the old version's.
+fn forget_stamp(code: &Path) {
+    let _ = std::fs::remove_file(code.join(CODE_STAMP));
 }
 
 /// Keeps a copy of the game's program that was just built for `region`, so that the player can come
@@ -1601,6 +1609,10 @@ mod tests {
         assert!(!code_is_current(&code, Some(&stamp)), "made, but not noted as made from these");
         std::fs::write(code.join(CODE_STAMP), &stamp).unwrap();
         assert!(code_is_current(&code, Some(&stamp)));
+        // A recompile for another version that is stopped half way must not leave the note of the old one.
+        forget_stamp(&code);
+        assert!(!code_is_current(&code, Some(&stamp)));
+        std::fs::write(code.join(CODE_STAMP), &stamp).unwrap();
         // Another game file, another configuration, another number of parts: made again.
         std::fs::write(&dol, b"dol two").unwrap();
         assert!(!code_is_current(&code, recompile_stamp(&dol, &config, 96).as_deref()));
