@@ -137,7 +137,9 @@ impl NavInput {
                 down: i.key_pressed(Key::ArrowDown),
                 left: i.key_pressed(Key::ArrowLeft),
                 right: i.key_pressed(Key::ArrowRight),
-                select: i.key_pressed(Key::Enter) || i.key_pressed(Key::Space),
+                // Only a fresh press selects: a held key repeats, and the repeat would answer the
+                // question that the first press has just opened.
+                select: i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat: false, .. })),
                 back: i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace),
             }
         });

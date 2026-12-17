@@ -384,6 +384,11 @@ impl State {
             items.push(MenuItem::new("Change Version").enabled(!self.updates.busy()));
         }
         items.push(MenuItem::new("Back").back());
+        // Back moves when the line before it comes or goes: a cursor that was on it goes with it.
+        if self.files_back != back && *self.cursor() == self.files_back && self.files_back != 0 {
+            *self.cursor() = back;
+        }
+        self.files_back = back;
         if nav.back {
             cx.sfx(Sfx::Back);
             self.go(Screen::Home, cx.time);

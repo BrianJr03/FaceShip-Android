@@ -192,6 +192,52 @@ fn a_program_of_another_version_than_the_files_is_said_where_the_player_is() {
 }
 
 #[test]
+fn a_held_key_does_not_answer_the_question_that_its_first_press_opened() {
+    let mut h = harness_for("held-enter", Region::Europe);
+    sources(&mut h, Region::NorthAmerica);
+    let command = fake_build(&h, Some(program_for(Region::Europe)));
+    h.state.updates.change.commands_override = Some(vec![command]);
+    // The key goes down on Play, which opens the question, and goes on repeating.
+    let key = |repeat| Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat, modifiers: Default::default() };
+    h.frame(vec![key(false)]);
+    assert_eq!(h.state.prepare_play(h.time, false), None);
+    assert_eq!(h.state.updates.change.asking, Some(Region::Europe));
+    for _ in 0..4 {
+        h.frame(vec![key(true)]);
+    }
+    assert_eq!(h.state.updates.change.asking, Some(Region::Europe), "nothing is answered by the repeats");
+    assert!(!h.state.updates.change.running());
+    h.frame(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
+    // A fresh press answers it, as before.
+    h.key(Key::Enter);
+    assert!(h.state.updates.change.running(), "{:?}", h.state.updates.change.status);
+}
+
+#[test]
+fn the_cursor_on_back_of_the_game_files_screen_stays_on_back_when_change_version_appears() {
+    let mut h = harness_for("cursor-back", Region::Europe);
+    sources(&mut h, Region::Europe);
+    h.click(Id::new("home_menu").with(1usize));
+    h.rect(Id::new("files_menu").with(7usize));
+    *h.state.cursor() = 7;
+    h.frame(vec![]);
+    assert_eq!(*h.state.cursor(), 7);
+    // The program is of another version: the new line comes before Back, and the cursor goes with Back.
+    let exe = h.state.game_exe.clone();
+    put(&exe, &program_for(Region::NorthAmerica));
+    h.state.updates.change.built.region_now(&exe);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(*h.state.cursor(), 8, "Back is the ninth line now");
+    // And back again when the line goes.
+    make_files_of(&h.game, Region::NorthAmerica);
+    h.state.refresh_checks_now();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(*h.state.cursor(), 7);
+}
+
+#[test]
 fn play_with_a_program_of_another_version_asks_and_then_builds_it() {
     let mut h = harness_for("play-build", Region::Europe);
     sources(&mut h, Region::NorthAmerica);
