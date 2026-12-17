@@ -176,6 +176,9 @@ pub struct State {
     pub sky: Sky,
     /// The menu cursor of each screen.
     pub cursors: [usize; 5],
+    /// Where the Game Files menu's Back item was when it was last drawn: Change Version comes and goes
+    /// before it, and the cursor that was on Back stays on Back.
+    pub files_back: usize,
     /// Checking for and installing new versions.
     pub updates: crate::updates::Updates,
     pub focus: Focus,
@@ -367,6 +370,7 @@ impl State {
                 since: -SKY_FADE,
             },
             cursors: [0; 5],
+            files_back: 0,
             updates,
             focus: Focus::Menu,
             row: 0,
