@@ -31,7 +31,8 @@ struct Blocks {
     native_lod: u32,
     native_x: u32,
     native_y: u32,
-    // Samples a pixel of the render target.
+    // Samples a pixel of the render target (the low eight bits). Bit 8: what the alpha test cuts
+    // out of this draw, which is mixed in by its alpha, is cut softly (see `soft_cut`).
     samples: u32,
     // A console pixel's width in framebuffer pixels across (an f32's bits): 1, or less where the
     // picture is wider than the console's and the framebuffer is stretched over it.
@@ -1577,8 +1578,9 @@ struct MotionOut {
 
 // What a draw writes of motion, by bits 1-3 of `pc.motion`: 1, a solid surface in the scene: its
 // own movement; 2, a solid flat picture: none; 3, the interface, drawn over the scene with
-// alpha: none, and little trust in the pictures before, as much as it covers; else nothing
-// (what is drawn through, added on or multiplied in moves with what it is drawn over).
+// alpha: none, and little trust in the pictures before, as much as it covers; 4, glints on water
+// and their like (`soft_cut`): what they are over keeps its movement, and has little trust; else
+// nothing (what is drawn through, added on or multiplied in moves with what it is drawn over).
 // The interface's mask goes up to 0.9, not 1: FSR's guide finds values near 1 rarely look good
 // and asks for about 0.9 at most (XeSS holds its own at 0.8; DLSS takes 1 as no history).
 const INTERFACE_REACTIVE: f32 = 0.9;
@@ -1601,6 +1603,9 @@ fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
         out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else if (mode == 3u) {
         out.motion = vec4<f32>(0.0, 0.0, 0.0, a);
+        out.reactive = vec4<f32>(INTERFACE_REACTIVE, 0.0, 0.0, a);
+    } else if (mode == 4u) {
+        out.motion = vec4<f32>(0.0);
         out.reactive = vec4<f32>(INTERFACE_REACTIVE, 0.0, 0.0, a);
     } else {
         out.motion = vec4<f32>(0.0);
@@ -1649,7 +1654,13 @@ fn fs_ztex_motion(in: Varyings) -> FragOutMotionDepth {
 // more outputs) are drawn a second time for their motion alone: the colour is not written.
 @fragment
 fn fs_motion_pass(in: Varyings) -> FragOutMotion {
-    let s = shade(in);
+    var s: Shaded;
+    if (((pc.motion >> 1u) & 7u) == 4u) {
+        s = shade_untested(in);
+        s.color.a = soft_cut_reactive(s.color.a * 255.0);
+    } else {
+        s = shade(in);
+    }
     var out: FragOutMotion;
     out.color = vec4<f32>(0.0);
     let m = motion_out(in, s.color.a);
@@ -1716,7 +1727,7 @@ fn cutout_out(inside: InsideVaryings) -> FragOutCutout {
     let s = shade_untested(in);
     let alpha = s.color.a * 255.0;
     let covered = cutout_coverage(alpha, length(vec2<f32>(dpdx(alpha), dpdy(alpha))));
-    let n = pc.samples;
+    let n = pc.samples & 255u;
     let count = u32(round(covered * f32(n)));
     if (count == 0u) {
         discard;
@@ -1759,9 +1770,43 @@ fn cutout_coverage(a: f32, slope: f32) -> f32 {
     let at = alpha_test_word();
     let side0 = cutout_side((at >> 16u) & 7u, a, f32(at & 255u), slope);
     let side1 = cutout_side((at >> 19u) & 7u, a, f32((at >> 8u) & 255u), slope);
-    // Both halves must pass, or either (the only ways of joining them cut-outs are drawn with).
-    let side = select(min(side0, side1), max(side0, side1), ((at >> 22u) & 3u) == 1u);
+    // Both halves must pass, or either, or one alone, or both or none (what does not pass by
+    // some pixels is past the edge by as many the other way).
+    var side = min(side0, side1);
+    switch (at >> 22u) & 3u {
+        case 1u: { side = max(side0, side1); }
+        case 2u: { side = max(min(side0, 1.0 - side1), min(1.0 - side0, side1)); }
+        case 3u: { side = max(side, min(1.0 - side0, 1.0 - side1)); }
+        default: {}
+    }
     return clamp(side, 0.0, 1.0);
+}
+
+// Glints on water and their like: shapes the alpha test cuts out of patterns that slide over each
+// other, mixed in by their alpha. They are another shape in each of the game's frames, with edges
+// a whole pixel hard, which crawl and break up at a window's size, and an upscaler that works over
+// time tore them (it is given no word of them, see `motion_out`). So the edge is taken across a
+// pixel, as a cut-out's is, and fades the alpha they are mixed in by: a pixel of the console's,
+// which is as sharp as its picture of them was, and lets the small ones come and go by fading.
+fn soft_cut(alpha: f32) -> f32 {
+    return cutout_coverage(alpha, console_slope(alpha));
+}
+
+// How much `alpha` changes from one of the console's pixels to the next.
+fn console_slope(alpha: f32) -> f32 {
+    return length(vec2<f32>(dpdx(alpha) * bitcast<f32>(pc.native_x), dpdy(alpha) * bitcast<f32>(pc.native_y)));
+}
+
+// How little an upscaler is to trust the pictures before where such a shape is, or was a picture
+// ago: as much as it can be mixed in here, its alpha being this or what it is a few pixels off.
+fn soft_cut_reactive(alpha: f32) -> f32 {
+    let reach = 2.0 * console_slope(alpha) + 4.0;
+    var most = 0.0;
+    for (var i = -2; i <= 2; i++) {
+        let a = clamp(alpha + reach * 0.5 * f32(i), 0.0, 255.0);
+        most = max(most, a * cutout_coverage(a, reach));
+    }
+    return most / 255.0;
 }
 
 // The factor the console blends by for alpha `a`: 0 to 256 in 256ths, 128 and above one more than
@@ -1806,7 +1851,15 @@ fn written(color: vec4<f32>) -> vec4<f32> {
 //#if !PATHTRACE
 // Colour and depth after the alpha test.
 fn shade(in: Varyings) -> Shaded {
-    let s = shade_untested(in);
+    var s = shade_untested(in);
+    if ((pc.samples & 256u) != 0u) {
+        let covered = soft_cut(s.color.a * 255.0);
+        if (covered <= 0.0) {
+            discard;
+        }
+        s.color.a *= covered;
+        return s;
+    }
     let a = i32(round(s.color.a * 255.0));
     let at = alpha_test_word();
     let pass0 = alpha_compare((at >> 16u) & 7u, a, i32(at & 255u));
@@ -2233,7 +2286,14 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         diffuse = mix(diffuse, max(diffuse, vec3<f32>(1.0)), glows_by_color(lit));
     }
     let own = to_linear(vec3<f32>(b.rgb) / 255.0);
-    let signal = to_signal(own + max(lit - own, vec3<f32>(0.0)) * diffuse + specular);
+    let shaded = own + max(lit - own, vec3<f32>(0.0)) * diffuse;
+    if ((pc.native_lod & 0x100000u) != 0u) {
+        // What water reflects takes the place of its own colour, it does not come on top: added to
+        // a bright shallow sea, the palm and the flowers on its shore were white cut-outs in it. So
+        // it counts as far as there is room to white, all of it on dark water.
+        specular *= clamp(vec3<f32>(1.0) - shaded, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let signal = to_signal(shaded + specular);
     // What is over white stays with an HDR target, as a framebuffer copy's does (see `outputs`).
     hdr_gain = max(signal, vec3<f32>(1.0));
     return vec4<i32>(vec3<i32>(round(min(signal, vec3<f32>(1.0)) * 255.0)), a.a);

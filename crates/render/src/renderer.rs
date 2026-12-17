@@ -2416,6 +2416,16 @@ fn motion_mode(blend: u32, perspective: bool, of_picture: bool) -> u32 {
     }
 }
 
+/// Whether a draw in the scene shows shapes its alpha test cuts out of what it mixes in, or adds,
+/// by its alpha, writing no depth: the glints on the game's water (see `soft_cut` in `uber.wgsl`).
+/// `test` is its alpha test register. (Those that write no depth are drawn over the scene alone,
+/// so that a pixel they cover a part of hides nothing.)
+fn cuts_softly(state: &RenderState, test: Option<u32>) -> bool {
+    let b = state.blend;
+    let by_alpha = b & 1 != 0 && b >> 11 & 1 == 0 && b >> 3 & 1 != 0 && matches!((b >> 8 & 7, b >> 5 & 7), (4, 1 | 5));
+    by_alpha && state.depth >> 4 & 1 == 0 && !state.depth_from_texture && test.is_some_and(alpha_test_drops)
+}
+
 fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
     match f {
         0 => vk::BlendFactor::ZERO,
@@ -7671,6 +7681,10 @@ impl Renderer {
         let of_picture = draw.textures.iter().any(|t| t.id & COPY_ID != 0);
         let word = if self.gpu.logic_op { s.blend } else { without_logic_op(s.blend) };
         let motion_mode = if self.motion_on { motion_mode(word, perspective, of_picture) } else { 0 };
+        // (The console's own picture keeps the console's edges: only with the smoothing or an
+        // upscaler that the player has chosen.)
+        let smooths = self.samples != vk::SampleCountFlags::TYPE_1 || self.motion_on;
+        let soft = smooths && perspective && cuts_softly(s, word_at(consts, blended, blocks.bp + 0xF3));
         let (blend, has_alpha) = blend_kind(word, s.has_alpha);
         let key = PipelineKey {
             blend,
@@ -7894,7 +7908,12 @@ impl Renderer {
                 ..Blocks::default()
             };
             // The interface's draws blend with the shader's second colour: a pass of their own.
-            let pass = (mode == 3 && !s.depth_from_texture).then(|| motion_words(3));
+            // (And glints on water are marked over more than they cover.)
+            let pass = match mode {
+                3 if !s.depth_from_texture => Some(motion_words(3)),
+                0 if soft => Some(motion_words(4)),
+                _ => None,
+            };
             (motion_words(mode), pass)
         } else {
             (Blocks::default(), None)
@@ -7919,7 +7938,7 @@ impl Renderer {
                 | self.upscale_take_back() << 24,
             native_x: native_x.max(1.0).to_bits(),
             native_y: down.max(1.0).to_bits(),
-            samples: self.samples.as_raw(),
+            samples: self.samples.as_raw() | u32::from(soft) << 8,
             pixel_x: (native_x / across).to_bits(),
             out_scale,
             hdr_units: bound.hdr_units,

@@ -1548,6 +1548,23 @@ With no upscaler the default picture is drawn as before.
   as shown: 0.78% of pixels jumping by over 12 before, 0.23% after; up and back 0.035% before, 0.010%
   after; the whole picture's figures barely move (0.068% and 0.063%), as the patch is faint (10 to 20
   of 255) and small.
+  The third and the plainest (17 December), seen only with the pictures side by side at full size: **the
+  white glints**. The game cuts them, and the pale patches round them, out of two patterns that slide
+  over each other with the alpha test (below 40 or above 160 of 255, joined by "one of the two"), so
+  they are another shape each frame, with edges a pixel hard. They are mixed in, so the upscalers were
+  told nothing of them, and took the last picture's glint for detail of this one: in Cosmic Cove's
+  pool every glint was torn, with ragged edges, gaps and leftover lines, other ones each picture. Now
+  (`cuts_softly`, with MSAA or an upscaler on; the plain picture keeps the console's edges) such a draw
+  fades across the cut over one of the console's pixels (`soft_cut` in `uber.wgsl`), and is drawn once
+  more into the upscaler's mask, over a little more than it covers, so that where a glint was a
+  picture ago is not trusted either (mode 4 of `motion_out`). They are whole, as without an upscaler:
+  160 pictures swimming at 3424x1346 with FSR and path tracing, pixels off the pictures before and
+  after, in ten thousandths: 37 in the game's own picture, 15 now (11 with them torn, as a torn one
+  is fainter). That there are so many of them is the game's: drawn at the console's size the pool
+  has the same ones. The easy way to that pool: `--stage StarCreekGalaxy:1@f1400 --stick 0,1@f2900`.
+  And what shallow, bright water reflects (the palm and the flowers on Starshine Beach's islands) was
+  added to its colour, and came out as white cut-outs along the shore: it counts as far as there is
+  room to white now (`traced_light`), which on dark water is all of it.
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
@@ -1988,6 +2005,11 @@ from `Renderer::picture_cost`: the card's time for a picture, timed while path t
 drawing thread's for one shown where longer): where two pictures take more than 85% of the time
 between game frames for 10 game frames, the game's frames are drawn as they come; frames between
 come back where three fit, after 2 s, twice as long each time they fall behind again soon after.
+(Since 17 December three of them, one traced and two moved on, have to take 75% of the time to come back, having been left at
+85%: it was four at 85%, which a traced picture of 8 ms never gave, so that in the hub, at 3424x1346 with four bounces, a few
+seconds at 12 ms were followed by three minutes at 60 pictures a second instead of 175. And the time between game frames it goes by
+is the shortest of the last 20: with the latest alone, a game held up by the drawing, whose frames come a field late every few,
+was never found to be behind for ten in a row.)
 A picture between two game frames costs the thread far more than one drawn as it came while path
 tracing (8.7 ms against 1.8 ms at 1280x720: its scene is found and laid out again), which slowed
 the game to 49 frames a second at 1920x1080, DLSS Quality, 2 bounces, before. Checked with the
