@@ -50,7 +50,8 @@ has no use for.
 | Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
-| DLSS, FSR 3, XeSS, frame generation | yes | no | no |
+| FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes (not yet run on a Mac) |
+| DLSS, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
 | HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
@@ -312,8 +313,8 @@ The performance overlay's GPU load on a Mac is the whole graphics card's, marked
 (macOS keeps no figure for one program), so other apps using it raise it too. Where macOS gives
 none, the overlay estimates the game's own, marked "GPU", as before.
 
-Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS, FSR and XeSS and their frame
-generation (Windows libraries), and VR. In the game, Cmd+, opens the settings menu as F2 does,
+Not on macOS: path tracing (MoltenVK has no ray tracing), DLSS and XeSS and the frame
+generation (Windows libraries), and VR. The FSR upscaler is the game's own passes. In the game, Cmd+, opens the settings menu as F2 does,
 and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
 `~/Library/Application Support/sb4-recomp`.
 
@@ -342,7 +343,7 @@ sh sb4.sh build                                   # builds the tools, then every
 
 `sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
 the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
-frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
+frame generation are Windows programs; the FSR upscaler is the game's own) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
 is in the desktop's app menu as Faceship Launcher, and the game's window has its name and icon.
@@ -351,7 +352,9 @@ found. The programs are `target/release/sb4-launcher` and `game/target/release/s
 
 What is different from Windows:
 
-- **Graphics.** The upscaler and frame generation rows are not shown. Path tracing uses the
+- **Graphics.** The AMD FSR 3.1 upscaler works: the game runs its own passes of it (AMD's
+  source, MIT licence), with nothing to download. The XeSS and DLSS rows and frame generation are
+  not shown (their kits are Windows programs). Path tracing uses the
   port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
   gamescope. Elsewhere the picture is SDR. Linux does not say whether a screen can show HDR, so
