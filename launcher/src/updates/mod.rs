@@ -414,6 +414,8 @@ impl State {
     pub fn tick_updates(&mut self, now: f64, scripted: bool, busy_input: bool) {
         let settings = self.settings.clone();
         let settings_path = self.settings_path.clone();
+        // A pack being made or taken away holds the folders an update builds in and swaps.
+        let pack_busy = self.hd.busy();
         let u = &mut self.updates;
         u.take_messages(settings.updates.follow);
         if !u.started && !scripted {
@@ -430,9 +432,14 @@ impl State {
             u.start_check(&settings);
         }
         // Found something, and allowed to install it by itself.
-        if settings.updates.install_by_itself && u.idle() && matches!(&u.status, Status::Checked(_)) && u.available() && !scripted && settings.game.extracted_dir.is_some() {
+        if settings.updates.install_by_itself && u.idle() && !pack_busy && matches!(&u.status, Status::Checked(_)) && u.available() && !scripted && settings.game.extracted_dir.is_some() {
             u.want_install = true;
         }
+        if pack_busy && u.want_install {
+            u.want_install = false;
+            self.show_toast("The HD texture pack is being made or removed. Update when it is done, or stop it first.", now);
+        }
+        let u = &mut self.updates;
         if std::mem::take(&mut u.want_install) && u.idle() && u.can_update() {
             let resume = match &u.status {
                 Status::Interrupted(saved) => Some(saved.clone()),
@@ -454,6 +461,7 @@ impl State {
             || self.dialog.is_some()
             || self.saves.busy()
             || self.extraction.is_some()
+            || self.hd.busy()
             || self.updates.ask_quit;
         let u = &mut self.updates;
         if ready && settings.updates.install_by_itself && !u.restart_stopped && !scripted {

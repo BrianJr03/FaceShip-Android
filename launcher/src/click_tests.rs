@@ -547,6 +547,28 @@ fn a_build_can_be_stopped_and_goes_on_with_later() {
     assert!(row.notes.iter().any(|(_, text)| text.contains("goes on where it stopped")));
 }
 
+/// An update swaps the folders the pack builder is working in and builds the builder itself, and
+/// the launcher starting again at its end would end the build without a word: so an update waits
+/// for a build that is under way, and says so when it was asked for.
+#[test]
+fn an_update_waits_for_a_pack_build_under_way() {
+    let mut h = hd_harness("hd-update");
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 60, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.takes.is_some());
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_answer(true);
+    h.hd_until(60, |s| s.hd.job.as_ref().is_some_and(|j| j.making.is_some()));
+    h.state.toast = None;
+    h.state.updates.want_install = true;
+    h.state.tick_updates(h.time, false, false);
+    assert!(!h.state.updates.want_install && !h.state.updates.updating(), "the update did not start");
+    assert!(h.state.toast.is_some(), "and the player is told");
+    // Stopped: ended with the build, nothing left running.
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    h.hd_until(60, |s| s.hd.job.is_none());
+}
+
 #[test]
 fn a_build_that_fails_says_why_in_plain_words() {
     let mut h = hd_harness("hd-fail");
