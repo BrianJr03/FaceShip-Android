@@ -4331,6 +4331,11 @@ three languages; switched in the menu it takes effect at once), and the launcher
   3. "Rich Presence", "Art Assets", "Add Image(s)": upload a square picture (at least 512 by 512; 1024 by 1024 is best) and give it the key
      `game` (exactly: `LARGE_IMAGE_KEY`). It may take a few minutes to show. The picture is uploaded to Discord, never put in the repository.
   4. Optional: "Rich Presence", "Visualizer" shows what the status looks like; a game must be running for Discord to show it for real.
+- **Run against the stand-in** (the hub route, the 100 % save and the early one, English, French, Spanish): title and file select, the hub, a level
+  with its mission, a world map ("Starship Mario: World 2"), the clearing and the close as the game ends; with no pipe at all and with a
+  stand-in that hangs the game runs as before (exclusive, 60 s, same route: 3520 frames finished with the status off, 3577 with a hanging
+  Discord). Not done: a real Discord (never connected to one), Linux and macOS (the code builds for both, with `cargo check --target`, but was run on
+  neither), the level-and-back walk (only forward by `--stage`), the F2 menu's switch seen at work.
 - **Tests**: `cargo test -p sb4-presence` runs against a stand-in Discord (`crates/presence/src/standin.rs`: a pipe server on Windows, a socket
   elsewhere) that checks the frames: handshake, activity, newest-wins, no repeat, ping, restart, late start, no Discord, a hanging one, the
   clearing as it ends. `cargo run -p sb4-presence --example standin -- <name> [hang] [log]` is the same as a program, for running the game
