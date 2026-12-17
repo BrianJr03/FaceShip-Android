@@ -33,6 +33,7 @@ mod sdl;
 mod setup;
 mod steam;
 mod toolchain;
+mod watch;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -361,6 +362,9 @@ fn run(raw: &[String]) -> AnyResult<()> {
     };
     if command == "kits" {
         return Ok(sb4_kits::command(&raw[1..])?);
+    }
+    if command == "watch" {
+        return Ok(watch::command(&raw[1..])?);
     }
     let args = parse_args(&raw[1..])?;
     let pos = |i: usize, what: &str| -> AnyResult<&str> {
