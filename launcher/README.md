@@ -1,6 +1,6 @@
 # Faceship Launcher
 
-The launcher for **Faceship**, the PC recompilation of SB4E01. It picks the game files, edits
+The launcher for **Faceship**, the PC recompilation of Super Mario Galaxy 2 (its North American, European, Japanese and Asian versions: `SB4E01`, `SB4P01`, `SB4J01`, `SB4W01`). It picks the game files, edits
 every setting the runtime reads, rebinds controls, plays the game's music, and starts the game.
 It writes `%APPDATA%\sb4-recomp\settings.toml`, on macOS
 `~/Library/Application Support/sb4-recomp/settings.toml` (the schema is the `sb4-settings` crate
@@ -330,7 +330,9 @@ set CARGO_BUILD_BUILD_DIR=C:\b\sb4
 ```
 
 On a first run from a development checkout the launcher starts with `<checkout>/extracted` as
-the game folder when it holds a valid game.
+the game folder when it holds a valid game. A copy made by the setup program with more than one version's game files
+(`extracted/` and `extracted-<game ID>/`) is told the folder of the version just set up, through
+the settings.
 
 Play saves the settings and starts `sb4-game --settings <path to settings.toml>`, or brings the
 game to the front when it already runs, also one that an earlier launcher started. The game

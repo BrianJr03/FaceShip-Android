@@ -8,6 +8,7 @@
 
 use crate::build;
 use crate::setup::{self, Game};
+use sb4_settings::Region;
 use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Rounding, Stroke, TextStyle, vec2};
 use sb4_hd::choices::{Choices, Part, Wanted};
 use std::io::Read;
@@ -104,7 +105,8 @@ enum Page {
 /// places, what building needs that is missing, and whether there is an NVIDIA card (DLSS's
 /// default).
 struct Scan {
-    games: Vec<PathBuf>,
+    games: Vec<(PathBuf, Region)>,
+    archives: Vec<PathBuf>,
     installs: Result<Needs, String>,
     nvidia: bool,
 }
@@ -120,7 +122,14 @@ fn scan() -> Scan {
     let installs = setup::planned_installs()
         .map(|needs| Needs { list: needs.list.iter().map(|install| (install.describe(), install.is_microsoft(), install.gb())).collect(), notes: needs.notes })
         .map_err(|e| capital(&e.to_string()));
-    Scan { games: setup::found_games(), installs, nvidia: sb4_hd::choices::nvidia_card() }
+    let games = setup::found_games()
+        .into_iter()
+        .map(|found| match found.game {
+            Game::Image(path) => (path, found.region),
+            Game::Folder(path) => (path, found.region),
+        })
+        .collect();
+    Scan { games, archives: setup::found_archives(), installs, nvidia: sb4_hd::choices::nvidia_card() }
 }
 
 enum GameState {
@@ -172,7 +181,10 @@ struct Setup {
     star: egui::TextureHandle,
     page: Page,
     scan: Option<Receiver<Scan>>,
-    games: Vec<PathBuf>,
+    /// The copies of the game found in the usual places, each with its version, and the 7-Zip
+    /// archives that look like the game (which setup cannot read).
+    games: Vec<(PathBuf, Region)>,
+    archives: Vec<PathBuf>,
     /// What is installed first, each with whether it is Microsoft's (and so its licence); `None`
     /// while it is still looked at.
     installs: Option<Result<Needs, String>>,
@@ -182,7 +194,11 @@ struct Setup {
     folder: PathBuf,
     root: Result<(PathBuf, bool), String>,
     have_game: bool,
+    /// The versions whose game files are in the folder already, and the one in use.
+    here: Vec<Region>,
+    in_use: Option<Region>,
     game: Option<PathBuf>,
+    game_region: Option<Region>,
     game_state: GameState,
     key: KeyState,
     wanted: Wanted,
@@ -214,12 +230,16 @@ impl Setup {
             page: Page::Choose,
             scan: None,
             games: Vec::new(),
+            archives: Vec::new(),
             installs: None,
             nvidia: false,
             folder: PathBuf::new(),
             root: Err(String::new()),
             have_game: false,
+            here: Vec::new(),
+            in_use: None,
             game: None,
+            game_region: None,
             game_state: GameState::NotChosen,
             key: KeyState::NotNeeded,
             wanted: Wanted::default(),
@@ -254,11 +274,14 @@ impl Setup {
         self.installs = Some(scan.installs);
         self.nvidia = scan.nvidia;
         self.games = scan.games;
+        self.archives = scan.archives;
         if !self.touched {
             self.wanted = self.defaults();
         }
+        // Where the folder has a game already, that is the one used until another is chosen.
         if self.game.is_none()
-            && let Some(first) = self.games.first().cloned()
+            && !self.have_game
+            && let Some((first, _)) = self.games.first().cloned()
         {
             self.set_game(first);
         }
@@ -279,7 +302,16 @@ impl Setup {
     fn set_folder(&mut self, folder: PathBuf) {
         self.folder = std::path::absolute(&folder).unwrap_or(folder);
         self.root = setup::resolve_folder(&self.folder).map_err(|e| capital(&e));
-        self.have_game = matches!(&self.root, Ok((root, _)) if setup::extracted_game(root).is_some());
+        let have = match &self.root {
+            Ok((root, _)) => setup::games_in(root),
+            Err(_) => Vec::new(),
+        };
+        self.have_game = !have.is_empty();
+        self.in_use = match &self.root {
+            Ok((root, _)) if self.have_game => setup::game_version_in_use(root),
+            _ => None,
+        };
+        self.here = have.into_iter().map(|(region, _)| region).collect();
         if !self.touched {
             self.wanted = self.defaults();
         }
@@ -288,7 +320,9 @@ impl Setup {
 
     fn set_game(&mut self, path: PathBuf) {
         self.key = KeyState::NotNeeded;
-        self.game_state = match setup::identify(&path) {
+        let inspected = setup::inspect(&path);
+        self.game_region = inspected.as_ref().ok().map(|found| found.region);
+        self.game_state = match inspected.map(|found| found.game) {
             Ok(Game::Image(image)) => match setup::needs_key(&image) {
                 Ok(false) => GameState::Ready,
                 Ok(true) => {
@@ -324,14 +358,24 @@ impl Setup {
         if let Err(e) = &self.root {
             return Some(e.clone());
         }
-        if self.have_game {
+        if self.have_game && self.game.is_none() {
             return None;
         }
         match (&self.game_state, &self.key) {
             (GameState::NotChosen, _) => Some("Choose your game first.".into()),
-            (GameState::Bad(_), _) => Some("Choose a copy of Super Mario Galaxy 2 (USA).".into()),
+            (GameState::Bad(_), _) => Some("Choose a copy of Super Mario Galaxy 2 (North America, Europe, Japan or Asia).".into()),
             (_, KeyState::Needed | KeyState::Bad(_)) => Some("Choose the Wii common key first.".into()),
             _ => None,
+        }
+    }
+
+    /// Whether the game's files have to be put in the folder: not where the version chosen (or,
+    /// with none chosen, the one there) has its files in it already.
+    fn game_to_put(&self) -> bool {
+        match (&self.game, self.game_region) {
+            (None, _) => !self.have_game,
+            (Some(_), Some(region)) => !self.here.contains(&region),
+            (Some(_), None) => true,
         }
     }
 
@@ -339,7 +383,7 @@ impl Setup {
     fn space(&self) -> Option<(f64, Option<f64>)> {
         let Ok((root, _)) = &self.root else { return None };
         let mut need = build::needed_gb(root, &self.wanted);
-        if !self.have_game {
+        if self.game_to_put() {
             need += setup::GAME_GB;
         }
         if let Some(Ok(needs)) = &self.installs {
@@ -365,9 +409,7 @@ impl Setup {
         if cfg!(windows) && !self.shortcuts {
             command.arg("--no-shortcuts");
         }
-        if !self.have_game
-            && let Some(game) = &self.game
-        {
+        if let Some(game) = &self.game {
             if let KeyState::Ready(key) = &self.key {
                 command.arg("--common-key").arg(key);
             }
@@ -540,40 +582,44 @@ impl Setup {
         self.header(ui, &format!("Setup {}: builds the game from your own copy", env!("CARGO_PKG_VERSION")));
 
         card(ui, "Your game", |ui| {
-            if self.have_game {
-                status(ui, "✔", GOOD, "Your game's files are in this folder already.");
-                return;
-            }
-            match &self.game_state {
-                GameState::NotChosen => {
-                    ui.label(RichText::new("Choose your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder, or drop it on this window.").color(DIM));
-                }
-                GameState::Ready => {
-                    if let Some(game) = &self.game {
-                        // A disc image by its name, in its folder; a game folder by its path.
-                        if game.is_dir() {
-                            status(ui, "✔", GOOD, "Your extracted game folder");
+            if self.game.is_none() && self.have_game {
+                let names: Vec<&str> = self.here.iter().map(|region| region.name()).collect();
+                status(ui, "✔", GOOD, &format!("Your game's files are in this folder already: {}.", names.join(" and ")));
+            } else {
+                match &self.game_state {
+                    GameState::NotChosen => {
+                        ui.label(RichText::new("Choose your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder, or drop it on this window. Any version works: North America, Europe, Japan or Asia.").color(DIM));
+                        if self.games.is_empty() && !self.archives.is_empty() {
+                            let name = self.archives[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            status(ui, "⚠", WARN, &format!("{name} is a .7z archive, which is not read: unpack it first."));
+                        }
+                    }
+                    GameState::Ready => {
+                        if let (Some(game), Some(region)) = (&self.game, self.game_region) {
+                            status(ui, "✔", GOOD, &setup::version_name(region));
                             ui.add(egui::Label::new(RichText::new(game.display().to_string()).small().color(DIM)).truncate());
-                        } else {
-                            let name = game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| game.display().to_string());
-                            status(ui, "✔", GOOD, &name);
-                            if let Some(dir) = game.parent() {
-                                ui.add(egui::Label::new(RichText::new(dir.display().to_string()).small().color(DIM)).truncate());
+                            if self.here.contains(&region) {
+                                ui.label(RichText::new("Its files are in this folder already: they are used as they are.").small().color(DIM));
+                            } else if self.have_game && self.in_use.is_some_and(|used| used != region) {
+                                ui.label(RichText::new("Faceship is changed to this version. Saves and the other version's files stay.").small().color(DIM));
                             }
                         }
                     }
+                    GameState::Bad(e) => status(ui, "✖", BAD, e),
                 }
-                GameState::Bad(e) => status(ui, "✖", BAD, e),
             }
-            if self.games.len() > 1 {
-                let shown = self.game.as_ref().and_then(|g| g.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if self.games.len() > 1 || (self.have_game && !self.games.is_empty()) {
+                let shown = match self.game.as_ref() {
+                    Some(game) => game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    None => "Copies found…".to_string(),
+                };
                 egui::ComboBox::from_id_salt("found")
                     .selected_text(shown)
                     .width(ui.available_width() - 8.0)
                     .show_ui(ui, |ui| {
-                        for found in &self.games {
+                        for (found, region) in &self.games {
                             let selected = self.game.as_ref() == Some(found);
-                            if ui.selectable_label(selected, found.display().to_string()).clicked() && !selected {
+                            if ui.selectable_label(selected, format!("{}: {}", region.name(), found.display())).clicked() && !selected {
                                 *action = Some(Action::Game(found.clone()));
                             }
                         }

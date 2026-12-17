@@ -1,7 +1,9 @@
-# SB4E01 Static Recompilation — Plan
+# Faceship: a Static Recompilation of Super Mario Galaxy 2 — Plan
 
-Target: the user's own disc image of the USA release (game ID `SB4E01`, internal name
-`SUPER MARIO GALAXY MORE`), stored as WBFS. Everything is written in Rust.
+Target: the user's own copy of the game, of any of its four versions (North America's `SB4E01`,
+Europe's `SB4P01`, Japan's `SB4J01`, Asia's `SB4W01`: see "The game's versions"), as a disc image
+or extracted. North America's disc's internal name is `SUPER MARIO GALAXY MORE`. Everything is
+written in Rust.
 
 ## Goals
 
@@ -135,6 +137,28 @@ by 103 and five zones' small changes); their programs are the same code compiled
   version in the folder, alone: the launcher, the HD pack and the kits serve all. Each version's program is kept in
   `game/target/release/versions`, and is put back in a third of a second when the sources are the same (on a Ryzen 7 5800X3D the
   first build of another version takes two minutes; newer sources take away the copies of the old).
+- **Setup and the launcher** (`tools/sb4/src/setup.rs`, `gui.rs`). Setup finds a disc image or folder of any of the four (in the
+  places it looks: beside itself, the folder it was started in, Downloads, Desktop, Documents, the home folder), names it ("Super Mario
+  Galaxy 2, Europe (SB4P01)"; the line it prints is "Game found: SB4P01, Europe (RVZ image)"), and where it finds several, in the order
+  of the versions with North America first, asks which. Given a copy on the command line it takes that one, whatever is in the folder.
+  Nobody to ask (the window runs it so): the version in use stays. A Korean copy is refused with "the Korean version is not supported
+  yet", another game as another game. A `.7z` archive is not read (the name says so; found as the only thing, the words say to unpack
+  it first).
+  **Where the files go:** the first version's in `extracted/` as always, each next version's in `extracted-<ID>/`
+  (`extracted-SB4P01`, with its own `.partial` and `.old-N` names); a version whose files are in the folder already is not extracted or
+  copied again, and no game files are ever deleted. Before this, setup took `extracted/` whatever it held and ignored the copy it was
+  given, so a player who ran it with another version's disc got the first version's game again.
+  **Changed to another version:** when the game's program (`built_for`) is of another version than the chosen, setup says that the copy
+  is changed, that the saves stay (each version has its own) and where the other version's files stay; the whole build runs then
+  (setup does not use `--game-only`). **The launcher is told the folder** by its settings (`game.extracted_dir`): written only where it
+  has none and the files are not in `extracted/` (which it adopts by itself), or where its choice is a folder of this copy (another
+  version's); a folder the player chose elsewhere stays theirs, and a settings file that cannot be read is not written over.
+  Tried end to end on 17 December (Windows, the setup program built with the source in it, `--yes --no-start --no-shortcuts --no-hd --no-kits`,
+  the network shut so that nothing but the build's own libraries was needed): Europe's RVZ into an empty folder (extracted in `extracted/`,
+  built for Europe), then America's extracted folder over it: setup said the copy is changed to North America and that Europe's files stay,
+  put America's in `extracted-SB4E01/`, wrote that folder into the settings (of a folder given in place of the user's `%APPDATA%`), and the
+  game's program carries America's mark. Not tried: the questions in a terminal (the choice among several copies), the setup window with
+  several versions, any Linux or macOS run.
 
 ## Threads and timing
 
@@ -2772,13 +2796,16 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
   Homebrew's), unpacks the source into a folder
   (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
-  is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
+  is gone), puts the game's files in `extracted/` (a second version's in `extracted-<ID>/`), builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
   checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
   Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
-  started by hand with the tag. Never the game's program, the HD pack, the kits, the icons or
+  started by hand with the tag (which sets `RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Faceship"`
+  before `cargo build --release --locked -p sb4 --features gui`; no script of the repository builds the Windows and Linux ones, so the
+  same two flags, with the home folder's `.cargo` and the checkout's path of that PC, are to be set by hand when they are built: a setup
+  program built without them holds the build PC's folders in its panic messages and its debug information). Never the game's program, the HD pack, the kits, the icons or
   anything else made from the game's files.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
@@ -2795,8 +2822,8 @@ id>` and stays out of the way; when the game ends with exit code 64 (Restart Gam
 it again.
 
 - **Play** (`[play]`): `in_background` (`keep_running`, `pause`, `mute`: what the game does while
-  its window is not the one in use), `language` (`english`, `french`, `spanish`: the
-  languages the USA disc has, see *Language*), `fast_forward_speed` (2, 3, 4 or 8, see
+  its window is not the one in use), `language` (`english`, `french`, `spanish`, `german`,
+  `italian`: the languages the version of the game has, see *Language*), `fast_forward_speed` (2, 3, 4 or 8, see
   *Fast-forward*; its two inputs are `[input] fast_forward_key` and `fast_forward_button`) and
   `text_speed` (`normal`, `fast`, `faster`, `instant`, see *Text speed*). On
   the Game page of the settings screen, in the launcher and in the game.
@@ -4645,7 +4672,7 @@ not found in a form that can be switched on safely:
 
 ## Language
 
-The USA disc has the game in English, French and Spanish (`LocalizeData/UsEnglish`,
+North America's disc has the game in English, French and Spanish (`LocalizeData/UsEnglish`,
 `UsFrench`, `UsSpanish`: the message files, the fonts and a few layouts), and picks by the
 console's language setting, which it asks the system configuration for once, as it starts
 (`IPL.LNG` in `shared2/sys/SYSCONF`: 1 English, 3 French, 4 Spanish). The Game page of the

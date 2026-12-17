@@ -3,12 +3,12 @@
 //! Built with a release's source inside it (`SB4_SETUP_SOURCE` when it is compiled: see
 //! `build.rs`), `sb4` is that release's setup program, and started with nothing (a double-click)
 //! it runs this. Every question comes first, so that nobody has to wait by it: where Faceship goes,
-//! which copy of the game (a disc image or an extracted folder, found by itself beside the program
-//! or in the usual folders), the Wii's common key for an encrypted image (checked against the
+//! which copy of the game (a disc image or an extracted folder of any of the four versions, found by
+//! itself beside the program or in the usual folders, and chosen where there are several), the Wii's common key for an encrypted image (checked against the
 //! disc), what building needs that is missing (Rust; on Windows Microsoft's C++ build tools; on
 //! Linux and macOS the system's packages), the optional parts and the shortcuts. Then it works on
 //! its own: it installs what was agreed to, unpacks the source, puts the game's files in
-//! `extracted/`, builds everything as `sb4 build` does, adds shortcuts and starts the launcher.
+//! `extracted/` (a second version's in `extracted-<game ID>/`), builds everything as `sb4 build` does, adds shortcuts and starts the launcher.
 //! Run again, or a newer one, it updates the same folder and keeps the game's files, the choices
 //! and the HD pack. In a checkout, `sb4 setup` does the same with the checkout's own source.
 //!
@@ -20,6 +20,7 @@ use crate::build::{OLDEST_RUST, RustVersion, command, oldest_rust_text};
 use crate::{AnyResult, Args, build, build_options, checkout_root, is_checkout, require_game};
 use sb4_disc::{DiscHeader, PartitionInfo, PartitionKind, PartitionReader, load_key_file, open_image, read_partition_table};
 use sb4_hd::choices::{Choices, Part};
+use sb4_settings::{Region, Settings};
 use std::collections::BTreeSet;
 use std::io::{BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -186,11 +187,14 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     println!("Folder: {}", root.display());
 
     heading("Your game");
-    let game = find_game(args, &ask, &root)?;
-    let key = match &game {
+    let chosen = find_game(args, &ask, &root)?;
+    let game = &chosen.game;
+    let key = match game {
         Game::Image(image) => key_for(image, args, &ask)?,
         Game::Folder(_) => None,
     };
+    let dest = folder_for(&root, chosen.region);
+    say_version_change(&root, chosen.region, &dest);
 
     heading("What building needs");
     let installs = plan_installs(&ask)?.list;
@@ -224,7 +228,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 
     // Room for all of it, before any of it starts.
     let mut need = build::needed_gb(&root, &wanted);
-    if !matches!(&game, Game::Folder(dir) if dir.starts_with(root.join("extracted"))) {
+    if !matches!(game, Game::Folder(dir) if dir.starts_with(&dest)) {
         need += GAME_GB;
     }
     need += installs.iter().map(Install::gb).sum::<f64>();
@@ -261,7 +265,8 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     }
 
     heading("The game's files");
-    let folder = put_game(&root, &game, key.as_ref())?;
+    let folder = put_game(&root, &chosen, key.as_ref())?;
+    tell_launcher(&root, &folder);
 
     heading("Building");
     build::build(&root, &folder, &options)?;
@@ -475,8 +480,34 @@ fn unquote(typed: &str) -> String {
 // The game
 // ---------------------------------------------------------------------------------------------
 
-/// What `path` is, as a copy of this game: an error that says why when it is not one.
-pub(crate) fn identify(path: &Path) -> Result<Game, String> {
+/// A copy of the game found, with the version it is of.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Found {
+    pub game: Game,
+    pub region: Region,
+}
+
+impl Found {
+    /// What it is, as setup says it: "SB4P01, Europe (RVZ image)".
+    pub(crate) fn describe(&self) -> String {
+        let kind = match &self.game {
+            Game::Folder(_) => "extracted folder".to_string(),
+            Game::Image(path) => {
+                let ending = path.extension().map(|e| e.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+                if ending.is_empty() { "disc image".to_string() } else { format!("{ending} image") }
+            }
+        };
+        format!("{}, {} ({kind})", self.region.game_id(), self.region.name())
+    }
+}
+
+/// The version's name in full, where it is chosen among others: "Super Mario Galaxy 2, Europe (SB4P01)".
+pub(crate) fn version_name(region: Region) -> String {
+    format!("Super Mario Galaxy 2, {} ({})", region.name(), region.game_id())
+}
+
+/// What `path` is, as a copy of this game, and of which version: an error that says why when it is not one.
+pub(crate) fn inspect(path: &Path) -> Result<Found, String> {
     if path.is_dir() {
         let dir = [path.to_path_buf(), path.join("DATA")]
             .into_iter()
@@ -486,21 +517,75 @@ pub(crate) fn identify(path: &Path) -> Result<Game, String> {
         std::fs::File::open(dir.join("sys").join("boot.bin"))
             .and_then(|mut f| f.read_exact(&mut id))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        require_game(&String::from_utf8_lossy(&id), &path.display().to_string()).map_err(|e| e.to_string())?;
-        return Ok(Game::Folder(dir));
+        let region = region_of_id(&String::from_utf8_lossy(&id), path)?;
+        return Ok(Found { game: Game::Folder(dir), region });
     }
     if !path.is_file() {
         return Err(format!("{} was not found", path.display()));
     }
+    if has_ending(path, &["7z"]) {
+        return Err(format!("{} is a .7z archive, which is not read: unpack it first (with 7-Zip), then use the disc image or folder that comes out", path.display()));
+    }
     let mut image = open_image(path).map_err(|e| format!("{} can't be read as a disc image: {e}", path.display()))?;
     let header = DiscHeader::read(image.as_mut()).map_err(|e| format!("{} can't be read as a disc image: {e}", path.display()))?;
-    require_game(&header.game_id, &path.display().to_string()).map_err(|e| e.to_string())?;
-    Ok(Game::Image(path.to_path_buf()))
+    let region = region_of_id(&header.game_id, path)?;
+    Ok(Found { game: Game::Image(path.to_path_buf()), region })
 }
 
-/// Copies of the game where a player keeps such things: beside this program, in the folder it
-/// was started from, and in Downloads, the desktop, Documents and the home folder (not below them).
-pub(crate) fn found_games() -> Vec<PathBuf> {
+/// The version with this game ID, or the words that say why there is none.
+fn region_of_id(id: &str, path: &Path) -> Result<Region, String> {
+    require_game(id, &path.display().to_string()).map_err(|e| e.to_string())?;
+    Ok(Region::from_game_id(id).expect("require_game accepts the versions known"))
+}
+
+/// Where the game's files of each version are kept in Faceship's folder: the first version in
+/// `extracted`, as it always was, each of the others in `extracted-<ID>`, so that a player who
+/// changes version loses no files and extracts nothing twice.
+fn folder_name(region: Region, first: bool) -> String {
+    if first { "extracted".to_string() } else { format!("extracted-{}", region.game_id()) }
+}
+
+/// The game's files in `root`, each version's, in the order of the versions: the folder with
+/// `sys` in it (Dolphin's `DATA` below a folder counts), and the folder setup keeps it in.
+pub(crate) fn games_in(root: &Path) -> Vec<(Region, PathBuf)> {
+    let mut found: Vec<(Region, PathBuf)> = Vec::new();
+    for region in Region::ALL {
+        for name in [folder_name(region, true), folder_name(region, false)] {
+            let have = root.join(&name);
+            if let Ok(Found { game: Game::Folder(dir), region: of }) = inspect(&have)
+                && of == region
+                && dir.starts_with(&have)
+                && !found.iter().any(|(r, _)| *r == region)
+            {
+                found.push((region, dir));
+            }
+        }
+    }
+    found
+}
+
+/// The folder the game's files of `region` go in, in `root`: the one they are in, else `extracted`
+/// when no other version has taken it, else `extracted-<ID>`.
+pub(crate) fn folder_for(root: &Path, region: Region) -> PathBuf {
+    let have = games_in(root);
+    if let Some((_, dir)) = have.iter().find(|(r, _)| *r == region) {
+        return top_of(root, dir);
+    }
+    let taken = have.iter().any(|(_, dir)| top_of(root, dir) == root.join("extracted"));
+    root.join(folder_name(region, !taken))
+}
+
+/// The folder in `root` that a game folder is in (the game folder itself, or the one with `DATA`).
+fn top_of(root: &Path, dir: &Path) -> PathBuf {
+    match dir.strip_prefix(root).ok().and_then(|rel| rel.components().next()) {
+        Some(first) => root.join(first.as_os_str()),
+        None => dir.to_path_buf(),
+    }
+}
+
+/// The places a player keeps a copy of the game: beside this program, in the folder it was
+/// started from, and in Downloads, the desktop, Documents and the home folder (not below them).
+fn usual_places() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = Vec::new();
     if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
         places.push(dir);
@@ -510,18 +595,48 @@ pub(crate) fn found_games() -> Vec<PathBuf> {
     places.extend(["Downloads", "Desktop", "Documents"].iter().map(|name| home.join(name)));
     places.push(home);
     let mut seen = BTreeSet::new();
-    let mut found = Vec::new();
-    for place in places {
-        if !seen.insert(place.clone()) {
-            continue;
-        }
+    places.retain(|place| seen.insert(place.clone()));
+    places
+}
+
+/// Copies of the game of any version where a player keeps such things, in the order of the
+/// versions (North America first), each with its version.
+pub(crate) fn found_games() -> Vec<Found> {
+    let mut found: Vec<(PathBuf, Found)> = Vec::new();
+    for place in usual_places() {
         let Ok(entries) = std::fs::read_dir(&place) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
-            let image = path.is_file()
-                && path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)));
+            let image = path.is_file() && has_ending(&path, IMAGE_EXTENSIONS);
             let folder = path.is_dir() && (path.join("sys").join("boot.bin").is_file() || path.join("DATA").join("sys").join("boot.bin").is_file());
-            if (image || folder) && identify(&path).is_ok() && !found.contains(&path) {
+            if (image || folder)
+                && let Ok(copy) = inspect(&path)
+                && !found.iter().any(|(seen, _)| *seen == path)
+            {
+                found.push((path, copy));
+            }
+        }
+    }
+    // Stable: the copies of one version stay in the order they were found in.
+    found.sort_by_key(|(_, copy)| Region::ALL.iter().position(|r| *r == copy.region));
+    found.into_iter().map(|(_, copy)| copy).collect()
+}
+
+/// Whether `path` ends in one of `endings`, in any case.
+fn has_ending(path: &Path, endings: &[&str]) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| endings.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
+/// 7-Zip archives that look like the game, in the places copies of it are looked for: setup does
+/// not read them, and says to unpack one first when it is all there is.
+pub(crate) fn found_archives() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for place in usual_places() {
+        let Ok(entries) = std::fs::read_dir(&place) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if path.is_file() && has_ending(&path, &["7z"]) && (name.contains("galaxy") || name.contains("sb4")) && !found.contains(&path) {
                 found.push(path);
             }
         }
@@ -529,62 +644,129 @@ pub(crate) fn found_games() -> Vec<PathBuf> {
     found
 }
 
-/// The game's files where setup puts them in `root`, as setup put them or as Dolphin did (`DATA`).
-pub(crate) fn extracted_game(root: &Path) -> Option<PathBuf> {
-    let have = root.join("extracted");
-    match identify(&have) {
-        Ok(Game::Folder(dir)) if dir.starts_with(&have) => Some(dir),
-        _ => None,
-    }
+/// What to tell a player whose only copy of the game is a 7-Zip archive.
+pub(crate) fn archive_words(archives: &[PathBuf]) -> String {
+    let names: Vec<String> = archives.iter().map(|a| a.display().to_string()).collect();
+    format!(
+        "Found {}, but a .7z archive is not read: unpack it first (with 7-Zip), then run setup again with the disc image or folder that comes out.",
+        names.join(" and ")
+    )
 }
 
-fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Game> {
-    if let Some(dir) = extracted_game(root) {
-        println!("Your game's files are in {} already.", root.join("extracted").display());
-        return Ok(Game::Folder(dir));
-    }
+/// The game's files in `root` that the copy plays from: the one of the version its program was
+/// built for, else the first. None where there are none.
+fn game_in_use(root: &Path) -> Option<(Region, PathBuf)> {
+    let have = games_in(root);
+    let built = sb4_settings::built::built_for(&build::game_programs(root).program());
+    have.iter().find(|(region, _)| Some(*region) == built).or(have.first()).cloned()
+}
+
+/// The version of the game's files in `root` that the copy plays from.
+pub(crate) fn game_version_in_use(root: &Path) -> Option<Region> {
+    game_in_use(root).map(|(region, _)| region)
+}
+
+/// What setup works from: the copy of the game, and the version it is of.
+struct Chosen {
+    game: Game,
+    region: Region,
+}
+
+fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
+    // A copy given on the command line is the one meant, whatever is in the folder already.
     if let Some(given) = args.positional.first() {
-        let game = identify(&absolute(Path::new(given)))?;
-        println!("The game: {given}");
-        return Ok(game);
+        let found = inspect(&absolute(Path::new(given)))?;
+        println!("Game found: {}", found.describe());
+        return Ok(Chosen { game: found.game, region: found.region });
     }
-    let found = found_games();
-    match found.len() {
+    // What is in the folder (each version's files), and what is lying about in the usual places,
+    // except copies of the versions the folder has already.
+    let have = games_in(root);
+    let in_use = game_in_use(root).map(|(region, _)| region);
+    let mut options: Vec<(Region, Option<PathBuf>, Option<Found>)> = Vec::new();
+    for (region, dir) in &have {
+        options.push((*region, Some(dir.clone()), None));
+    }
+    for copy in found_games() {
+        if !have.iter().any(|(region, _)| *region == copy.region) {
+            options.push((copy.region, None, Some(copy)));
+        }
+    }
+    options.sort_by_key(|(region, _, _)| Region::ALL.iter().position(|r| r == region));
+    let chosen = |(region, dir, copy): &(Region, Option<PathBuf>, Option<Found>)| -> Chosen {
+        match (dir, copy) {
+            (Some(dir), _) => Chosen { game: Game::Folder(dir.clone()), region: *region },
+            (None, Some(copy)) => Chosen { game: copy.game.clone(), region: *region },
+            (None, None) => unreachable!("an option is a folder or a copy"),
+        }
+    };
+    let label = |(region, dir, copy): &(Region, Option<PathBuf>, Option<Found>)| -> String {
+        match (dir, copy) {
+            (Some(dir), _) => format!("{}: in Faceship's folder already ({})", version_name(*region), dir.display()),
+            (None, Some(copy)) => match &copy.game {
+                Game::Image(path) => format!("{}: {}", version_name(*region), path.display()),
+                Game::Folder(path) => format!("{}: {}", version_name(*region), path.display()),
+            },
+            (None, None) => String::new(),
+        }
+    };
+    // What Enter and "nobody can answer" take: the version in use, else the first.
+    let default = options.iter().position(|(region, dir, _)| dir.is_some() && Some(*region) == in_use).unwrap_or(0);
+    match options.len() {
         0 => {}
         1 => {
-            if ask.yes(&format!("Found your game: {}\nUse it?", found[0].display()), true) {
-                return Ok(identify(&found[0])?);
+            if let (region, Some(dir), _) = &options[0] {
+                println!("Your game's files ({}) are in {} already.", version_name(*region), dir.display());
+                return Ok(chosen(&options[0]));
+            }
+            if ask.yes(&format!("Found your game: {}\nUse it?", label(&options[0])), true) {
+                return Ok(chosen(&options[0]));
             }
         }
         _ => {
-            println!("Found these copies of the game:");
-            for (i, path) in found.iter().enumerate() {
-                println!("  {}. {}", i + 1, path.display());
+            println!("Found these copies of the game, one for each version:");
+            for (i, option) in options.iter().enumerate() {
+                println!("  {}. {}", i + 1, label(option));
             }
             loop {
-                let Some(answer) = ask.line("Which one? Type its number (Enter for 1, or 0 for another):") else { return Ok(identify(&found[0])?) };
+                let question = format!("Which one? Type its number (Enter for {}, or 0 for another):", default + 1);
+                let Some(answer) = ask.line(&question) else {
+                    println!("Nobody can answer, so setup takes number {}: {}.", default + 1, version_name(options[default].0));
+                    return Ok(chosen(&options[default]));
+                };
                 match answer.parse::<usize>() {
-                    _ if answer.is_empty() => return Ok(identify(&found[0])?),
+                    _ if answer.is_empty() => return Ok(chosen(&options[default])),
                     Ok(0) => break,
-                    Ok(n) if n <= found.len() => return Ok(identify(&found[n - 1])?),
-                    _ => println!("Please type a number from 0 to {}.", found.len()),
+                    Ok(n) if n <= options.len() => return Ok(chosen(&options[n - 1])),
+                    _ => println!("Please type a number from 0 to {}.", options.len()),
                 }
             }
         }
     }
-    if found.is_empty() {
-        say("No copy of the game was found beside this program or in your Downloads, Desktop or Documents.");
+    if options.is_empty() {
+        let archives = found_archives();
+        if archives.is_empty() {
+            say("No copy of the game was found beside this program or in your Downloads, Desktop or Documents.");
+        } else {
+            say(&archive_words(&archives));
+        }
     }
     loop {
         let question = "Drag your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder into this window, then press Enter:";
         let Some(typed) = ask.line(question) else {
-            return Err("no copy of the game was found: put your disc image beside this program and run it again, or give it as `sb4 setup <disc image>`".into());
+            let archives = found_archives();
+            let hint = if archives.is_empty() { String::new() } else { format!(" {}", archive_words(&archives)) };
+            return Err(format!("no copy of the game was found: put your disc image beside this program and run it again, or give it as `sb4 setup <disc image>`.{hint}").into());
         };
         if typed.is_empty() {
             return Err("setup stopped: no game was given".into());
         }
-        match identify(&absolute(Path::new(&unquote(&typed)))) {
-            Ok(game) => return Ok(game),
+        let path = absolute(Path::new(&unquote(&typed)));
+        match inspect(&path) {
+            Ok(found) => {
+                println!("Game found: {}", found.describe());
+                return Ok(Chosen { game: found.game, region: found.region });
+            }
             Err(e) => println!("{e}. Try again, or press Enter alone to stop."),
         }
     }
@@ -689,15 +871,73 @@ fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> 
     }
 }
 
-/// Puts the game's files in `<root>/extracted`, from the image or the folder: built in a
-/// `.partial` folder first, which becomes `extracted` once whole.
-fn put_game(root: &Path, game: &Game, key: Option<&[u8; 16]>) -> AnyResult<PathBuf> {
-    let dest = root.join("extracted");
+/// Tells a player who builds over a copy made for another version that it is changed, and what
+/// stays: the saves (each version has its own) and the other version's game files.
+fn say_version_change(root: &Path, region: Region, dest: &Path) {
+    let program = build::game_programs(root).program();
+    let Some(built) = sb4_settings::built::built_for(&program) else { return };
+    if built == region {
+        return;
+    }
+    let mut words = format!(
+        "This copy of Faceship was built for {}. It is changed to {} now: the game is built again for it, which takes some minutes the first time for each version. \
+         Your saves stay, since each version has its own.",
+        built.name(),
+        region.name()
+    );
+    if let Some((_, old)) = games_in(root).into_iter().find(|(r, _)| *r == built) {
+        words.push_str(&format!(" {}'s game files stay in {}.", built.name(), top_of(root, &old).display()));
+    }
+    if !dest.exists() {
+        words.push_str(&format!(" {}'s go in {}.", region.name(), dest.display()));
+    }
+    say(&words);
+}
+
+/// Points the launcher's settings at the game's files that were just put in place, when it has
+/// none chosen and they are not in the folder it looks in by itself (`extracted`), or its choice
+/// is one of this copy's folders of game files (another version's, then): a choice of the
+/// player's own, elsewhere, is left as it is.
+fn tell_launcher(root: &Path, folder: &Path) {
+    match tell_launcher_in(&Settings::default_path(), root, folder) {
+        Ok(true) => println!("The launcher is told where the game's files are ({}).", folder.display()),
+        Ok(false) => {}
+        Err(e) => println!("note: the launcher could not be told where the game's files are ({e}); choose {} on its Game Files screen", folder.display()),
+    }
+}
+
+/// `tell_launcher` for the settings file `path`: whether it was changed.
+fn tell_launcher_in(path: &Path, root: &Path, folder: &Path) -> Result<bool, String> {
+    let mut settings = if path.is_file() { Settings::load_from(path).map_err(|e| format!("{}: {e}", path.display()))? } else { Settings::default() };
+    let needs = match &settings.game.extracted_dir {
+        Some(dir) if dir == folder => false,
+        Some(dir) => dir.starts_with(root),
+        None => folder != root.join("extracted"),
+    };
+    if !needs {
+        return Ok(false);
+    }
+    settings.game.extracted_dir = Some(folder.to_path_buf());
+    settings.save_to(path).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Puts the game's files in their folder of `root` (see `folder_for`), from the image or the
+/// folder: built in a `.partial` folder first, which becomes the folder once whole.
+fn put_game(root: &Path, chosen: &Chosen, key: Option<&[u8; 16]>) -> AnyResult<PathBuf> {
+    let game = &chosen.game;
+    let dest = folder_for(root, chosen.region);
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "extracted".into());
     if let Game::Folder(dir) = game
         && dir.starts_with(&dest)
     {
         println!("Already there.");
-        return Ok(dir.clone());
+        return Ok(dest);
+    }
+    if let Some((_, have)) = games_in(root).into_iter().find(|(region, _)| *region == chosen.region) {
+        // The same version's files are there: nothing to copy or extract again.
+        println!("The game's files for {} are in {} already.", chosen.region.name(), top_of(root, &have).display());
+        return Ok(top_of(root, &have));
     }
     if dest.exists() {
         // Something that is not a whole game folder: kept, under another name.
@@ -705,12 +945,12 @@ fn put_game(root: &Path, game: &Game, key: Option<&[u8; 16]>) -> AnyResult<PathB
         if empty {
             std::fs::remove_dir(&dest)?;
         } else {
-            let aside = (1..).map(|n| root.join(format!("extracted.old-{n}"))).find(|p| !p.exists()).expect("a free name");
+            let aside = (1..).map(|n| root.join(format!("{name}.old-{n}"))).find(|p| !p.exists()).expect("a free name");
             std::fs::rename(&dest, &aside)?;
             println!("{} was not a whole game folder: it is kept as {} (yours to delete).", dest.display(), aside.display());
         }
     }
-    let partial = root.join("extracted.partial");
+    let partial = root.join(format!("{name}.partial"));
     let marker = partial.join(".sb4-setup-partial");
     if partial.exists() {
         let ours = marker.is_file() || std::fs::read_dir(&partial).is_ok_and(|mut d| d.next().is_none());
@@ -1639,18 +1879,131 @@ mod tests {
         assert!(notice.contains(env!("CARGO_PKG_VERSION")));
     }
 
+    fn game_folder(dir: &Path, id: &str) {
+        let sys = dir.join("sys");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::write(sys.join("main.dol"), b"").unwrap();
+        std::fs::write(sys.join("boot.bin"), id.as_bytes()).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sb4-setup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn each_version_is_named_and_the_others_are_told_apart_in_words() {
+        let dir = scratch("versions");
+        for region in Region::ALL {
+            game_folder(&dir.join(region.game_id()), region.game_id());
+            let found = inspect(&dir.join(region.game_id())).unwrap();
+            assert_eq!(found.region, region);
+            assert!(found.describe().starts_with(&format!("{}, {} (extracted folder)", region.game_id(), region.name())));
+        }
+        assert_eq!(version_name(Region::Europe), "Super Mario Galaxy 2, Europe (SB4P01)");
+        game_folder(&dir.join("korea"), "SB4K01");
+        let korea = inspect(&dir.join("korea")).unwrap_err();
+        assert!(korea.contains("Korean version") && korea.contains("not supported yet"), "{korea}");
+        game_folder(&dir.join("other"), "RMGE01");
+        assert!(inspect(&dir.join("other")).unwrap_err().contains("another game (RMGE01)"));
+        std::fs::write(dir.join("Super Mario Galaxy 2.7z"), b"7z").unwrap();
+        let archive = inspect(&dir.join("Super Mario Galaxy 2.7z")).unwrap_err();
+        assert!(archive.contains("unpack it first"), "{archive}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_version_takes_extracted_and_each_other_has_a_folder_of_its_own() {
+        let root = scratch("layout");
+        assert_eq!(folder_for(&root, Region::Europe), root.join("extracted"));
+        game_folder(&root.join("extracted"), "SB4P01");
+        assert_eq!(folder_for(&root, Region::Europe), root.join("extracted"), "the one it is in");
+        assert_eq!(folder_for(&root, Region::NorthAmerica), root.join("extracted-SB4E01"));
+        assert_eq!(folder_for(&root, Region::Asia), root.join("extracted-SB4W01"));
+        game_folder(&root.join("extracted-SB4E01"), "SB4E01");
+        // Dolphin's layout, `DATA` below the folder, counts as that version's.
+        game_folder(&root.join("extracted-SB4J01").join("DATA"), "SB4J01");
+        assert_eq!(folder_for(&root, Region::NorthAmerica), root.join("extracted-SB4E01"));
+        assert_eq!(folder_for(&root, Region::Japan), root.join("extracted-SB4J01"));
+        let have = games_in(&root);
+        assert_eq!(have.iter().map(|(region, _)| *region).collect::<Vec<_>>(), [Region::NorthAmerica, Region::Europe, Region::Japan], "in the order of the versions");
+        assert_eq!(top_of(&root, &have[2].1), root.join("extracted-SB4J01"));
+        // A folder that holds another version's files than its name says is not taken for them.
+        game_folder(&root.join("extracted-SB4W01"), "SB4E01");
+        assert_eq!(games_in(&root).len(), 3);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_second_version_is_put_beside_the_first_and_the_first_stays() {
+        let root = scratch("put");
+        let first = scratch("put-first");
+        game_folder(&first, "SB4E01");
+        std::fs::create_dir_all(first.join("files")).unwrap();
+        std::fs::write(first.join("files").join("a.bin"), b"america").unwrap();
+        let second = scratch("put-second");
+        game_folder(&second, "SB4P01");
+        std::fs::write(second.join("sys").join("extra.bin"), b"europe").unwrap();
+        let america = Chosen { game: Game::Folder(first.clone()), region: Region::NorthAmerica };
+        let europe = Chosen { game: Game::Folder(second.clone()), region: Region::Europe };
+        assert_eq!(put_game(&root, &america, None).unwrap(), root.join("extracted"));
+        assert_eq!(put_game(&root, &europe, None).unwrap(), root.join("extracted-SB4P01"));
+        assert_eq!(std::fs::read(root.join("extracted").join("files").join("a.bin")).unwrap(), b"america", "America's files were left where they were");
+        assert!(root.join("extracted-SB4P01").join("sys").join("extra.bin").is_file());
+        // Again, the same version: nothing is copied or moved aside.
+        assert_eq!(put_game(&root, &europe, None).unwrap(), root.join("extracted-SB4P01"));
+        assert!(std::fs::read_dir(&root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("old") && !e.file_name().to_string_lossy().contains("partial")));
+        for dir in [&root, &first, &second] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_launcher_is_pointed_at_the_folder_unless_it_is_the_players_own_choice() {
+        let root = scratch("tell");
+        let settings = root.join("settings").join("settings.toml");
+        let chosen = |dir: Option<&str>| {
+            let mut s = Settings::default();
+            s.game.extracted_dir = dir.map(PathBuf::from);
+            s.save_to(&settings).unwrap();
+        };
+        let read = || Settings::load_from(&settings).unwrap().game.extracted_dir;
+        let default = root.join("extracted");
+        let other = root.join("extracted-SB4P01");
+        // The folder the launcher looks in by itself, and no settings yet: nothing is written.
+        assert_eq!(tell_launcher_in(&settings, &root, &default), Ok(false));
+        assert!(!settings.exists());
+        assert_eq!(tell_launcher_in(&settings, &root, &other), Ok(true));
+        assert_eq!(read(), Some(other.clone()));
+        // Back to the first version's folder: the choice that was one of this copy's is changed.
+        assert_eq!(tell_launcher_in(&settings, &root, &default), Ok(true));
+        assert_eq!(read(), Some(default.clone()));
+        // A folder the player chose elsewhere stays theirs.
+        let theirs = std::env::temp_dir().join("their-own-game-files");
+        chosen(Some(theirs.to_str().unwrap()));
+        assert_eq!(tell_launcher_in(&settings, &root, &other), Ok(false));
+        assert_eq!(read(), Some(theirs));
+        // Settings that cannot be read are not written over.
+        std::fs::write(&settings, "not [ toml").unwrap();
+        assert!(tell_launcher_in(&settings, &root, &other).is_err());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "not [ toml");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_folder_that_is_not_the_game_is_told_apart() {
         let dir = std::env::temp_dir().join(format!("sb4-setup-test-{}", std::process::id()));
         let sys = dir.join("game").join("sys");
         std::fs::create_dir_all(&sys).unwrap();
-        assert!(identify(&dir.join("game")).unwrap_err().contains("no sys/main.dol"));
+        assert!(inspect(&dir.join("game")).unwrap_err().contains("no sys/main.dol"));
         std::fs::write(sys.join("main.dol"), b"").unwrap();
         std::fs::write(sys.join("boot.bin"), b"RMGE01").unwrap();
-        assert!(identify(&dir.join("game")).unwrap_err().contains("SB4E01"));
+        assert!(inspect(&dir.join("game")).unwrap_err().contains("SB4E01"));
         std::fs::write(sys.join("boot.bin"), b"SB4E01").unwrap();
-        assert_eq!(identify(&dir.join("game")), Ok(Game::Folder(dir.join("game"))));
-        assert!(identify(&dir.join("missing.iso")).unwrap_err().contains("not found"));
+        assert_eq!(inspect(&dir.join("game")).map(|found| found.game), Ok(Game::Folder(dir.join("game"))));
+        assert!(inspect(&dir.join("missing.iso")).unwrap_err().contains("not found"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

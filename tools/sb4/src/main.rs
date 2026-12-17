@@ -33,8 +33,6 @@ mod toolchain;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
-/// The one game these tools build for: its six-character disc ID.
-
 const USAGE: &str = "\
 sb4 — recompilation tools
 
@@ -87,8 +85,10 @@ USAGE:
                                                   Everything at once, asking first: get Rust and the
                                                   system's build tools where they are missing, put
                                                   the game's files in extracted/ (from a disc image,
-                                                  or a folder, found by itself beside this program or
-                                                  in Downloads, Desktop or Documents), build as
+                                                  or a folder, of any of the four versions, found by
+                                                  itself beside this program or in Downloads, Desktop
+                                                  or Documents; a second version goes in its own
+                                                  folder, extracted-<game ID>/), build as
                                                   `sb4 build` does, add shortcuts (Windows) and start
                                                   the launcher. The release's setup program (sb4 with
                                                   the release's source in it) does this when started
@@ -354,11 +354,12 @@ fn require_game(found: &str, what: &str) -> AnyResult<()> {
     if Region::from_game_id(found).is_some() {
         return Ok(());
     }
-    let known: Vec<String> = Region::ALL.iter().map(|region| format!("{} ({})", region.game_id(), region.name())).collect();
-    let known = known.join(", ");
+    let known: Vec<String> = Region::ALL.iter().map(|region| format!("{}, {}", region.game_id(), region.name())).collect();
+    let known = known.join("; ");
     Err(match sb4_settings::unknown_version(found) {
-        Some(sold) => format!("{what} is {found}, the version of the game of {sold}, which Faceship cannot be built from yet; use a copy of {known}"),
-        None => format!("{what} is the game {found}, not Super Mario Galaxy 2; use a copy of {known}"),
+        Some("Korea") => format!("{what} is the Korean version of the game ({found}): the Korean version is not supported yet. Use a copy of {known}"),
+        Some(_) => format!("{what} is a version of the game ({found}) that is not supported. Use a copy of {known}"),
+        None => format!("{what} is another game ({found}), not Super Mario Galaxy 2. Use a copy of {known}"),
     }
     .into())
 }

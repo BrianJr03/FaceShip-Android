@@ -1,7 +1,8 @@
 # Faceship
 
-A static recompilation, in Rust, of the USA release of a Wii game (game ID `SB4E01`), with a
-Vulkan renderer and its own launcher. Every PowerPC function in the game's executable is
+A static recompilation, in Rust, of a Wii game, Super Mario Galaxy 2, from your own copy of its
+disc: the North American, European, Japanese or Asian version (see
+[The game's versions](#the-games-versions)), with a Vulkan renderer and its own launcher. Every PowerPC function in the game's executable is
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
@@ -13,7 +14,8 @@ PC with a GPU or on a Mac.
 
 - **The whole game.** Every one of the 250 missions and the eight world maps has been visited on
   Windows, with the game's music and sound (the Wii Remote speaker's sounds come from the PC's
-  speakers), its three languages (English, French, Spanish) and its saves.
+  speakers), its languages (the North American disc's English, French and Spanish; see
+  [The game's versions](#the-games-versions) for the others) and its saves.
 - **Any screen.** Any aspect ratio (16:9, 21:9, 32:9 or custom) with the 3D view widened, not
   stretched, and the menus covering the whole width. Windowed, borderless or exclusive
   fullscreen, on any screen.
@@ -36,7 +38,8 @@ PC with a GPU or on a Mac.
   pad, the mouse or a VR headset's controllers (Co-Star Mode).
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
-  stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs).
+  stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
+  the button prompts follow the game's language, in all seven of them.
 - **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
 - **The launcher.** Dressed in the game's own graphics, music and sounds (read from your files
   at run time), with every setting, the controls, the game files, the saves and updates.
@@ -67,7 +70,8 @@ This repository and its releases hold no game code, data, assets or console keys
 program is made on your PC from your own copy of the game, so it is never in a release. The
 launcher's look and sound also come from your game files, read at run time.
 
-You need your own copy of the game, extracted to a folder: `extracted/` in the checkout. Either
+You need your own copy of the game, of any of its versions, extracted to a folder: `extracted/` in
+the checkout (a second version goes in `extracted-<game ID>/`, such as `extracted-SB4P01/`). Either
 let the tools do it:
 
 ```
@@ -84,6 +88,39 @@ otherwise asks for it).
 The recompiler reads the extracted folder and generates the game's code into `game/code`. That
 folder, the extracted files, saves (`game/nand`), the HD pack and build output are all
 git-ignored and stay on your machine.
+
+## The game's versions
+
+Four versions of the disc can be used. A disc image or an extracted folder of any of them is
+found and named by the setup program, and the launcher.
+
+| Version | Game ID | Languages |
+|---|---|---|
+| North America | `SB4E01` | English, French, Spanish |
+| Europe | `SB4P01` | English, French, German, Italian, Spanish |
+| Japan | `SB4J01` | Japanese |
+| Asia (Taiwan and Hong Kong) | `SB4W01` | Traditional Chinese |
+
+Korea's (`SB4K01`) is not supported yet: setup says so. Another game is refused, and a `.7z`
+archive is not read (unpack it first, then give setup the disc image or folder that comes out).
+
+- **The same in all four:** the levels, the art and the music, the controls, the graphics, the HD
+  texture pack (one pack serves all four) and the saves: a save made in one version also loads in
+  the others, though each version keeps its own.
+- **What differs:** the game's own text and fonts, and so its languages (the table above; Japan's
+  and Asia's have one, so the language setting cannot be changed there), about a hundred
+  textures that have words in them (Europe's 165, Japan's 114, Asia's 103), and the game's
+  program, which is built from your disc and is for one version at a time. The launcher's own
+  words are in English, French and Spanish, and in English for the other languages. The button
+  prompts and the Discord status are in the game's language, in all seven: English, French,
+  German, Italian, Spanish, Japanese and Chinese.
+- **Changing version:** run the setup program again with the other disc image or folder (it
+  asks which one when it finds several). The copy is changed to that version: the first
+  version's game files stay in `extracted/`, the next one's go in `extracted-<game ID>/`, no
+  save is touched, and the game's program is built again for the new version, some minutes the
+  first time for each. In the launcher, choose the other version's folder on the Game Files
+  screen: Play then offers to put the right program in place, in a second where it was built
+  before.
 
 ## Installing
 
@@ -106,8 +143,9 @@ or Documents folder, and start it:
   `xattr -d com.apple.quarantine Faceship-Setup-*-macos-arm64`, then
   `chmod +x Faceship-Setup-*-macos-arm64` and `./Faceship-Setup-*-macos-arm64`.
 
-A small window opens, with everything on one page: your game (found by itself, or chosen with
-a button or dropped on the window), the Wii's common key if your image is encrypted, where
+A small window opens, with everything on one page: your game (found by itself and named, with a
+list to choose from where several versions are found; or chosen with a button or dropped on the
+window), the Wii's common key if your image is encrypted, where
 Faceship goes (a `Faceship` folder in your home folder, unless you choose another), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
@@ -121,7 +159,8 @@ showing how far it has got:
    installer and waits for it), and MoltenVK and SDL 3 from their makers' releases. What it
    will install is said in the window before Install is pressed, with the sizes.
 2. It unpacks Faceship's source, which it carries, into its folder.
-3. It extracts your game into `extracted/` there.
+3. It extracts your game into `extracted/` there (or `extracted-<game ID>/` where another
+   version is in `extracted/` already).
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
 5. It adds the shortcuts. Then Play starts the launcher.
 
@@ -337,6 +376,8 @@ and Ctrl+Cmd+F switches fullscreen. The settings file is kept in
 `~/Library/Application Support/sb4-recomp`.
 
 ## Building on Linux
+
+To try the Linux setup on your own PC or a Steam Deck and report back, see [tools/linux-test](tools/linux-test/README.md).
 
 x86-64 Linux, on Wayland or X11, with a Vulkan 1.3 driver (Mesa's RADV or ANV, or NVIDIA's
 own) and a stable Rust of 1.99.1 or newer (`sh sb4.sh` offers to install or update it). Building needs nothing from the system's packages: not `pkg-config`,
