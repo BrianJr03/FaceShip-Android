@@ -18,7 +18,7 @@ use std::time::Instant;
 const STAMP: &str = sb4_hd::BUILD_NOTE;
 
 /// Lists how each copy in a pack folder came to be made (see [`Made`]).
-pub const MADE: &str = "made.txt";
+pub const MADE: &str = sb4_hd::manage::MADE_NOTE;
 
 /// How copies are made, beyond the models and the fidelity thresholds the stamp names: raised
 /// when that changes, so a pack built the old way starts over. (The layout the game reads is
