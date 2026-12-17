@@ -871,6 +871,28 @@ mod tests {
         assert!(script.contains(&format!("ZIG_VERSION={ZIG_VERSION}")) && script.contains(&format!("GLIBC={GLIBC}")));
     }
 
+
+    #[test]
+    fn the_copy_the_scripts_run_is_replaced_when_it_is_not_this_program() {
+        let dir = std::env::temp_dir().join(format!("faceship-tool-{}", std::process::id()));
+        let layout = Layout { dir: dir.join("toolchain") };
+        std::fs::create_dir_all(layout.bin()).unwrap();
+        assert!(!tool_is_current(&layout), "no copy at all");
+        std::fs::write(layout.tool(), b"an older sb4").unwrap();
+        assert!(!tool_is_current(&layout), "another program");
+        std::fs::copy(std::env::current_exe().unwrap(), layout.tool()).unwrap();
+        assert!(tool_is_current(&layout));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_for_want_of_a_loader_is_told_for_nixos() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let hint = loader_hint(&missing);
+        // On a system with the loader at its usual place there is nothing to add.
+        assert_eq!(hint.is_empty(), !cfg!(target_os = "linux") || Path::new(if std::env::consts::ARCH == "aarch64" { "/lib/ld-linux-aarch64.so.1" } else { "/lib64/ld-linux-x86-64.so.2" }).exists());
+        assert!(loader_hint(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)).is_empty());
+    }
     #[test]
     fn the_last_lines_that_matter_are_kept() {
         assert_eq!(last_lines("a\n\nb\nc\nd\n", 2), "c\nd");
