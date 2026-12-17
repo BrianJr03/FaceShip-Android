@@ -281,6 +281,22 @@ pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater r
 /// Under the Upscaler row while FSR is chosen and AMD's program is not what runs: the game's own
 /// passes of AMD's upscaler (its source is under the MIT licence), which need nothing fetched.
 pub const FSR_OWN_NOTE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. AMD's own program, where it is fetched, is used instead.";
+/// The same where AMD's program does not exist (it is a Windows one): there is nothing to fetch.
+pub const FSR_OWN_NOTE_HERE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download.";
+
+/// Under the Upscaler row while FSR is chosen and the graphics card cannot run the game's own passes
+/// of it (and AMD's program is not what runs): only the game's own menu can know that of the card.
+pub const FSR_CARD_NOTE: &str = "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.";
+
+/// Under the Upscaler row for an upscaler that is chosen and not offered: why it is not at work.
+pub fn upscaler_missing_note(upscaler: Upscaler) -> &'static str {
+    match upscaler {
+        Upscaler::Fsr => FSR_CARD_NOTE,
+        _ if !cfg!(windows) => "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them.",
+        Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
+        _ => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
+    }
+}
 
 impl Kits {
     /// The note to show under the Upscaler row for `upscaler`'s own sake, if any: DLSS's
@@ -288,7 +304,7 @@ impl Kits {
     pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
         match upscaler {
             Upscaler::Dlss if self.offers(upscaler) => Some(DLSS_UPDATER_NOTE),
-            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(FSR_OWN_NOTE),
+            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }),
             _ => None,
         }
     }
@@ -1581,14 +1597,8 @@ impl Pages<'_> {
                 self.settings.graphics.upscale_quality = qualities[i];
             }
             let graphics = &self.settings.graphics;
-            let note = if !host.kits.offers(graphics.upscaler) && !cfg!(windows) {
-                "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them."
-            } else if !host.kits.offers(graphics.upscaler) {
-                match graphics.upscaler {
-                    Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
-                    Upscaler::Dlss => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
-                    _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): drawn without it.",
-                }
+            let note = if !host.kits.offers(graphics.upscaler) {
+                upscaler_missing_note(graphics.upscaler)
             } else if upscaling {
                 "The upscaler sets the resolution and is the anti-aliasing while it is on."
             } else {
@@ -3132,6 +3142,15 @@ pub fn settings_screen(
 mod tests {
     use super::*;
 
+    /// FSR is offered wherever the card runs it, so it can only be missing for the card: its note
+    /// says so, whatever the system (not that XeSS's and DLSS's kits are Windows programs).
+    #[test]
+    fn fsr_missing_is_the_cards_fault_whatever_the_system() {
+        assert_eq!(upscaler_missing_note(Upscaler::Fsr), FSR_CARD_NOTE);
+        assert_ne!(upscaler_missing_note(Upscaler::Xess), FSR_CARD_NOTE);
+        assert_ne!(upscaler_missing_note(Upscaler::Dlss), FSR_CARD_NOTE);
+    }
+
     /// The note on NVIDIA's updater is shown with DLSS chosen and able to run, and only then.
     #[test]
     fn the_dlss_updater_note_is_shown_only_with_dlss_on() {
@@ -3141,7 +3160,7 @@ mod tests {
             assert_eq!(kits.upscaler_note(other), None, "{other:?}");
         }
         // FSR without AMD's program is the game's own, and says so (and only then).
-        assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(FSR_OWN_NOTE));
+        assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }));
         // Chosen, but its kit is not there: drawn without it, so Streamline never runs.
         assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
     }

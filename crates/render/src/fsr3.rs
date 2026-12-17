@@ -208,6 +208,19 @@ pub(crate) fn supported(gpu: &Gpu, output: vk::Format) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the card can run the passes at all, for either picture they write (what the settings
+/// menu asks to offer FSR or not, and the renderer to take it up). A card that cannot is told
+/// of in words, and the game is drawn at the window's own size, not smaller and stretched.
+pub(crate) fn runs_here(gpu: &Gpu) -> Result<(), String> {
+    supported(gpu, vk::Format::R8G8B8A8_UNORM)?;
+    supported(gpu, vk::Format::R16G16B16A16_SFLOAT)
+}
+
+/// The least a picture is drawn at, across and down: the shading change pyramid has three levels
+/// of the half size picture, which a smaller one has no room for (an image has at most as many
+/// levels as its larger side has bits).
+const LEAST_SIZE: u32 = 8;
+
 impl Passes {
     /// Makes the pipelines of passes that write pictures of `format` (8 bits, or 16-bit floats).
     pub(crate) fn new(gpu: &Gpu, format: vk::Format) -> Result<Passes, String> {
@@ -296,6 +309,9 @@ impl Context {
     /// Makes the working images for pictures drawn at `render` and shown at `upscale`.
     pub(crate) fn new(gpu: &Gpu, alloc: &mut Allocator, render: vk::Extent2D, upscale: vk::Extent2D) -> Result<Context, String> {
         use vk::ImageUsageFlags as U;
+        if render.width < LEAST_SIZE || render.height < LEAST_SIZE {
+            return Err(format!("{}x{} is too small a picture for it", render.width, render.height));
+        }
         let usage = U::STORAGE | U::SAMPLED | U::TRANSFER_DST;
         let mut images: Vec<Image> = Vec::with_capacity(IMAGES);
         let undo = |images: &[Image], alloc: &mut Allocator| {
@@ -560,6 +576,22 @@ mod tests {
         assert_eq!(descriptor_type(7), vk::DescriptorType::STORAGE_BUFFER);
         assert_eq!(descriptor_type(39), vk::DescriptorType::STORAGE_IMAGE);
         assert_eq!(descriptor_type(11), vk::DescriptorType::SAMPLED_IMAGE);
+    }
+
+    /// What every Vulkan device must allow a compute shader (the least its limits may be, which
+    /// MoltenVK's are near: 8 storage images and 31 textures a stage on a Mac), and a push descriptor
+    /// set at the least the extension allows.
+    #[test]
+    fn no_pass_binds_more_than_the_least_limits_allow() {
+        for spec in &PASSES {
+            let count = |kind: vk::DescriptorType| spec.bindings.iter().filter(|&&b| descriptor_type(b) == kind).count();
+            let name = spec.entry.to_string_lossy();
+            assert!(count(vk::DescriptorType::STORAGE_IMAGE) <= 4, "{name}: storage images");
+            assert!(count(vk::DescriptorType::SAMPLED_IMAGE) <= 16, "{name}: sampled images");
+            assert!(count(vk::DescriptorType::SAMPLER) <= 16, "{name}: samplers");
+            assert!(count(vk::DescriptorType::STORAGE_BUFFER) <= 4, "{name}: storage buffers");
+            assert!(spec.bindings.len() <= 32, "{name}: push descriptors");
+        }
     }
 
     #[test]

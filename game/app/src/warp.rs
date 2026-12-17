@@ -179,6 +179,7 @@ fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub fn hle_frame_loop(c: &mut Cpu) {
     orig_fn_804b6a70(c);
+    crate::presence::tell_renderer(c);
     crate::presence::sample(c);
     if !ACTIVE.load(Ordering::Relaxed) {
         return;

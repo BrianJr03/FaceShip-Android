@@ -100,6 +100,37 @@ fn call(c: &mut Cpu, f: fn(&mut Cpu)) -> u32 {
     result
 }
 
+/// The name of the current stage, from the game's scene controller: none before the first scene.
+fn stage_name(c: &mut Cpu) -> Option<String> {
+    let system = c.mem.r32(SYSTEM);
+    if !ram(system) {
+        return None;
+    }
+    let controller = c.mem.r32(system + CONTROLLER);
+    if !ram(controller) {
+        return None;
+    }
+    let stage = c.mem.read_cstr(controller + STAGE_NAME, 48);
+    (!stage.is_empty() && stage.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(stage)
+}
+
+/// Whether a stage is one of the world maps (`WorldMap01Galaxy` to `WorldMap08Galaxy`).
+fn is_world_map(stage: &str) -> bool {
+    stage.starts_with("WorldMap")
+}
+
+/// Main loop frames between two times the renderer is told what scene it draws.
+const TELL_EVERY: u64 = 4;
+
+/// The main loop's frame: tells the renderer, now and then, whether the scene is a world map (what
+/// is far off is lit by the light traced there, as it is nowhere else: see `sb4_render::set_world_map`).
+pub fn tell_renderer(c: &mut Cpu) {
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    if FRAMES.fetch_add(1, Ordering::Relaxed) % TELL_EVERY == 0 {
+        sb4_render::set_world_map(stage_name(c).is_some_and(|stage| is_world_map(&stage)));
+    }
+}
+
 /// The main loop's frame (between two of the game's): looks at the game now and then.
 pub fn sample(c: &mut Cpu) {
     let Some(state) = STATE.get() else { return };
@@ -111,23 +142,14 @@ pub fn sample(c: &mut Cpu) {
         return;
     }
     let Some(names) = state.names.get() else { return };
-    let system = c.mem.r32(SYSTEM);
-    if !ram(system) {
-        return;
-    }
-    let controller = c.mem.r32(system + CONTROLLER);
-    if !ram(controller) {
-        return;
-    }
-    let stage = c.mem.read_cstr(controller + STAGE_NAME, 48);
-    let mission = c.mem.r32(controller + SCENARIO);
     // Before the first scene the name is empty: nothing to say yet.
-    if stage.is_empty() || !stage.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return;
-    }
+    let Some(stage) = stage_name(c) else { return };
+    let system = c.mem.r32(SYSTEM);
+    let controller = c.mem.r32(system + CONTROLLER);
+    let mission = c.mem.r32(controller + SCENARIO);
     let (place, counted) = if stage == FILE_SELECT {
         (Place::Menu, false)
-    } else if stage.starts_with("WorldMap") {
+    } else if is_world_map(&stage) {
         (Place::Map(&stage), true)
     } else if call(c, fn_80056a20) != 0 {
         (Place::Ship, true)
@@ -141,4 +163,19 @@ pub fn sample(c: &mut Cpu) {
         String::new()
     };
     state.presence.set(Some(Activity { details: names.details(place), state: state_line, started: state.started }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_world_maps_are_world_maps() {
+        for map in ["WorldMap01Galaxy", "WorldMap06Galaxy", "WorldMap08Galaxy"] {
+            assert!(is_world_map(map), "{map}");
+        }
+        for other in ["FileSelect", "MarioFaceShipGalaxy", "HomeCenterGalaxy", "CloudGardenGalaxy", "DigMineGalaxy"] {
+            assert!(!is_world_map(other), "{other}");
+        }
+    }
 }
