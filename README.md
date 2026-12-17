@@ -23,7 +23,8 @@ PC with a GPU or on a Mac.
   uncapped or up to a cap, so the picture moves at your screen's rate.
 - **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
-  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS. NVIDIA
+  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
+  and macOS the game's own FSR 3.1 upscaler (not yet run there). NVIDIA
   Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
@@ -425,7 +426,7 @@ found. The programs are `target/release/sb4-launcher` and `game/target/release/s
 
 What is different from Windows:
 
-- **Graphics.** The AMD FSR 3.1 upscaler works: the game runs its own passes of it (AMD's
+- **Graphics.** The AMD FSR 3.1 upscaler is there: the game runs its own passes of it (AMD's
   source, MIT licence), with nothing to download. The XeSS and DLSS rows and frame generation are
   not shown (their kits are Windows programs). Path tracing uses the
   port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
