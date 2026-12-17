@@ -1464,6 +1464,17 @@ With no upscaler the default picture is drawn as before.
   Where each picture is far enough from the one before (a frame cap, vsync, interpolation off) the
   kit makes them all, as it does while frames are dumped; `SB4_UPSCALE_EVERY=<n>` has every nth
   picture go through it whatever the time. DLSS makes every picture: this has not been tried with it.
+  Water, looked at for flicker with `--dump-between 3` and `SB4_UPSCALE_EVERY=4` (Starshine Beach's
+  shore and Cosmic Cove's pool, Mario still in them; the mean change between pictures, of 255, and the
+  share of pixels that jump and jump back): with FSR the picture the kit makes differs by 0.35 from the
+  moved one before it, where the moved ones differ by 0.07 from each other (HDR10: 0.45 against 0.05),
+  most in the pool, its walls and what swims in it; with the light traced, shadows of things that
+  move step the same way (a moved picture is lit by the last light traced). It is what the motion
+  vectors do not carry (a texture scrolling over a surface, a shadow's caster moving) arriving
+  in the kit's pictures: its own steps, at its rate. Taking a fifth of the difference between what is
+  drawn and what the moved picture shows into the moved pictures, or all of it, or holding their colours
+  nearer to those drawn (no room past the nine pixels'), only moved the step to the pictures beside
+  it, or made them noisier (pixels that jump and jump back, four times as many). Left as it is.
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;
