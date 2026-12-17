@@ -598,6 +598,9 @@ impl Manager {
                     notes.push((PackTone::Warn, partial_words(p, true)));
                 }
             }
+            // (Under way, the bar says how far it is; "not finished, Continue" beside a Stop button
+            // would say two things at once.)
+            (None, Some(_)) if self.job.is_some() => {}
             (None, Some(p)) => notes.push((PackTone::Warn, partial_words(p, false))),
             (None, None) => notes.push((PackTone::Plain, "HD texture pack not installed. Install makes it from your own game files.".to_string())),
         }

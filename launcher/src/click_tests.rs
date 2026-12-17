@@ -533,7 +533,9 @@ fn a_build_can_be_stopped_and_goes_on_with_later() {
     h.hd_until(60, |s| s.hd.job.is_none());
     assert!(stopped_at.elapsed().as_secs() < 15, "stopping ends the program at once, not when it is done");
     assert_eq!(h.state.hd.outcome, Some(crate::hdpack::Outcome::Stopped));
-    // What it had made stays, and the button goes on from there.
+    // What it had made stays, and the button goes on from there. (The look the end of the build
+    // asked for is let finish first, or it could read the folder between the two files below.)
+    h.hd_until(30, |s| s.hd.looking_done());
     let root = h.state.hd.root.clone().unwrap().dir;
     let pack = sb4_hd::pack_dir_in_checkout(&root);
     std::fs::create_dir_all(&pack).unwrap();
