@@ -2145,6 +2145,32 @@ mod tests {
     }
 
     #[test]
+    fn a_save_with_hostile_numbers_in_it_is_refused_or_read_and_never_stops_the_launcher() {
+        let good = other();
+        let started = std::time::Instant::now();
+        for at in (0..SAVE_SIZE - 4).step_by(6) {
+            for value in [0xFFFF_FFFFu32, 0x8000_0000, 0x7FFF_FFFF, 0x0000_FFFF, 0x0100_0000, 0] {
+                let mut bad = good.clone();
+                bad[at..at + 4].copy_from_slice(&value.to_be_bytes());
+                // The check number is made right again, so that what is read is the layout.
+                let sum = checksum(&bad);
+                bad[..4].copy_from_slice(&sum.to_be_bytes());
+                let _ = parse(&bad);
+            }
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+        // An archive that claims files of every size and a count of them far past the end.
+        let key = wiisave::tests::test_key();
+        let archive = wiisave::tests::build(&key, b"SB4E", &picture(), &[("GameData.bin", &good)]);
+        // (The first 0xF0C0 bytes are the picture and the title, then come the list and the files.)
+        for at in (0xF000..archive.len()).step_by(4) {
+            let mut bad = archive.clone();
+            bad[at..at + 4].copy_from_slice(&0xFFFF_FFF0u32.to_be_bytes());
+            let _ = wiisave::open(&bad, &key);
+        }
+    }
+
+    #[test]
     fn a_save_is_read_for_its_files_stars_and_times() {
         let summary = parse(&other()).unwrap();
         assert!(summary.files[0].begun && summary.files[1].begun && !summary.files[2].begun);
