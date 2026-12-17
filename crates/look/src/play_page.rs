@@ -49,6 +49,15 @@ impl Pages<'_> {
         rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT);
 
         rows.space(8.0);
+        rows.heading(ui, cx, "Discord");
+        page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
+        if sb4_presence::Presence::available() {
+            rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT);
+        } else {
+            rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT);
+        }
+
+        rows.space(8.0);
         rows.heading(ui, cx, "Fast-forward");
         let names: Vec<String> = FAST_FORWARD_SPEEDS.iter().map(|n| format!("{n}x")).collect();
         let labels: Vec<&str> = names.iter().map(String::as_str).collect();

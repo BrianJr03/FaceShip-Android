@@ -2443,6 +2443,7 @@ dependencies = [
  "sb4-hw",
  "sb4-input",
  "sb4-look",
+ "sb4-presence",
  "sb4-render",
  "sb4-runtime",
  "sb4-settings",
@@ -2513,6 +2514,7 @@ dependencies = [
  "sb4-disc",
  "sb4-formats",
  "sb4-hd",
+ "sb4-presence",
  "sb4-sdl",
  "sb4-settings",
  "serde",
@@ -2528,6 +2530,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "sb4-presence"
+version = "1.0.0"
 
 [[package]]
 name = "sb4-render"

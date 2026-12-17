@@ -7,6 +7,7 @@ extern crate sb4_runtime;
 
 mod hooks;
 mod messages;
+mod presence;
 mod remote;
 mod removed;
 mod text;
@@ -1008,6 +1009,9 @@ impl sb4_render::MenuHost for MenuHost {
         if after.play.text_speed != before.play.text_speed {
             text::set_speed(after.play.text_speed);
         }
+        if after.play.discord_status != before.play.discord_status {
+            presence::set_enabled(after.play.discord_status);
+        }
         // The game's own mix of its music and its effects.
         let mix = |s: &sb4_settings::Settings| (s.audio.music_volume, s.audio.effects_volume);
         if mix(after) != mix(before) {
@@ -1072,6 +1076,8 @@ impl sb4_render::MenuHost for MenuHost {
     }
 
     fn before_exit(&self) {
+        // The Discord status is cleared first: it takes a moment, and nothing is waited for longer than that.
+        presence::stop();
         sb4_hw::finish_saving();
     }
 
@@ -1633,6 +1639,9 @@ fn main() -> ExitCode {
     sb4_hw::diag::milestone("texture packs read");
     // What starting the game takes, once the window's shape is known (see `Start`).
     let hud_at_edges = settings.display.hud == sb4_settings::HudPlacement::Edges;
+    if options.replay.is_none() && !options.headless {
+        presence::start(disc.join("files"), settings.play.language, settings.play.discord_status);
+    }
     let start = Arc::new(Start {
         mem,
         entry: dol.entry,

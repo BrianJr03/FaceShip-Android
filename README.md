@@ -35,7 +35,8 @@ PC with a GPU or on a Mac.
   can be rebound, with button prompts for the pad in use. A second player can join on a second
   pad, the mouse or a VR headset's controllers (Co-Star Mode).
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
-  saves kept with backups, and crash reports that are kept.
+  saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
+  stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs).
 - **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
 - **The launcher.** Dressed in the game's own graphics, music and sounds (read from your files
   at run time), with every setting, the controls, the game files, the saves and updates.

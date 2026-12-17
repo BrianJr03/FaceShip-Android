@@ -17,6 +17,7 @@ pub mod page;
 mod play_page;
 pub mod prompts;
 pub mod settings;
+pub mod status;
 pub mod ui;
 pub mod util;
 pub mod words;
