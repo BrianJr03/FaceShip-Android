@@ -788,3 +788,30 @@ fn play_waits_while_the_game_is_built_for_another_version_even_for_files_of_the_
     assert_eq!(h.state.prepare_play(h.time, false), None);
     assert_eq!(h.state.modal.as_ref().map(|m| m.title.as_str()), Some("Not now"));
 }
+
+#[test]
+fn the_question_about_building_is_answered_with_the_arrow_keys_too() {
+    let mut h = harness_for("question-keys", Region::Europe);
+    sources(&mut h, Region::NorthAmerica);
+    let command = fake_build(&h, Some(program_for(Region::Europe)));
+    h.state.updates.change.commands_override = Some(vec![command]);
+    // Right to Not Now, then Enter: nothing is built.
+    h.state.ask_version_change(Region::Europe, h.time);
+    h.frame(vec![]);
+    h.key(Key::ArrowRight);
+    assert_eq!(h.state.updates.change.focus, 1);
+    h.key(Key::Enter);
+    assert_eq!((h.state.updates.change.asking, h.state.updates.change.running()), (None, false));
+    // Asked again it starts on Build (the focus is not kept from the answer before), and Left, Right, Left ends there.
+    h.state.ask_version_change(Region::Europe, h.time);
+    assert_eq!(h.state.updates.change.focus, 0);
+    h.frame(vec![]);
+    for key in [Key::ArrowLeft, Key::ArrowRight, Key::ArrowLeft] {
+        h.key(key);
+    }
+    assert_eq!(h.state.updates.change.focus, 1, "each arrow moves to the other button");
+    h.key(Key::ArrowUp);
+    h.key(Key::Enter);
+    assert!(h.state.updates.change.running(), "{:?}", h.state.updates.change.status);
+    settle(&mut h);
+}
