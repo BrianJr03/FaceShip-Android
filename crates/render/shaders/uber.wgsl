@@ -2164,13 +2164,14 @@ const TRACED_FADE: f32 = 100000.0;
 // signal), 0-1: lava and embers, red to orange to yellow with next to no blue, which nothing that
 // is only lit has so bright (wood and sand have a quarter of their red in blue). The crust on
 // it, a darker red with next to no green either, does so mostly: shaded, it lay black between
-// the cracks.
+// the cracks. (Pure red counts too, with no green at all: Bowser's lava walls are that, and the
+// shadow of a tower lay on them in black, as on stone.)
 fn glows_by_color(c: vec3<f32>) -> f32 {
     let green = c.g / max(c.r, 1e-3);
     let blue = c.b / max(c.r, 1e-3);
     let bright = smoothstep(0.7, 0.92, c.r);
     let crust = 0.85 * smoothstep(0.15, 0.4, c.r) * (1.0 - smoothstep(0.35, 0.5, green));
-    return max(bright, crust) * (1.0 - smoothstep(0.1, 0.22, blue)) * smoothstep(0.06, 0.14, green) * (1.0 - smoothstep(0.88, 0.98, green));
+    return max(bright, crust) * (1.0 - smoothstep(0.1, 0.22, blue)) * (1.0 - smoothstep(0.88, 0.98, green));
 }
 
 //#if !PATHTRACE
