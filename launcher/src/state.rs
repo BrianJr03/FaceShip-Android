@@ -214,6 +214,8 @@ pub struct State {
     files_job: Option<(PathBuf, Receiver<Option<String>>)>,
     /// The disc image being extracted into a folder beside the launcher (Extract Disc).
     pub extraction: Option<crate::extract::Job>,
+    /// The HD texture pack: what is there, a build under way, removing it.
+    pub hd: crate::hdpack::Manager,
 }
 
 /// File name of the game program the launcher starts.
@@ -407,6 +409,7 @@ impl State {
             files_scan: None,
             files_job: None,
             extraction: None,
+            hd: crate::hdpack::Manager::new(crate::hdpack::find_root(&launcher_dir)),
         }
     }
 
@@ -557,6 +560,9 @@ impl State {
     /// or shows a message saying what is missing and returns `None`.
     pub fn prepare_play(&mut self, now: f64, again: bool) -> Option<PathBuf> {
         self.want_play = false;
+        if self.hd.building() {
+            self.show_toast("The HD texture pack is being made on the same graphics card: the game may run slowly.", now);
+        }
         // Every file counted again: one may have gone since the folder was chosen. (Not for the
         // game started again right after it ran from the same files: that counting was half a
         // second of waiting.)

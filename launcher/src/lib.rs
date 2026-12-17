@@ -8,6 +8,7 @@ pub mod app;
 pub mod audio;
 pub mod capture;
 pub mod extract;
+pub mod hdpack;
 pub mod icns;
 #[cfg(test)]
 mod click_tests;

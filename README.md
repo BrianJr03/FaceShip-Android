@@ -178,7 +178,10 @@ once what each is for, how long or how big, and its default (DLSS only where the
 card); a build with no terminal asks nothing and takes the defaults. The choice is kept in
 `hd/choices.txt` for the next build and for the launcher's updates, whose Updates screen has the
 HD texture pack and NVIDIA DLSS as rows. Turning a part off never removes what is built or
-fetched: a finished pack stays in use, and turning it on again goes on where it stopped.
+fetched: a finished pack stays in use, and turning it on again goes on where it stopped. The
+launcher also installs, rebuilds and uninstalls the pack itself (Graphics settings, HD textures; Updates, HD Pack):
+it says what is there, what making it takes and the models it downloads, asks first, builds
+in the background with a bar, and an uninstall frees the room and keeps updates from making it again.
 `sb4 build --dry-run` says what would be built.
 
 **Upscaler kits.** Each is its maker's own program, fetched from the maker's release page into
