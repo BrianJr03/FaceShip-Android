@@ -2645,7 +2645,7 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (from aka.ms, run only where Windows finds Microsoft's signature on it whole), and either is
   waited for until Microsoft's installer is done before the tools are looked for; on Linux a C
   toolchain of its own and SDL 3 where the system has none, with no password, and the system's
-  packages only for the Vulkan loader; on macOS Apple's command line tools, MoltenVK and SDL 3:
+  packages only for the Vulkan loader, and for SDL 3 where the system has a package of it; on macOS Apple's command line tools, MoltenVK and SDL 3:
   see "Linux" and "macOS" below), unpacks the source into a folder
   (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
   is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'

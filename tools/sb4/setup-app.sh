@@ -28,6 +28,8 @@ case $version in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) echo "not a version: $2 (such as 1.0.1 or v1.0.1)" >&2; exit 2 ;;
 esac
+# What macOS is told the version is: three numbers, without what a trial's tag adds (-rc1).
+numbers=${version%%-*}
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -85,9 +87,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>$version</string>
+	<string>$numbers</string>
 	<key>CFBundleVersion</key>
-	<string>$version</string>
+	<string>$numbers</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>

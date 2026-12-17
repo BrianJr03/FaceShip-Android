@@ -82,10 +82,14 @@ jobs:
           # Started as a double-click starts it: it comes up and stays. (What is not tried here:
           # macOS's question at the first start of a download, which a player answers in System
           # Settings; this copy was never downloaded.)
+          if pgrep -x Terminal > /dev/null; then TERMINAL=open; else TERMINAL=shut; fi
           open -n "$APP"
           sleep 25
           screencapture -x shots/setup-window.png || echo "no picture of the screen could be taken"
           pgrep -x faceship-setup > /dev/null || { echo "the setup program is not running 25 s after the app was opened"; exit 1; }
+          # Where its window cannot open, the program opens itself again in Terminal to ask
+          # there: still running, but not what a player is to get.
+          if [ "$TERMINAL" = shut ] && pgrep -x Terminal > /dev/null; then echo "the window did not open: the program went to Terminal"; exit 1; fi
           pkill -x faceship-setup || true
 
       - uses: actions/upload-artifact@v4
@@ -96,10 +100,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Kept also where the trying failed, to be looked at (nothing is published then: the next
+      # job needs this one to have passed).
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: setup
           path: out/
+          if-no-files-found: ignore
           retention-days: 7
 
   publish:

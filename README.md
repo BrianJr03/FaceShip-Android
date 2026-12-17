@@ -110,8 +110,10 @@ or Documents folder, and start it:
   right-click the app, Open, Open.) After that a double-click starts it. The same from
   Terminal, in the folder it was downloaded to:
   `xattr -dr com.apple.quarantine "Faceship Setup.app"`, then `open "Faceship Setup.app"`.
-  macOS asks once whether it may look in your Downloads, Desktop and Documents folders: that is
-  where it looks for your copy of the game.
+  macOS asks whether it may look in your Downloads folder, then your Desktop, then your
+  Documents: that is where it looks for your copy of the game. Keep the game in one of those
+  three, or choose it with the button in the window: the first time, macOS starts a downloaded
+  app from a place of its own, so a game put beside the app is not seen.
 
 A small window opens, with everything on one page: your game (found by itself, or chosen with
 a button or dropped on the window), the Wii's common key if your image is encrypted, where
@@ -140,13 +142,20 @@ What it printed is kept in `setup-log.txt` in FaceShip's folder.
 What each system needs first:
 
 - **Windows:** nothing; the setup program installs the rest.
-- **Linux:** the Vulkan loader (`libvulkan.so.1`), which comes with the graphics driver (a Steam
-  Deck has it). Nothing else: no compiler, no `pkg-config`, no development packages, no
-  password. Where there is no working C compiler (SteamOS has none), setup downloads its own;
-  where there is no SDL 3 (Ubuntu 24.04 and older), it downloads that too.
+- **Linux:** a system with glibc 2.39 or newer for the setup program itself (Ubuntu 24.04,
+  Debian 13, Fedora 40, a Steam Deck's SteamOS and newer ones; on an older system, build from a
+  checkout with `sh sb4.sh build`), and the Vulkan loader (`libvulkan.so.1`), which comes with
+  the graphics driver (a Steam Deck has it). Nothing else is needed to build: no compiler, no
+  `pkg-config`, no development packages. Where there is no working C compiler (SteamOS has
+  none), setup downloads its own, and where there is no SDL 3 (Ubuntu 24.04), it downloads
+  that too, both into FaceShip's folder with no password. Only where the Vulkan loader or SDL 3
+  is missing and the system's packages can give it (never on SteamOS) does setup offer to
+  install it with your password, which you may decline.
 - **macOS:** nothing. Setup starts Apple's command line tools' installer where they are
   missing, which macOS shows in a window of its own (press Install, agree, wait), and goes on
-  by itself when it is done. Homebrew's packages are used where they are installed.
+  by itself when it is done. (Where Xcode is installed and its licence was never agreed to,
+  setup says so and stops: agree to it, then run setup again.) Homebrew's packages are used
+  where they are installed.
 
 If a Windows setup program is started on Linux through Wine or Proton, it says so at once and
 tells where the Linux one is: use the Linux one.
@@ -291,8 +300,9 @@ the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and t
 loader, where Homebrew has it) are copied into it. Start it by double-clicking it, or with
 `open target/release/Faceship.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
-game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
-right-click, Open. It asks for the macOS the copied libraries were built for (Homebrew's, on the
+game files. It is signed ad hoc and not notarized, so on another Mac the first start has to be
+allowed: System Settings, Privacy & Security, Open Anyway (on macOS 14 and older: right-click,
+Open). It asks for the macOS the copied libraries were built for (Homebrew's, on the
 Mac that builds it). It says it is a game, which is what macOS gives Game Mode to in fullscreen;
 whether it does for the game the launcher starts has not been tried yet. Run
 from the app, the game keeps its saves in `~/Library/Application Support/sb4-recomp/nand`, not
@@ -365,9 +375,10 @@ sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan
 ```
 
 None of that is needed for the build, only to run, and the SDL package not at all: where the
-system has no SDL 3 (Ubuntu 24.04 and older), the build puts Debian 13's `libSDL3.so.0` (SDL
+system has no SDL 3 (Ubuntu 24.04), the build puts Debian 13's `libSDL3.so.0` (SDL
 3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
-first. On SteamOS nothing is installed into the system at all: its files are read-only and an
+first. That build of SDL needs glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
+12) it does not load, the build says so, and SDL 3 has to be built from its source. On SteamOS nothing is installed into the system at all: its files are read-only and an
 update would wipe them.
 
 ```
@@ -379,7 +390,7 @@ the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS 
 frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
-is in the desktop's app menu as FaceShip Launcher, and the game's window has its name and icon.
+is in the desktop's app menu as Faceship Launcher, and the game's window has its name and icon.
 `--no-desktop` leaves them out. The build also says where the game's SDL 3 is, or that none was
 found. The programs are `target/release/sb4-launcher` and `game/target/release/sb4-game`.
 
@@ -402,7 +413,7 @@ What is different from Windows:
 ## Playing
 
 Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
-`sb4 build` on Linux also puts in the desktop's app menu as FaceShip Launcher), pick your game
+`sb4 build` on Linux also puts in the desktop's app menu as Faceship Launcher), pick your game
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
 launcher stays open while you play. The game can also be started on its own: from `game/`, run
 `target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
@@ -456,6 +467,11 @@ copy that 1.0.0 set up is found and updated where it is):
   reads gamepads through SDL, so that libudev's development files and pkg-config are not needed.
 - **macOS.** The setup program was a bare file that a double-click could not start. It is now
   an app in a zip, `Faceship Setup`, and it no longer needs Homebrew.
+
+How far these repairs were tried: on Windows, everything but Microsoft's installs themselves
+(the PC they were made on has the tools); on Linux, the programs and their tests under WSL
+with the system's compiler, not yet the download of the C toolchain and SDL 3 nor a build with
+them; on macOS, nothing yet on a Mac.
 
 Known gaps:
 

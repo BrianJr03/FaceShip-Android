@@ -822,7 +822,7 @@ impl Install {
             #[cfg(windows)]
             Install::BuildTools => "Microsoft's C++ build tools (about 5 GB)".into(),
             #[cfg(windows)]
-            Install::CppIntoVisualStudio { .. } => "the C++ tools for your Visual Studio".into(),
+            Install::CppIntoVisualStudio { .. } => "the C++ tools for your Visual Studio (or Microsoft's Build Tools, about 5 GB, where they cannot be added to it)".into(),
             #[cfg(target_os = "linux")]
             Install::Packages { commands, .. } => format!("the system's package for {} (with your password)", commands.iter().map(|(want, _)| want.name()).collect::<Vec<_>>().join(" and ")),
             #[cfg(target_os = "linux")]
@@ -891,6 +891,9 @@ impl Install {
                 if !cpp_tools_once_installed() {
                     return Err(format!("the C++ build tools were not installed{}. {}", restart_first(restart), cpp_by_hand()).into());
                 }
+                if restart {
+                    println!("{RESTART_NOTE}");
+                }
                 println!("Microsoft C++ build tools: installed.");
             }
             #[cfg(windows)]
@@ -898,13 +901,19 @@ impl Install {
                 let status = command(vs_installer_dir().join("setup.exe"))
                     .args(["modify", "--installPath", path, "--add", workload, "--includeRecommended", "--passive", "--norestart"])
                     .status();
-                let mut restart = match status {
-                    Ok(status) => status.code() == Some(RESTART_FIRST),
+                let how = match status {
+                    Ok(status) => ended(status.code()),
                     Err(e) => {
                         println!("The Visual Studio Installer could not start ({e}).");
-                        false
+                        Ended::Failed
                     }
                 };
+                // Cancelled, or not started because its window is open: said as it is, with
+                // no second installer and no waiting for one that is not at work.
+                if let Some(why) = stopped_by(how) {
+                    return Err(why.into());
+                }
+                let mut restart = how == Ended::RestartFirst;
                 // (Its installer hands the work to a process with the administrator's rights
                 // and may be back before that is done: asked at once, the tools were "not
                 // added" while they were still coming.)
@@ -918,6 +927,9 @@ impl Install {
                 }
                 if !cpp_tools_once_installed() {
                     return Err(format!("the C++ tools were not added to Visual Studio{}. {}", restart_first(restart), cpp_by_hand()).into());
+                }
+                if restart {
+                    println!("{RESTART_NOTE}");
                 }
                 println!("Microsoft C++ build tools: added.");
             }
@@ -1151,9 +1163,11 @@ fn cpp_by_hand() -> &'static str {
 const BUILD_TOOLS_INSTALLER: &str = "https://aka.ms/vs/17/release/vs_BuildTools.exe";
 
 /// What that installer is told: the C++ tools and what Microsoft recommends with them (the
-/// Windows SDK), with a small window that shows how far it is, and to stay until it is done.
+/// Windows SDK), with a small window that shows how far it is, to stay until it is done, and
+/// not to restart Windows by itself (which, with a window that asks nothing, it otherwise does
+/// where a restart is needed: it ends with 3010 instead).
 #[cfg(any(windows, test))]
-const BUILD_TOOLS_WORKLOAD: &str = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+const BUILD_TOOLS_WORKLOAD: &str = "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
 
 /// The C++ tools as the Build Tools name them (a whole Visual Studio names its own
 /// `Microsoft.VisualStudio.Workload.NativeDesktop`).
@@ -1170,15 +1184,55 @@ fn installer_args(build_tools: Option<&str>) -> Vec<String> {
     }
 }
 
-/// What Microsoft's installers end with when Windows is to be restarted before what they
-/// installed is whole.
-#[cfg(windows)]
-const RESTART_FIRST: i32 = 3010;
+/// How one of Microsoft's installers of Visual Studio ended, by the number it ended with, as
+/// Microsoft lists them ("Use command-line parameters to install Visual Studio", error codes).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// Done.
+    Done,
+    /// Done, and Windows is to be restarted before what was installed is whole (3010; 1641,
+    /// where it restarts by itself).
+    RestartFirst,
+    /// Stopped by the player: Cancel, or its window closed.
+    Cancelled,
+    /// Not started: the Visual Studio Installer is open, Visual Studio is in use, or another
+    /// install is running.
+    Busy,
+    /// Anything else: it failed.
+    Failed,
+}
+
+#[cfg(any(windows, test))]
+fn ended(code: Option<i32>) -> Ended {
+    match code {
+        Some(0) => Ended::Done,
+        Some(3010 | 1641) => Ended::RestartFirst,
+        Some(1602 | 5004 | -1073741510) => Ended::Cancelled,
+        Some(1001 | 1003 | 1618 | 8006) => Ended::Busy,
+        _ => Ended::Failed,
+    }
+}
+
+/// What to say, and stop with, where an installer was cancelled or could not start for another
+/// one: neither is mended by starting one more.
+#[cfg(any(windows, test))]
+fn stopped_by(how: Ended) -> Option<&'static str> {
+    match how {
+        Ended::Cancelled => Some("the install of Microsoft's C++ tools was cancelled: run setup again to install them"),
+        Ended::Busy => Some("the Visual Studio Installer is open, or another install is running: close it, or let it finish, then run setup again"),
+        Ended::Done | Ended::RestartFirst | Ended::Failed => None,
+    }
+}
 
 #[cfg(windows)]
 fn restart_first(restart: bool) -> &'static str {
     if restart { " (Microsoft's installer asks for Windows to be restarted first: restart, then run setup again)" } else { "" }
 }
+
+/// Said where the tools are there and Microsoft's installer asked for a restart all the same.
+#[cfg(windows)]
+const RESTART_NOTE: &str = "Microsoft's installer asks for Windows to be restarted. The build goes on; if it does not find the compiler, restart Windows and run setup again.";
 
 /// The Build Tools by Microsoft's installer itself: downloaded from Microsoft into a new folder
 /// of its own, run only if Windows finds Microsoft's signature on it whole, and waited for.
@@ -1194,7 +1248,7 @@ fn build_tools_by_installer(build_tools: Option<&str>) -> AnyResult<bool> {
         println!("Downloading {BUILD_TOOLS_INSTALLER} ...");
         sb4_kits::net::download_capped(BUILD_TOOLS_INSTALLER, &file, 64 << 20)?;
         if !signed_by_microsoft(&file) {
-            return Err(format!("what {BUILD_TOOLS_INSTALLER} gave is not a program signed by Microsoft, so it was not run. {}", cpp_by_hand()).into());
+            return Err(format!("Windows did not confirm Microsoft's signature on what {BUILD_TOOLS_INSTALLER} gave, so it was not run. {}", cpp_by_hand()).into());
         }
         println!("Starting Microsoft's installer: Windows asks to let it make changes.");
         let args = installer_args(build_tools);
@@ -1205,9 +1259,14 @@ fn build_tools_by_installer(build_tools: Option<&str>) -> AnyResult<bool> {
             other => other,
         };
         match status {
-            Ok(status) if status.success() => Ok(false),
-            Ok(status) if status.code() == Some(RESTART_FIRST) => Ok(true),
-            Ok(status) => Err(format!("Microsoft's installer stopped ({status}). {}", cpp_by_hand()).into()),
+            Ok(status) => match ended(status.code()) {
+                Ended::Done => Ok(false),
+                Ended::RestartFirst => Ok(true),
+                how => match stopped_by(how) {
+                    Some(why) => Err(why.into()),
+                    None => Err(format!("Microsoft's installer stopped ({status}). {}", cpp_by_hand()).into()),
+                },
+            },
             Err(e) => Err(format!("Microsoft's installer could not start: {e}. {}", cpp_by_hand()).into()),
         }
     })();
@@ -1220,7 +1279,7 @@ fn build_tools_by_installer(build_tools: Option<&str>) -> AnyResult<bool> {
 #[cfg(windows)]
 fn signed_by_microsoft(file: &Path) -> bool {
     let ask = "$s = Get-AuthenticodeSignature -LiteralPath $env:FACESHIP_SIGNED; \
-               if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -like '*O=Microsoft Corporation*') { exit 0 }; exit 1";
+               if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|, )O=Microsoft Corporation(,|$)') { exit 0 }; exit 1";
     command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ask])
         .env("FACESHIP_SIGNED", file)
@@ -1270,20 +1329,35 @@ fn cpp_tools_once_installed() -> bool {
     if installer_at_work() {
         println!("Microsoft's installer is still at work: waiting for it to finish.");
     }
-    found_once_done(&msvc_found, &installer_at_work, std::time::Duration::from_secs(5), std::time::Duration::from_secs(2 * 3600))
+    // Said again every minute, with what to do where it is only a window left open: nothing
+    // else tells an installer at work from one that is waiting to be closed.
+    let mut said = 0;
+    found_once_done(&msvc_found, &installer_at_work, std::time::Duration::from_secs(5), std::time::Duration::from_secs(2 * 3600), &mut |waited| {
+        let minutes = waited.as_secs() / 60;
+        if minutes > said {
+            said = minutes;
+            println!("Still waiting for Microsoft's installer ({minutes} min). If the Visual Studio Installer's window is only open and installs nothing, close it.");
+        }
+    })
 }
 
 /// `found`, asked every `pause` for as long as an installer is `at_work` (and six times more
 /// after it was last seen: it starts its parts one after another), `most` at the longest.
+/// `waiting` is told how long it has been, each time an installer is seen at work.
 #[cfg(any(windows, test))]
-fn found_once_done(found: &dyn Fn() -> bool, at_work: &dyn Fn() -> bool, pause: std::time::Duration, most: std::time::Duration) -> bool {
+fn found_once_done(found: &dyn Fn() -> bool, at_work: &dyn Fn() -> bool, pause: std::time::Duration, most: std::time::Duration, waiting: &mut dyn FnMut(std::time::Duration)) -> bool {
     let began = std::time::Instant::now();
     let mut idle = 0;
     loop {
         if found() {
             return true;
         }
-        idle = if at_work() { 0 } else { idle + 1 };
+        if at_work() {
+            idle = 0;
+            waiting(began.elapsed());
+        } else {
+            idle += 1;
+        }
         if idle > 6 || began.elapsed() >= most {
             return false;
         }
@@ -1718,20 +1792,23 @@ mod tests {
         let long = Duration::from_secs(3600);
         // There already: not asked twice.
         let asked = Cell::new(0);
-        assert!(super::found_once_done(&|| { asked.set(asked.get() + 1); true }, &|| false, none, long));
+        let quiet = &mut |_: Duration| {};
+        assert!(super::found_once_done(&|| { asked.set(asked.get() + 1); true }, &|| false, none, long, quiet));
         assert_eq!(asked.get(), 1);
         // The installer works for twenty looks, and the tools are there after it: found.
         let looks = Cell::new(0);
-        assert!(super::found_once_done(&|| looks.get() > 20, &|| { looks.set(looks.get() + 1); looks.get() <= 20 }, none, long));
+        let mut told = 0;
+        assert!(super::found_once_done(&|| looks.get() > 20, &|| { looks.set(looks.get() + 1); looks.get() <= 20 }, none, long, &mut |_| told += 1));
+        assert_eq!(told, 20, "told of the wait each time the installer was seen at work");
         // It came back at once and went on under another name for three looks: still found.
         let looks = Cell::new(0);
-        assert!(super::found_once_done(&|| { looks.set(looks.get() + 1); looks.get() > 3 }, &|| false, none, long));
+        assert!(super::found_once_done(&|| { looks.set(looks.get() + 1); looks.get() > 3 }, &|| false, none, long, quiet));
         // Nothing at work and nothing there: given up after a few looks, not waited out.
         let looks = Cell::new(0);
-        assert!(!super::found_once_done(&|| { looks.set(looks.get() + 1); false }, &|| false, none, long));
+        assert!(!super::found_once_done(&|| { looks.set(looks.get() + 1); false }, &|| false, none, long, quiet));
         assert_eq!(looks.get(), 7);
         // An installer that never ends: no longer than the most.
-        assert!(!super::found_once_done(&|| false, &|| true, Duration::from_millis(1), Duration::from_millis(20)));
+        assert!(!super::found_once_done(&|| false, &|| true, Duration::from_millis(1), Duration::from_millis(20), quiet));
     }
 
     /// Microsoft's installer is told to install the Build Tools with the C++ tools, or to add
@@ -1739,13 +1816,35 @@ mod tests {
     #[test]
     fn microsofts_installer_installs_the_cpp_tools_or_adds_them_to_the_build_tools_there() {
         let install = super::installer_args(None);
-        assert_eq!(install, ["--wait", "--passive", "--add", "Microsoft.VisualStudio.Workload.VCTools", "--includeRecommended"]);
+        assert_eq!(install, ["--wait", "--passive", "--norestart", "--add", "Microsoft.VisualStudio.Workload.VCTools", "--includeRecommended"]);
         let path = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools";
         let add = super::installer_args(Some(path));
         assert_eq!(add[..3], ["modify", "--installPath", path]);
         assert!(add.windows(2).any(|pair| pair == ["--add", super::BUILD_TOOLS_CPP]));
         assert!(add.iter().any(|arg| arg == "--wait") && add.iter().any(|arg| arg == "--passive"));
         assert!(super::BUILD_TOOLS_WORKLOAD.contains(super::BUILD_TOOLS_CPP));
+        // With a window that asks nothing, the installer restarts Windows by itself unless told not to.
+        assert!(install.iter().any(|arg| arg == "--norestart") && add.iter().any(|arg| arg == "--norestart"));
+    }
+
+    /// How Microsoft's installer ended decides what comes next: a restart is said, a cancel and
+    /// an installer that is open already stop setup with those words, anything else is a failure
+    /// that another way may mend.
+    #[test]
+    fn what_microsofts_installer_ended_with_is_read_as_microsoft_lists_it() {
+        use super::{Ended, ended, stopped_by};
+        assert_eq!(ended(Some(0)), Ended::Done);
+        assert_eq!((ended(Some(3010)), ended(Some(1641))), (Ended::RestartFirst, Ended::RestartFirst));
+        for cancelled in [1602, 5004, -1073741510] {
+            assert_eq!(ended(Some(cancelled)), Ended::Cancelled);
+        }
+        for busy in [1001, 1003, 1618, 8006] {
+            assert_eq!(ended(Some(busy)), Ended::Busy);
+        }
+        assert_eq!((ended(Some(1)), ended(Some(5003)), ended(None)), (Ended::Failed, Ended::Failed, Ended::Failed));
+        assert!(stopped_by(Ended::Cancelled).unwrap().contains("cancelled"));
+        assert!(stopped_by(Ended::Busy).unwrap().contains("close it"));
+        assert!(stopped_by(Ended::Done).is_none() && stopped_by(Ended::RestartFirst).is_none() && stopped_by(Ended::Failed).is_none());
     }
 
     /// Microsoft's installers are known by their names in the list of running programs, and
@@ -1913,7 +2012,8 @@ mod tests {
     fn the_wine_notice_names_the_linux_program_and_where_to_get_it() {
         let notice = wine_notice("9.0");
         assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Faceship"));
-        assert!(notice.contains(env!("CARGO_PKG_VERSION")));
+        // The file's name as the release has it, with the v of its tag.
+        assert!(notice.contains(&format!("Faceship-Setup-v{}-linux-x86_64", env!("CARGO_PKG_VERSION"))));
     }
 
     #[test]
@@ -1943,7 +2043,7 @@ mod tests {
 pub(crate) fn wine_notice(wine: &str) -> String {
     format!(
         "This is Faceship's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: Faceship has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
-         Download Faceship-Setup-{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+         Download Faceship-Setup-v{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
         env!("CARGO_PKG_VERSION")
     )
 }
