@@ -2018,7 +2018,9 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   the pixels round it, which kept the sea's shadows, did not stop Dig Mine's layer flashing (moving,
   ten-thousandths of pixels flickering at game rate: 25, with the fade 5). With the flag, 1720x720 /
   1280x800, no HD textures (they arrive at other frames in each run), path tracing: world 1's map
-  differs from v1.0.0's picture by 0.02 levels of 255 on average (the fade alone: 0.75), and
+  differs from v1.0.0's picture by 0.02 levels of 255 on average (the fade alone: 0.75; world 3:
+  0.04 and 1.2), its zoomed view by 0.24 (the fade: 3.8; worlds 2, 4 and 5 differ by their nebulas'
+  animation, whichever build), and
   Cloudy Court and Dig Mine flicker as with the fade (10 and 5; v1.0.0 38 and 26).
 - *What is seen through and the game's glows are in the scene too*: grass cards, leaves, smoke,
   particles and water let the light through as much as what is behind them shows through them
