@@ -134,6 +134,8 @@ pub struct State {
     pub checks: GameChecks,
     /// The version of the game the chosen files are (the game's program must be built for it).
     pub files_version: Option<sb4_settings::Region>,
+    /// The version the chosen disc image is, where it can be read.
+    pub disc_version: Option<sb4_settings::Region>,
     pub monitors: Vec<Monitor>,
     pub audio_devices: Vec<String>,
     /// Both lists being read again on a thread, and when that was last begun.
@@ -352,6 +354,7 @@ impl State {
         State {
             checks: GameChecks::run(&settings.game),
             files_version: crate::gamefiles::chosen_version(&settings.game),
+            disc_version: settings.game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version),
             saved: settings.clone(),
             last_seen: settings.clone(),
             settings,
@@ -563,6 +566,12 @@ impl State {
     /// or shows a message saying what is missing and returns `None`.
     pub fn prepare_play(&mut self, now: f64, again: bool) -> Option<PathBuf> {
         self.want_play = false;
+        // The program is being written: whatever it says now, it is not one to start (and it could
+        // not be replaced under a game that runs).
+        if self.updates.change.running() {
+            self.show_modal("Not now", vec!["The game is being built for another version.".into(), "Play when it is done.".into()]);
+            return None;
+        }
         if self.hd.building() {
             self.show_toast("The HD texture pack is being made on the same graphics card: the game may run slowly.", now);
         }
@@ -615,12 +624,19 @@ impl State {
         Some(self.game_exe.clone())
     }
 
+    /// Whether Extract Disc is to be offered: the image can be read, and the game folder is not a
+    /// whole one of the same version. (A folder that plays is never replaced by its own version, but a
+    /// player who owns another version's disc has no other way to its folder here.)
+    pub fn can_extract_now(&self) -> bool {
+        let other_version = self.disc_version.is_some_and(|disc| Some(disc) != self.files_version);
+        self.extraction.is_none() && self.checks.can_extract() && (!self.checks.ready() || other_version)
+    }
+
     /// Starts taking the game out of the chosen disc image into a new folder beside the launcher
     /// (Extract Disc on the Game Files screen), when the image can be read and nothing is being
     /// extracted already.
     pub fn start_extraction(&mut self, now: f64) {
-        // Only for a player without a whole game folder: one that plays is never replaced.
-        if self.extraction.is_some() || !self.checks.can_extract() || self.checks.ready() {
+        if !self.can_extract_now() {
             return;
         }
         let Some(image) = self.settings.game.disc_image.clone() else { return };
@@ -728,7 +744,13 @@ impl State {
             _ => None,
         };
         self.checks = checks.with_missing_files(missing);
+        let version_before = self.files_version;
         self.files_version = crate::gamefiles::chosen_version(&self.settings.game);
+        // The HD pack's lack of textures is of the version chosen: asked again for this one.
+        if self.files_version != version_before {
+            self.hd.files_changed();
+        }
+        self.disc_version = self.settings.game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
         // The game may be built while the launcher is open; look again where it could appear.
         if !self.game_exe.is_file() {
             if let Some(dir) = std::env::current_exe()

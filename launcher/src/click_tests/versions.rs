@@ -749,3 +749,42 @@ fn real_change_between_two_versions_builds_the_game_and_starts_it_and_goes_back(
     start_game(&mut h, Region::NorthAmerica, "e2e-us");
     println!("settings file at the end:\n{}", std::fs::read_to_string(&settings_path).unwrap());
 }
+
+#[test]
+fn another_versions_disc_image_is_extracted_while_one_version_plays() {
+    let mut h = harness_for("extract-other", Region::NorthAmerica);
+    // The image of the same version as the folder that plays: never extracted over it.
+    let image = fake_rvz(&h.game);
+    h.state.set_path(PathTarget::DiscImage, Some(image.clone()));
+    assert!(h.state.checks.ready() && h.state.checks.can_extract());
+    assert!(!h.state.can_extract_now());
+    // Europe's image: its folder is the one way to Europe's game here.
+    let mut header = std::fs::read(&image).unwrap();
+    header[0x58..0x5E].copy_from_slice(b"SB4P01");
+    let europe = h.game.join("SB4P01.rvz");
+    put(&europe, &header);
+    h.state.set_path(PathTarget::DiscImage, Some(europe));
+    assert_eq!(h.state.disc_version, Some(Region::Europe));
+    assert!(h.state.can_extract_now(), "{:?}", h.state.checks);
+}
+
+#[test]
+fn what_the_pack_lacks_of_one_version_is_not_shown_for_the_files_of_another() {
+    let mut h = harness_for("lack-stale", Region::NorthAmerica);
+    h.state.hd.lack = Some(sb4_hd::manage::Lack { game_id: "SB4P01".into(), textures: Some(165), texels: Some(4_631_040) });
+    h.state.hd.adding = Some(sb4_hd::manage::takes_adding(&h.game, 4_631_040));
+    make_files_of(&h.game, Region::Japan);
+    h.state.refresh_checks_now();
+    assert_eq!(h.state.files_version, Some(Region::Japan));
+    assert!(h.state.hd.lack.is_none() && h.state.hd.adding.is_none(), "Europe's lack is no answer for Japan's files");
+}
+
+#[test]
+fn play_waits_while_the_game_is_built_for_another_version_even_for_files_of_the_version_in_place() {
+    let mut h = harness_for("play-while-building", Region::NorthAmerica);
+    let root = sources(&mut h, Region::NorthAmerica);
+    let _ = root;
+    h.state.updates.change.status = Change::Running { to: Region::Europe, progress: crate::updates::logic::Progress::for_change(), started: std::time::Instant::now(), quick: false };
+    assert_eq!(h.state.prepare_play(h.time, false), None);
+    assert_eq!(h.state.modal.as_ref().map(|m| m.title.as_str()), Some("Not now"));
+}
