@@ -2401,6 +2401,51 @@ and 25 because they were small; all of them have copies now.
   leave. In the game, whatever the pack holds: a draw that reads a texture as numbers (an
   indirect map's offsets, a depth texture) binds the exact original, and framebuffer copies
   and textures the game makes while it runs are not in the pack at all.
+- **One pack for every version** (SB4E01, SB4P01, SB4J01, SB4W01; 17 Dec): a copy is found by the
+  key of what is in the texture, so a pack made from the North American files works with the
+  European, Japanese and Asian programs as it is: what the versions share (3,517 of Europe's
+  3,682 textures, 3,410 of Japan's 3,524 and of Asia's 3,513) has its copy, and what each has
+  of its own (Europe 165, Japan 114, Asia 103; their translated pictures, font sheets and
+  controller-strap pictures, Asia's title logo) keeps the game's own, which the game says once in
+  its log. `sb4-hd-pack build <that version's files>` makes those and keeps everything there:
+  a pack built the same way is added to in place, never cleared for being another version's
+  (`prepare` clears only a pack of another stamp), and a pack made anew beside a finished one
+  (`--again`, an older recipe of the same stamp) copies in what the old one holds of textures
+  the new one was not made for (`carry_over_other_versions`; a pack of another recipe is not
+  carried, its copies are not this recipe's). The manifest (`pack.toml`) gains
+  `versions = "SB4E01 SB4P01"`, the game IDs whose files a whole build was made from (not a
+  `--limit` or `--only` one); a manifest without the line, a pack of recipe 8 and older, stays
+  valid and is a pack made for SB4E01. Its `textures` counts what is in the pack, not what the
+  last build's files hold. `sb4-hd-pack missing <files> --pack <dir>` says how many textures a
+  build from those files would make (3 s): against a pack that has all of America's it says 165, 114 and 103
+  with 4.63, 2.66 and 3.31 million texels, as `run/fg-play/hd-summary.txt` counts them.
+  The launcher asks it (`manage::lacking`, once for the files chosen and the pack as it is, kept
+  while neither changes) and, for a pack of the recipe made now that lacks something, says so
+  ("The pack lacks 165 textures of the version for Europe") with what making them takes, and its
+  button is *Add Textures*, which runs the build without `--again`, in place. Without the builder
+  built, the manifest's versions answer, without a number. Measured (the owner's recipe 6 pack,
+  copied and stamped as recipe 8 for the test, as a pack of recipe 8 America's would be; the
+  builder alone on the card by the scripts' lock, two runs each): Europe's files made 324 copies
+  (4.9 M texels, 161 of them America's textures that a recipe 6 pack does not have) in 436 and
+  378 s with the models' start, Japan's 114 in 117 and 107 s, Asia's 82 (21 more came out the
+  same picture and are left as they are) in 122 and 115 s; 38,000 texels a second for a version's own
+  textures, 15,000 with the older ones among them, 35 to 105 s to start; the pack grew by 292 MB
+  (28 bytes a texel). The launcher says about 5 min for Europe's own (20,000 texels a second and
+  90 s: over for the other two, which took 2). The new copies were laid beside their originals
+  (German, Japanese and traditional Chinese text of the controller-strap pictures and the Asian title logo):
+  sharper, no invented letters. Not tried: a pack that is wholly America's recipe 8 (the
+  owner's is recipe 6, and is not to be rebuilt), so the Europe figure includes the 161.
+  The game shows the pack of each version; a pack of another is told in its log.
+  The room: a whole pack is 1.31 GB, the models 276 MB, and the builder's own build folder
+  (`tools/hd-pack/target`, a clean release build, 12 min) 3.16 GB; a rebuild needs the new pack
+  beside the old one. So `PACK_ROOM_GB` is 1.5, `BUILDER_ROOM_GB` 3.3 (asked only while the builder is not built)
+  and the models are asked for apart, in the launcher and in `sb4 build` (4 GB was none of these).
+  A swap cut off between `pack` becoming `pack.old` and `pack.next` becoming `pack` is finished by
+  the launcher at its next look (`manage::finish_swap`, under the build lock, the builder's own
+  `settle`); a build is started with a pipe on its input and `--watch-stdin`, and ends when
+  the launcher ends however abruptly (the system closes the pipe; also Cargo, by
+  `PR_SET_PDEATHSIG` on Linux; not run on Linux or macOS); and a finished build says that a game
+  that is running shows the textures from its next start.
 - **Mipmaps**: the HD texture has two more levels than the original. Level 0 is the copy and
   level 1 halves it. From level 2, the original's size, the levels are the original's own: each
   halves the one above, except levels the game drew differently from a filtered copy (some are),
@@ -2632,7 +2677,12 @@ made for the game in Dolphin works here and a dump made here suits a pack for Do
   which a texture is left out until the game decodes it anew (after it has gone unused a
   while, or changed). A run writes 20,000 files at most, and the first file that cannot be written (a full disk) stops the dump for the run;
   both are said once in the log. A file that is already in the folder, or in a folder
-  inside it, is not written again, so a pack maker can sort them. A texture the player's pack
+  inside it, is not written again, so a pack maker can sort them. Each version dumps into a folder
+  named for its game ID under `texture-dump` (`SB4P01`, as Dolphin names it), and a texture dumped
+  by another version or by an earlier game into `texture-dump` itself counts as dumped. A pack
+  in Dolphin's layout, a folder for each ID and `SB4` for any version, is read whole (textures are found by content), with
+  the player's own version's folder first where two have a picture for one texture, then `SB4`
+  (`Pack::scan_for`). A texture the player's pack
   has a picture for is left out, as in Dolphin. A texture with painted smaller levels is written with
   them, `<name>_arb.png` and `<name>_arb_mip<n>.png`; others with their largest level alone
   (Dolphin writes every level of every texture by default, and marks `_arb` by a measure of
@@ -3162,7 +3212,7 @@ installed and what not, and how to add it; `--dry-run` says what it would build.
 **The launcher looks after the pack too** (`launcher/src/hdpack.rs`, decisions in `crates/hd/src/manage.rs`; see
 `launcher/README.md`, "The HD texture pack"): the Graphics page's HD textures row and the Updates screen's
 HD Pack line say what is there (read from `hd/pack`, `hd/pack.next` and the builder's `hd/pack.progress`), what
-making it takes (time, 4 GB less what is made, and the models not on the drive: the four files of
+making it takes (time, 1.5 GB less what is made, 3.3 GB more while the builder is not built, and the models not on the drive: the four files of
 `manage::MODELS`, 276 MB, with a test in `tools/hd-pack` that they are the builder's), and install, rebuild
 (`sb4-hd-pack build --again`: made anew in `hd/pack.next` beside a finished pack, which stays in use), continue,
 stop and uninstall them. Uninstalling removes only inside `hd/` (links as links), the manifest first, and writes `hd = no`
@@ -3171,7 +3221,7 @@ in `hd/choices.txt`. `manage::PACK_RECIPE` is the builder's `RECIPE` (a test say
 Before a long build starts `sb4 build` checks what has a plain remedy: cargo (also found in
 `~/.cargo/bin` when the terminal's path lacks it), the game files, room on the drive for what is not on it yet (a
 clean build of the three workspaces came to 3.3 GB, so 3.7 with a margin; 1 GB for a rebuild or an
-update; each kit and the pack add theirs, 4 GB for the pack, only while they are missing), a folder shallow enough for Windows' 260 characters (the longest file path of the
+update; each kit and the pack add theirs, 1.5 GB for the pack with 0.28 for the models and 3.3 for the pack builder's own build, only while they are missing), a folder shallow enough for Windows' 260 characters (the longest file path of the
 checkout's own folders, with a short folder for cargo's files when the checkout is deeper than
 110), and the launcher or game not running (their program files cannot be replaced). A cargo
 step that fails anyway is read for the same causes (a full drive, a running program, a path too

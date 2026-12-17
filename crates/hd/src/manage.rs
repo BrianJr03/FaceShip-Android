@@ -10,9 +10,40 @@
 use crate::choices::{Choices, Part};
 use std::path::{Path, PathBuf};
 
-/// The room the pack takes on the drive when it is whole, in gigabytes (`sb4 build` asks for it
-/// too).
-pub const PACK_ROOM_GB: f64 = 4.0;
+/// The room a pack takes on the drive when it is whole, in gigabytes: a whole recipe 8 pack of
+/// the North American version is 1.31 GB, and the version's own textures of Europe, Japan and
+/// Asia add 0.07 to 0.13 GB each (measured, see PLAN.md, "HD texture pack"). With the margin for the
+/// files the builder keeps beside it, 1.5. While a
+/// pack is made anew beside a finished one both are on the drive, so that is the room asked
+/// beyond what is there: the new one's. (`sb4 build` asks for it too.)
+pub const PACK_ROOM_GB: f64 = 1.5;
+
+/// The room the pack builder's own build takes, in gigabytes, while it has not been built: its
+/// `tools/hd-pack/target` (a clean release build: 3.16 GB, 12 minutes) is by far the largest part
+/// of making the pack for the first time; 3.3 with a margin. (Cargo's downloaded sources, which
+/// the rest of the build shares, are not counted.)
+pub const BUILDER_ROOM_GB: f64 = 3.3;
+
+/// Where the built pack builder is in a checkout, if it has been built.
+pub fn builder_in_checkout(checkout: &Path) -> PathBuf {
+    checkout.join("tools").join("hd-pack").join("target").join("release").join(format!("sb4-hd-pack{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// How many texels of the original textures a second the pack builder makes copies of, and the
+/// seconds before it makes the first (starting the models), as a build's time is worked out
+/// for the launcher to say before it starts. Measured on the Radeon RX 7900 XT, alone on the card
+/// and with other programs' work on the processor: a version's own textures were made at 38,000
+/// texels a second (Japan, Asia; 35 to 45 s to start), and Europe's, with the recipe 8 copies an
+/// older pack lacked beside them, at 15,000. 20,000 and 90 s are between, so that the time said
+/// is about what it takes and more than it takes when it is the version's own textures alone;
+/// a slower card takes longer, so it is told as about.
+pub const TEXELS_A_SECOND: f64 = 20_000.0;
+pub const START_SECONDS: f64 = 90.0;
+
+/// The bytes a copy takes in the pack for each texel of the original texture it was made from
+/// (measured: 292 MB for the copies of Europe's, Japan's and Asia's own textures, 10.5 million
+/// texels, 28 bytes a texel; a whole pack 22), with a margin.
+pub const BYTES_A_TEXEL: f64 = 30.0;
 
 /// The recipe the pack builder makes a pack with now (`RECIPE` of `sb4-hd-pack`, which has a
 /// test that the two are the same). A finished pack of another recipe is still used by the game,
@@ -87,6 +118,9 @@ pub struct Finished {
     pub bytes: u64,
     /// The recipe it was made with, as its `build.txt` says.
     pub recipe: Option<u32>,
+    /// The versions of the game (game IDs) it holds the own textures of, as its manifest says; the
+    /// North American one for a pack that does not say.
+    pub versions: Vec<String>,
 }
 
 impl Finished {
@@ -160,7 +194,7 @@ fn begun(dir: &Path) -> bool {
 pub fn inspect(checkout: &Path) -> Inspection {
     let pack = crate::pack_dir_in_checkout(checkout);
     let next = crate::sibling(&pack, "next");
-    let finished = crate::read_manifest(&pack).map(|manifest| Finished { textures: manifest.textures, bytes: measure(&pack).1, recipe: recipe_of(&pack) });
+    let finished = crate::read_manifest(&pack).map(|manifest| Finished { textures: manifest.textures, bytes: measure(&pack).1, recipe: recipe_of(&pack), versions: manifest.made_for() });
     // A new pack is made beside a finished one; with none, the begun one is in the pack's place.
     let beginning = if finished.is_some() { next } else { pack.clone() };
     let partial = begun(&beginning).then(|| {
@@ -188,14 +222,194 @@ impl Takes {
     }
 }
 
+/// What a finished pack lacks of one version's own textures (see [`parse_missing`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lack {
+    /// The version's game ID.
+    pub game_id: String,
+    /// How many textures a build from its files would make; not known when only the pack's
+    /// manifest was read (the builder tells it).
+    pub textures: Option<usize>,
+    /// Their texels, in the originals.
+    pub texels: Option<u64>,
+}
+
+/// Reads what `sb4-hd-pack missing` prints: `missing 165 of 3682 textures, 4.63 M texels, SB4P01`.
+pub fn parse_missing(output: &str) -> Option<(usize, u64, String)> {
+    let line = output.lines().find_map(|line| line.trim().strip_prefix("missing "))?;
+    let (count, rest) = line.split_once(" of ")?;
+    let (_, rest) = rest.split_once(" textures, ")?;
+    let (texels, id) = rest.split_once(" M texels, ")?;
+    Some((count.trim().parse().ok()?, (texels.trim().parse::<f64>().ok()? * 1e6).round() as u64, id.trim().to_string()))
+}
+
+/// What a finished pack that is of the recipe the builder makes now lacks of the version of the
+/// files in `extracted` (of game ID `game_id`): asks the built pack builder, which reads the
+/// files and compares them with the pack (a few seconds). When the builder has not been built,
+/// or says nothing, the pack's manifest alone: a version it was not made for lacks something,
+/// how much is not known. `None` when nothing is lacking.
+pub fn lacking(checkout: &Path, extracted: &Path, game_id: &str, finished: &Finished) -> Option<Lack> {
+    let builder = builder_in_checkout(checkout);
+    if builder.is_file() { lacking_with(&builder, checkout, extracted, game_id, finished) } else { lacking_by_manifest(game_id, finished) }
+}
+
+/// [`lacking`] with the program that answers (`program missing <files> --pack <pack>`) given.
+pub fn lacking_with(program: &Path, checkout: &Path, extracted: &Path, game_id: &str, finished: &Finished) -> Option<Lack> {
+    {
+        let mut command = std::process::Command::new(program);
+        command.arg("missing").arg(extracted).arg("--pack").arg(crate::pack_dir_in_checkout(checkout)).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000 | 0x0000_4000);
+        }
+        if let Ok(out) = command.output()
+            && out.status.success()
+            && let Some((count, texels, id)) = parse_missing(&String::from_utf8_lossy(&out.stdout))
+        {
+            return (count > 0).then_some(Lack { game_id: id, textures: Some(count), texels: Some(texels) });
+        }
+    }
+    lacking_by_manifest(game_id, finished)
+}
+
+fn lacking_by_manifest(game_id: &str, finished: &Finished) -> Option<Lack> {
+    (!finished.versions.iter().any(|id| id == game_id)).then(|| Lack { game_id: game_id.to_string(), textures: None, texels: None })
+}
+
 /// What making (or finishing) the pack takes, given what is there.
 pub fn takes(checkout: &Path, there: &Inspection) -> Takes {
+    let held = there.partial.as_ref().map_or(0.0, |p| p.bytes as f64 / 1e9);
+    room(checkout, (PACK_ROOM_GB - held).max(0.2))
+}
+
+/// What adding the textures of one more version to a finished pack takes: `texels` of original
+/// textures to make copies of. The time is for the caller to work out ([`adding_seconds`]).
+pub fn takes_adding(checkout: &Path, texels: u64) -> Takes {
+    room(checkout, texels as f64 * BYTES_A_TEXEL / 1e9 + 0.05)
+}
+
+/// A pack's room, `pack_gb`, with the models still to be downloaded and the builder still to be
+/// built.
+fn room(checkout: &Path, pack_gb: f64) -> Takes {
     let models = models_dir_in_checkout(checkout);
     let downloads: Vec<(&'static str, u64)> =
         MODELS.iter().filter(|(file, size)| !std::fs::metadata(models.join(file)).is_ok_and(|m| m.is_file() && m.len() == *size)).copied().collect();
-    let held = there.partial.as_ref().map_or(0.0, |p| p.bytes as f64 / 1e9);
     let download_gb = downloads.iter().map(|(_, bytes)| *bytes as f64).sum::<f64>() / 1e9;
-    Takes { room_gb: (PACK_ROOM_GB - held).max(0.2) + download_gb, downloads }
+    let builder_gb = if builder_in_checkout(checkout).is_file() { 0.0 } else { BUILDER_ROOM_GB };
+    Takes { room_gb: pack_gb + download_gb + builder_gb, downloads }
+}
+
+/// The seconds making copies of `texels` of original textures takes, starting the models
+/// included.
+pub fn adding_seconds(texels: u64) -> u64 {
+    (START_SECONDS + texels as f64 / TEXELS_A_SECOND).round() as u64
+}
+
+/// Where the finished pack is moved to while the new one takes its place.
+pub fn old_dir(pack: &Path) -> PathBuf {
+    crate::sibling(pack, "old")
+}
+
+/// Puts a finished `<pack>.next` in the place of `pack`, and finishes or repairs what a build
+/// that was killed in the middle of that left. Returns what is in the way when the new pack must
+/// wait: a running game or launcher with a file of the old one open refuses the rename, and the
+/// next build tries again before anything else, without making anything again.
+/// The steps are: `pack` becomes `<pack>.old`, `<pack>.next` becomes `pack`, `<pack>.old` is
+/// deleted. Cut off after the first, `pack` is missing and the old pack and the finished new one
+/// are both there: this puts the new one in place. Cut off after the second, `pack` is the new
+/// one and the old one is deleted. The old pack is not deleted before the new one is in place.
+pub fn settle(pack: &Path) -> Result<Option<String>, String> {
+    settle_with(pack, &|from, to| std::fs::rename(from, to))
+}
+
+pub fn settle_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Option<String>, String> {
+    let (next, old) = (crate::sibling(pack, "next"), old_dir(pack));
+    let next_done = crate::is_complete(&next);
+    if !pack.exists() && old.exists() && !next_done {
+        rename(&old, pack).map_err(|e| format!("{}: {e}", old.display()))?;
+    }
+    if next_done {
+        return swap_with(pack, rename);
+    }
+    if pack.exists() && old.exists() {
+        // What is left of the old pack after a swap.
+        if let Err(e) = std::fs::remove_dir_all(&old) {
+            eprintln!("[hd-pack] could not delete {}: {e}; the next build will", old.display());
+        }
+    }
+    Ok(None)
+}
+
+fn swap_with(pack: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Option<String>, String> {
+    let (next, old) = (crate::sibling(pack, "next"), old_dir(pack));
+    let waiting = |why: &dyn std::fmt::Display| {
+        Ok(Some(format!(
+            "the new HD texture pack is finished in {} but cannot take the place of {} yet ({why}); close the game and the launcher and build again, \
+             which puts it in place without making anything again",
+            next.display(),
+            pack.display()
+        )))
+    };
+    if pack.exists() {
+        // Whatever is at `.old` while `pack` is there is left over from before.
+        if old.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&old) {
+                return waiting(&e);
+            }
+        }
+        if let Err(e) = rename(pack, &old) {
+            return waiting(&e);
+        }
+    }
+    if let Err(e) = rename(&next, pack) {
+        // The old one back; if that fails too, the next build finds it at `.old` and puts the new one in place.
+        let _ = rename(&old, pack);
+        return waiting(&e);
+    }
+    if old.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&old) {
+            eprintln!("[hd-pack] could not delete {}: {e}; the next build will", old.display());
+        }
+    }
+    Ok(None)
+}
+
+/// Finishes a swap of the pack that was cut off (the power went, the program was ended) between
+/// `pack` becoming `pack.old` and `pack.next` becoming `pack`, so that the pack there is and
+/// the rows that tell about it are not a missing one: a launcher that looks at the folders puts
+/// it right first (a build does the same at its start). Does nothing while a build holds the
+/// pack's lock, or when no swap is under way. What stands in the way (a program with a file of the
+/// old pack open), in words, when it does.
+pub fn finish_swap(checkout: &Path) -> Option<String> {
+    let pack = crate::pack_dir_in_checkout(checkout);
+    let (next, old) = (crate::sibling(&pack, "next"), old_dir(&pack));
+    if !old.exists() && !crate::is_complete(&next) {
+        return None;
+    }
+    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(crate::sibling(&pack, "lock")).ok()?;
+    lock.try_lock().ok()?;
+    let said = settle(&pack);
+    drop(lock);
+    match said {
+        Ok(waiting) => waiting,
+        Err(why) => Some(why),
+    }
+}
+
+/// Ends this program when its standard input is closed, saying `why`: for a build that the
+/// launcher starts with a pipe on its input, which the system closes when the launcher ends,
+/// however abruptly, so that the build does not go on as a program nobody sees. (A program
+/// given no pipe has its input at its end at once, and this is for the one that asks for it.)
+pub fn exit_when_stdin_closes(why: &'static str) {
+    let _ = std::thread::Builder::new().name("watch-stdin".into()).spawn(move || {
+        use std::io::Read;
+        let mut sink = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+        eprintln!("[hd-pack] {why}: ending");
+        std::process::exit(3);
+    });
 }
 
 /// What taking the pack away did.
@@ -413,7 +627,7 @@ mod tests {
             std::fs::write(dir.join(crate::file_name(i as u64)), vec![0u8; 1000]).unwrap();
         }
         std::fs::write(dir.join(crate::BUILD_NOTE), format!("version = {}\nrecipe = {recipe}\n", crate::PACK_VERSION)).unwrap();
-        std::fs::write(dir.join(crate::MANIFEST), crate::Manifest { version: crate::PACK_VERSION, model: "m".into(), textures: files }.to_text()).unwrap();
+        std::fs::write(dir.join(crate::MANIFEST), crate::Manifest { version: crate::PACK_VERSION, model: "m".into(), textures: files, versions: Vec::new() }.to_text()).unwrap();
     }
 
     #[test]
@@ -447,6 +661,122 @@ mod tests {
         let there = inspect(&dir);
         assert_eq!(there.finished, None);
         assert!(there.partial.is_some_and(|p| p.stale));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A script that prints what `sb4-hd-pack missing` does, as a program of this system.
+    fn fake_missing(dir: &Path, line: &str, exit: i32) -> PathBuf {
+        let path = dir.join(if cfg!(windows) { "fake-missing.cmd" } else { "fake-missing.sh" });
+        let text = if cfg!(windows) { format!("@echo off\r\necho {line}\r\nexit /b {exit}\r\n") } else { format!("echo '{line}'\nexit {exit}\n") };
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn what_a_pack_lacks_of_a_version_is_read_from_the_builders_count() {
+        assert_eq!(parse_missing("missing 165 of 3682 textures, 4.63 M texels, SB4P01\n"), Some((165, 4_630_000, "SB4P01".to_string())));
+        assert_eq!(parse_missing("noise\nmissing 0 of 3553 textures, 0.00 M texels, SB4E01"), Some((0, 0, "SB4E01".to_string())));
+        assert_eq!(parse_missing("error: no game files"), None);
+        let dir = checkout("lacking");
+        let finished = |versions: &[&str]| Finished { textures: 3, bytes: 1, recipe: Some(PACK_RECIPE), versions: versions.iter().map(|v| v.to_string()).collect() };
+        // With no builder built, the manifest's word: a version the pack was not made for lacks something (how many is not known)...
+        let lack = lacking(&dir, Path::new("x"), "SB4P01", &finished(&["SB4E01"])).unwrap();
+        assert_eq!((lack.game_id.as_str(), lack.textures, lack.texels), ("SB4P01", None, None));
+        // ...and one it was made for lacks nothing.
+        assert_eq!(lacking(&dir, Path::new("x"), "SB4P01", &finished(&["SB4E01", "SB4P01"])), None);
+        // A builder that says how many is believed, whatever the manifest says.
+        let builder = builder_in_checkout(&dir);
+        std::fs::create_dir_all(builder.parent().unwrap()).unwrap();
+        let script = fake_missing(&dir, "missing 114 of 3524 textures, 2.66 M texels, SB4J01", 0);
+        let found = lacking_with(&script, &dir, Path::new("x"), "SB4J01", &finished(&["SB4E01", "SB4J01"])).unwrap();
+        assert_eq!((found.textures, found.texels), (Some(114), Some(2_660_000)));
+        let none = fake_missing(&dir, "missing 0 of 3553 textures, 0.00 M texels, SB4E01", 0);
+        assert_eq!(lacking_with(&none, &dir, Path::new("x"), "SB4E01", &finished(&[])), None);
+        // A builder that fails is not believed: the manifest is.
+        let broken = fake_missing(&dir, "error: no game files", 1);
+        assert_eq!(lacking_with(&broken, &dir, Path::new("x"), "SB4W01", &finished(&["SB4E01"])).map(|l| l.textures), Some(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_swap_cut_off_by_a_power_cut_is_finished_instead_of_offering_a_whole_build() {
+        let dir = checkout("swap");
+        let pack = crate::pack_dir_in_checkout(&dir);
+        let (next, old) = (crate::sibling(&pack, "next"), old_dir(&pack));
+        // The old pack moved aside, the new one finished beside it, and `hd/pack` is missing.
+        finished_pack(&old, 3, PACK_RECIPE);
+        finished_pack(&next, 5, PACK_RECIPE);
+        let before = inspect(&dir);
+        assert!(before.is_absent(), "as the rows saw it: not installed, and a whole build to offer");
+        assert_eq!(finish_swap(&dir), None);
+        let after = inspect(&dir);
+        assert_eq!((after.finished.as_ref().map(|f| f.textures), after.partial), (Some(5), None));
+        assert!(!old.exists() && !next.exists());
+        // Cut off with the new pack not finished: the old one comes back.
+        finished_pack(&old, 3, PACK_RECIPE);
+        std::fs::remove_dir_all(&pack).unwrap();
+        std::fs::create_dir_all(&next).unwrap();
+        std::fs::write(next.join(crate::file_name(1)), b"half").unwrap();
+        assert_eq!(finish_swap(&dir), None);
+        assert_eq!(inspect(&dir).finished.map(|f| f.textures), Some(3));
+        assert!(next.exists(), "the half made pack is left to be gone on with");
+        // Nothing under way: nothing is touched.
+        std::fs::remove_dir_all(&next).unwrap();
+        assert_eq!(finish_swap(&dir), None);
+        assert_eq!(inspect(&dir).finished.map(|f| f.textures), Some(3));
+        // While a build holds the lock it is left alone.
+        finished_pack(&old, 1, PACK_RECIPE);
+        std::fs::remove_dir_all(&pack).unwrap();
+        let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(crate::sibling(&pack, "lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(finish_swap(&dir), None);
+        assert!(old.exists() && !pack.exists(), "a build at work does its own swap");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_builder_ends_when_its_input_is_closed() {
+        // The test program starts itself again as the "builder", with a pipe for its input.
+        if std::env::var_os("SB4_HD_LEASH_CHILD").is_some() {
+            exit_when_stdin_closes("test");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::process::exit(9);
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "manage::tests::a_builder_ends_when_its_input_is_closed", "--nocapture"])
+            .env("SB4_HD_LEASH_CHILD", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "it goes on while the pipe is open");
+        let started = std::time::Instant::now();
+        drop(child.stdin.take());
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(3), "it ended by itself, saying why");
+        assert!(started.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn the_room_asked_for_is_what_was_measured() {
+        let dir = checkout("room");
+        let nothing = takes(&dir, &inspect(&dir));
+        let models_gb = MODELS.iter().map(|(_, bytes)| *bytes as f64).sum::<f64>() / 1e9;
+        // First time: the pack, the models and the builder's own build.
+        assert!((nothing.room_gb - (PACK_ROOM_GB + models_gb + BUILDER_ROOM_GB)).abs() < 1e-9, "{}", nothing.room_gb);
+        // The builder built: the pack and the models, which are still to be fetched.
+        let builder = builder_in_checkout(&dir);
+        std::fs::create_dir_all(builder.parent().unwrap()).unwrap();
+        std::fs::write(&builder, b"x").unwrap();
+        let built = takes(&dir, &inspect(&dir));
+        assert!((built.room_gb - (PACK_ROOM_GB + models_gb)).abs() < 1e-9, "{}", built.room_gb);
+        // Adding one version's textures is a small part of it, and its time a few minutes for a few million texels.
+        let adding = takes_adding(&dir, 4_631_040);
+        assert!(adding.room_gb - models_gb < 0.25, "{}", adding.room_gb);
+        assert!((240..600).contains(&adding_seconds(4_631_040)), "{}", adding_seconds(4_631_040));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

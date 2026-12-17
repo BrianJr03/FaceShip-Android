@@ -219,7 +219,7 @@ download fails, the build still finishes and those pads are read without these f
 
 **HD texture pack** (optional, as above). Every texture stored in your game files (models, menus, HUD, fonts, effects)
 upscaled 4x per side on your GPU by neural networks, with the game's own mipmaps rebuilt to
-match, and compressed as BC7 into `hd/pack` (about 1.2 GB). The console's dither is taken out
+match, and compressed as BC7 into `hd/pack` (about 1.3 GB). The console's dither is taken out
 of each texture first, so the networks do not redraw it as hatching; a copy takes strong lines
 from one faithful network and finer detail only where every network draws it, so what one of
 them invents (cells on stone, strokes on bark) does not get in; it may sharpen only where the
@@ -410,8 +410,13 @@ game's own options, and Quit Game. Settings are kept in one file the launcher an
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures
 come before the HD pack's copies; a texture it has no picture for, or whose file cannot be read,
-keeps the HD pack's copy (or the game's own). To make one, turn on Dump textures there (the game then writes
-each texture it shows to `texture-dump` beside the settings file), or write them all at once with
+keeps the HD pack's copy (or the game's own). A pack laid out as Dolphin has it, a folder for
+each game ID (`SB4E01`, `SB4P01`, `SB4J01`, `SB4W01`, or `SB4` for any version), is read whole,
+as a texture is the same picture in every version: where two folders have a picture for the
+same texture, the one of the version you play comes first, then `SB4`. To make one, turn on
+Dump textures there (the game then writes each texture it shows to `texture-dump` beside the
+settings file, in a folder named for the version, `SB4E01` for instance; a texture another
+version dumped already is not dumped again), or write them all at once with
 `sb4-hd-pack export <game-folder> <out-folder>`; [PLAN.md](PLAN.md), "Texture packs and texture
 dumping", says what is read and what is not. Dumped pictures are game data: keep them out of the
 repository.

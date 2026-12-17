@@ -464,7 +464,7 @@ fn make_pack(root: &std::path::Path, textures: usize, recipe: u32) {
         std::fs::write(pack.join(sb4_hd::file_name(i as u64)), vec![0u8; 2000]).unwrap();
     }
     std::fs::write(pack.join(sb4_hd::BUILD_NOTE), format!("version = {}\nrecipe = {recipe}\n", sb4_hd::PACK_VERSION)).unwrap();
-    std::fs::write(pack.join(sb4_hd::MANIFEST), sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures }.to_text()).unwrap();
+    std::fs::write(pack.join(sb4_hd::MANIFEST), sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures, versions: Vec::new() }.to_text()).unwrap();
 }
 
 #[test]
@@ -611,6 +611,123 @@ fn a_running_game_makes_the_build_wait_until_it_ends() {
     h.state.game_running = false;
     h.hd_until(30, |s| s.hd.job.is_some() || s.hd.outcome.is_some());
     assert!(h.state.hd.waiting.is_none());
+}
+
+/// Makes the harness's game files the European version's, as far as the launcher looks at them.
+fn made_european(h: &Harness) {
+    let boot = h.game.join("sys").join("boot.bin");
+    let mut bytes = std::fs::read(&boot).expect("the test game has a boot.bin");
+    bytes[..6].copy_from_slice(b"SB4P01");
+    std::fs::write(&boot, bytes).unwrap();
+}
+
+#[test]
+fn a_pack_made_for_another_version_says_what_it_lacks_and_adds_it_without_making_the_whole_pack_again() {
+    let mut h = hd_harness("hd-add");
+    made_european(&h);
+    let root = h.state.hd.root.clone().unwrap().dir;
+    make_pack(&root, 30, sb4_hd::manage::PACK_RECIPE);
+    // What the builder says of the European files and this pack: 165 textures it has no copy for.
+    h.state.hd.lack_override = Some(Some(sb4_hd::manage::Lack { game_id: "SB4P01".into(), textures: Some(165), texels: Some(4_631_040) }));
+    h.state.hd.commands_override = Some(vec![fake_builder(&h.game, 2, 0)]);
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.lack.is_some());
+    let row = h.state.hd_row().unwrap();
+    // In a few words, with how many, and a button that makes them.
+    assert!(row.notes.iter().any(|(_, text)| text == "The pack lacks 165 textures of the version for Europe: Add Textures makes them."), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Add Textures"));
+    // A few minutes, not fifty, and little room.
+    let takes = row.notes.iter().map(|(_, text)| text.as_str()).find(|text| text.starts_with("Adding them takes about")).unwrap_or_else(|| panic!("{:?}", row.notes));
+    assert!(takes.starts_with("Adding them takes about 5 min"), "{takes}");
+    assert!(!row.notes.iter().any(|(_, text)| text.starts_with("Making it takes")), "{:?}", row.notes);
+    assert_eq!(h.state.hd.kind_for_test(), crate::hdpack::BuildKind::Add);
+    h.click(Id::new(("hd_pack_button", 0usize)));
+    assert_eq!(h.state.hd.ask, Some(crate::hdpack::Ask::Build(crate::hdpack::BuildKind::Add)));
+    h.hd_answer(true);
+    let job = h.state.hd.job.as_ref().expect("the build runs");
+    assert_eq!(job.kind, crate::hdpack::BuildKind::Add);
+    // It goes on in the pack itself: no new pack beside the finished one.
+    assert!(!h.state.hd.again_for_test());
+    // The textures are made; what the builder looks at then is a pack with nothing lacking.
+    h.state.hd.lack_override = Some(None);
+    h.hd_until(60, |s| s.hd.job.is_none());
+    let Some(crate::hdpack::Outcome::Added { textures, game_id, .. }) = h.state.hd.outcome.clone() else { panic!("{:?}", h.state.hd.outcome) };
+    assert_eq!((textures, game_id.as_str()), (Some(165), "SB4P01"));
+    h.hd_until(30, |s| s.hd.lack.is_none() && s.hd.looking_done());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("165 textures of the version for Europe were added to the HD texture pack")), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"), "with nothing lacking, Rebuild makes the whole pack again as before");
+    assert!(!row.notes.iter().any(|(_, text)| text.starts_with("The game is running")));
+    // A game that is running when it is done is told to be started again.
+    h.state.game_running = true;
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text == "The game is running: it shows these textures only when it is started again."), "{:?}", row.notes);
+    h.state.game_running = false;
+    // The words are said in the other languages too.
+    let french = |text: &str| sb4_look::words::say_in(sb4_settings::Language::French, text);
+    assert_eq!(french("Add Textures"), "Ajouter les textures");
+    assert_eq!(french("The pack lacks 165 textures of the version for Europe: Add Textures makes them."), "Il manque 165 textures au pack pour la version pour Europe : Ajouter les textures les construit.");
+}
+
+#[test]
+fn a_pack_made_before_the_versions_were_named_is_a_pack_of_the_first_and_lacks_the_others_by_its_manifest() {
+    let mut h = hd_harness("hd-add-manifest");
+    made_european(&h);
+    let root = h.state.hd.root.clone().unwrap().dir;
+    make_pack(&root, 30, sb4_hd::manage::PACK_RECIPE);
+    // The builder is not built here, so the manifest answers: a pack that does not say is made for
+    // the North American version, and lacks the European one's own textures (how many is not known).
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.lack.is_some());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text == "The pack was not made for the version for Europe: Add Textures makes the textures it has of its own."), "{:?}", row.notes);
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Add Textures"));
+    // With the North American files chosen again, nothing is lacking and nothing about it is said.
+    let boot = h.game.join("sys").join("boot.bin");
+    let mut bytes = std::fs::read(&boot).unwrap();
+    bytes[..6].copy_from_slice(b"SB4E01");
+    std::fs::write(&boot, bytes).unwrap();
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.lack.is_none() && s.hd.looking_done());
+    let row = h.state.hd_row().unwrap();
+    assert_eq!(row.main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"));
+    assert!(!row.notes.iter().any(|(_, text)| text.contains("lacks") || text.contains("was not made for")), "{:?}", row.notes);
+    // A pack of an older recipe is made again whole whichever version: nothing is said of what it lacks.
+    made_european(&h);
+    make_pack(&root, 30, 7);
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.finished.as_ref().is_some_and(|f| !f.up_to_date()) && s.hd.looking_done());
+    assert!(h.state.hd.lack.is_none());
+    assert_eq!(h.state.hd_row().unwrap().main.as_ref().map(|(label, _)| label.as_str()), Some("Rebuild"));
+}
+
+#[test]
+fn a_swap_of_the_pack_cut_off_by_a_power_cut_is_finished_not_offered_as_a_whole_build() {
+    let mut h = hd_harness("hd-swap");
+    let root = h.state.hd.root.clone().unwrap().dir;
+    // `hd/pack` was moved to `hd/pack.old`, and `hd/pack.next` was finished, before the power went.
+    make_pack(&root, 7, sb4_hd::manage::PACK_RECIPE);
+    let pack = sb4_hd::pack_dir_in_checkout(&root);
+    let old = sb4_hd::sibling(&pack, "old");
+    std::fs::rename(&pack, &old).unwrap();
+    make_pack(&root, 9, sb4_hd::manage::PACK_RECIPE);
+    let next = sb4_hd::sibling(&pack, "next");
+    std::fs::rename(&pack, &next).unwrap();
+    assert!(!pack.exists());
+    h.open_settings(Tab::Graphics);
+    h.hd_until(30, |s| s.hd.there.finished.is_some());
+    // The new pack is in its place, the old one gone, and the row says what is there, not "not installed".
+    assert!(sb4_hd::is_complete(&pack) && !old.exists() && !next.exists());
+    let row = h.state.hd_row().unwrap();
+    assert!(row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack installed: 9 textures")), "{:?}", row.notes);
+    assert!(!row.notes.iter().any(|(_, text)| text.starts_with("HD texture pack not installed")), "{:?}", row.notes);
+    // Cut off before the new pack was whole: the old one comes back.
+    std::fs::rename(&pack, &old).unwrap();
+    std::fs::create_dir_all(&next).unwrap();
+    std::fs::write(next.join("0000000000000001.dds"), b"half").unwrap();
+    h.state.hd.look_again();
+    h.hd_until(30, |s| s.hd.there.finished.as_ref().is_some_and(|f| f.textures == 9) && s.hd.looking_done());
+    assert!(sb4_hd::is_complete(&pack) && !old.exists());
 }
 
 #[test]

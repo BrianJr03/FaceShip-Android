@@ -476,6 +476,65 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Install", "Installer", "Instalar"),
     ("Rebuild", "Reconstruire", "Rehacer"),
     ("Continue", "Continuer", "Continuar"),
+    // Adding the textures of one more version of the game to the pack.
+    ("Add Textures", "Ajouter les textures", "Añadir texturas"),
+    ("Add textures", "À compléter", "Por completar"),
+    ("Add the textures of this version?", "Ajouter les textures de cette version ?", "¿Añadir las texturas de esta versión?"),
+    (
+        "The pack lacks {} textures of the version for {}: Add Textures makes them.",
+        "Il manque {} textures au pack pour la version pour {} : Ajouter les textures les construit.",
+        "Al paquete le faltan {} texturas de la versión para {}: Añadir texturas las crea.",
+    ),
+    (
+        "The pack was not made for the version for {}: Add Textures makes the textures it has of its own.",
+        "Le pack n'a pas été construit pour la version pour {} : Ajouter les textures construit celles qui lui sont propres.",
+        "El paquete no se creó para la versión para {}: Añadir texturas crea las que son propias de ella.",
+    ),
+    (
+        "Adding them takes about {}, and about {} of room on the drive. The models are on the drive already.",
+        "Les ajouter prend environ {}, et environ {} d'espace sur le disque. Les modèles sont déjà sur le disque.",
+        "Añadirlas lleva unos {}, y unos {} de espacio en el disco. Los modelos ya están en el disco.",
+    ),
+    (
+        "Adding them takes about {}, about {} of room on the drive, and it downloads {} models ({}).",
+        "Les ajouter prend environ {}, environ {} d'espace sur le disque, et télécharge {} modèles ({}).",
+        "Añadirlas lleva unos {}, unos {} de espacio en el disco, y descarga {} modelos ({}).",
+    ),
+    (
+        "It makes copies, from your own game files, of the textures of the version for {} that the pack has none of, and adds them to the pack.",
+        "Il construit, à partir de vos fichiers de jeu, des copies des textures de la version pour {} dont le pack n'a aucune, et les ajoute au pack.",
+        "Crea, a partir de tus archivos del juego, copias de las texturas de la versión para {} que el paquete aún no tiene, y las añade al paquete.",
+    ),
+    (
+        "The textures that are in the pack stay as they are. A game that is running shows the new ones when it is started again.",
+        "Les textures du pack restent telles quelles. Un jeu en cours montre les nouvelles quand il est relancé.",
+        "Las texturas del paquete se quedan como están. Un juego en marcha muestra las nuevas cuando se vuelve a iniciar.",
+    ),
+    (
+        "{} textures of the version for {} were added to the HD texture pack, in {}.",
+        "{} textures de la version pour {} ont été ajoutées au pack de textures HD, en {}.",
+        "Se añadieron {} texturas de la versión para {} al paquete de texturas HD, en {}.",
+    ),
+    (
+        "The textures of the version for {} were added to the HD texture pack, in {}.",
+        "Les textures de la version pour {} ont été ajoutées au pack de textures HD, en {}.",
+        "Se añadieron las texturas de la versión para {} al paquete de texturas HD, en {}.",
+    ),
+    (
+        "The game is running: it shows these textures only when it is started again.",
+        "Le jeu tourne : il ne montrera ces textures qu'à son prochain démarrage.",
+        "El juego está en marcha: solo mostrará estas texturas cuando se vuelva a iniciar.",
+    ),
+    (
+        "The build goes on while you use the launcher. Stop ends it, and Add Textures goes on where it stopped; closing the launcher stops it too.",
+        "La construction continue pendant que vous utilisez le lanceur. Arrêter l'interrompt, et Ajouter les textures reprend où elle s'est arrêtée ; fermer le lanceur l'arrête aussi.",
+        "La creación sigue mientras usas el lanzador. Detener la interrumpe y Añadir texturas sigue donde se detuvo; cerrar el lanzador también la detiene.",
+    ),
+    (
+        "Waiting for the game to end, then the textures are added: it uses the same graphics card.",
+        "En attente de la fin du jeu, puis les textures sont ajoutées : il utilise la même carte graphique.",
+        "Esperando a que termine el juego; luego se añaden las texturas: usa la misma tarjeta gráfica.",
+    ),
     ("Stop", "Arrêter", "Detener"),
     ("Build Now", "Lancer", "Empezar ya"),
     ("Uninstall", "Désinstaller", "Desinstalar"),
@@ -520,14 +579,14 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Un paquete dejado por una versión anterior estorba: se rehace desde el principio.",
     ),
     (
-        "Making it takes {}, and about {} GB of room on the drive. The models are on the drive already.",
-        "La construction prend {}, et environ {} Go d'espace sur le disque. Les modèles sont déjà sur le disque.",
-        "Crearlo lleva {}, y unos {} GB de espacio en el disco. Los modelos ya están en el disco.",
+        "Making it takes {}, and about {} of room on the drive. The models are on the drive already.",
+        "La construction prend {}, et environ {} d'espace sur le disque. Les modèles sont déjà sur le disque.",
+        "Crearlo lleva {}, y unos {} de espacio en el disco. Los modelos ya están en el disco.",
     ),
     (
-        "Making it takes {}, about {} GB of room on the drive, and it downloads {} models ({}).",
-        "La construction prend {}, environ {} Go d'espace sur le disque, et télécharge {} modèles ({}).",
-        "Crearlo lleva {}, unos {} GB de espacio en el disco, y descarga {} modelos ({}).",
+        "Making it takes {}, about {} of room on the drive, and it downloads {} models ({}).",
+        "La construction prend {}, environ {} d'espace sur le disque, et télécharge {} modèles ({}).",
+        "Crearlo lleva {}, unos {} de espacio en el disco, y descarga {} modelos ({}).",
     ),
     (
         "about 50 minutes on a fast graphics card, much longer on a slow one",

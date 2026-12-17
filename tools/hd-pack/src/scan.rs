@@ -43,6 +43,15 @@ pub fn game_root(dir: &Path) -> Option<PathBuf> {
     bases.into_iter().find(|b| b.join("sys").join("main.dol").is_file() && b.join("files").is_dir())
 }
 
+/// The game ID of the disc the files in `root` are of (six letters at the start of
+/// `sys/boot.bin`), when there is one.
+pub fn game_id(root: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut id = [0u8; 6];
+    std::fs::File::open(root.join("sys").join("boot.bin")).ok()?.read_exact(&mut id).ok()?;
+    id.iter().all(|b| b.is_ascii_alphanumeric()).then(|| String::from_utf8_lossy(&id).into_owned())
+}
+
 pub fn key_of(t: &GameTexture) -> u64 {
     sb4_hd::texture_key(t.format, t.width, t.height, t.base_level(), t.palette.as_ref().map(|p| (p.format, p.entries.as_slice())))
 }

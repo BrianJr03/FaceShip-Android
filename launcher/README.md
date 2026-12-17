@@ -251,6 +251,15 @@ and an uninstall each ask first, in the launcher's own box; the box says what it
   build at work, no C++ tools or compiler, no usable graphics card) and keeps its log in
   `hd-pack.log` beside the settings. `SB4_HD_LIMIT=<n>` makes only the first `n` textures,
   for trying things out.
+- **Adding a version's textures.** One pack serves every version of the game. When the pack
+  is of the recipe made now and the game files chosen are of a version it lacks textures of
+  (the builder's `missing` count, kept while the files and the pack stay as they are; the pack's
+  manifest `versions` when the builder is not built), the row says "The pack lacks 165
+  textures of the version for Europe", what adding them takes (about 5 min, a fraction of a
+  GB), and its button is *Add Textures*, which builds in place without `--again` and keeps
+  what is there. When a build is done, a game that is running is told to be started again to
+  show it. A swap of the pack's folders cut off by a power cut is finished at the next look.
+  A build is given a pipe on its input and ends when the launcher does, however abruptly.
 - **Uninstalling** removes `hd/pack`, `hd/pack.next` and what a removal left, and, if asked
   (a second question, only when the models are there), the models the builder downloaded.
   It touches nothing outside `hd/` of the checkout and takes a link away as a link, never
