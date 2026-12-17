@@ -634,7 +634,7 @@ fn keeps_scenes(dumping: bool) -> bool {
     match SET.get_or_init(|| std::env::var("SB4_KEEP_SCENES").ok()).as_deref() {
         Some("0") => false,
         Some("dumps") => true,
-        _ => !dumping,
+        _ => !dumping || shows_all(),
     }
 }
 
@@ -1881,6 +1881,9 @@ pub struct Renderer {
     query_rows: [Option<usize>; FRAMES_IN_FLIGHT],
     /// Development aid: what to add to the name of a frame dumped once more (see `SB4_DUMP_STEPS`).
     pub dump_as: Option<String>,
+    /// Development aid (`SB4_DUMP_SHOWN`): how many pictures were written, as every picture that is
+    /// shown is, those between the game's frames too (none: the dump is of the game's own frames).
+    shown_dumped: Option<u64>,
     /// Staging buffers made before the frames that need them are drawn.
     ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
@@ -2437,6 +2440,16 @@ fn blended_by_alpha(state: &RenderState, six_bits: bool) -> u32 {
     }
 }
 
+/// Development aid, `SB4_DUMP_SHOWN`: with `--dump-frames`, every picture that is shown from
+/// `--dump-from` to `--dump-to` (game frames) is written, in order, as `shown-<n>-f<frame>.png`:
+/// those between the game's frames too, which dumping leaves out otherwise (and the game's frames
+/// are drawn at the pace the settings give, with their frames between). Taken from what the
+/// window shows after the upscaler, so that what flickers on screen can be measured.
+pub fn shows_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_DUMP_SHOWN").is_some())
+}
+
 /// Development aid, `SB4_DUMP_ONLY=<from>-<to>,...`: of the frames a run dumps, only these.
 fn dump_only(number: u64) -> bool {
     static RANGES: std::sync::OnceLock<Option<Vec<(u64, u64)>>> = std::sync::OnceLock::new();
@@ -2935,6 +2948,7 @@ impl Renderer {
             query_rows: [None; FRAMES_IN_FLIGHT],
             ahead,
             dump_as: None,
+            shown_dumped: shows_all().then_some(0),
         };
         renderer.make_ahead();
         Ok(renderer)
@@ -4825,12 +4839,17 @@ impl Renderer {
             let tracing = self.tracing_wanted();
             let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
             let times = if self.upscaled_of == frame.number { 3.0 } else { 1.2 };
-            let least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            let mut least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
+            if self.shown_dumped.is_some() {
+                // (Dumping every picture: the kit makes the first of each game frame, as it does
+                // where the card has time for no more, whatever the dumping takes.)
+                least = if self.upscaled_of == frame.number { Duration::from_secs(3600) } else { Duration::ZERO };
+            }
             self.drawing = frame.number;
             let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
             self.upscaled_last = self.upscale.is_none();
             if let Some(upscale) = &mut self.upscale {
-                upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate, least);
+                upscale.plan(allowed && (!dumping || upscale.plans_dumps() || self.shown_dumped.is_some()), refresh_rate, least);
             }
         }
         self.refresh_upscale_now();
@@ -4884,8 +4903,11 @@ impl Renderer {
         if game && queries == vk::QueryPool::null() {
             self.gpu_ms = None;
         }
-        let dump_this = (first_time || self.dump_as.is_some())
+        let dump_this = (first_time || self.dump_as.is_some() || (show && self.shown_dumped.is_some()))
             && match pass {
+                Pass::Game if self.shown_dumped.is_some() => {
+                    show && self.settings.dump.as_ref().is_some_and(|d| frame.picture >= d.from && d.to.is_none_or(|to| frame.picture <= to)) && dump_only(frame.picture)
+                }
                 Pass::Game => self.dumps(frame.picture),
                 Pass::Preview => self.settings.dump.is_some(),
                 Pass::Eye { .. } => false,
@@ -5734,6 +5756,11 @@ impl Renderer {
         if let (Some((w, h, pixels)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let name = match pass {
+                Pass::Game if self.shown_dumped.is_some() => {
+                    let count = self.shown_dumped.get_or_insert(0);
+                    *count += 1;
+                    format!("shown-{:06}-f{}.png", count, frame.picture)
+                }
                 Pass::Game => format!("frame-{:06}{}.png", frame.picture, self.dump_as.as_deref().unwrap_or("")),
                 _ => format!("room-{:06}.png", frame.number & !crate::room::ROOM_IDS),
             };

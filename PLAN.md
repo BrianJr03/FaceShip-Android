@@ -1015,6 +1015,23 @@ traced and the screen gets 120 a second, so it is better left off on such a card
 traced picture is mostly rays: 3.0 ms for the light that comes straight and 2.0 for the light from
 around, at 2283x898.
 
+**Flicker, measured (16 December, evening).** `SB4_DUMP_SHOWN=1` with `--dump-frames` writes every picture the window
+shows after the upscaler, in order, and `tools/flicker.py` counts the pixels that go above (or below) all the pixels
+within two of them in the pictures before and after, one picture or one game frame (three pictures) away, by more than
+14 of 255 in luma, not counting the HUD's corners; `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` give three pictures a
+game frame, the first made by the kit and traced, whatever the card's load. The hub and the 52 galaxies, 40 game
+frames standing still and 40 walking forward, 1720x720, FSR Quality, path tracing with four bounces, against the plain
+raster picture (no upscaler, no path tracing) drawn the same way: path tracing and FSR add next to nothing that the
+raster picture does not have (the mean over the stages of the pixels flickering from game frame to game frame while
+moving: 25.9 and 24.3 in ten thousandths), apart from the light of what is seen through: far layers (Dig Mine's nebula
+and Cloudy Court's clouds: the far clouds' branch) and, standing still, the clouds under Puzzle Plank, whose planks'
+shadows on them were a different stipple each picture (the light of a surface seen through is not denoised): 784 of
+every 10000 cells of 64 pixels flickered where the raster picture had 91. `traced_light` in `uber.wgsl` now averages that
+light over the 5 by 5 pixels round it that show the same surface: 94. XeSS, FSR and no upscaler come out alike
+(Yoshi Star, Puzzle Plank, Dig Mine), as does no frames between (the last two); so does HDR10 in Yoshi Star. Fast turns (Abekobe,
+Jungle Glider, Flower Highland) read high with or without path tracing: a pixel moves further than the measure
+follows. Not measured: the water (another branch), 3424x1346 beyond the hub and Yoshi Star, DLSS.
+
 ### Ninth pass (16 December 2026): starting, restarting, and the Now playing screen
 
 Asked for: the launcher's Now playing screen, which ran at a few frames a second, smooth; the game's
@@ -3121,7 +3138,10 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
 where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
-only those of the frames), `--replay <folder or .dff file>` (draws recorded frames instead of
+only those of the frames; with `SB4_DUMP_SHOWN=1` every picture shown from `--dump-from` to `--dump-to` is written in order as
+`shown-<n>-f<frame>.png`, after the upscaler, those between the game's frames too, which `tools/flicker.py` reads to count
+the pixels that flicker: with `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` there are three of each game frame, the
+first made by the kit and traced, whatever the card's load), `--replay <folder or .dff file>` (draws recorded frames instead of
 running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),
