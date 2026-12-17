@@ -901,10 +901,15 @@ impl Install {
                 // A package may have given it by now; else Debian's, kept in sdl/ and put beside the
                 // programs once they are built. It is for running, not for building: a download that
                 // fails does not stop the build, and the end says what is missing.
-                if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST)
-                    && let Err(e) = crate::libs::linux_sdl(&root.join("sdl"))
-                {
-                    say(&format!("SDL 3 could not be fetched ({e}). The build goes on, and the game does not start until SDL 3 is installed."));
+                if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST) {
+                    match crate::libs::linux_sdl(&root.join("sdl")) {
+                        Ok(library) => {
+                            if let Err(e) = crate::libs::sdl_loads(&library) {
+                                say(&format!("SDL 3 was fetched but does not load on this system ({e}). {}. The build goes on.", crate::libs::sdl_load_hint(&e)));
+                            }
+                        }
+                        Err(e) => say(&format!("SDL 3 could not be fetched ({e}). The build goes on, and the game does not start until SDL 3 is installed.")),
+                    }
                 }
             }
             #[cfg(target_os = "macos")]

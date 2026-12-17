@@ -47,11 +47,13 @@ pub fn sdl_deb() -> Option<Download> {
 }
 
 /// Khronos' MoltenVK 1.4.2 for macOS, and SDL 3.4.22's disk image, as GitHub lists their checksums.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const MOLTENVK: Download = Download {
     url: "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar",
     sha256: "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e",
     bytes: 59_563_008,
 };
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const SDL_DMG: Download = Download {
     url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.dmg",
     sha256: "9f5e89a9280b25ed82fc74f647d56fc75e5aac10da3e79851db43c9725365231",
@@ -138,6 +140,27 @@ pub fn linux_sdl(cache: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(&deb);
     println!("SDL 3 (Debian's libsdl3-0, 3.2.10): {}", library.display());
     Ok(library)
+}
+
+/// What a failed load of the downloaded SDL library means, from the loader's own words: Debian
+/// 13 built it, against its C library (2.38 or newer) and the libraries it loads at start.
+pub fn sdl_load_hint(error: &str) -> String {
+    if error.contains("GLIBC_2.") {
+        "This system's C library is older than the one Debian 13's build of SDL needs (glibc 2.38: Ubuntu 24.04 and Debian 13 have it, Ubuntu 22.04 does not). Install SDL 3.2 or newer from your system's packages or build it from libsdl.org, then run setup again".to_string()
+    } else if error.contains("cannot open shared object file") {
+        let library = error.split(':').next().unwrap_or("a library").trim().rsplit('/').next().unwrap_or("a library");
+        format!("It needs {library}, which this system does not have: install it with your system's packages, then run setup again")
+    } else {
+        "Install SDL 3.2 or newer from your system's packages, then run setup again".to_string()
+    }
+}
+
+/// Whether the SDL library at `path` loads on this system (Debian's build needs the C library and
+/// a few more that Debian has): the loader's words if not.
+#[cfg(target_os = "linux")]
+pub fn sdl_loads(path: &Path) -> Result<(), String> {
+    // SAFETY: loading runs the library's initialisers, as the programs do when they start.
+    unsafe { libloading::Library::new(path) }.map(drop).map_err(|e| e.to_string())
 }
 
 /// macOS: `libMoltenVK.dylib` in `cache`, taken out of Khronos' release archive.
@@ -266,6 +289,13 @@ mod tests {
         assert!(sdl_from_deb(b"nonsense").is_err());
     }
 
+
+    #[test]
+    fn a_library_that_does_not_load_is_told_in_words_of_what_to_do() {
+        assert!(sdl_load_hint("/x/libSDL3.so.0: version `GLIBC_2.38' not found (required by /x/libSDL3.so.0)").contains("glibc 2.38"));
+        assert!(sdl_load_hint("libdecor-0.so.0: cannot open shared object file: No such file or directory").contains("libdecor-0.so.0"));
+        assert!(sdl_load_hint("whatever").contains("SDL 3.2"));
+    }
     #[test]
     fn the_pins_are_whole_checksums_of_the_makers_files() {
         for pin in [&MOLTENVK, &SDL_DMG] {
