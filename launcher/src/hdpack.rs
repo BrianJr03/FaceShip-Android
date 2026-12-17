@@ -1189,10 +1189,6 @@ impl State {
             return Err("The pack is made from your own game files, so choose your extracted game folder on the Game Files screen first.".to_string());
         };
         match (check_extracted_dir(chosen), game.root()) {
-            // The files of another version of the game are good for the pack too: it is one pack
-            // for all of them (the only fault a folder of a known version can have is not being
-            // the version the check was written for).
-            (Check::Bad(_), Some(dir)) if self.hd_version().is_some() => Ok(dir.to_path_buf()),
             (Check::Bad(why) | Check::Warn(why), _) => Err(format!("The pack is made from your own game files. {why}")),
             (_, Some(dir)) => Ok(dir.to_path_buf()),
             (_, None) => Err("The pack is made from your own game files, and the chosen folder has no 'sys' folder. Extract the game again.".to_string()),
