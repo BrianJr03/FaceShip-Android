@@ -6,7 +6,8 @@
 //! depend on each other run together: the launcher and the game compile side by side while the
 //! kits download, and the second builds (each with its icon) go side by side too.
 
-use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, region_map, sdl};
+use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, region_map, region_of, sdl};
+use sb4_settings::{Region, built::Programs};
 use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, HD_TIME_SHORT, Part, Wanted};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -29,6 +30,9 @@ pub struct Options {
     pub dry_run: bool,
     /// `--no-desktop` (Linux): no entries in the desktop's app menu.
     pub no_desktop: bool,
+    /// `--game-only`: the game's program alone, for game files of another version (see
+    /// [`build_game_only`]).
+    pub game_only: bool,
 }
 
 /// What `sb4 build` says of the HD texture pack when it could not be made.
@@ -654,6 +658,96 @@ const RECOMPILE_PARTS: usize = 96;
 /// The file in `game/code` that says what its code was made from.
 const CODE_STAMP: &str = "made-from.txt";
 
+/// A sum of everything the game's program is built from but the player's game files and icon: two
+/// builds with the same one differ only where the versions of the game do. None where a file
+/// cannot be read.
+pub fn game_sources(root: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    fn add(hash: &mut Sha256, root: &Path, path: &Path) -> std::io::Result<()> {
+        if path.is_dir() {
+            let mut inside: Vec<_> = std::fs::read_dir(path)?.map(|entry| entry.map(|e| e.path())).collect::<Result<_, _>>()?;
+            inside.sort();
+            return inside.iter().filter(|p| !p.ends_with("target")).try_for_each(|p| add(hash, root, p));
+        }
+        let bytes = std::fs::read(path)?;
+        hash.update(path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
+        hash.update([0]);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    let game = root.join("game");
+    for part in [root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("crates"), game.join("Cargo.toml"), game.join("Cargo.lock"), game.join("sb4.cfg"), game.join("regions"), game.join("app")] {
+        add(&mut hash, root, &part).ok()?;
+    }
+    let rustc = command("rustc").arg("--version").envs(child_env(root, "cargo")).output().ok()?;
+    hash.update(rustc.stdout);
+    Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The game's program, and those kept for its other versions.
+pub fn game_programs(root: &Path) -> Programs {
+    Programs::in_folder(root.join("game").join("target").join("release"))
+}
+
+/// Makes `game/code` from the player's game files, or finds that it holds what they give already.
+fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
+    let (code, config) = (root.join("game").join("code"), root.join("game").join("sb4.cfg"));
+    let stamp = recompile_stamp(&dol_file(game)?, &config, RECOMPILE_PARTS);
+    if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
+        println!("Up to date: made already from these game files by this sb4 (game/code).");
+        return Ok(());
+    }
+    recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?)?;
+    if let Some(stamp) = &stamp {
+        // Kept for the next build, which skips the whole step when nothing it depends on changed.
+        let _ = std::fs::write(code.join(CODE_STAMP), stamp);
+    }
+    Ok(())
+}
+
+/// Keeps a copy of the game's program that was just built for `region`, so that the player can come
+/// back to this version from another without a build. One that cannot be kept is a build more, then.
+fn keep_program(root: &Path, region: Region, sources: Option<&str>) {
+    if let Some(sources) = sources
+        && let Err(e) = game_programs(root).keep(region, sources)
+    {
+        println!("note: no copy of the game's program could be kept for {}: {e}", region.name());
+    }
+}
+
+/// `sb4 build --game-only`: the game's program for the version of the game that `game` holds, and
+/// nothing else of the build. What the launcher runs when the player picks game files of another
+/// version than the program was built for. One built before from the same sources is brought back
+/// instead.
+fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
+    let started = Instant::now();
+    preflight(root, game, &Wanted::default())?;
+    let region = region_of(root, game)?;
+    let (programs, sources) = (game_programs(root), game_sources(root));
+    let steps = 1 + usize::from(APP_BUNDLE);
+    if sources.as_deref().is_some_and(|sources| programs.has(region, sources)) {
+        println!("\n==> [1/{steps}] The game for {}, built before from the same sources", region.name());
+        programs.bring_back(region).map_err(|e| format!("the game's program could not be changed (is the game open?): {e}"))?;
+    } else {
+        let steps = steps + 1;
+        println!("\n==> [1/{steps}] Recompiling the game's code for {} (game/code)", region.name());
+        recompile_for(root, game)?;
+        println!("\n==> [2/{steps}] Building the game for {} (game/target/release)", region.name());
+        programs.begin();
+        run_tagged("game", "building the game", &root.join("game"), "cargo", &["build".into(), "--release".into()], &game_jobs_env(cores()))?;
+        keep_program(root, region, sources.as_deref());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        println!("\n==> The app (target/release/Faceship.app)");
+        crate::bundle::make(root, game).map_err(|e| format!("the app could not be made: {e}"))?;
+    }
+    println!("\nThe game is the one for {} now ({}).", region.name(), seconds(started.elapsed()));
+    Ok(())
+}
+
 /// What the generated code depends on: the game's executable, the recompiler's configuration and
 /// its maps of the game's versions,
 /// this program itself (a newer recompiler makes other code) and the number of parts. None where
@@ -828,6 +922,9 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
 
 /// `sb4 build`.
 pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
+    if options.game_only {
+        return build_game_only(root, game);
+    }
     let started = Instant::now();
     let can_ask = on_a_terminal() && !options.dry_run;
     let (choices, wanted, changed) = settle(root, options, can_ask, &mut std::io::stdin().lock(), &mut std::io::stdout(), &sb4_hd::choices::nvidia_card);
@@ -860,17 +957,9 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
 
     heading("Recompiling the game's code (game/code)");
     let t = Instant::now();
-    let (code, config) = (root.join("game").join("code"), root.join("game").join("sb4.cfg"));
-    let stamp = recompile_stamp(&dol_file(game)?, &config, RECOMPILE_PARTS);
-    if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
-        println!("Up to date: made already from these game files by this sb4 (game/code).");
-    } else {
-        recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?)?;
-        if let Some(stamp) = &stamp {
-            // Kept for the next build, which skips the whole step when nothing it depends on changed.
-            let _ = std::fs::write(code.join(CODE_STAMP), stamp);
-        }
-    }
+    let (region, sources) = (region_of(root, game)?, game_sources(root));
+    recompile_for(root, game)?;
+    game_programs(root).begin();
     timings.add("recompile", t);
 
     // The pack is optional: when it cannot be made, the launcher and the game are built all the
@@ -933,6 +1022,8 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     if ICONS {
         icons(root, game, &mut heading, &mut timings, together, (&launcher_args, &launcher_env), (&game_dir, &game_args, &game_env))?;
     }
+
+    keep_program(root, region, sources.as_deref());
 
     // Optional: a game without SDL 3 beside it reads gamepads as it always has, so a download
     // that fails (no network, say) leaves the build done.

@@ -1228,6 +1228,9 @@ fn version() -> String {
     }
 }
 
+/// Says in the program's file which version of the game it holds, for the launcher to read.
+static BUILT_FOR: [u8; sb4_settings::built::MARK_LEN] = sb4_settings::built::mark(sb4_code::GAME_ID);
+
 /// Ends the program over an error: its message, and a crash report of it.
 fn fail(message: String) -> ExitCode {
     eprintln!("error: {message}");
@@ -1529,6 +1532,7 @@ fn main() -> ExitCode {
 
     // (Every version's program starts at the same address, so that does not tell them apart.)
     let id = String::from_utf8_lossy(boot_bin.get(..6).unwrap_or_default()).into_owned();
+    std::hint::black_box(&BUILT_FOR); // (Or the linker would leave out what nothing reads.)
     let Some(region) = sb4_settings::Region::from_game_id(sb4_code::GAME_ID) else {
         return fail(format!("the recompiled code is of {}, a version of the game that is not known; run `sb4 recompile` again", sb4_code::GAME_ID));
     };

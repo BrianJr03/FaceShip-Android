@@ -1888,6 +1888,8 @@ pub struct Renderer {
     /// Development aid (`SB4_DUMP_SHOWN`): how many pictures were written, as every picture that is
     /// shown is, those between the game's frames too (none: the dump is of the game's own frames).
     shown_dumped: Option<u64>,
+    /// The same at the game's real pace ([`shown_at_pace`]).
+    pace_dumps: PaceDumps,
     /// Staging buffers made before the frames that need them are drawn.
     ahead: Arc<StagingAhead>,
     /// Development aid: time spent recording frames, and how many, since the last report.
@@ -2454,6 +2456,57 @@ pub fn shows_all() -> bool {
     *ON.get_or_init(|| std::env::var_os("SB4_DUMP_SHOWN").is_some())
 }
 
+/// Development aid, `SB4_DUMP_SHOWN=pace:<n>`: as [`shows_all`], but the game goes on at its real
+/// pace: the first `n` pictures shown are kept in memory, with nothing waited for, and written
+/// once all are there. (What comes of many pictures being under way at once, or of when the
+/// upscaler has its turn, shows only so: writing a picture takes longer than many are shown.)
+fn shown_at_pace() -> Option<usize> {
+    static COUNT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| std::env::var("SB4_DUMP_SHOWN").ok()?.strip_prefix("pace:")?.parse().ok().filter(|&n| n > 0))
+}
+
+/// The pictures kept by [`shown_at_pace`]: `size` bytes each, a few to a buffer.
+#[derive(Default)]
+struct PaceDumps {
+    buffers: Vec<HostBuffer>,
+    size: u64,
+    each: usize,
+    /// The pictures copied so far: the game's frame, the size, whether the upscaler made it, and when.
+    taken: Vec<(u64, (u32, u32, Pixels), bool, Instant)>,
+}
+
+impl PaceDumps {
+    /// Where the next picture goes; None once all are there.
+    fn place(&mut self, gpu: &Gpu, count: usize, size: u64) -> Result<Option<(vk::Buffer, u64)>> {
+        const MOST: u64 = 1 << 30;
+        if self.buffers.is_empty() {
+            (self.size, self.each) = (size, (MOST / size).max(1) as usize);
+            for first in (0..count).step_by(self.each) {
+                let mut buffer = HostBuffer::null();
+                gpu.ensure_host_buffer(&mut buffer, size * self.each.min(count - first) as u64, vk::BufferUsageFlags::TRANSFER_DST)?;
+                self.buffers.push(buffer);
+            }
+        }
+        let next = self.taken.len();
+        Ok((next < count && size == self.size).then(|| (self.buffers[next / self.each].buffer, (next % self.each) as u64 * size)))
+    }
+
+    /// Writes them all out, the card being idle, and says when each was drawn.
+    fn write(&mut self, dir: &std::path::Path) {
+        for (i, &(frame, (w, h, pixels), upscaled, at)) in self.taken.iter().enumerate() {
+            let from = (i % self.each) * self.size as usize;
+            let bytes = &self.buffers[i / self.each].read(from + self.size as usize)[from..];
+            let path = dir.join(format!("shown-{:06}-f{frame}.png", i + 1));
+            if let Err(e) = write_png(&path, w, h, bytes, pixels) {
+                eprintln!("[render] could not write {}: {e}", path.display());
+            }
+            let ms = at.duration_since(self.taken[0].3).as_secs_f64() * 1000.0;
+            eprintln!("[shown] {} frame {frame} {ms:.2} ms{}", i + 1, if upscaled { ", whole" } else { "" });
+        }
+        eprintln!("[shown] {} pictures written", self.taken.len());
+    }
+}
+
 /// Development aid, `SB4_DUMP_ONLY=<from>-<to>,...`: of the frames a run dumps, only these.
 fn dump_only(number: u64) -> bool {
     static RANGES: std::sync::OnceLock<Option<Vec<(u64, u64)>>> = std::sync::OnceLock::new();
@@ -2962,6 +3015,7 @@ impl Renderer {
             ahead,
             dump_as: None,
             shown_dumped: shows_all().then_some(0),
+            pace_dumps: PaceDumps::default(),
         };
         renderer.make_ahead();
         Ok(renderer)
@@ -3814,6 +3868,17 @@ impl Renderer {
                 self.failed.insert(done.key);
             }
         }
+    }
+
+    /// Where a dumped picture of `size` bytes is copied to.
+    fn dump_to(&mut self, size: u64) -> Result<(vk::Buffer, u64)> {
+        if let Some(count) = shown_at_pace()
+            && let Some(to) = self.pace_dumps.place(&self.gpu, count, size)?
+        {
+            return Ok(to);
+        }
+        self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+        Ok((self.readback.buffer, 0))
     }
 
     /// Whether game frame `number` is one to write out.
@@ -4858,7 +4923,7 @@ impl Renderer {
             let allowed = one_of_many && self.motion_on && !self.motion_reset && !self.generates_frames();
             let times = if self.upscaled_of == frame.number { 3.0 } else { 1.2 };
             let mut least = if tracing { Duration::from_secs_f32((self.gpu_ms.unwrap_or(0.0) * times / 1000.0).min(0.05)) } else { Duration::ZERO };
-            if self.shown_dumped.is_some() {
+            if self.shown_dumped.is_some() && shown_at_pace().is_none() {
                 // (Dumping every picture: the kit makes the first of each game frame, as it does
                 // where the card has time for no more, whatever the dumping takes.)
                 least = if self.upscaled_of == frame.number { Duration::from_secs(3600) } else { Duration::ZERO };
@@ -5495,11 +5560,12 @@ impl Renderer {
                             let read = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                             barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, state, read);
                             let size = sc.extent.width as u64 * sc.extent.height as u64 * pixels.bytes();
-                            self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+                            let (to, offset) = self.dump_to(size)?;
                             let region = vk::BufferImageCopy::default()
+                                .buffer_offset(offset)
                                 .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                                 .image_extent(vk::Extent3D { width: sc.extent.width, height: sc.extent.height, depth: 1 });
-                            unsafe { d.cmd_copy_image_to_buffer(cmd, image, read.0, self.readback.buffer, &[region]) };
+                            unsafe { d.cmd_copy_image_to_buffer(cmd, image, read.0, to, &[region]) };
                             dumped = Some((sc.extent.width, sc.extent.height, pixels));
                             barrier(&d, cmd, image, vk::ImageAspectFlags::COLOR, read, present);
                         } else {
@@ -5510,13 +5576,14 @@ impl Renderer {
                         // The render target's own pixels (in HDR: the signal divided down).
                         let pixels = if self.color == Color::Eight { Pixels::Rgba8 } else { Pixels::Deep };
                         let size = src.extent.width as u64 * src.extent.height as u64 * pixels.bytes();
-                        self.gpu.ensure_host_buffer(&mut self.readback, size, vk::BufferUsageFlags::TRANSFER_DST)?;
+                        let (to, offset) = self.dump_to(size)?;
                         let region = vk::BufferImageCopy::default()
+                            .buffer_offset(offset)
                             .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                             .image_offset(vk::Offset3D { x: src.offset.x, y: src.offset.y, z: 0 })
                             .image_extent(vk::Extent3D { width: src.extent.width, height: src.extent.height, depth: 1 });
                         unsafe {
-                            d.cmd_copy_image_to_buffer(cmd, picture, to_src.0, self.readback.buffer, &[region]);
+                            d.cmd_copy_image_to_buffer(cmd, picture, to_src.0, to, &[region]);
                         }
                         dumped = Some((src.extent.width, src.extent.height, pixels));
                     }
@@ -5771,7 +5838,16 @@ impl Renderer {
                 let _ = read.reply.try_send(self.copy_back.read(end)[offset..].to_vec());
             }
         }
-        if let (Some((w, h, pixels)), Some(dump)) = (dumped, &self.settings.dump) {
+        if let (Some(picture), Some(count), Some(dump)) = (dumped, shown_at_pace(), &self.settings.dump) {
+            if self.pace_dumps.taken.len() < count {
+                self.pace_dumps.taken.push((frame.picture, picture, self.upscale.as_ref().is_none_or(|u| !u.goes_between()), entered));
+                if self.pace_dumps.taken.len() == count {
+                    let dir = dump.dir.clone();
+                    self.wait_idle()?;
+                    self.pace_dumps.write(&dir);
+                }
+            }
+        } else if let (Some((w, h, pixels)), Some(dump)) = (dumped, &self.settings.dump) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let name = match pass {
                 Pass::Game if self.shown_dumped.is_some() => {
@@ -8047,6 +8123,9 @@ impl Drop for Renderer {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
         self.gpu.destroy_host_buffer(&mut self.readback);
+        for buffer in &mut self.pace_dumps.buffers {
+            self.gpu.destroy_host_buffer(buffer);
+        }
         if let Some(buffer) = &mut self.motion_dump {
             self.gpu.destroy_host_buffer(buffer);
         }

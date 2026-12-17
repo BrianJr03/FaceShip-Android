@@ -113,6 +113,29 @@ forms, `addo` and the like, set XER's OV and SO from the operands as they were; 
 none, but they are no longer a stop). `eciwx` and `ecowx`, which need an external device the
 Wii does not have, stop the game with a message if they are ever reached; the game has neither.
 
+## The game's versions
+
+Four versions of the game can be built from: North America's (`SB4E01`), Europe's (`SB4P01`), Japan's (`SB4J01`) and Asia's
+(`SB4W01`, in traditional Chinese). Korea's (`SB4K01`) is recognised and refused in words: no copy of it was there to make a map from.
+Their levels, art and saves are the same but for texts and what has text in it (Europe's differs by 165 textures, Japan's by 114, Asia's
+by 103 and five zones' small changes); their programs are the same code compiled again, so everything in them stands elsewhere.
+
+- **Addresses.** `game/sb4.cfg`, the hooks and every fixed address in `game/app` are written once, as America's. `game/regions/<ID>.map`
+  says where each stretch of America's program is in the version's (`range <from> <to> <moved>`: four for Europe and Japan, 69 for Asia),
+  with the SHA-256 of the `main.dol` it is for. The recompiler names a function by its American address wherever it has one
+  (`fn_own_<address>` where it has none), so the hooks link in every version; data goes through `sb4_code::at(<American address>)`, a
+  `const fn` of the generated table, so it costs nothing at run time. `tools/region-map.py` made the maps, by matching the two programs'
+  functions and data, and `--check game/app/src` looks every address the hooks use up in both. `--peek f<frame>` prints what the
+  game's memory holds at those addresses, for a comparison between versions.
+- **The console.** `crates/settings/src/region.rs` has what else differs: the languages, the folder of each on the disc, the save's title
+  folder, and the number the console's language setting has to hold (Asia's discs are for Japan's consoles: 0, or the game finds no text).
+  `setting.txt` is made for the version's console (`EUR`/`PAL`, `JPN`, `USA`), and made again when another version is started.
+- **One build is of one version**, as the code is made from one disc. The game's program carries a mark of its version
+  (`crates/settings/src/built.rs`), and refuses game files of another. `sb4 build <folder> --game-only` makes the program for the
+  version in the folder, alone: the launcher, the HD pack and the kits serve all. Each version's program is kept in
+  `game/target/release/versions`, and is put back in a third of a second when the sources are the same (on a Ryzen 7 5800X3D the
+  first build of another version takes two minutes; newer sources take away the copies of the old).
+
 ## Threads and timing
 
 The Wii has one CPU core. Each guest OS thread runs on its own host thread, but a global CPU lock
@@ -3213,7 +3236,9 @@ as it does when pictures come several to a refresh; `SB4_DUMP_ONLY=100-106,900-9
 only those of the frames; with `SB4_DUMP_SHOWN=1` every picture shown from `--dump-from` to `--dump-to` is written in order as
 `shown-<n>-f<frame>.png`, after the upscaler, those between the game's frames too, which `tools/flicker.py` reads to count
 the pixels that flicker: with `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` there are three of each game frame, the
-first made by the kit and traced, whatever the card's load), `--replay <folder or .dff file>` (draws recorded frames instead of
+first made by the kit and traced, whatever the card's load; `SB4_DUMP_SHOWN=pace:<n>` keeps the first n pictures in memory
+with nothing waited for and writes them once all are there, with the time each was drawn, so that the game goes on at its real pace),
+`--replay <folder or .dff file>` (draws recorded frames instead of
 running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),

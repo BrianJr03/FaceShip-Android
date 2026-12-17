@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod bindings;
+pub mod built;
 mod play;
 mod region;
 

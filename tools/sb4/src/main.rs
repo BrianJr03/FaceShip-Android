@@ -55,7 +55,7 @@ USAGE:
                                                   Generate Rust for every function (default out: game/code)
   sb4 build [extracted-dir] [--model <name>] [--hd | --no-hd] [--dlss | --no-dlss]
             [--fsr | --no-fsr] [--xess | --no-xess] [--no-kits] [--sequential] [--dry-run]
-            [--no-desktop]
+            [--no-desktop] [--game-only]
                                                   Build everything, from the checkout: recompile the
                                                   game, make the HD texture pack, fetch the upscaler
                                                   kits, build the launcher and the game, each with its
@@ -77,7 +77,11 @@ USAGE:
                                                   leaves what is built or fetched in use. --no-kits
                                                   fetches no kit this time only; --sequential builds
                                                   one program at a time; --dry-run says what would be
-                                                  built and builds nothing
+                                                  built and builds nothing. --game-only builds the
+                                                  game's program alone, for game files of another
+                                                  version of the game than the one it was built for
+                                                  (the launcher, the HD pack and the kits serve all);
+                                                  one built before from the same sources is put back
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
             [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
@@ -121,7 +125,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-start", "yes"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "game-only", "no-shortcuts", "no-start", "yes"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -399,6 +403,7 @@ fn build_options(args: &Args) -> AnyResult<build::Options> {
     options.sequential = args.flags.contains_key("sequential");
     options.dry_run = args.flags.contains_key("dry-run");
     options.no_desktop = args.flags.contains_key("no-desktop");
+    options.game_only = args.flags.contains_key("game-only");
     Ok(options)
 }
 
@@ -705,6 +710,12 @@ fn region_map(path: &Path, config_path: &Path) -> AnyResult<sb4_recomp::RegionMa
     };
     println!("note: this main.dol is not the one {} was sold with (its SHA-256 is {sum}); it is taken for a changed one of that version", map.game);
     Ok(map)
+}
+
+/// The version of the game that the extracted folder `game` holds, for the checkout `root`.
+fn region_of(root: &Path, game: &Path) -> AnyResult<Region> {
+    let map = region_map(game, &root.join("game").join("sb4.cfg"))?;
+    Ok(Region::from_game_id(&map.game).ok_or_else(|| format!("{} is not a version of the game that is known", map.game))?)
 }
 
 fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path, region: sb4_recomp::RegionMap) -> AnyResult<()> {
