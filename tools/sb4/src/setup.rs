@@ -879,13 +879,21 @@ impl Install {
                     .args(["install", "--id", "Microsoft.VisualStudio.2022.BuildTools", "--exact", "--source", "winget"])
                     .args(["--accept-package-agreements", "--accept-source-agreements", "--override", BUILD_TOOLS_WORKLOAD])
                     .status();
-                match status {
-                    Ok(status) if status.success() => {}
-                    Ok(status) => println!("winget stopped ({status})."),
-                    Err(e) => println!("winget could not start ({e})."),
-                }
+                // (Where winget could not even start, nothing of Microsoft's is at work for it:
+                // no waiting for an installer then.)
+                let started = match status {
+                    Ok(status) if status.success() => true,
+                    Ok(status) => {
+                        println!("winget stopped ({status}).");
+                        true
+                    }
+                    Err(e) => {
+                        println!("winget could not start ({e}).");
+                        false
+                    }
+                };
                 let mut restart = false;
-                if !cpp_tools_once_installed() {
+                if !(if started { cpp_tools_once_installed() } else { msvc_found() }) {
                     restart = build_tools_by_installer(None)?;
                 }
                 if !cpp_tools_once_installed() {
@@ -901,6 +909,7 @@ impl Install {
                 let status = command(vs_installer_dir().join("setup.exe"))
                     .args(["modify", "--installPath", path, "--add", workload, "--includeRecommended", "--passive", "--norestart"])
                     .status();
+                let started = status.is_ok();
                 let how = match status {
                     Ok(status) => ended(status.code()),
                     Err(e) => {
@@ -917,7 +926,7 @@ impl Install {
                 // (Its installer hands the work to a process with the administrator's rights
                 // and may be back before that is done: asked at once, the tools were "not
                 // added" while they were still coming.)
-                if !cpp_tools_once_installed() {
+                if !(if started { cpp_tools_once_installed() } else { msvc_found() }) {
                     // It did not add them: Microsoft's installer of the Build Tools, which
                     // changes the Build Tools that are there, or puts them beside another
                     // Visual Studio.
@@ -1328,6 +1337,10 @@ fn cpp_tools_once_installed() -> bool {
     }
     if installer_at_work() {
         println!("Microsoft's installer is still at work: waiting for it to finish.");
+    } else {
+        // (The half minute that is given to an installer between its parts: said, so that
+        // nobody takes it for a standstill.)
+        println!("The C++ tools are not there yet: looking again for half a minute, in case Microsoft's installer is still starting.");
     }
     // Said again every minute, with what to do where it is only a window left open: nothing
     // else tells an installer at work from one that is waiting to be closed.
