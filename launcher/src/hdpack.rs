@@ -17,7 +17,7 @@ use crate::updates::git;
 use crate::updates::logic::duration_words;
 use crate::updates::update::{BuildCommand, cargo_env};
 use sb4_hd::choices::{Choices, HD_TIME_SHORT, Part};
-use sb4_hd::manage::{self, Inspection, Removed, Takes};
+use sb4_hd::manage::{self, Inspection, Lack, Removed, Takes};
 use sb4_look::settings::{PackPress, PackRow, PackTone};
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -62,6 +62,9 @@ pub enum BuildKind {
     /// One begun: go on where it stopped. (A finished pack of an older recipe is brought up to
     /// date the same way: by the builder's own choice of where.)
     Continue,
+    /// A finished pack that has no copies of this version's own textures: make those and keep
+    /// the rest, in the pack itself (a few minutes, not the whole pack again).
+    Add,
 }
 
 impl BuildKind {
@@ -81,6 +84,7 @@ impl BuildKind {
             BuildKind::Install => "Install",
             BuildKind::Rebuild => "Rebuild",
             BuildKind::Continue => "Continue",
+            BuildKind::Add => "Add Textures",
         }
     }
 }
@@ -102,6 +106,8 @@ pub enum Ask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Made { textures: Option<usize>, seconds: u64 },
+    /// The textures of one version were added to the pack: how many it lacked, and the version's game ID.
+    Added { textures: Option<usize>, game_id: String, seconds: u64 },
     Stopped,
     Failed(String),
     Removed(Removed),
@@ -354,7 +360,9 @@ impl Job {
 /// build ends everything it started.
 fn spawn(command: &BuildCommand) -> std::io::Result<std::process::Child> {
     let mut process = Command::new(&command.program);
-    process.args(&command.args).current_dir(&command.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (A pipe for its input, which the launcher holds: it is closed when the launcher ends, however
+    // abruptly, and the builder, which watches it, ends too; see `--watch-stdin`.)
+    process.args(&command.args).current_dir(&command.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (name, value) in &command.env {
         process.env(name, value);
     }
@@ -369,10 +377,14 @@ fn spawn(command: &BuildCommand) -> std::io::Result<std::process::Child> {
     {
         use std::os::unix::process::CommandExt;
         process.process_group(0);
-        // SAFETY: only `setpriority` runs between the fork and the exec, which is safe there.
+        // SAFETY: only `setpriority` and `prctl` run between the fork and the exec, which is safe there.
         unsafe {
             process.pre_exec(|| {
                 libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                // Ended with the launcher (its thread that runs the build, which lasts as long as
+                // the build does): Cargo does not outlive a launcher that was ended abruptly.
+                #[cfg(target_os = "linux")]
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 Ok(())
             });
         }
@@ -387,6 +399,8 @@ fn run_one(command: &BuildCommand, stop: &AtomicBool, tx: &Sender<Event>) -> End
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ended::Could(format!("The program {} was not found.", command.program.display())),
         Err(e) => return Ended::Could(format!("Could not start {}: {e}", command.program.display())),
     };
+    // The pipe on its input stays open as long as this runs: closed, the pack builder ends too.
+    let _leash = child.stdin.take();
     // On Windows the program and what it starts are one job, which ends with the handle.
     #[cfg(windows)]
     let mut job = crate::updates::update::Job::new();
@@ -482,7 +496,7 @@ pub fn build_commands(root: &Path, cargo: &Path, extracted: &Path, again: bool, 
     };
     let hd = root.join("hd");
     let mut args: Vec<OsString> = ["run", "--release", "--quiet", "--manifest-path"].map(OsString::from).to_vec();
-    args.extend([manifest.into_os_string(), "--".into(), "build".into(), extracted.as_os_str().to_os_string()]);
+    args.extend([manifest.into_os_string(), "--".into(), "build".into(), extracted.as_os_str().to_os_string(), "--watch-stdin".into()]);
     args.extend(["--pack".into(), hd.join("pack").into_os_string(), "--models".into(), hd.join("models").into_os_string()]);
     if again {
         args.push("--again".into());
@@ -498,6 +512,17 @@ pub fn build_commands(root: &Path, cargo: &Path, extracted: &Path, again: bool, 
 // What the launcher keeps
 // ---------------------------------------------------------------------------------------------
 
+/// What a look at the drive found.
+struct Look {
+    there: Inspection,
+    takes: Takes,
+    free_gb: Option<f64>,
+    lack: Option<Lack>,
+    adding: Option<Takes>,
+    lack_asked: Option<(String, Option<Lack>)>,
+    swap_waits: Option<String>,
+}
+
 /// The HD texture pack as the launcher looks after it.
 #[derive(Default)]
 pub struct Manager {
@@ -507,8 +532,20 @@ pub struct Manager {
     /// The free room on the drive, as last looked.
     free_gb: Option<f64>,
     looked: Option<Instant>,
-    looking: Option<Receiver<(Inspection, Takes, Option<f64>)>>,
+    looking: Option<Receiver<Look>>,
     look_again: bool,
+    /// What the finished pack lacks of the version of the game files chosen, when it does.
+    pub lack: Option<Lack>,
+    /// What adding it takes (the room, the models still to be fetched).
+    pub adding: Option<Takes>,
+    /// The lack was asked for these game files and this pack, and answered so (not asked again
+    /// until one of them changes: it reads every game file).
+    lack_asked: Option<(String, Option<Lack>)>,
+    /// A swap of the pack's folders that a power cut or a program ended left unfinished, put
+    /// right but for what is in the way (a program with the old pack's files open).
+    pub swap_waits: Option<String>,
+    /// For tests: what the pack lacks, in place of asking.
+    pub lack_override: Option<Option<Lack>>,
     pub job: Option<Job>,
     pub outcome: Option<Outcome>,
     pub ask: Option<Ask>,
@@ -568,14 +605,34 @@ impl Manager {
         self.look_again = true;
     }
 
+    #[cfg(test)]
+    pub fn kind_for_test(&self) -> BuildKind {
+        self.kind()
+    }
+
+    #[cfg(test)]
+    pub fn again_for_test(&self) -> bool {
+        self.again()
+    }
+
     fn kind(&self) -> BuildKind {
-        BuildKind::of(&self.there)
+        match BuildKind::of(&self.there) {
+            // A pack that lacks the textures of the version chosen is added to, not made again.
+            BuildKind::Rebuild if self.lacks() => BuildKind::Add,
+            kind => kind,
+        }
+    }
+
+    /// The finished pack is as the builder makes it now and lacks this version's own textures.
+    fn lacks(&self) -> bool {
+        self.lack.is_some() && self.there.finished.as_ref().is_some_and(|f| f.up_to_date())
     }
 
     /// The pack builder's way of going on: beside a finished pack that is as the builder makes
-    /// it now, which it does not touch until the new one is whole.
+    /// it now, which it does not touch until the new one is whole (a pack that lacks a version's
+    /// textures is added to in place instead).
     fn again(&self) -> bool {
-        self.there.finished.as_ref().is_some_and(|f| f.up_to_date())
+        self.there.finished.as_ref().is_some_and(|f| f.up_to_date()) && !self.lacks()
     }
 
     /// The rows' notes, bar and buttons. `blocked` is why nothing can be started now (an update
@@ -597,6 +654,12 @@ impl Manager {
                 if let (Some(p), None) = (partial, &self.job) {
                     notes.push((PackTone::Warn, partial_words(p, true)));
                 }
+                if let (Some(lack), true, true) = (&self.lack, self.lacks(), self.job.is_none() && partial.is_none()) {
+                    notes.push((PackTone::Warn, lack_words(lack)));
+                }
+                if let Some(waits) = &self.swap_waits {
+                    notes.push((PackTone::Warn, waits.clone()));
+                }
             }
             // (Under way, the bar says how far it is; "not finished, Continue" beside a Stop button
             // would say two things at once.)
@@ -609,7 +672,10 @@ impl Manager {
             && self.removing.is_none()
             && let Some(takes) = &self.takes
         {
-            notes.push((PackTone::Plain, takes_words(takes)));
+            match (&self.adding, &self.lack, self.kind()) {
+                (Some(adding), Some(lack), BuildKind::Add) => notes.push((PackTone::Plain, adding_words(adding, lack))),
+                _ => notes.push((PackTone::Plain, takes_words(takes))),
+            }
         }
         // A build under way.
         if let Some(job) = &self.job {
@@ -618,7 +684,15 @@ impl Manager {
             if job.stopping {
                 notes.push((PackTone::Plain, "Stopping...".to_string()));
             } else {
-                notes.push((PackTone::Plain, "The build goes on while you use the launcher. Stop ends it, and Continue goes on where it stopped; closing the launcher stops it too. The pack in use stays until the new one is whole.".to_string()));
+                notes.push((
+                    PackTone::Plain,
+                    if job.kind == BuildKind::Add {
+                        "The build goes on while you use the launcher. Stop ends it, and Add Textures goes on where it stopped; closing the launcher stops it too."
+                    } else {
+                        "The build goes on while you use the launcher. Stop ends it, and Continue goes on where it stopped; closing the launcher stops it too. The pack in use stays until the new one is whole."
+                    }
+                    .to_string(),
+                ));
             }
             if game_running {
                 notes.push((PackTone::Warn, "The game is running: it uses the same graphics card as the build, so both slow down. Stop the build, or close the game.".to_string()));
@@ -630,6 +704,7 @@ impl Manager {
                     BuildKind::Install => "Waiting for the game to end, then the installation starts: it uses the same graphics card.",
                     BuildKind::Rebuild => "Waiting for the game to end, then the rebuild starts: it uses the same graphics card.",
                     BuildKind::Continue => "Waiting for the game to end, then the build goes on: it uses the same graphics card.",
+                    BuildKind::Add => "Waiting for the game to end, then the textures are added: it uses the same graphics card.",
                 }
                 .to_string(),
             ));
@@ -644,6 +719,16 @@ impl Manager {
                 }
                 Some(Outcome::Made { textures: None, seconds }) => {
                     notes.push((PackTone::Good, format!("The HD texture pack is made: in {}.", duration_words(*seconds))));
+                }
+                Some(Outcome::Added { textures, game_id, seconds }) => {
+                    let name = version_name(game_id);
+                    notes.push((
+                        PackTone::Good,
+                        match textures {
+                            Some(n) => format!("{n} textures of the version for {name} were added to the HD texture pack, in {}.", duration_words(*seconds)),
+                            None => format!("The textures of the version for {name} were added to the HD texture pack, in {}.", duration_words(*seconds)),
+                        },
+                    ));
                 }
                 Some(Outcome::Stopped) => notes.push((PackTone::Plain, "The build was stopped. Continue goes on where it stopped.".to_string())),
                 Some(Outcome::Failed(why)) => notes.push((PackTone::Bad, why.clone())),
@@ -664,6 +749,11 @@ impl Manager {
                 }
                 None => {}
             }
+        }
+        // A game that is running has read the pack's list when it started: it shows what was made
+        // from its next start.
+        if self.job.is_none() && game_running && matches!(self.outcome, Some(Outcome::Made { .. } | Outcome::Added { .. })) {
+            notes.push((PackTone::Warn, "The game is running: it shows these textures only when it is started again.".to_string()));
         }
         if !root.can_build && self.there.finished.is_none() {
             notes.push((PackTone::Plain, "This copy has no source to make the pack with: `sb4 build --hd` in a copy with the source makes it.".to_string()));
@@ -703,13 +793,42 @@ fn partial_words(p: &manage::Partial, beside: bool) -> String {
     }
 }
 
+/// The name of a version of the game as a sentence has it: "Europe".
+fn version_name(game_id: &str) -> String {
+    sb4_settings::Region::from_game_id(game_id).map_or_else(|| game_id.to_string(), |region| region.name().to_string())
+}
+
+/// What a pack lacks of a version's own textures, in a few words.
+fn lack_words(lack: &Lack) -> String {
+    let name = version_name(&lack.game_id);
+    match lack.textures {
+        Some(n) => format!("The pack lacks {n} textures of the version for {name}: Add Textures makes them."),
+        None => format!("The pack was not made for the version for {name}: Add Textures makes the textures it has of its own."),
+    }
+}
+
+/// The room a build asks for, as a size is told: "4.3 GB" (said in French as "4,3 Go").
+fn room_words(takes: &Takes) -> String {
+    format!("{:.1} GB", takes.room_gb)
+}
+
+/// What adding the textures `lack` names takes.
+fn adding_words(takes: &Takes, lack: &Lack) -> String {
+    let time = left_words(manage::adding_seconds(lack.texels.unwrap_or(0)));
+    if takes.downloads.is_empty() {
+        format!("Adding them takes about {time}, and about {} of room on the drive. The models are on the drive already.", room_words(takes))
+    } else {
+        format!("Adding them takes about {time}, about {} of room on the drive, and it downloads {} models ({}).", room_words(takes), takes.downloads.len(), size_words(takes.download_bytes()))
+    }
+}
+
 fn takes_words(takes: &Takes) -> String {
     if takes.downloads.is_empty() {
-        format!("Making it takes {HD_TIME_SHORT}, and about {:.1} GB of room on the drive. The models are on the drive already.", takes.room_gb)
+        format!("Making it takes {HD_TIME_SHORT}, and about {} of room on the drive. The models are on the drive already.", room_words(takes))
     } else {
         format!(
-            "Making it takes {HD_TIME_SHORT}, about {:.1} GB of room on the drive, and it downloads {} models ({}).",
-            takes.room_gb,
+            "Making it takes {HD_TIME_SHORT}, about {} of room on the drive, and it downloads {} models ({}).",
+            room_words(takes),
             takes.downloads.len(),
             size_words(takes.download_bytes())
         )
@@ -791,6 +910,7 @@ impl State {
             "Not finished".to_string()
         } else {
             match &there.finished {
+                Some(f) if f.up_to_date() && self.hd.lacks() => "Add textures".to_string(),
                 Some(f) if f.up_to_date() => "Installed".to_string(),
                 Some(_) => "Older".to_string(),
                 None if root.can_build || !there.is_absent() => "Not installed".to_string(),
@@ -868,10 +988,14 @@ impl State {
     fn hd_take_looks(&mut self) {
         if let Some(rx) = &self.hd.looking {
             match rx.try_recv() {
-                Ok((there, takes, free)) => {
-                    self.hd.there = there;
-                    self.hd.takes = Some(takes);
-                    self.hd.free_gb = free;
+                Ok(look) => {
+                    self.hd.there = look.there;
+                    self.hd.takes = Some(look.takes);
+                    self.hd.free_gb = look.free_gb;
+                    self.hd.lack = look.lack;
+                    self.hd.adding = look.adding;
+                    self.hd.lack_asked = look.lack_asked;
+                    self.hd.swap_waits = look.swap_waits;
                     self.hd.looked = Some(Instant::now());
                     self.hd.looking = None;
                 }
@@ -884,12 +1008,18 @@ impl State {
             self.hd.look_again = false;
             let (tx, rx) = channel();
             self.hd.looking = Some(rx);
+            let version = self.hd_version();
+            let asked = self.hd.lack_asked.clone();
+            let over = self.hd.lack_override.clone();
             std::thread::spawn(move || {
-                // What an earlier removal could not delete goes now, if it can.
+                // What an earlier removal could not delete goes now, if it can; and a swap of the
+                // pack's folders that was cut off is finished, so that the pack there is shows as one.
                 manage::sweep(&root.dir);
+                let swap_waits = manage::finish_swap(&root.dir);
                 let there = manage::inspect(&root.dir);
                 let takes = manage::takes(&root.dir, &there);
-                let _ = tx.send((there, takes, free_space_gb(&root.dir)));
+                let (lack, adding, lack_asked) = look_for_lack(&root, &there, version, asked, over);
+                let _ = tx.send(Look { there, takes, free_gb: free_space_gb(&root.dir), lack, adding, lack_asked, swap_waits });
             });
         }
     }
@@ -917,13 +1047,18 @@ impl State {
         let seconds = job.started.elapsed().as_secs();
         let needed = self.hd.takes.as_ref().map_or(manage::PACK_ROOM_GB, |t| t.room_gb);
         let free = self.hd.root.as_ref().and_then(|r| free_space_gb(&r.dir));
+        let adding = job.kind == BuildKind::Add;
+        let added = self.hd.lack.clone().filter(|_| adding);
         self.hd.outcome = Some(match how {
-            Ended::Done => Outcome::Made { textures: None, seconds },
+            Ended::Done => match added {
+                Some(lack) => Outcome::Added { textures: lack.textures, game_id: lack.game_id, seconds },
+                None => Outcome::Made { textures: None, seconds },
+            },
             Ended::Stopped => Outcome::Stopped,
             Ended::Failed => Outcome::Failed(explain_failure(&job.tail, free, needed)),
             Ended::Could(why) => Outcome::Failed(why),
         });
-        if let (Some(Outcome::Made { .. }), Some(root)) = (&self.hd.outcome, &self.hd.root) {
+        if let (Some(Outcome::Made { .. } | Outcome::Added { .. }), Some(root)) = (&self.hd.outcome, &self.hd.root) {
             // What was made is what updates keep up to date from now on.
             let mut choices = Choices::read(&root.dir);
             choices.set(Part::Hd, true);
@@ -1015,7 +1150,10 @@ impl State {
         };
         // Look at the drive now, not as it was a while ago.
         let there = manage::inspect(&root.dir);
-        let takes = manage::takes(&root.dir, &there);
+        let takes = match (kind, &self.hd.lack) {
+            (BuildKind::Add, Some(lack)) => manage::takes_adding(&root.dir, lack.texels.unwrap_or(0)),
+            _ => manage::takes(&root.dir, &there),
+        };
         if let Some(free) = free_space_gb(&root.dir).filter(|free| *free < takes.room_gb) {
             let why = format!("There is not enough room on the drive: {free:.1} GB free, and making the pack needs about {:.1} GB. Free some space and try again.", takes.room_gb);
             return fail(self, &why);
@@ -1035,6 +1173,14 @@ impl State {
         self.hd.job = Some(Job { rx, stop, kind, started: Instant::now(), phase: Phase::Tool, making: None, counted: None, news: String::new(), tail: Vec::new(), stopping: false, log, pretend: false });
     }
 
+    /// The folder of the player's game files and the game ID in it, when it is a version of the
+    /// game that is known (the pack is made for the version of the files it is made from).
+    fn hd_version(&self) -> Option<(PathBuf, String)> {
+        let game = self.settings.game.extracted_dir.as_deref().and_then(crate::gamefiles::GameDir::locate)?;
+        let id = game.game_id().filter(|id| sb4_settings::Region::from_game_id(id).is_some())?;
+        Some((game.root()?.to_path_buf(), id))
+    }
+
     /// The player's own game files, which the pack is made from.
     fn hd_extracted(&self) -> Result<PathBuf, String> {
         use crate::gamefiles::{Check, GameDir, check_extracted_dir};
@@ -1043,6 +1189,10 @@ impl State {
             return Err("The pack is made from your own game files, so choose your extracted game folder on the Game Files screen first.".to_string());
         };
         match (check_extracted_dir(chosen), game.root()) {
+            // The files of another version of the game are good for the pack too: it is one pack
+            // for all of them (the only fault a folder of a known version can have is not being
+            // the version the check was written for).
+            (Check::Bad(_), Some(dir)) if self.hd_version().is_some() => Ok(dir.to_path_buf()),
             (Check::Bad(why) | Check::Warn(why), _) => Err(format!("The pack is made from your own game files. {why}")),
             (_, Some(dir)) => Ok(dir.to_path_buf()),
             (_, None) => Err("The pack is made from your own game files, and the chosen folder has no 'sys' folder. Extract the game again.".to_string()),
@@ -1070,9 +1220,21 @@ impl State {
                         let done = there.partial.as_ref().and_then(|p| p.progress).map(|p| format!(" {} of {} textures are made.", p.done, p.of)).unwrap_or_default();
                         lines.push(format!("It goes on where it stopped.{done}"));
                     }
+                    BuildKind::Add => {
+                        let name = self.hd.lack.as_ref().map(|lack| version_name(&lack.game_id)).unwrap_or_default();
+                        lines.push(format!("It makes copies, from your own game files, of the textures of the version for {name} that the pack has none of, and adds them to the pack."));
+                    }
                 }
-                if let Some(takes) = &takes {
-                    lines.push(takes_words(takes));
+                match (&self.hd.adding, &self.hd.lack, kind) {
+                    (Some(adding), Some(lack), BuildKind::Add) => lines.push(adding_words(adding, lack)),
+                    _ => {
+                        if let Some(takes) = &takes {
+                            lines.push(takes_words(takes));
+                        }
+                    }
+                }
+                if *kind == BuildKind::Add {
+                    lines.push("The textures that are in the pack stay as they are. A game that is running shows the new ones when it is started again.".to_string());
                 }
                 lines.push("You can use the launcher meanwhile.".to_string());
                 (
@@ -1080,6 +1242,7 @@ impl State {
                         BuildKind::Install => "Install the HD texture pack?",
                         BuildKind::Rebuild => "Make the HD texture pack again?",
                         BuildKind::Continue => "Finish the HD texture pack?",
+                        BuildKind::Add => "Add the textures of this version?",
                     },
                     [kind.button(), "Cancel"],
                 )
@@ -1173,6 +1336,43 @@ impl State {
     }
 }
 
+/// What the finished pack lacks of the version of the game files chosen (`version`: the folder and
+/// the game ID), and what adding it takes. Asked of the pack builder, which reads the game's files
+/// (a few seconds), so the answer is kept for as long as the files chosen and the pack stay as
+/// they are (`asked`). A pack that is not as the builder makes it now is made again whole, and
+/// says nothing of it.
+fn look_for_lack(
+    root: &Root,
+    there: &Inspection,
+    version: Option<(PathBuf, String)>,
+    asked: Option<(String, Option<Lack>)>,
+    over: Option<Option<Lack>>,
+) -> (Option<Lack>, Option<Takes>, Option<(String, Option<Lack>)>) {
+    let finished = there.finished.as_ref().filter(|f| f.up_to_date());
+    let (Some(finished), Some((extracted, game_id)), true) = (finished, version, root.can_build) else { return (None, None, None) };
+    let lack = match over {
+        Some(lack) => lack,
+        None => {
+            let pack = sb4_hd::pack_dir_in_checkout(&root.dir);
+            let made = std::fs::read_to_string(pack.join(sb4_hd::MANIFEST)).unwrap_or_default();
+            let sign = format!("{}|{game_id}|{made}|{}|{}", extracted.display(), finished.bytes, std::fs::metadata(pack.join(sb4_hd::manage::MADE_NOTE)).map_or(0, |m| m.len()));
+            match asked {
+                Some((then, lack)) if then == sign => return with_adding(root, lack.clone(), Some((then, lack))),
+                _ => {
+                    let lack = manage::lacking(&root.dir, &extracted, &game_id, finished);
+                    return with_adding(root, lack.clone(), Some((sign, lack)));
+                }
+            }
+        }
+    };
+    with_adding(root, lack, None)
+}
+
+fn with_adding(root: &Root, lack: Option<Lack>, asked: Option<(String, Option<Lack>)>) -> (Option<Lack>, Option<Takes>, Option<(String, Option<Lack>)>) {
+    let adding = lack.as_ref().map(|lack| manage::takes_adding(&root.dir, lack.texels.unwrap_or(0)));
+    (lack, adding, asked)
+}
+
 impl Job {
     /// Ends the build now (what it made is kept, and it goes on from there next time).
     pub fn stop_now(&mut self) {
@@ -1208,10 +1408,16 @@ pub const PRETENDS: &[&str] = &[
     "stopped",
     "made",
     "removed",
+    "lacking",
+    "lacking-unknown",
+    "adding",
+    "added",
+    "added-running",
     "asking-manage",
     "asking-install",
     "asking-rebuild",
     "asking-continue",
+    "asking-add",
     "asking-game",
     "asking-uninstall",
     "asking-models",
@@ -1219,21 +1425,26 @@ pub const PRETENDS: &[&str] = &[
 
 /// Shows the pack's rows in a state that is hard to reach (for pictures and the checks of how
 /// the words fit): none, installed, older, partial, replacing, tool, downloading, starting,
-/// making, stopping, waiting, failed, stopped, made, removed, and the questions asking-manage, asking-install,
-/// asking-rebuild, asking-continue, asking-game, asking-uninstall, asking-models.
+/// making, stopping, waiting, failed, stopped, made, removed, lacking (the pack lacks the textures of
+/// the version of the game files, with how many and without), adding, added, added-running (the game
+/// runs), and the questions asking-manage, asking-install, asking-rebuild, asking-continue, asking-add,
+/// asking-game, asking-uninstall, asking-models.
 pub fn pretend(manager: &mut Manager, name: &str) -> bool {
     use manage::{Finished, Partial, Progress};
-    let finished = |recipe| Finished { textures: 4380, bytes: 3_900_000_000, recipe: Some(recipe) };
+    let finished = |recipe| Finished { textures: 3399, bytes: 1_310_000_000, recipe: Some(recipe), versions: vec!["SB4E01".to_string()] };
+    let lack = Lack { game_id: "SB4P01".to_string(), textures: Some(165), texels: Some(4_631_040) };
     let partial = |progress| Partial { progress, bytes: 1_100_000_000, stale: false };
-    let begun = Some(Progress { done: 1207, of: 4380 });
+    let begun = Some(Progress { done: 1207, of: 3553 });
     let all: Vec<(&'static str, u64)> = manage::MODELS.to_vec();
     let mut there = Inspection { finished: None, partial: None, models_bytes: 276_000_000 };
-    let mut takes = Takes { room_gb: 4.0, downloads: Vec::new() };
+    let mut takes = Takes { room_gb: manage::PACK_ROOM_GB, downloads: Vec::new() };
+    let mut lacking = None;
+    let mut adding = None;
     let mut job = None;
     let mut waiting = None;
     let mut outcome = None;
     let mut ask = None;
-    let making = |done| Making { done, of: 4380, texels: (done as f64 * 0.01, 43.8), left: Some(2520) };
+    let making = |done| Making { done, of: 3553, texels: (done as f64 * 0.016, 58.6), left: Some(2520) };
     let running = |kind, phase, making: Option<Making>, news: &str, stopping| {
         let (_, rx) = channel();
         Job {
@@ -1254,7 +1465,7 @@ pub fn pretend(manager: &mut Manager, name: &str) -> bool {
     match name {
         "none" => {
             there.models_bytes = 0;
-            takes = Takes { room_gb: 4.3, downloads: all };
+            takes = Takes { room_gb: manage::PACK_ROOM_GB + 0.28 + manage::BUILDER_ROOM_GB, downloads: all };
         }
         "installed" => there.finished = Some(finished(manage::PACK_RECIPE)),
         "older" => there.finished = Some(finished(7)),
@@ -1281,7 +1492,7 @@ pub fn pretend(manager: &mut Manager, name: &str) -> bool {
             waiting = Some(BuildKind::Continue);
         }
         "failed" => {
-            outcome = Some(Outcome::Failed("There is not enough room on the drive: 1.5 GB free, and making the pack needs about 4.3 GB. Free some space and try again.".to_string()));
+            outcome = Some(Outcome::Failed("There is not enough room on the drive: 1.5 GB free, and making the pack needs about 5.1 GB. Free some space and try again.".to_string()));
         }
         "failed-other" => outcome = Some(Outcome::Failed(explain_failure(&["error: something nobody foresaw".to_string()], None, 4.0))),
         "stopped" => {
@@ -1290,9 +1501,9 @@ pub fn pretend(manager: &mut Manager, name: &str) -> bool {
         }
         "made" => {
             there.finished = Some(finished(manage::PACK_RECIPE));
-            outcome = Some(Outcome::Made { textures: Some(4380), seconds: 3012 });
+            outcome = Some(Outcome::Made { textures: Some(3399), seconds: 3012 });
         }
-        "removed" => outcome = Some(Outcome::Removed(Removed { bytes: 3_900_000_000, left_in_use: 2, ..Removed::default() })),
+        "removed" => outcome = Some(Outcome::Removed(Removed { bytes: 1_310_000_000, left_in_use: 2, ..Removed::default() })),
         "asking-manage" => {
             there.finished = Some(finished(manage::PACK_RECIPE));
             ask = Some(Ask::Manage);
@@ -1305,6 +1516,25 @@ pub fn pretend(manager: &mut Manager, name: &str) -> bool {
         "asking-continue" => {
             there.partial = Some(partial(begun));
             ask = Some(Ask::Build(BuildKind::Continue));
+        }
+        "lacking" | "lacking-unknown" | "adding" | "added" | "added-running" | "asking-add" => {
+            there.finished = Some(finished(manage::PACK_RECIPE));
+            let lack = if name == "lacking-unknown" { Lack { textures: None, texels: None, ..lack } } else { lack };
+            adding = Some(manage::takes_adding(Path::new("."), lack.texels.unwrap_or(0)));
+            match name {
+                "adding" => {
+                    let making = Making { done: 3540, of: 3682, texels: (1.4, 4.6), left: Some(190) };
+                    job = Some(running(BuildKind::Add, Phase::Making, Some(making), "", false));
+                }
+                "added" | "added-running" => outcome = Some(Outcome::Added { textures: lack.textures, game_id: lack.game_id.clone(), seconds: 281 }),
+                "asking-add" => ask = Some(Ask::Build(BuildKind::Add)),
+                _ => {}
+            }
+            lacking = Some(lack);
+            if name == "added" || name == "added-running" {
+                // (Made: nothing is lacking now.)
+                lacking = None;
+            }
         }
         "asking-game" => ask = Some(Ask::WaitForGame(BuildKind::Install)),
         "asking-uninstall" => {
@@ -1321,6 +1551,8 @@ pub fn pretend(manager: &mut Manager, name: &str) -> bool {
     manager.pretended = true;
     manager.there = there;
     manager.takes = Some(takes);
+    manager.lack = lacking;
+    manager.adding = adding;
     manager.job = job;
     manager.waiting = waiting;
     manager.outcome = outcome;
@@ -1416,8 +1648,31 @@ mod tests {
     }
 
     #[test]
+    fn a_build_is_started_with_a_pipe_for_its_input_and_asked_to_end_when_it_closes() {
+        let commands = build_commands(Path::new("C:/games/faceship"), Path::new("cargo"), Path::new("C:/games/extracted"), false, None);
+        assert!(commands[1].args.iter().any(|a| a == "--watch-stdin"), "the builder watches its input");
+        assert!(!commands[0].args.iter().any(|a| a == "--watch-stdin"), "(Cargo building the builder does not take it)");
+        // The program is given a pipe that the launcher holds (the system closes it when the launcher
+        // ends, however abruptly), not the null device, whose end is there at once.
+        let (program, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "exit 0"]) } else { ("sh", &["-c", "exit 0"]) };
+        let command = BuildCommand { program: program.into(), args: args.iter().map(OsString::from).collect(), dir: std::env::temp_dir(), env: Vec::new(), step: None };
+        let mut child = spawn(&command).unwrap();
+        assert!(child.stdin.is_some());
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn the_folders_a_texture_pack_has_for_the_versions_are_the_versions_game_ids() {
+        let ids: Vec<&str> = sb4_settings::Region::ALL.iter().map(|region| region.game_id()).collect();
+        assert_eq!(ids, sb4_hd::GAME_IDS);
+        assert_eq!(sb4_hd::FIRST_VERSION, sb4_settings::GAME_ID, "a pack that does not say was made from the version the first builds were of");
+        assert_eq!(version_name("SB4P01"), "Europe");
+        assert_eq!(version_name("SB4W01"), "Asia");
+    }
+
+    #[test]
     fn the_main_button_goes_by_what_is_there() {
-        let finished = |recipe| manage::Finished { textures: 10, bytes: 100, recipe };
+        let finished = |recipe| manage::Finished { textures: 10, bytes: 100, recipe, versions: Vec::new() };
         let partial = |stale| manage::Partial { progress: None, bytes: 5, stale };
         let at = |finished: Option<manage::Finished>, partial: Option<manage::Partial>| BuildKind::of(&Inspection { finished, partial, models_bytes: 0 });
         assert_eq!(at(None, None), BuildKind::Install);

@@ -506,8 +506,9 @@ const REBUILD_GB: f64 = 1.0;
 const FSR_GB: f64 = 0.1;
 const XESS_GB: f64 = 0.1;
 const DLSS_GB: f64 = 0.8;
-/// What the HD texture pack adds (the pack, its copy while it is replaced, and the models).
-const PACK_GB: f64 = sb4_hd::manage::PACK_ROOM_GB;
+/// What the HD texture pack adds: the pack, the models (276 MB) and, until it is built, the pack
+/// builder's own build folder (see `sb4_hd::manage::BUILDER_ROOM_GB`).
+const MODELS_GB: f64 = 0.28;
 
 /// What the drive must have free for this build: only what is not on it yet, so that a build that
 /// changes little is not refused for room that it does not use.
@@ -517,7 +518,8 @@ pub fn needed_gb(root: &Path, wanted: &Wanted) -> f64 {
         && root.join("game").join("target").join("release").join(format!("sb4-game{suffix}")).is_file();
     let kits = root.join("hd").join("kits");
     let missing = |wanted: bool, id: &str, gb: f64| if wanted && !kits.join(id).is_dir() { gb } else { 0.0 };
-    let pack = if wanted.hd && !root.join("hd").join("pack").is_dir() { PACK_GB } else { 0.0 };
+    let builder = if sb4_hd::manage::builder_in_checkout(root).is_file() { 0.0 } else { sb4_hd::manage::BUILDER_ROOM_GB };
+    let pack = if wanted.hd && !root.join("hd").join("pack").is_dir() { sb4_hd::manage::PACK_ROOM_GB + MODELS_GB + builder } else { 0.0 };
     (if built { REBUILD_GB } else { CLEAN_BUILD_GB })
         + missing(wanted.fsr, "fsr", FSR_GB)
         + missing(wanted.xess, "xess", XESS_GB)
@@ -1356,7 +1358,7 @@ mod tests {
         let root = dir("hd-off");
         let pack = sb4_hd::pack_dir_in_checkout(&root);
         std::fs::create_dir_all(&pack).unwrap();
-        let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures: 7 };
+        let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "m".into(), textures: 7, versions: Vec::new() };
         std::fs::write(pack.join(sb4_hd::MANIFEST), manifest.to_text()).unwrap();
         std::fs::write(pack.join("0000000000000001.dds"), b"dds").unwrap();
         let mut options = Options::default();
@@ -1636,7 +1638,7 @@ mod tests {
         let dlss = Wanted { dlss: true, ..Wanted::default() };
         let hd = Wanted { hd: true, ..Wanted::default() };
         assert!(needed_gb(&root, &dlss) > rebuild + 0.5);
-        assert!(needed_gb(&root, &hd) >= rebuild + 4.0);
+        assert!(needed_gb(&root, &hd) >= rebuild + 4.5, "the pack, the models and the builder's own build");
         std::fs::create_dir_all(root.join("hd").join("kits").join("dlss")).unwrap();
         std::fs::create_dir_all(root.join("hd").join("pack")).unwrap();
         assert_eq!(needed_gb(&root, &dlss), rebuild);

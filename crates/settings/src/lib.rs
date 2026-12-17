@@ -195,6 +195,12 @@ impl Settings {
         Self::texture_dump_dir_among(beside, usual, std::env::temp_dir().join(APP_DIR_NAME))
     }
 
+    /// The folder a version of the game dumps its textures into: [`Settings::texture_dump_dir`]
+    /// with the version's game ID in it, as Dolphin names a game's dump folder.
+    pub fn texture_dump_dir_for(settings_file: &Path, game_id: &str) -> PathBuf {
+        Self::texture_dump_dir(settings_file).join(game_id)
+    }
+
     /// The first of the folders given that is a whole path outside any git repository, with
     /// `texture-dump` in it; `last` whatever it is.
     fn texture_dump_dir_among(beside: Option<PathBuf>, usual: Option<PathBuf>, last: PathBuf) -> PathBuf {

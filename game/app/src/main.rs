@@ -924,7 +924,7 @@ fn load_texture_pack(graphics: &sb4_settings::GraphicsSettings) {
     };
     let read = move || {
         let pack = folder.map(|folder| {
-            let pack = sb4_hd::community::Pack::scan(&folder);
+            let pack = sb4_hd::community::Pack::scan_for(&folder, Some(sb4_code::GAME_ID));
             eprintln!("Texture pack: {} textures in {} (read while the game runs)", pack.len(), folder.display());
             sb4_render::texture_pack_counted(&folder, pack.len());
             pack
@@ -1042,7 +1042,7 @@ impl sb4_render::MenuHost for MenuHost {
         // Dumping started or stopped: at once. Started, every texture in use is decoded again
         // at the next frame, so the ones on screen are written too.
         if after.graphics.dump_textures != before.graphics.dump_textures {
-            let dump = after.graphics.dump_textures.then(|| match sb4_hd::dump::Dumper::start(&self.dump_folder) {
+            let dump = after.graphics.dump_textures.then(|| match sb4_hd::dump::Dumper::start_in_version_folder(&self.dump_folder) {
                 Ok(dump) => {
                     eprintln!("Dumping textures to {} ({} files there already)", self.dump_folder.display(), dump.known());
                     Some(dump)
@@ -1614,6 +1614,15 @@ fn main() -> ExitCode {
     match &hd_pack {
         Some((dir, keys)) => {
             eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display());
+            // One pack serves every version (a texture is found by what is in it), but the copies
+            // of a version's own textures are made from that version's files.
+            if let Some(manifest) = sb4_hd::read_manifest(dir).filter(|m| !m.is_made_for(region.game_id())) {
+                eprintln!(
+                    "HD texture pack: made for {} only: this version's own textures ({}: its own title pictures and signs, for one) keep the game's own until the launcher's HD texture pack row adds them (it makes them from these game files)",
+                    manifest.made_for().iter().map(|id| sb4_settings::Region::from_game_id(id).map_or(id.as_str(), |r| r.name())).collect::<Vec<_>>().join(", "),
+                    region.name()
+                );
+            }
             // The copies for painted mip levels (unless SB4_PAINTED_HD=0): said once when the
             // game and the pack are not of one mind about them.
             match (sb4_hd::painted_switch(), sb4_hd::has_painted_copies(dir)) {
@@ -1647,7 +1656,7 @@ fn main() -> ExitCode {
                 None
             }
             Some(folder) => {
-                let pack = sb4_hd::community::Pack::scan(folder);
+                let pack = sb4_hd::community::Pack::scan_for(folder, Some(region.game_id()));
                 let twice = if pack.duplicates > 0 { format!(" ({} more files have a name another file has, and are left out)", pack.duplicates) } else { String::new() };
                 eprintln!("Texture pack: {} textures in {}{twice}", pack.len(), folder.display());
                 texture_pack_files = Some(pack.len());
@@ -1660,8 +1669,8 @@ fn main() -> ExitCode {
     let texture_dump = if options.headless || !settings.graphics.dump_textures {
         None
     } else {
-        let folder = sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path));
-        match sb4_hd::dump::Dumper::start(&folder) {
+        let folder = sb4_settings::Settings::texture_dump_dir_for(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path), region.game_id());
+        match sb4_hd::dump::Dumper::start_in_version_folder(&folder) {
             Ok(dump) => {
                 eprintln!("Dumping textures to {} ({} files there already)", folder.display(), dump.known());
                 Some(dump)
@@ -1762,7 +1771,7 @@ fn main() -> ExitCode {
             menu_host: Some(sb4_render::MenuHostRef(Arc::new(MenuHost {
                 sound,
                 from_launcher: options.from_launcher,
-                dump_folder: sb4_settings::Settings::texture_dump_dir(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path)),
+                dump_folder: sb4_settings::Settings::texture_dump_dir_for(&options.settings.clone().unwrap_or_else(sb4_settings::Settings::default_path), region.game_id()),
                 hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
             }))),
             hdr_calibration: options.hdr_calibration,

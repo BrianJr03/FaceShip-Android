@@ -42,6 +42,11 @@ USAGE:
                          in use until the new one is whole (one begun that way is gone on with)
                          --limit and --only (file or texture names containing any of the texts)
                          build part of the pack, for trying things out
+                         The pack is one for every version of the game: a build from another
+                         version's files adds that version's own textures to what is there, and
+                         the manifest says which versions it was made for
+                         --watch-stdin ends the build when its standard input is closed (the
+                         launcher that started it has ended)
   sb4-hd-pack audit <game-folder> [--pack <dir>] [--worst <n>] [--min-detail <0-255>] [--sheets <out-folder>] [--by-excess] [--spread] [--only <text,...>]
                          Compare each HD copy, at the original's size, with the original, and list
                          the textures whose fine detail (grain, dither) it kept least, or with
@@ -59,6 +64,11 @@ USAGE:
                          (`_arb`, `_mip<n>`); index.tsv lists each file with where it is stored.
                          A folder that already holds an export is filled in: files there are
                          left as they are, and index.tsv keeps their lines and gains the new
+  sb4-hd-pack missing <game-folder> [--pack <dir>]
+                         Say how many of the textures in the game's files the pack has no copy for
+                         and would make (and how many texels they hold): `missing <n> of <m>
+                         textures, <t> M texels, <game id>`. The launcher asks it of a pack made
+                         from another version's files, to tell what making this version's own adds
   sb4-hd-pack models     List the models the pack can be built with
   sb4-hd-pack kits [--dir <dir>] [--all | <kit>...] [--list]
                          Fetch the upscaler kits the game has bindings for (default folder:
@@ -160,6 +170,7 @@ fn run(args: &[String]) -> Result<(), String> {
             eprintln!("{} distinct textures, {:.1} M texels", found.len(), texels as f64 / 1e6);
             Ok(())
         }
+        Some("missing") => missing(args),
         Some("stock") => {
             let root = scan::game_root(Path::new(arg(1)?)).ok_or("no game files (sys/main.dol and files/) there")?;
             let pack = args.get(2).map(String::as_str).unwrap_or("hd/pack");
@@ -528,12 +539,14 @@ fn build(args: &[String]) -> Result<(), String> {
     let mut only: Vec<String> = Vec::new();
     let mut full_precision = false;
     let mut again = false;
+    let mut watch_stdin = false;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             "--full-precision" => full_precision = true,
             "--again" => again = true,
+            "--watch-stdin" => watch_stdin = true,
             "--pack" => pack_dir = value()?,
             "--models" => models_dir = value()?,
             "--model" => model_id = value()?,
@@ -548,6 +561,10 @@ fn build(args: &[String]) -> Result<(), String> {
     }
     let game = game.ok_or_else(|| USAGE.to_string())?;
     let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
+    if watch_stdin {
+        sb4_hd::manage::exit_when_stdin_closes("the program that started the build has ended");
+    }
+    let game_id = scan::game_id(&root);
     let find = |id: &str| models::find(id).ok_or_else(|| format!("unknown model {id}; `sb4-hd-pack models` lists them"));
     let set = models::Set { surface: find(&model_id)?, drawn: find(&drawn_id)?, alpha: find(&alpha_id)?, agreeing: find(&agreeing_id)? };
     let pack_dir = Path::new(&pack_dir);
@@ -560,8 +577,10 @@ fn build(args: &[String]) -> Result<(), String> {
         return Err(waiting);
     }
     let mut found = scan::scan(&root);
+    let all = found.len();
     keep_only(&mut found, &only);
     found.truncate(limit);
+    let version = pack::For { game_id: game_id.as_deref(), whole: found.len() == all };
     // Up to date: finished for these models with every texture there, each made the way the
     // review's list says.
     if let Some(m) = sb4_hd::read_manifest(pack_dir).filter(|_| !again) {
@@ -572,6 +591,8 @@ fn build(args: &[String]) -> Result<(), String> {
             // and nothing made another way than the review's list asks now
             && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
+            // (A pack that has every texture of these files is made for their version, whoever made it.)
+            pack::record_version(pack_dir, version)?;
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
             let _ = std::fs::remove_file(sb4_hd::manage::progress_file(pack_dir));
             return Ok(());
@@ -604,7 +625,7 @@ fn build(args: &[String]) -> Result<(), String> {
     if work != pack_dir {
         eprintln!("[hd-pack] building the new pack in {}; {} stays in use until it is finished", work.display(), pack_dir.display());
     }
-    let summary = pack::build(&found, &up, &work, &set)?;
+    let summary = pack::build(&found, &up, &work, &set, version)?;
     eprintln!(
         "[hd-pack] done in {:.0} s: {} textures made again because the review's list changed for them; \
          {} copies made ({} of them gentle, {} smooth; {} made again to be like the rest of their group), \
@@ -635,4 +656,26 @@ fn build(args: &[String]) -> Result<(), String> {
 /// are of one colour).
 fn needs_file(f: &scan::Found) -> bool {
     pack::worth_upscaling(&f.texture, &upscale::decode_level(&f.texture, 0))
+}
+
+/// `missing`: how many textures of the game's files the pack in `--pack` (default `hd/pack`) has
+/// no copy for and no note that it is left as it is, not counting those of one colour, which are
+/// left as they are. These are what a build from these files makes.
+fn missing(args: &[String]) -> Result<(), String> {
+    let mut game = None;
+    let mut pack_dir = "hd/pack".to_string();
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--pack" => pack_dir = it.next().cloned().ok_or("--pack needs a value")?,
+            other if !other.starts_with("--") && game.is_none() => game = Some(other.to_string()),
+            other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
+        }
+    }
+    let game = game.ok_or_else(|| USAGE.to_string())?;
+    let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
+    let found = scan::scan(&root);
+    let (count, texels) = pack::lacking(&found, Path::new(&pack_dir), &|f| needs_file(f));
+    println!("missing {count} of {} textures, {:.2} M texels, {}", found.len(), texels as f64 / 1e6, scan::game_id(&root).unwrap_or_else(|| "unknown".to_string()));
+    Ok(())
 }
