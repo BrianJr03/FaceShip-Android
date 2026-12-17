@@ -2709,9 +2709,36 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   "Installed - North America") and the game ran its 35 s at the title at 60 fps, on copies of
   the settings and a save. While it installed, the programs seen running were winget.exe,
   vs_setup_bootstrapper.exe, vs_buildtools.exe and setup.exe (twice), which are among those
-  setup waits for. What this did not meet: a Visual Studio without its C++ tools (the case of
-  the report: winget waited here, so the tools were there when setup looked), a PC without
-  winget, and Microsoft's own installer as the way out.
+  setup waits for. Then the rest, the same evening, with the Visual Studio Installer's own
+  `modify --remove` and `uninstall` to put the PC in each state (that PC has UAC switched off,
+  EnableLUA 0, and everything runs with the administrator's rights, so no prompt is ever shown
+  and Microsoft's installer never has to hand its work to an elevated copy of itself).
+  For real: (1) Build Tools without the C++ part, the report's state: the released 1.0.0 setup
+  (checksum as on the release) did not fail there, `setup.exe modify --add` stayed 70 s until
+  it was done and setup said "added"; this branch's setup likewise, 75 s. So the report's
+  message does not come about on such a PC. (2) Microsoft's installer from aka.ms (4 472 384
+  bytes) passed the signature check as setup makes it ("Valid", CN=Microsoft Corporation,
+  O=Microsoft Corporation ...) and took `modify --installPath ... --add
+  Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart --wait`,
+  staying until done (77 s), the tools there after. (3) No Visual Studio product at all and
+  winget taken off the path: "winget could not start (program not found)", the download, the
+  check, "Starting Microsoft's installer", 81 s, "Microsoft C++ build tools: installed.", and
+  the build. Against stand-ins for Microsoft's programs (`vswhere.exe`, the Installer's
+  `setup.exe`, `winget.exe`, and a PowerShell that confirms no signature, so that the real
+  installer could never be run by a trial; the step that installs alone, stopped where setup
+  goes on to its source): an installer that hands its work on and is back at once with 0,
+  done 75 s later: 1.0.0 says the report's words the same second ("the C++ tools were not
+  added to Visual Studio. Install Visual Studio Build Tools ... visual-cpp-build-tools"), this
+  setup says it waits, says so again after a minute, and says "added" 3 s after the installer
+  is done; the same through winget with no Visual Studio ("the C++ build tools were not
+  installed" from 1.0.0, "installed" from this one); 1001 gives "the Visual Studio Installer is
+  open, or another install is running", 1602 "was cancelled", neither with a second installer;
+  3010 the note about a restart and "added"; an installer that fails, or works and installs
+  nothing, or a winget that fails: Microsoft's installer is fetched, and not run where its
+  signature is not confirmed, its folder removed; and the setup program named setup.exe does
+  not wait for itself. Seen in those runs and mended: half a minute of silence before the way
+  out where nothing had been started. Not tried anywhere: a PC with UAC on, where the real
+  Visual Studio Installer would show whether it does hand its work on as the stand-in does.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
