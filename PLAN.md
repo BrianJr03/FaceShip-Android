@@ -1953,6 +1953,13 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
 - *The game's own shadows are left out where the light is traced*: its shadow volumes (drawn
   into the framebuffer's alpha) and the darkening by them, which fell straight down, over the
   traced shadows, which fall from the light.
+  Haunty Halls' hidden path is not one of them: a darkening by a copy of the volumes' alpha that
+  comes before the draw cutting the picture to those volumes belongs to the path (`game_shadows`).
+- *Far surfaces fade to the game's own light*: the pictures of the traced light hold half floats, so
+  distances are clamped to 65000 (the world maps' sea lies further, and its shadows need a match).
+  The light traced on sheets of far clouds (Cloudy Court, some 200000 off) is noise, as grain on
+  them, so from 100000 on it fades to the light as in the open (whole at 160000). The sea in the
+  world maps' overview, further still, has no traced shadows because of it; the zoomed view has.
 - *What is seen through and the game's glows are in the scene too*: grass cards, leaves, smoke,
   particles and water let the light through as much as what is behind them shows through them
   (what their alpha leaves, and their colour in the rest, as the console blends them: a dark

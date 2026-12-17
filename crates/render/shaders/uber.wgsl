@@ -2097,6 +2097,13 @@ fn to_signal(light: vec3<f32>) -> vec3<f32> {
 // its distance came out as infinite, which matched no surface's, and it was lit as in the open,
 // with no shadow on it.)
 const TRACED_FARTHEST: f32 = 65000.0;
+// What is further than this is lit less and less by the light traced, and as in the open from 1.6
+// times this: the light traced on the far clouds of Cloudy Court (sheets of them one behind another,
+// some 200000 off) is noise however it is filtered, and showed as grain on them. (What matched at
+// the clamp above was lit as in the open before it, as its distance came out infinite.) The sea under
+// the world maps, which the clamp is for, keeps its shadows in the zoomed view (where it is nearer
+// than this); in the overview, which is further than the clouds, it has none.
+const TRACED_FADE: f32 = 100000.0;
 
 // How much a surface the game does not light gives light of its own, by its colour (the display's
 // signal), 0-1: lava and embers, red to orange to yellow with next to no blue, which nothing that
@@ -2143,6 +2150,8 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         at = clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
         far = in.before.z;
     }
+    // (How far it is, whatever the pictures say: see `TRACED_FADE`.)
+    let afar = smoothstep(TRACED_FADE, TRACED_FADE * 1.6, far);
     far = min(far, TRACED_FARTHEST);
     let place = at;
     var light = textureLoad(traced_diffuse, at, 0);
@@ -2191,6 +2200,8 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
             }
         }
     }
+    diffuse = mix(diffuse, vec3<f32>(1.0), afar);
+    specular *= 1.0 - afar;
     let lit = to_linear(vec3<f32>(a.rgb) / 255.0);
     if (!lit0 && !lit1 && (pc.native_lod & 0x100000u) == 0u) {
         // (What glows is not shaded: lava under a bridge went dark.)
