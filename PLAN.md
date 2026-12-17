@@ -2684,7 +2684,20 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   kernel, in a bare Ubuntu 24.04 with no compiler (sb4.sh from nothing, then `sb4 toolchain`,
   the launcher, the setup program with its window, SDL 3, and the tests), started by hand or by
   pushing a branch named trial/<anything>. `sb4 toolchain` is the build's first step on Linux
-  alone, added for that trial. Microsoft's installs were not run (this PC has the tools).
+  alone, added for that trial. Its first run, 17 December (Linux 7.0, glibc 2.39, no `cc`, `gcc`,
+  `ld`, `ar`, `pkg-config`, `cargo` or `/usr/include/stdio.h`): sb4.sh installed Rust 1.100.1
+  through rustup, fetched Zig and built sb4 (1 min 19 s); `sb4 toolchain` from nothing fetched
+  Zig again by itself, unpacked its 18104 files in 3 s, and its test program compiled, linked
+  and ran in 4 s; the launcher (3 min 21 s) and the setup program with its window (1 min 30 s)
+  were compiled and linked through `sb4 zig-wrap`, and `ldd` names nothing but libm,
+  libpthread, libc, libdl and the loader; `sb4 sdl` put Debian's libSDL3.so.0 (3.2.10) in
+  `sdl/`; and 1114 of the workspace's 1115 tests passed, the one failure being
+  sb4-perf's the_sampler_sees_a_busy_thread_and_the_memory, which asks a test program for more
+  memory of its own than one holds on Linux (it passed under WSL; pull request 8 is about it),
+  so that run ends red. What took long was ziglang.org: 54 MB in 4 min 15 s with curl and in
+  8 min 51 s with sb4's own download, from GitHub and at about the first rate from this PC too.
+  Not tried anywhere: the game's own build with the toolchain, and a Steam Deck. Microsoft's
+  installs were not run (this PC has the tools).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
