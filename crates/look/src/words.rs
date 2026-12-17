@@ -1847,7 +1847,8 @@ fn tables() -> &'static Tables {
 /// The table's column for `language`; none for English, which the table is written in.
 fn column(language: Language) -> Option<usize> {
     match language {
-        Language::English => None,
+        // (The game is in German and Italian on Europe's disc; the port's own words are not.)
+        Language::English | Language::German | Language::Italian => None,
         Language::French => Some(0),
         Language::Spanish => Some(1),
     }

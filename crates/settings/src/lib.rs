@@ -14,12 +14,14 @@
 
 mod bindings;
 mod play;
+mod region;
 
 pub use bindings::{
     Action, AxisDirection, Bindings, GamepadBind, Hand, InputBind, Key, MouseButton, PadAxis, PadButton,
     PadKind, ParseBindError, Slot, VrInput, VrPad, Way, swap_face_buttons,
 };
 
+pub use region::{DiscLanguage, Region, unknown_version};
 pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name};
 
 use serde::{Deserialize, Serialize};

@@ -4,7 +4,9 @@
 pub mod analysis;
 pub mod codegen;
 pub mod config;
+pub mod region;
 
 pub use analysis::{Analysis, Block, Code, EntryKind, Function, JumpTable};
 pub use codegen::{GenStats, Options, generate};
 pub use config::Config;
+pub use region::RegionMap;

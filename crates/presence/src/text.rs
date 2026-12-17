@@ -5,6 +5,32 @@ pub enum Lang {
     English,
     French,
     Spanish,
+    German,
+    Italian,
+    Japanese,
+    Chinese,
+}
+
+impl Lang {
+    /// The language of a folder of the disc's `LocalizeData` (`UsFrench`, `EuFrench`, `JpJapanese`).
+    pub fn of_folder(folder: &str) -> Lang {
+        use Lang::*;
+        let all = [("French", French), ("Spanish", Spanish), ("German", German), ("Italian", Italian), ("Japanese", Japanese), ("Chinese", Chinese)];
+        all.into_iter().find(|(name, _)| folder.ends_with(name)).map_or(English, |(_, lang)| lang)
+    }
+
+    /// What stands for the title screen and the file select.
+    pub fn in_the_menus(self) -> &'static str {
+        match self {
+            Lang::English => "In the menus",
+            Lang::French => "Dans les menus",
+            Lang::Spanish => "En los menús",
+            Lang::German => "In den Menüs",
+            Lang::Italian => "Nei menu",
+            Lang::Japanese => "メニュー画面",
+            Lang::Chinese => "選單畫面",
+        }
+    }
 }
 
 /// "242 stars, 4 lives": with one star or one life, the singular. (French counts zero as singular too.)
@@ -14,6 +40,10 @@ pub fn counts(lang: Lang, stars: u32, lives: u32) -> String {
         Lang::English => (["stars", "star"], ["lives", "life"]),
         Lang::French => (["étoiles", "étoile"], ["vies", "vie"]),
         Lang::Spanish => (["estrellas", "estrella"], ["vidas", "vida"]),
+        Lang::German => (["Sterne", "Stern"], ["Leben", "Leben"]),
+        Lang::Italian => (["stelle", "stella"], ["vite", "vita"]),
+        Lang::Japanese => return format!("スター {stars}、残り人数 {lives}"),
+        Lang::Chinese => return format!("星星 {stars}，生命 {lives}"),
     };
     format!("{stars} {}, {lives} {}", star[one(stars) as usize], life[one(lives) as usize])
 }
@@ -32,5 +62,15 @@ mod tests {
         assert_eq!(counts(Lang::French, 0, 2), "0 étoile, 2 vies");
         assert_eq!(counts(Lang::Spanish, 242, 4), "242 estrellas, 4 vidas");
         assert_eq!(counts(Lang::Spanish, 1, 1), "1 estrella, 1 vida");
+        assert_eq!(counts(Lang::German, 1, 1), "1 Stern, 1 Leben");
+        assert_eq!(counts(Lang::Italian, 242, 1), "242 stelle, 1 vita");
+        assert_eq!(counts(Lang::Japanese, 1, 4), "スター 1、残り人数 4");
+    }
+
+    #[test]
+    fn a_folder_says_its_language() {
+        let folders = ["UsEnglish", "EuFrench", "UsSpanish", "EuGerman", "EuItalian", "JpJapanese", "AsTradChinese"];
+        use Lang::*;
+        assert_eq!(folders.map(Lang::of_folder), [English, French, Spanish, German, Italian, Japanese, Chinese]);
     }
 }

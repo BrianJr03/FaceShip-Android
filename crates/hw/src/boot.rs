@@ -74,7 +74,7 @@ pub fn setup(mem: Mem, image: &BootImage) -> u32 {
     w(0x8000_0038, fst_addr);
     w(0x8000_003C, image.fst_bin.len() as u32);
     w(0x8000_0060, 0x38A0_0040);
-    w(0x8000_00CC, 0); // video standard: NTSC
+    w(0x8000_00CC, (image.boot_bin[3] == b'P') as u32); // video standard: 0 NTSC, 1 PAL (Europe)
     w(0x8000_00EC, MEM1_END);
     w(0x8000_00F0, 0x0180_0000); // simulated memory size
     w(0x8000_00F4, bi2_addr);

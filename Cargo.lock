@@ -3082,6 +3082,7 @@ dependencies = [
  "sb4-kits",
  "sb4-ppc",
  "sb4-recomp",
+ "sb4-settings",
  "sha2",
  "windows-sys 0.59.0",
  "winit",

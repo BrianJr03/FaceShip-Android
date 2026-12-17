@@ -12,6 +12,7 @@ use sb4_disc::{
 };
 use sb4_dol::Dol;
 use sb4_ppc::{Ins, Op};
+use sb4_settings::Region;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,6 @@ mod toolchain;
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
 /// The one game these tools build for: its six-character disc ID.
-const GAME_ID: &str = "SB4E01";
 
 const USAGE: &str = "\
 sb4 — recompilation tools
@@ -278,7 +278,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             let out = args.flags.get("out").map(String::as_str).unwrap_or("game/code");
             let parts = args.flags.get("parts").map(|s| s.parse::<usize>()).transpose()?.unwrap_or(96);
             let config = args.flags.get("config").map(String::as_str).unwrap_or("game/sb4.cfg");
-            recompile(&dol, Path::new(out), parts, Path::new(config))
+            let region = region_map(Path::new(pos(0, "main.dol path")?), Path::new(config))?;
+            recompile(&dol, Path::new(out), parts, Path::new(config), region)
         }
         "functions" if args.flags.contains_key("from") => {
             let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
@@ -343,12 +344,19 @@ fn is_checkout(dir: &Path) -> bool {
     dir.join("game").join("Cargo.toml").is_file() && dir.join("tools").join("hd-pack").join("Cargo.toml").is_file()
 }
 
-/// Fails with a plain sentence when `found`, a game ID, is not the game these tools build for.
+/// Fails with a plain sentence when `found`, a game ID, is not a version of the game these tools
+/// build from.
 fn require_game(found: &str, what: &str) -> AnyResult<()> {
-    if found == GAME_ID {
+    if Region::from_game_id(found).is_some() {
         return Ok(());
     }
-    Err(format!("{what} is the game {found}, but Faceship is made for {GAME_ID} only; use a copy of {GAME_ID}").into())
+    let known: Vec<String> = Region::ALL.iter().map(|region| format!("{} ({})", region.game_id(), region.name())).collect();
+    let known = known.join(", ");
+    Err(match sb4_settings::unknown_version(found) {
+        Some(sold) => format!("{what} is {found}, the version of the game of {sold}, which Faceship cannot be built from yet; use a copy of {known}"),
+        None => format!("{what} is the game {found}, not Super Mario Galaxy 2; use a copy of {known}"),
+    }
+    .into())
 }
 
 /// Checks the game's ID in `sys/boot.bin` of an extracted folder (or beside a `main.dol` given
@@ -673,11 +681,39 @@ fn functions(dol: &Dol, list_indirect: bool) -> AnyResult<()> {
     Ok(())
 }
 
-fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path) -> AnyResult<()> {
+/// Where the things that `config_path` speaks of are in the executable that `path` names: the map
+/// in `regions`, beside the configuration, of its very file, else of its game ID (an executable
+/// that was changed).
+fn region_map(path: &Path, config_path: &Path) -> AnyResult<sb4_recomp::RegionMap> {
+    use sha2::{Digest, Sha256};
+    let file = dol_file(path)?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let sum = hex(&Sha256::digest(&bytes));
+    let dir = config_path.with_file_name("regions");
+    let mut maps = Vec::new();
+    for region in Region::ALL {
+        let path = dir.join(format!("{}.map", region.game_id()));
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        maps.push(sb4_recomp::RegionMap::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?);
+    }
+    if let Some(map) = maps.iter().find(|map| map.sha256 == sum) {
+        return Ok(map.clone());
+    }
+    let id = std::fs::read(file.with_file_name("boot.bin")).ok().and_then(|boot| Some(String::from_utf8_lossy(boot.get(..6)?).into_owned()));
+    let Some(map) = id.and_then(|id| maps.into_iter().find(|map| map.game == id)) else {
+        return Err(format!("{} is not the program of a version of the game that is known (its SHA-256 is {sum}), and there is no boot.bin beside it to say which it is", file.display()).into());
+    };
+    println!("note: this main.dol is not the one {} was sold with (its SHA-256 is {sum}); it is taken for a changed one of that version", map.game);
+    Ok(map)
+}
+
+fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path, region: sb4_recomp::RegionMap) -> AnyResult<()> {
     let started = std::time::Instant::now();
+    println!("Version:        {}", region.game);
     let config = if config_path.is_file() {
         let text = std::fs::read_to_string(config_path)?;
-        sb4_recomp::Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?
+        let config = sb4_recomp::Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+        config.moved(&region).map_err(|e| format!("{}: {e}", config_path.display()))?
     } else {
         println!("note: no config at {}; generating a plain translation", config_path.display());
         sb4_recomp::Config::default()
@@ -689,7 +725,7 @@ fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path) -> AnyResu
             return Err(format!("{}: {addr:#010x} is not a function entry", config_path.display()).into());
         }
     }
-    let options = sb4_recomp::Options { parts, config, ..Default::default() };
+    let options = sb4_recomp::Options { parts, config, region, ..Default::default() };
     let stats = sb4_recomp::generate(&analysis, dol.entry, out, &options)?;
     println!("Functions:      {}", stats.functions);
     println!("Instructions:   {}", stats.instructions);
@@ -745,8 +781,10 @@ mod tests {
         std::fs::write(dir.join("sys").join("boot.bin"), b"SB4E01 more").unwrap();
         assert!(check_game_folder(&dir).is_ok());
         std::fs::write(dir.join("sys").join("boot.bin"), b"SB4P01 more").unwrap();
+        assert!(check_game_folder(&dir).is_ok(), "Europe's");
+        std::fs::write(dir.join("sys").join("boot.bin"), b"SB4K01 more").unwrap();
         let said = check_game_folder(&dir).unwrap_err().to_string();
-        assert!(said.contains("SB4P01") && said.contains("SB4E01"), "{said}");
+        assert!(said.contains("SB4K01") && said.contains("Korea") && said.contains("SB4E01") && said.contains("SB4P01"), "{said}");
         assert!(check_game_folder(&dir.join("sys").join("main.dol")).is_err(), "a main.dol given by itself");
         std::fs::create_dir_all(dir.join("files")).unwrap();
         assert!(check_game_folder(&dir.join("files")).is_err(), "the files folder");

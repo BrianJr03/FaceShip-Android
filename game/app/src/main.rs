@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 /// Guest calls nest as host calls, so the guest's first thread gets a deep host stack.
 const MAIN_THREAD_STACK: usize = 256 << 20;
 
-/// Guest OS routines the runtime calls into, for SB4E01.
-const GUEST_OS: GuestOs = GuestOs { dispatch_interrupt: 0x805b_9ea0, decrementer_callback: 0x805b_4670 };
+/// Guest OS routines the runtime calls into.
+const GUEST_OS: GuestOs = GuestOs { dispatch_interrupt: sb4_code::at(0x805b_9ea0), decrementer_callback: sb4_code::at(0x805b_4670) };
 
 struct Options {
     /// `--disc`: the folder holding the game's `sys` and `files` (found when not given).
@@ -1509,6 +1509,20 @@ fn main() -> ExitCode {
         Err(e) => return fail(e.to_string()),
     };
 
+    // (Every version's program starts at the same address, so that does not tell them apart.)
+    let id = String::from_utf8_lossy(boot_bin.get(..6).unwrap_or_default()).into_owned();
+    let Some(region) = sb4_settings::Region::from_game_id(sb4_code::GAME_ID) else {
+        return fail(format!("the recompiled code is of {}, a version of the game that is not known; run `sb4 recompile` again", sb4_code::GAME_ID));
+    };
+    if id != sb4_code::GAME_ID {
+        return fail(format!(
+            "these game files are {} and this program was built from {} ({}): build Faceship again from these files (`sb4 build <folder>`), or choose the others in the launcher",
+            sb4_settings::Region::from_game_id(&id).map_or(id.clone(), |other| format!("{id} ({})", other.name())),
+            sb4_code::GAME_ID,
+            region.name()
+        ));
+    }
+
     sb4_hw::diag::milestone("game program and boot files read");
     let mem = Mem::new();
     sb4_hw::crash::attach_memory(mem);
@@ -1528,8 +1542,9 @@ fn main() -> ExitCode {
         disc: disc.clone(),
         nand: nand.clone(),
         save_backups: Some((settings_file.with_file_name("saves"), "GameData.bin".into())),
-        // The language chosen on the Game page: the game reads it once, as it starts.
-        language: Some(settings.play.language.console_code()),
+        // The language chosen on the Game page, if this version has it: the game reads it once, as
+        // it starts.
+        language: Some(region.language(settings.play.language).console_code),
         // So is the console's sound setting, from the Audio page's speakers.
         surround: match settings.audio.speakers {
             sb4_settings::Speakers::Stereo => sb4_hw::Surround::Off,
@@ -1640,7 +1655,7 @@ fn main() -> ExitCode {
     // What starting the game takes, once the window's shape is known (see `Start`).
     let hud_at_edges = settings.display.hud == sb4_settings::HudPlacement::Edges;
     if options.replay.is_none() && !options.headless {
-        presence::start(disc.join("files"), settings.play.language, settings.play.discord_status);
+        presence::start(disc.join("files"), region.language(settings.play.language), settings.play.discord_status);
     }
     let start = Arc::new(Start {
         mem,

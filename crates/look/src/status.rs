@@ -4,8 +4,9 @@
 use crate::assets::open_archive;
 use crate::formats::msbt;
 use crate::gamefiles::GameDir;
-use sb4_presence::text::{Lang, counts};
-use sb4_settings::Language;
+pub use sb4_presence::text::counts as counts_line;
+use sb4_presence::text::Lang;
+use sb4_settings::DiscLanguage;
 use std::collections::HashMap;
 
 /// What the game's own name for the ship that is the hub is, in all three languages.
@@ -37,14 +38,9 @@ pub struct StageNames {
 
 impl StageNames {
     /// Reads them from the game's `files` folder, in the language's own folder.
-    pub fn read(game: &GameDir, language: Language) -> StageNames {
-        let menus = match language {
-            Language::English => "In the menus",
-            Language::French => "Dans les menus",
-            Language::Spanish => "En los menús",
-        };
-        let mut names = StageNames { menus, ..Default::default() };
-        let Some(archive) = open_archive(game, &format!("LocalizeData/{}/{MESSAGES}", language.folder())) else { return names };
+    pub fn read(game: &GameDir, language: DiscLanguage) -> StageNames {
+        let mut names = StageNames { menus: Lang::of_folder(language.folder).in_the_menus(), ..Default::default() };
+        let Some(archive) = open_archive(game, &format!("LocalizeData/{}/{MESSAGES}", language.folder)) else { return names };
         for (file, prefix, into) in [("GalaxyName.msbt", "GalaxyName_", 0), ("ScenarioName.msbt", "ScenarioName_", 1)] {
             let Some(messages) = archive.find_suffix(file).and_then(|f| msbt::decode(archive.bytes(f))) else { continue };
             for (label, text) in messages {
@@ -87,18 +83,6 @@ impl StageNames {
     }
 }
 
-/// The second line: "242 stars, 4 lives" in the language.
-pub fn counts_line(language: Language, stars: u32, lives: u32) -> String {
-    counts(
-        match language {
-            Language::English => Lang::English,
-            Language::French => Lang::French,
-            Language::Spanish => Lang::Spanish,
-        },
-        stars,
-        lives,
-    )
-}
 
 #[cfg(test)]
 mod tests {
@@ -121,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_second_line_follows_the_language() {
-        assert_eq!(counts_line(Language::French, 242, 4), "242 étoiles, 4 vies");
-        assert_eq!(counts_line(Language::Spanish, 1, 1), "1 estrella, 1 vida");
+        assert_eq!(counts_line(Lang::French, 242, 4), "242 étoiles, 4 vies");
+        assert_eq!(counts_line(Lang::Spanish, 1, 1), "1 estrella, 1 vida");
     }
 }

@@ -6,7 +6,7 @@
 //! depend on each other run together: the launcher and the game compile side by side while the
 //! kits download, and the second builds (each with its icon) go side by side too.
 
-use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, sdl};
+use crate::{AnyResult, check_game_folder, dol_file, load_dol, recompile, region_map, sdl};
 use sb4_hd::choices::{Choices, DLSS_NOTICE, HD_TIME, HD_TIME_SHORT, Part, Wanted};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -654,7 +654,8 @@ const RECOMPILE_PARTS: usize = 96;
 /// The file in `game/code` that says what its code was made from.
 const CODE_STAMP: &str = "made-from.txt";
 
-/// What the generated code depends on: the game's executable, the recompiler's configuration,
+/// What the generated code depends on: the game's executable, the recompiler's configuration and
+/// its maps of the game's versions,
 /// this program itself (a newer recompiler makes other code) and the number of parts. None where
 /// any of them cannot be read.
 pub fn recompile_stamp(dol: &Path, config: &Path, parts: usize) -> Option<String> {
@@ -663,6 +664,10 @@ pub fn recompile_stamp(dol: &Path, config: &Path, parts: usize) -> Option<String
     hash.update(std::fs::read(dol).ok()?);
     hash.update([0]);
     hash.update(std::fs::read(config).unwrap_or_default());
+    for region in sb4_settings::Region::ALL {
+        hash.update([0]);
+        hash.update(std::fs::read(config.with_file_name("regions").join(format!("{}.map", region.game_id()))).unwrap_or_default());
+    }
     hash.update([0]);
     hash.update(std::fs::read(std::env::current_exe().ok()?).ok()?);
     hash.update((parts as u64).to_le_bytes());
@@ -860,7 +865,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     if stamp.is_some() && code_is_current(&code, stamp.as_deref()) {
         println!("Up to date: made already from these game files by this sb4 (game/code).");
     } else {
-        recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config)?;
+        recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?)?;
         if let Some(stamp) = &stamp {
             // Kept for the next build, which skips the whole step when nothing it depends on changed.
             let _ = std::fs::write(code.join(CODE_STAMP), stamp);

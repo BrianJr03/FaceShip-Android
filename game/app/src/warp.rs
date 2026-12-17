@@ -10,6 +10,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use sb4_code::at;
 use sb4_runtime::Cpu;
 
 unsafe extern "Rust" {
@@ -89,10 +90,10 @@ const SELECT_LAYOUT: u32 = 0x18;
 const LAYOUT_CHOSEN_SCENARIO: u32 = 0x2c;
 const LAYOUT_CHOSEN: u32 = 0x34;
 
-/// The layout's states `WaitScenarioSelect` (waiting for a click on a star) and `Decide` (a star was clicked), as offsets
-/// from `r13` of the nerve objects.
-const NERVE_WAIT_SELECT: u32 = (-7020i32) as u32;
-const NERVE_DECIDE: u32 = (-7012i32) as u32;
+/// The layout's states `WaitScenarioSelect` (waiting for a click on a star) and `Decide` (a star was clicked): their nerve
+/// objects.
+const NERVE_WAIT_SELECT: u32 = at(0x807d_57b4);
+const NERVE_DECIDE: u32 = at(0x807d_57bc);
 
 /// Frames on Starship Mario before the galaxy is asked for (Mario has stood up from the ship's fly-by by then).
 const SHIP_SETTLE_FRAMES: u64 = 240;
@@ -241,13 +242,11 @@ fn request_step(c: &mut Cpu, state: &mut State) {
             state.since_request += 1;
             let scene = c.mem.r32(controller + SELECT_SCENE);
             let layout = if scene != 0 { c.mem.r32(scene + SELECT_LAYOUT) } else { 0 };
-            let wait = c.r[13].wrapping_add(NERVE_WAIT_SELECT);
-            if layout != 0 && call(c, fn_8047a430, layout, wait) != 0 {
+            if layout != 0 && call(c, fn_8047a430, layout, NERVE_WAIT_SELECT) != 0 {
                 // What the click's handler (`ScenarioSelectLayout::trySelect` and its caller) does.
                 c.mem.w32(layout + LAYOUT_CHOSEN_SCENARIO, scenario);
                 c.mem.w8(layout + LAYOUT_CHOSEN, 1);
-                let decide = c.r[13].wrapping_add(NERVE_DECIDE);
-                call(c, fn_8047a420, layout, decide);
+                call(c, fn_8047a420, layout, NERVE_DECIDE);
                 eprintln!("[warp] scenario {scenario} chosen {} frames after", state.since_request);
                 state.step = Step::Done;
             }

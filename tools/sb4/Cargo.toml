@@ -9,6 +9,8 @@ sb4-disc = { path = "../../crates/disc" }
 sb4-dol = { path = "../../crates/dol" }
 sb4-ppc = { path = "../../crates/ppc" }
 sb4-recomp = { path = "../../crates/recomp" }
+# The versions of the game there are.
+sb4-settings = { path = "../../crates/settings" }
 # What was chosen to build, and the upscaler kits to fetch.
 sb4-hd = { path = "../../crates/hd" }
 sb4-kits = { path = "../../crates/kits" }

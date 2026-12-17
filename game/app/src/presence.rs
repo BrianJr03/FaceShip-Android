@@ -5,13 +5,15 @@
 //! (the same place `MR::isEqualStageName` looks at); the stars and the lives come from the game's own two functions the HUD's
 //! counters are filled by (`GameDataFunction`'s total of Power Stars, and the player's lives). They are asked once in about
 //! half a second, between two frames of the main loop, as `warp.rs` does for its options, so the game itself is not touched.
-//! Addresses are for SB4E01 (see `game/sb4.cfg`).
+//! Addresses are the American version's (see `game/sb4.cfg`); `at` is where they are in this one.
 
+use sb4_code::at;
 use sb4_look::gamefiles::GameDir;
 use sb4_look::status::{Place, StageNames, counts_line};
 use sb4_presence::{Activity, Presence};
 use sb4_runtime::{Cpu, Mem};
-use sb4_settings::Language;
+use sb4_presence::text::Lang;
+use sb4_settings::DiscLanguage;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -25,9 +27,9 @@ unsafe extern "Rust" {
     safe fn fn_80024d50(c: &mut Cpu);
 }
 
-/// Where the game keeps the current stage: `r13 - 0x657c` holds the game's system object, whose field `0x24` is the scene
+/// Where the game keeps the current stage: this holds the game's system object, whose field `0x24` is the scene
 /// controller's record: the scene's name at 0, the stage's name at `0x40` and its scenario at `0x80`.
-const SYSTEM: u32 = 0x657c;
+const SYSTEM: u32 = at(0x807d_0da4);
 const CONTROLLER: u32 = 0x24;
 const STAGE_NAME: u32 = 0x40;
 const SCENARIO: u32 = 0x80;
@@ -41,7 +43,7 @@ const EVERY: u64 = 30;
 struct State {
     presence: Presence,
     names: Arc<OnceLock<StageNames>>,
-    language: Language,
+    language: Lang,
     enabled: AtomicBool,
     /// When the game started, for the time played.
     started: u64,
@@ -51,7 +53,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
 /// Starts the status if there is a Discord application to show it under. The names are read on a thread of their own.
-pub fn start(files: PathBuf, language: Language, enabled: bool) {
+pub fn start(files: PathBuf, language: DiscLanguage, enabled: bool) {
     let Some(presence) = Presence::start_from_environment() else {
         eprintln!("[discord] no Discord application id: the status stays off");
         return;
@@ -67,7 +69,7 @@ pub fn start(files: PathBuf, language: Language, enabled: bool) {
         return;
     }
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let _ = STATE.set(State { presence, names, language, enabled: AtomicBool::new(enabled), started });
+    let _ = STATE.set(State { presence, names, language: Lang::of_folder(language.folder), enabled: AtomicBool::new(enabled), started });
 }
 
 /// The settings' switch, at once.
@@ -109,7 +111,7 @@ pub fn sample(c: &mut Cpu) {
         return;
     }
     let Some(names) = state.names.get() else { return };
-    let system = c.mem.r32(c.r[13].wrapping_sub(SYSTEM));
+    let system = c.mem.r32(SYSTEM);
     if !ram(system) {
         return;
     }
