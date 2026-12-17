@@ -2311,6 +2311,7 @@ fn finish_create(
     menu.menu.set_kits(sb4_look::settings::Kits {
         reflex: renderer.has_reflex(),
         fsr: fetched(sb4_settings::Upscaler::Fsr),
+        fsr_kit: options.settings.kits.as_deref().and_then(crate::kits::fsr_program).is_some() && std::env::var_os("SB4_FSR_OWN").is_none(),
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         fsr_frame_generation: generations.contains(&sb4_settings::FrameGeneration::Fsr),

@@ -257,8 +257,11 @@ pub struct Host<'a> {
 pub struct Kits {
     /// NVIDIA Reflex Low Latency; on a Mac, its low latency mode (needs present wait).
     pub reflex: bool,
-    /// AMD FSR 3.1's kit was fetched.
+    /// AMD FSR 3.1 can be offered: always where the game runs its own passes of it, and where
+    /// AMD's program was fetched it is that program.
     pub fsr: bool,
+    /// AMD's own FSR program was fetched (Windows), and runs in place of the game's passes.
+    pub fsr_kit: bool,
     /// Intel XeSS's kit was fetched.
     pub xess: bool,
     /// NVIDIA DLSS's kit (NVIDIA Streamline) was fetched, and there is an NVIDIA card to run it.
@@ -275,11 +278,19 @@ pub struct Kits {
 /// the game cannot turn off (see PLAN.md, "Upscalers").
 pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater runs at each start and contacts NVIDIA.";
 
+/// Under the Upscaler row while FSR is chosen and AMD's program is not what runs: the game's own
+/// passes of AMD's upscaler (its source is under the MIT licence), which need nothing fetched.
+pub const FSR_OWN_NOTE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. AMD's own program, where it is fetched, is used instead.";
+
 impl Kits {
     /// The note to show under the Upscaler row for `upscaler`'s own sake, if any: DLSS's
     /// updater, while DLSS is chosen and its kit is there to run.
     pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
-        (upscaler == Upscaler::Dlss && self.offers(upscaler)).then_some(DLSS_UPDATER_NOTE)
+        match upscaler {
+            Upscaler::Dlss if self.offers(upscaler) => Some(DLSS_UPDATER_NOTE),
+            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(FSR_OWN_NOTE),
+            _ => None,
+        }
     }
 
     /// Whether `generation` can be offered (Off always can).
@@ -1428,7 +1439,7 @@ impl Pages<'_> {
             }
             let graphics = &self.settings.graphics;
             let note = if !host.kits.offers(graphics.upscaler) && !cfg!(windows) {
-                "The upscalers' kits are Windows programs: here the game is drawn without one."
+                "XeSS's and DLSS's kits are Windows programs: here the game is drawn without them."
             } else if !host.kits.offers(graphics.upscaler) {
                 match graphics.upscaler {
                     Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
@@ -2972,11 +2983,13 @@ mod tests {
     /// The note on NVIDIA's updater is shown with DLSS chosen and able to run, and only then.
     #[test]
     fn the_dlss_updater_note_is_shown_only_with_dlss_on() {
-        let kits = Kits { dlss: true, fsr: true, ..Kits::default() };
+        let kits = Kits { dlss: true, fsr: true, fsr_kit: true, ..Kits::default() };
         assert_eq!(kits.upscaler_note(Upscaler::Dlss), Some(DLSS_UPDATER_NOTE));
         for other in [Upscaler::Off, Upscaler::Fsr, Upscaler::Xess] {
             assert_eq!(kits.upscaler_note(other), None, "{other:?}");
         }
+        // FSR without AMD's program is the game's own, and says so (and only then).
+        assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(FSR_OWN_NOTE));
         // Chosen, but its kit is not there: drawn without it, so Streamline never runs.
         assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
     }

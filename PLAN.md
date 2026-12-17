@@ -1444,6 +1444,26 @@ the highlights setting says how much.
 
 ## Upscalers, motion vectors and Reflex
 
+- **Own FSR** (`crates/render/src/fsr3.rs`, `shaders/fsr.wgsl`, `fsr.spv`/`fsr16.spv`): AMD's FSR 3.1
+  upscaler passes (FidelityFX SDK 1.1.4, MIT; its notice is in the shader) as compute passes the
+  renderer runs itself: prepare inputs (dilated depth and motion, previous nearest depth in a
+  storage buffer, farthest depth, luma), farthest depth at half size, the shading change pyramid
+  (three levels in one workgroup, no atomic counter) and pass, reactivity (disocclusion, motion
+  divergence, accumulation count, thin-feature locks), luma instability, accumulate (Lanczos
+  upsample, Lanczos history reprojection, variance box, locks) and RCAS (off; the present pass sharpens, as with
+  the kit; `SB4_FSR_RCAS=<0 to 1>` turns it on). Left out, as the kit is given exposure 1: auto exposure
+  and its luminance pyramid. The picture is the game's gamma encoded signal: made linear on load and
+  encoded again on output. It is used for FSR where AMD's program is not there (Linux, macOS, Windows
+  without the kit) or with `SB4_FSR_OWN=1`; the output is written by compute shaders in the
+  format of the picture (8 bits, or the 16-bit floats of the kit's output image, two builds of the
+  shader by `OUT16`). It needs `shaderStorageImageExtendedFormats` and says so if the card lacks it.
+  Measured on the RX 7900 XT against AMD's program, same scenes and settings (1720x720, Quality):
+  mean difference 0.7 to 1.3 levels of 255 (PSNR 33 to 40 dB), change from picture to picture
+  equal within 5% (still and moving, SDR, HDR10, with and without path tracing); in HDR 0.38
+  levels of 255. Cost (3440x1440 window, hub, every picture through the upscaler, `-x`, the card's median time a
+  picture, two runs each): own 1.22 and 1.70 ms, AMD's 1.24 and 1.62 ms: the same within the runs' noise.
+  A 1280x800 window starts and draws (the Steam Deck's size; not its GPU). Not measured: Linux, macOS, an NVIDIA or Intel card, the Steam Deck.
+
 **Where it stands (2026-12-15):** AMD FSR 3.1 (the upscaler program reports 3.1.6), Intel
 XeSS (SDK 3.0.2, its program reporting 2.0.2) and NVIDIA DLSS super resolution and DLAA
 (through NVIDIA Streamline 2.14.16) are bound and run on Vulkan, each from its kit, which
@@ -3261,8 +3281,10 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
   through SDL (motion, touchpad and vibration where the pad has them). The launcher reads pads
   through gilrs (evdev), as on Windows.
 - **Upscaler kits**: DLSS, ray reconstruction and frame generation through Streamline, FSR 3 and
-  XeSS are Windows programs. `kit_program` gives none on Linux, so the rows are not shown, and a
-  settings file from Windows that names one is drawn without it, with a note saying why. Path
+  XeSS are Windows programs. `kit_program` gives none on Linux, so their rows are not shown, and a
+  settings file from Windows that names one is drawn without it, with a note saying why. The
+  exception is the FSR upscaler, which is offered everywhere and is the game's own passes (see
+  *Own FSR* under "Upscalers"); it has not been run on Linux. Path
   tracing uses the port's own denoiser. Reflex stays wherever the driver has
   `VK_NV_low_latency2` (NVIDIA's). NVIDIA's Linux DLSS SDK was not fetched: that needs the user's
   yes.

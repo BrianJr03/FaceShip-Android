@@ -970,6 +970,10 @@ pub struct Gpu {
     /// Blending can be a logic operation (`logicOp`). Without it, the draws that ask for one are
     /// drawn as plain copies.
     pub logic_op: bool,
+    /// Compute shaders can write images of the formats beyond the mandatory few
+    /// (`shaderStorageImageExtendedFormats`: one and two 16-bit channels, one 8-bit channel), which
+    /// the port's own FSR upscaler keeps its working images in.
+    pub storage_extended_formats: bool,
     /// Samplers can bias the level of detail (`mipLodBias`), which every full Vulkan device can
     /// and a subset one (MoltenVK) says. Without it the bias is left out.
     pub sampler_lod_bias: bool,
@@ -1494,10 +1498,12 @@ impl Gpu {
         let independent_blend = supported.independent_blend == vk::TRUE;
         // Blending that is a logic operation: not on every GPU (not Apple's).
         let logic_op = supported.logic_op == vk::TRUE;
+        let storage_extended_formats = supported.shader_storage_image_extended_formats == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
             .independent_blend(independent_blend)
             .logic_op(logic_op)
+            .shader_storage_image_extended_formats(storage_extended_formats)
             .dual_src_blend(true)
             .sampler_anisotropy(true)
             .fragment_stores_and_atomics(fragment_atomics)
@@ -1758,6 +1764,7 @@ impl Gpu {
             low_latency,
             independent_blend,
             logic_op,
+            storage_extended_formats,
             sampler_lod_bias,
             kit_ready,
             fg_queues,
