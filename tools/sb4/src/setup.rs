@@ -1209,6 +1209,14 @@ fn install_apple_tools() -> AnyResult<()> {
     let started = std::time::Instant::now();
     let mut told = 0;
     while !apple_tools_ready() {
+        // Tools that are there but whose licence nobody agreed to (a full Xcode) do not become
+        // ready by waiting: Apple's compiler says so, and only a password can agree to it.
+        if command("xcode-select").arg("-p").output().is_ok_and(|out| out.status.success())
+            && let Err(why) = crate::toolchain::system_cc_works()
+            && why.to_ascii_lowercase().contains("license")
+        {
+            return Err("Xcode's licence has not been agreed to: run `sudo xcodebuild -license` in Terminal, then run setup again".into());
+        }
         let minutes = started.elapsed().as_secs() / 60;
         if minutes >= 90 {
             return Err("Apple's command line tools were not installed within 90 minutes: run `xcode-select --install` in Terminal, finish it, then run setup again".into());
