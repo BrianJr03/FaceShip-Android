@@ -54,6 +54,15 @@ impl Lang {
         (!name.trim().is_empty()).then_some(name.trim().to_string())
     }
 
+    /// The name put where a mission's name holds the player's.
+    pub fn player(self) -> &'static str {
+        match self {
+            Lang::Japanese => "マリオ",
+            Lang::Chinese => "瑪利歐",
+            _ => "Mario",
+        }
+    }
+
     /// What stands for the title screen and the file select.
     pub fn in_the_menus(self) -> &'static str {
         match self {

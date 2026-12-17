@@ -7,7 +7,8 @@
 //! in the time Discord allows (the newest wins) and clears the activity when the game ends; if the game is killed, the end of
 //! the connection does that.
 //!
-//! Nothing but what [`Activity`] holds is sent, with the game's name and the process number Discord asks for: no user name, no path.
+//! Nothing but what [`Activity`] holds is sent, with the process number Discord asks for: no user name, no path. And nothing at all, not
+//! even a connection, while there is nothing to show (the status switched off).
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod frame;
@@ -26,7 +27,8 @@ pub const APPLICATION_ID: &str = "1582909150076084306";
 /// The name of the key of the large picture that the application's Rich Presence art has to be uploaded under.
 pub const LARGE_IMAGE_KEY: &str = "game";
 
-/// The name Discord is to show, where Discord lets an activity name itself.
+/// The application's name (what Discord shows as the title is the application's own, set in the developer portal): the picture's
+/// caption, and what is said where a place has no words.
 pub const GAME_NAME: &str = "Super Mario Galaxy 2";
 
 /// The environment variables that tests use: another application id, and the only place to connect to (a socket's path, a
@@ -66,17 +68,39 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// The `activity` object of SET_ACTIVITY.
+    /// The `activity` object of SET_ACTIVITY. Discord refuses the whole activity when a text is under 2 or over 128 characters, so
+    /// every text is made fit first (see [`fit`]); the application's own name is what Discord shows as the title.
     fn json(&self) -> String {
-        let mut out = format!("{{\"name\":{},\"type\":0,\"details\":{}", frame::quote(GAME_NAME), frame::quote(&self.details));
-        if !self.state.is_empty() {
-            out.push_str(&format!(",\"state\":{}", frame::quote(&self.state)));
+        let mut out = format!("{{\"type\":0,\"details\":{}", frame::quote(&fit(&self.details).unwrap_or_else(|| GAME_NAME.to_string())));
+        if let Some(state) = fit(&self.state) {
+            out.push_str(&format!(",\"state\":{}", frame::quote(&state)));
         }
         out.push_str(&format!(",\"timestamps\":{{\"start\":{}}}", self.started));
         out.push_str(&format!(",\"assets\":{{\"large_image\":{},\"large_text\":{}}}", frame::quote(LARGE_IMAGE_KEY), frame::quote(GAME_NAME)));
         out.push('}');
         out
     }
+}
+
+/// The most characters of a text Discord takes.
+const MOST_TEXT: usize = 128;
+
+/// `text` as Discord takes it: control characters (and the game's own, which message files may hold) become spaces, runs of
+/// white space one space, the ends trimmed, the length cut to [`MOST_TEXT`] characters with an ellipsis, and `None` when under two
+/// characters are left.
+pub fn fit(text: &str) -> Option<String> {
+    let mut clean = String::with_capacity(text.len());
+    for word in text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()) {
+        if !clean.is_empty() {
+            clean.push(' ');
+        }
+        clean.push_str(word);
+    }
+    if clean.chars().count() > MOST_TEXT {
+        let cut: String = clean.chars().take(MOST_TEXT - 1).collect();
+        clean = format!("{}\u{2026}", cut.trim_end());
+    }
+    (clean.chars().count() >= 2).then_some(clean)
 }
 
 /// What the thread is asked to do.
@@ -179,6 +203,10 @@ enum Ended {
 impl Worker {
     fn run(self) {
         loop {
+            // Nothing is said to Discord, not even who is here, until there is something to show.
+            if self.idle() {
+                break;
+            }
             if let Some(mut link) = self.connect() {
                 if let Ended::Stop = self.session(&mut *link) {
                     break;
@@ -191,6 +219,15 @@ impl Worker {
         let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
         shared.done = true;
         self.inner.wake.notify_all();
+    }
+
+    /// Waits until something is to be shown. True if asked to stop meanwhile.
+    fn idle(&self) -> bool {
+        let mut shared = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
+        while !shared.stop && shared.wanted.is_none() {
+            shared = self.inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
+        }
+        shared.stop
     }
 
     /// Waits up to `time` (less if asked to stop). True if asked to stop.
