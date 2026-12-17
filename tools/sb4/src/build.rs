@@ -534,7 +534,7 @@ pub fn longest_path(root: &Path) -> usize {
             let name = entry.file_name();
             let path = entry.path();
             // Build output and the player's own game files are not the source's.
-            if depth == 0 && ["target", "hd", "extracted", "sdl", ".git", "nand"].iter().any(|skip| name == *skip) {
+            if depth == 0 && (["target", "hd", "sdl", ".git", "nand"].iter().any(|skip| name == *skip) || name.to_string_lossy().starts_with("extracted")) {
                 continue;
             }
             if name == "target" {
