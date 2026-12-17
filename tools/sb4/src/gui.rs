@@ -581,6 +581,13 @@ impl Setup {
     fn choose_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         self.header(ui, &format!("Setup {}: builds the game from your own copy", env!("CARGO_PKG_VERSION")));
 
+        // Install and what is said about it stay at the bottom; the cards scroll above it, for
+        // where the version, the path and the notes take more room than the window has.
+        egui::TopBottomPanel::bottom("footer").frame(egui::Frame::none()).show_separator_line(false).show_inside(ui, |ui| self.footer(ui, action));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.cards(ui, action));
+    }
+
+    fn cards(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         card(ui, "Your game", |ui| {
             if self.game.is_none() && self.have_game {
                 let names: Vec<&str> = self.here.iter().map(|region| region.name()).collect();
@@ -597,7 +604,8 @@ impl Setup {
                     GameState::Ready => {
                         if let (Some(game), Some(region)) = (&self.game, self.game_region) {
                             status(ui, "✔", GOOD, &setup::version_name(region));
-                            ui.add(egui::Label::new(RichText::new(game.display().to_string()).small().color(DIM)).truncate());
+                            let shown = elide(ui, &game.display().to_string(), TextStyle::Small);
+                            ui.add(egui::Label::new(RichText::new(shown).small().color(DIM)).truncate()).on_hover_text(game.display().to_string());
                             if self.here.contains(&region) {
                                 ui.label(RichText::new("Its files are in this folder already: they are used as they are.").small().color(DIM));
                             } else if self.have_game && self.in_use.is_some_and(|used| used != region) {
@@ -716,54 +724,56 @@ impl Setup {
                 }
             }
         }
+    }
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let not_ready = self.not_ready();
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let install = egui::Button::new(RichText::new("Install").size(18.0).strong().color(Color32::WHITE)).fill(BLUE).min_size(vec2(150.0, 40.0));
-                    let response = ui.add_enabled(not_ready.is_none(), install);
-                    if response.clicked() {
-                        *action = Some(Action::Install);
+    /// What is said below the cards, and Install.
+    fn footer(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        ui.add_space(6.0);
+        let not_ready = self.not_ready();
+        // What this system is, and what is missing that setup cannot install, said before
+        // Install is pressed.
+        if let Some(Ok(needs)) = &self.installs {
+            for note in &needs.notes {
+                ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
+            }
+            if !needs.list.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let names: Vec<&str> = needs.list.iter().map(|(what, _, _)| what.as_str()).collect();
+                    ui.label(RichText::new(format!("Installed first: {}.", names.join(", "))).small().color(DIM));
+                    if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
+                        ui.label(RichText::new(" Installing accepts ").small().color(DIM));
+                        ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
+                        ui.label(RichText::new(" for them.").small().color(DIM));
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let line = match &not_ready {
-                            Some(why) if self.installs.is_none() => RichText::new(why).color(DIM),
-                            Some(why) => RichText::new(why).color(WARN),
-                            None => RichText::new(time_line(self.wanted.hd)).color(DIM),
-                        };
-                        ui.add(egui::Label::new(line).wrap());
-                    });
+                });
+            }
+        }
+        if let Some((need, free)) = self.space {
+            let line = match free {
+                Some(free) if free < need => RichText::new(format!("Needs about {need:.0} GB of space, and only {free:.0} GB is free there.")).color(WARN),
+                Some(free) => RichText::new(format!("Needs about {need:.0} GB of space ({free:.0} GB free).")).color(DIM),
+                None => RichText::new(format!("Needs about {need:.0} GB of space.")).color(DIM),
+            };
+            ui.label(line.small());
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let install = egui::Button::new(RichText::new("Install").size(18.0).strong().color(Color32::WHITE)).fill(BLUE).min_size(vec2(150.0, 40.0));
+                let response = ui.add_enabled(not_ready.is_none(), install);
+                if response.clicked() {
+                    *action = Some(Action::Install);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let line = match &not_ready {
+                        Some(why) if self.installs.is_none() => RichText::new(why).color(DIM),
+                        Some(why) => RichText::new(why).color(WARN),
+                        None => RichText::new(time_line(self.wanted.hd)).color(DIM),
+                    };
+                    ui.add(egui::Label::new(line).wrap());
                 });
             });
-            ui.add_space(6.0);
-            if let Some((need, free)) = self.space {
-                let line = match free {
-                    Some(free) if free < need => RichText::new(format!("Needs about {need:.0} GB of space, and only {free:.0} GB is free there.")).color(WARN),
-                    Some(free) => RichText::new(format!("Needs about {need:.0} GB of space ({free:.0} GB free).")).color(DIM),
-                    None => RichText::new(format!("Needs about {need:.0} GB of space.")).color(DIM),
-                };
-                ui.label(line.small());
-            }
-            if let Some(Ok(needs)) = &self.installs {
-                if !needs.list.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let names: Vec<&str> = needs.list.iter().map(|(what, _, _)| what.as_str()).collect();
-                        ui.label(RichText::new(format!("Installed first: {}.", names.join(", "))).small().color(DIM));
-                        if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
-                            ui.label(RichText::new(" Installing accepts ").small().color(DIM));
-                            ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
-                            ui.label(RichText::new(" for them.").small().color(DIM));
-                        }
-                    });
-                }
-                // What this system is, and what is missing that setup cannot install, said before
-                // Install is pressed.
-                for note in &needs.notes {
-                    ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
-                }
-            }
         });
     }
 
@@ -991,6 +1001,28 @@ fn status(ui: &mut egui::Ui, mark: &str, colour: Color32, text: &str) {
     });
 }
 
+/// `path` shortened in its middle to fit the room there is, so that its end, the name of the
+/// folder or file, is what stays.
+fn elide(ui: &egui::Ui, path: &str, style: TextStyle) -> String {
+    let font = style.resolve(ui.style());
+    let width = ui.available_width();
+    let wide = |text: &str| ui.fonts(|fonts| fonts.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x);
+    if wide(path) <= width {
+        return path.to_string();
+    }
+    let chars: Vec<char> = path.chars().collect();
+    // The start up to its first separator (a drive, or the first folder).
+    let head_len = chars.iter().skip(1).position(|c| matches!(c, '/' | '\\')).map_or(0, |at| at + 2).min(chars.len());
+    let head: String = chars[..head_len].iter().collect();
+    let shown = |tail: usize| format!("{head}…{}", chars[chars.len() - tail..].iter().collect::<String>());
+    let (mut fits, mut over) = (0, chars.len() - head_len);
+    while fits < over {
+        let middle = (fits + over).div_ceil(2);
+        if wide(&shown(middle)) <= width { fits = middle } else { over = middle - 1 }
+    }
+    shown(fits)
+}
+
 /// A path, with a Change button at the end of its line.
 fn path_row(ui: &mut egui::Ui, path: &str, mut change: impl FnMut()) {
     ui.horizontal(|ui| {
@@ -999,7 +1031,8 @@ fn path_row(ui: &mut egui::Ui, path: &str, mut change: impl FnMut()) {
                 change();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(path).strong()).truncate());
+                let shown = elide(ui, path, TextStyle::Body);
+                ui.add(egui::Label::new(RichText::new(shown).strong()).truncate()).on_hover_text(path);
             });
         });
     });
