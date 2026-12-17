@@ -397,7 +397,7 @@ const FSR_GB: f64 = 0.1;
 const XESS_GB: f64 = 0.1;
 const DLSS_GB: f64 = 0.8;
 /// What the HD texture pack adds (the pack, its copy while it is replaced, and the models).
-const PACK_GB: f64 = 4.0;
+const PACK_GB: f64 = sb4_hd::manage::PACK_ROOM_GB;
 
 /// What the drive must have free for this build: only what is not on it yet, so that a build that
 /// changes little is not refused for room that it does not use.

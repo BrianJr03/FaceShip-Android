@@ -13,6 +13,7 @@ pub mod community;
 pub mod dds;
 pub mod dolphin;
 pub mod dump;
+pub mod manage;
 
 use std::path::{Path, PathBuf};
 
