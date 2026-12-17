@@ -999,6 +999,31 @@ fn number(table: &Table, row: usize, column: &str) -> Option<f32> {
     }
 }
 
+/// The places of the game's lights that go with the camera, of every set in its light data:
+/// the game gives those to the graphics chip as they are written there, in the camera's space
+/// (so that what is seen is lit from where it is seen), and the others by where the camera
+/// sees them. None where the light data cannot be read.
+pub(crate) fn lights_with_camera(files: &Path) -> sb4_gx::hash::FastSet<[u32; 3]> {
+    let mut with = sb4_gx::hash::FastSet::default();
+    let open = |path: PathBuf| std::fs::read(path).ok().and_then(Archive::open);
+    let Some(data) = open(files.join("LightData/LightData.arc")).and_then(|arc| Table::decode(arc.bytes(arc.find_suffix("lightdata.bcsv")?))) else {
+        return with;
+    };
+    for row in 0..data.len() {
+        for kind in ["Player", "Strong", "Weak", "Planet"] {
+            for i in 0..2 {
+                if data.int(row, &format!("{kind}Light{i}FollowCamera")).unwrap_or(0) == 0 {
+                    continue;
+                }
+                if let [Some(x), Some(y), Some(z)] = ["X", "Y", "Z"].map(|c| number(&data, row, &format!("{kind}Light{i}Pos{c}"))) {
+                    with.insert([x.to_bits(), y.to_bits(), z.to_bits()]);
+                }
+            }
+        }
+    }
+    with
+}
+
 /// A stage's light sets: the light data's row for the area light the stage names.
 fn read_lights(files: &Path, stage: &str) -> Lights {
     let open = |path: PathBuf| std::fs::read(path).ok().and_then(Archive::open);

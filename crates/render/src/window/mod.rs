@@ -899,6 +899,12 @@ struct Pace {
     /// Where every picture shown is traced (`Renderer::traces_every`), half the time between game
     /// frames: one between each two.
     between_traced: Option<Duration>,
+    /// With no upscaler while the scene is path traced: how many of a game frame's pictures the
+    /// card has time for, as the renderer counts them (`Renderer::shown_of_traced`). It decides
+    /// whether frames go between the game's own, see [`Pace::keep_up`].
+    traced_shown: Option<u32>,
+    /// That count decided the last time (see [`Pace::keep_up`]).
+    counted: bool,
     /// How many pictures' cost must fit between game frames for frames between to come back (see
     /// [`Pace::keep_up`]): four, where a picture between costs less than one drawn as it came,
     /// and [`TRACED_BACK`] where each is traced, which costs as much.
@@ -1003,6 +1009,8 @@ impl Pace {
             left_to_generation: false,
             min_interval,
             between_traced: None,
+            traced_shown: None,
+            counted: false,
             before: None,
             current: None,
             pairing: None,
@@ -1060,7 +1068,24 @@ impl Pace {
     /// pictures fit; some game frames in a row decide either way, and each time frames between
     /// do not keep up soon after coming back (a picture drawn as it came costs less than one
     /// between two), they wait twice as long to come back, up to a minute. Says when it changes.
+    ///
+    /// With no upscaler while the scene is path traced, the renderer has counted how many of a
+    /// game frame's pictures fit (`traced_shown`), by what a traced one and one lit again cost:
+    /// fewer than two, and the game's frames are shown as they come, each traced and nothing
+    /// drawn besides. That count has its own margins and its own wait before more are tried, and
+    /// nothing here is added to them: two rules never agreed on when frames between come back.
     fn keep_up(&mut self, cost: Option<f32>) -> Option<bool> {
+        if let Some(shown) = self.traced_shown.filter(|_| self.interpolate && self.fixed.is_none()) {
+            (self.turning, self.counted) = (0, true);
+            let behind = shown < 2;
+            return (std::mem::replace(&mut self.behind, behind) != behind).then_some(behind);
+        }
+        // (The count decides no longer, an upscaler chosen, say: the rule below starts as new,
+        // and finds within some game frames whether its own pictures between fit. Left as the
+        // count had it, behind, it waited for as long as its last wait had grown to.)
+        if std::mem::take(&mut self.counted) {
+            (self.behind, self.turning, self.again_after) = (false, 0, KEEPS_UP_AGAIN_AFTER);
+        }
         let Some(cost) = cost.filter(|_| self.interpolate && self.fixed.is_none()) else {
             self.turning = 0;
             return std::mem::take(&mut self.behind).then_some(false);
@@ -1345,7 +1370,12 @@ impl App {
         let every = self.renderer.traces_every();
         // (With no upscaler while the scene is path traced: as many of a game frame's pictures as
         // the card has time for, no more often than the screen shows them.)
-        let fitting = self.renderer.shown_of_traced((KEEPS_UP * self.pace.period * 1000.0) as f32, (self.pace.period * refresh).ceil().clamp(1.0, 32.0) as u32, self.pace.behind);
+        // (No more than the screen shows of a game frame: one, where it shows sixty a second. A
+        // fiftieth of a picture is given away: the time between game frames is measured, and a
+        // hair more than one of the screen's pictures is not two.)
+        let most = (self.pace.period * refresh - 0.02).ceil().clamp(1.0, 32.0) as u32;
+        let fitting = self.renderer.shown_of_traced((self.pace.period * 1000.0) as f32, most);
+        self.pace.traced_shown = fitting;
         self.pace.between_traced = if let Some(shown) = fitting {
             Some(Duration::from_secs_f64((self.pace.period / f64::from(shown.max(1))).max(1.0 / refresh)))
         } else if self.renderer.traces_some() {
@@ -1424,6 +1454,12 @@ impl App {
             if shows(&frame) && !self.pace.split && !self.pace.fast && !self.in_vr {
                 let cost = self.renderer.picture_cost();
                 match self.pace.keep_up(cost) {
+                    Some(true) if self.pace.traced_shown.is_some() && most < 2 => {
+                        eprintln!("[pace] path traced, and the screen shows one picture of a game frame: its frames are shown as they come")
+                    }
+                    Some(true) if self.pace.traced_shown.is_some() => {
+                        eprintln!("[pace] path traced, one picture of a game frame is all the card has time for: its frames are shown as they come, with none between them")
+                    }
                     Some(true) => eprintln!(
                         "[pace] drawing falls behind the game ({:.1} ms a picture): its frames are shown as they come, with none between them",
                         cost.unwrap_or(0.0)
@@ -2249,6 +2285,8 @@ fn finish_create(
         }
         None => None,
     };
+    // (Which of the game's lights go with the camera, for the path tracer: see `told_lights`.)
+    crate::renderer::read_lights_with_camera(&options.game_files);
     let new_renderer = |host: Option<&dyn crate::gpu::VulkanHost>| {
         let overlay = Overlay::new(options.game_files.clone(), options.overlay, refresh_rate);
         Renderer::new(platform.native_window(), size, options.validation, settings.clone(), overlay, host)
@@ -2475,6 +2513,49 @@ mod tests {
             for _ in 0..50 {
                 assert_eq!(pace.keep_up(Some(30.0)), None);
             }
+            assert!(!pace.behind);
+        }
+    }
+
+    /// With no upscaler while the scene is path traced, the renderer's count of the pictures
+    /// that fit decides, at once and whatever a picture is said to cost.
+    #[test]
+    fn the_count_of_traced_pictures_that_fit_decides_whether_frames_go_between() {
+        let mut pace = Pace::new(true, None, None);
+        pace.traced_shown = Some(1);
+        assert_eq!(pace.keep_up(Some(2.0)), Some(true));
+        assert_eq!(pace.keep_up(Some(2.0)), None);
+        assert!(pace.behind);
+        pace.traced_shown = Some(2);
+        assert_eq!(pace.keep_up(Some(20.0)), Some(false));
+        assert_eq!(pace.keep_up(None), None);
+        assert!(!pace.behind);
+        // No count any more (an upscaler was chosen) while one picture was all that fitted: the
+        // rule by what a picture costs starts as new, not behind, and says nothing of it.
+        pace.traced_shown = Some(1);
+        assert_eq!(pace.keep_up(Some(2.0)), Some(true));
+        pace.again_after = KEEPS_UP_AGAIN_MOST;
+        pace.traced_shown = None;
+        assert_eq!(pace.keep_up(Some(2.0)), None);
+        assert!(!pace.behind && pace.again_after == KEEPS_UP_AGAIN_AFTER);
+        for _ in 1..FALLS_BEHIND_AFTER {
+            assert_eq!(pace.keep_up(Some(9.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(9.0)), Some(true));
+        // And with nothing measured any more (path tracing off): not behind, and no word of it.
+        pace.traced_shown = Some(1);
+        assert_eq!(pace.keep_up(None), None);
+        pace.traced_shown = None;
+        assert_eq!(pace.keep_up(None), None);
+        assert!(!pace.behind);
+        for _ in 1..FALLS_BEHIND_AFTER {
+            assert_eq!(pace.keep_up(Some(9.0)), None);
+        }
+        assert_eq!(pace.keep_up(Some(9.0)), Some(true));
+        // Never without frame interpolation, or at a fixed share.
+        for mut pace in [Pace::new(false, None, None), Pace::new(true, None, Some(0.5))] {
+            pace.traced_shown = Some(1);
+            assert_eq!(pace.keep_up(Some(2.0)), None);
             assert!(!pace.behind);
         }
     }

@@ -1262,11 +1262,9 @@ pixels of the user's 5120 by 2160). RTX 5090, driver 621.47.
   with an upscaler, a picture between two traced is now drawn lit by the light of the last
   one traced, each surface taking it from where it was then (`lit_again`; the draws' words
   of the picture before are given to the raster pass for that alone, with no motion vectors
-  written). One picture of each of the game's frames is traced; how many more are shown is
-  what fits in 85% of a game frame by what a traced one and one lit again have cost lately
-  (`shown_of_traced`: one more when it fits with a tenth to spare by the costliest of the last
-  seconds, fewer as soon as they no longer fit, and then no more for a while, longer each
-  time). Looked at in the airship level's opening, the camera sweeping: a picture lit again
+  written). One picture of each of the game's frames is traced; how many are shown is what
+  the card has time for between two game frames (`shown_of_traced`, see "Played" below for
+  the rule). Looked at in the airship level's opening, the camera sweeping: a picture lit again
   is 2.4 of 255 from the same picture traced at most, on average over it, in what metals
   reflect, which is from where the camera was (`SB4_PT_BETWEEN_DUMPS=2` dumps such pictures).
 
@@ -1274,26 +1272,68 @@ pixels of the user's 5120 by 2160). RTX 5090, driver 621.47.
 |---|---|---|---|---|---|
 | no path tracing, before and after | 718, 717 | 295 211, 299 230 | 0.87 ms | 1,305 MB | 1,094 MB |
 | path traced, before | 60 | 56, 50 | 11.3 ms | 4,492 MB | 3,794 MB |
-| path traced, after (materials on) | 86 | 57, 56 | 10.5 ms traced, 1.1 lit again | 3,614 MB | 3,015 MB |
+| path traced, after (materials on) | 118 | 58, 55 | 10.5 ms traced, 1.2 lit again | 3,698 MB | 3,015 MB |
 | path traced, DLAA and Ray Reconstruction, before | 165 | 129, 94 | 1.6 ms | 1,586 MB | 690 MB |
 | the same, after (materials on) | 165 | 134, 95 | 1.6 ms | 1,621 MB | 678 MB |
 
-  In the story's opening, path traced: 77 to 105 pictures a second. The process's own
-  memory with path tracing, 5.5 to 4.6 GB committed (the card's is counted in it). At
+  In the story's opening, path traced: 77 to 109 pictures a second. The process's own
+  memory with path tracing, 5.5 to 4.8 GB committed (the card's is counted in it). At
   1920x1080 the pictures of the three levels looked at again (Yoshi Star, lava, the airship)
   are as before (the game's denoiser: 0.00 to 0.03 of 255; with Ray Reconstruction two runs of
   one build differ by 0.4, in grain), the card's
   time is 4.5% less (Yoshi Star Galaxy 2.29 to 2.19 ms a frame: direct 0.78 to 0.70, denoise
   0.40 to 0.37), and the tracer's share of the card's memory 828 to 664 MB (361 to 223 MB
   with Ray Reconstruction). The validation layer says nothing, traced and lit again.
+- *Played* (the user, eight minutes at 5120 by 2160 on a screen of 165 pictures a second,
+  their own settings, with the first rule for the pictures between): 129 pictures a second
+  shown on average, lows of 56 and 42 (the slowest picture 174 ms, as the game started); all
+  165 the screen shows in the lighter scenes; a traced picture 5 to 11 ms of the card, one
+  lit again 0.7 to 1.3 ms for the most part; 4.7 GB of the card's memory (3.6 GB the game's own) and 5.9 GB
+  committed. No fault in its log. And for 95 seconds of one scene, sixty pictures a second,
+  where a traced picture took 10.9 ms and two pictures a game frame fitted. Two rules had
+  decided it, each with margins of its own: the renderer counted the pictures that fit, and
+  the window's `Pace::keep_up` left frames between by what it was told a picture costs and
+  took them up again only where a traced picture and one lit again took less than 10.6 ms
+  together. Some costly pictures as the scene began, and it never did. And
+  each time fewer pictures were shown, three, then two, then one, the wait before one more
+  was tried was twice as long, up to a minute, whether a try had failed or the scene had
+  only become heavier.
+  One rule now (`shown_that_fit`). One picture shown is the game's frame as it comes,
+  traced, and nothing else drawn; of two or more, one is traced, the others are lit again,
+  and the frame before is drawn once more, unshown, for its copies. One more is shown where
+  they would take no more than 85% of the time between game frames by what a traced picture
+  costs on average and no more than 92% by the costliest of the last seconds, once a dozen
+  traced ones have been timed since the count changed; fewer where those shown take more
+  than 90%. Fewer is followed by four seconds with no more; twice that, up to a minute, only
+  where one more did not hold for twice the wait before it (half a minute at most). The
+  window goes by the count (`Pace::traced_shown`): fewer than two, and the game's frames are
+  shown as they come. A render target of another size, or path tracing set otherwise, starts
+  the count from one with nothing known and no wait left over. No more are counted than the
+  screen shows of a game frame (one at sixty a second: the game's frames as they come, with
+  no frame drawn unshown beside them).
+  On the route at 2160 lines, the build before against this one, the same hour: 115 to 129
+  pictures a second over the whole of it (129 twice), the lows 56 and 50 to 58 and 55, the
+  slowest picture 21 to 18.5 ms, the game at its sixty throughout; in its level 101 to 118
+  (86 when first measured: by where the waits fell). With other margins (80, 88 and 86%;
+  90, 97 and 95%: `SB4_PT_FITS=<a>,<b>,<c>`) 129 and 131: it does not hang on them. With
+  DLAA and Ray Reconstruction (165; lows 130 and 91) and with no path tracing (666 against
+  664 in the level) nothing changed, run one after the other, and the validation layer says
+  nothing in either way of denoising. Two more readings of the code (three readers each)
+  found, and these are mended: new guide pictures emptied twice with
+  no order between the two, a wait left over after a resize, the window's own rule starting
+  from where the count had left it.
 - *Left*: what the mapping of the code turned up and was not done, by what it would give:
   the arrivals of compiled pipelines and of HD copies each drop the kept scene of the game
   frame being drawn (taking them at a game frame's start would not); one very large copy
   (a pack's 4096 by 4096 picture, uncompressed) goes into the card in one frame; garbage and
   emptied memory blocks are freed all at once; the largest buffers are made on the drawing
   thread. None showed in these runs' lows (the slowest pictures here are those in which a
-  game frame arrives). And at 5120 by 2160 a traced picture is a third more than here: one
-  traced and one lit again fit only in lighter scenes there.
+  game frame arrives). Of the pictures between: the count goes by one traced picture a game
+  frame, and where a traced one costs little and the screen shows many of a game frame the
+  plan traces a second; what one lit again costs is a guess (13% of a traced one) until some
+  are drawn, and wears off to it over some seconds while one picture a game frame is shown;
+  and the heaviest scene played (10.9 ms traced, 1.2 to 1.6 ms lit again, of 16.7 ms) is at
+  the edge of two pictures a game frame, so it may go between one and two there.
 
 ## Graphics API
 
@@ -2070,6 +2110,34 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   lights (one from below on Sky Station), which stand for light from around; shadowed by the
   ground, they made walls a sixth darker than the game. Nearby lights (Mario's lamp in the maze)
   all cast shadows.
+- *A glow from below the camera is shaded three tenths as deep* (17 December; the user's
+  pictures of Mario on a warp pad in Yoshi Star Galaxy, flat and blue). The game changes its
+  lights while Mario stands on such a pad, where the galaxy's light table names the set "on
+  top of the porter" (eleven of the twelve galaxies with a pad do): for Mario and for
+  strongly lit things, blue
+  (9, 55, 145) from above and behind the camera, yellow (144, 108, 18) from below it, and a
+  blue ambient light; the planets' lights stay. That is the game's own doing, and in its
+  own picture too. The yellow light is the brighter: it cast the shadows, the ground under
+  Mario took all of it, and the blue light cast none. The game's light data
+  (`LightData.bcsv`, 406 sets of two lights each for Mario, strongly lit things, weakly lit
+  ones and planets) has a flag for the lights that go with the camera, which the game gives
+  the graphics chip as written; their places are read once (`room::lights_with_camera`: 491
+  of them) and a draw's brightest light from afar is told as a glow (`told_lights`) where it
+  is one of those and comes from thirty degrees under the camera's level or lower: 63 of the
+  1,624 pairs of lights (30 of Mario's: the final battle, six bosses, the airship level,
+  where it is the planet's light under the ships). A shadow takes three tenths of such a
+  light, not all (`GLOW_KEEPS`). Passed over for the light from above, which then cast the
+  shadows, the airship's hull lost the highlights of the planet's light and came out a
+  quarter darker than the game draws it: tried, and not kept. The pictures of Yoshi Star
+  Galaxy, the lava level, Island Fleet and the maze are as before (none has such a set
+  where they were taken), the airship level's 1.5 of 255 from before (undersides lighter;
+  Mario nearer the game's own picture, 62 against 56 of its 64 in green). Not seen on a pad:
+  the one a scripted walk reaches (Tall Trunk Galaxy's) is in the one galaxy whose table has
+  no such set, and Mario keeps his colours there, as the table says. Left: the cut is by the
+  camera's level, not the ground's (a light ahead of a camera that looks down is under the
+  ground and still shaded whole, as in some levels' own sets); a light the game is moving
+  from one set's place to another's is in no table for those frames; and what is strongly
+  lit all over the level takes the pad's blue while Mario stands on it, as the game has it.
 - *Only surfaces with the game's specular lighting reflect the traced scene, as much as the
   game's highlights shine*: what is textured by the direction it faces is the game's own
   reflection, drawn from a picture, or a lighting ramp; reflecting the scene too, grass came out
@@ -2347,7 +2415,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   14 (the lights' part and the highlights alone); `SB4_PT_EMITS` (the log says, every 600
   pictures, each unlit solid draw's share, colour and whether its textures move);
   `SB4_PT_MATERIALS=0` (nothing told of any material) and `SB4_PT_GIVES=0` (no draw told to
-  give light: to time that pass). `SB4_PT_LOG`'s line also says which shapes were left out
+  give light: to time that pass). `SB4_PT_FITS=<a>,<b>,<c>` gives other shares of the time
+  between game frames for the pictures shown with no upscaler (see the eleventh pass). `SB4_PT_LOG`'s line also says which shapes were left out
   (points, lines, depth textures, glow working draws, culled) and how many draws' kept
   geometry was not placed or lay past the arenas read: in the six levels, one or two depth
   texture draws a picture and nothing else.

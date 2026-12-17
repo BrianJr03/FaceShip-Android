@@ -540,6 +540,55 @@ const MAPS_AGAIN_SOON: u64 = 30;
 /// level at 3840 by 2160: 1.2 to 1.9 ms beside 10 ms.)
 const LIT_AGAIN_COST: f32 = 0.13;
 
+/// Path tracing with no upscaler: the shares of the time between two game frames that a game
+/// frame's pictures may take of the card (see [`shown_that_fit`]). One more picture is shown
+/// where they would take no more than the first by what a traced one costs on average, and no
+/// more than the second by the costliest of the last seconds; fewer where those shown take more
+/// than the third. The first is the share at which frames between are left elsewhere (the
+/// window's `KEEPS_UP`): above it a game frame waits for the picture being drawn, and the game
+/// slows. `SB4_PT_FITS=<a>,<b>,<c>` gives others, to try them on another card.
+const FITS: [f32; 3] = [0.85, 0.92, 0.90];
+
+fn fits() -> [f32; 3] {
+    static GIVEN: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+    *GIVEN.get_or_init(|| {
+        let Ok(given) = std::env::var("SB4_PT_FITS") else { return FITS };
+        let shares: Option<Vec<f32>> = given.split(',').map(|s| s.trim().parse().ok()).collect();
+        match shares.as_deref() {
+            Some(&[add, peak, keep]) if 0.1 <= add && add <= keep && keep <= peak && peak <= 1.5 => [add, peak, keep],
+            _ => {
+                eprintln!("SB4_PT_FITS: {given:?} is not three shares a,b,c with 0.1 <= a <= c <= b <= 1.5; the usual ones are used");
+                FITS
+            }
+        }
+    })
+}
+
+/// How many pictures of a game frame are shown while the scene is path traced with no upscaler
+/// (see [`Renderer::shown_of_traced`]), where `shown` are now and the screen shows no more than
+/// `most`. A traced picture costs the card `gpu` milliseconds on average and `worst` at most
+/// lately, one lit again by the last light `between`, and `period` milliseconds lie between two
+/// game frames. One shown is the game's frame as it comes, traced, and nothing else; of more, one
+/// is traced, the others are lit again, and the frame before is drawn once more, unshown, for
+/// its copies, at the cost of one lit again. One more only where `may_add` (not right after some
+/// did not fit, nor before what the last change cost has been timed). (One traced picture a game
+/// frame is what is counted. Where a traced one costs little and the screen shows many of a game
+/// frame, the plan in `render_pass_now` traces a second: they fit all the same.)
+fn shown_that_fit(shown: u32, most: u32, gpu: f32, worst: f32, between: f32, period: f32, fits: [f32; 3], may_add: bool) -> u32 {
+    let takes = |gpu: f32, shown: u32| if shown < 2 { gpu } else { gpu + between * shown as f32 };
+    let [add, peak, keep] = fits.map(|share| share * period);
+    let mut shown = shown.clamp(1, most.max(1));
+    if shown > 1 && takes(gpu, shown) > keep {
+        // (Down to as many as would be added.)
+        while shown > 1 && takes(gpu, shown) > add {
+            shown -= 1;
+        }
+    } else if may_add && shown < most && takes(gpu, shown + 1) <= add && takes(worst.max(gpu), shown + 1) <= peak {
+        shown += 1;
+    }
+    shown
+}
+
 /// Scenes a texture's maps may go unused before they are let go of.
 const MAPS_KEPT: u64 = 1800;
 
@@ -1121,16 +1170,54 @@ fn far_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u
     key
 }
 
+/// The places of the game's lights that go with the camera (see `room::lights_with_camera`),
+/// read once as the window opens: none before, or where the game's light data is not there.
+static LIGHTS_WITH_CAMERA: std::sync::OnceLock<FastSet<[u32; 3]>> = std::sync::OnceLock::new();
+
+/// Reads the game's light data in `files` for [`told_lights`]: once, as the window opens.
+pub(crate) fn read_lights_with_camera(files: &std::path::Path) {
+    LIGHTS_WITH_CAMERA.get_or_init(|| crate::room::lights_with_camera(files));
+}
+
+fn lights_with_camera() -> &'static FastSet<[u32; 3]> {
+    static NONE: std::sync::OnceLock<FastSet<[u32; 3]>> = std::sync::OnceLock::new();
+    LIGHTS_WITH_CAMERA.get().unwrap_or_else(|| NONE.get_or_init(FastSet::default))
+}
+
+/// A light that goes with the camera comes from below it where it is this much of its way
+/// under the camera's level: half, thirty degrees under. The game's sets have such lights at
+/// every height, with no gap to cut in; nearer the level they are the main lights of some
+/// cutscenes, from the side (the town's attack in the prologue: a white light from the left,
+/// fifteen degrees under). At a half, 63 of the sets' 1,624 pairs of lights have such a light
+/// as the brighter of the two (30 of Mario's). It is the camera's level, not the ground's: a
+/// camera that looks steeply down has lights under its level that are over the ground's, and
+/// lights ahead of it at its own level that are under the ground's.
+const FROM_BELOW: f32 = 0.5;
+
+/// In what [`told_lights`] tells of a draw's lights: the one that casts shadows is a glow from
+/// below the camera.
+const GLOW: u32 = 1 << 12;
+
 /// The lights of a draw's first colour channel that has lights, as pathtrace.wgsl's
 /// `direct_light` takes them, worked out here once for every ray that meets the draw: the
 /// brightest of those that light from afar (the one that casts shadows: its number, 8 for none)
 /// in the low four bits, and above them a bit for each of the eight that lights from afar (see
 /// `far_lights`).
-fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u32 {
+///
+/// And [`GLOW`] where that brightest light goes with the camera (`with_camera`: the places of
+/// those, as the game's light data has them) and comes from below it: the glow of what the
+/// player stands on, or of the planet under a ship, which one in six of the game's light sets
+/// has brighter than the light from above (on a warp pad: yellow from below, blue from above).
+/// The ground under Mario shaded all of it, and he stood flat and blue where the game draws him
+/// lit from below; what shades such a light takes three tenths of it (`GLOW_KEEPS`). (Passed
+/// over for the brightest of the other lights, which then cast the shadows, the airship's hull
+/// lost the highlights of the planet's glow and came out a quarter darker than the game draws
+/// it: nothing stands under a ship to shade that light, and it is the one the hull is lit by.)
+fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>, with_camera: &FastSet<[u32; 3]>) -> u32 {
     let channel = [0x0E, 0x0F].into_iter().filter_map(|at| xf_word(blocks, consts, blended, at)).find(|c| c & 2 != 0 && (c >> 2 & 15 | c >> 11 & 15) != 0);
     let Some(c) = channel else { return 8 };
     let mask = c >> 2 & 15 | (c >> 11 & 15) << 4;
-    let (mut key, mut brightest, mut afar) = (8u32, 0.0f32, 0u32);
+    let (mut key, mut brightest, mut afar, mut glow) = (8u32, 0.0f32, 0u32, false);
     for i in 0..8 {
         let at = |k: u32| word_at(consts, blended, blocks.lights + i * 16 + k).unwrap_or(0);
         let f = |k: u32| f32::from_bits(at(k));
@@ -1140,9 +1227,12 @@ fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> 
         let y = ((colour >> 24) as f32 * 0.2126 + (colour >> 16 & 255) as f32 * 0.7152 + (colour >> 8 & 255) as f32 * 0.0722) / 255.0;
         if mask & 1 << i != 0 && far && y > brightest {
             (key, brightest) = (i, y);
+            let place = [at(10), at(11), at(12)];
+            let [x, up, z] = place.map(f32::from_bits);
+            glow = with_camera.contains(&place) && up < -FROM_BELOW * (x * x + up * up + z * z).sqrt();
         }
     }
-    key | afar << 4
+    key | afar << 4 | if glow { GLOW } else { 0 }
 }
 
 /// Whether an alpha test (its register, BP 0xF3) can drop a pixel: any but one that always
@@ -1910,6 +2000,11 @@ pub struct Renderer {
     shown_of_frame: u32,
     shown_more_from: Option<Instant>,
     shown_more_after: Duration,
+    /// When one more was last shown, until fewer are again or it has held.
+    shown_added_at: Option<Instant>,
+    /// Traced pictures timed since the count last changed: one more is tried only by what the
+    /// pictures cost as they are shown now.
+    shown_timed: u32,
     /// The most a traced picture took of the card lately, in milliseconds (it wears off over
     /// some seconds).
     gpu_most: Option<f32>,
@@ -3084,6 +3179,8 @@ impl Renderer {
             shown_of_frame: 1,
             shown_more_from: None,
             shown_more_after: Duration::ZERO,
+            shown_added_at: None,
+            shown_timed: 0,
             gpu_most: None,
             maps_drop: false,
             map_samplers: FastMap::default(),
@@ -3317,7 +3414,8 @@ impl Renderer {
             tracer.release(&self.gpu, &mut self.alloc);
         }
         // (And what its pictures cost at the old size says nothing of the new.)
-        (self.traced_views, self.gpu_most, self.shown_of_frame) = (None, None, 1);
+        self.traced_views = None;
+        self.count_shown_anew();
         if let Some(upscale) = &mut self.upscale {
             upscale.reset = true;
         }
@@ -4783,41 +4881,63 @@ impl Renderer {
     }
 
     /// Path tracing with no upscaler: how many pictures of each of the game's frames are shown,
-    /// where what they take of the card is to fit in `budget` milliseconds: one traced, the
-    /// others lit by its light (see [`Renderer::traces_some`]), and the frame before drawn once
-    /// more as the game made it, unshown, at the cost of one of those. One more is shown where
-    /// it fits with a twentieth to spare (no more than `most`, what the screen shows of a game
-    /// frame), and only as many as still fit: at the edge, it would change with every frame.
-    /// `None` otherwise, and before the card has been timed.
-    pub fn shown_of_traced(&mut self, budget: f32, most: u32, behind: bool) -> Option<u32> {
+    /// by what they take of the card in the time between two game frames (`period`, in
+    /// milliseconds), see [`shown_that_fit`]. One: the game's frames are shown as they come, each
+    /// traced, and that is all the card does. Two or more: one is traced and the others are lit
+    /// by its light (see [`Renderer::traces_some`]). Fewer as soon as those shown no longer fit,
+    /// and then no more for four seconds; where one more did not hold for twice the wait before
+    /// it (half a minute at most), the wait is twice as long, up to a minute. (Each time fewer were shown it was twice as
+    /// long: a scene that began with some costly pictures, three shown, then two, then one, was
+    /// shown at the game's sixty a second for the next half minute, at 8 ms a traced picture.)
+    /// The window goes by this count alone (see `Pace::keep_up`).
+    /// (It had a rule of its own for when frames go between, with other margins: a traced picture
+    /// that took long as a scene began left it showing the game's sixty frames a second for two
+    /// minutes of a scene in which two pictures a game frame fitted, at 5120 by 2160 on an RTX
+    /// 5090: 10.9 ms traced, 1.2 ms lit again. It came back only where four pictures of a third
+    /// of that cost each would fit.) `None` otherwise, and before the card has been timed.
+    /// The count of [`Renderer::shown_of_traced`] starts again from one picture, with nothing
+    /// known of what pictures cost and no wait left over: a render target of another size, or
+    /// path tracing set otherwise, costs something else. (The count alone was put back: it went
+    /// up by what pictures had cost before, came down as the new ones were timed, and that was
+    /// taken for one more that did not hold; or it waited out what was left of a minute.)
+    fn count_shown_anew(&mut self) {
+        (self.shown_of_frame, self.shown_more_from, self.shown_more_after, self.shown_added_at, self.shown_timed) = (1, None, Duration::ZERO, None, 0);
+        (self.gpu_ms, self.between_ms, self.gpu_most) = (None, None, None);
+    }
+
+    pub fn shown_of_traced(&mut self, period: f32, most: u32) -> Option<u32> {
         if !(self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames()) {
             return None;
         }
-        // (While drawing is behind the game, its frames are shown as they come, one each: counting
-        // more, what a picture is said to cost would never let them be drawn between again.)
-        if behind {
-            self.shown_of_frame = 1;
-            return Some(1);
-        }
         let gpu = self.gpu_ms?;
         let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST).max(0.05);
-        let takes = |shown: u32| gpu + between * shown as f32;
-        let mut shown = self.shown_of_frame.clamp(1, most.max(1));
         let now = Instant::now();
-        // (One more by what the costliest of the last seconds' traced pictures took, with a tenth
-        // to spare: what a scene's pictures cost goes up and down by a third as the camera turns.)
-        let worst = self.gpu_most.unwrap_or(gpu).max(gpu);
-        if shown < most && worst + between * (shown + 1) as f32 <= budget * 0.9 && self.shown_more_from.is_none_or(|from| now >= from) {
-            shown += 1;
+        let before = self.shown_of_frame.clamp(1, most.max(1));
+        // (One more by what the pictures cost as they are shown now: a dozen traced ones timed
+        // since the count last changed, which is what the average is of.)
+        const TIMED_FIRST: u32 = 12;
+        let may_add = self.shown_timed >= TIMED_FIRST && self.shown_more_from.is_none_or(|from| now >= from);
+        let shown = shown_that_fit(before, most, gpu, self.gpu_most.unwrap_or(gpu), between, period, fits(), may_add);
+        const LEAST_WAIT: Duration = Duration::from_secs(4);
+        if shown != before {
+            self.shown_timed = 0;
         }
-        if shown > 1 && takes(shown) > budget {
-            // (They do not fit after all, by what they were timed at: fewer, and no more for a
-            // while, twice as long each time, up to a minute. What one costs is only guessed until
-            // some are drawn.)
-            while shown > 1 && takes(shown) > budget {
-                shown -= 1;
+        if shown > before {
+            self.shown_added_at = Some(now);
+        } else if shown < before {
+            // (What one costs is only guessed until some are drawn, and a scene's pictures cost a
+            // third more or less as the camera turns: one more that did not hold was one too
+            // many, and fewer for any other reason says nothing of the next try. Fewer again
+            // during the wait leaves it as long.)
+            // (Held: for twice the wait before it, and half a minute at most, or a wait of a minute
+            // would follow every dip of a scene that held two for a minute and a half.)
+            let held = (2 * self.shown_more_after.max(LEAST_WAIT)).min(Duration::from_secs(30));
+            let tried = self.shown_added_at.take().is_some_and(|at| now < at + held);
+            if tried {
+                self.shown_more_after = (self.shown_more_after * 2).clamp(LEAST_WAIT, Duration::from_secs(64));
+            } else if self.shown_more_from.is_none_or(|from| now >= from) {
+                self.shown_more_after = LEAST_WAIT;
             }
-            self.shown_more_after = (self.shown_more_after * 2).clamp(Duration::from_secs(4), Duration::from_secs(64));
             self.shown_more_from = Some(now + self.shown_more_after);
         }
         self.shown_of_frame = shown;
@@ -4896,7 +5016,8 @@ impl Renderer {
             if !(tracing.on && tracing.materials) && !self.maps.is_empty() {
                 self.maps_drop = true;
             }
-            (self.gpu_most, self.shown_of_frame, self.traced_at) = (None, 1, None);
+            self.traced_at = None;
+            self.count_shown_anew();
             self.settings.path_tracing = tracing;
             if tracing.on {
                 self.make_ahead();
@@ -7270,9 +7391,14 @@ impl Renderer {
                 self.gpu_most = Some(self.gpu_most.map_or(ms as f32, |most| (most * 0.997).max(ms as f32)));
             }
             // (With no upscaler one costs less of a traced one: it is drawn, and that is all.)
-            let usual = if self.upscale.is_none() { LIT_AGAIN_COST } else { 0.2 };
+            // (And with none it wears off slowly: while one picture of a game frame is shown, what
+            // one lit again cost in this scene is what the next try goes by, some seconds on.)
+            let (usual, wears) = if self.upscale.is_none() { (LIT_AGAIN_COST, 0.003) } else { (0.2, 0.02) };
+            if !self.frames[f].between {
+                self.shown_timed = self.shown_timed.saturating_add(1);
+            }
             if !self.frames[f].between && let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
-                *between += 0.02 * (usual * traced - *between);
+                *between += wears * (usual * traced - *between);
             }
         }
         if let Some(at) = at {
@@ -7500,6 +7626,8 @@ impl Renderer {
         // lies past the arenas the tracer reads.)
         let mut shapes = [0u32; 5];
         let mut lost = [0u32; 2];
+        // (And draws whose brightest light is a glow from below the camera: see `told_lights`.)
+        let mut glows = 0u32;
         // The game's stand-in reflections (see [`mirrored`]), not drawn where the light is traced.
         let mut mirrors: Vec<usize> = Vec::new();
         let mut left_blends: Vec<((u32, u32), u32)> = Vec::new();
@@ -7758,7 +7886,9 @@ impl Renderer {
             if lit {
                 flags |= trace::LIT;
             }
-            flags |= told_lights(&b, consts, blended) << trace::LIGHTS_SHIFT;
+            let told = told_lights(&b, consts, blended, lights_with_camera());
+            flags |= told << trace::LIGHTS_SHIFT;
+            glows += u32::from(told & GLOW != 0);
             if part == trace::SEE_THROUGH {
                 flags |= trace::SEEN_THROUGH;
             }
@@ -7921,12 +8051,13 @@ impl Renderer {
             let lit = traced.iter().filter(|t| matches!(t, Traced::Lit { .. })).count();
             let others = found.iter().filter(|x| x.2 != main).count();
             eprintln!(
-                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off, mirror images); of the shapes {shapes:?} (points, lines, depth textures, glow working draws, culled); geometry not there {lost:?} (not placed, past the arenas read)",
+                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights, {glows} whose brightest light is a glow from below the camera, of {} lights known to go with it); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off, mirror images); of the shapes {shapes:?} (points, lines, depth textures, glow working draws, culled); geometry not there {lost:?} (not placed, past the arenas read)",
                 counts[0],
                 counts[1],
                 counts[2],
                 counts[3],
                 counts[4],
+                lights_with_camera().len(),
                 cameras.len(),
                 views.len(),
                 samplers.len()
@@ -8894,6 +9025,38 @@ mod tests {
         assert_ne!(one, key(32, 0xFFE0_C0FF, sun, 0.0), "the second lights from afar too");
     }
 
+    /// The pictures of a game frame that fit while it is path traced with no upscaler, by what
+    /// was measured at 5120 by 2160 on an RTX 5090 in a played session (17 December 2026).
+    #[test]
+    fn as_many_pictures_of_a_traced_game_frame_are_shown_as_fit() {
+        let period = 16.68;
+        let fit = |shown, most, gpu, worst, between, may_add| shown_that_fit(shown, most, gpu, worst, between, period, FITS, may_add);
+        // A heavy scene: 10.9 ms traced (12.4 at most), 1.2 ms lit again. Two fit, three do not.
+        assert_eq!(fit(1, 3, 10.9, 12.4, 1.2, true), 2);
+        assert_eq!(fit(2, 3, 10.9, 12.4, 1.2, true), 2);
+        // Not right after some did not fit, and not where the costliest lately would not.
+        assert_eq!(fit(1, 3, 10.9, 12.4, 1.2, false), 1);
+        assert_eq!(fit(1, 3, 10.9, 14.0, 1.2, true), 1);
+        // A lighter one: 8.2 ms and 0.75 ms. Three, one at a time, and no more than the screen shows.
+        assert_eq!(fit(1, 3, 8.2, 9.3, 0.75, true), 2);
+        assert_eq!(fit(2, 3, 8.2, 9.3, 0.75, true), 3);
+        assert_eq!(fit(3, 3, 8.2, 9.3, 0.75, true), 3);
+        assert_eq!(fit(3, 2, 8.2, 9.3, 0.75, true), 2);
+        // The scene gets heavier: those shown stay while they take less than nine tenths of the
+        // time, then as many go as would not be added.
+        assert_eq!(fit(3, 3, 11.0, 11.0, 1.2, true), 3);
+        assert_eq!(fit(3, 3, 11.6, 11.6, 1.2, true), 2);
+        assert_eq!(fit(2, 3, 12.5, 12.5, 1.2, true), 2);
+        assert_eq!(fit(2, 3, 12.8, 12.8, 1.2, true), 1);
+        // One traced picture that takes longer than the time there is: the game's frames as they come.
+        assert_eq!(fit(1, 3, 18.0, 18.0, 2.0, true), 1);
+        // A screen that shows one picture of a game frame, or two: no more than it shows.
+        assert_eq!(fit(1, 1, 2.0, 2.0, 0.3, true), 1);
+        assert_eq!(fit(3, 1, 2.0, 2.0, 0.3, true), 1);
+        assert_eq!(fit(1, 2, 2.0, 2.0, 0.3, true), 2);
+        assert_eq!(fit(2, 2, 2.0, 2.0, 0.3, true), 2);
+    }
+
     #[test]
     fn a_draws_lights_are_told_as_the_tracer_takes_them() {
         // Three lights, at 32 words on: a dim one and a bright one from afar, and a brighter one
@@ -8909,7 +9072,7 @@ mod tests {
             }
             c
         };
-        let told = |mask, attenuation| told_lights(&Blocks { lights: 32, ..Blocks::default() }, &consts(mask, attenuation), None);
+        let told = |mask, attenuation| told_lights(&Blocks { lights: 32, ..Blocks::default() }, &consts(mask, attenuation), None, &FastSet::default());
         // (Lights 0, 1 and 3 to 7 light from afar; the brightest of those in the mask is 1.)
         assert_eq!(told(0b111, 3), 1 | 0b1111_1011 << 4);
         // (Without the bright one in the mask, the dim one.)
@@ -8920,6 +9083,58 @@ mod tests {
         assert_eq!(told(0b1000_0000, 3), 8 | 0b1111_1011 << 4);
         // (A channel no light lights: none.)
         assert_eq!(told(0, 3), 8);
+    }
+
+    /// The lights the game sets while Mario stands on a warp pad (its light data's "on top of
+    /// the porter", for Mario and for strongly lit things): blue from above and behind the
+    /// camera, and a brighter yellow from below it, both going with the camera.
+    #[test]
+    fn the_brightest_light_from_below_that_goes_with_the_camera_is_told_as_a_glow() {
+        let lights = |places: [[f32; 3]; 2]| {
+            let mut c = vec![0u32; 32 + 8 * 16];
+            c[0x0E] = 2 | 0b11 << 2 | 2 << 9;
+            for (i, (color, place)) in [0x0937_91FFu32, 0x906C_12FF].into_iter().zip(places).enumerate() {
+                let w = 32 + i * 16;
+                c[w + 3] = color;
+                (c[w + 10], c[w + 11], c[w + 12]) = (place[0].to_bits(), place[1].to_bits(), place[2].to_bits());
+            }
+            c
+        };
+        let (above, below) = ([21387.0f32, 62451.0, 57227.0], [-33643.0f32, -87793.0, 100000.0]);
+        let known: FastSet<[u32; 3]> = [above, below].into_iter().map(|p| p.map(f32::to_bits)).collect();
+        let told = |places, known: &FastSet<[u32; 3]>| {
+            let told = told_lights(&Blocks { lights: 32, ..Blocks::default() }, &lights(places), None, known);
+            // (All eight light from afar, whichever casts the shadows: the tracer adds each.)
+            assert_eq!(told >> 4 & 0xFF, 0xFF);
+            (told & 15, told & GLOW != 0)
+        };
+        // The yellow light from below is the brightest, as ever, and told as a glow.
+        assert_eq!(told([above, below], &known), (1, true));
+        // (Not where the light data is not known, nor for a light it does not have: a sun that
+        // stands still is below the camera's level whenever the camera's top is turned from it,
+        // as seen from above, and what shades it shades all of it.)
+        assert_eq!(told([above, below], &FastSet::default()), (1, false));
+        let beside = [below[0], f32::from_bits(below[1].to_bits() + 1), below[2]];
+        assert_eq!(told([above, beside], &known), (1, false));
+        // From below and the dimmer of the two: the other casts the shadows, and is no glow.
+        assert_eq!(told([below, above], &known), (1, false));
+        // Both from below the camera: the brightest, a glow.
+        assert_eq!(told([below, below], &known), (1, true));
+        // Only just under the camera's level: not from below. Nor fifteen degrees under, from
+        // the side (the prologue's white light on the town).
+        for level in [[100000.0f32, -20000.0, 100000.0], [-50000.0, -13867.0, -2051.0]] {
+            let known: FastSet<[u32; 3]> = [above, level].into_iter().map(|p| p.map(f32::to_bits)).collect();
+            assert_eq!(told([above, level], &known), (1, false));
+        }
+        // The light from below is not among those the draw is lit by: the other, and no glow.
+        let mut one = lights([above, below]);
+        one[0x0E] = 2 | 0b01 << 2 | 2 << 9;
+        assert_eq!(told_lights(&Blocks { lights: 32, ..Blocks::default() }, &one, None, &known), 0xFF << 4);
+        // Nor is one that falls off with distance (a lamp): it lights from nearby.
+        let mut lamp = lights([above, below]);
+        lamp[0x0E] = 2 | 0b11 << 2 | 3 << 9;
+        lamp[32 + 16 + 8] = 0.5f32.to_bits();
+        assert_eq!(told_lights(&Blocks { lights: 32, ..Blocks::default() }, &lamp, None, &known), 0b1111_1101 << 4);
     }
 
     #[test]

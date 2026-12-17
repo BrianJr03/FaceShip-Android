@@ -162,7 +162,7 @@ pub const SOLID: u32 = 1024;
 /// Its textures move over it (see `renderer::texture_placing`): one of the signs of a surface that
 /// gives light of its own, with its colour.
 pub const MOVING: u32 = 2048;
-/// From this bit up, twelve bits: the draw's lights as pathtrace.wgsl's `direct_light` takes them
+/// From this bit up, thirteen bits: the draw's lights as pathtrace.wgsl's `direct_light` takes them
 /// (see `renderer::told_lights`).
 pub const LIGHTS_SHIFT: u32 = 12;
 
@@ -1038,6 +1038,7 @@ impl Tracer {
             Ok(met) => met,
             Err(e) => {
                 for image in [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] {
+                    self.fresh.retain(|&f| f != image.image);
                     self.throw(Garbage::Image(image));
                 }
                 return Err(e);
@@ -1163,6 +1164,8 @@ impl Tracer {
         }
         self.fresh.clear();
         (self.last, self.went_on, self.shown, self.between) = (false, false, false, false);
+        // (Whether the cameras take turns on other rows is found again by the next pictures.)
+        (self.rows_all, self.rows_changed) = (false, None);
         self.collect(gpu, alloc, true);
     }
 
@@ -1523,15 +1526,15 @@ impl Tracer {
             // no pass writes. (The passes go over the rows the camera draws on, and the raster
             // pass looks a few pixels round the one it draws: see `traced_light`.)
             if !new.is_empty() {
-                for &image in &new {
+                // (New guides are given what changes nothing instead, as `neutral_guides` gives
+                // them, in the rows no pass writes. One clear each: two of one picture have no
+                // order between them.)
+                let guides: Vec<vk::Image> = self.guides.iter().filter(|_| new_guides).flat_map(|(_, guides)| guides.iter().map(|g| g.image)).collect();
+                for &image in new.iter().filter(|image| !guides.contains(image)) {
                     d.cmd_clear_color_image(cmd, image, vk::ImageLayout::GENERAL, &vk::ClearColorValue { float32: [0.0; 4] }, &[whole]);
                 }
-                // (New guides: what changes nothing, as `neutral_guides` gives them, in the rows no
-                // pass writes.)
-                if let Some((_, guides)) = self.guides.as_ref().filter(|_| new_guides) {
-                    for (image, value) in guides.iter().zip(NEUTRAL_GUIDES) {
-                        d.cmd_clear_color_image(cmd, image.image, vk::ImageLayout::GENERAL, &vk::ClearColorValue { float32: value }, &[whole]);
-                    }
+                for (&image, value) in guides.iter().zip(NEUTRAL_GUIDES) {
+                    d.cmd_clear_color_image(cmd, image, vk::ImageLayout::GENERAL, &vk::ClearColorValue { float32: value }, &[whole]);
                 }
                 let cleared = vk::MemoryBarrier2::default()
                     .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)

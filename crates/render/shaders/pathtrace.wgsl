@@ -1651,6 +1651,16 @@ fn light_from_afar(b: u32, attn_fn: u32) -> bool {
     return !(attn_fn == 3u && any(vec4<f32>(float(b + 5u), float(b + 6u), float(b + 8u), float(b + 9u)) != vec4<f32>(0.0)));
 }
 
+// What is left, in a shadow, of the light that casts shadows where it is a glow from below the
+// camera (`told_lights` says which draws have one: the light goes with the camera, as the
+// game's light data says, and comes from thirty degrees under its level or lower). It is the
+// glow of what the player stands on, or of a planet under a ship: light from a wide place,
+// not from a point far off, and the ground the player stands on is where it comes from, not
+// what hides it. Shaded like a sun, Mario on a warp pad was flat and blue (the pad's yellow
+// light is the brightest of his two there, and the ground took all of it). A shadow is three
+// tenths as deep on it, coloured ones too.
+const GLOW_KEEPS: f32 = 0.7;
+
 fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     var out: Direct;
     out.diffuse = vec3<f32>(0.0);
@@ -1675,6 +1685,8 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
     // of the pass.)
     let told = rec.flags >> 12u;
     let key = told & 15u;
+    // (And whether that light is a glow from below the camera: see `GLOW_KEEPS`.)
+    let glow = (told & 4096u) != 0u;
     // Casting a shadow ray shades what it meets (the alpha test): the draw's blocks are put back.
     let own = pc;
     for (var i = 0u; i < 8u; i++) {
@@ -1743,6 +1755,9 @@ fn direct_light(s: Surface, view: vec3<f32>) -> Direct {
                 through = vec3<f32>(max(openness.roofed * smoothstep(0.35 * ROOF, ROOF, blocked_t), round));
             }
             nearest = false;
+            if (glow && i == key) {
+                through = mix(through, vec3<f32>(1.0), GLOW_KEEPS);
+            }
         }
         pc = own;
         out.diffuse += color * f * through;
