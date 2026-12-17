@@ -1027,8 +1027,8 @@ moving: 25.9 and 24.3 in ten thousandths), apart from the light of what is seen 
 and Cloudy Court's clouds: the far clouds' branch) and, standing still, the clouds under Puzzle Plank, whose planks'
 shadows on them were a different stipple each picture (the light of a surface seen through is not denoised): 784 of
 every 10000 cells of 64 pixels flickered where the raster picture had 91. `traced_light` in `uber.wgsl` now averages that
-light over the 5 by 5 pixels round it that show the same surface: 94. XeSS, FSR, none, and no frames between (the
-Hub excepted: Yoshi Star, Puzzle Plank, Dig Mine) come out alike; HDR10 in Yoshi Star as well. Fast turns (Abekobe,
+light over the 5 by 5 pixels round it that show the same surface: 94. XeSS, FSR and no upscaler come out alike
+(Yoshi Star, Puzzle Plank, Dig Mine), as does no frames between (the last two); so does HDR10 in Yoshi Star. Fast turns (Abekobe,
 Jungle Glider, Flower Highland) read high with or without path tracing: a pixel moves further than the measure
 follows. Not measured: the water (another branch), 3424x1346 beyond the hub and Yoshi Star, DLSS.
 
