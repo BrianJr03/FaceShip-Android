@@ -137,8 +137,9 @@ If your image is encrypted and you have no key file, make an RVZ image of it wit
 click the game, Convert File), which needs none.
 
 To update, run a newer setup program: it offers the folder it used last, and keeps your game's
-files, your choices and the HD pack. (Version 1.0.0 was named Starship. A copy in a folder of
-that name is updated where it is.) To add or leave out an optional part, run it again and
+files, your choices and the HD pack. (Version 1.0.0 called itself Starship,
+and its files are named `FaceShip-Setup-v1.0.0-...`. A copy in a folder named Starship is updated
+where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
 `Faceship-Setup-<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
