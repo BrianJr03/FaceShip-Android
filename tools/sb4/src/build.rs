@@ -721,6 +721,15 @@ fn keep_program(root: &Path, region: Region, sources: Option<&str>) {
     }
 }
 
+/// Puts in place the program kept for `region` when it was built from these `sources`: whether it did.
+fn put_back(programs: &Programs, region: Region, sources: Option<&str>) -> AnyResult<bool> {
+    if !sources.is_some_and(|sources| programs.has(region, sources)) {
+        return Ok(false);
+    }
+    programs.bring_back(region).map_err(|e| format!("the game's program could not be changed (is the game open?): {e}"))?;
+    Ok(true)
+}
+
 /// `sb4 build --game-only`: the game's program for the version of the game that `game` holds, and
 /// nothing else of the build. What the launcher runs when the player picks game files of another
 /// version than the program was built for. One built before from the same sources is brought back
@@ -731,9 +740,8 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
     let region = region_of(root, game)?;
     let (programs, sources) = (game_programs(root), game_sources(root));
     let steps = 1 + usize::from(APP_BUNDLE);
-    if sources.as_deref().is_some_and(|sources| programs.has(region, sources)) {
+    if put_back(&programs, region, sources.as_deref())? {
         println!("\n==> [1/{steps}] The game for {}, built before from the same sources", region.name());
-        programs.bring_back(region).map_err(|e| format!("the game's program could not be changed (is the game open?): {e}"))?;
     } else {
         let steps = steps + 1;
         println!("\n==> [1/{steps}] Recompiling the game's code for {} (game/code)", region.name());
@@ -962,8 +970,16 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     heading("Recompiling the game's code (game/code)");
     let t = Instant::now();
     let (region, sources) = (region_of(root, game)?, game_sources(root));
-    recompile_for(root, game)?;
-    game_programs(root).begin();
+    // A program built before for this version from the same sources is put back instead of built
+    // again, which is most of a full build: the code for it is not made again either.
+    let programs = game_programs(root);
+    let kept = put_back(&programs, region, sources.as_deref())?;
+    if kept {
+        println!("The game for {} was built before from the same sources: that program is put back, not built again.", region.name());
+    } else {
+        recompile_for(root, game)?;
+        programs.begin();
+    }
     timings.add("recompile", t);
 
     // The pack is optional: when it cannot be made, the launcher and the game are built all the
@@ -1003,7 +1019,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env));
             let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
-            code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
+            code_built = if kept { Ok(()) } else { run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env) };
             launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             if let Some(fetch) = fetch {
                 kits_failed = fetch.join().unwrap_or_default();
@@ -1011,7 +1027,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         });
     } else {
         launcher_built = run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env);
-        if launcher_built.is_ok() {
+        if launcher_built.is_ok() && !kept {
             code_built = run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env);
         }
         kits_failed = fetch_kits(root, &kits);
@@ -1024,10 +1040,12 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     timings.add("launcher and game", t);
 
     if ICONS {
-        icons(root, game, &mut heading, &mut timings, together, (&launcher_args, &launcher_env), (&game_dir, &game_args, &game_env))?;
+        icons(root, game, kept, &mut heading, &mut timings, together, (&launcher_args, &launcher_env), (&game_dir, &game_args, &game_env))?;
     }
 
-    keep_program(root, region, sources.as_deref());
+    if !kept {
+        keep_program(root, region, sources.as_deref());
+    }
 
     // Optional: a game without SDL 3 beside it reads gamepads as it always has, so a download
     // that fails (no network, say) leaves the build done.
@@ -1104,6 +1122,7 @@ type Cargo<'a> = (&'a [OsString], &'a [(&'static str, String)]);
 fn icons(
     root: &Path,
     game: &Path,
+    game_kept: bool,
     heading: &mut dyn FnMut(&str),
     timings: &mut Timings,
     together: bool,
@@ -1152,15 +1171,17 @@ fn icons(
     let t = Instant::now();
     let mut relaunched: Result<(), String> = Ok(());
     let built: Result<(), String>;
+    // The program put back has its icon in it, and cargo would build it again for sources it takes to be new.
+    let build_game = || if game_kept { Ok(()) } else { run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env) };
     if together && launcher_icon {
         built = std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env));
-            let built = run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env);
+            let built = build_game();
             relaunched = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string()));
             built
         });
     } else {
-        built = run_tagged("game", "building the game", game_dir, "cargo", game_args, game_env);
+        built = build_game();
         if launcher_icon {
             relaunched = run_tagged("launcher", "building the launcher again", root, "cargo", launcher_args, launcher_env);
         }
@@ -1279,6 +1300,28 @@ mod tests {
         write("crates/a/src/lib.rs", "changed");
         assert_ne!(game_sources(&root).unwrap(), sum);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_full_build_puts_back_the_program_kept_for_the_version_when_the_sources_are_the_same() {
+        let dir = std::env::temp_dir().join(format!("sb4-putback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let programs = Programs::in_folder(&dir);
+        for (region, text) in [(Region::NorthAmerica, "america"), (Region::Europe, "europe")] {
+            programs.begin();
+            std::fs::write(programs.program(), text).unwrap();
+            programs.keep(region, "one").unwrap();
+        }
+        let there = || std::fs::read_to_string(programs.program()).unwrap();
+        assert_eq!(there(), "europe");
+        assert!(!put_back(&programs, Region::NorthAmerica, None).unwrap(), "sources that cannot be read");
+        assert!(!put_back(&programs, Region::NorthAmerica, Some("two")).unwrap(), "other sources");
+        assert!(!put_back(&programs, Region::Japan, Some("one")).unwrap(), "no program of that version");
+        assert_eq!(there(), "europe");
+        assert!(put_back(&programs, Region::NorthAmerica, Some("one")).unwrap());
+        assert_eq!((there().as_str(), programs.sources().as_deref()), ("america", Some("one")));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
