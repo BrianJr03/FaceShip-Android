@@ -1,4 +1,6 @@
 /target
+/toolchain
+/.cargo
 /extracted
 /extracted.partial
 /extracted.old-*

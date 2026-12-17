@@ -15,6 +15,8 @@ sb4-kits = { path = "../../crates/kits" }
 # What the game's generated code was made from (`recompile_stamp`), on every system; on Windows
 # also SDL's release, checked before it is unpacked.
 sha2 = "0.10"
+# The xz around the toolchain's and the packages' archives (`src/archive.rs`): the crate the disc readers use, with its C built from its own source.
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
 # The release's source, inside the setup program (`src/setup.rs`), as the zip `git archive` makes.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 # The setup program's window (`src/gui.rs`), drawn with Vulkan (Metal on macOS), and the star
@@ -33,6 +35,8 @@ gui = ["dep:eframe", "dep:png", "dep:rfd", "dep:winit"]
 rfd = { version = "0.15.4", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Whether the system has the Vulkan loader and SDL 3 (`src/libs.rs`): asked of the system's own loader, as the programs ask.
+libloading = "0.8"
 # Wayland's library loaded as the window opens, not linked: the setup program starts on a desktop
 # without it (X11), and builds without its development files.
 winit = { version = "0.30.13", default-features = false, features = ["wayland-dlopen"], optional = true }
@@ -44,4 +48,4 @@ miniz_oxide = "0.8"
 # The free space on the drive and the free memory, before a long build starts.
 # The setup program's window: no console windows for the programs it starts, and its work stopped
 # with it (a job object).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

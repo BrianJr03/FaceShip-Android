@@ -3,7 +3,7 @@
 //! disc, so it can never be downloaded: it is made here). Each step stops safely at the first
 //! failure and goes back to what was there before.
 
-use super::git::{self, Found, Git, UpdateError, find_program};
+use super::git::{self, Found, Git, UpdateError};
 use super::logic::{self, Aside, BuildLine, Follow, Progress};
 use sb4_hd::choices::{Choices, Part, Wanted};
 use serde::{Deserialize, Serialize};
@@ -359,7 +359,7 @@ impl Plan {
     /// the choices not made left to their defaults.
     pub fn for_checkout(checkout: &Path, follow: Follow, settings: &Path, extracted: &Path, choices: &Choices, wanted: &Wanted) -> Result<Plan, UpdateError> {
         let no_hd = !wanted.hd;
-        let cargo = find_program("cargo", &git::cargo_places()).ok_or(UpdateError::CargoMissing)?;
+        let cargo = git::find_cargo().ok_or(UpdateError::CargoMissing)?;
         let release = checkout.join("target").join("release");
         let mut env = vec![("CARGO_TERM_COLOR".to_string(), "never".to_string()), ("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
         // The project's own build command starts cargo by its name, and it may have been found off
