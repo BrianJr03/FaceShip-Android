@@ -17,14 +17,18 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod archive;
 mod build;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod bundle;
 #[cfg(feature = "gui")]
 mod gui;
+mod libs;
+mod linux;
 mod sdl;
 mod setup;
+mod toolchain;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -174,12 +178,25 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // The C toolchain's scripts run this program as a compiler and linker (`toolchain.rs`): at
+    // once, before anything of the setup or the build is looked at.
+    if raw.first().map(String::as_str) == Some("zig-wrap") {
+        return ExitCode::from(toolchain::wrap(&raw[1..]).clamp(0, 255) as u8);
+    }
     #[cfg(all(windows, feature = "gui"))]
     if !raw.is_empty() {
         // A windowed program has no console: what a command says goes to the terminal it was
         // started from, if any (its programs' output too: they share it).
         // SAFETY: takes a constant, and only attaches.
         unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    }
+    // The Windows setup program started through Wine or Proton: told at once where the Linux one is.
+    #[cfg(windows)]
+    if setup::is_setup_program()
+        && let Some(wine) = setup::wine_version()
+    {
+        setup::tell_wine(&setup::wine_notice(&wine));
+        return ExitCode::FAILURE;
     }
     if raw.is_empty() && setup::is_setup_program() {
         // The setup program, started with nothing: by a double-click, most often. Its window,
@@ -199,7 +216,7 @@ fn main() -> ExitCode {
         }
         let result = setup::run(&Args { positional: Vec::new(), flags: HashMap::new() }, true);
         if let Err(e) = &result {
-            eprintln!("\nerror: {e}");
+            print_error(&e.to_string(), "\nerror");
         }
         setup::pause();
         return if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
@@ -207,9 +224,19 @@ fn main() -> ExitCode {
     match run(&raw) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            print_error(&e.to_string(), "error");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prints an error: its first line after `label: `, and the lines that follow (what the compiler
+/// said, say) indented, which setup's window reads as parts of the same error.
+fn print_error(message: &str, label: &str) {
+    let mut lines = message.lines();
+    eprintln!("{label}: {}", lines.next().unwrap_or(""));
+    for line in lines {
+        eprintln!("  {line}");
     }
 }
 
@@ -283,8 +310,8 @@ fn run(raw: &[String]) -> AnyResult<()> {
             Err("the app is made on macOS only".into())
         }
         "sdl" => {
-            if !build::SDL_BESIDE_GAME {
-                return Err("SDL is placed beside the Windows and macOS games; on Linux the game uses the system's SDL 3 (libSDL3.so.0): install it with your system's packages".into());
+            if !build::SDL_BESIDE_GAME && !build::DESKTOP {
+                return Err("SDL is placed beside the programs on Windows, macOS and Linux only".into());
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
@@ -367,7 +394,7 @@ fn build_options(args: &Args) -> AnyResult<build::Options> {
     Ok(options)
 }
 
-/// Where the game's program is built: SDL's library goes beside it in each (the debug folder only
+/// Where SDL's library goes beside the programs: the game's in each (the debug folder only
 /// when there is one).
 pub(crate) fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     let target = root.join("game").join("target");
@@ -375,6 +402,10 @@ pub(crate) fn sdl_dirs(root: &Path) -> Vec<PathBuf> {
     if target.join("debug").is_dir() {
         dirs.push(target.join("debug"));
     }
+    // The launcher reads the screens and plays its sound through SDL 3 on Linux, and looks beside
+    // its own program first, as the game does.
+    #[cfg(target_os = "linux")]
+    dirs.push(root.join("target").join("release"));
     dirs
 }
 

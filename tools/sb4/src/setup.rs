@@ -61,6 +61,11 @@ const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 /// What setup's window keeps of what setup printed, in Faceship's folder.
 pub(crate) const LOG: &str = "setup-log.txt";
 
+/// What setup puts in its folder before it unpacks anything (the log, the C toolchain and SDL 3 it
+/// downloaded, cargo's settings pointing at them), which do not make a folder one with other things
+/// in it: a run that stopped after them is run again in the same folder.
+const LEFT_BY_SETUP: &[&str] = &[LOG, "toolchain", "sdl", ".cargo"];
+
 /// A person typing at this program, or nobody: then every question takes its default, and
 /// nothing is installed, unless the installs were agreed to beforehand (`--yes`, which the setup
 /// window gives once its Install button is pressed).
@@ -139,15 +144,22 @@ pub(crate) enum Install {
     /// The C++ tools added to the Visual Studio at this path, by its installer.
     #[cfg(windows)]
     CppIntoVisualStudio { path: String, workload: &'static str },
-    /// The system's packages, with sudo: the program, then each command's arguments.
+    /// The system's packages the game needs that nothing else gives (the Vulkan loader, and SDL 3
+    /// where the system has a package of it), each with its own command, run with the password.
     #[cfg(target_os = "linux")]
-    Packages { program: &'static str, commands: [&'static [&'static str]; 2] },
+    Packages { commands: Vec<(crate::linux::Want, Vec<String>)>, elevate: crate::linux::Elevate },
+    /// Faceship's own C toolchain (Zig), downloaded into its folder: no administrator rights.
+    #[cfg(target_os = "linux")]
+    Toolchain,
+    /// SDL 3 from Debian's package, unpacked beside the programs, where the system has none.
+    #[cfg(target_os = "linux")]
+    Sdl,
     /// Apple's command line tools: macOS installs them in a window of its own.
     #[cfg(target_os = "macos")]
     AppleTools,
-    /// Homebrew's packages.
+    /// MoltenVK and SDL 3 from their makers' releases, where Homebrew has none.
     #[cfg(target_os = "macos")]
-    Brew { brew: PathBuf, names: Vec<&'static str> },
+    MacLibs { moltenvk: bool, sdl: bool },
     /// Rust, through rustup's installer.
     Rust,
     /// A newer Rust, through the rustup already there.
@@ -181,7 +193,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     };
 
     heading("What building needs");
-    let installs = plan_installs(&ask)?;
+    let installs = plan_installs(&ask)?.list;
 
     heading("Optional parts");
     let options = build_options(args)?;
@@ -215,9 +227,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     if !matches!(&game, Game::Folder(dir) if dir.starts_with(root.join("extracted"))) {
         need += GAME_GB;
     }
-    if installs.iter().any(|install| matches!(install, Install::Rust)) {
-        need += RUST_GB;
-    }
+    need += installs.iter().map(Install::gb).sum::<f64>();
     if let Some(free) = build::free_space_gb(&root)
         && free < need
     {
@@ -234,7 +244,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     if !installs.is_empty() {
         heading("Installing what building needs");
         for install in &installs {
-            install.run()?;
+            install.run(&root)?;
         }
     }
     check_rust()?;
@@ -369,7 +379,7 @@ pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
             && !is_install(dir)
             && std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| {
                 let name = entry.file_name();
-                name != LOG && !LITTER.iter().any(|litter| name == *litter)
+                !LEFT_BY_SETUP.iter().any(|left| name == *left) && !LITTER.iter().any(|litter| name == *litter)
             }))
     };
     if full(&root) {
@@ -759,31 +769,38 @@ fn list_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 // What building needs
 // ---------------------------------------------------------------------------------------------
 
+/// What building needs that is missing: the installs, and what the player is told besides.
+pub(crate) struct Needs {
+    pub list: Vec<Install>,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub notes: Vec<String>,
+}
+
 /// What is missing for the build, each install asked about now and done once every question is
 /// answered. A missing part that nobody agrees to install stops setup here, before anything is
 /// done, where the build could not go without it.
-fn plan_installs(ask: &Ask) -> AnyResult<Vec<Install>> {
-    let mut installs = Vec::new();
+fn plan_installs(ask: &Ask) -> AnyResult<Needs> {
+    let mut needs = Needs { list: Vec::new(), notes: Vec::new() };
     #[cfg(windows)]
-    installs.extend(plan_build_tools(ask)?);
+    needs.list.extend(plan_build_tools(ask)?);
     #[cfg(target_os = "linux")]
-    installs.extend(plan_packages(ask));
+    plan_linux(ask, &mut needs)?;
     #[cfg(target_os = "macos")]
-    installs.extend(plan_mac(ask)?);
-    installs.extend(plan_rust(ask)?);
-    Ok(installs)
+    plan_mac(ask, &mut needs)?;
+    needs.list.extend(plan_rust(ask)?);
+    Ok(needs)
 }
 
 /// What building needs that is missing, as setup's window shows it before Install is pressed
 /// (which agrees to them): an error when something is missing that setup cannot install.
 #[cfg(feature = "gui")]
-pub(crate) fn planned_installs() -> AnyResult<Vec<Install>> {
+pub(crate) fn planned_installs() -> AnyResult<Needs> {
     plan_installs(&Ask { can: false, agreed: true })
 }
 
-#[cfg(feature = "gui")]
 impl Install {
-    /// What this install is, in a few words.
+    /// What this install is, in a few words, with its size.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub(crate) fn describe(&self) -> String {
         match self {
             #[cfg(windows)]
@@ -791,17 +808,39 @@ impl Install {
             #[cfg(windows)]
             Install::CppIntoVisualStudio { .. } => "the C++ tools for your Visual Studio".into(),
             #[cfg(target_os = "linux")]
-            Install::Packages { program, .. } => format!("the system's packages for building (with {program})"),
+            Install::Packages { commands, .. } => format!("the system's package for {} (with your password)", commands.iter().map(|(want, _)| want.name()).collect::<Vec<_>>().join(" and ")),
+            #[cfg(target_os = "linux")]
+            Install::Toolchain => format!("a C toolchain, Zig (about {} MB, no password)", crate::toolchain::download_mb()),
+            #[cfg(target_os = "linux")]
+            Install::Sdl => "SDL 3 (under 1 MB, no password)".into(),
             #[cfg(target_os = "macos")]
-            Install::AppleTools => "Apple's command line tools".into(),
+            Install::AppleTools => "Apple's command line tools (about 1 GB, macOS installs them)".into(),
             #[cfg(target_os = "macos")]
-            Install::Brew { names, .. } => format!("Homebrew's {}", names.join(", ")),
+            Install::MacLibs { moltenvk, sdl } => {
+                let parts: Vec<&str> = [(*moltenvk, "MoltenVK (about 60 MB)"), (*sdl, "SDL 3 (about 29 MB)")].iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+                parts.join(" and ")
+            }
             Install::Rust => "Rust (about 1 GB)".into(),
             Install::RustUpdate { .. } => "a newer Rust".into(),
         }
     }
 
+    /// What this takes on the drive, in gigabytes, with a margin.
+    pub(crate) fn gb(&self) -> f64 {
+        match self {
+            Install::Rust => RUST_GB,
+            #[cfg(target_os = "linux")]
+            Install::Toolchain => crate::toolchain::DISK_GB + 0.1,
+            #[cfg(target_os = "macos")]
+            Install::AppleTools => 1.5,
+            #[cfg(target_os = "macos")]
+            Install::MacLibs { .. } => 0.3,
+            _ => 0.0,
+        }
+    }
+
     /// Whether installing this accepts Microsoft's licence.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub(crate) fn is_microsoft(&self) -> bool {
         #[cfg(windows)]
         if matches!(self, Install::BuildTools | Install::CppIntoVisualStudio { .. }) {
@@ -812,7 +851,8 @@ impl Install {
 }
 
 impl Install {
-    fn run(&self) -> AnyResult<()> {
+    fn run(&self, root: &Path) -> AnyResult<()> {
+        let _ = root;
         match self {
             #[cfg(windows)]
             Install::BuildTools => {
@@ -843,41 +883,46 @@ impl Install {
                 println!("Microsoft C++ build tools: added.");
             }
             #[cfg(target_os = "linux")]
-            Install::Packages { program, commands } => {
-                let lines: Vec<String> = commands.iter().map(|args| format!("{program} {}", args.join(" "))).collect();
-                if !build::on_a_terminal() && on_path("pkexec").is_some() {
-                    // No terminal for sudo to ask in (setup's window): the desktop asks for the
-                    // password in a window of its own, once for both.
-                    let script = lines.join("; ");
-                    let ok = command("pkexec").args(["sh", "-c", &script]).status().is_ok_and(|s| s.success());
-                    if !ok {
-                        println!("`{script}` did not succeed.");
-                    }
-                } else {
-                    for (args, line) in commands.iter().zip(&lines) {
-                        let ok = command("sudo").arg(program).args(*args).status().is_ok_and(|s| s.success());
-                        if !ok {
-                            println!("`sudo {line}` did not succeed.");
-                        }
-                    }
+            Install::Packages { commands, elevate } => {
+                let failed = crate::linux::run_packages(commands, *elevate);
+                if !failed.is_empty() {
+                    say(&format!(
+                        "{} could not be installed from the system's packages (a refused password, no network, or no such package here). The build goes on: what Faceship can download itself it does, and what is still missing is said at the end.",
+                        failed.join(" and ")
+                    ));
                 }
-                if !linux_library("libSDL3.so.0") {
-                    say(
-                        "SDL 3 is still missing (Ubuntu 24.04 and older have no package of it). The game needs SDL 3.2 or \
-                         newer: build it from https://github.com/libsdl-org/SDL/releases and install it. The build goes on.",
-                    );
+            }
+            #[cfg(target_os = "linux")]
+            Install::Toolchain => {
+                crate::toolchain::install(root)?;
+            }
+            #[cfg(target_os = "linux")]
+            Install::Sdl => {
+                // A package may have given it by now; else Debian's, kept in sdl/ and put beside the
+                // programs once they are built. It is for running, not for building: a download that
+                // fails does not stop the build, and the end says what is missing.
+                if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST)
+                    && let Err(e) = crate::libs::linux_sdl(&root.join("sdl"))
+                {
+                    say(&format!("SDL 3 could not be fetched ({e}). The build goes on, and the game does not start until SDL 3 is installed."));
                 }
             }
             #[cfg(target_os = "macos")]
-            Install::AppleTools => {
-                let _ = command("xcode-select").arg("--install").status();
-                return Err("macOS is installing Apple's command line tools in a window of its own: once that is done, run setup again".into());
-            }
+            Install::AppleTools => install_apple_tools()?,
             #[cfg(target_os = "macos")]
-            Install::Brew { brew, names } => {
-                let ok = command(brew).arg("install").args(names).status().is_ok_and(|s| s.success());
-                if !ok {
-                    return Err(format!("`brew install {}` did not succeed: run it in Terminal, then run setup again", names.join(" ")).into());
+            Install::MacLibs { moltenvk, sdl } => {
+                // For running, not for building: a download that fails does not stop the build,
+                // and the end says what is missing.
+                let cache = root.join("sdl");
+                if *moltenvk
+                    && let Err(e) = crate::libs::mac_moltenvk(&cache)
+                {
+                    say(&format!("MoltenVK could not be fetched ({e}). The build goes on, and the game does not start until MoltenVK is installed (`brew install molten-vk`)."));
+                }
+                if *sdl
+                    && let Err(e) = crate::libs::mac_sdl(&cache)
+                {
+                    say(&format!("SDL 3 could not be fetched ({e}). The build goes on without it."));
                 }
             }
             Install::Rust => install_rust()?,
@@ -911,12 +956,11 @@ fn sha256_in(text: &str) -> Option<String> {
     (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then_some(word)
 }
 
-/// A program of Rust's: on the path, or in rustup's own folder (`~/.cargo/bin`).
+/// A program of Rust's: in rustup's own folder (`~/.cargo/bin`) first, which is the one builds
+/// use (it is put first on their path), else on the path.
 fn rust_program(name: &str) -> Option<PathBuf> {
-    build::find_on_path(name, std::env::var_os("PATH").as_deref()).or_else(|| {
-        let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cargo"));
-        build::find_on_path(name, Some(home.join("bin").as_os_str()))
-    })
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cargo"));
+    build::find_on_path(name, Some(home.join("bin").as_os_str())).or_else(|| build::find_on_path(name, std::env::var_os("PATH").as_deref()))
 }
 
 fn installed_rust() -> Option<RustVersion> {
@@ -933,10 +977,14 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
         };
         println!("Rust {} is here, and Faceship needs {oldest} or newer.", build::rust_version_text(version));
         let Some(rustup) = rust_program("rustup") else {
-            return Err(format!(
-                "this Rust is too old and did not come with rustup: remove it (your system's Rust package), then run setup again to install Rust {oldest} or newer through rustup"
-            )
-            .into());
+            say(&format!(
+                "This Rust is your system's own (from its packages), which Faceship does not touch. rustup's own Rust {oldest} or newer is installed next to it, in your home folder (about 1 GB), and builds use that one."
+            ));
+            if !ask.install("Install Rust through rustup now?") {
+                return Err(format!("Rust {oldest} or newer is needed: install it from https://rustup.rs, then run setup again").into());
+            }
+            rustup_target().ok_or("rustup has no installer for this system: install Rust from https://rustup.rs and run setup again")?;
+            return Ok(Some(Install::Rust));
         };
         if !ask.install("Update Rust now (rustup update stable)?") {
             return Err(format!("Rust {oldest} or newer is needed: run `rustup update stable`, then run setup again").into());
@@ -989,7 +1037,8 @@ fn install_rust() -> AnyResult<()> {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o700))?;
         }
-        let status = command(&init).args(["-y", "--profile", "minimal", "--default-toolchain", "stable"]).status();
+        // (A Rust from the system's packages is no reason to refuse: rustup's goes beside it.)
+        let status = command(&init).args(["-y", "--profile", "minimal", "--default-toolchain", "stable"]).env("RUSTUP_INIT_SKIP_PATH_CHECK", "yes").status();
         match status {
             Ok(status) if status.success() => Ok(()),
             Ok(status) => Err(format!("the Rust installer stopped ({status}): install Rust from https://rustup.rs and run setup again").into()),
@@ -1080,102 +1129,126 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
     Ok(Some(Install::BuildTools))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn on_path(name: &str) -> Option<PathBuf> {
     build::find_on_path(name, std::env::var_os("PATH").as_deref())
 }
 
+/// Linux: what building and playing need, decided from what is found (`linux.rs`) and said
+/// before anything is installed. The C toolchain and SDL 3 are downloaded into Faceship's own
+/// folder (no password); the system's packages are offered only for what cannot be had otherwise.
 #[cfg(target_os = "linux")]
-fn linux_library(name: &str) -> bool {
-    ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/local/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
-        .iter()
-        .any(|dir| Path::new(dir).join(name).exists())
+fn plan_linux(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
+    let facts = crate::linux::gather();
+    let mut plan = crate::linux::plan(&facts);
+    if plan.notes.is_empty() {
+        println!("System: a C compiler, the Vulkan loader and SDL 3 are here.");
+    }
+    for note in &plan.notes {
+        say(note);
+    }
+    needs.notes = plan.notes.clone();
+    if plan.toolchain && !facts.supported_processor {
+        return Err("there is no C compiler that works here, and Faceship has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\"), then run setup again".into());
+    }
+    if plan.toolchain || plan.sdl {
+        let what: Vec<String> = [(plan.toolchain, format!("the C toolchain (about {} MB)", crate::toolchain::download_mb())), (plan.sdl, "SDL 3 (under 1 MB)".to_string())]
+            .into_iter()
+            .filter_map(|(on, text)| on.then_some(text))
+            .collect();
+        let agreed = ask.install(&format!("Download {} now? No password is asked.", what.join(" and ")));
+        if !agreed {
+            if plan.toolchain {
+                return Err("a C compiler is needed to build: run setup again and agree to download Faceship's own, or install one with your system's packages (README.md, \"Building on Linux\")".into());
+            }
+            say("The build goes on without SDL 3, and the game does not start until it is installed.");
+            plan.sdl = false;
+        }
+    }
+    if let Some(elevate) = plan.elevate.filter(|_| !plan.packages.is_empty()) {
+        println!("The system's packages for what is missing come with:");
+        for (_, args) in &plan.packages {
+            println!("  {}{}", if elevate == crate::linux::Elevate::Root { "" } else { "sudo " }, crate::linux::shell_line(args));
+        }
+        if ask.install("Run those now? (your password is asked for when the work starts)") {
+            needs.list.push(Install::Packages { commands: plan.packages.clone(), elevate });
+        } else {
+            say("The build goes on without them, and the game does not start until they are installed.");
+        }
+    }
+    if plan.toolchain {
+        needs.list.push(Install::Toolchain);
+    }
+    if plan.sdl {
+        needs.list.push(Install::Sdl);
+    }
+    Ok(())
 }
 
-/// What the build and the game need from the system's packages, with the commands that install
-/// them, run (with sudo) on the player's yes. Without them the build goes on, and stops if they
-/// are needed.
-#[cfg(target_os = "linux")]
-fn plan_packages(ask: &Ask) -> Option<Install> {
-    let udev = || command("pkg-config").args(["--exists", "libudev"]).status().is_ok_and(|s| s.success());
-    let checks: [(&str, bool); 5] = [
-        ("a C compiler", on_path("cc").is_some()),
-        ("pkg-config", on_path("pkg-config").is_some()),
-        ("libudev's development files", on_path("pkg-config").is_some() && udev()),
-        ("the Vulkan loader", linux_library("libvulkan.so.1")),
-        ("SDL 3", linux_library("libSDL3.so.0")),
-    ];
-    let missing: Vec<&str> = checks.iter().filter(|(_, there)| !there).map(|(what, _)| *what).collect();
-    if missing.is_empty() {
-        println!("System packages: found.");
-        return None;
-    }
-    println!("Not found: {}.", missing.join(", "));
-    let (program, commands): (&'static str, [&'static [&'static str]; 2]) = if on_path("apt-get").is_some() {
-        ("apt-get", [&["install", "-y", "build-essential", "pkg-config", "libudev-dev", "libvulkan1", "mesa-vulkan-drivers"], &["install", "-y", "libsdl3-0"]])
-    } else if on_path("dnf").is_some() {
-        ("dnf", [&["install", "-y", "gcc", "pkgconf-pkg-config", "systemd-devel", "vulkan-loader", "mesa-vulkan-drivers"], &["install", "-y", "SDL3"]])
-    } else if on_path("pacman").is_some() {
-        ("pacman", [&["-S", "--needed", "--noconfirm", "base-devel", "systemd-libs", "vulkan-icd-loader"], &["-S", "--needed", "--noconfirm", "sdl3"]])
-    } else {
-        say("Install them with your system's packages (README.md, \"Building on Linux\", lists them). The build goes on, and stops if they are needed.");
-        return None;
-    };
-    println!("They come with:");
-    for args in commands {
-        println!("  sudo {program} {}", args.join(" "));
-    }
-    if !ask.install("Run those now? (your password is asked for when the work starts)") {
-        say("The build goes on without them, and stops if they are needed.");
-        return None;
-    }
-    Some(Install::Packages { program, commands })
-}
-
-/// Apple's command line tools and Homebrew's Vulkan loader, MoltenVK and SDL 3.
+/// Whether Apple's command line tools are installed and their compiler works. (`cc` is not
+/// asked before `xcode-select -p` says they are there: without them it opens the installer.)
 #[cfg(target_os = "macos")]
-fn plan_mac(ask: &Ask) -> AnyResult<Vec<Install>> {
-    let tools = command("xcode-select").arg("-p").output().is_ok_and(|out| out.status.success());
-    if !tools {
-        say("Apple's command line tools (the compiler and the linker) are needed. macOS installs them in a window of its own; setup then stops, to be run again once they are in.");
+fn apple_tools_ready() -> bool {
+    command("xcode-select").arg("-p").output().is_ok_and(|out| out.status.success()) && crate::toolchain::system_cc_works().is_ok()
+}
+
+/// Apple's command line tools: their installer is started (macOS shows it in a window of its
+/// own), and this waits for it to finish, then goes on by itself.
+#[cfg(target_os = "macos")]
+fn install_apple_tools() -> AnyResult<()> {
+    say(
+        "macOS is opening a window to install Apple's command line tools. In it, press Install, agree to the licence, and wait: it takes a few minutes. \
+         Setup goes on by itself once it is done; you do not need to run it again.",
+    );
+    let _ = command("xcode-select").arg("--install").status();
+    let started = std::time::Instant::now();
+    let mut told = 0;
+    while !apple_tools_ready() {
+        let minutes = started.elapsed().as_secs() / 60;
+        if minutes >= 90 {
+            return Err("Apple's command line tools were not installed within 90 minutes: run `xcode-select --install` in Terminal, finish it, then run setup again".into());
+        }
+        if minutes >= told + 2 {
+            told = minutes;
+            println!("Still waiting for Apple's installer ({minutes} minutes): press Install in its window, then Agree. If you closed it, run `xcode-select --install` in Terminal.");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    println!("Apple's command line tools: installed.");
+    Ok(())
+}
+
+/// macOS: Apple's command line tools, and MoltenVK and SDL 3 where Homebrew has none (their
+/// makers' releases, into Faceship's folder: Homebrew is not needed). The Vulkan loader is not:
+/// the game loads MoltenVK itself.
+#[cfg(target_os = "macos")]
+fn plan_mac(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
+    if apple_tools_ready() {
+        println!("Apple's command line tools: found.");
+    } else {
+        say("Apple's command line tools (the compiler and the linker) are needed. Setup starts their installer, which macOS shows in a window of its own: press Install there, agree to the licence, and wait. Setup goes on by itself when it is done.");
         if !ask.install("Install them now?") {
             return Err("Apple's command line tools are needed: run `xcode-select --install` in Terminal, then run setup again".into());
         }
-        return Ok(vec![Install::AppleTools]);
+        needs.list.push(Install::AppleTools);
     }
-    let Some(brew) = homebrew() else {
-        say("Homebrew is needed for the Vulkan loader, MoltenVK and SDL 3. Install it as https://brew.sh says, then run setup again.");
-        return Err("install Homebrew (https://brew.sh), then run setup again".into());
-    };
-    let missing = missing_brew(&brew);
-    if missing.is_empty() {
-        println!("Homebrew's packages: found.");
-        return Ok(Vec::new());
+    let moltenvk = crate::bundle::homebrew_library("molten-vk", "libMoltenVK.dylib").is_none();
+    let sdl = crate::bundle::homebrew_library("sdl3", "libSDL3.dylib").is_none();
+    if moltenvk || sdl {
+        let what: Vec<&str> = [(moltenvk, "MoltenVK (about 60 MB, from Khronos)"), (sdl, "SDL 3 (about 29 MB, from SDL)")].iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+        say(&format!("{} come from their makers' own releases into Faceship's folder: Homebrew is not needed.", what.join(" and ")));
+        if !ask.install("Download them now?") {
+            if moltenvk {
+                return Err("MoltenVK is needed to play: run setup again and agree to download it, or run `brew install molten-vk`".into());
+            }
+            say("The build goes on without SDL 3: PlayStation and Switch pads then lack their motion, touchpad and vibration.");
+        } else {
+            needs.list.push(Install::MacLibs { moltenvk, sdl });
+        }
+    } else {
+        println!("MoltenVK and SDL 3: found (Homebrew's).");
     }
-    let names = missing.join(" ");
-    if !ask.install(&format!("Faceship needs Homebrew's {}. Install them now (brew install {names})?", missing.join(", "))) {
-        return Err(format!("run `brew install {names}` in Terminal, then run setup again").into());
-    }
-    Ok(vec![Install::Brew { brew, names: missing }])
-}
-
-#[cfg(target_os = "macos")]
-fn homebrew() -> Option<PathBuf> {
-    on_path("brew").or_else(|| ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].iter().map(PathBuf::from).find(|p| p.is_file()))
-}
-
-/// Homebrew's packages the game needs that are not installed.
-#[cfg(target_os = "macos")]
-fn missing_brew(brew: &Path) -> Vec<&'static str> {
-    let prefix = command(brew)
-        .arg("--prefix")
-        .output()
-        .ok()
-        .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from("/opt/homebrew"));
-    let packages = [("vulkan-loader", "libvulkan.1.dylib"), ("molten-vk", "libMoltenVK.dylib"), ("sdl3", "libSDL3.dylib")];
-    packages.iter().filter(|(_, lib)| !prefix.join("lib").join(lib).exists()).map(|(name, _)| *name).collect()
+    Ok(())
 }
 
 /// What the game cannot start without that is still missing, said as what to do; `None` when
@@ -1184,19 +1257,16 @@ pub(crate) fn missing_to_play(root: &Path) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let beside = root.join("game").join("target").join("release").join("libSDL3.so.0");
-        if !linux_library("libSDL3.so.0") && !beside.exists() {
-            return Some("the game needs SDL 3.2 or newer, which is not installed. Install it (README.md, \"Building on Linux\"), then start the launcher.".into());
+        if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST) && !beside.exists() {
+            return Some("the game needs SDL 3.2 or newer, which is not installed, and could not be downloaded. Run setup again with a network connection, or install your system's SDL 3 package (README.md, \"Building on Linux\"), then start the launcher.".into());
         }
-        if !linux_library("libvulkan.so.1") {
-            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages, then start the launcher.".into());
+        if !crate::libs::system_has("libvulkan.so.1") {
+            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages (SteamOS has it already; Ubuntu: libvulkan1; Fedora: vulkan-loader), then start the launcher.".into());
         }
     }
     #[cfg(target_os = "macos")]
-    if let Some(brew) = homebrew() {
-        let missing = missing_brew(&brew);
-        if !missing.is_empty() {
-            return Some(format!("Homebrew's {} is not installed: run `brew install {}`, then start the launcher.", missing.join(" and "), missing.join(" ")));
-        }
+    if crate::bundle::homebrew_library("molten-vk", "libMoltenVK.dylib").is_none() && !root.join("sdl").join("libMoltenVK.dylib").is_file() {
+        return Some("MoltenVK was not found: run setup again with a network connection, or `brew install molten-vk`, then start the app.".into());
     }
     let _ = root;
     None
@@ -1455,6 +1525,28 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_setup_stopped_in_after_its_downloads_is_used_again_where_it_is() {
+        let parent = std::env::temp_dir().join(format!("sb4-setup-rerun-{}", std::process::id()));
+        let dir = parent.join("Faceship [SD 1] (copy)");
+        for left in ["toolchain", "sdl", ".cargo"] {
+            std::fs::create_dir_all(dir.join(left)).unwrap();
+        }
+        std::fs::write(dir.join(LOG), b"the last run").unwrap();
+        assert_eq!(resolve_folder(&dir).unwrap(), (dir.clone(), true), "the downloads are not other things");
+        // A folder with something of the player's in it still gets a folder of its own.
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(resolve_folder(&dir).unwrap().0, dir.join("Faceship"));
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn the_wine_notice_names_the_linux_program_and_where_to_get_it() {
+        let notice = wine_notice("9.0");
+        assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Starship"));
+        assert!(notice.contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
     fn a_folder_that_is_not_the_game_is_told_apart() {
         let dir = std::env::temp_dir().join(format!("sb4-setup-test-{}", std::process::id()));
         let sys = dir.join("game").join("sys");
@@ -1468,4 +1560,50 @@ mod tests {
         assert!(identify(&dir.join("missing.iso")).unwrap_err().contains("not found"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wine and Proton
+// ---------------------------------------------------------------------------------------------
+
+/// What a player is told who started the Windows setup program on Linux through Wine or Proton
+/// (a Steam Deck player tried it): it would build a Windows game that Linux cannot run well, so
+/// it stops at once, and says where the Linux program is.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wine_notice(wine: &str) -> String {
+    format!(
+        "This is Faceship's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: Faceship has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
+         Download Faceship-Setup-{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Starship (the repository keeps its old name), allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// The version of Wine this program runs under, when it does: Wine's own `ntdll.dll` has a function
+/// no Windows has, which asks it.
+#[cfg(windows)]
+pub(crate) fn wine_version() -> Option<String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+    // SAFETY: a null-terminated name of a library every Windows program has loaded.
+    let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: a null-terminated function name.
+    let function = unsafe { GetProcAddress(module, c"wine_get_version".as_ptr().cast()) }?;
+    // SAFETY: Wine's function takes nothing and returns its version as a C string.
+    let version = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn() -> *const std::ffi::c_char>(function)() };
+    // SAFETY: the string is Wine's own, ended by a zero.
+    (!version.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(version) }.to_string_lossy().into_owned())
+}
+
+/// Says the notice where a windowed program can: in a message box, and on the terminal it was
+/// started from.
+#[cfg(windows)]
+pub(crate) fn tell_wine(notice: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    eprintln!("{notice}");
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
+    // SAFETY: two null-terminated strings, and no owner window.
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(notice).as_ptr(), wide("Faceship setup").as_ptr(), MB_OK | MB_ICONINFORMATION) };
 }

@@ -12,6 +12,9 @@ pub mod motion;
 mod other;
 pub mod scancode;
 mod sdl;
+/// The launcher reads its gamepads through the same SDL reader the game does, on Linux.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use sdl::Sdl as SdlPads;
 pub mod tilt;
 #[cfg(all(windows, not(test)))]
 mod xinput;

@@ -15,6 +15,7 @@ pub mod icns;
 mod click_tests;
 pub use sb4_formats as formats;
 pub mod pages;
+mod pads;
 pub mod saves;
 pub mod state;
 pub mod ui;

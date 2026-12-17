@@ -154,6 +154,15 @@ fn git_places() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Cargo as an update builds with it: rustup's own (in cargo's folder) first, which is the Rust
+/// setup made sure is new enough, then any on the PATH or in the usual places (an older Rust from
+/// the system's packages may come first on the PATH).
+pub fn find_cargo() -> Option<PathBuf> {
+    let file = format!("cargo{}", std::env::consts::EXE_SUFFIX);
+    let homes = std::env::var_os("CARGO_HOME").map(PathBuf::from).into_iter().chain(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".cargo")));
+    homes.map(|home| home.join("bin").join(&file)).find(|path| path.is_file()).or_else(|| find_program("cargo", &cargo_places()))
+}
+
 /// Cargo's own folder, where its installer puts the programs, for a launcher started from a place
 /// that has no `cargo` on its PATH.
 pub fn cargo_places() -> Vec<PathBuf> {

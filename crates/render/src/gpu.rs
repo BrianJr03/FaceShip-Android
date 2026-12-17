@@ -770,6 +770,26 @@ fn loader_places() -> Vec<std::path::PathBuf> {
     places
 }
 
+/// Where MoltenVK is looked for on macOS when there is no loader, in order: what the player
+/// names, beside the game, in the app's frameworks, and where Homebrew puts it.
+#[cfg(target_os = "macos")]
+fn moltenvk_places() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut places = Vec::new();
+    if let Some(named) = std::env::var_os("SB4_MOLTENVK_LIB").filter(|v| !v.is_empty()) {
+        places.push(PathBuf::from(named));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+        places.push(dir.join("libMoltenVK.dylib"));
+    }
+    if let Some(frameworks) = frameworks_dir() {
+        places.push(frameworks.join("libMoltenVK.dylib"));
+    }
+    places.push(PathBuf::from("/opt/homebrew/lib/libMoltenVK.dylib"));
+    places.push(PathBuf::from("/usr/local/lib/libMoltenVK.dylib"));
+    places
+}
+
 /// The app's `Frameworks` folder (`Faceship.app/Contents/Frameworks`, beside the program's own
 /// `MacOS` folder), where the bundle keeps its Vulkan loader, MoltenVK and SDL.
 #[cfg(target_os = "macos")]
@@ -922,9 +942,22 @@ fn load_vulkan() -> Result<Loader> {
                 return Ok(Loader { entry, driver });
             }
         }
-        unsafe { ash::Entry::load() }
-            .map(|entry| Loader { entry, driver: None })
-            .map_err(|e| format!("the Vulkan loader (libvulkan.1.dylib) is not available: {e}; install it with: brew install vulkan-loader molten-vk"))
+        let loader_error = match unsafe { ash::Entry::load() } {
+            Ok(entry) => return Ok(Loader { entry, driver: None }),
+            Err(e) => e,
+        };
+        // No Vulkan loader on the Mac (it has no Homebrew): MoltenVK, which exports the whole of
+        // Vulkan itself, is used directly. It is the only driver there is on a Mac, so nothing is
+        // lost by the loader's absence.
+        for place in moltenvk_places() {
+            if let Ok(entry) = unsafe { ash::Entry::load_from(&place) } {
+                eprintln!("[render] no Vulkan loader: MoltenVK is used directly ({})", place.display());
+                return Ok(Loader { entry, driver: None });
+            }
+        }
+        Err(format!(
+            "neither the Vulkan loader (libvulkan.1.dylib: {loader_error}) nor MoltenVK (libMoltenVK.dylib) was found: run Faceship's setup again, which downloads MoltenVK, or `brew install molten-vk`"
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {

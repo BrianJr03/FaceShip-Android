@@ -1,8 +1,11 @@
 //! Reading raw input for rebinding: which keys and mouse buttons are held, and what the gamepad
 //! is doing.
 
+#[cfg(any(windows, target_os = "macos"))]
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
-use sb4_settings::{AxisDirection, GamepadBind, InputBind, PadAxis, PadButton};
+use sb4_settings::InputBind;
+#[cfg(any(windows, target_os = "macos"))]
+use sb4_settings::{AxisDirection, GamepadBind, PadAxis, PadButton};
 
 // ---------------------------------------------------------------------------------------------
 // Keyboard and mouse
@@ -349,6 +352,7 @@ pub fn is_mouse(bind: InputBind) -> bool {
 // Gamepad
 // ---------------------------------------------------------------------------------------------
 
+#[cfg(any(windows, target_os = "macos"))]
 fn map_button(button: Button) -> Option<PadButton> {
     Some(match button {
         Button::South => PadButton::South,
@@ -372,6 +376,7 @@ fn map_button(button: Button) -> Option<PadButton> {
     })
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn unmap_button(button: PadButton) -> Button {
     match button {
         PadButton::South => Button::South,
@@ -394,6 +399,7 @@ fn unmap_button(button: PadButton) -> Button {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn map_axis(axis: Axis) -> Option<PadAxis> {
     Some(match axis {
         Axis::LeftStickX => PadAxis::LeftStickX,
@@ -406,6 +412,7 @@ fn map_axis(axis: Axis) -> Option<PadAxis> {
     })
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn unmap_axis(axis: PadAxis) -> Axis {
     match axis {
         PadAxis::LeftStickX => Axis::LeftStickX,
@@ -420,11 +427,16 @@ fn unmap_axis(axis: PadAxis) -> Axis {
 /// How far an axis must be pushed to be taken as a binding.
 pub const AXIS_BIND_THRESHOLD: f32 = 0.6;
 /// How close to rest an axis must return before it can be bound again.
-const AXIS_REST_THRESHOLD: f32 = 0.25;
+pub(crate) const AXIS_REST_THRESHOLD: f32 = 0.25;
+
+/// The gamepads, through the system's SDL 3 on Linux (`pads.rs`), which needs no libudev to build.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use crate::pads::Pads;
 
 /// A menu move made on a gamepad (shared with the look's `NavInput`).
 pub use sb4_look::ui::Nav;
 
+#[cfg(any(windows, target_os = "macos"))]
 /// The gamepads, through gilrs.
 pub struct Pads {
     gilrs: Option<Gilrs>,
@@ -437,12 +449,14 @@ pub struct Pads {
     nav: Vec<Nav>,
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 impl Default for Pads {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 impl Pads {
     pub fn new() -> Pads {
         let gilrs = match Gilrs::new() {
@@ -538,6 +552,7 @@ impl Pads {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 /// The settings screen's binding prompt takes its presses from here.
 impl sb4_look::settings::PadPresses for Pads {
     fn clear_pressed(&mut self) {
@@ -549,6 +564,7 @@ impl sb4_look::settings::PadPresses for Pads {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 /// The Controls page shows this gamepad.
 impl sb4_look::settings::Pad for Pads {
     fn name(&self) -> Option<String> {
@@ -568,6 +584,7 @@ impl sb4_look::settings::Pad for Pads {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 impl Pads {
 
     /// Forgets any press that happened before a capture prompt opened.
@@ -648,7 +665,7 @@ impl Pads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sb4_settings::{Key, MouseButton};
+    use sb4_settings::{GamepadBind, Key, MouseButton, PadButton};
 
     #[cfg(windows)]
     #[test]
@@ -692,6 +709,7 @@ mod tests {
         assert!(held.is_empty());
     }
 
+#[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn every_button_and_axis_maps_both_ways() {
         for &button in PadButton::ALL {

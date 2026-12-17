@@ -105,13 +105,20 @@ enum Page {
 /// default).
 struct Scan {
     games: Vec<PathBuf>,
-    installs: Result<Vec<(String, bool)>, String>,
+    installs: Result<Needs, String>,
     nvidia: bool,
+}
+
+/// What building needs that is missing, as the window says it: each install (its words, whether it
+/// accepts Microsoft's licence, the room it takes in gigabytes), and what else the player is told.
+struct Needs {
+    list: Vec<(String, bool, f64)>,
+    notes: Vec<String>,
 }
 
 fn scan() -> Scan {
     let installs = setup::planned_installs()
-        .map(|list| list.iter().map(|install| (install.describe(), install.is_microsoft())).collect())
+        .map(|needs| Needs { list: needs.list.iter().map(|install| (install.describe(), install.is_microsoft(), install.gb())).collect(), notes: needs.notes })
         .map_err(|e| capital(&e.to_string()));
     Scan { games: setup::found_games(), installs, nvidia: sb4_hd::choices::nvidia_card() }
 }
@@ -168,7 +175,7 @@ struct Setup {
     games: Vec<PathBuf>,
     /// What is installed first, each with whether it is Microsoft's (and so its licence); `None`
     /// while it is still looked at.
-    installs: Option<Result<Vec<(String, bool)>, String>>,
+    installs: Option<Result<Needs, String>>,
     nvidia: bool,
     /// The folder chosen, and where Faceship really goes in it, with whether the source is
     /// unpacked there (not into a git checkout).
@@ -335,8 +342,8 @@ impl Setup {
         if !self.have_game {
             need += setup::GAME_GB;
         }
-        if matches!(&self.installs, Some(Ok(list)) if list.iter().any(|(what, _)| what.starts_with("Rust"))) {
-            need += setup::RUST_GB;
+        if let Some(Ok(needs)) = &self.installs {
+            need += needs.list.iter().map(|(_, _, gb)| gb).sum::<f64>();
         }
         Some((need, build::free_space_gb(root)))
     }
@@ -692,19 +699,24 @@ impl Setup {
                 };
                 ui.label(line.small());
             }
-            if let Some(Ok(installs)) = &self.installs
-                && !installs.is_empty()
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let names: Vec<&str> = installs.iter().map(|(what, _)| what.as_str()).collect();
-                    ui.label(RichText::new(format!("Installed first: {}.", names.join(", "))).small().color(DIM));
-                    if installs.iter().any(|(_, microsoft)| *microsoft) {
-                        ui.label(RichText::new(" Installing accepts ").small().color(DIM));
-                        ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
-                        ui.label(RichText::new(" for them.").small().color(DIM));
-                    }
-                });
+            if let Some(Ok(needs)) = &self.installs {
+                if !needs.list.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let names: Vec<&str> = needs.list.iter().map(|(what, _, _)| what.as_str()).collect();
+                        ui.label(RichText::new(format!("Installed first: {}.", names.join(", "))).small().color(DIM));
+                        if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
+                            ui.label(RichText::new(" Installing accepts ").small().color(DIM));
+                            ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
+                            ui.label(RichText::new(" for them.").small().color(DIM));
+                        }
+                    });
+                }
+                // What this system is, and what is missing that setup cannot install, said before
+                // Install is pressed.
+                for note in &needs.notes {
+                    ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
+                }
             }
         });
     }
@@ -1092,6 +1104,12 @@ impl Progress {
             return;
         } else if let Some(error) = line.strip_prefix("error: ") {
             self.error = Some(error.to_string());
+        } else if let Some(more) = line.strip_prefix("  ").filter(|_| self.error.is_some()) {
+            // What follows an error, indented: what the compiler said (`print_error`).
+            if let Some(error) = &mut self.error {
+                error.push('\n');
+                error.push_str(more);
+            }
         } else if let Some(folder) = line.strip_prefix("Folder: ") {
             self.root = Some(PathBuf::from(folder));
         }
@@ -1367,6 +1385,9 @@ mod tests {
         assert!(progress.shown() > 0.9);
         progress.line("error: the build failed");
         assert_eq!(progress.error.as_deref(), Some("the build failed"));
+        // What follows it, indented, is part of it: what the compiler said.
+        progress.line("  error: linker `cc` not found");
+        assert_eq!(progress.error.as_deref(), Some("the build failed\nerror: linker `cc` not found"));
         assert!(!progress.log.iter().any(|line| line.ends_with('%')));
     }
 
