@@ -375,7 +375,7 @@ impl State {
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
-            MenuItem::new("Extract Disc").enabled(self.checks.can_extract() && !self.checks.ready() && self.extraction.is_none()),
+            MenuItem::new("Extract Disc").enabled(self.can_extract_now()),
             MenuItem::new("Reload Look").enabled(can_reload),
             MenuItem::new("Import Save"),
             MenuItem::new("Save Options"),
@@ -468,7 +468,7 @@ impl State {
                 };
                 rows.note(ui, cx, &text, color::ACCENT);
                 rows.note(ui, cx, &format!("Into {}", job.dest.display()), color::FAINT);
-            } else if state.checks.can_extract() && !state.checks.ready() {
+            } else if state.can_extract_now() {
                 rows.note(
                     ui,
                     cx,

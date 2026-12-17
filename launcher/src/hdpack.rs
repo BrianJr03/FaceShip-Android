@@ -605,6 +605,16 @@ impl Manager {
         self.look_again = true;
     }
 
+    /// The game files are of another version now: what the pack lacks was asked for the others, and
+    /// Add Textures would add the textures of a version that is not played.
+    pub fn files_changed(&mut self) {
+        if self.lack_override.is_none() {
+            self.lack = None;
+            self.adding = None;
+        }
+        self.look_again = true;
+    }
+
     #[cfg(test)]
     pub fn kind_for_test(&self) -> BuildKind {
         self.kind()
@@ -992,8 +1002,10 @@ impl State {
                     self.hd.there = look.there;
                     self.hd.takes = Some(look.takes);
                     self.hd.free_gb = look.free_gb;
-                    self.hd.lack = look.lack;
-                    self.hd.adding = look.adding;
+                    // A look begun before the files were changed answers for the old ones: asked again.
+                    let stale = self.hd.look_again;
+                    self.hd.lack = look.lack.filter(|_| !stale);
+                    self.hd.adding = look.adding.filter(|_| !stale);
                     self.hd.lack_asked = look.lack_asked;
                     self.hd.swap_waits = look.swap_waits;
                     self.hd.looked = Some(Instant::now());
