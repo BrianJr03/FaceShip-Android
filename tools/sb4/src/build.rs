@@ -734,6 +734,10 @@ fn put_back(programs: &Programs, region: Region, sources: Option<&str>) -> AnyRe
     if !sources.is_some_and(|sources| programs.has(region, sources)) {
         return Ok(false);
     }
+    // (It may be the one in place already: an update that brought nothing new to the game.)
+    if programs.sources().as_deref() == sources && sb4_settings::built::built_for(&programs.program()) == Some(region) {
+        return Ok(true);
+    }
     programs.bring_back(region).map_err(|e| format!("the game's program could not be changed (is the game open?): {e}"))?;
     Ok(true)
 }
@@ -1316,19 +1320,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let programs = Programs::in_folder(&dir);
-        for (region, text) in [(Region::NorthAmerica, "america"), (Region::Europe, "europe")] {
+        let program = |region: Region| String::from_utf8(sb4_settings::built::mark(region.game_id()).to_vec()).unwrap();
+        for region in [Region::NorthAmerica, Region::Europe] {
             programs.begin();
-            std::fs::write(programs.program(), text).unwrap();
+            std::fs::write(programs.program(), program(region)).unwrap();
             programs.keep(region, "one").unwrap();
         }
         let there = || std::fs::read_to_string(programs.program()).unwrap();
-        assert_eq!(there(), "europe");
+        let europe = program(Region::Europe);
+        assert_eq!(there(), europe);
         assert!(!put_back(&programs, Region::NorthAmerica, None).unwrap(), "sources that cannot be read");
         assert!(!put_back(&programs, Region::NorthAmerica, Some("two")).unwrap(), "other sources");
         assert!(!put_back(&programs, Region::Japan, Some("one")).unwrap(), "no program of that version");
-        assert_eq!(there(), "europe");
+        assert_eq!(there(), europe);
         assert!(put_back(&programs, Region::NorthAmerica, Some("one")).unwrap());
-        assert_eq!((there().as_str(), programs.sources().as_deref()), ("america", Some("one")));
+        assert_eq!((there(), programs.sources().as_deref()), (program(Region::NorthAmerica), Some("one")));
+        // The one in place already is left as it is.
+        std::fs::write(programs.program(), program(Region::NorthAmerica) + " itself").unwrap();
+        assert!(put_back(&programs, Region::NorthAmerica, Some("one")).unwrap());
+        assert!(there().ends_with("itself"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
