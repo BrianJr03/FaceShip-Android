@@ -3240,6 +3240,12 @@ about frame 2840): `--press A@f530 --press B@f530 --press LEFT@f770 --press RIGH
 --point 0.28,0.6@f1500 --press A@f1560 --point 0.5,0.78@f1800 --press A@f1860 --press A@f2300
 --press A@f2600`.
 
+**Starting from a given save.** The game keeps its save in `<nand>/title/00010000/53423445/data/GameData.bin` (12,448 bytes, the
+same file the launcher's Saves page imports and exports), and writes to it. To test with a finished game (the 100 % save of 242 stars), make a
+copy of a storage folder, put the file there under that name, and pass the copy with `--nand <copy>`; never the real `game/nand`, and never
+put a player's save in the repository. `sb4-launcher --nand <copy>` does the same for the launcher's Saves page. The hub route above then
+chooses file 1, which the save fills.
+
 **Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
 workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
 winit's `unicode-segmentation`) push paths over the limit. The game build avoids them (shaders
@@ -4587,10 +4593,17 @@ three languages; switched in the menu it takes effect at once), and the launcher
   hangs only keeps that thread. Discord absent, started later, closed or restarted is found again every five seconds, quietly. At most one
   update in four seconds (Discord allows five in twenty), the newest wins, an unchanged activity is not sent again. As the game ends the
   activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
-- **What is sent**: the activity's name, type 0 (playing), `details`, `state`, the start time and the large picture's key `game`. Nothing else:
-  no user name, no file path. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
+- **What is sent**: type 0 (playing), `details`, `state`, the start time (in seconds, as Discord's own libraries send it) and the large
+  picture's key `game`. Not the activity's name: Discord shows the application's. Nothing else: no user name, no file path. Every text is made to
+  fit what Discord takes before it is sent (`sb4_presence::fit`: control characters and line breaks become one space, at most 128 bytes with an
+  ellipsis, nothing under two characters), since Discord refuses a whole activity for one text too long or too short. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
   played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`); "Starship Mario" for the hub, "In the
-  menus" for the title screen and the file select; "Starship Mario: World 3" (the world's name in the game's words) for a world map. `state` is "242 stars,
+  menus" for the title screen and the file select; "Starship Mario: World 3" (the world's name in the game's words) for a world map (the eighth map,
+  `WorldMap08Galaxy`, has no name in the game: just "Starship Mario"). A Green Star's scenario has no name of its own in the message files: the game
+  calls it `GreenStar1` to `3` by its place among the galaxy's Green Stars, which `ScenarioData.bcsv` of the stage's `Scenario.arc` says
+  (`PowerStarType` is `Green`), so "Cosmic Cove Galaxy - Green Star 2". Where a message holds the player's name (a control code of group 5:
+  "Comme un [name] dans l'eau"), `Mario` is put in; other codes are dropped. Stages the game has no name for (the opening in Peach's castle,
+  the credits, the Bowser scenes between galaxies) show "Super Mario Galaxy 2". `state` is "242 stars,
   4 lives" (singular for one, in French and Spanish too); on the title screen and the file select, which have no counts, it is left out.
 - **Where the game's facts come from** (`game/app/src/presence.rs`, run between two frames of the main loop once in half a second): the scene
   controller's record (`*(*(r13 - 0x657c) + 0x24)`: stage name at `+0x40`, scenario number at `+0x80`; the title screen and the file select are the
@@ -4599,10 +4612,9 @@ three languages; switched in the menu it takes effect at once), and the launcher
   game's counters show on screen, with the 100 % save (242 stars, 4 lives) and the early save (one star), in the hub and a level.
 - **The Discord application**: `sb4_presence::APPLICATION_ID` is 1582909150076084306, an application of the project's own (the number is public,
   no secret); were it empty, the feature would be off (the Game page would say so) and nothing would start. `SB4_DISCORD_APP_ID` gives one for a test, and `SB4_DISCORD_IPC` the only place to connect to (a socket's
-  path, a pipe's name) so that a test never reaches a real Discord. Discord's documentation (checked 16 December 2026) says the Social SDK can
-  override the displayed name with `Activity::SetName`, and the Embedded App SDK's says the name is always the application's; it does not say
-  what the plain IPC's `name` does, so the port sends it, and the application should be named "Super Mario Galaxy 2" so that it reads right
-  either way.
+  path, a pipe's name) so that a test never reaches a real Discord. What Discord shows as the title ("Playing Super Mario Galaxy 2") is the
+  application's name in the developer portal, so the application must be named "Super Mario Galaxy 2"; the port sends no `name` of its own (the
+  plain IPC's documentation does not list one, and a field Discord does not know is a risk for no gain).
   How one is made (another application's number goes between the quotes of `APPLICATION_ID` in `crates/presence/src/lib.rs`), and what is set there:
   1. Open discord.com/developers/applications, sign in, "New Application", name it `Super Mario Galaxy 2`, accept the terms.
   2. On "General Information", copy the "Application ID" (a number of 17 to 19 digits).

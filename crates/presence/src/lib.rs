@@ -25,7 +25,8 @@ pub const APPLICATION_ID: &str = "1582909150076084306";
 /// The name of the key of the large picture that the application's Rich Presence art has to be uploaded under.
 pub const LARGE_IMAGE_KEY: &str = "game";
 
-/// The name Discord is to show, where Discord lets an activity name itself.
+/// The application's name (what Discord shows as the title is the application's own, set in the developer portal): the picture's
+/// caption, and what is said where a place has no words.
 pub const GAME_NAME: &str = "Super Mario Galaxy 2";
 
 /// The environment variables that tests use: another application id, and the only place to connect to (a socket's path, a
@@ -65,17 +66,45 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// The `activity` object of SET_ACTIVITY.
+    /// The `activity` object of SET_ACTIVITY. Discord refuses the whole activity when a text is under 2 or over 128 characters, so
+    /// every text is made fit first (see [`fit`]); the application's own name is what Discord shows as the title.
     fn json(&self) -> String {
-        let mut out = format!("{{\"name\":{},\"type\":0,\"details\":{}", frame::quote(GAME_NAME), frame::quote(&self.details));
-        if !self.state.is_empty() {
-            out.push_str(&format!(",\"state\":{}", frame::quote(&self.state)));
+        let mut out = format!("{{\"type\":0,\"details\":{}", frame::quote(&fit(&self.details).unwrap_or_else(|| GAME_NAME.to_string())));
+        if let Some(state) = fit(&self.state) {
+            out.push_str(&format!(",\"state\":{}", frame::quote(&state)));
         }
         out.push_str(&format!(",\"timestamps\":{{\"start\":{}}}", self.started));
         out.push_str(&format!(",\"assets\":{{\"large_image\":{},\"large_text\":{}}}", frame::quote(LARGE_IMAGE_KEY), frame::quote(GAME_NAME)));
         out.push('}');
         out
     }
+}
+
+/// The most bytes of a text Discord takes (it says 128 characters; counting bytes is the cautious reading for accents).
+const MOST_TEXT: usize = 128;
+
+/// `text` as Discord takes it: control characters (and the game's own, which message files may hold) become spaces, runs of
+/// white space one space, the ends trimmed, the length cut to [`MOST_TEXT`] bytes with an ellipsis, and `None` when under two
+/// characters are left.
+pub fn fit(text: &str) -> Option<String> {
+    let mut clean = String::with_capacity(text.len());
+    for word in text.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()) {
+        if !clean.is_empty() {
+            clean.push(' ');
+        }
+        clean.push_str(word);
+    }
+    if clean.len() > MOST_TEXT {
+        let mut end = MOST_TEXT - '\u{2026}'.len_utf8();
+        while !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        clean.truncate(end);
+        let kept = clean.trim_end().len();
+        clean.truncate(kept);
+        clean.push('\u{2026}');
+    }
+    (clean.chars().count() >= 2).then_some(clean)
 }
 
 /// What the thread is asked to do.

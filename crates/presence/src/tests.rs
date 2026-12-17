@@ -148,3 +148,53 @@ fn a_discord_that_hangs_costs_the_game_nothing() {
 fn nothing_starts_without_an_application_id() {
     assert!(Presence::start("", None).is_none());
 }
+
+#[test]
+fn texts_are_made_to_fit_what_discord_takes() {
+    assert_eq!(fit("Cosmic Cove Galaxy").as_deref(), Some("Cosmic Cove Galaxy"));
+    // Control characters, line breaks and runs of spaces: one space, the ends trimmed.
+    assert_eq!(fit("  a\u{1}b\r\n\tc   d\u{7f}\u{85}e ").as_deref(), Some("a b c d e"));
+    // Under two characters is nothing: Discord would refuse the whole activity.
+    assert_eq!(fit("x"), None);
+    assert_eq!(fit(" \u{0}\n"), None);
+    assert_eq!(fit("\u{e9}").as_deref(), None);
+    // Too long: at most 128 bytes, never cut inside a letter, with an ellipsis.
+    let long = "\u{e9}toil\u{e9}e ".repeat(40);
+    let cut = fit(&long).unwrap();
+    assert!(cut.len() <= 128 && cut.ends_with('\u{2026}') && !cut.contains("  "), "{cut}");
+    let exact = "a".repeat(128);
+    assert_eq!(fit(&exact).as_deref(), Some(exact.as_str()));
+    assert_eq!(fit(&"a".repeat(129)).unwrap().len(), 128);
+}
+
+#[test]
+fn the_activity_json_is_what_discord_documents_and_stays_valid_for_hard_names() {
+    let json = activity("Boo \"Moon\" \\ Galaxy\nline", "9999 stars, 99 lives").json();
+    assert!(json.starts_with("{\"type\":0,\"details\":\"Boo \\\"Moon\\\" \\\\ Galaxy line\""), "{json}");
+    assert!(!json.contains("\"name\""), "{json}");
+    assert!(!json.contains('\n') && json.ends_with("\"large_text\":\"Super Mario Galaxy 2\"}}"), "{json}");
+    // No second line when there is nothing to say; a details text that is nothing falls back to the game's name.
+    let bare = activity("", "").json();
+    assert!(bare.contains("\"details\":\"Super Mario Galaxy 2\"") && !bare.contains("\"state\""), "{bare}");
+}
+
+#[test]
+fn switching_the_status_off_clears_it_and_on_again_shows_the_newest() {
+    let n = name("i");
+    let standin = Standin::start(&n, Mode::Normal);
+    let presence = Presence::start_with("1", Some(n), fast()).unwrap();
+    presence.set(Some(activity("level", "1 star, 4 lives")));
+    assert!(standin.wait(5.0, |_| sets(&standin).len() == 1));
+    // Off (the game's `set(None)`), then on again with something else, as the menu's switch does within a second or two.
+    presence.set(None);
+    assert!(standin.wait(5.0, |_| sets(&standin).len() == 2));
+    assert!(!sets(&standin)[1].contains("\"activity\""), "{}", sets(&standin)[1]);
+    presence.set(Some(activity("hub", "2 stars, 4 lives")));
+    assert!(standin.wait(5.0, |_| sets(&standin).len() == 3));
+    assert!(sets(&standin)[2].contains("\"details\":\"hub\""), "{}", sets(&standin)[2]);
+    // Nothing is sent again for an unchanged "off".
+    presence.set(None);
+    presence.set(None);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(sets(&standin).len(), 4);
+}
