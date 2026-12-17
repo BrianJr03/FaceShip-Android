@@ -167,11 +167,13 @@ pub fn walk<R: Read>(mut reader: R, mut each: impl FnMut(&Entry, &mut dyn Read) 
             path.pop();
         }
         let entry = Entry { path, kind, size, mode: number(&block[100..108])? as u32, link };
-        let mut body = Body { inner: &mut reader, left: if kind == Kind::File { size } else { 0 } };
+        // (A file's data and that of the kinds that are not extracted, GNU's sparse files among them, fill
+        // whole blocks that are not headers.)
+        let has_data = matches!(kind, Kind::File | Kind::Other);
+        let mut body = Body { inner: &mut reader, left: if has_data { size } else { 0 } };
         each(&entry, &mut body)?;
         io::copy(&mut body, &mut io::sink())?;
-        // A link or a directory has no data; a file's data fills whole blocks.
-        if kind == Kind::File {
+        if has_data {
             skip(&mut reader, padding(size))?;
         }
     }
@@ -298,11 +300,16 @@ pub fn unpack_tar<R: Read>(reader: R, dest: &Path, strip: usize, wanted: &dyn Fn
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::fs::copy(&from, &to).map_err(|e| format!("the archive has a link {} to {}, which could not be copied ({e}): it was not unpacked", to.strip_prefix(dest).unwrap_or(&to).display(), from.strip_prefix(dest).unwrap_or(&from).display()))?;
         done.files += 1;
     }
     for (at, target) in links {
         if let Some(parent) = at.parent() {
+            // A link made a moment ago may stand in the way of this one: where it points was
+            // judged from its name, and this link would be made at the place it leads to.
+            if parent.ancestors().take_while(|dir| *dir != dest && dir.starts_with(dest)).any(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink())) {
+                return Err(format!("the archive has a link {:?} below another link: it was not unpacked", at.strip_prefix(dest).unwrap_or(&at)));
+            }
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let _ = std::fs::remove_file(&at);
@@ -479,6 +486,67 @@ pub(crate) mod tests {
         assert!(unpack_tar(&tar[..], &dir("link"), 0, &|_| true).is_err());
     }
 
+
+    #[test]
+    fn the_data_of_an_entry_that_is_not_extracted_is_skipped_so_the_next_header_is_found() {
+        // GNU's sparse file (type S) keeps its data blocks after the header, as a file does.
+        let tar = archive(&[entry("sparse", b'S', &vec![9u8; 700], "", 0o644), entry("after", b'0', b"next", "", 0o644)]);
+        let mut seen = Vec::new();
+        walk(&tar[..], |entry, data| {
+            let mut bytes = Vec::new();
+            data.read_to_end(&mut bytes)?;
+            seen.push((entry.path.clone(), entry.kind, bytes.len()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, [("sparse".to_string(), Kind::Other, 700), ("after".to_string(), Kind::File, 4)]);
+        let to = dir("sparse");
+        assert_eq!(unpack_tar(&tar[..], &to, 0, &|_| true).unwrap().files, 1);
+        assert!(!to.join("sparse").exists() && to.join("after").is_file());
+        let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn a_hard_link_is_a_copy_of_the_file_it_names_and_a_missing_one_is_said() {
+        let tar = archive(&[entry("top/a/real", b'0', b"data", "", 0o755), entry("top/b/again", b'1', b"", "top/a/real", 0o755)]);
+        let to = dir("hard");
+        let done = unpack_tar(&tar[..], &to, 1, &|_| true).unwrap();
+        assert_eq!((done.files, std::fs::read(to.join("b").join("again")).unwrap()), (2, b"data".to_vec()));
+        let missing = archive(&[entry("b/again", b'1', b"", "a/nothing", 0o644)]);
+        assert!(unpack_tar(&missing[..], &dir("hard-missing"), 0, &|_| true).unwrap_err().contains("nothing"));
+        let out = archive(&[entry("b/again", b'1', b"", "../outside", 0o644)]);
+        assert!(unpack_tar(&out[..], &dir("hard-out"), 0, &|_| true).is_err());
+        let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn program_files_are_executable_and_nothing_else_is_and_no_setuid_bit_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let tar = archive(&[entry("zig", b'0', b"x", "", 0o4755), entry("lib.a", b'0', b"x", "", 0o664), entry("script", b'0', b"x", "", 0o700)]);
+        let to = dir("modes");
+        unpack_tar(&tar[..], &to, 0, &|_| true).unwrap();
+        let mode = |name: &str| std::fs::metadata(to.join(name)).unwrap().permissions().mode() & 0o7777;
+        assert_eq!((mode("zig"), mode("lib.a"), mode("script")), (0o755, 0o644, 0o755));
+        let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_below_another_link_is_refused_though_each_looks_harmless_by_its_name() {
+        // `d/x` leads to the folder itself, so `d/x/y/z` is really made at `y/z`, one level higher
+        // than its name says, and `../../..` from there leaves the folder.
+        let tar = archive(&[entry("d/x", b'2', b"", "..", 0o777), entry("d/x/y/z", b'2', b"", "../../..", 0o777)]);
+        let to = dir("chain");
+        let err = unpack_tar(&tar[..], &to, 0, &|_| true).unwrap_err();
+        assert!(err.contains("below another link"), "{err}");
+        // A link to a folder beside the file is made.
+        let fine = archive(&[entry("lib/libc.so.6", b'0', b"c", "", 0o644), entry("lib/libc.so", b'2', b"", "libc.so.6", 0o777)]);
+        let ok = dir("chain-ok");
+        unpack_tar(&fine[..], &ok, 0, &|_| true).unwrap();
+        assert_eq!(std::fs::read(ok.join("lib").join("libc.so")).unwrap(), b"c");
+        let _ = (std::fs::remove_dir_all(&to), std::fs::remove_dir_all(&ok));
+    }
     #[test]
     fn a_damaged_or_short_archive_says_so() {
         let mut tar = archive(&[entry("a", b'0', b"data", "", 0o644)]);

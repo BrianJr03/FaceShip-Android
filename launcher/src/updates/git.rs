@@ -39,7 +39,7 @@ impl UpdateError {
             Self::GitMissing => format!(
                 "Git is not installed on this {}, so the launcher cannot ask GitHub for updates. Install {}, then check again.",
                 this_computer(),
-                if cfg!(target_os = "macos") { "Git (Xcode's command line tools, or Homebrew's git)" } else { "Git for Windows" }
+                if cfg!(target_os = "macos") { "Git (Xcode's command line tools, or Homebrew's git)" } else if cfg!(target_os = "linux") { "git with your system's packages (for example `sudo apt install git`)" } else { "Git for Windows" }
             ),
             Self::NoNetwork => "Could not reach GitHub. Check the internet connection, then check again.".into(),
             Self::NotSignedIn => "GitHub did not let git in. Sign in to GitHub in git, then check again.".into(),
