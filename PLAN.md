@@ -3114,7 +3114,10 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
 where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
-only those of the frames), `--replay <folder or .dff file>` (draws recorded frames instead of
+only those of the frames; with `SB4_DUMP_SHOWN=1` every picture shown from `--dump-from` to `--dump-to` is written in order as
+`shown-<n>-f<frame>.png`, after the upscaler, those between the game's frames too, which `tools/flicker.py` reads to count
+the pixels that flicker: with `--dump-blend 0.34` and `SB4_DUMP_STEPS=0.67,1.0` there are three of each game frame, the
+first made by the kit and traced, whatever the card's load), `--replay <folder or .dff file>` (draws recorded frames instead of
 running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,
 `--settings <file>` (the launcher's settings file; default is the launcher's own),

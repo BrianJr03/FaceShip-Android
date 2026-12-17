@@ -2228,7 +2228,7 @@ fn finish_create(
     let intervals = std::env::var_os("SB4_GX_TIMING").map(|_| (Instant::now(), Vec::new()));
     let pace = Pace::new(
         // Dumped frames are the game's own, unless asked to be blended.
-        settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some()),
+        settings.dump.as_ref().map_or(settings.interpolate, |d| d.blend.is_some() || (crate::renderer::shows_all() && settings.interpolate)),
         frame_interval(settings.frame_cap, settings.frame_cap_custom, settings.vsync, refresh_rate, VSYNC_MARGIN),
         settings.dump.as_ref().and_then(|d| d.blend),
     );
