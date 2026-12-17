@@ -1,0 +1,322 @@
+//! The launcher's gamepads on Linux: read through the system's SDL 3, which the game and the
+//! launcher load anyway (`sb4_sdl`, `sb4_input`), instead of through gilrs, which needs libudev's
+//! development files and pkg-config to build. A Steam Deck has neither, and building must need
+//! nothing from the system.
+//!
+//! What the launcher does with a gamepad is the same as with gilrs: a button pressed becomes a menu
+//! move (the d-pad, A, B) and a binding for the capture prompt, a stick pushed past the threshold
+//! after being at rest becomes one too, the pad touched last is the one the Controls page shows and
+//! tests, and a gamepad that is unplugged is forgotten. What is read of the pads is `sb4_input`'s
+//! [`Connected`], as the game reads it, so it is the same pad with the same names and kinds.
+//!
+//! The logic is in [`Watch`], which takes the list of connected gamepads as it is each frame and
+//! is tested on every system; `Pads`, which asks SDL for that list, is for Linux.
+
+use crate::capture::{AXIS_BIND_THRESHOLD, AXIS_REST_THRESHOLD, Nav};
+use sb4_input::{Connected, Pad};
+use sb4_settings::{GamepadBind, PadButton, PadKind};
+
+/// The buttons that move through a menu, and where they move.
+const MENU: [(PadButton, Nav); 6] = [
+    (PadButton::DPadUp, Nav::Up),
+    (PadButton::DPadDown, Nav::Down),
+    (PadButton::DPadLeft, Nav::Left),
+    (PadButton::DPadRight, Nav::Right),
+    (PadButton::South, Nav::Select),
+    (PadButton::East, Nav::Back),
+];
+
+/// What the gamepads did, frame by frame.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct Watch {
+    /// The gamepads as they were the frame before, by name.
+    before: Vec<(String, Pad)>,
+    /// And as they are now.
+    now: Vec<Connected>,
+    /// The name of the one in use.
+    active: Option<String>,
+    /// Something bindable the player just did, waiting to be taken by a capture prompt.
+    pressed: Option<GamepadBind>,
+    /// Axes that have been at rest since the last binding came from them.
+    rested: [bool; 6],
+    /// Menu moves since the interface last asked.
+    nav: Vec<Nav>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Watch {
+    pub fn new() -> Watch {
+        Watch { rested: [true; 6], ..Watch::default() }
+    }
+
+    /// Takes the gamepads as they are this frame.
+    pub fn update(&mut self, list: Vec<Connected>) {
+        // One that is gone is not the one in use any more.
+        if self.active.as_ref().is_some_and(|name| !list.iter().any(|pad| &pad.name == name)) {
+            self.active = None;
+        }
+        for connected in &list {
+            let before = self.before.iter().find(|(name, _)| *name == connected.name).map(|(_, pad)| *pad).unwrap_or_default();
+            let mut touched = false;
+            for (button, nav) in MENU {
+                if connected.pad.button(button) && !before.button(button) {
+                    self.nav.push(nav);
+                    touched = true;
+                }
+            }
+            if let Some(bind) = connected.pad.newly_pressed(&before, &mut self.rested, AXIS_REST_THRESHOLD, AXIS_BIND_THRESHOLD) {
+                self.pressed = Some(bind);
+                touched = true;
+            }
+            // Whichever pad the player touches becomes the one shown and tested.
+            if touched {
+                self.active = Some(connected.name.clone());
+            }
+        }
+        self.before = list.iter().map(|pad| (pad.name.clone(), pad.pad)).collect();
+        self.now = list;
+        if self.active.is_none() {
+            self.active = self.now.first().map(|pad| pad.name.clone());
+        }
+        // Keep the queue short if nothing is reading it.
+        if self.nav.len() > 16 {
+            self.nav.drain(..self.nav.len() - 16);
+        }
+    }
+
+    pub fn take_nav(&mut self) -> Vec<Nav> {
+        std::mem::take(&mut self.nav)
+    }
+
+    pub fn take_pressed(&mut self) -> Option<GamepadBind> {
+        self.pressed.take()
+    }
+
+    pub fn clear_pressed(&mut self) {
+        self.pressed = None;
+    }
+
+    /// The gamepad in use.
+    fn current(&self) -> Option<&Connected> {
+        let name = self.active.as_ref()?;
+        self.now.iter().find(|pad| &pad.name == name)
+    }
+
+    pub fn name(&self) -> Option<String> {
+        self.current().map(|pad| pad.name.clone())
+    }
+
+    /// What kind of gamepad the one in use is (an Xbox pad's, with none connected).
+    pub fn kind(&self) -> PadKind {
+        self.current().map_or_else(PadKind::default, |pad| pad.kind)
+    }
+
+    /// The gamepad in use as the game's device tracking takes one: with a button held while any of
+    /// its buttons is, or a stick is pushed well clear of rest. None with none connected.
+    pub fn connected(&self) -> Vec<Connected> {
+        let Some(pad) = self.current() else { return Vec::new() };
+        let mut state = Pad::default();
+        state.set_button(PadButton::South, pad.pad.in_use());
+        vec![Connected { pad: state, kind: pad.kind, name: pad.name.clone(), motion: None }]
+    }
+
+    /// Position of the left (`true`) or right stick, each axis in -1.0..1.0, up positive.
+    pub fn stick(&self, left: bool) -> (f32, f32) {
+        self.current().map_or((0.0, 0.0), |pad| {
+            let [x, y] = pad.pad.stick(left);
+            (x, y)
+        })
+    }
+
+    /// True while the input of `bind` is held past `threshold`.
+    pub fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        self.current().is_some_and(|pad| pad.pad.is_held(bind, threshold.max(0.05)))
+    }
+}
+
+/// The gamepads, through SDL 3.
+#[cfg(target_os = "linux")]
+pub struct Pads {
+    sdl: Option<sb4_input::SdlPads>,
+    watch: Watch,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for Pads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Pads {
+    /// Without an SDL 3 there are no gamepads in the launcher: the keyboard and mouse do all it
+    /// needs, and the game says what is missing.
+    pub fn new() -> Pads {
+        let sdl = match sb4_input::SdlPads::new() {
+            Ok(sdl) => Some(sdl),
+            Err(why) => {
+                eprintln!("[launcher] no gamepads: {why}");
+                None
+            }
+        };
+        Pads { sdl, watch: Watch::new() }
+    }
+
+    /// The menu moves made since the last call.
+    pub fn take_nav(&mut self) -> Vec<Nav> {
+        self.watch.take_nav()
+    }
+
+    /// Reads the gamepads. Call once per frame.
+    pub fn poll(&mut self, _now: f64) {
+        let Some(sdl) = &self.sdl else { return };
+        let mut list = Vec::new();
+        sdl.peek(&mut list);
+        self.watch.update(list);
+    }
+
+    /// Takes the most recent button press or stick push, if there was one since the last call.
+    pub fn take_pressed(&mut self) -> Option<GamepadBind> {
+        self.watch.take_pressed()
+    }
+
+    /// Forgets any press that happened before a capture prompt opened.
+    pub fn clear_pressed(&mut self) {
+        self.watch.clear_pressed();
+    }
+
+    /// Name of the gamepad in use, if one is connected.
+    pub fn name(&self) -> Option<String> {
+        self.watch.name()
+    }
+
+    pub fn kind(&self) -> PadKind {
+        self.watch.kind()
+    }
+
+    pub fn connected(&self) -> Vec<Connected> {
+        self.watch.connected()
+    }
+
+    pub fn stick(&self, left: bool) -> (f32, f32) {
+        self.watch.stick(left)
+    }
+
+    pub fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        self.watch.is_held(bind, threshold)
+    }
+}
+
+/// The settings screen's binding prompt takes its presses from here.
+#[cfg(target_os = "linux")]
+impl sb4_look::settings::PadPresses for Pads {
+    fn clear_pressed(&mut self) {
+        Pads::clear_pressed(self);
+    }
+
+    fn take_pressed(&mut self) -> Option<GamepadBind> {
+        Pads::take_pressed(self)
+    }
+}
+
+/// The Controls page shows this gamepad.
+#[cfg(target_os = "linux")]
+impl sb4_look::settings::Pad for Pads {
+    fn name(&self) -> Option<String> {
+        Pads::name(self)
+    }
+
+    fn kind(&self) -> PadKind {
+        Pads::kind(self)
+    }
+
+    fn stick(&self, left: bool) -> (f32, f32) {
+        Pads::stick(self, left)
+    }
+
+    fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
+        Pads::is_held(self, bind, threshold)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sb4_settings::{AxisDirection, PadAxis};
+
+    fn pad(name: &str, build: impl FnOnce(&mut Pad)) -> Connected {
+        let mut state = Pad::default();
+        build(&mut state);
+        Connected { pad: state, kind: PadKind::default(), name: name.into(), motion: None }
+    }
+
+    #[test]
+    fn a_button_pressed_is_a_menu_move_and_a_binding_once() {
+        let mut watch = Watch::new();
+        watch.update(vec![pad("Deck", |_| {})]);
+        assert!(watch.take_nav().is_empty() && watch.take_pressed().is_none());
+        let down = || pad("Deck", |p| p.set_button(PadButton::DPadDown, true));
+        watch.update(vec![down()]);
+        assert_eq!(watch.take_nav(), [Nav::Down]);
+        assert_eq!(watch.take_pressed(), Some(GamepadBind::Button(PadButton::DPadDown)));
+        // Held on the next frame: not pressed again.
+        watch.update(vec![down()]);
+        assert!(watch.take_nav().is_empty() && watch.take_pressed().is_none());
+        // Let go and press again: again.
+        watch.update(vec![pad("Deck", |_| {})]);
+        watch.update(vec![pad("Deck", |p| p.set_button(PadButton::South, true))]);
+        assert_eq!(watch.take_nav(), [Nav::Select]);
+    }
+
+    #[test]
+    fn a_stick_pushed_from_rest_is_a_binding_once_until_it_rests_again() {
+        let mut watch = Watch::new();
+        let pushed = |x: f32| pad("Deck", move |p| p.set_axis(PadAxis::LeftStickX, x));
+        watch.update(vec![pushed(0.0)]);
+        watch.update(vec![pushed(0.9)]);
+        assert_eq!(watch.take_pressed(), Some(GamepadBind::Axis(PadAxis::LeftStickX, AxisDirection::Positive)));
+        watch.update(vec![pushed(1.0)]);
+        assert_eq!(watch.take_pressed(), None, "still pushed: no second binding");
+        watch.update(vec![pushed(0.1)]);
+        watch.update(vec![pushed(-0.9)]);
+        assert_eq!(watch.take_pressed(), Some(GamepadBind::Axis(PadAxis::LeftStickX, AxisDirection::Negative)));
+        // Not so far as to be one.
+        watch.update(vec![pushed(0.0)]);
+        watch.update(vec![pushed(0.4)]);
+        assert_eq!(watch.take_pressed(), None);
+        assert_eq!(watch.stick(true), (0.4, 0.0));
+    }
+
+    #[test]
+    fn the_pad_touched_last_is_the_one_in_use_and_a_pad_unplugged_is_forgotten() {
+        let mut watch = Watch::new();
+        watch.update(vec![pad("First", |_| {}), pad("Second", |_| {})]);
+        assert_eq!(watch.name().as_deref(), Some("First"));
+        watch.update(vec![pad("First", |_| {}), pad("Second", |p| p.set_button(PadButton::North, true))]);
+        assert_eq!(watch.name().as_deref(), Some("Second"));
+        assert!(watch.is_held(GamepadBind::Button(PadButton::North), 0.5));
+        assert!(!watch.is_held(GamepadBind::Button(PadButton::South), 0.5));
+        watch.update(vec![pad("First", |_| {})]);
+        assert_eq!(watch.name().as_deref(), Some("First"));
+        watch.update(Vec::new());
+        assert_eq!(watch.name(), None);
+        assert_eq!(watch.stick(false), (0.0, 0.0));
+        assert!(watch.connected().is_empty() && watch.take_nav().is_empty());
+    }
+
+    #[test]
+    fn the_pad_in_use_is_told_as_the_game_tells_one_and_the_queue_stays_short() {
+        let mut watch = Watch::new();
+        watch.update(vec![pad("Deck", |p| p.set_axis(PadAxis::RightStickY, 0.8))]);
+        let connected = watch.connected();
+        assert_eq!(connected.len(), 1);
+        assert!(connected[0].pad.button(PadButton::South), "a stick pushed well clear of rest is a pad in use");
+        for round in 0..40 {
+            let on = round % 2 == 0;
+            watch.update(vec![pad("Deck", |p| p.set_button(PadButton::DPadUp, on))]);
+        }
+        assert!(watch.take_nav().len() <= 16);
+    }
+}
