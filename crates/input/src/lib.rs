@@ -3,6 +3,7 @@
 //!
 //! The window reports keys, mouse buttons, the cursor and focus as they happen; the game asks
 //! for a [`Remote`] whenever it reads its controller. Gamepads are read at that moment.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod device;
 pub mod kpad;

@@ -117,6 +117,66 @@ pub(crate) fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> 
     std::env::split_paths(path?).map(|dir| dir.join(&file)).find(|candidate| candidate.is_file())
 }
 
+/// A Rust version as `(major, minor, patch, is_release)`; a nightly, beta or development build
+/// of a version is older than its release, which has the point releases' fixes.
+pub(crate) type RustVersion = (u32, u32, u32, bool);
+
+/// The oldest Rust that Faceship asks for: 1.99.1. Its dependencies need 1.95 and its code the
+/// 2024 edition's `let` chains, but Rust's point releases 1.96.1 (a miscompiled MIR
+/// optimization), 1.97.1 (a miscompiled LLVM optimization) and 1.99.1 (a `bool` returned
+/// through FFI, as SDL does, not zero-extended on x86-64) fix compiler bugs that can silently
+/// break the game, so an older Rust is not used. 1.100.0 and newer have all of them.
+pub(crate) const OLDEST_RUST: RustVersion = (1, 99, 1, true);
+
+/// `OLDEST_RUST` as a player reads it.
+pub(crate) fn oldest_rust_text() -> String {
+    rust_version_text(OLDEST_RUST)
+}
+
+/// A version as written, `1.99.1`.
+pub(crate) fn rust_version_text(version: RustVersion) -> String {
+    format!("{}.{}.{}{}", version.0, version.1, version.2, if version.3 { "" } else { " (a pre-release)" })
+}
+
+/// Rust's version as `rustc --version` or `cargo --version` says it, `rustc 1.99.1 (…)`.
+pub(crate) fn rust_version(text: &str) -> Option<RustVersion> {
+    let word = text.split_whitespace().nth(1)?;
+    let (numbers, pre) = match word.split_once('-') {
+        Some((numbers, _)) => (numbers, true),
+        None => (word, false),
+    };
+    let mut numbers = numbers.split('.');
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?, !pre))
+}
+
+/// Makes sure the cargo found is a Rust that is new enough. A Rust that came with rustup is
+/// updated to the newest stable one (the only channel used, never nightly); any other is
+/// reported with what to do. A cargo that does not run is reported by the caller.
+fn ensure_rust(root: &Path) -> AnyResult<()> {
+    let version = |root: &Path| {
+        let out = command("cargo").arg("--version").envs(child_env(root, "cargo")).output().ok()?;
+        rust_version(&String::from_utf8_lossy(&out.stdout))
+    };
+    let Some(found) = version(root) else { return Ok(()) };
+    if found >= OLDEST_RUST {
+        return Ok(());
+    }
+    let oldest = oldest_rust_text();
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".cargo")));
+    let cargo = find_on_path("cargo", std::env::var_os("PATH").as_deref()).or_else(|| find_on_path("cargo", home?.join("bin").as_os_str().into()));
+    let rustup = cargo.and_then(|cargo| find_on_path("rustup", cargo.parent()?.as_os_str().into()));
+    let Some(rustup) = rustup else {
+        return Err(format!("Rust {} is here, and Faceship needs {oldest} or newer (older ones have compiler bugs that were fixed since). This Rust did not come with rustup: install Rust from https://rustup.rs, then run `sb4 build` again", rust_version_text(found)).into());
+    };
+    println!("Rust {} is here, and Faceship needs {oldest} or newer: updating it (rustup update stable).", rust_version_text(found));
+    let updated = command(rustup).args(["update", "stable"]).status().is_ok_and(|status| status.success());
+    match version(root) {
+        Some(now) if now >= OLDEST_RUST => Ok(()),
+        _ if updated => Err(format!("Rust is still older than {oldest} after the update: its default is probably not the stable one. Run `rustup default stable`, then run `sb4 build` again").into()),
+        _ => Err(format!("`rustup update stable` did not succeed: run it in a terminal (Faceship needs Rust {oldest} or newer), then run `sb4 build` again").into()),
+    }
+}
+
 /// A checkout deep enough that Cargo's files in its `target` folder (and in
 /// `tools/hd-pack/target`) would pass Windows' 260-character path limit.
 pub fn long_checkout(dir: &Path) -> bool {
@@ -453,6 +513,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     if !cargo.is_ok_and(|out| out.status.success()) {
         return Err("cargo was not found. Install Rust from https://rustup.rs (the default choices are right), open a new terminal so that it is on the path, and run `sb4 build` again".into());
     }
+    ensure_rust(root)?;
     if !game.is_dir() {
         return Err(format!(
             "there is no game folder at {}. Extract your game first (the launcher's Game Files screen does it, or `sb4 extract <disc image>`), then run `sb4 build <folder>`; the folder holds `sys` and `files`",
@@ -1175,6 +1236,19 @@ mod tests {
         // What it is given in its environment reaches it.
         let (program, args) = if cfg!(windows) { shell("if \"%SB4_TEST_JOBS%\"==\"3\" (exit 0) else (exit 9)") } else { shell("test \"$SB4_TEST_JOBS\" = 3") };
         assert!(run_tagged("test", "a step", &here, program, &args, &[("SB4_TEST_JOBS", "3".to_string())]).is_ok());
+    }
+
+    #[test]
+    fn rust_versions_are_read_and_compared() {
+        assert_eq!(rust_version("rustc 1.100.1 (3acc79c0c 2026-11-27)"), Some((1, 100, 1, true)));
+        assert_eq!(rust_version("cargo 1.99.1 (abc 2026-10-15)"), Some((1, 99, 1, true)));
+        assert_eq!(rust_version("rustc 1.101.0-nightly (abc 2026-12-01)"), Some((1, 101, 0, false)));
+        assert_eq!(rust_version("rustc 1.75"), None);
+        assert_eq!(rust_version(""), None);
+        // The point release is what counts: 1.99.0 has the bug 1.99.1 fixes.
+        assert!((1, 95, 0, true) < OLDEST_RUST && (1, 99, 0, true) < OLDEST_RUST && (1, 99, 1, false) < OLDEST_RUST);
+        assert!((1, 99, 1, true) >= OLDEST_RUST && (1, 100, 0, true) >= OLDEST_RUST && (1, 101, 0, false) >= OLDEST_RUST && (2, 0, 0, true) >= OLDEST_RUST);
+        assert_eq!(oldest_rust_text(), "1.99.1");
     }
 
     #[test]

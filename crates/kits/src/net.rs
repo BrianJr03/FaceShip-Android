@@ -18,14 +18,24 @@ struct Limits {
     /// Without a single byte arriving while the file comes in: a slow download that keeps moving
     /// goes on however long it takes (ureq's own limit for the body is on its total time).
     stall: Duration,
+    /// Only `https` addresses are fetched, and a redirect to a plain `http` one is refused: what
+    /// is downloaded is checked against a pinned hash, but nothing should cross the network in
+    /// the clear all the same. (The tests serve from this machine over `http`.)
+    https_only: bool,
 }
 
-const LIMITS: Limits = Limits { connect: Duration::from_secs(20), response: Duration::from_secs(60), stall: Duration::from_secs(60) };
+const LIMITS: Limits = Limits { connect: Duration::from_secs(20), response: Duration::from_secs(60), stall: Duration::from_secs(60), https_only: true };
 
 /// Downloads `url` to `to`, giving up on a server that does not answer or a download that stops
 /// moving.
 pub fn download(url: &str, to: &Path) -> Result<(), String> {
     download_within(url, to, &LIMITS, MAX_DOWNLOAD)
+}
+
+/// What the tests of the kits fetch from this machine over `http`.
+#[cfg(test)]
+pub(crate) fn download_plain(url: &str, to: &Path) -> Result<(), String> {
+    download_within(url, to, &Limits { https_only: false, ..LIMITS }, MAX_DOWNLOAD)
 }
 
 /// Like `download`, for a file that is known to be small: one that comes in larger than `max`
@@ -41,6 +51,7 @@ fn explain(url: &str, error: &ureq::Error) -> String {
         ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
             format!("{url}: no connection to the server ({error}); check the network, and any proxy or firewall, and run the build again: what was fetched already is kept")
         }
+        ureq::Error::RequireHttpsOnly(_) => format!("{url}: only https addresses are used, and this one (or a redirect from it) is not; it was not fetched"),
         ureq::Error::StatusCode(code) => format!("{url}: the server answered {code}; the file may have been moved or taken away, or the server is busy: try again later"),
         _ => format!("{url}: {error}"),
     }
@@ -57,7 +68,12 @@ pub fn file_error(path: &Path, error: &std::io::Error) -> String {
 }
 
 fn download_within(url: &str, to: &Path, limits: &Limits, max: u64) -> Result<(), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(limits.connect)).timeout_recv_response(Some(limits.response)).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(limits.https_only)
+        .timeout_connect(Some(limits.connect))
+        .timeout_recv_response(Some(limits.response))
+        .build()
+        .into();
     let response = agent.get(url).call().map_err(|e| explain(url, &e))?;
     let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     let mut reader = response.into_body().into_with_config().limit(max).reader();
@@ -117,7 +133,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn limits(stall_ms: u64) -> Limits {
-        Limits { connect: Duration::from_millis(500), response: Duration::from_millis(400), stall: Duration::from_millis(stall_ms) }
+        Limits { connect: Duration::from_millis(500), response: Duration::from_millis(400), stall: Duration::from_millis(stall_ms), https_only: false }
     }
 
     /// A server on this machine that takes one connection and runs `serve` on it.
@@ -136,6 +152,19 @@ mod tests {
 
     fn part(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("sb4-net-{name}-{}.part", std::process::id()))
+    }
+
+    #[test]
+    fn an_address_that_is_not_https_is_refused_before_anything_is_sent() {
+        // The server below would answer, and is never asked.
+        let url = serve_once(|mut stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+        });
+        let to = part("plain");
+        let error = download(&url, &to).unwrap_err();
+        assert!(error.contains("only https addresses are used"), "{error}");
+        assert!(!to.exists() || std::fs::metadata(&to).unwrap().len() == 0, "nothing was fetched");
+        let _ = std::fs::remove_file(&to);
     }
 
     #[test]

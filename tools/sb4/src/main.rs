@@ -3,6 +3,7 @@
 //! Built with the `gui` feature (the release's setup programs), it is a windowed program on
 //! Windows: started with nothing it opens setup's window, and given a command it writes to the
 //! terminal it was started from.
+#![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 use sb4_disc::{

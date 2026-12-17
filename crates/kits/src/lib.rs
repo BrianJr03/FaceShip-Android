@@ -23,6 +23,7 @@
 //!
 //! Not here, and why (see PLAN.md, "Upscalers"): Intel's frame generation and XeLL, which have
 //! no Vulkan path.
+#![forbid(unsafe_code)]
 
 pub mod net;
 
@@ -318,6 +319,10 @@ fn unpack(zip: &Path, take: &[&str], dir: &Path) -> Result<(), String> {
 
 /// A server that does not answer, or a download that stops moving, is given up on.
 fn download(url: &str, to: &Path) -> Result<(), String> {
+    // (The tests serve from this machine, over plain `http`.)
+    #[cfg(test)]
+    return net::download_plain(url, to);
+    #[cfg(not(test))]
     net::download(url, to)
 }
 

@@ -1,4 +1,5 @@
 //! Static recompiler: function discovery and Rust code generation.
+#![forbid(unsafe_code)]
 
 pub mod analysis;
 pub mod codegen;

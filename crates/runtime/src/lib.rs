@@ -1,5 +1,6 @@
 //! Runtime support for recompiled code: guest CPU state, guest memory, and the helpers the
 //! generated Rust calls for anything more involved than a register move.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 /// `std`'s `eprintln`, but one that loses the line where it cannot be written instead of ending
 /// the program: the launcher sends these messages to a file, whose disk may be full.

@@ -3241,6 +3241,125 @@ folder, e.g. `CARGO_TARGET_DIR=<short path> cargo test --workspace`.
 laid out as Dolphin's Extract Entire Disc lays it out, `tmd.bin` and `ticket.bin` included: the
 game does not start without them.
 
+## Is it safe? The audit of 16 December 2026
+
+Players asked whether the project uses an "unsafe" Rust. What is true, as found on 16 December
+2026 (the README has the short version for players).
+
+**The toolchain.** Stable Rust only: nothing in the repository uses a nightly feature
+(no `#![feature]`, `cargo-features`, `RUSTC_BOOTSTRAP` or `-Z` flag; no `rust-toolchain` file; the
+only `.cargo/config.toml` is `game/.cargo/config.toml`, which sets `target-cpu`). The oldest Rust
+the setup took was 1.95. Read from Rust's `RELEASES.md` and blog for 1.93 to 1.100.1, what
+matters for a program like this one:
+
+| Release | Fix | Matters here |
+|---|---|---|
+| 1.94.1 (March) | Cargo's `tar` (CVE-2026-33055, CVE-2026-33056) | Only for crates from other registries; crates.io is not affected |
+| 1.95.0 | musl patches (CVE-2026-6042, CVE-2026-40200) | No: the repository has no musl target |
+| 1.96.0 | Cargo, third-party registries (CVE-2026-5222, CVE-2026-5223) | No: only crates.io is used |
+| 1.96.1 | miscompiled MIR optimization; libssh2 in Cargo (CVE-2025-15661, CVE-2026-55199, CVE-2026-55200) | The miscompilation, yes: it is in every build. libssh2 only for git over ssh, which Cargo does not do here |
+| 1.97.1 | miscompiled LLVM optimization (older than 1.87) | Yes |
+| 1.98.1 | vtable with a null function pointer (only 1.98.0) | Yes for 1.98.0 |
+| 1.99.1 | `bool` returned through FFI not zero-extended on x86-64 | Yes: SDL 3's functions return C `bool` |
+| 1.100.0 | soundness of `sgx::waitqueue` | No: not a target here |
+| 1.100.1 | A regression of type inference, no security fix | No |
+
+So the oldest Rust accepted is **1.99.1** (`OLDEST_RUST` in `tools/sb4/src/build.rs`, compared as
+major, minor and patch, a nightly or beta counting as older than its release). Setup, `sb4 build`
+(its preflight), `sb4.sh` and the macOS setup workflow ask for it. A Rust that came with rustup is
+updated with `rustup update stable` (setup asks first; `sb4 build` and `sb4.sh` say so and do it);
+if it is still older after that (the default toolchain is pinned), the message says to run
+`rustup default stable`. Any other Rust gets a message to install rustup's. The launcher's update
+runs `sb4 build`, so it goes through the same check; its own message for a missing cargo is
+unchanged. Not done: pinning one exact Rust in a `rust-toolchain.toml`, which would make every
+player download it and which the owner has not asked for.
+
+**The crates.** Names and versions only, to OSV (`api.osv.dev/v1/querybatch`, crates.io), for the
+three lock files (499, 370 and 712 packages; 476, 255 and 706 of them from crates.io). Hits, and
+whether the project's use is touched (`cargo tree --target all -e all` on each workspace):
+
+| Lock file | Crate | Advisory | Kind | In the build? |
+|---|---|---|---|---|
+| root | paste 1.0.15 | RUSTSEC-2024-0436 | unmaintained | Yes, as a macro that runs while building (it makes names for other crates' code); no code of it is in the programs. There is no fixed version: the crates that use it (the GPU libraries, `burn`) would have to move to its fork `pastey` |
+| root, game | ttf-parser 0.25.1 | RUSTSEC-2026-0192 | unmaintained | Yes, in the launcher and the game: egui's text drawing (`cargo tree` of both workspaces). It reads the fonts the programs give it, not files from the network. No vulnerability is listed; moving off it means a newer egui |
+| root | zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1 | RUSTSEC-2026-0370, -0371, -0372 | unmaintained (merged into zbus 6) | Linux only: file dialogs through `rfd` and `ashpd`. No vulnerability; the next `rfd` that uses zbus 6 removes them |
+| hd-pack | chrono 0.4.46 | RUSTSEC-2026-0543 | unmaintained | No: in the lock file, not in the build |
+| hd-pack | zip 0.6.6 (8 advisories) | GHSA-8hxf-qr8p-62x4 and others | vulnerabilities, fixed in 9.0.0 and 9.0.5 | No: it comes from `tch`, an optional part of `burn` that is off. The build uses zip 9.9.0, which has the fixes |
+| hd-pack | zstd-safe 5.0.2 (9 advisories) | RUSTSEC-2026-0395 to -0406 | vulnerabilities, fixed in 7.4.0 and 8.2.0 | No: same, not in the build |
+
+No crate with a fixed version is in a build, so there was nothing to update with `cargo update
+--precise`; the lock files are unchanged. Yanked crates are not in OSV's data: not checked.
+`cargo update --dry-run` shows only small updates of the same versions, none for an advisory.
+
+**`unsafe` in the project** (blocks written by hand, outside the code the recompiler generates):
+713, in these crates, with what they are for.
+
+| Crate | Blocks | For |
+|---|---|---|
+| render | 446 | Vulkan through `ash` (`gpu.rs` 118, `renderer.rs` 112, `trace.rs` 46); the upscaler kits' C interfaces (DLSS 88, FSR 24, XeSS 15); window code (SDL 41, Win32 34, macOS) |
+| input | 41 | SDL 3 (loaded as a library) and XInput function pointers |
+| perf | 39 | Windows system calls for thread, process and performance counters |
+| look | 35 | Windows monitor and HDR (DXGI, COM) calls |
+| sdl | 35 | SDL 3 through function pointers (window, sound, pads) |
+| launcher | 34 | Windows and macOS system calls (windows, process lists, capture) |
+| hw | 30 | Crash handler (signals, exception filters) and the console's services |
+| runtime | 17 | Guest memory: one reserved 1 GiB mapping, of which MEM1 and MEM2 are backed |
+| xr | 15 | OpenXR runtime loading and Vulkan hand-over |
+| tools/sb4 | 9 | Windows calls of the setup program (console, job objects, free disk space) |
+| audio | 5 (and 11 `unsafe fn`) | WASAPI through raw COM |
+| gx | 4 | Reading a vertex as bytes and back (plain floats and bytes, no padding) |
+| game/app | 3 | The game's entry point |
+
+The generated game code (`game/code`, about 96 files on this PC) has about 50,000 more: its calls
+between parts of the program, which `sb4 recompile` writes.
+
+No crate that reads a file a player can load has `unsafe`: `disc`, `formats`, `assets`, `dol`,
+`j3d`, `hd`, `ppc`, `recomp`, `kits`, `settings`, the shader tool and the HD pack builder now have
+`#![forbid(unsafe_code)]`, and the others have `#![deny(unsafe_op_in_unsafe_fn)]` (an `unsafe fn`
+must name each unsafe operation in a block of its own, with its reason). The one module that
+cannot yet is `crates/audio/src/wasapi.rs`, which keeps its `allow` (every function of the file
+is a COM call; it needs a pass of its own).
+
+Faults found by reading (parsers, allocations, sizes, loading) and what was done:
+
+- `Mem::write_bytes` (guest memory) asked whether the range was RAM with the host slice's length
+  cut to 32 bits, so a slice of 4 GiB and a few bytes passed for one of a few bytes and was copied
+  whole. It asks with the whole length now (test: `a_host_buffer_of_over_four_gigabytes_...`).
+- `HostBuffer::write`, `write_many` and `words_mut` (the mapped GPU buffers) added offset and
+  length without a check: in a release build the sum wraps, and the check passed. They use a
+  checked sum. `HostBuffer::read` made a slice from a null pointer for a buffer never made, which
+  is not allowed even for no bytes; it returns an empty slice. (Test in `gpu.rs`.)
+- The names of a disc's files are made safe for the host's folders (`sanitize` in `crates/disc/src/fst.rs`),
+  but a name ending in dots or spaces, such as `.. `, is the way up on Windows. They are replaced now.
+- `Settings::load_from` read a file whole at any size; it reads at most 8 MiB.
+- `crates/kits/src/net.rs` fetched any address, `http` included, and followed a redirect to one.
+  It is `https` only now (the tests use a local server over `http` through their own way in).
+- `// SAFETY:` comments were added where there were none in the guest memory (`runtime`) and the
+  mapped buffers (`render/gpu.rs`). Of the 713 blocks, 222 have such a comment within four lines
+  of them; the rest (`render` 382, `input`, `xr`, `audio`, `runtime`'s tests and others) do not.
+  Their reasons are the same few (a function loaded from SDL, a Vulkan call with handles the code
+  made) and are not yet written out: that is the work that is left.
+
+What was looked at and found sound: the disc readers (WBFS, CISO, WIA and RVZ) cap every size they
+read and check the sums; Yaz0, the J3D, BCSV, BRFNT, AST, BAA and JAudio readers cap their counts
+before they allocate and read through checked lookups; the community texture reader (PNG, DDS)
+has size limits and checks them before decoding; the downloads of the kits, SDL and the models
+are pinned and compared before use, written to a `.part` file and renamed; the zip files are
+read for named files only, to names the code chose (never to a name the archive gives), with a
+size cap; rustup's installer is made in a folder only this user can write (Linux, macOS) or the
+user's own temporary folder (Windows), is compared with rust-lang.org's checksum before it runs,
+and runs from there.
+
+Not fixed, with the reasons: `Mem::bytes` returns a `&'static [u8]` over memory the game's threads
+may be writing, which Rust calls a data race even though the game's own accesses are plain words
+(it is how the graphics stream reads a command buffer; a copy would cost time on every draw, and
+performance may not change); a Rust nightly is not refused, only counted as older than its
+release; the mutable `main` addresses of four of the HD models (`raw.githubusercontent.com/.../main/`)
+are not pinned to a commit, so a changed upstream file stops the download (it is never used
+unchecked); rustup's checksum comes from the same server as the installer (rust-lang.org's own
+practice; the installer then installs from the same site). The Linux and macOS code was checked
+only by reading: it was not built here.
+
 ## Linux
 
 The game, the launcher and the builder kit build for x86-64 Linux (`x86_64-unknown-linux-gnu`),
