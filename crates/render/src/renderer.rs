@@ -2502,6 +2502,15 @@ impl Renderer {
         let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
         sb4_perf::milestone("Vulkan device made");
         let backend = backend.filter(|b| b.needs().is_none() || gpu.kit_ready);
+        // The port's own FSR on a card that cannot run it: drawn at the window's own size, as with a
+        // kit that did not start (not smaller, and stretched).
+        let backend = backend.filter(|b| match (b, crate::fsr3::runs_here(&gpu)) {
+            (upscale::Backend::OwnFsr, Err(e)) => {
+                eprintln!("[render] FSR: {e}: drawn without it");
+                false
+            }
+            _ => true,
+        });
         // FSR's upscaler takes over a second to make, as long as the rest of the renderer and the
         // game's own start together: it is made meanwhile, for the sizes the first picture has.
         let warming = backend.as_ref().filter(|_| gpu.independent_blend).and_then(|backend| {
@@ -4502,6 +4511,11 @@ impl Renderer {
     /// Whether the graphics card traces rays, so the game's scenes can be path traced.
     pub fn has_ray_tracing(&self) -> bool {
         self.gpu.ray_tracing.is_some()
+    }
+
+    /// Whether the graphics card can run the game's own passes of FSR (see [`crate::fsr3`]).
+    pub fn runs_own_fsr(&self) -> bool {
+        crate::fsr3::runs_here(&self.gpu).is_ok()
     }
 
     /// The settings menu: path tracing, from the next frame.
