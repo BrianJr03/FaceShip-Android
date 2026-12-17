@@ -182,6 +182,11 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar. El programa de AMD, donde se ha descargado, se usa en su lugar.",
     ),
     (
+        "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download.",
+        "Ici, FSR est la version du jeu de la mise à l'échelle d'AMD (source d'AMD, licence MIT) : rien à télécharger.",
+        "Aquí, FSR es la versión propia del juego del escalador de AMD (código de AMD, licencia MIT): nada que descargar.",
+    ),
+    (
         "This graphics card cannot run the game's own FSR (it cannot write 16-bit images from compute shaders): drawn without it.",
         "Cette carte graphique ne peut pas exécuter le FSR du jeu (elle ne sait pas écrire d'images 16 bits depuis des shaders de calcul) : rendu sans.",
         "Esta tarjeta gráfica no puede ejecutar el FSR propio del juego (no sabe escribir imágenes de 16 bits desde shaders de cálculo): se dibuja sin él.",
@@ -2059,9 +2064,9 @@ mod tests {
     /// without its line here would be English for a French or Spanish player.
     #[test]
     fn the_notes_under_the_upscaler_row_are_translated() {
-        use crate::settings::{DLSS_UPDATER_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, upscaler_missing_note};
+        use crate::settings::{DLSS_UPDATER_NOTE, FSR_CARD_NOTE, FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, upscaler_missing_note};
         use sb4_settings::Upscaler;
-        let notes = [FSR_OWN_NOTE, FSR_CARD_NOTE, DLSS_UPDATER_NOTE, upscaler_missing_note(Upscaler::Fsr), upscaler_missing_note(Upscaler::Xess), upscaler_missing_note(Upscaler::Dlss)];
+        let notes = [FSR_OWN_NOTE, FSR_OWN_NOTE_HERE, FSR_CARD_NOTE, DLSS_UPDATER_NOTE, upscaler_missing_note(Upscaler::Fsr), upscaler_missing_note(Upscaler::Xess), upscaler_missing_note(Upscaler::Dlss)];
         for note in notes {
             for language in [Language::French, Language::Spanish] {
                 assert_ne!(say_in(language, note), note, "{note:?} is English in {language:?}");

@@ -281,6 +281,8 @@ pub const DLSS_UPDATER_NOTE: &str = "While DLSS is on, NVIDIA's driver updater r
 /// Under the Upscaler row while FSR is chosen and AMD's program is not what runs: the game's own
 /// passes of AMD's upscaler (its source is under the MIT licence), which need nothing fetched.
 pub const FSR_OWN_NOTE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download. AMD's own program, where it is fetched, is used instead.";
+/// The same where AMD's program does not exist (it is a Windows one): there is nothing to fetch.
+pub const FSR_OWN_NOTE_HERE: &str = "FSR here is the game's own version of AMD's upscaler (AMD's source, MIT licence): nothing to download.";
 
 /// Under the Upscaler row while FSR is chosen and the graphics card cannot run the game's own passes
 /// of it (and AMD's program is not what runs): only the game's own menu can know that of the card.
@@ -302,7 +304,7 @@ impl Kits {
     pub fn upscaler_note(&self, upscaler: Upscaler) -> Option<&'static str> {
         match upscaler {
             Upscaler::Dlss if self.offers(upscaler) => Some(DLSS_UPDATER_NOTE),
-            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(FSR_OWN_NOTE),
+            Upscaler::Fsr if self.offers(upscaler) && !self.fsr_kit => Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }),
             _ => None,
         }
     }
@@ -3158,7 +3160,7 @@ mod tests {
             assert_eq!(kits.upscaler_note(other), None, "{other:?}");
         }
         // FSR without AMD's program is the game's own, and says so (and only then).
-        assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(FSR_OWN_NOTE));
+        assert_eq!(Kits { fsr: true, ..Kits::default() }.upscaler_note(Upscaler::Fsr), Some(if cfg!(windows) { FSR_OWN_NOTE } else { FSR_OWN_NOTE_HERE }));
         // Chosen, but its kit is not there: drawn without it, so Streamline never runs.
         assert_eq!(Kits::default().upscaler_note(Upscaler::Dlss), None);
     }
