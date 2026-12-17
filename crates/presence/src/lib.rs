@@ -7,7 +7,8 @@
 //! in the time Discord allows (the newest wins) and clears the activity when the game ends; if the game is killed, the end of
 //! the connection does that.
 //!
-//! Nothing but what [`Activity`] holds is sent: no name, no path.
+//! Nothing but what [`Activity`] holds is sent, with the game's name and the process number Discord asks for: no user name, no path.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod frame;
 pub mod link;

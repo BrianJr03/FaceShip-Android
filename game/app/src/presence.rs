@@ -39,7 +39,9 @@ const FILE_SELECT: &str = "FileSelect";
 const EVERY: u64 = 30;
 
 struct State {
-    presence: Presence,
+    /// Made the first time the status is wanted: with it switched off, the game does not so much as
+    /// greet Discord.
+    presence: OnceLock<Option<Presence>>,
     names: Arc<OnceLock<StageNames>>,
     language: Language,
     enabled: AtomicBool,
@@ -52,10 +54,10 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 
 /// Starts the status if there is a Discord application to show it under. The names are read on a thread of their own.
 pub fn start(files: PathBuf, language: Language, enabled: bool) {
-    let Some(presence) = Presence::start_from_environment() else {
+    if !Presence::available() {
         eprintln!("[discord] no Discord application id: the status stays off");
         return;
-    };
+    }
     let names = Arc::new(OnceLock::new());
     let read = names.clone();
     let reading = std::thread::Builder::new().name("discord-names".into()).spawn(move || {
@@ -67,7 +69,7 @@ pub fn start(files: PathBuf, language: Language, enabled: bool) {
         return;
     }
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let _ = STATE.set(State { presence, names, language, enabled: AtomicBool::new(enabled), started });
+    let _ = STATE.set(State { presence: OnceLock::new(), names, language, enabled: AtomicBool::new(enabled), started });
 }
 
 /// The settings' switch, at once.
@@ -79,8 +81,8 @@ pub fn set_enabled(enabled: bool) {
 
 /// Clears the status and ends its thread, as the game ends.
 pub fn stop() {
-    if let Some(state) = STATE.get() {
-        state.presence.stop();
+    if let Some(presence) = STATE.get().and_then(|state| state.presence.get()).and_then(Option::as_ref) {
+        presence.stop();
     }
 }
 
@@ -105,9 +107,12 @@ pub fn sample(c: &mut Cpu) {
         return;
     }
     if !state.enabled.load(Ordering::Relaxed) {
-        state.presence.set(None);
+        if let Some(presence) = state.presence.get().and_then(Option::as_ref) {
+            presence.set(None);
+        }
         return;
     }
+    let Some(presence) = state.presence.get_or_init(Presence::start_from_environment).as_ref() else { return };
     let Some(names) = state.names.get() else { return };
     let system = c.mem.r32(c.r[13].wrapping_sub(SYSTEM));
     if !ram(system) {
@@ -138,5 +143,5 @@ pub fn sample(c: &mut Cpu) {
     } else {
         String::new()
     };
-    state.presence.set(Some(Activity { details: names.details(place), state: state_line, started: state.started }));
+    presence.set(Some(Activity { details: names.details(place), state: state_line, started: state.started }));
 }
