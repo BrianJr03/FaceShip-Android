@@ -162,6 +162,22 @@ pub fn boot_fast(on: bool) {
     sb4_runtime::clock::set_speed(if on { BOOT_SPEED } else { 1 } * sb4_runtime::clock::NORMAL_SPEED);
 }
 
+static WORLD_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game says whether the scene it draws is one of the world maps (every few frames, from its
+/// main loop): their sea is up to a million off and keeps the shadows traced on it, where what is
+/// that far in a level (a layer of clouds, a nebula) is lit as in the open (`TRACED_FADE` in
+/// `uber.wgsl`).
+pub fn set_world_map(on: bool) {
+    if WORLD_MAP.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        eprintln!("[render] the scene {} a world map", if on { "is" } else { "is not" });
+    }
+}
+
+pub(crate) fn on_world_map() -> bool {
+    WORLD_MAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn booting() -> bool {
     BOOTING.load(std::sync::atomic::Ordering::Relaxed)

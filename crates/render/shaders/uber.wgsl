@@ -2099,10 +2099,12 @@ fn to_signal(light: vec3<f32>) -> vec3<f32> {
 const TRACED_FARTHEST: f32 = 65000.0;
 // What is further than this is lit less and less by the light traced, and as in the open from 1.6
 // times this: the light traced on the far clouds of Cloudy Court (sheets of them one behind another,
-// some 200000 off) is noise however it is filtered, and showed as grain on them. (What matched at
-// the clamp above was lit as in the open before it, as its distance came out infinite.) The sea under
-// the world maps, which the clamp is for, keeps its shadows in the zoomed view (where it is nearer
-// than this); in the overview, which is further than the clouds, it has none.
+// some 200000 off) and on Dig Mine's far layer is noise however it is filtered (averaged over the
+// pixels round it, it flashed all the same), and showed as grain on them. (What matched at the clamp
+// above was lit as in the open before it, as its distance came out infinite.) Not on a world map
+// (bit 23 of `native_lod`: the game says it is one): the sea under it, which the clamp is for, is up
+// to a million off, and lost the traced shadows that the clamp had given it, in the overview and
+// the zoomed view alike; its shadows are wide, and no clouds lie behind it.
 const TRACED_FADE: f32 = 100000.0;
 
 // How much a surface the game does not light gives light of its own, by its colour (the display's
@@ -2151,7 +2153,7 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         far = in.before.z;
     }
     // (How far it is, whatever the pictures say: see `TRACED_FADE`.)
-    let afar = smoothstep(TRACED_FADE, TRACED_FADE * 1.6, far);
+    let afar = select(smoothstep(TRACED_FADE, TRACED_FADE * 1.6, far), 0.0, (pc.native_lod & 0x800000u) != 0u);
     far = min(far, TRACED_FARTHEST);
     let place = at;
     var light = textureLoad(traced_diffuse, at, 0);

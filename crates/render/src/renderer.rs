@@ -7837,6 +7837,7 @@ impl Renderer {
                 | blended_by_alpha(&draw.state, draw.six_bits) << 17
                 | u32::from(matches!(traced, Traced::SeeThrough { .. })) << 20
                 | u32::from(matches!(traced, Traced::SeeThrough { reflects: true, .. })) << 22
+                | u32::from(crate::on_world_map()) << 23
                 // (A sky with painted mip levels: they are picked as if its dome were round.)
                 | u32::from(bound.native_lod & 0xFFFF != 0 && centred_on_eye(&blocks, consts, blended)) << 21
                 | self.upscale_take_back() << 24,

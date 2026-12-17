@@ -1456,7 +1456,10 @@ the highlights setting says how much.
   encoded again on output. It is used for FSR where AMD's program is not there (Linux, macOS, Windows
   without the kit) or with `SB4_FSR_OWN=1`; the output is written by compute shaders in the
   format of the picture (8 bits, or the 16-bit floats of the kit's output image, two builds of the
-  shader by `OUT16`). It needs `shaderStorageImageExtendedFormats` and says so if the card lacks it.
+  shader by `OUT16`). It needs `shaderStorageImageExtendedFormats` and every working image's format as a storage and
+  sampled image (`fsr3::runs_here`); where the card lacks either, the log says so, the game is drawn at the window's own size
+  (not smaller and stretched) and the game's own menu does not offer FSR, with a note of its own. (The launcher, which does
+  not know the card, offers it always.) Not run on a card that lacks it: no such card here.
   Measured on the RX 7900 XT against AMD's program, same scenes and settings (1720x720, Quality):
   mean difference 0.7 to 1.3 levels of 255 (PSNR 33 to 40 dB), change from picture to picture
   equal within 5% (still and moving, SDR, HDR10, with and without path tracing); in HDR 0.38
@@ -2005,9 +2008,18 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   comes before the draw cutting the picture to those volumes belongs to the path (`game_shadows`).
 - *Far surfaces fade to the game's own light*: the pictures of the traced light hold half floats, so
   distances are clamped to 65000 (the world maps' sea lies further, and its shadows need a match).
-  The light traced on sheets of far clouds (Cloudy Court, some 200000 off) is noise, as grain on
-  them, so from 100000 on it fades to the light as in the open (whole at 160000). The sea in the
-  world maps' overview, further still, has no traced shadows because of it; the zoomed view has.
+  The light traced on sheets of far clouds (Cloudy Court, some 200000 off) and on Dig Mine's far
+  layer is noise, as grain on them, so from 100000 on it fades to the light as in the open (whole
+  at 160000). Not on the world maps: the game tells the renderer whether its scene is one (every
+  fourth main loop frame, from its stage name, `sb4_render::set_world_map`; bit 23 of the shader's
+  `native_lod`), and there the sea, up to a million off, keeps the shadows traced on it, in the
+  overview and the zoomed view alike (they were taken off at first, by the fade alone). A distance
+  rule cannot tell them apart (the sea is further than the clouds), and averaging the light over
+  the pixels round it, which kept the sea's shadows, did not stop Dig Mine's layer flashing (moving,
+  ten-thousandths of pixels flickering at game rate: 25, with the fade 5). With the flag, 1720x720 /
+  1280x800, no HD textures (they arrive at other frames in each run), path tracing: world 1's map
+  differs from v1.0.0's picture by 0.02 levels of 255 on average (the fade alone: 0.75), and
+  Cloudy Court and Dig Mine flicker as with the fade (10 and 5; v1.0.0 38 and 26).
 - *What is seen through and the game's glows are in the scene too*: grass cards, leaves, smoke,
   particles and water let the light through as much as what is behind them shows through them
   (what their alpha leaves, and their colour in the rest, as the console blends them: a dark
