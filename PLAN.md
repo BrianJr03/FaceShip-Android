@@ -4589,9 +4589,14 @@ three languages; switched in the menu it takes effect at once), and the launcher
   activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
 - **What is sent**: the activity's name, type 0 (playing), `details`, `state`, the start time and the large picture's key `game`. Nothing else:
   no user name, no file path. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
-  played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`); "Starship Mario" for the hub, "In the
-  menus" for the title screen and the file select; "Starship Mario: World 3" (the world's name in the game's words) for a world map. `state` is "242 stars,
-  4 lives" (singular for one, in French and Spanish too); on the title screen and the file select, which have no counts, it is left out.
+  played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`, a name on two lines made one, furigana
+  never part of it); the hub's name, as the language's own text calls it, for the hub ("Starship Mario", "Vaisseau Mario", "Astronave Mario",
+  "Raumschiff Mario", "星船マリオ", "瑪利歐星艦"; read from the end of the sentence of the ship's button on the world map, `Layout_GalaxySelect.msbt`,
+  and the language's table where that is not there; the other languages' files have it only in sentences, and Starship Mario is only America's and
+  Europe's English), "In the menus" (in the language's words) for the title screen and the file select, and "Starship Mario: World 3" (the hub's
+  name, the world's name in the game's words) for a world map. `state` is "242 stars, 4 lives" (singular for one, in French and Spanish too;
+  "Sterne"/"Leben", "stelle"/"vite", "スター 242、残機 4" and "星星 242，殘機 4": not "ライフ" and "生命", which the game's own text uses for the
+  hearts); on the title screen and the file select, which have no counts, it is left out.
 - **Where the game's facts come from** (`game/app/src/presence.rs`, run between two frames of the main loop once in half a second): the scene
   controller's record (`*(*(r13 - 0x657c) + 0x24)`: stage name at `+0x40`, scenario number at `+0x80`; the title screen and the file select are the
   stage `FileSelect`), `MR::isStageMarioFaceShip` (`80056a20`) for the hub, and the two functions the HUD's counters are filled by: the total of
