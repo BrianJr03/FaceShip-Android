@@ -3645,7 +3645,8 @@ been run on a Mac.
 - **Crash reports that are kept** (`crash.rs`). A failure leaves a file,
   `crashes\crash-YYYYMMDD-HHMMSS.txt` beside the settings file (the newest ten are kept): when,
   the program's version (the package's, and the commit it was built from, with `+` if files
-  were changed since: `game/app/build.rs`), the program and its options, what happened, the
+  were changed since: `game/app/build.rs`, and the game it is built from, as `SB4W01 (Asia; ...)`: the
+  addresses in the guest state are the American version's in every version), the program and its options, what happened, the
   guest state (the failing thread's registers and guest call stack when it was running the
   game's code, and every guest thread), the settings the game started with, and the last 200
   lines of the log. Things that went wrong earlier in the run without ending it (a save that

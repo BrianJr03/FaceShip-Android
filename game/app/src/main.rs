@@ -1216,9 +1216,16 @@ fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result
 /// The program's version as a crash report gives it: the package's, and the commit it was
 /// built from when the build knew one.
 fn version() -> String {
-    match option_env!("SB4_COMMIT") {
+    let program = match option_env!("SB4_COMMIT") {
         Some(commit) => format!("{} (commit {commit})", env!("CARGO_PKG_VERSION")),
         None => env!("CARGO_PKG_VERSION").to_string(),
+    };
+    // Which game it is built from; the guest state in a report names the game's functions and data
+    // by the American version's addresses, in every version.
+    match sb4_settings::Region::from_game_id(sb4_code::GAME_ID) {
+        Some(sb4_settings::Region::NorthAmerica) => format!("{program}, game {}", sb4_code::GAME_ID),
+        Some(region) => format!("{program}, game {} ({}; the guest state's addresses are the American version's)", sb4_code::GAME_ID, region.name()),
+        None => format!("{program}, game {}", sb4_code::GAME_ID),
     }
 }
 
@@ -1812,6 +1819,14 @@ mod tests {
             pending: AtomicUsize::new(0),
             holding: AtomicBool::new(false),
         })
+    }
+
+    #[test]
+    fn a_crash_report_names_the_game_it_was_built_from() {
+        let text = version();
+        assert!(text.starts_with(env!("CARGO_PKG_VERSION")) && text.contains(sb4_code::GAME_ID), "{text}");
+        // Only another version's report says its addresses are the American version's.
+        assert_eq!(text.contains("American version"), sb4_code::GAME_ID != "SB4E01", "{text}");
     }
 
     #[test]
