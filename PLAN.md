@@ -2150,9 +2150,13 @@ validation layer says nothing, with the game's denoiser, with Ray Reconstruction
 
 - Only the nearest surface seen through at a pixel takes the traced light; those further back
   in the same pixel are drawn as in the open. Surfaces seen through get no bounces (the light
-  from around as in the open), and are lit from the side the light is. They cast shadows on
-  what the camera sees, not on what is seen in a bounce, and hide none of the light from
-  around.
+  from around as in the open), and are lit from the side the light is, by the middle of each
+  light (hard shadows): this layer is not denoised, and a point of the light that changed from
+  pixel to pixel and picture to picture (`even_pair`) speckled foam and spray where a shadow
+  ended in a checker of dots that came out different each picture (Starshine Beach's shore, seen
+  without an upscaler: 5.6 times the raster's up-and-back changes of a pixel, 1.0 times after).
+  They cast shadows on what the camera sees, not on what is seen in a bounce, and hide none of
+  the light from around.
 - Glows light only what the camera sees (not the surfaces bounces meet), and glowing surfaces
   (lava) others through each pixel's first bounce only (no shadow rays toward them: their light
   is gathered by chance and smoothed by the denoiser). A lit surface's own glow (an emissive
