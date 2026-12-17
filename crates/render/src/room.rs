@@ -3,7 +3,7 @@
 //!
 //! The models are read from the player's copy of the game (its `files` folder) and placed as
 //! the game places them: a world's scenery all round, its map's routes, and its galaxies'
-//! miniatures on the map's points, from the map's own tables, every galaxy shown open; or 
+//! miniatures on the map's points, from the map's own tables, every galaxy shown open; or
 //! Starship Mario with its parts, seen from its deck. Each model is lit with the game's own light set
 //! for its kind, from the stage's light data. Each eye's picture is written as GX commands into
 //! a graphics command stream of the room's own, with guest memory of its own holding the model
