@@ -92,7 +92,9 @@ impl Region {
             (Self::Europe, Language::Spanish) => language("EuSpanish", 4, "Español"),
             (Self::Europe, Language::Italian) => language("EuItalian", 5, "Italiano"),
             (Self::Japan, _) => language("JpJapanese", 0, "日本語"),
-            (Self::Asia, _) => language("AsTradChinese", 8, "繁體中文"),
+            // (Not the console's number for Chinese: the discs are for Japan's consoles, whose language
+            // the game takes for its own. It finds no text with another.)
+            (Self::Asia, _) => language("AsTradChinese", 0, "繁體中文"),
         }
     }
 }
