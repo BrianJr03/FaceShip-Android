@@ -352,6 +352,8 @@ What is different from Windows:
 
 - **Graphics.** The upscaler and frame generation rows are not shown. Path tracing uses the
   port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
+- **AMD cards.** Mesa 26.3.0 and 26.3.1 have a driver crash the game works around by itself (it
+  says so in its log); Mesa 26.3.2 or newer is better, as those two are also slower here.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
   gamescope. Elsewhere the picture is SDR. Linux does not say whether a screen can show HDR, so
   the settings say so. The brightness comes from the settings and the HDR calibration.

@@ -1104,6 +1104,13 @@ pub(crate) struct PipelineKey {
     traced: bool,
 }
 
+/// Whether a pipeline keeps the depth test on instead of as dynamic state: with
+/// `Gpu::static_depth_test`, those whose pixel shader writes depth. The pipeline's making and the
+/// draws that set its depth state both ask this.
+fn depth_test_kept(static_depth_test: bool, key: PipelineKey) -> bool {
+    static_depth_test && key.depth_from_texture
+}
+
 /// [`PipelineKey::motion`]: the draw leaves the motion vectors as they are (what is drawn through or
 /// added on), and the card is asked to do nothing for them;
 const MOTION_LEFT: u8 = 1;
@@ -1135,6 +1142,9 @@ struct Builder {
     hdr: bool,
     /// The GPU has logic operations; without them a pipeline always writes the colour as it is.
     logic_op: bool,
+    /// The depth test is on in the pipelines whose pixel shader writes depth instead of dynamic
+    /// (see `Gpu::static_depth_test`).
+    static_depth_test: bool,
 }
 
 impl Builder {
@@ -1215,7 +1225,8 @@ impl Builder {
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
         let raster = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(self.samples);
-        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+        let depth_test_kept = depth_test_kept(self.static_depth_test, *key);
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(depth_test_kept);
 
         let blend_on = b & 1 != 0;
         let logic_on = b >> 1 & 1 != 0;
@@ -1301,11 +1312,13 @@ impl Builder {
             vk::DynamicState::SCISSOR,
             vk::DynamicState::CULL_MODE,
             vk::DynamicState::FRONT_FACE,
-            vk::DynamicState::DEPTH_TEST_ENABLE,
             vk::DynamicState::DEPTH_WRITE_ENABLE,
             vk::DynamicState::DEPTH_COMPARE_OP,
+            vk::DynamicState::DEPTH_TEST_ENABLE,
         ];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        // (The depth test last, to be left out where it stays in the pipeline.)
+        let dynamic_states = &dynamic_states[..dynamic_states.len() - usize::from(depth_test_kept)];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(dynamic_states);
         let color_formats = [self.color_format, upscale::MOTION_FORMAT, upscale::REACTIVE_FORMAT];
         let color_formats = &color_formats[..count];
         let mut rendering =
@@ -2712,7 +2725,7 @@ impl Renderer {
             Ok("generic") => SpecMode::Generic,
             _ => SpecMode::Background,
         };
-        let builder = Arc::new(Builder { device: d.clone(), layout, shader, samples, color_format: color.format(), hdr: color == Color::Hdr, logic_op: gpu.logic_op });
+        let builder = Arc::new(Builder { device: d.clone(), layout, shader, samples, color_format: color.format(), hdr: color == Color::Hdr, logic_op: gpu.logic_op, static_depth_test: gpu.static_depth_test });
         let compilers = match spec {
             SpecMode::Generic => 0,
             SpecMode::Background | SpecMode::Wait => Pool::threads(),
@@ -3644,6 +3657,13 @@ impl Renderer {
         self.swapchain = Some(new);
         let (w, h) = self.picture_size.unwrap_or(((x1 - x0) as u32, (y1 - y0) as u32));
         self.fit_efb(w, h)
+    }
+
+    /// The pipeline for `key` has the depth test on, not as dynamic state (see
+    /// `Gpu::static_depth_test`): only those whose pixel shader writes depth, as elsewhere a test
+    /// left on costs the GPU (a Radeon 660M took 17 ms a frame at the title for 10).
+    fn depth_test_kept(&self, key: PipelineKey) -> bool {
+        depth_test_kept(self.gpu.static_depth_test, key)
     }
 
     /// The pipeline for `key`: its own when its material's has been made, otherwise the generic
@@ -7578,6 +7598,11 @@ impl Renderer {
         let d = &self.gpu.device;
         unsafe {
             if rebind {
+                // Between a pipeline that keeps the depth test and one that takes it as dynamic
+                // state, the dynamic depth state is all set again.
+                if bound.pipeline.is_some_and(|(k, _)| self.depth_test_kept(k) != self.depth_test_kept(key)) {
+                    bound.state = None;
+                }
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 bound.pipeline = Some((key, pipeline));
             }
@@ -7613,9 +7638,15 @@ impl Renderer {
                 }
                 if before.is_none_or(|(b, _)| b.depth != s.depth) {
                     let test = s.depth & 1 != 0;
-                    d.cmd_set_depth_test_enable(cmd, test);
+                    let compare = vk::CompareOp::from_raw((s.depth >> 1 & 7) as i32);
                     d.cmd_set_depth_write_enable(cmd, test && s.depth >> 4 & 1 != 0);
-                    d.cmd_set_depth_compare_op(cmd, vk::CompareOp::from_raw((s.depth >> 1 & 7) as i32));
+                    if self.depth_test_kept(key) {
+                        // The test stays on: a draw without one passes every fragment.
+                        d.cmd_set_depth_compare_op(cmd, if test { compare } else { vk::CompareOp::ALWAYS });
+                    } else {
+                        d.cmd_set_depth_test_enable(cmd, test);
+                        d.cmd_set_depth_compare_op(cmd, compare);
+                    }
                 }
                 bound.state = Some((*s, triangles));
             }
