@@ -14,6 +14,7 @@ mod hd;
 mod hold;
 pub mod hdr;
 mod interpolate;
+mod materials;
 mod moved;
 mod overlay;
 mod painter;
@@ -73,6 +74,7 @@ pub fn example_settings() -> Settings {
         frame_cap_custom: 144,
         dump: None,
         hd_pack: None,
+        materials: None,
         texture_pack: None,
         frame_log: None,
         covers_monitor: false,

@@ -799,6 +799,10 @@ fn transform(v: VertexIn) -> Varyings {
             // channel's colour is the surface's own, which the traced light multiplies; a
             // specular channel gives no highlights there. Alpha is lit as ever.
             rgb = select(select(mat, vcolor, (ctrl & 1u) != 0u).rgb, vec3<f32>(0.0), ((ctrl >> 9u) & 3u) == 1u);
+        } else if ((pc.native_lod & 0x800000u) != 0u && chan_has_lights(ctrl) && ((ctrl >> 9u) & 3u) == 1u) {
+            // (Bit 23: the path tracer gives the surface its highlights, by what it is made of:
+            // none of the console's own, from a specular channel, under them.)
+            rgb = vec3<f32>(0.0);
         } else {
             rgb = light_channel(ctrl, mat, amb, vcolor, pos, n).rgb;
         }
@@ -2111,6 +2115,11 @@ fn glows_by_color(c: vec3<f32>) -> f32 {
     return max(bright, crust) * (1.0 - smoothstep(0.1, 0.22, blue)) * smoothstep(0.06, 0.14, green) * (1.0 - smoothstep(0.88, 0.98, green));
 }
 
+// How near (in the game's units: Mario is some 150 tall) a surface seen through must be to the
+// nearest one at its pixel, or to the solid surface behind it, to be lit as that is: see
+// `traced_light`.
+const SEEN_THROUGH_NEAR: f32 = 120.0;
+
 //#if !PATHTRACE
 // Path tracing: the surface's colour `a` as the console lights it, times the part of the light
 // there would be in the open that reaches it, as traced (see `cs_direct`), plus what it reflects.
@@ -2140,9 +2149,11 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         let was = in.before.xy / max(abs(in.before.z), 1e-6) * sign(in.before.z);
         let is = in.here.xy / max(abs(in.here.z), 1e-6) * sign(in.here.z);
         at = vec2<i32>(floor(in.position.xy + (was - is) * vec2<f32>(bitcast<f32>(pc.view_x), bitcast<f32>(pc.view_y))));
-        at = clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
         far = in.before.z;
     }
+    // (The pictures of the light have the rows the scene's camera drew on when it was traced, which
+    // may be fewer than another camera draws on.)
+    at = clamp(at, vec2<i32>(0), vec2<i32>(textureDimensions(traced_diffuse)) - 1);
     far = min(far, TRACED_FARTHEST);
     let place = at;
     var light = textureLoad(traced_diffuse, at, 0);
@@ -2177,8 +2188,24 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         // (Not where it shows a copy of the screen, water or ice, which is given what it
         // reflects alone: bit 22.)
         let layer = textureLoad(traced_see_through, place, 0);
-        let same = layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5 && (pc.native_lod & 0x400000u) == 0u;
+        let lit_here = (pc.native_lod & 0x400000u) == 0u;
+        let same = layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5 && lit_here;
         diffuse = select(vec3<f32>(1.0), layer.rgb, same);
+        if (!same && lit_here) {
+            // Another surface seen through, behind the nearest: no light was traced for it. One
+            // that is near the nearest (a blade of grass behind another, a puff of smoke in a
+            // cloud of them) is lit as that one; or, near the solid surface behind it (grass on
+            // the ground), half as that is, as the light traced for such a surface is (see
+            // `see_through_light`). Else as in the open. (All of them as in the open, grass in
+            // the shadow of a wall was lit but for its nearest blades.)
+            let near = SEEN_THROUGH_NEAR + far * 0.05;
+            if (layer.a > 0.0 && abs(layer.a - far) <= near) {
+                diffuse = layer.rgb;
+            } else if (light.a > 0.0 && light.a - far >= -give && light.a - far <= near) {
+                // (Behind it: one in front of it at the pixel's middle is another thing's.)
+                diffuse = mix(vec3<f32>(1.0), light.rgb, 0.5);
+            }
+        }
         specular = vec3<f32>(0.0);
         // And what it reflects, if it is the surface that does (as far in front of the camera),
         // as much as its alpha lets it cover what is behind (as smoke does: divided by the

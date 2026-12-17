@@ -788,6 +788,10 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(h.state.settings.graphics.path_tracing);
     h.click(Id::new("path_tracing_bounces").with(3usize));
     assert_eq!(h.state.settings.graphics.path_tracing_bounces, 4);
+    // (Materials: on unless turned off.)
+    assert!(h.state.settings.graphics.path_tracing_materials);
+    h.click(Id::new("path_tracing_materials").with(0usize));
+    assert!(!h.state.settings.graphics.path_tracing_materials);
     h.click(Id::new("path_tracing").with(0usize));
     assert!(!h.state.settings.graphics.path_tracing);
     // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS).

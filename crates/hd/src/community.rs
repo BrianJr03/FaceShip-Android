@@ -26,6 +26,9 @@ pub enum Format {
     Bc3,
     /// BC7: 16 bytes per 4x4 block.
     Bc7,
+    /// BC5: two channels, 16 bytes per 4x4 block. Only the built pack's normal maps (see
+    /// `sb4-hd-pack maps`): no player's picture is read as it.
+    Bc5,
 }
 
 impl Format {
@@ -35,7 +38,7 @@ impl Format {
         match self {
             Format::Rgba8 => width as usize * height as usize * 4,
             Format::Bc1 => blocks * 8,
-            Format::Bc2 | Format::Bc3 | Format::Bc7 => blocks * 16,
+            Format::Bc2 | Format::Bc3 | Format::Bc7 | Format::Bc5 => blocks * 16,
         }
     }
 }
@@ -55,6 +58,7 @@ impl From<crate::dds::Texture> for Picture {
         let format = match texture.format {
             crate::dds::Format::Bc7 => Format::Bc7,
             crate::dds::Format::Rgba8 => Format::Rgba8,
+            crate::dds::Format::Bc5 => Format::Bc5,
         };
         Picture { format, width: texture.width, height: texture.height, levels: texture.levels }
     }
@@ -133,6 +137,11 @@ impl Picture {
             Format::Bc2 => (16, bcdec_rs::bc2),
             Format::Bc3 => (16, bcdec_rs::bc3),
             Format::Bc7 => (16, bcdec_rs::bc7),
+            Format::Bc5 => (16, |packed, block, _| {
+                if let Ok(block) = <&mut [u8; 64]>::try_from(block) {
+                    crate::dds::bc5_block(packed, block);
+                }
+            }),
         };
         let (w, h) = (w as usize, h as usize);
         let mut out = vec![0u8; w * h * 4];

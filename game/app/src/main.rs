@@ -180,6 +180,7 @@ fn parse_options() -> Result<Options, String> {
             frame_cap_custom: 144,
             dump: None,
             hd_pack: None,
+            materials: None,
             texture_pack: None,
             frame_log: None,
             covers_monitor: false,
@@ -1304,6 +1305,9 @@ struct Start {
     fast_start: bool,
     hd_pack_dir: Option<PathBuf>,
     hd_keys: Option<Arc<std::collections::HashSet<u64>>>,
+    /// The pack lists what each texture's surface is made of (see `sb4_hd::materials`): the
+    /// renderer is told each texture's key in the pack.
+    material_keys: bool,
     texture_pack: Mutex<Option<Arc<sb4_hd::community::Pack>>>,
     texture_dump: Mutex<Option<Arc<sb4_hd::dump::Dumper>>>,
     trace_gx: Option<std::ops::RangeInclusive<u64>>,
@@ -1330,6 +1334,7 @@ impl Start {
             if let Some(keys) = &self.hd_keys {
                 sb4_hw::set_hd_pack(Some(keys.clone()));
             }
+            sb4_hw::set_material_keys(self.material_keys);
             sb4_hw::set_community_pack(self.texture_pack.lock().unwrap_or_else(|e| e.into_inner()).take());
             sb4_hw::set_texture_dump(self.texture_dump.lock().unwrap_or_else(|e| e.into_inner()).take());
             // The frames go to the renderer once it is made, and meanwhile are kept in order.
@@ -1556,6 +1561,9 @@ fn main() -> ExitCode {
 
     // The HD texture pack, when the settings want it and `sb4 build` has made it.
     let hd_pack = if options.headless || !settings.graphics.hd_textures { None } else { find_hd_pack() }.map(|(dir, keys)| (dir, Arc::new(keys)));
+    // What the pack says each texture's surface is made of, for the path tracer (`sb4-hd-pack
+    // maps`): read whether or not the pack's copies are shown, where the pack has the list.
+    let materials = if options.headless { None } else { hd_pack_dir().and_then(|dir| Some((dir.clone(), Arc::new(sb4_hd::materials::load(&dir)?)))) };
     match &hd_pack {
         Some((dir, keys)) => {
             eprintln!("HD texture pack: {} textures in {}", keys.len(), dir.display());
@@ -1631,6 +1639,7 @@ fn main() -> ExitCode {
         fast_start: !options.frames_matter() && std::env::var_os("SB4_FAST").is_none() && !options.hdr_calibration,
         hd_pack_dir: hd_pack.as_ref().map(|(dir, _)| dir.clone()),
         hd_keys: hd_pack.as_ref().map(|(_, keys)| keys.clone()),
+        material_keys: materials.is_some(),
         texture_pack: Mutex::new(texture_pack.clone()),
         texture_dump: Mutex::new(texture_dump),
         trace_gx: options.trace_gx.clone(),
@@ -1673,6 +1682,7 @@ fn main() -> ExitCode {
                 frame_cap: settings.graphics.framerate_cap,
                 frame_cap_custom: settings.graphics.framerate_custom,
                 hd_pack: hd_pack.as_ref().map(|(dir, _)| dir.clone()),
+                materials: materials.clone(),
                 texture_pack: texture_pack.clone(),
                 // Next to the settings file, wherever it is.
                 cache_dir: Some(match &options.settings {

@@ -26,7 +26,8 @@ PC with a GPU or on a Mac.
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
   reflections, on any GPU with Vulkan ray tracing. NVIDIA cards can use DLSS Ray Reconstruction
-  as the denoiser; other cards use the port's own.
+  as the denoiser; other cards use the port's own. With the HD texture pack built, surfaces are
+  lit as what they are made of: relief, roughness, metal, and lava that gives light of its own.
 - **HD textures.** An optional pack of the game's own textures upscaled 4x per side, made on your
   PC from your game files. Texture packs in the Dolphin emulator's format work too, and the
   game can dump its textures to make one.

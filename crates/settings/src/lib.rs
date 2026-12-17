@@ -1309,6 +1309,9 @@ pub struct GraphicsSettings {
     pub path_tracing: bool,
     pub path_tracing_bounces: u8,
     pub ray_reconstruction: bool,
+    /// Light the surfaces as what they are made of, where the HD texture pack says (its material
+    /// maps: relief, roughness, metal, light of their own; see PLAN.md, "Materials").
+    pub path_tracing_materials: bool,
     // There is no graphics API choice: the PC build renders with Vulkan only. Settings files
     // written before that still say `api = ...`; the key is ignored when read.
 }
@@ -1340,6 +1343,7 @@ impl Default for GraphicsSettings {
             path_tracing: false,
             path_tracing_bounces: 2,
             ray_reconstruction: true,
+            path_tracing_materials: true,
         }
     }
 }

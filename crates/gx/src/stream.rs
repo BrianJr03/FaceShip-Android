@@ -673,6 +673,11 @@ impl CommandStream {
         self.textures.set_texture_dump(dump);
     }
 
+    /// See [`crate::texture::TextureCache::set_material_keys`].
+    pub fn set_material_keys(&mut self, wanted: bool) {
+        self.textures.set_material_keys(wanted);
+    }
+
     /// Repaints the textures `replacements` names (the button prompts), or none.
     pub fn set_replacements(&mut self, replacements: Option<std::sync::Arc<dyn crate::texture::Replacements>>) {
         self.textures.set_replacements(replacements);

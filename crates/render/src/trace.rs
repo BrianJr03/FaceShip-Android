@@ -24,7 +24,8 @@ fn vk_err(what: &'static str) -> impl Fn(vk::Result) -> String {
 }
 
 /// Compiles the tracer's pipelines: the scene's, the sky's and the tracer's two (with `layout`),
-/// and the denoiser's three (with `denoise_layout`).
+/// the denoiser's three (with `denoise_layout`), and the one that tells which surfaces give light
+/// of their own (`layout` again).
 fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::PipelineLayout) -> Result<Vec<vk::Pipeline>> {
     let started = std::time::Instant::now();
     let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
@@ -68,6 +69,8 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
         (denoise, c"cs_temporal", denoise_layout),
         (denoise, c"cs_filter", denoise_layout),
         (denoise, c"cs_finish", denoise_layout),
+        (shader, c"cs_material", layout),
+        (shader, c"cs_material_end", layout),
     ];
     if let Some(b) = shader_b {
         entries.extend([(b, c"cs_direct", layout), (b, c"cs_bounce", layout)]);
@@ -153,6 +156,18 @@ pub const REFLECTS_ONLY: u32 = 256;
 /// behind by its alpha: glass, where that is less than whole, which reflects what is around it
 /// (pathtrace.wgsl's `surface`).
 pub const MIXED: u32 = 512;
+/// A solid surface (of [`ONE_SIDED`], [`TWO_SIDED`] or [`CUT_OFF`]): one that may be told to give
+/// light of its own (pathtrace.wgsl's `cs_material`).
+pub const SOLID: u32 = 1024;
+/// Its textures move over it (see `renderer::texture_placing`): one of the signs of a surface that
+/// gives light of its own, with its colour.
+pub const MOVING: u32 = 2048;
+/// From this bit up, twelve bits: the draw's lights as pathtrace.wgsl's `direct_light` takes them
+/// (see `renderer::told_lights`).
+pub const LIGHTS_SHIFT: u32 = 12;
+
+/// What a record takes in pathtrace.wgsl's `emits`, in bytes.
+const EMITS_SIZE: u64 = 32;
 
 /// No record (see [`Scene::light_record`]).
 pub const NO_RECORD: u32 = u32::MAX;
@@ -177,6 +192,11 @@ pub struct Record {
     pub made_words: u32,
     pub units: [u32; 8],
     pub flags: u32,
+    /// What its surface is made of beside its colour, where that is told (see
+    /// `crate::materials`): the slots of its normal map (low half) and its material map in the
+    /// scene's textures, 0 for none; then the maps' sampler's slot and what `materials::word`
+    /// has; then its roughness (low byte) and how much of a metal it is, 0-255 each.
+    pub material: [u32; 3],
 }
 
 /// What `cs_scene`, `cs_sky`, `cs_direct` and `cs_bounce` are told (pathtrace.wgsl's `Trace`).
@@ -202,6 +222,7 @@ struct Constants {
     glow_record: u32,
     rate: u32,
     phase: u32,
+    glows: u32,
 }
 
 /// What the denoiser's passes are told (denoise.wgsl's `Denoise`).
@@ -396,9 +417,15 @@ enum Garbage {
     Image(Image),
 }
 
-/// The pictures the tracer writes, at the render target's size.
+/// The pictures the tracer writes: as wide as the render target and of as many rows as the
+/// scene's camera draws on (see [`rows_of`]).
 struct Targets {
+    /// The render target's size, and the rows of it the pictures have.
     extent: vk::Extent2D,
+    rows: u32,
+    /// The light from around and the specular light are traced for one pixel of each `rate` by
+    /// `rate`: their two pictures are as much smaller.
+    rate: u32,
     /// The light traced this frame: the game's lights' part, then the light from around and the
     /// specular light of the pixels they were traced for (see pathtrace.wgsl's `out_around`), and
     /// that of the nearest surface seen through (`out_see_through`: twice as wide, with what it
@@ -407,12 +434,29 @@ struct Targets {
     around: Image,
     specular: Image,
     see_through: Image,
+    /// What the surface each pixel shows is made of does to its light (pathtrace.wgsl's
+    /// `out_shade` and `out_highlight`), which the denoiser's last pass multiplies in.
+    shade: Image,
+    highlight: Image,
     /// What each pixel shows (pathtrace.wgsl's `met`).
     met: Buffer,
     /// Normal and depth (see pathtrace.wgsl's `out_guide`), this frame's and the last, and where
     /// each pixel's surface was in the picture before (`out_motion`).
     guide: [Image; 2],
     motion: Image,
+    /// The light the raster pass reads: what a surface's colour multiplies, and what is added.
+    shown: [Image; 2],
+    /// What the game's own denoiser keeps, made when it first runs (with DLSS Ray Reconstruction
+    /// it does only for the pictures between two traced: twelve pictures it has no use for
+    /// otherwise).
+    history: Option<History>,
+    /// The light as `shown`, denoised, for the pictures that are not traced where `shown` is as
+    /// traced (see [`Options::between`]): made when first wanted.
+    between: Option<[Image; 2]>,
+}
+
+/// The game's own denoiser's pictures (see [`Targets::history`]).
+struct History {
     /// The light gathered over the frames, this frame's and the last: from around and specular,
     /// the game's lights' part, and its moments, for how much it varies.
     light: [[Image; 2]; 2],
@@ -420,28 +464,36 @@ struct Targets {
     moments: [Image; 2],
     /// Where the spatial filter's steps go back and forth.
     filter: [[Image; 2]; 2],
-    /// The light the raster pass reads: what a surface's colour multiplies, and what is added.
-    shown: [Image; 2],
-    /// What DLSS Ray Reconstruction denoises by: albedo, specular albedo, normal and roughness.
-    guides: [Image; 3],
-    /// The light as `shown`, denoised, for the pictures that are not traced where `shown` is as
-    /// traced (see [`Options::between`]).
-    between: [Image; 2],
+}
+
+impl History {
+    fn images(&self) -> impl Iterator<Item = &Image> {
+        self.light.iter().flatten().chain(&self.lights).chain(&self.moments).chain(self.filter.iter().flatten())
+    }
 }
 
 impl Targets {
     fn images(&self) -> impl Iterator<Item = &Image> {
-        [&self.direct, &self.around, &self.specular, &self.see_through, &self.motion]
+        [&self.direct, &self.around, &self.specular, &self.see_through, &self.shade, &self.highlight, &self.motion]
             .into_iter()
-            .chain(&self.guides)
             .chain(&self.guide)
-            .chain(self.light.iter().flatten())
-            .chain(&self.lights)
-            .chain(&self.moments)
-            .chain(self.filter.iter().flatten())
             .chain(&self.shown)
-            .chain(&self.between)
+            .chain(self.history.iter().flat_map(History::images))
+            .chain(self.between.iter().flatten())
     }
+}
+
+/// Guides that change nothing of the picture DLSS Ray Reconstruction is given: albedo white, no
+/// specular, a normal facing the camera and a rough surface.
+const NEUTRAL_GUIDES: [[f32; 4]; 3] = [[1.0, 1.0, 1.0, 1.0], [0.0; 4], [0.0, 0.0, 1.0, 1.0]];
+
+/// The rows of a render target of `extent` that a camera whose viewport there is `view` (x, y,
+/// width, height) draws on: the tracer's pictures hold those, and its passes go over those. (The
+/// console's own picture is 528 lines and the game draws on 456 of them: traced whole, a seventh
+/// of every pass and of every picture was for rows nothing shows.)
+fn rows_of(view: [f32; 4], extent: vk::Extent2D) -> u32 {
+    let bottom = view[1].max(view[1] + view[3]).ceil();
+    if bottom >= 1.0 && bottom < extent.height as f32 { bottom as u32 } else { extent.height.max(1) }
 }
 
 pub struct Tracer {
@@ -450,6 +502,8 @@ pub struct Tracer {
     pool: vk::DescriptorPool,
     sets: [vk::DescriptorSet; FRAMES_IN_FLIGHT],
     scene_pipeline: vk::Pipeline,
+    /// `cs_material`'s and `cs_material_end`'s: which of the scene's draws give light of their own.
+    material_pipelines: [vk::Pipeline; 2],
     sky_pipeline: vk::Pipeline,
     /// `cs_direct`'s and `cs_bounce`'s.
     trace_pipelines: [vk::Pipeline; 2],
@@ -474,11 +528,24 @@ pub struct Tracer {
     corners: Option<Buffer>,
     /// Each corner's vertex work (see pathtrace.wgsl's `made`).
     made: Option<Buffer>,
+    /// How much each record gives light of its own, the colour it was told by and what the
+    /// game's glows on it add (see pathtrace.wgsl's `emits`): eight floats each.
+    emits: Option<Buffer>,
+    /// What `cs_material`'s threads add up for each record (pathtrace.wgsl's `gathered`).
+    gathered: Option<Buffer>,
     scratch: Option<Buffer>,
     blas: [Option<Accel>; PARTS],
     tlas: Option<Accel>,
     sky: Option<Image>,
     targets: Option<Targets>,
+    /// What DLSS Ray Reconstruction denoises by: albedo, specular albedo, normal and roughness,
+    /// each as large as the render target. Made when first written (see [`Options::guides`]).
+    guides: Option<(vk::Extent2D, [Image; 3])>,
+    /// The frame the pictures were last made for other rows of the render target, and whether
+    /// they have all of its rows for good: a scene whose cameras take turns, each drawing on
+    /// other rows, would have them made again for every picture.
+    rows_changed: Option<u64>,
+    rows_all: bool,
     /// Images not yet moved out of their first layout.
     fresh: Vec<vk::Image>,
     garbage: Vec<(u64, Garbage)>,
@@ -498,6 +565,13 @@ pub struct Tracer {
     stand_in: Buffer,
     /// How much of what is seen the game's lights reach (pathtrace.wgsl's `openness`).
     openness: Buffer,
+    /// Development aid (`SB4_PT_EMITS`): `emits` as it was copied back at a frame, with each of
+    /// that frame's records' flags and corners, said in the log once the copy is done.
+    emits_said: Option<(HostBuffer, u64, Vec<(u32, u32)>)>,
+    /// It holds nothing yet: whatever was in its memory, which the first frame traced clears. (Its
+    /// counts and averages go on from the picture before's: from numbers that are none, they
+    /// stayed none.)
+    openness_fresh: bool,
     /// Development aid (`SB4_TRACE_TIMER`): the card's time for each of the passes.
     timer: Option<Timer>,
 }
@@ -524,9 +598,9 @@ struct Timer {
 }
 
 /// Where the timestamps are taken: the start, after the corners, the parts' structures, the
-/// scene's, the sky, the trace's two passes and the denoiser.
-const TIMER_MARKS: usize = 8;
-const TIMER_NAMES: [&str; TIMER_MARKS - 1] = ["corners", "parts", "scene", "sky", "direct", "bounce", "denoise"];
+/// scene's, the surfaces that give light, the sky, the trace's two passes and the denoiser.
+const TIMER_MARKS: usize = 9;
+const TIMER_NAMES: [&str; TIMER_MARKS - 1] = ["corners", "parts", "scene", "materials", "sky", "direct", "bounce", "denoise"];
 
 impl Timer {
     fn new(gpu: &Gpu) -> Option<Timer> {
@@ -656,6 +730,10 @@ impl Tracer {
             binding(20, T::STORAGE_IMAGE, 1),
             binding(21, T::STORAGE_BUFFER, 1),
             binding(22, T::STORAGE_BUFFER, 1),
+            binding(23, T::STORAGE_BUFFER, 1),
+            binding(24, T::STORAGE_IMAGE, 1),
+            binding(25, T::STORAGE_IMAGE, 1),
+            binding(26, T::STORAGE_BUFFER, 1),
         ];
         let partly = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
         let flags = bindings.map(|b| if b.binding == 5 || b.binding == 6 { partly } else { vk::DescriptorBindingFlags::empty() });
@@ -669,11 +747,11 @@ impl Tracer {
             .map_err(vk_err("create pipeline layout"))?;
         let f = FRAMES_IN_FLIGHT as u32;
         let sizes = [
-            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (6 + 2 * geometry) },
+            vk::DescriptorPoolSize { ty: T::STORAGE_BUFFER, descriptor_count: f * (8 + 2 * geometry) },
             vk::DescriptorPoolSize { ty: T::ACCELERATION_STRUCTURE_KHR, descriptor_count: f },
             vk::DescriptorPoolSize { ty: T::SAMPLED_IMAGE, descriptor_count: f * (TRACED_TEXTURES + 1) },
             vk::DescriptorPoolSize { ty: T::SAMPLER, descriptor_count: f * (TRACED_SAMPLERS + 1) },
-            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: f * 10 },
+            vk::DescriptorPoolSize { ty: T::STORAGE_IMAGE, descriptor_count: f * 12 },
         ];
         let pool = unsafe { d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(f).pool_sizes(&sizes), None) }
             .map_err(vk_err("create descriptor pool"))?;
@@ -721,7 +799,7 @@ impl Tracer {
         }
         .map_err(vk_err("create sampler"))?;
         let stand_in = Buffer::new(gpu, 256, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        let openness = Buffer::new(gpu, 32, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let openness = Buffer::new(gpu, 32, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST)?;
         // (Last: nothing after it can fail and leave the thread with the device.)
         let device = d.clone();
         let compiling = std::thread::Builder::new()
@@ -734,6 +812,7 @@ impl Tracer {
             pool,
             sets,
             scene_pipeline: vk::Pipeline::null(),
+            material_pipelines: [vk::Pipeline::null(); 2],
             sky_pipeline: vk::Pipeline::null(),
             trace_pipelines: [vk::Pipeline::null(); 2],
             trace_pipelines_b: [vk::Pipeline::null(); 2],
@@ -750,11 +829,16 @@ impl Tracer {
             instances: Default::default(),
             corners: None,
             made: None,
+            emits: None,
+            gathered: None,
             scratch: None,
             blas: Default::default(),
             tlas: None,
             sky: None,
             targets: None,
+            guides: None,
+            rows_changed: None,
+            rows_all: false,
             fresh: Vec::new(),
             garbage: Vec::new(),
             frame: 0,
@@ -765,6 +849,8 @@ impl Tracer {
             jitter_before: [0.0; 2],
             stand_in,
             openness,
+            emits_said: None,
+            openness_fresh: true,
             timer: Timer::new(gpu),
         })
     }
@@ -784,7 +870,8 @@ impl Tracer {
         [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline] =
             [made[0], made[1], made[4], made[5], made[6]];
         self.trace_pipelines = [made[2], made[3]];
-        if let [.., direct, bounce] = made[..] && made.len() > 7 {
+        self.material_pipelines = [made[7], made[8]];
+        if let [.., direct, bounce] = made[..] && made.len() > 9 {
             self.trace_pipelines_b = [direct, bounce];
         }
         Ok(())
@@ -803,7 +890,7 @@ impl Tracer {
     pub fn between_views(&self) -> Option<LightViews> {
         let views = self.light_views()?;
         let targets = self.targets.as_ref().filter(|_| self.between)?;
-        let [diffuse, specular] = targets.between.each_ref().map(|i| i.view);
+        let [diffuse, specular] = targets.between.as_ref()?.each_ref().map(|i| i.view);
         Some(LightViews { diffuse, specular, ..views })
     }
 
@@ -816,8 +903,8 @@ impl Tracer {
     /// [`Options::guides`]), in `GENERAL`, ready to be read by compute shaders: albedo,
     /// specular albedo, normal and roughness.
     pub fn guides(&self) -> Option<[crate::upscale::Guide; 3]> {
-        let t = self.targets.as_ref()?;
-        Some(t.guides.each_ref().map(crate::upscale::Guide::of))
+        let (_, guides) = self.guides.as_ref()?;
+        Some(guides.each_ref().map(crate::upscale::Guide::of))
     }
 
     /// Which of the two denoised pictures is this frame's.
@@ -835,7 +922,8 @@ impl Tracer {
     /// specular, a normal facing the camera) for a render target of `extent`, so that it goes on
     /// rather than DLSS being readied again for each such frame.
     pub fn neutral_guides(&mut self, gpu: &Gpu, alloc: &mut Allocator, cmd: vk::CommandBuffer, extent: vk::Extent2D) -> Result<()> {
-        self.make_targets(gpu, alloc, extent)?;
+        // (The guides alone: the other pictures are made when a scene is traced.)
+        self.make_guides(gpu, alloc, extent)?;
         let d = &gpu.device;
         let color = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
         // As in `record`: what the frames before did with them done first, new ones to `GENERAL`.
@@ -858,8 +946,8 @@ impl Tracer {
                     .subresource_range(color)
             })
             .collect();
-        let Some(targets) = &self.targets else { return Ok(()) };
-        let values = [[1.0, 1.0, 1.0, 1.0], [0.0; 4], [0.0, 0.0, 1.0, 1.0]];
+        let Some((_, guides)) = &self.guides else { return Ok(()) };
+        let values = NEUTRAL_GUIDES;
         let after = vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
             .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
@@ -867,7 +955,7 @@ impl Tracer {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
         unsafe {
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[before]).image_memory_barriers(&fresh));
-            for (image, value) in targets.guides.iter().zip(values) {
+            for (image, value) in guides.iter().zip(values) {
                 let clear = vk::ClearColorValue { float32: value };
                 d.cmd_clear_color_image(cmd, image.image, vk::ImageLayout::GENERAL, &clear, &[color]);
             }
@@ -907,49 +995,190 @@ impl Tracer {
         Ok(image)
     }
 
-    fn make_targets(&mut self, gpu: &Gpu, alloc: &mut Allocator, extent: vk::Extent2D) -> Result<()> {
-        if self.targets.as_ref().is_some_and(|t| t.extent == extent) {
-            return Ok(());
+    /// The pictures for a render target of `extent`, `rows` of whose rows the camera draws on,
+    /// with the light from around traced for one pixel in `rate` by `rate`: made, where those
+    /// there are for another size. (Those of the game's own denoiser and for the pictures between
+    /// are made when they are first wanted: [`Tracer::make_history`].)
+    fn make_targets(&mut self, gpu: &Gpu, alloc: &mut Allocator, extent: vk::Extent2D, rows: u32, rate: u32) -> Result<()> {
+        // (Rows that change from one picture to the next, as cameras take turns: all of them,
+        // from then on.)
+        let mut rows = if self.rows_all { extent.height.max(1) } else { rows };
+        if let Some(t) = &self.targets {
+            if (t.extent, t.rows, t.rate) == (extent, rows, rate) {
+                return Ok(());
+            }
+            if t.extent == extent && t.rows != rows && !self.rows_all {
+                if self.rows_changed.is_some_and(|at| self.frame < at + 120) {
+                    self.rows_all = true;
+                    rows = extent.height.max(1);
+                    if (t.rows, t.rate) == (rows, rate) {
+                        return Ok(());
+                    }
+                }
+                self.rows_changed = Some(self.frame);
+            }
         }
-        if let Some(old) = self.targets.take() {
-            let Targets { direct, around, specular, see_through, met, guide, motion, light, lights, moments, filter, shown, guides, between, .. } = old;
-            let all = [direct, around, specular, see_through, motion].into_iter().chain(guide).chain(light.into_iter().flatten()).chain(lights);
-            for image in all.chain(moments).chain(filter.into_iter().flatten()).chain(shown).chain(guides).chain(between) {
+        self.throw_targets();
+        // (Guides for a render target of another size are of no use either.)
+        if self.guides.as_ref().is_some_and(|(of, _)| *of != extent)
+            && let Some((_, old)) = self.guides.take()
+        {
+            for image in old {
                 self.throw(Garbage::Image(image));
             }
-            self.throw(Garbage::Buffer(met));
         }
         (self.last, self.shown, self.between) = (false, false, false);
-        let met = Buffer::new(gpu, u64::from(extent.width.max(1)) * u64::from(extent.height.max(1)) * 16, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        let see_through = self.image(gpu, alloc, vk::Extent2D { width: extent.width * 2, ..extent })?;
-        let mut make = |t: &mut Self| t.image(gpu, alloc, extent);
-        let targets = Targets {
-            extent,
-            direct: make(self)?,
-            around: make(self)?,
-            specular: make(self)?,
-            see_through,
-            met,
-            guide: [make(self)?, make(self)?],
-            motion: make(self)?,
-            light: [[make(self)?, make(self)?], [make(self)?, make(self)?]],
-            lights: [make(self)?, make(self)?],
-            moments: [make(self)?, make(self)?],
-            filter: [[make(self)?, make(self)?], [make(self)?, make(self)?]],
-            shown: [make(self)?, make(self)?],
-            guides: [make(self)?, make(self)?, make(self)?],
-            between: [make(self)?, make(self)?],
+        let size = vk::Extent2D { width: extent.width.max(1), height: rows.max(1) };
+        let rate = rate.max(1);
+        let traced = vk::Extent2D { width: size.width.div_ceil(rate), height: size.height.div_ceil(rate) };
+        let wide = vk::Extent2D { width: size.width * 2, ..size };
+        let [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] =
+            self.images(gpu, alloc, [size, traced, traced, wide, size, size, size, size, size, size, size])?;
+        let met = match Buffer::new(gpu, u64::from(size.width) * u64::from(size.height) * 16, vk::BufferUsageFlags::STORAGE_BUFFER) {
+            Ok(met) => met,
+            Err(e) => {
+                for image in [direct, around, specular, see_through, shade, highlight, guide0, guide1, motion, shown0, shown1] {
+                    self.throw(Garbage::Image(image));
+                }
+                return Err(e);
+            }
         };
-        self.targets = Some(targets);
+        self.targets = Some(Targets {
+            extent,
+            rows,
+            rate,
+            direct,
+            around,
+            specular,
+            see_through,
+            shade,
+            highlight,
+            met,
+            guide: [guide0, guide1],
+            motion,
+            shown: [shown0, shown1],
+            history: None,
+            between: None,
+        });
         Ok(())
     }
 
-    /// `buffer` with room for `size` bytes (a new one, twice as large as asked, where it has not).
+    /// Pictures of these sizes, all of them or none: where one cannot be made (no room on the
+    /// card), those made before it are let go of.
+    fn images<const N: usize>(&mut self, gpu: &Gpu, alloc: &mut Allocator, sizes: [vk::Extent2D; N]) -> Result<[Image; N]> {
+        let mut made: Vec<Image> = Vec::with_capacity(N);
+        for size in sizes {
+            match self.image(gpu, alloc, size) {
+                Ok(image) => made.push(image),
+                Err(e) => {
+                    for image in made {
+                        self.fresh.retain(|&f| f != image.image);
+                        self.throw(Garbage::Image(image));
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        made.try_into().map_err(|_| "path tracing: pictures miscounted".to_string())
+    }
+
+    /// The game's own denoiser's pictures, and those for the pictures between where `between`:
+    /// made, where the pictures there are have none yet.
+    fn make_history(&mut self, gpu: &Gpu, alloc: &mut Allocator, between: bool) -> Result<()> {
+        let Some(t) = &self.targets else { return Ok(()) };
+        let size = vk::Extent2D { width: t.extent.width.max(1), height: t.rows.max(1) };
+        let (has_history, has_between) = (t.history.is_some(), t.between.is_some());
+        if !has_history {
+            let [l0, l1, l2, l3, s0, s1, m0, m1, f0, f1, f2, f3] = self.images(gpu, alloc, [size; 12])?;
+            let history = History { light: [[l0, l1], [l2, l3]], lights: [s0, s1], moments: [m0, m1], filter: [[f0, f1], [f2, f3]] };
+            // (It holds nothing of the frames before.)
+            self.last = false;
+            if let Some(t) = &mut self.targets {
+                t.history = Some(history);
+            }
+        }
+        if between && !has_between {
+            let pictures = self.images(gpu, alloc, [size; 2])?;
+            if let Some(t) = &mut self.targets {
+                t.between = Some(pictures);
+            }
+        }
+        Ok(())
+    }
+
+    /// The guides DLSS Ray Reconstruction denoises by, for a render target of `extent`: made,
+    /// where those there are for another size (`true`: new ones, which hold nothing yet).
+    fn make_guides(&mut self, gpu: &Gpu, alloc: &mut Allocator, extent: vk::Extent2D) -> Result<bool> {
+        if self.guides.as_ref().is_some_and(|(of, _)| *of == extent) {
+            return Ok(false);
+        }
+        if let Some((_, old)) = self.guides.take() {
+            for image in old {
+                self.throw(Garbage::Image(image));
+            }
+        }
+        let guides = self.images(gpu, alloc, [extent; 3])?;
+        self.guides = Some((extent, guides));
+        Ok(true)
+    }
+
+    /// The pictures (not the guides) go to what is let go of once the frames that may still use
+    /// them are done.
+    fn throw_targets(&mut self) {
+        let Some(old) = self.targets.take() else { return };
+        let Targets { extent: _, rows: _, rate: _, direct, around, specular, see_through, shade, highlight, met, guide, motion, shown, history, between } = old;
+        let mut all: Vec<Image> = [direct, around, specular, see_through, shade, highlight, motion].into_iter().chain(guide).chain(shown).collect();
+        if let Some(History { light, lights, moments, filter }) = history {
+            all.extend(light.into_iter().flatten().chain(lights).chain(moments).chain(filter.into_iter().flatten()));
+        }
+        all.extend(between.into_iter().flatten());
+        for image in all {
+            self.throw(Garbage::Image(image));
+        }
+        self.throw(Garbage::Buffer(met));
+    }
+
+    /// Lets go of all that is as large as the picture or the scene (the pictures, the guides, the
+    /// scene's buffers and structures), at once: for when the graphics card is done with every
+    /// frame (the render target is being made again at another size), or nothing has been traced
+    /// for some frames (path tracing turned off: at 5120 by 2160 the pictures alone were 3 GiB
+    /// kept for nothing). The pipelines stay: tracing again starts with the next picture.
+    pub fn release(&mut self, gpu: &Gpu, alloc: &mut Allocator) {
+        self.throw_targets();
+        if let Some((_, guides)) = self.guides.take() {
+            for image in guides {
+                self.throw(Garbage::Image(image));
+            }
+        }
+        for b in [self.corners.take(), self.made.take(), self.emits.take(), self.gathered.take(), self.scratch.take()].into_iter().flatten() {
+            self.throw(Garbage::Buffer(b));
+        }
+        let structures: Vec<Accel> = self.blas.iter_mut().filter_map(Option::take).chain(self.tlas.take()).collect();
+        for a in structures {
+            self.throw(Garbage::Accel(a));
+        }
+        // (The sky's picture too, small as it is: none is left that has yet to be laid out.)
+        if let Some(sky) = self.sky.take() {
+            self.throw(Garbage::Image(sky));
+        }
+        self.fresh.clear();
+        (self.last, self.went_on, self.shown, self.between) = (false, false, false, false);
+        self.collect(gpu, alloc, true);
+    }
+
+    /// Whether there is anything [`Tracer::release`] would let go of.
+    pub fn holds(&self) -> bool {
+        self.targets.is_some() || self.guides.is_some() || self.corners.is_some() || !self.garbage.is_empty()
+    }
+
+    /// `buffer` with room for `size` bytes (a new one, half as large again as asked, where it has
+    /// not: twice as large and then up to the next power of two, the scene's buffers were two to
+    /// four times what they held).
     fn room(&mut self, gpu: &Gpu, which: fn(&mut Self) -> &mut Option<Buffer>, size: u64, usage: vk::BufferUsageFlags) -> Result<()> {
         if which(self).as_ref().is_some_and(|b| b.size >= size) {
             return Ok(());
         }
-        let made = Buffer::new(gpu, (size * 2).next_power_of_two().max(1 << 16), usage)?;
+        let made = Buffer::new(gpu, (size + size / 2).next_multiple_of(1 << 16).max(1 << 16), usage)?;
         if let Some(old) = which(self).replace(made) {
             self.throw(Garbage::Buffer(old));
         }
@@ -975,7 +1204,15 @@ impl Tracer {
         self.frame += 1;
         self.collect(gpu, alloc, false);
         let d = &gpu.device;
-        self.make_targets(gpu, alloc, extent)?;
+        // The pictures: of the rows the scene's camera draws on, and those the way the light is
+        // denoised uses.
+        self.make_targets(gpu, alloc, extent, rows_of(scene.view, extent), options.rate)?;
+        let rows = self.targets.as_ref().map_or(extent.height, |t| t.rows);
+        let between = options.between && !options.denoise;
+        if options.denoise || between {
+            self.make_history(gpu, alloc, between)?;
+        }
+        let new_guides = options.guides && self.make_guides(gpu, alloc, extent)?;
         if self.sky.is_none() {
             let sky = self.image(gpu, alloc, vk::Extent2D { width: SKY_SIZE, height: SKY_SIZE })?;
             self.sky = Some(sky);
@@ -1002,6 +1239,36 @@ impl Tracer {
         let corners_address = self.corners.as_ref().map_or(0, |b| b.address);
         let made: u64 = scene.records.iter().map(|r| u64::from(r.corners) * u64::from(r.made_words)).sum();
         self.room(gpu, |t| &mut t.made, made.max(1) * 4, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let emits_before = self.emits.as_ref().map(|b| b.buffer);
+        let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        self.room(gpu, |t| &mut t.emits, (scene.records.len() as u64).max(1) * EMITS_SIZE, usage)?;
+        // (A new one holds whatever was in its memory, and not every place in it is written each
+        // picture: the glows' are written only where one lies on a surface that gives light.)
+        if let Some(emits) = self.emits.as_ref().filter(|b| Some(b.buffer) != emits_before) {
+            unsafe { gpu.device.cmd_fill_buffer(cmd, emits.buffer, 0, vk::WHOLE_SIZE, 0) };
+        }
+        // What `cs_material`'s threads add up for each draw (pathtrace.wgsl's `gathered`), emptied
+        // for each picture.
+        self.room(gpu, |t| &mut t.gathered, (scene.records.len() as u64).max(1) * EMITS_SIZE, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST)?;
+        if let Some(gathered) = &self.gathered {
+            // (After what the picture before did with it, on the card.)
+            let free = vk::MemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .src_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+            unsafe { gpu.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[free])) };
+            let filled = vk::MemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
+            unsafe {
+                gpu.device.cmd_fill_buffer(cmd, gathered.buffer, 0, vk::WHOLE_SIZE, 0);
+                gpu.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[filled]));
+            }
+        }
+        self.say_emits(gpu);
 
         // The parts' geometries: one a draw, its own triangles.
         let mut geometries: [Vec<vk::AccelerationStructureGeometryKHR>; PARTS] = Default::default();
@@ -1104,6 +1371,9 @@ impl Tracer {
             // (Before the barrier below, which has the builds wait for it.)
             unsafe { d.cmd_update_buffer(cmd, instance_buffer.buffer, 0, instance_bytes) };
         }
+        if std::mem::take(&mut self.openness_fresh) {
+            unsafe { d.cmd_fill_buffer(cmd, self.openness.buffer, 0, vk::WHOLE_SIZE, 0) };
+        }
         let tlas_geometry = [vk::AccelerationStructureGeometryKHR::default()
             .geometry_type(vk::GeometryTypeKHR::INSTANCES)
             .geometry(vk::AccelerationStructureGeometryDataKHR {
@@ -1137,6 +1407,8 @@ impl Tracer {
         let records_info = buffer(self.records[f].as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
         let corners_info = buffer(self.corners.as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
         let made_info = buffer(self.made.as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
+        let emits_info = buffer(self.emits.as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
+        let gathered_info = buffer(self.gathered.as_ref().map_or(vk::Buffer::null(), |b| b.buffer));
         // (A buffer there is none of, the frame's own among them before a frame has any, is
         // never read: a stand-in fills its place.)
         let stand_in = self.stand_in.buffer;
@@ -1173,9 +1445,13 @@ impl Tracer {
         let openness_info = buffer(self.openness.buffer);
         let specular_info = storage(&targets.specular);
         let see_through_info = storage(&targets.see_through);
+        let shade_info = storage(&targets.shade);
+        let highlight_info = storage(&targets.highlight);
         let guide_info = storage(&targets.guide[self.this()]);
         let motion_info = storage(&targets.motion);
-        let [albedo_info, specular_albedo_info, normal_roughness_info] = targets.guides.each_ref().map(storage);
+        // (Where no guides are written, their places hold a picture that is there.)
+        let guides = self.guides.as_ref().map(|(_, guides)| guides);
+        let [albedo_info, specular_albedo_info, normal_roughness_info] = [0, 1, 2].map(|i| storage(guides.map_or(&targets.direct, |g| &g[i])));
         let sky_info = storage(sky);
         let sky_sampler = [vk::DescriptorImageInfo { sampler: self.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
         let tlas_handles = [self.tlas.as_ref().map_or(vk::AccelerationStructureKHR::null(), |a| a.handle)];
@@ -1203,6 +1479,10 @@ impl Tracer {
             write(20, T::STORAGE_IMAGE).image_info(&around_info),
             write(21, T::STORAGE_BUFFER).buffer_info(&met_info),
             write(22, T::STORAGE_BUFFER).buffer_info(&openness_info),
+            write(23, T::STORAGE_BUFFER).buffer_info(&emits_info),
+            write(24, T::STORAGE_IMAGE).image_info(&shade_info),
+            write(25, T::STORAGE_IMAGE).image_info(&highlight_info),
+            write(26, T::STORAGE_BUFFER).buffer_info(&gathered_info),
         ];
         let mut tlas_desc = write(2, T::ACCELERATION_STRUCTURE_KHR).push_next(&mut tlas_write);
         tlas_desc.descriptor_count = 1;
@@ -1222,22 +1502,44 @@ impl Tracer {
             .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
             .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE);
-        let fresh: Vec<vk::ImageMemoryBarrier2> = self
-            .fresh
-            .drain(..)
-            .map(|image| {
+        let whole = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let new: Vec<vk::Image> = std::mem::take(&mut self.fresh);
+        let fresh: Vec<vk::ImageMemoryBarrier2> = new
+            .iter()
+            .map(|&image| {
                 vk::ImageMemoryBarrier2::default()
                     .image(image)
                     .old_layout(vk::ImageLayout::UNDEFINED)
                     .new_layout(vk::ImageLayout::GENERAL)
                     .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
-                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER)
-                    .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
-                    .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))
+                    .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
+                    .subresource_range(whole)
             })
             .collect();
         unsafe {
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[everything]).image_memory_barriers(&fresh));
+            // New pictures hold nothing: no light, and no surface (a distance of none), wherever
+            // no pass writes. (The passes go over the rows the camera draws on, and the raster
+            // pass looks a few pixels round the one it draws: see `traced_light`.)
+            if !new.is_empty() {
+                for &image in &new {
+                    d.cmd_clear_color_image(cmd, image, vk::ImageLayout::GENERAL, &vk::ClearColorValue { float32: [0.0; 4] }, &[whole]);
+                }
+                // (New guides: what changes nothing, as `neutral_guides` gives them, in the rows no
+                // pass writes.)
+                if let Some((_, guides)) = self.guides.as_ref().filter(|_| new_guides) {
+                    for (image, value) in guides.iter().zip(NEUTRAL_GUIDES) {
+                        d.cmd_clear_color_image(cmd, image.image, vk::ImageLayout::GENERAL, &vk::ClearColorValue { float32: value }, &[whole]);
+                    }
+                }
+                let cleared = vk::MemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
+                d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[cleared]));
+            }
         }
 
         let pixel_angle = 2.0 / (scene.view[3].abs().max(1.0) * scene.projection[2].abs().max(1e-6));
@@ -1255,6 +1557,9 @@ impl Tracer {
         if scene.parts[GLOWS] > 0 {
             flags |= 128;
         }
+        if scene.records.iter().any(|r| r.flags & REFLECTS_ONLY != 0) {
+            flags |= 1 << 25;
+        }
         // (Another scene, or the first: how open the one before was says nothing of it.)
         if !self.went_on || !scene.continued {
             flags |= 1 << 24;
@@ -1265,7 +1570,7 @@ impl Tracer {
             projection: scene.projection,
             jitter: scene.jitter,
             width: extent.width,
-            height: extent.height,
+            height: rows,
             frame: self.frame as u32,
             bounces: options.bounces,
             paths: options.paths.clamp(1, 4),
@@ -1280,6 +1585,7 @@ impl Tracer {
             glow_record: scene.parts[..GLOWS].iter().sum(),
             rate: options.rate,
             phase: if options.rate > 1 { PHASES[(self.frame % 4) as usize] } else { 0 },
+            glows: scene.parts[GLOWS],
         };
         self.jitter_before = scene.jitter;
         let push = |layout: vk::PipelineLayout, bytes: &[u8]| unsafe { d.cmd_push_constants(cmd, layout, vk::ShaderStageFlags::COMPUTE, 0, bytes) };
@@ -1363,18 +1669,34 @@ impl Tracer {
             memory_barrier(build_to_compute);
             mark(3);
 
+            // Which of the draws give light of their own, from their corners' vertex work and what
+            // lies on them in the scene.
+            static GIVES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            // (A group of threads a draw, a place on it each; then a thread a draw.)
+            if !scene.records.is_empty() && *GIVES.get_or_init(|| std::env::var_os("SB4_PT_GIVES").is_none_or(|v| v != "0")) {
+                let records = (scene.records.len() as u32).min(gpu.limits.max_compute_work_group_count[0]);
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.material_pipelines[0]);
+                d.cmd_dispatch(cmd, records, 1, 1);
+                memory_barrier(compute_to_compute);
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.material_pipelines[1]);
+                d.cmd_dispatch(cmd, (scene.records.len() as u32).div_ceil(64), 1, 1);
+            }
+            memory_barrier(compute_to_compute);
+            mark(4);
+
             // The sky, then each pixel's light.
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.sky_pipeline);
             d.cmd_dispatch(cmd, SKY_SIZE / 8, SKY_SIZE / 8, 1);
             memory_barrier(compute_to_compute);
-            mark(4);
+            mark(5);
             for (n, (pipeline, rate)) in pipelines.into_iter().zip([1, options.rate]).enumerate() {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
-                d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), extent.height.div_ceil(8 * rate), 1);
+                d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), rows.div_ceil(8 * rate), 1);
                 memory_barrier(compute_to_compute);
-                mark(5 + n);
+                mark(6 + n);
             }
         }
+        self.copy_emits(gpu, cmd, scene);
 
         // Denoised over time and space (or shown as traced).
         let denoised = self.denoise(gpu, cmd, f, scene, &constants, options);
@@ -1398,6 +1720,57 @@ impl Tracer {
         Ok(())
     }
 
+    /// Development aid (`SB4_PT_EMITS`): every few seconds, copies what `cs_material` told of this
+    /// frame's records back, for [`Tracer::say_emits`] to say once the copy is done.
+    fn copy_emits(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, scene: &Scene) {
+        static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*WANTED.get_or_init(|| std::env::var_os("SB4_PT_EMITS").is_some()) || self.frame % 600 != 300 || self.emits_said.is_some() {
+            return;
+        }
+        let Some(emits) = self.emits.as_ref() else { return };
+        let size = scene.records.len() as u64 * EMITS_SIZE;
+        if size == 0 || size > emits.size {
+            return;
+        }
+        let Ok(host) = gpu.create_host_buffer(size.next_power_of_two().max(1 << 12), vk::BufferUsageFlags::TRANSFER_DST) else { return };
+        let to_copy = vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ);
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[to_copy]));
+            gpu.device.cmd_copy_buffer(cmd, emits.buffer, host.buffer, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size }]);
+        }
+        self.emits_said = Some((host, self.frame, scene.records.iter().map(|r| (r.flags, r.corners)).collect()));
+    }
+
+    /// Says what [`Tracer::copy_emits`] copied, once the frame it was copied in is done: each solid
+    /// record the game's lights do not light, how much it gives light of its own and the colour it
+    /// was told by.
+    fn say_emits(&mut self, gpu: &Gpu) {
+        if self.emits_said.as_ref().is_none_or(|(_, at, _)| self.frame < at + FRAMES_IN_FLIGHT as u64 + 2) {
+            return;
+        }
+        let Some((mut host, at, records)) = self.emits_said.take() else { return };
+        let bytes = host.read(records.len() * EMITS_SIZE as usize).to_vec();
+        let float = |i: usize| f32::from_le_bytes([bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2], bytes[i * 4 + 3]]);
+        let mut said = 0;
+        for (r, &(flags, corners)) in records.iter().enumerate() {
+            if flags & SOLID == 0 || flags & LIT != 0 {
+                continue;
+            }
+            let [gives, red, green, blue, glow_red, glow_green, glow_blue] = [0, 1, 2, 3, 4, 5, 6].map(|k| float(r * 8 + k));
+            if corners >= 300 || gives > 0.0 {
+                let moving = if flags & MOVING != 0 { ", its textures move" } else { "" };
+                eprintln!("[trace] frame {at} record {r}: {} triangles, gives {gives:.2}, colour {red:.2} {green:.2} {blue:.2}, of it glows {glow_red:.2} {glow_green:.2} {glow_blue:.2}{moving}", corners / 3);
+                said += 1;
+            }
+        }
+        eprintln!("[trace] frame {at}: {said} of {} records said", records.len());
+        gpu.destroy_host_buffer(&mut host);
+    }
+
     /// The denoiser (denoise.wgsl): this frame's light joined with the last frames' where the
     /// surface was seen then too, an edge-aware filter of growing steps over that, and the light
     /// put together for the raster pass. (As traced, where it is not to be denoised, only the
@@ -1410,38 +1783,57 @@ impl Tracer {
         let guide = &t.guide[this];
         // What each pass reads and writes (see denoise.wgsl), a set each: the temporal pass, the
         // filter's steps, back and forth between the filter's pictures, and the last.
-        let mut passes: Vec<(Vec<&Image>, Vec<&Image>)> = vec![(
-            vec![&t.direct, &t.around, &t.specular, guide, &t.guide[last], &t.light[last][0], &t.light[last][1], &t.lights[last], &t.motion, &t.moments[last]],
-            vec![&t.filter[0][0], &t.filter[0][1], &t.lights[this], &t.moments[this]],
-        )];
-        for step in 0..FILTER_STEPS {
-            let (from, to) = (&t.filter[step % 2], &t.filter[1 - step % 2]);
-            passes.push((vec![&from[0], &from[1], guide, &t.moments[this]], vec![&to[0], &to[1], &t.light[this][0], &t.light[this][1]]));
+        // (Those of the game's own denoiser only where its pictures are there: see
+        // `Targets::history`. A pass that does not run has no set written.)
+        let between = options.between && !options.denoise;
+        let history = t.history.as_ref().filter(|_| options.denoise || between);
+        let denoise = options.denoise && history.is_some();
+        let mut passes: Vec<Option<(Vec<&Image>, Vec<&Image>)>> = Vec::new();
+        let mut denoised = None;
+        match history {
+            Some(h) => {
+                passes.push(Some((
+                    vec![&t.direct, &t.around, &t.specular, guide, &t.guide[last], &h.light[last][0], &h.light[last][1], &h.lights[last], &t.motion, &h.moments[last]],
+                    vec![&h.filter[0][0], &h.filter[0][1], &h.lights[this], &h.moments[this]],
+                )));
+                for step in 0..FILTER_STEPS {
+                    let (from, to) = (&h.filter[step % 2], &h.filter[1 - step % 2]);
+                    passes.push(Some((vec![&from[0], &from[1], guide, &h.moments[this]], vec![&to[0], &to[1], &h.light[this][0], &h.light[this][1]])));
+                }
+                let smoothed = &h.filter[FILTER_STEPS % 2];
+                denoised = Some([&h.lights[this], &smoothed[0], &smoothed[1]]);
+            }
+            None => passes.extend((0..=FILTER_STEPS).map(|_| None)),
         }
-        let smoothed = &t.filter[FILTER_STEPS % 2];
-        let denoised = [&t.lights[this], &smoothed[0], &smoothed[1]];
-        let [lights, around, specular] = if options.denoise { denoised } else { [&t.direct, &t.around, &t.specular] };
-        passes.push((vec![lights, around, specular, guide], vec![&t.shown[0], &t.shown[1]]));
+        let [lights, around, specular] = denoised.filter(|_| denoise).unwrap_or([&t.direct, &t.around, &t.specular]);
+        passes.push(Some((vec![lights, around, specular, guide, &t.shade, &t.highlight], vec![&t.shown[0], &t.shown[1]])));
         // (And denoised, for the pictures between, where it is shown as traced: see
         // `Options::between`.)
-        let between = options.between && !options.denoise;
-        passes.push((vec![denoised[0], denoised[1], denoised[2], guide], vec![&t.between[0], &t.between[1]]));
+        passes.push(match (denoised, &t.between) {
+            (Some(denoised), Some(pictures)) if between => Some((vec![denoised[0], denoised[1], denoised[2], guide, &t.shade, &t.highlight], vec![&pictures[0], &pictures[1]])),
+            _ => None,
+        });
+        let between = passes.last().is_some_and(Option::is_some);
         // (Every binding holds a picture: one a pass has no use for, any that it reads already, or
-        // that no pass writes to.)
-        let infos: Vec<Vec<vk::DescriptorImageInfo>> = passes
+        // one that it neither reads nor writes.)
+        let infos: Vec<Option<Vec<vk::DescriptorImageInfo>>> = passes
             .iter()
-            .map(|(read, written)| {
+            .map(|pass| {
+                let (read, written) = pass.as_ref()?;
                 let info = |i: &Image| vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: i.view, image_layout: vk::ImageLayout::GENERAL };
                 let filled = |images: &[&Image], n: usize, rest: &Image| (0..n).map(|i| info(images.get(i).copied().unwrap_or(rest))).collect::<Vec<_>>();
                 let mut all = filled(read, DENOISE_READ, guide);
-                all.extend(filled(written, DENOISE_IMAGES - DENOISE_READ, &t.light[this][0]));
-                all
+                // (The last pass writes to two of the four: the others hold the picture of where
+                // each surface was, which it has no use for.)
+                all.extend(filled(written, DENOISE_IMAGES - DENOISE_READ, &t.motion));
+                Some(all)
             })
             .collect();
         let writes: Vec<vk::WriteDescriptorSet> = infos
             .iter()
             .zip(&self.denoise_sets[f])
-            .flat_map(|(infos, &set)| {
+            .filter_map(|(infos, &set)| Some((infos.as_ref()?, set)))
+            .flat_map(|(infos, set)| {
                 [(0, DENOISE_READ, vk::DescriptorType::SAMPLED_IMAGE), (DENOISE_READ, DENOISE_IMAGES, vk::DescriptorType::STORAGE_IMAGE)].map(|(from, to, ty)| {
                     vk::WriteDescriptorSet::default().dst_set(set).dst_binding(from as u32).descriptor_type(ty).image_info(&infos[from..to])
                 })
@@ -1454,7 +1846,7 @@ impl Tracer {
             // Nothing of the frames before.
             flags |= 1;
         }
-        if !options.denoise {
+        if !denoise {
             flags |= 2;
         }
         let base = DenoiseConstants {
@@ -1481,7 +1873,7 @@ impl Tracer {
             d.cmd_dispatch(cmd, groups.0, groups.1, 1);
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
         };
-        if options.denoise || between {
+        if history.is_some() {
             run(self.temporal_pipeline, 0, base);
             for step in 0..FILTER_STEPS {
                 run(self.filter_pipeline, 1 + step, DenoiseConstants { step: step as u32, ..base });
@@ -1501,7 +1893,7 @@ impl Tracer {
             eprintln!("[render] {e}");
         }
         unsafe {
-            for p in [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline].into_iter().chain(self.trace_pipelines).chain(self.trace_pipelines_b) {
+            for p in [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline].into_iter().chain(self.material_pipelines).chain(self.trace_pipelines).chain(self.trace_pipelines_b) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_pipeline_layout(self.layout, None);
@@ -1515,10 +1907,10 @@ impl Tracer {
                 d.destroy_query_pool(t.pool, None);
             }
         }
-        for mut b in self.records.iter_mut().filter_map(Option::take) {
+        for mut b in self.records.iter_mut().filter_map(Option::take).chain(self.emits_said.take().map(|said| said.0)) {
             gpu.destroy_host_buffer(&mut b);
         }
-        for b in self.instances.iter_mut().filter_map(Option::take).chain(self.corners.take()).chain(self.made.take()).chain(self.scratch.take()) {
+        for b in self.instances.iter_mut().filter_map(Option::take).chain(self.corners.take()).chain(self.made.take()).chain(self.emits.take()).chain(self.gathered.take()).chain(self.scratch.take()) {
             b.destroy(gpu);
         }
         self.stand_in.destroy(gpu);
@@ -1535,6 +1927,11 @@ impl Tracer {
             }
             t.met.destroy(gpu);
         }
+        if let Some((_, guides)) = self.guides.take() {
+            for image in &guides {
+                gpu.destroy_image(alloc, image);
+            }
+        }
         self.collect(gpu, alloc, true);
     }
 }
@@ -1542,6 +1939,23 @@ impl Tracer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pictures_have_the_rows_the_camera_draws_on() {
+        let target = vk::Extent2D { width: 1920, height: 1251 };
+        // The game's viewport, 456 of the console's 528 lines.
+        assert_eq!(rows_of([0.0, 0.0, 1920.0, 1080.0], target), 1080);
+        // (Part of a row is a row; one given upside down is the same rows.)
+        assert_eq!(rows_of([0.0, 0.0, 1920.0, 1079.4], target), 1080);
+        assert_eq!(rows_of([0.0, 1080.0, 1920.0, -1080.0], target), 1080);
+        // One lower on the target reaches further down it.
+        assert_eq!(rows_of([0.0, 100.0, 1920.0, 1080.0], target), 1180);
+        // All of the target, or past it, or nothing that makes sense: all of its rows.
+        assert_eq!(rows_of([0.0, 0.0, 1920.0, 1251.0], target), 1251);
+        assert_eq!(rows_of([0.0, 0.0, 1920.0, 4000.0], target), 1251);
+        assert_eq!(rows_of([0.0, 0.0, 1920.0, f32::NAN], target), 1251);
+        assert_eq!(rows_of([0.0, -50.0, 1920.0, 20.0], target), 1251);
+    }
 
     /// The denoiser puts a pixel where the tracer's ray through it goes (`camera_ray` in
     /// pathtrace.wgsl, worked out here the same way), for a viewport taken down as Vulkan's and

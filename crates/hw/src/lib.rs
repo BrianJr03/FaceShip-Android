@@ -406,6 +406,13 @@ pub fn set_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>)
     machine().bus.graphics.lock().unwrap().stream.set_hd_pack(keys);
 }
 
+/// Has each texture's key in the HD pack worked out for the renderer, whether or not the pack's
+/// copies are shown: what the pack says a texture's surface is made of goes by it (see
+/// `sb4_hd::materials`). Before the game draws.
+pub fn set_material_keys(wanted: bool) {
+    machine().bus.graphics.lock().unwrap().stream.set_material_keys(wanted);
+}
+
 /// The HD texture pack switched on (its keys) or off while the game runs: from the next frame,
 /// every texture is decided afresh, with the pack's copies or without.
 pub fn switch_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {

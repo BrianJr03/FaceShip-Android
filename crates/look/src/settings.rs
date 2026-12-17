@@ -1685,6 +1685,13 @@ impl Pages<'_> {
                 graphics.path_tracing_bounces = bounces[i];
             }
             rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT);
+            page::switch_row(ui, cx, rows, "Materials", "path_tracing_materials", &mut graphics.path_tracing_materials);
+            rows.note(
+                ui,
+                cx,
+                "Lights surfaces as what they are made of: relief, roughness, metal, glow. From the HD texture pack's material maps, where it has them.",
+                color::FAINT,
+            );
             if host.kits.dlss {
                 page::switch_row(ui, cx, rows, "Ray Reconstruction", "ray_reconstruction", &mut graphics.ray_reconstruction);
                 rows.note(

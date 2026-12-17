@@ -178,7 +178,7 @@ const DEPTH_ATTACHMENT: Held = (
 const PER_REFRESH: f64 = 1.5;
 
 /// The least time from one of the kit's pictures to the next.
-fn kit_interval(refresh_rate: Option<u32>) -> std::time::Duration {
+pub(crate) fn kit_interval(refresh_rate: Option<u32>) -> std::time::Duration {
     std::time::Duration::from_secs_f64(1.0 / (PER_REFRESH * f64::from(refresh_rate.unwrap_or(60).clamp(60, 1000))))
 }
 

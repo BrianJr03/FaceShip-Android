@@ -386,6 +386,10 @@ pub struct TextureUpload {
     /// The larger copy to show in its place once it is loaded. `rgba` is shown until then, and
     /// if it cannot be loaded.
     pub hd: Option<HdCopy>,
+    /// The key the HD pack knows the texture by (`sb4_hd::texture_key`), where that was worked
+    /// out: what the pack says the texture's surface is made of goes by it (see
+    /// `sb4_hd::materials`), whether or not the pack's copy is shown.
+    pub content: Option<u64>,
 }
 
 /// A larger copy of a texture, and where it is read from.

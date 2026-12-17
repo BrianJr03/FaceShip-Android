@@ -406,7 +406,20 @@ fn cs_finish(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         direct = sum / weights;
     }
-    let light = min(direct + textureLoad(in1, p, 0).rgb, vec3<f32>(MOST_RATIO));
+    // What the surface is made of does to its light (pathtrace.wgsl's `out_shade` and
+    // `out_highlight`: every pixel's, with no noise; multiplied in here, after all the
+    // smoothing, a surface's relief is as sharp as its texture): the lights' part by its
+    // relief, the light from around by its hollows, and its highlights, as much of them as the
+    // lights that cast shadows reach it, which the lights' part says. (1, 0, 0, 0 and 0, 0, 0, 1
+    // where nothing is told of it: the light as it is.)
+    let shade = textureLoad(in4, p, 0);
+    let highlight = textureLoad(in5, p, 0);
+    let reached = clamp((luminance(direct) - shade.z) * shade.w, 0.0, 1.0);
+    let lights = max(direct * shade.x + vec3<f32>(shade.y), vec3<f32>(0.0));
+    // (Relief turned to the light is lit more than the surface in the open is, by a quarter at
+    // most.)
+    let most = max(MOST_RATIO * clamp(shade.x, 1.0, 1.25), shade.y);
+    let light = min(lights + textureLoad(in1, p, 0).rgb * highlight.a, vec3<f32>(most));
     textureStore(out0, p, vec4<f32>(light, guide.w));
-    textureStore(out1, p, vec4<f32>(textureLoad(in2, p, 0).rgb, 0.0));
+    textureStore(out1, p, vec4<f32>(textureLoad(in2, p, 0).rgb + highlight.rgb * reached, 0.0));
 }

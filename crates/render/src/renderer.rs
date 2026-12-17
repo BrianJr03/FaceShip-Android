@@ -494,6 +494,10 @@ pub struct Settings {
     pub dump: Option<Dump>,
     /// The HD texture pack folder whose copies replace the game's textures, if they do.
     pub hd_pack: Option<PathBuf>,
+    /// What the HD pack says each texture's surface is made of (see `sb4_hd::materials`), with
+    /// the pack folder its maps are read from: for the path tracer, whether or not the pack's
+    /// copies are shown. `None` where the pack has no such list.
+    pub materials: Option<(PathBuf, Arc<sb4_hd::materials::Materials>)>,
     /// The player's own texture pack, whose files replace the textures they are named after,
     /// if one is used.
     pub texture_pack: Option<Arc<sb4_hd::community::Pack>>,
@@ -508,6 +512,58 @@ pub struct Settings {
     pub path_tracing: PathTracing,
 }
 
+/// A texture's maps for the path tracer (see `sb4_hd::materials`), as the card holds them.
+#[derive(Default)]
+struct Maps {
+    normal: Option<Image>,
+    material: Option<Image>,
+    /// The bytes the two take on the card.
+    bytes: usize,
+    /// Asked of the loader and not yet come.
+    asked: bool,
+    /// The scene they were last used in ([`Renderer::scenes`]).
+    used: u64,
+    /// They came and could not be put in place then (no room on the card, or none to stage
+    /// them): the scene from which they are asked for again. (`None`: not again. The pack has no
+    /// file of them, or they are in place.)
+    again: Option<u64>,
+}
+
+/// Scenes after which maps that found no room on the card are asked for again, and those that
+/// could not be staged or created.
+const MAPS_AGAIN_FULL: u64 = 900;
+const MAPS_AGAIN_SOON: u64 = 30;
+
+/// What a picture lit again by the last light traced costs the card, with no upscaler, as a part
+/// of what a traced one does, until some have been timed (see [`Renderer::shown_of_traced`]): it
+/// is drawn, with four samples a pixel where the traced light has one, and that is all. (In a
+/// level at 3840 by 2160: 1.2 to 1.9 ms beside 10 ms.)
+const LIT_AGAIN_COST: f32 = 0.13;
+
+/// Scenes a texture's maps may go unused before they are let go of.
+const MAPS_KEPT: u64 = 1800;
+
+/// Whether the path tracer tells the surfaces' materials by the HD pack's maps and list, where
+/// there are any: unless `SB4_PT_MATERIALS=0` (a development aid: the picture as without them).
+fn materials_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_PT_MATERIALS").is_none_or(|v| v != "0"))
+}
+
+/// `item`'s place in `list`, added to it if it is not there and there is room for it (else 0,
+/// the list's first): the slots of the traced scene's textures and samplers.
+fn slot_of<K: std::hash::Hash + Eq + Copy>(list: &mut Vec<K>, slots: &mut FastMap<K, u32>, item: K, most: u32) -> u32 {
+    let next = list.len() as u32;
+    *slots.entry(item).or_insert_with(|| {
+        if next < most {
+            list.push(item);
+            next
+        } else {
+            0
+        }
+    })
+}
+
 /// How the game's 3D scenes are lit: as the game lights them, or by path tracing (see
 /// [`crate::trace`]): the light of its lights, its sky and its glowing surfaces followed as it
 /// bounces off the scene's surfaces, with their shadows and reflections.
@@ -519,6 +575,9 @@ pub struct PathTracing {
     /// Denoise with DLSS Ray Reconstruction where it can (an NVIDIA card, its kit there, DLSS the
     /// upscaler); else, or off, with the game's own denoiser.
     pub ray_reconstruction: bool,
+    /// Light the surfaces as what the HD pack says they are made of (see `crate::materials`),
+    /// where it says.
+    pub materials: bool,
 }
 
 impl Default for PathTracing {
@@ -530,7 +589,12 @@ impl Default for PathTracing {
 impl PathTracing {
     /// As the graphics settings have it.
     pub fn of(graphics: &sb4_settings::GraphicsSettings) -> PathTracing {
-        PathTracing { on: graphics.path_tracing, bounces: graphics.path_tracing_bounces, ray_reconstruction: graphics.ray_reconstruction }
+        PathTracing {
+            on: graphics.path_tracing,
+            bounces: graphics.path_tracing_bounces,
+            ray_reconstruction: graphics.ray_reconstruction,
+            materials: graphics.path_tracing_materials,
+        }
     }
 }
 
@@ -900,8 +964,10 @@ struct Bound {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Traced {
     No,
-    Lit,
-    Relit,
+    /// (`made_of`: the tracer gives it its highlights too, by what it is made of: see
+    /// `crate::materials`. The console's own, from a specular channel, are left out.)
+    Lit { made_of: bool },
+    Relit { made_of: bool },
     /// Seen through (lit by the light traced for it, and given what it reflects), or, `reflects`,
     /// showing a copy of the screen (water, ice), given what it reflects alone.
     SeeThrough { lit: bool, reflects: bool },
@@ -1053,6 +1119,30 @@ fn far_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u
         }
     }
     key
+}
+
+/// The lights of a draw's first colour channel that has lights, as pathtrace.wgsl's
+/// `direct_light` takes them, worked out here once for every ray that meets the draw: the
+/// brightest of those that light from afar (the one that casts shadows: its number, 8 for none)
+/// in the low four bits, and above them a bit for each of the eight that lights from afar (see
+/// `far_lights`).
+fn told_lights(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u32 {
+    let channel = [0x0E, 0x0F].into_iter().filter_map(|at| xf_word(blocks, consts, blended, at)).find(|c| c & 2 != 0 && (c >> 2 & 15 | c >> 11 & 15) != 0);
+    let Some(c) = channel else { return 8 };
+    let mask = c >> 2 & 15 | (c >> 11 & 15) << 4;
+    let (mut key, mut brightest, mut afar) = (8u32, 0.0f32, 0u32);
+    for i in 0..8 {
+        let at = |k: u32| word_at(consts, blended, blocks.lights + i * 16 + k).unwrap_or(0);
+        let f = |k: u32| f32::from_bits(at(k));
+        let far = !(c >> 9 & 3 == 3 && [5, 6, 8, 9].into_iter().any(|k| f(k) != 0.0));
+        afar |= u32::from(far) << i;
+        let colour = at(3);
+        let y = ((colour >> 24) as f32 * 0.2126 + (colour >> 16 & 255) as f32 * 0.7152 + (colour >> 8 & 255) as f32 * 0.0722) / 255.0;
+        if mask & 1 << i != 0 && far && y > brightest {
+            (key, brightest) = (i, y);
+        }
+    }
+    key | afar << 4
 }
 
 /// Whether an alpha test (its register, BP 0xF3) can drop a pixel: any but one that always
@@ -1676,6 +1766,15 @@ pub struct Renderer {
     light_before: bool,
     /// Which lights were the traced scene's main ones in the picture before (see [`far_lights`]).
     main_lights: Option<u64>,
+    /// The traced scene's solid draws the game's lights do not light, by where each comes from
+    /// (its place in its display list or, drawn with none, its kept geometry; and which of the
+    /// draws from there it is in its picture): how its textures were laid on it when it was last
+    /// seen ([`texture_placing`]), how many times that has changed since it came into sight, up to
+    /// [`MOVES`] (its textures move over it: lava flows, a painted platform's do not), and the
+    /// scene it was last seen in.
+    moving: FastMap<(u64, u32, u32), (u64, u8, u64)>,
+    /// Scenes found for the tracer so far.
+    scenes: u64,
     /// This frame's light was traced for DLSS Ray Reconstruction to denoise: the upscaler is
     /// given the tracer's guides.
     traced_for_reconstruction: bool,
@@ -1789,6 +1888,36 @@ pub struct Renderer {
     hd_held_total: usize,
     hd_cap: usize,
     hd_capped_said: bool,
+    /// The key the HD pack knows each texture by (see `TextureUpload::content`), of those it was
+    /// worked out for: what the pack says a texture's surface is made of goes by it.
+    texture_keys: FastMap<u64, u64>,
+    /// Reads the maps of the surfaces' materials from the pack, where it has them…
+    map_loader: Option<crate::materials::MapLoader>,
+    /// …the maps read and not yet on the card…
+    maps_ready: VecDeque<crate::materials::Loaded>,
+    /// …and each texture's maps (by its key), asked for or on the card, with the bytes they take
+    /// there together: counted with the HD copies' against what those may take.
+    maps: FastMap<u64, Maps>,
+    maps_held: usize,
+    /// Game pictures drawn in a row with no path tracing wanted (see `trace_frame`).
+    untraced: u32,
+    /// Path tracing with no upscaler: this picture is shown lit by the light of the last one
+    /// traced (see `render_pass_now`'s plan), and when that one was traced.
+    lit_again: bool,
+    traced_at: Option<Instant>,
+    /// And how many pictures of a game frame are shown then (see [`Renderer::shown_of_traced`]),
+    /// from when one more may be tried, and how long the wait after the last that did not fit was.
+    shown_of_frame: u32,
+    shown_more_from: Option<Instant>,
+    shown_more_after: Duration,
+    /// The most a traced picture took of the card lately, in milliseconds (it wears off over
+    /// some seconds).
+    gpu_most: Option<f32>,
+    /// The materials were turned off: the maps are let go of when the next frame's textures are
+    /// put in place.
+    maps_drop: bool,
+    /// The maps' samplers, by how the texture repeats (its sampler word's low four bits).
+    map_samplers: FastMap<u32, vk::Sampler>,
     /// For each framebuffer copy: a second image, so that a game frame drawn again reads what
     /// it read the first time. The game frame's first copy into a texture goes into the spare,
     /// and the texture as it was becomes the spare.
@@ -2156,6 +2285,47 @@ fn word_at(consts: &[u32], blended: Option<&dyn Blend>, at: u32) -> Option<u32> 
         None => consts.get(i).copied(),
         Some(i) => blended.and_then(|b| b.word(i)),
     }
+}
+
+/// How many times a draw's textures must be seen to have been laid on it another way before they
+/// are taken to move over it (see `Renderer::moving`): twice. Once may be another draw from the
+/// same place taking its turn (one of several of a model, as the others go out of sight), whose
+/// textures lie still another way.
+const MOVES: u8 = 2;
+
+/// How a draw's textures are laid on it, as a number that changes when that does: the matrices
+/// (and the matrices after them, where the draw has those) of the texture coordinates it makes
+/// from its vertices' own. Not those made from positions or normals, which change with the
+/// camera: a reflection's, a projected shadow's. (By the matrices its registers name: a vertex
+/// that names its own, as the game's models do not, is not followed.)
+fn texture_placing(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> u64 {
+    let xf = |at: u32| xf_word(blocks, consts, blended, at).unwrap_or(0);
+    let mut placing = 0xCBF2_9CE4_8422_2325u64;
+    // (Nought is nought with either sign: a picture between two game frames has the one, the
+    // game's own the other.)
+    let mut add = |word: u32| placing = (placing ^ u64::from(if word == 0x8000_0000 { 0 } else { word })).wrapping_mul(0x100_0000_01B3);
+    let after = xf(0x12) & 1 != 0;
+    for i in 0..xf(0x3F).min(8) {
+        let info = xf(0x40 + i);
+        if info >> 4 & 7 != 0 || !(5..=12).contains(&(info >> 7 & 31)) {
+            continue;
+        }
+        // (The matrix a vertex takes unless it says: registers 0x18 and 0x19, six bits each. Two
+        // rows of it, or three where the coordinate has a divisor: the row after a matrix of two
+        // is the next matrix's, or whatever was left there, which changed with the camera.)
+        // (A row past the last is the last, as the shader has it.)
+        let row = if i < 4 { xf(0x18) >> (6 + 6 * i) & 63 } else { xf(0x19) >> (6 * (i - 4)) & 63 };
+        for word in 0..if info >> 1 & 1 != 0 { 12 } else { 8 } {
+            add(word_at(consts, blended, blocks.matrices + (row + word / 4).min(63) * 4 + word % 4).unwrap_or(0));
+        }
+        if after {
+            let row = xf(0x50 + i) & 63;
+            for word in 0..12 {
+                add(word_at(consts, blended, blocks.post + (row + word / 4).min(63) * 4 + word % 4).unwrap_or(0));
+            }
+        }
+    }
+    placing
 }
 
 /// Whether a draw's first position matrix (its blocks') puts the model where the eye is: a sky
@@ -2785,6 +2955,16 @@ impl Renderer {
         }
         let hd = (settings.hd_pack.is_some() || settings.texture_pack.is_some())
             .then(|| HdLoader::new(settings.hd_pack.clone(), gpu.bc7, gpu.limits.max_image_dimension2_d));
+        // The maps of the surfaces' materials, for the path tracer: only as the pack stores them
+        // (a card that samples no compressed textures traces no rays either).
+        let map_loader = settings
+            .materials
+            .as_ref()
+            .filter(|_| gpu.bc7 && gpu.ray_tracing.is_some() && materials_wanted())
+            .map(|(pack, list)| {
+                eprintln!("[render] materials of {} textures from {}", list.len(), pack.display());
+                crate::materials::MapLoader::new(pack.clone(), gpu.limits.max_image_dimension2_d)
+            });
         let heaps: Vec<(u64, bool)> = gpu.memory.memory_heaps[..gpu.memory.memory_heap_count as usize]
             .iter()
             .map(|h| (h.size, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)))
@@ -2828,6 +3008,8 @@ impl Renderer {
             upscaled_of: u64::MAX,
             light_before: false,
             main_lights: None,
+            moving: FastMap::default(),
+            scenes: 0,
             traced_for_reconstruction: false,
             light_drawn_again: false,
             generation_paused: false,
@@ -2891,6 +3073,20 @@ impl Renderer {
             hd_held_total: 0,
             hd_cap,
             hd_capped_said: false,
+            texture_keys: FastMap::default(),
+            map_loader,
+            maps_ready: VecDeque::new(),
+            maps: FastMap::default(),
+            maps_held: 0,
+            untraced: 0,
+            lit_again: false,
+            traced_at: None,
+            shown_of_frame: 1,
+            shown_more_from: None,
+            shown_more_after: Duration::ZERO,
+            gpu_most: None,
+            maps_drop: false,
+            map_samplers: FastMap::default(),
             spares: FastMap::default(),
             copied_this_frame: FastSet::default(),
             copied_in_pass: FastSet::default(),
@@ -3115,6 +3311,13 @@ impl Renderer {
         for image in self.motion.take().iter().flat_map(MotionTargets::images) {
             self.gpu.destroy_image(&mut self.alloc, image);
         }
+        // And the path tracer's pictures, which are as large: let go of before the new ones are
+        // made, not beside them for some frames (twice 3 GiB at 5120 by 2160).
+        if let Some(tracer) = &mut self.tracer {
+            tracer.release(&self.gpu, &mut self.alloc);
+        }
+        // (And what its pictures cost at the old size says nothing of the new.)
+        (self.traced_views, self.gpu_most, self.shown_of_frame) = (None, None, 1);
         if let Some(upscale) = &mut self.upscale {
             upscale.reset = true;
         }
@@ -3900,6 +4103,51 @@ impl Renderer {
         Ok(s)
     }
 
+    /// Maps taken to be put in place this frame that are not after all (no room to stage them,
+    /// or the frame's own textures could not be made): asked for again soon, and the loader is
+    /// told they are dealt with.
+    fn maps_not_placed(&mut self, maps: &mut Vec<crate::materials::Loaded>) {
+        for loaded in maps.drain(..) {
+            if let Some(maps) = self.maps.get_mut(&loaded.key) {
+                maps.asked = false;
+                maps.again = Some(self.scenes + MAPS_AGAIN_SOON);
+            }
+            if let Some(loader) = &self.map_loader {
+                loader.taken(&loaded);
+            }
+        }
+    }
+
+    /// The sampler a material's maps are read with by the path tracer, for a texture that repeats
+    /// as its sampler word `word` says: smoothly, at every size, whatever the game's own filter
+    /// for the texture is (the maps are no picture of the game's).
+    fn map_sampler(&mut self, word: u32) -> Result<vk::Sampler> {
+        let wraps = word & 15;
+        if let Some(&s) = self.map_samplers.get(&wraps) {
+            return Ok(s);
+        }
+        let address = |w: u32| match w {
+            0 => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+            2 => vk::SamplerAddressMode::MIRRORED_REPEAT,
+            _ => vk::SamplerAddressMode::REPEAT,
+        };
+        let anisotropy = f32::from(self.settings.anisotropy).min(self.gpu.limits.max_sampler_anisotropy);
+        let info = vk::SamplerCreateInfo::default()
+            .address_mode_u(address(sampler::wrap_s(wraps)))
+            .address_mode_v(address(sampler::wrap_t(wraps)))
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
+            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+            .min_lod(0.0)
+            .max_lod(vk::LOD_CLAMP_NONE)
+            .anisotropy_enable(anisotropy > 1.0)
+            .max_anisotropy(anisotropy.max(1.0));
+        let s = unsafe { self.gpu.device.create_sampler(&info, None) }.map_err(vk_err("create sampler"))?;
+        self.map_samplers.insert(wraps, s);
+        Ok(s)
+    }
+
     /// Records texture creation and upload for the frame's new textures, and puts HD copies
     /// that finished loading in place of the textures they stand for.
     /// Sizes the staging buffer for them and `geometry` bytes after them, and returns the bytes
@@ -3938,9 +4186,10 @@ impl Renderer {
                 continue;
             }
             let size: usize = texture.levels.iter().map(|l| l.len().div_ceil(16) * 16).sum();
-            // Past what the copies may take of the card's memory, the original stays.
+            // Past what the copies may take of the card's memory, the original stays. (The
+            // maps of the surfaces' materials count with them: see `maps_held`.)
             let replaced = self.hd_held.get(&loaded.id).copied().unwrap_or(0);
-            if self.hd_held_total.saturating_sub(replaced) + hd_bytes + size > self.hd_cap {
+            if self.hd_held_total.saturating_sub(replaced) + self.maps_held + hd_bytes + size > self.hd_cap {
                 if !self.hd_capped_said {
                     self.hd_capped_said = true;
                     eprintln!(
@@ -3966,21 +4215,66 @@ impl Renderer {
             hd_bytes += size;
             hd_now.push((loaded.id, texture, loaded.original, loaded.fallback));
         }
-        let mut textures = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + hd_bytes;
+        // The maps of the surfaces' materials that came (see `materials`), with what is left of
+        // the frame's share: one texture's at least, where nothing else is put in place. Past
+        // what the copies may take of the card's memory, a surface stays plain.
+        if let Some(loader) = &self.map_loader {
+            self.maps_ready.extend(loader.finished());
+        }
+        if self.maps_drop {
+            // (The materials were turned off: their maps are let go of, with those on the way.)
+            self.maps_drop = false;
+            for loaded in self.maps_ready.drain(..) {
+                if let Some(loader) = &self.map_loader {
+                    loader.taken(&loaded);
+                }
+            }
+            for (_, maps) in self.maps.drain() {
+                self.frames[f].garbage.extend([maps.normal, maps.material].into_iter().flatten());
+            }
+            self.maps_held = 0;
+        }
+        let mut maps_now: Vec<crate::materials::Loaded> = Vec::new();
+        let mut map_bytes = 0usize;
+        while let Some(loaded) = self.maps_ready.pop_front() {
+            let size: usize = [&loaded.normal, &loaded.material].into_iter().flatten().flat_map(|t| &t.levels).map(|l| l.len().div_ceil(16) * 16).sum();
+            let wanted = self.maps.get(&loaded.key).is_some_and(|m| m.asked);
+            let full = self.hd_held_total + self.maps_held + hd_bytes + map_bytes + size > self.hd_cap;
+            if size == 0 || !wanted || full {
+                if let Some(maps) = self.maps.get_mut(&loaded.key).filter(|_| wanted) {
+                    maps.asked = false;
+                    // (No room for them now: asked for again later, when there may be. Maps the
+                    // pack has no file of are not asked for again.)
+                    maps.again = (size != 0).then_some(self.scenes + MAPS_AGAIN_FULL);
+                }
+                if let Some(loader) = &self.map_loader {
+                    loader.taken(&loaded);
+                }
+                continue;
+            }
+            if (!hd_now.is_empty() || !maps_now.is_empty()) && hd_bytes + map_bytes + own + size > HD_UPLOAD_BUDGET {
+                self.maps_ready.push_front(loaded);
+                break;
+            }
+            map_bytes += size;
+            maps_now.push(loaded);
+        }
+        let mut textures = frame.uploads.iter().map(|u| u.rgba.len().div_ceil(16) * 16).sum::<usize>() + hd_bytes + map_bytes;
         let staging_from = Instant::now();
         if textures + geometry > 0
             && let Err(e) = self.ensure_staging(f, (textures + geometry) as u64)
         {
             // A larger copy is optional, and the one copy a frame always takes can be large:
             // without room to stage it the frame goes on with the textures as they are.
-            if hd_now.is_empty() {
+            if hd_now.is_empty() && maps_now.is_empty() {
                 return Err(e);
             }
-            eprintln!("[render] no room to put {} larger texture copies in place ({e}); keeping the originals", hd_now.len());
+            eprintln!("[render] no room to put {} larger texture copies in place ({e}); keeping the originals", hd_now.len() + maps_now.len());
             for (id, _, original, fallback) in hd_now.drain(..) {
                 self.fall_back_to_built(id, original, fallback);
             }
-            textures -= hd_bytes;
+            self.maps_not_placed(&mut maps_now);
+            textures -= hd_bytes + map_bytes;
             hd_bytes = 0;
             if textures + geometry > 0 {
                 self.ensure_staging(f, (textures + geometry) as u64)?;
@@ -3991,7 +4285,7 @@ impl Renderer {
             // pictures of one of the game's frames.)
             self.epoch += 1;
         }
-        if frame.uploads.is_empty() && hd_now.is_empty() {
+        if frame.uploads.is_empty() && hd_now.is_empty() && maps_now.is_empty() {
             return Ok(0);
         }
         if let Some(log) = self.log.as_mut() {
@@ -4009,14 +4303,22 @@ impl Renderer {
         for up in &frame.uploads {
             copies.push((offset, &up.rgba));
             let extent = vk::Extent2D { width: up.width.max(1), height: up.height.max(1) };
-            let image = self.gpu.create_image(
+            let made = self.gpu.create_image(
                 &mut self.alloc,
                 COLOR_FORMAT,
                 extent,
                 up.levels.max(1),
                 vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
                 vk::ImageAspectFlags::COLOR,
-            )?;
+            );
+            let image = match made {
+                Ok(image) => image,
+                Err(e) => {
+                    // (The maps taken for this frame are asked for again, not lost with it.)
+                    self.maps_not_placed(&mut maps_now);
+                    return Err(e);
+                }
+            };
             let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
             barrier(
                 &d,
@@ -4048,6 +4350,10 @@ impl Renderer {
             // The id now holds the original again, to be sampled as one until a copy replaces it.
             self.unshow_hd(up.id);
             self.copies.remove(&up.id);
+            match up.content {
+                Some(key) => self.texture_keys.insert(up.id, key),
+                None => self.texture_keys.remove(&up.id),
+            };
             if up.painted_mips != PaintedMips::default() {
                 self.painted_mips.insert(up.id, up.painted_mips);
                 self.painted_levels.insert(up.id, up.levels.max(1));
@@ -4075,6 +4381,7 @@ impl Renderer {
                 Format::Bc2 => vk::Format::BC2_UNORM_BLOCK,
                 Format::Bc3 => vk::Format::BC3_UNORM_BLOCK,
                 Format::Bc7 => vk::Format::BC7_UNORM_BLOCK,
+                Format::Bc5 => vk::Format::BC5_UNORM_BLOCK,
                 Format::Rgba8 => COLOR_FORMAT,
             };
             // An HD copy is optional: one this GPU cannot hold leaves the original in place.
@@ -4137,6 +4444,52 @@ impl Renderer {
             self.hd_shown.insert(id, crate::hd::lod_shift(*original, (texture.width, texture.height)));
             let size: usize = texture.levels.iter().map(|l| l.len().div_ceil(16) * 16).sum();
             self.hd_held_total = self.hd_held_total - self.hd_held.insert(id, size).unwrap_or(0) + size;
+        }
+        for loaded in &maps_now {
+            let mut images: [Option<Image>; 2] = [None, None];
+            let mut size = 0usize;
+            for (which, (texture, format)) in [(&loaded.normal, vk::Format::BC5_UNORM_BLOCK), (&loaded.material, vk::Format::BC7_UNORM_BLOCK)].into_iter().enumerate() {
+                let Some(texture) = texture else { continue };
+                let extent = vk::Extent2D { width: texture.width, height: texture.height };
+                let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+                let image = match self.gpu.create_image(&mut self.alloc, format, extent, texture.levels.len() as u32, usage, vk::ImageAspectFlags::COLOR) {
+                    Ok(image) => image,
+                    Err(e) => {
+                        eprintln!("[render] a material's map could not be created ({e}); its surface stays plain");
+                        continue;
+                    }
+                };
+                let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
+                barrier(&d, cmd, image.image, vk::ImageAspectFlags::COLOR, (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE), dst);
+                let mut regions = Vec::new();
+                for (level, bytes) in texture.levels.iter().enumerate() {
+                    let (w, h) = texture.level_dims(level);
+                    copies.push((offset, bytes));
+                    regions.push(
+                        vk::BufferImageCopy::default()
+                            .buffer_offset(offset as u64)
+                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level as u32).layer_count(1))
+                            .image_extent(vk::Extent3D { width: w, height: h, depth: 1 }),
+                    );
+                    offset += bytes.len().div_ceil(16) * 16;
+                    size += bytes.len().div_ceil(16) * 16;
+                }
+                unsafe { d.cmd_copy_buffer_to_image(cmd, self.frames[f].staging.buffer, image.image, dst.0, &regions) };
+                barrier(&d, cmd, image.image, vk::ImageAspectFlags::COLOR, dst, Self::shader_read());
+                images[which] = Some(image);
+            }
+            let maps = self.maps.entry(loaded.key).or_default();
+            for old in [maps.normal.take(), maps.material.take()].into_iter().flatten() {
+                self.frames[f].garbage.push(old);
+            }
+            self.maps_held = self.maps_held - maps.bytes + size;
+            // (None of them made: tried again in a while.)
+            maps.again = images.iter().all(Option::is_none).then_some(self.scenes + MAPS_AGAIN_SOON);
+            [maps.normal, maps.material] = images;
+            (maps.bytes, maps.asked) = (size, false);
+            if let Some(loader) = &self.map_loader {
+                loader.taken(loaded);
+            }
         }
         let write_from = Instant::now();
         self.frames[f].staging.write_many(&copies);
@@ -4386,6 +4739,13 @@ impl Renderer {
     /// otherwise.
     pub fn picture_cost(&self) -> Option<f32> {
         let gpu = self.gpu_ms?;
+        // (With no upscaler: of a game frame's pictures one is traced, and the frame before drawn
+        // as the game made it and those shown between cost what one lit again does. As a third of
+        // what a game frame's pictures take together, which is how `Pace::keep_up` counts.)
+        if self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames() {
+            let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST);
+            return Some((gpu + between * self.shown_of_frame as f32) / 3.0);
+        }
         // (Where the pictures between are not traced, they cost a fraction of one that is: of three
         // pictures, one is.)
         if self.traces_some() {
@@ -4414,9 +4774,54 @@ impl Renderer {
     /// makes are lit by the light of the last (see [`Upscale::plan`]). With DLSS Ray Reconstruction
     /// too, whose pictures between are the last it made, moved on, as any upscaler's are: it is
     /// given only those traced for it. (Each traced, 7.5 ms a picture on an RTX 5090 at 5120 by
-    /// 2160, it had no frames between at all.)
+    /// 2160, it had no frames between at all.) And with no upscaler: the pictures between are
+    /// drawn again whole, lit by the last light traced, each surface by what it had where it was
+    /// then (see `render_pass_now`). (Each traced at 5120 by 2160 with the game's own denoiser,
+    /// 12 ms a picture on that card, the game's sixty frames a second were all that was shown.)
     pub fn traces_some(&self) -> bool {
-        self.tracing_wanted() && self.motion_wanted() && !self.generates_frames() && self.upscale.as_ref().is_some_and(Upscale::can_go_between)
+        self.tracing_wanted() && !self.generates_frames() && (self.upscale.is_none() || (self.motion_wanted() && self.upscale.as_ref().is_some_and(Upscale::can_go_between)))
+    }
+
+    /// Path tracing with no upscaler: how many pictures of each of the game's frames are shown,
+    /// where what they take of the card is to fit in `budget` milliseconds: one traced, the
+    /// others lit by its light (see [`Renderer::traces_some`]), and the frame before drawn once
+    /// more as the game made it, unshown, at the cost of one of those. One more is shown where
+    /// it fits with a twentieth to spare (no more than `most`, what the screen shows of a game
+    /// frame), and only as many as still fit: at the edge, it would change with every frame.
+    /// `None` otherwise, and before the card has been timed.
+    pub fn shown_of_traced(&mut self, budget: f32, most: u32, behind: bool) -> Option<u32> {
+        if !(self.tracing_wanted() && self.upscale.is_none() && !self.generates_frames()) {
+            return None;
+        }
+        // (While drawing is behind the game, its frames are shown as they come, one each: counting
+        // more, what a picture is said to cost would never let them be drawn between again.)
+        if behind {
+            self.shown_of_frame = 1;
+            return Some(1);
+        }
+        let gpu = self.gpu_ms?;
+        let between = self.between_ms.unwrap_or(gpu * LIT_AGAIN_COST).max(0.05);
+        let takes = |shown: u32| gpu + between * shown as f32;
+        let mut shown = self.shown_of_frame.clamp(1, most.max(1));
+        let now = Instant::now();
+        // (One more by what the costliest of the last seconds' traced pictures took, with a tenth
+        // to spare: what a scene's pictures cost goes up and down by a third as the camera turns.)
+        let worst = self.gpu_most.unwrap_or(gpu).max(gpu);
+        if shown < most && worst + between * (shown + 1) as f32 <= budget * 0.9 && self.shown_more_from.is_none_or(|from| now >= from) {
+            shown += 1;
+        }
+        if shown > 1 && takes(shown) > budget {
+            // (They do not fit after all, by what they were timed at: fewer, and no more for a
+            // while, twice as long each time, up to a minute. What one costs is only guessed until
+            // some are drawn.)
+            while shown > 1 && takes(shown) > budget {
+                shown -= 1;
+            }
+            self.shown_more_after = (self.shown_more_after * 2).clamp(Duration::from_secs(4), Duration::from_secs(64));
+            self.shown_more_from = Some(now + self.shown_more_after);
+        }
+        self.shown_of_frame = shown;
+        Some(shown)
     }
 
     /// Whether DLSS Ray Reconstruction denoises the light traced.
@@ -4488,6 +4893,10 @@ impl Renderer {
             if !tracing.on {
                 self.trace_cut = true;
             }
+            if !(tracing.on && tracing.materials) && !self.maps.is_empty() {
+                self.maps_drop = true;
+            }
+            (self.gpu_most, self.shown_of_frame, self.traced_at) = (None, 1, None);
             self.settings.path_tracing = tracing;
             if tracing.on {
                 self.make_ahead();
@@ -4769,6 +5178,7 @@ impl Renderer {
                 self.copies.remove(id);
                 self.painted_mips.remove(id);
                 self.painted_levels.remove(id);
+                self.texture_keys.remove(id);
             }
             for id in &frame.geometry_evictions {
                 if let Some(placement) = self.heap.placed.remove(id) {
@@ -4821,8 +5231,31 @@ impl Renderer {
             self.drawing = frame.number;
             let (dumping, refresh_rate) = (self.settings.dump.is_some(), self.settings.refresh_rate);
             self.upscaled_last = self.upscale.is_none();
+            self.lit_again = false;
             if let Some(upscale) = &mut self.upscale {
                 upscale.plan(allowed && (!dumping || upscale.plans_dumps()), refresh_rate, least);
+            } else if tracing {
+                // With no upscaler the plan is the same, made here: a picture is traced when the
+                // last one traced is as old as the card takes to trace one (and three times that
+                // where this frame of the game's has one already: one a frame, more where the
+                // card has time for more), and the others are shown lit by its light. Not where
+                // the window has not asked for pictures between, nor across a cut, where no
+                // surface is known to have been anywhere. (The motion the window gives is then
+                // from the last picture traced: see `upscaled_last`.)
+                // (While frames are dumped every picture is traced, unless `SB4_PT_BETWEEN_DUMPS`
+                // is set, a development aid: 1, as when none are dumped; 2, every other picture is
+                // lit by the last light, the dumped ones among them, to look at such pictures.)
+                static DUMPED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+                let dumped = *DUMPED.get_or_init(|| std::env::var("SB4_PT_BETWEEN_DUMPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+                let dumps = !dumping || dumped != 0;
+                let may = (one_of_many || (dumping && dumped == 2)) && dumps && !self.trace_cut && motion_before.is_some() && !self.generates_frames();
+                let due = if dumping && dumped == 2 {
+                    self.upscaled_of != frame.number.wrapping_sub(1)
+                } else {
+                    self.traced_at.is_none_or(|at| at.elapsed() >= upscale::kit_interval(refresh_rate).max(least))
+                };
+                self.lit_again = may && !due;
+                self.upscaled_last = !self.lit_again;
             }
         }
         self.refresh_upscale_now();
@@ -4874,7 +5307,7 @@ impl Renderer {
         // they cannot be drawn in time, see `Renderer::picture_cost`.)
         let queries = if game && (self.overlay.timing_gpu() || self.tracing_wanted()) || self.log.is_some() { self.frames[f].queries } else { vk::QueryPool::null() };
         if game && queries == vk::QueryPool::null() {
-            self.gpu_ms = None;
+            (self.gpu_ms, self.gpu_most) = (None, None);
         }
         let dump_this = (first_time || self.dump_as.is_some())
             && match pass {
@@ -5086,10 +5519,12 @@ impl Renderer {
         }
         // Whether this picture goes between two the upscaler makes (see `Upscale::plan`).
         let between = game && !self.motion_reset && self.upscale.as_ref().is_some_and(Upscale::goes_between);
-        self.frames[f].between = between || !show;
+        // (Or between two traced, with no upscaler: see the plan above.)
+        let lit_again = game && show && self.lit_again;
+        self.frames[f].between = between || !show || lit_again;
         // Path tracing: the scene's light, traced before its surfaces are drawn lit by it (no scene
         // is kept while it is: see the key).
-        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), (show || dump_this) && !between) } else { Vec::new() };
+        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), (show || dump_this) && !between && !lit_again) } else { Vec::new() };
         mark("traced", None);
         // Whether the render target is being drawn on (a render pass is open).
         let mut open = !again;
@@ -5174,7 +5609,9 @@ impl Renderer {
                     }
                     let draw_blocks = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
                     // (Where it was is not known: where it is, so it has not moved.)
-                    let before = self.motion_on.then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
+                    // (With an upscaler; or for the light of the last picture traced, which a
+                    // surface takes from where it was then: see `traced_light` in uber.wgsl.)
+                    let before = (self.motion_on || self.light_before).then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
                     self.hud_now = hud.get(i).copied().unwrap_or(0);
                     // The scene's depth, for the upscaler, before the game writes over it (see
                     // `Renderer::scene_depth`).
@@ -5931,7 +6368,7 @@ impl Renderer {
             self.settings.anisotropy = anisotropy;
             self.settings.texture_filter = texture_filter;
             self.epoch += 1;
-            for (_, sampler) in self.samplers.drain() {
+            for sampler in self.samplers.drain().map(|(_, s)| s).chain(self.map_samplers.drain().map(|(_, s)| s)) {
                 unsafe { self.gpu.device.destroy_sampler(sampler, None) };
             }
         }
@@ -6829,8 +7266,13 @@ impl Renderer {
             *average = Some(average.map_or(ms as f32, |was| 0.9 * was + 0.1 * ms as f32));
             // (While none is made between, what one cost goes back to what it usually is, a fifth of a
             // traced one: measured as a level loads, it was far more, and none was made again.)
+            if !self.frames[f].between {
+                self.gpu_most = Some(self.gpu_most.map_or(ms as f32, |most| (most * 0.997).max(ms as f32)));
+            }
+            // (With no upscaler one costs less of a traced one: it is drawn, and that is all.)
+            let usual = if self.upscale.is_none() { LIT_AGAIN_COST } else { 0.2 };
             if !self.frames[f].between && let (Some(traced), Some(between)) = (self.gpu_ms, self.between_ms.as_mut()) {
-                *between += 0.02 * (0.2 * traced - *between);
+                *between += 0.02 * (usual * traced - *between);
             }
         }
         if let Some(at) = at {
@@ -6869,11 +7311,18 @@ impl Renderer {
         self.light_before = false;
         self.traced_for_reconstruction = false;
         if !self.tracing_wanted() {
+            // (Its pictures and the scene's buffers are let go of once the frames that used them
+            // are done: turned off, they are of no use, and they are large. The pipelines stay.)
+            self.untraced = self.untraced.saturating_add(1);
             if let Some(tracer) = &mut self.tracer {
                 tracer.forget();
+                if self.untraced == FRAMES_IN_FLIGHT as u32 + 2 && tracer.holds() {
+                    tracer.release(&self.gpu, &mut self.alloc);
+                }
             }
             return Vec::new();
         }
+        self.untraced = 0;
         // Denoised by DLSS Ray Reconstruction as it upscales, where it is on and can, else by the
         // game's own denoiser.
         let reconstruct = self.reconstructs();
@@ -6991,6 +7440,16 @@ impl Renderer {
                         self.trace_cut = false;
                         self.traced_views = tracer.light_views();
                         self.traced_for_reconstruction = reconstruct;
+                        // (With no upscaler: the picture the next ones' light is from, where they
+                        // are not traced, and the one their surfaces' places are told from. One
+                        // that was to be lit again and was traced after all, for want of a light
+                        // to be lit by, is such a picture too.)
+                        if (seen || self.lit_again) && self.upscale.is_none() {
+                            self.traced_at = Some(Instant::now());
+                            (self.upscaled_last, self.upscaled_of) = (true, self.drawing);
+                            // (Its cost is a traced picture's.)
+                            self.frames[f].between = false;
+                        }
                         traced
                     }
                     Err(e) => {
@@ -7036,6 +7495,11 @@ impl Renderer {
         let mut cameras: Vec<([u32; 8], u64)> = Vec::new();
         // Development aid (`SB4_PT_LOG`): draws left out, by why.
         let mut left = [0u32; 8];
+        // (And of the first, which: points, lines, depth from a texture, the console's glow
+        // working draws, both faces culled; then draws whose kept geometry is not placed, or
+        // lies past the arenas the tracer reads.)
+        let mut shapes = [0u32; 5];
+        let mut lost = [0u32; 2];
         // The game's stand-in reflections (see [`mirrored`]), not drawn where the light is traced.
         let mut mirrors: Vec<usize> = Vec::new();
         let mut left_blends: Vec<((u32, u32), u32)> = Vec::new();
@@ -7064,6 +7528,14 @@ impl Renderer {
             }
             if draw.topology != Topology::Triangles || draw.index_count < 3 || s.depth_from_texture || draw.six_bits || s.cull == 3 {
                 left[0] += 1;
+                let which = match () {
+                    _ if draw.topology == Topology::Points => 0,
+                    _ if draw.topology != Topology::Triangles => 1,
+                    _ if s.depth_from_texture => 2,
+                    _ if draw.six_bits => 3,
+                    _ => 4,
+                };
+                shapes[which] += 1;
                 continue;
             }
             // (The game's stand-in reflections, blended or not, drawn with a mirrored camera:
@@ -7081,10 +7553,11 @@ impl Renderer {
             let logic_on = !blend_on && s.blend >> 1 & 1 != 0 && s.blend >> 12 & 0xF != 3;
             let over = blend_on && s.blend >> 11 & 1 == 0 && matches!((s.blend >> 8 & 7, s.blend >> 5 & 7), (4, 5) | (1, 0));
             // Or seen through: blended by its alpha, tested against depth and not written to it.
-            // Or a glow: added (by its alpha, or as it is), tested and not written.
+            // Or a glow: added (by its alpha, or as it is) and tested. (Written to depth or not:
+            // what is added hides nothing either way.)
             let tested_unwritten = s.depth & 1 != 0 && s.depth >> 4 & 1 == 0;
             let see_through = over && s.blend >> 8 & 7 == 4 && tested_unwritten;
-            let glow = blend_on && s.blend >> 11 & 1 == 0 && matches!((s.blend >> 8 & 7, s.blend >> 5 & 7), (4, 1) | (1, 1)) && tested_unwritten;
+            let glow = blend_on && s.blend >> 11 & 1 == 0 && matches!((s.blend >> 8 & 7, s.blend >> 5 & 7), (4, 1) | (1, 1)) && s.depth & 1 != 0;
             if ((blend_on && !(over && s.depth >> 4 & 1 != 0)) || logic_on) && !see_through && !glow {
                 left[1] += 1;
                 match left_blends.iter_mut().find(|b| b.0 == (s.blend, s.depth)) {
@@ -7165,13 +7638,24 @@ impl Renderer {
         let mut sampler_slots: FastMap<vk::Sampler, u32> = FastMap::default();
         view_slots.insert(self.white.view, 0);
         let mut traced = vec![Traced::No; frame.commands.len()];
+        self.scenes += 1;
+        let scene_number = self.scenes;
+        // (How many draws of this picture so far came from each place: a model drawn several
+        // times, each with its own matrices.)
+        let mut from_there: FastMap<(u64, u32), u32> = FastMap::default();
+        // What the pack says each texture's surface is made of, where the surfaces are lit by it.
+        let materials = self.settings.materials.as_ref().filter(|_| self.settings.path_tracing.materials && self.map_loader.is_some()).map(|(_, list)| list.clone());
         for &(i, part, _, lit, tested) in found.iter().filter(|x| x.2 == main) {
             let Command::Draw(draw) = &frame.commands[i] else { continue };
             let (vertex_buffer, index_buffer, first_vertex, first_index) = if draw.geometry == 0 {
                 (trace::FRAME_BUFFER, trace::FRAME_BUFFER, 0, draw.first_index)
             } else {
-                let Some(p) = self.heap.placed.get(&draw.geometry) else { continue };
+                let Some(p) = self.heap.placed.get(&draw.geometry) else {
+                    lost[0] += 1;
+                    continue;
+                };
                 if p.vertex_arena >= trace::GEOMETRY_BUFFERS || p.index_arena >= trace::GEOMETRY_BUFFERS {
+                    lost[1] += 1;
                     continue;
                 }
                 (p.vertex_arena as u32, p.index_arena as u32, p.first_vertex, p.first_index + draw.first_index)
@@ -7201,6 +7685,63 @@ impl Renderer {
                 });
                 *slot = tex | smp << 16;
             }
+            // What its surface is made of beside its colour, where the pack says (see
+            // `materials`): of what is solid alone. Glass, water and what is seen through are as
+            // they were.
+            let mut material = [0u32; 3];
+            let solid = matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF);
+            let mixed = !tested && !lit && blended_by_alpha(&draw.state, draw.six_bits) == 2;
+            // (What is seen through is told its roughness alone: for whether it reflects, see
+            // pathtrace.wgsl's `reflection`.)
+            let through = part == trace::SEE_THROUGH;
+            if ((solid && !mixed) || through) && let Some(list) = &materials {
+                use crate::materials::word;
+                // (Not of a picture of the screen, nor of what the draw reads as numbers.)
+                let exact = data_units(draw, &b, consts);
+                let of: [Option<sb4_hd::materials::Material>; 8] = std::array::from_fn(|u| {
+                    let t = &draw.textures[u];
+                    let picture = t.id != 0 && t.id & COPY_ID == 0 && !self.copies.contains(&t.id) && exact & (1 << u) == 0;
+                    self.texture_keys.get(&t.id).filter(|_| picture).and_then(|key| list.get(key)).copied()
+                });
+                let mut told = crate::materials::told(&|r| word_at(consts, blended, b.bp + r).unwrap_or(0), &|r| xf_word(&b, consts, blended, r).unwrap_or(0), &of);
+                if through {
+                    told.base = None;
+                }
+                material[1] = word::TOLD;
+                material[2] = u32::from(told.roughness) | u32::from(told.metallic) << 8;
+                let base = told.base.and_then(|(unit, coordinate)| Some((self.texture_keys.get(&draw.textures[unit as usize].id).copied()?, draw.textures[unit as usize].sampler, coordinate)));
+                if let Some((unit, coordinate)) = told.base {
+                    material[1] |= word::BASE | coordinate << 16 | unit << 20;
+                }
+                if let Some((key, sampler_word, _)) = base {
+                    // Its maps, where the pack has any: asked for the first time it is seen (and
+                    // again, where they found no room then), there from when they come.
+                    let has_maps = told.maps & (sb4_hd::materials::flag::NORMAL | sb4_hd::materials::flag::MATERIAL) != 0;
+                    let wanted = match self.maps.get(&key) {
+                        None => has_maps,
+                        Some(maps) => !maps.asked && maps.again.is_some_and(|scene| scene_number >= scene),
+                    };
+                    if wanted && let Some(loader) = &self.map_loader {
+                        loader.request(key, told.maps);
+                        let maps = self.maps.entry(key).or_default();
+                        (maps.asked, maps.again) = (true, None);
+                    }
+                    let there = self.maps.get_mut(&key).map(|maps| {
+                        maps.used = scene_number;
+                        [maps.normal.as_ref().map(|i| i.view), maps.material.as_ref().map(|i| i.view)]
+                    });
+                    if let Some([normal, glossy]) = there.filter(|maps| maps.iter().any(Option::is_some)) {
+                        let normal = normal.map_or(0, |view| slot_of(&mut views, &mut view_slots, view, TRACED_TEXTURES));
+                        let glossy = glossy.map_or(0, |view| slot_of(&mut views, &mut view_slots, view, TRACED_TEXTURES));
+                        let smp = slot_of(&mut samplers, &mut sampler_slots, self.map_sampler(sampler_word)?, TRACED_SAMPLERS);
+                        material[0] = normal | glossy << 16;
+                        material[1] |= smp;
+                        material[1] |= if normal != 0 { word::NORMAL } else { 0 } | if glossy != 0 { word::MATERIAL } else { 0 };
+                        material[1] |= if sampler::wrap_s(sampler_word) == 2 { word::MIRRORED_ACROSS } else { 0 } | if sampler::wrap_t(sampler_word) == 2 { word::MIRRORED_DOWN } else { 0 };
+                        material[1] |= if glossy != 0 && told.maps & sb4_hd::materials::flag::GLOWS != 0 { word::GLOWS } else { 0 };
+                    }
+                }
+            }
             let mut record_blocks = Blocks {
                 x_scale: across.to_bits(),
                 native_lod: units.native_lod | blended_by_alpha(&draw.state, draw.six_bits) << 17 | self.upscale_take_back() << 24,
@@ -7217,8 +7758,37 @@ impl Renderer {
             if lit {
                 flags |= trace::LIT;
             }
+            flags |= told_lights(&b, consts, blended) << trace::LIGHTS_SHIFT;
             if part == trace::SEE_THROUGH {
                 flags |= trace::SEEN_THROUGH;
+            }
+            if matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF) {
+                flags |= trace::SOLID;
+                // Whether its textures move over it, now or ever since it came into sight: what
+                // flows. (Told from one picture to the next, and kept: paused, lava stands still.)
+                if !lit && (draw.geometry != 0 || draw.source != 0) {
+                    // (By its place in its display list where it has one: its geometry is kept
+                    // under a number only once it has been drawn a while.)
+                    let from = if draw.source != 0 { (0, draw.source) } else { (draw.geometry, 0) };
+                    let nth = from_there.entry(from).or_insert(0);
+                    let key = (from.0, from.1, *nth);
+                    *nth += 1;
+                    // (Once told to move, it does: no more is worked out of it.)
+                    match self.moving.get_mut(&key) {
+                        Some(seen) if seen.1 >= MOVES => seen.2 = scene_number,
+                        Some(seen) => {
+                            let placing = texture_placing(&b, consts, blended);
+                            seen.1 += u8::from(seen.0 != placing);
+                            (seen.0, seen.2) = (placing, scene_number);
+                        }
+                        None => {
+                            self.moving.insert(key, (texture_placing(&b, consts, blended), 0, scene_number));
+                        }
+                    }
+                    if self.moving.get(&key).is_some_and(|seen| seen.1 >= MOVES) {
+                        flags |= trace::MOVING;
+                    }
+                }
             }
             // (Not what the game's lights light: a character's hair or dress, mixed at its edge.)
             if matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF) && !tested && !lit && blended_by_alpha(&draw.state, draw.six_bits) == 2 {
@@ -7257,13 +7827,26 @@ impl Renderer {
                 made_words: 11 + 3 * made,
                 units: slots,
                 flags,
+                material,
             });
             traced[i] = match () {
                 _ if part == trace::SKY || part == trace::GLOWS => Traced::No,
                 _ if part == trace::SEE_THROUGH => Traced::SeeThrough { lit, reflects },
-                _ if lit => Traced::Lit,
-                _ => Traced::Relit,
+                _ if lit => Traced::Lit { made_of: material[1] & crate::materials::word::TOLD != 0 },
+                _ => Traced::Relit { made_of: material[1] & crate::materials::word::TOLD != 0 },
             };
+        }
+        // (What has not been seen for some hundreds of scenes is forgotten, and the maps no
+        // surface has used for longer are let go of.)
+        if scene_number % 1024 == 0 {
+            self.moving.retain(|_, seen| seen.2 + 600 > scene_number);
+            let unused: Vec<u64> = self.maps.iter().filter(|(_, maps)| !maps.asked && maps.used + MAPS_KEPT < scene_number).map(|(key, _)| *key).collect();
+            for key in unused {
+                if let Some(maps) = self.maps.remove(&key) {
+                    self.maps_held -= maps.bytes;
+                    self.frames[f].garbage.extend([maps.normal, maps.material].into_iter().flatten());
+                }
+            }
         }
         let counts = parts.each_ref().map(|p| p.len() as u32);
         let mut records: Vec<trace::Record> = parts.into_iter().flatten().collect();
@@ -7302,7 +7885,7 @@ impl Renderer {
         // With no lights to relight them by, the surfaces the game does not light are drawn as
         // they are (they still cast shadows and pass light on).
         if light_record == trace::NO_RECORD {
-            for t in traced.iter_mut().filter(|t| matches!(t, Traced::Relit | Traced::SeeThrough { lit: false, .. })) {
+            for t in traced.iter_mut().filter(|t| matches!(t, Traced::Relit { .. } | Traced::SeeThrough { lit: false, .. })) {
                 *t = Traced::No;
             }
         }
@@ -7335,10 +7918,10 @@ impl Renderer {
         static FOUND: AtomicU32 = AtomicU32::new(0);
         if std::env::var_os("SB4_PT_LOG").is_some() && FOUND.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
             let draws = frame.commands.iter().filter(|c| matches!(c, Command::Draw(_))).count();
-            let lit = traced.iter().filter(|t| **t == Traced::Lit).count();
+            let lit = traced.iter().filter(|t| matches!(t, Traced::Lit { .. })).count();
             let others = found.iter().filter(|x| x.2 != main).count();
             eprintln!(
-                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off, mirror images)",
+                "[trace] {draws} draws: {} one-sided, {} two-sided, {} sky, {} seen through, {} glows ({lit} lit by the game's lights); {} cameras, {others} draws of others; {corner} corners, {} textures, {} samplers; left out: {left:?} (shape, blended, no colour or depth test, copies, flat, the game's shadows, cut off, mirror images); of the shapes {shapes:?} (points, lines, depth textures, glow working draws, culled); geometry not there {lost:?} (not placed, past the arenas read)",
                 counts[0],
                 counts[1],
                 counts[2],
@@ -7426,6 +8009,12 @@ impl Renderer {
         }
         let viewport = [main[0], main[1], main[2], main[3]].map(f32::from_bits);
         let view = [viewport[0] * across, viewport[1] * down, viewport[2] * across, viewport[3] * down];
+        // Development aid: how much of the render target the scene's camera draws on.
+        static VIEWS: AtomicU32 = AtomicU32::new(0);
+        if std::env::var_os("SB4_PT_LOG").is_some() && VIEWS.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
+            let extent = self.efb_extent();
+            eprintln!("[trace] the camera's viewport {viewport:?} is {view:?} of the render target's {}x{}", extent.width, extent.height);
+        }
         let jitter = if self.motion_on { self.upscale_now.jitter } else { [0.0; 2] };
         let jitter = [jitter[0] / (view[2] * 0.5), jitter[1] / (view[3] * 0.5)];
         let scene = trace::Scene {
@@ -7557,7 +8146,7 @@ impl Renderer {
                 _ => MOTION_LEFT,
             },
             cover: false,
-            traced: matches!(traced, Traced::Lit | Traced::Relit | Traced::SeeThrough { .. }) && self.traced_views.is_some(),
+            traced: matches!(traced, Traced::Lit { .. } | Traced::Relit { .. } | Traced::SeeThrough { .. }) && self.traced_views.is_some(),
         };
         let rebind = bound.pipeline.map(|(k, _)| k) != Some(key);
         let pipeline = if rebind { self.pipeline(key)? } else { vk::Pipeline::null() };
@@ -7737,8 +8326,10 @@ impl Renderer {
             }
             _ => None,
         };
-        // Motion vectors: see `motion_mode`.
-        let (motion, motion_pass) = if let Some(before) = before.filter(|_| self.motion_on) {
+        // Motion vectors: see `motion_mode`. (With no upscaler none are written, `motion_mode` is
+        // 0: the words are for where the surface was alone, which the light of the last picture
+        // traced is taken from.)
+        let (motion, motion_pass) = if let Some(before) = before.filter(|_| self.motion_on || self.light_before) {
             let mode = motion_mode;
             if mode == 1 && s.depth & 1 != 0 && s.depth >> 4 & 1 != 0 {
                 // The camera the kits are told of: the scene's last solid surface's (worked out
@@ -7784,6 +8375,7 @@ impl Renderer {
                 | blended_by_alpha(&draw.state, draw.six_bits) << 17
                 | u32::from(matches!(traced, Traced::SeeThrough { .. })) << 20
                 | u32::from(matches!(traced, Traced::SeeThrough { reflects: true, .. })) << 22
+                | u32::from(matches!(traced, Traced::Lit { made_of: true } | Traced::Relit { made_of: true }) && self.traced_views.is_some()) << 23
                 // (A sky with painted mip levels: they are picked as if its dome were round.)
                 | u32::from(bound.native_lod & 0xFFFF != 0 && centred_on_eye(&blocks, consts, blended)) << 21
                 | self.upscale_take_back() << 24,
@@ -7962,8 +8554,12 @@ impl Drop for Renderer {
         }
         self.overlay.destroy(&self.gpu, &mut self.alloc);
         let textures: Vec<Image> = self.textures.drain().chain(self.spares.drain()).map(|(_, i)| i).collect();
-        for image in textures {
+        let maps: Vec<Image> = self.maps.drain().flat_map(|(_, maps)| [maps.normal, maps.material]).flatten().collect();
+        for image in textures.into_iter().chain(maps) {
             self.gpu.destroy_image(&mut self.alloc, &image);
+        }
+        for (_, sampler) in self.map_samplers.drain() {
+            unsafe { self.gpu.device.destroy_sampler(sampler, None) };
         }
         for arena in self.heap.vertex.iter().chain(&self.heap.index) {
             self.gpu.destroy_arena(arena);
@@ -8296,6 +8892,34 @@ mod tests {
         assert_ne!(one, key(32, 0x40E0_C0FF, sun, 0.5), "another colour");
         assert_ne!(one, key(32, 0xFFE0_C0FF, [-65088.0, 100000.0, 76400.0], 0.5), "from elsewhere");
         assert_ne!(one, key(32, 0xFFE0_C0FF, sun, 0.0), "the second lights from afar too");
+    }
+
+    #[test]
+    fn a_draws_lights_are_told_as_the_tracer_takes_them() {
+        // Three lights, at 32 words on: a dim one and a bright one from afar, and a brighter one
+        // still that falls off with distance (a lamp), which casts its own shadows and is not
+        // the one from afar that does. The first channel's mask has all three.
+        let consts = |mask: u32, attenuation: u32| {
+            let mut c = vec![0u32; 32 + 8 * 16];
+            c[0x0E] = 2 | (mask & 15) << 2 | attenuation << 9 | (mask >> 4) << 11;
+            for (i, (color, falls)) in [(0x4040_40FFu32, 0.0f32), (0xC0C0_C0FF, 0.0), (0xFFFF_FFFF, 0.5)].into_iter().enumerate() {
+                let w = 32 + i * 16;
+                c[w + 3] = color;
+                (c[w + 4], c[w + 7], c[w + 8]) = (1f32.to_bits(), 1f32.to_bits(), falls.to_bits());
+            }
+            c
+        };
+        let told = |mask, attenuation| told_lights(&Blocks { lights: 32, ..Blocks::default() }, &consts(mask, attenuation), None);
+        // (Lights 0, 1 and 3 to 7 light from afar; the brightest of those in the mask is 1.)
+        assert_eq!(told(0b111, 3), 1 | 0b1111_1011 << 4);
+        // (Without the bright one in the mask, the dim one.)
+        assert_eq!(told(0b101, 3), 0b1111_1011 << 4);
+        // (With no fall-off worked out at all, the lamp lights from afar too, and is the brightest.)
+        assert_eq!(told(0b111, 2), 2 | 0xFF << 4);
+        // (The mask's upper half is lights 4 to 7: none there is brighter than black.)
+        assert_eq!(told(0b1000_0000, 3), 8 | 0b1111_1011 << 4);
+        // (A channel no light lights: none.)
+        assert_eq!(told(0, 3), 8);
     }
 
     #[test]

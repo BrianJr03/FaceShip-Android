@@ -4,9 +4,11 @@ mod audit;
 mod clean;
 mod export;
 mod fidelity;
+mod maps;
 mod models;
 mod nets;
 mod pack;
+mod pbr;
 mod reviewed;
 mod scan;
 mod sheet;
@@ -56,6 +58,16 @@ USAGE:
                          (`_arb`, `_mip<n>`); index.tsv lists each file with where it is stored.
                          A folder that already holds an export is filled in: files there are
                          left as they are, and index.tsv keeps their lines and gains the new
+  sb4-hd-pack maps <game-folder> [--pack <dir>] [--limit <n>] [--only <text,...>] [--sheets <out-folder>]
+                         Make what the path tracer tells each surface's material by, beside its
+                         colour: a normal map (<key>.n.dds) and a material map (<key>.m.dds:
+                         roughness, metallic, hollows, light of its own) for the textures that
+                         are a surface's colour, and materials.txt, which lists every texture.
+                         Made from the pack's finished copies and from what the game calls each
+                         texture, on the processor: no model, no download. Makes what is missing
+                         or whose colour copy changed; does nothing when up to date. --sheets
+                         writes each texture's colour and maps side by side as PNG instead,
+                         to look at
   sb4-hd-pack models     List the models the pack can be built with
   sb4-hd-pack kits [--dir <dir>] [--all | <kit>...] [--list]
                          Fetch the upscaler kits the game has bindings for (default folder:
@@ -169,6 +181,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("audit") => audit_command(args),
         Some("export") => export::command(args),
         Some("build") => build(args),
+        Some("maps") => maps_command(args),
         Some("kits") => sb4_kits::command(&args[1..]),
         Some("models") => {
             for m in models::MODELS {
@@ -555,6 +568,8 @@ fn build(args: &[String]) -> Result<(), String> {
         return Err(waiting);
     }
     let mut found = scan::scan(&root);
+    // (A build of some of the textures, a development aid, leaves the maps alone.)
+    let whole = only.is_empty() && limit >= found.len();
     keep_only(&mut found, &only);
     found.truncate(limit);
     // Up to date: finished for these models with every texture there, each made the way the
@@ -568,7 +583,8 @@ fn build(args: &[String]) -> Result<(), String> {
             && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
-            return Ok(());
+            // (Its maps may not be: made by an earlier builder that had none, or another way.)
+            return if whole { make_maps(&found, pack_dir) } else { Ok(()) };
         }
     }
     let loading = Instant::now();
@@ -619,7 +635,68 @@ fn build(args: &[String]) -> Result<(), String> {
             None => eprintln!("[hd-pack] the new pack is in place in {}", pack_dir.display()),
         }
     }
+    // What each texture's surface is made of, for the path tracer, from the copies now in place.
+    if whole { make_maps(&found, pack_dir) } else { Ok(()) }
+}
+
+/// Makes the maps of the surfaces' materials in `pack_dir` (see [`maps`]) for the textures
+/// `found`, those that are not there yet or whose colour copy has changed, and says what it made.
+fn make_maps(found: &[scan::Found], pack_dir: &Path) -> Result<(), String> {
+    let started = Instant::now();
+    let summary = maps::build(found, pack_dir)?;
+    eprintln!(
+        "[hd-pack] maps done in {:.0} s: of {} textures, {} have a normal map and {} a material map ({} kept from before), \
+         {} are plain surfaces by their numbers alone, {} are a reflection's or a highlight's picture, {} give light of their own",
+        started.elapsed().as_secs_f64(),
+        summary.textures,
+        summary.normals,
+        summary.materials,
+        summary.kept,
+        summary.plain,
+        summary.reflections,
+        summary.glowing
+    );
     Ok(())
+}
+
+/// `maps`: what each texture's surface is made of, for the path tracer (see [`maps`]), made from
+/// the pack's finished copies. No network, no download.
+fn maps_command(args: &[String]) -> Result<(), String> {
+    let mut game = None;
+    let mut pack_dir = "hd/pack".to_string();
+    let mut limit = usize::MAX;
+    let mut only: Vec<String> = Vec::new();
+    let mut sheets = None;
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--pack" => pack_dir = value()?,
+            "--limit" => limit = value()?.parse().map_err(|_| "bad --limit")?,
+            "--only" => only = only_texts(&value()?),
+            "--sheets" => sheets = Some(value()?),
+            other if !other.starts_with("--") && game.is_none() => game = Some(other.to_string()),
+            other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
+        }
+    }
+    let game = game.ok_or_else(|| USAGE.to_string())?;
+    let root = scan::game_root(Path::new(&game)).ok_or_else(|| format!("no game files (sys/main.dol and files/) in {game}"))?;
+    let pack_dir = Path::new(&pack_dir);
+    // (Not beside a build of the colour copies, which the maps are made from; and a new pack
+    // such a build finished is put in place first, as `build` does.)
+    let _lock = pack::lock(pack_dir)?;
+    if let Some(waiting) = pack::settle(pack_dir)? {
+        return Err(waiting);
+    }
+    let mut found = scan::scan(&root);
+    keep_only(&mut found, &only);
+    found.truncate(limit);
+    if let Some(out) = sheets {
+        let written = maps::sheets(&found, pack_dir, Path::new(&out))?;
+        eprintln!("[hd-pack] {written} sheets in {out}: colour, normals, roughness/metallic/hollows, light");
+        return Ok(());
+    }
+    make_maps(&found, pack_dir)
 }
 
 /// Whether a texture gets a file in the pack or a marker that it is left as it is (the rest

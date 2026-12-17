@@ -1482,8 +1482,8 @@ impl Gpu {
             && supported.shader_storage_buffer_array_dynamic_indexing == vk::TRUE
             && props.limits.max_per_stage_descriptor_sampled_images >= TRACED_TEXTURES + 16
             && props.limits.max_per_stage_descriptor_samplers >= TRACED_SAMPLERS + 16
-            && props.limits.max_per_stage_descriptor_storage_buffers >= 40
-            && props.limits.max_per_stage_descriptor_storage_images >= 9
+            && props.limits.max_per_stage_descriptor_storage_buffers >= 42
+            && props.limits.max_per_stage_descriptor_storage_images >= 12
             // A geometry buffer is read whole (the largest, some 140 MB: see the renderer's heap).
             && props.limits.max_storage_buffer_range >= 1 << 28;
 

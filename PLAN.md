@@ -1169,6 +1169,132 @@ created (the launcher writes its own, `[start] launcher:`, first).
   fast-forwarded frames, the devices listed at the start, the event of a game that is leaving, the
   storage let go of.
 
+### Tenth pass (17 December 2026): materials, lava, and the tracer's time
+
+The user asked for the path traced picture to be lit by physically based materials, for every
+object to be traced as it would look, and for it to be faster; and sent a picture of a lava
+level with the platforms' shadows lying on the lava. What was built is under "Path tracing"
+("Surfaces that give light of their own", "Materials") and "HD texture pack" ("Material
+maps"). The time, on the RTX 5090 (driver 621.47), a 1920x1080 window, each level from its
+start with Mario standing, the card's time by `SB4_TRACE_TIMER` (medians; the same build varies
+by some hundredths from run to run, so each change was timed against the shader before it in
+one run, `SB4_PT_SHADER_B` and `SB4_PT_CYCLE=0,b0`):
+
+| Yoshi Star Galaxy, the game's denoiser | parts | direct | bounce | denoise | card a frame |
+|---|---|---|---|---|---|
+| before (main) | 0.34 | 0.68 | 0.37 | 0.38 | 2.07 ms |
+| the first build with materials | 0.34 | 1.37 | 0.52 | 0.40 | 2.97 ms |
+| now, materials off | 0.34 | 0.72 | 0.39 | 0.38 | 2.15 ms |
+| now, materials on | 0.34 | 0.78 | 0.46 | 0.40 | 2.28 ms |
+
+- *Half a millisecond was not the materials at all.* The pass that tells which draws give
+  light of their own had a thread a draw look at 64 places one after another: the card waited
+  for the slowest thread, 0.56 ms every picture in any level with a surface whose textures
+  move, and the timers put it on `cs_direct`, the pass after it (found by leaving the pass out:
+  `SB4_PT_GIVES=0`, direct 1.37 to 0.81). Now a thread a place, their sums added up with
+  compare-and-exchange, and a second small pass: nothing to measure.
+- *The lights of a draw are told once, by the renderer* (`told_lights`: which of its eight
+  light from afar and which of those is the brightest, in the record's flags), not found for
+  every ray from every light's words; and the second ray for what is seen through (water and
+  ice that show a copy of the screen) is sent only where the scene has such a draw. Direct 0.87
+  to 0.79, bounce 0.49 to 0.46; the airship 0.63 to 0.55 and 0.59 to 0.56.
+- *Reflections only where a surface mirrors*: see "Materials". With Ray Reconstruction and
+  four bounces (traced at 1280x720), bounce 0.95 to 0.87 in Yoshi Star Galaxy.
+- *What it comes to.* The tracer is not faster than it was: what was won (the lights told
+  once, the ray not sent) pays for what telling lava costs, so with the Materials switch off
+  a frame is as before (Yoshi Star Galaxy 2.07 to 2.15 ms of the card, the airship 1.88 to
+  1.87), and the materials cost a tenth to a fifth on top: the maps read at every pixel, two
+  more pictures written, the highlights, and a reflection ray wherever a surface mirrors. Yoshi
+  Star Galaxy 2.07 to 2.28 ms a frame (direct 0.68 to 0.78, bounce 0.37 to 0.46), the airship
+  1.88 to 2.14. With Ray Reconstruction (DLSS Quality, four bounces, traced at 1280x720): Yoshi
+  Star Galaxy 2.53 to 2.74 ms (direct 0.44 to 0.51, bounce 0.68 to 0.81); the airship, where
+  every pixel of the deck is a metal that mirrors, 2.42 to 2.87 (bounce 0.56 to 1.00).
+- *Tried and left out*: sending a faint reflection's ray for some pixels only, by chance
+  (the card works a tile's pixels together: no time saved); the place in the picture before
+  taken from `cs_scene` instead of worked out at each hit (0.05 ms); no colour at the
+  surfaces paths meet (0.2 ms of the bounce pass with four bounces, but it is the colour lava
+  lights by).
+- The six levels after it all, the game's denoiser, then Ray Reconstruction with two bounces
+  (direct, bounce):
+  Yoshi Star 0.78 0.46, 0.51 0.77; lava 1.00 0.24, 0.65 0.41; the airship 0.55 0.56, 0.38 0.95;
+  Sky Station's fleet 0.71 0.50, 0.48 0.86; the dark maze 1.10 0.35, 0.63 0.60; the waterfall
+  0.49 0.24, 0.33 0.40. The render thread 0.43 to 1.06 ms a frame, as before. Scripts, logs
+  and pictures: the session's `pt-work` folder (`levels.sh`, `edits/variant.py`).
+
+### Eleventh pass (17 December 2026): the tracer's memory, and pictures between the traced ones
+
+The user asked next for a pass over the whole game: less memory of the card and of the
+machine, and better frame rates and lows. Measured first, on the route (title, file select,
+story intro, level; `bench.py` and `analyze.py` of the earlier passes), with the user's own
+settings in a copy (4x MSAA, HD textures, frame interpolation, no upscaler, eight-bit colour)
+and, since test windows are 1920x1080, the game drawn at 2160 lines inside one (internal
+resolution 2160p: 3840 by 2160 shown of a render target of 3840 by 2502, three quarters of the
+pixels of the user's 5120 by 2160). RTX 5090, driver 621.47.
+
+- *Where the memory was.* Without path tracing the game held 1.3 GB of the card there (the
+  render target with its four samples 0.4 GB, textures and HD copies the rest) and ran at
+  some 700 pictures a second with lows near 300 and 215 (the slowest hundredth and
+  thousandth): nothing in it was changed, and its pictures are the same to the bit. With
+  path tracing and no upscaler it held 4.5 GB: the tracer kept 29 pictures of 16-bit
+  floats as large as the render target whatever was used of them, and kept them when path
+  tracing was turned off, until the game ended.
+- *The rows nothing shows.* The console's picture is 528 lines and the game draws on 456 of
+  them (`SB4_PT_LOG` now says the camera's viewport against the render target: 640 by 456,
+  1920 by 1080 of 1920 by 1251). The tracer traced, denoised and kept all 528: a seventh of
+  every pass and every picture for rows no one sees. Its pictures now have the rows the
+  scene's camera draws on (`rows_of`), its passes go over those, and new pictures are
+  emptied once, so that a row no pass writes says "no surface" to whatever looks there. (A
+  scene whose cameras take turns on other rows has the pictures made whole from then on: made
+  again for each, they were made every frame.)
+- *Only what the way it is denoised uses* (`Targets`, `History`, `Tracer::guides`): the game's
+  own denoiser's twelve pictures are made when it first runs (with DLSS Ray Reconstruction it
+  runs only for pictures between two traced), the two for those pictures when one is first
+  wanted, Ray Reconstruction's three guides when they are first written; a frame with nothing
+  traced makes the guides alone, not the whole set to empty three of it. The light from
+  around and the specular light, traced for one pixel in four, have pictures a quarter the
+  size. The scene's buffers are made half as large again as what they hold, not two to four
+  times.
+- *Let go of when not in use* (`Tracer::release`): when path tracing is turned off (after the
+  frames that still use them), and before the render target is made again at another size
+  (not beside the new ones for some frames: twice 3 GiB at 5120 by 2160). The pipelines stay.
+- *Pictures between two traced, with no upscaler.* Every picture shown was traced: at this
+  size a picture took the card 11 ms, and the game's sixty frames were all that fitted. As
+  with an upscaler, a picture between two traced is now drawn lit by the light of the last
+  one traced, each surface taking it from where it was then (`lit_again`; the draws' words
+  of the picture before are given to the raster pass for that alone, with no motion vectors
+  written). One picture of each of the game's frames is traced; how many more are shown is
+  what fits in 85% of a game frame by what a traced one and one lit again have cost lately
+  (`shown_of_traced`: one more when it fits with a tenth to spare by the costliest of the last
+  seconds, fewer as soon as they no longer fit, and then no more for a while, longer each
+  time). Looked at in the airship level's opening, the camera sweeping: a picture lit again
+  is 2.4 of 255 from the same picture traced at most, on average over it, in what metals
+  reflect, which is from where the camera was (`SB4_PT_BETWEEN_DUMPS=2` dumps such pictures).
+
+| the route's level, 2160 lines | pictures a second | lows (1%, 0.1%) | card a picture | card's memory | the game's own on it |
+|---|---|---|---|---|---|
+| no path tracing, before and after | 718, 717 | 295 211, 299 230 | 0.87 ms | 1,305 MB | 1,094 MB |
+| path traced, before | 60 | 56, 50 | 11.3 ms | 4,492 MB | 3,794 MB |
+| path traced, after (materials on) | 86 | 57, 56 | 10.5 ms traced, 1.1 lit again | 3,614 MB | 3,015 MB |
+| path traced, DLAA and Ray Reconstruction, before | 165 | 129, 94 | 1.6 ms | 1,586 MB | 690 MB |
+| the same, after (materials on) | 165 | 134, 95 | 1.6 ms | 1,621 MB | 678 MB |
+
+  In the story's opening, path traced: 77 to 105 pictures a second. The process's own
+  memory with path tracing, 5.5 to 4.6 GB committed (the card's is counted in it). At
+  1920x1080 the pictures of the three levels looked at again (Yoshi Star, lava, the airship)
+  are as before (the game's denoiser: 0.00 to 0.03 of 255; with Ray Reconstruction two runs of
+  one build differ by 0.4, in grain), the card's
+  time is 4.5% less (Yoshi Star Galaxy 2.29 to 2.19 ms a frame: direct 0.78 to 0.70, denoise
+  0.40 to 0.37), and the tracer's share of the card's memory 828 to 664 MB (361 to 223 MB
+  with Ray Reconstruction). The validation layer says nothing, traced and lit again.
+- *Left*: what the mapping of the code turned up and was not done, by what it would give:
+  the arrivals of compiled pipelines and of HD copies each drop the kept scene of the game
+  frame being drawn (taking them at a game frame's start would not); one very large copy
+  (a pack's 4096 by 4096 picture, uncompressed) goes into the card in one frame; garbage and
+  emptied memory blocks are freed all at once; the largest buffers are made on the drawing
+  thread. None showed in these runs' lows (the slowest pictures here are those in which a
+  game frame arrives). And at 5120 by 2160 a traced picture is a third more than here: one
+  traced and one lit again fit only in lighter scenes there.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -1878,7 +2004,8 @@ dark maze), `BigWaterFallGalaxy` and `KoopaJrLv2Galaxy` (Bowser Jr.'s airship), 
 Starship hub; Vulkan only, as the rest.
 With DLSS as the upscaler, NVIDIA's DLSS Ray Reconstruction denoises the light where it can run
 (a switch under Lighting, on by default); otherwise, and on AMD and Intel cards, the game's own
-denoiser does.
+denoiser does. Since 17 December surfaces are lit as what they are made of (Lighting: Materials,
+on by default), where the HD texture pack has its material maps: see "Materials" below.
 
 **Joined with HDR, the kept scenes and frame generation (15 Dec):** the uber shader's layout keeps
 HDR's interface coverage at binding 17 and has the light traced at 18-20; no scene is kept while
@@ -2054,9 +2181,96 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
     the game's lights do not show all of it).
   - Surfaces with a specular channel also send a glossy reflection ray, its light times the
     channel's material colour (and Fresnel's); their highlights are the console's own, from
-    those channels.
+    those channels. (Where nothing is told of what the surface is made of: see "Materials".)
+  - *Surfaces that give light of their own* (`cs_material`, 17 December; the user's picture
+    of a lava level with the shadows of its platforms lying on the lava): lava and embers are
+    not shaded and light what is around them. A draw is one when three things say so
+    together: the game does not light it, its textures move over it (the renderer sees its
+    texture matrices change from one picture to the next: it flows), and the colour it shows
+    on the whole, with the game's glows that lie on it added, is one only what glows has (red
+    to orange with next to no blue). The colour is taken at 64 places spread over its
+    triangles, a thread a place (`gathered`, then `cs_material_end` makes `emits` of the sums:
+    a thread a draw looking at its places one after another took as long as the slowest
+    draw's 64 in a row, half a millisecond of the card every picture). By colour alone a
+    platform painted yellow, a red plant and a tower of orange wood gave light in other
+    levels; told pixel by pixel, lava's bright parts were unshaded and the red between them
+    shaded, in patches. Such a draw gets no shadow ray and is lit as in the open; a path that
+    meets it takes its colour there as light (an orange patch lights what is over it orange,
+    the crust beside it hardly) and ends, as nothing of the light from around comes through
+    it; the game's glows that lie on it are marked and left out of `glow_light`, or their
+    light would be counted twice. Checked in `KachikochiLavaGalaxy`: the lava sea (3,185
+    triangles) and its pillars are told (all of their light their own), nothing in the five
+    other levels is, and those are as before to 0.02 of 255.
   - Light is added in the console's way, to the display's values, not in linear light (that
     made the lit surfaces a third darker than the game's).
+- **Materials** (17 December; "fully PBR textures", the user's words): where the HD texture
+  pack says what a texture's surface is made of, the tracer lights it so. The pack's builder
+  makes, for each of the game's textures, an entry in `materials.txt` (roughness, how much of
+  a metal, and what the texture is for: a surface's colour, a reflection's or a highlight's
+  picture, or numbers the stages read) and, for surfaces with a grain, two maps at twice the
+  original's size: a normal map (`<key>.n.dds`, BC5) and a material map (`<key>.m.dds`, BC7:
+  roughness, metal, how much light its hollows keep, and in alpha which texels give light of
+  their own). See "HD texture pack". They are for the tracer alone and are read whether or not
+  the pack's colour copies are shown.
+  - *In the game*: every texture upload carries its key in the pack (`TextureUpload::content`);
+    `find_scene` decides for each solid draw which of its stages' textures its colour is from
+    (`materials::told`: a texture read by the vertices' own coordinates, not bent by another
+    texture; a reflection's or a highlight's picture among the stages makes the surface glossy,
+    a metal's reflection a metal; two surface textures mixed give numbers and no maps), asks a
+    loader thread for that texture's maps the first time it is seen (no more read ahead than
+    48 MiB the renderer has not taken; put in place within the HD copies' share of a frame and
+    of the card's memory; let go of when unused for 1,800 scenes or when the setting is turned
+    off) and gives the draw's record three words: the maps' slots, their sampler (linear, the
+    texture's own wrapping), the coordinate and unit, and the numbers.
+  - *Relief* (`material_at`): the normal map is read in a frame made from the triangle itself,
+    the two ways its corners' places change with their texture coordinates, made square to the
+    game's normal (the game's vertices carry no tangents), the other way out seen from behind
+    and leaning the other way on every other tile where the texture repeats mirrored. A relief
+    turned from the ray is bent back to face it.
+  - *The lights' part*: found by the game's normal, as before, and denoised as before; what
+    the relief makes of it is multiplied in after the denoiser, from two pictures `cs_direct`
+    writes for every pixel with no noise (`out_shade`, `out_highlight`), so a surface's relief
+    is as sharp as its texture whatever is smoothed of the light. For each light, the relief
+    is lit as much more or less than the game's normal as light falling on the one and on the
+    other is (with a tenth of the light added to both, so it fades where the game's normal
+    turns from the light; at half strength on what the game does not light, whose light is
+    baked by other lights). The lights that cast shadows and those that do not are kept apart,
+    so that the relief in a shadow is the fill lights'. The part of the light from around that
+    was taken from the lights' part (`LEAST_AROUND`) shows the lights' relief too: without it
+    a wall in a room showed a quarter of its relief. The hollows multiply the light from
+    around, on what the game lights (the others' baked light has theirs).
+  - *Highlights*: of each light that casts shadows, by the GGX distribution with Smith's
+    shadowing and Schlick's Fresnel term, from the relief's normal (a light's colour here is
+    what a white matt surface gives back, so the light that falls is pi times it); as much of
+    them as those lights reach the surface, which is told from the lights' part as denoised.
+    A metal reflects by its texture's own colour, anything else a twenty-fifth, uncoloured.
+    The console's own highlights (a specular channel) are left out of these draws (bit 23 of
+    the raster draw's flags), and where the game gives a surface highlights it is taken for no
+    rougher than 0.4.
+  - *Reflections*: one ray a pixel of `cs_bounce`, reflected by one of the microfacets seen
+    from the camera (Heitz 2018), times what such a surface reflects of all the light around
+    it (Karis' fit), for surfaces smoother than a roughness of 0.62 (fading in from there to
+    0.45); a rougher one reflects in all directions, as its diffuse light does already, and
+    sends none. A smooth metal has no diffuse light, a rough one keeps the game's. Reflections
+    of less than a hundredth of the light are not traced. (The game gives much of a level a
+    faint highlight, grass too: with rays for all of it, two fifths of a picture were traced
+    for a hundredth of the light, a fifth of the pass. Left out by the surface, not by chance
+    from pixel to pixel: the card works a tile's pixels together, and thinning them by chance
+    saved nothing.)
+  - *Texels that give light of their own* (a lamp's glass, the cracks of a crust: the material
+    map's alpha, for textures whose name says so and whose texels are hot or bright): not
+    shaded, and a path that meets one takes its colour as light, on draws the game lights too.
+  - *Ray Reconstruction* is given the relief's normal and the roughness, the albedo times what
+    the diffuse light keeps, and what the surface reflects of the light around as its specular
+    albedo. The denoiser's own guide stays the game's normal: it tells surfaces apart by it.
+  - *Seen through*: only whether such a surface reflects is told (`reflection`): grass, leaves
+    and smoke, rough by the pack, no longer mirror what is behind the camera; water and ice
+    that show a copy of the screen always do.
+  - Checked in the six levels with the game's denoiser and with Ray Reconstruction, HD copies
+    on and off, the validation layer silent: stone and rock show their grain and cracks, the
+    airship's statues and deck are metal with sharp highlights and reflections, the lava level
+    is as above; a level with nothing glossy differs from the picture without materials by 2
+    of 255 on average. `SB4_PT_MATERIALS=0` gives the picture without them.
 - **Two kinds of light, traced apart** (since the eighth pass): `cs_direct` finds what each pixel
   shows and how much of the game's lights reaches it, for every pixel of every picture; `cs_bounce`
   traces the light from around, the glows and the reflections for one pixel of each two by two, in
@@ -2094,7 +2308,10 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   own) x part + reflection and glow light (for an unlit draw, own is nothing: all of its colour
   is light). A draw seen through (bit 20 of its flags) takes the part of the nearest surface
   seen through at the pixel where it is that surface (its distance in front of the camera, the
-  w its vertices give, within 3%), and is drawn as in the open where it is one further back.
+  w its vertices give, within 3%); one further back is lit as that one where it is within 120
+  units of it (a blade of grass behind another), or half as the solid surface behind it where
+  it is that near to it (grass on the ground), and as in the open otherwise (17 December:
+  all of them as in the open, grass in a wall's shadow was lit but for its nearest blades).
   The game's own shadows are not drawn. Everything else (the HUD, 2D layouts, other blended
   draws, the glows themselves, framebuffer copies, screen effects) is drawn as before, over or
   with it. The upscalers (DLSS, FSR 3, XeSS) get the picture, depth and motion
@@ -2102,8 +2319,12 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
 - **Pipelines** are compiled on a thread of their own when path tracing is first wanted (the
   path tracer's is large: some 6 s the first time, the driver keeps it after); the game draws
   as ever until they are ready.
-- **Limits checked**: 4096 + 16 sampled images and 512 + 16 samplers per stage, 40 storage
-  buffers, 9 storage images, a storage buffer range of 256 MiB (the geometry arenas are read
+- **The tracer's pictures** (17 December, the eleventh pass): as wide as the render target and
+  of the rows the scene's camera draws on, those the way the light is denoised uses, let go
+  of when path tracing is off; and with no upscaler the pictures between two traced are lit
+  by the last light too, as with one. See the eleventh pass under "Performance".
+- **Limits checked**: 4096 + 16 sampled images and 512 + 16 samplers per stage, 42 storage
+  buffers, 12 storage images, a storage buffer range of 256 MiB (the geometry arenas are read
   whole).
 - **Development aids** (environment): `SB4_PT_DEBUG` (1 normals, 2 facing, 3 draw, 4 the
   lights' part, 5 the part from around, 6 albedo, 7 no reflections, 8 reflections alone with
@@ -2120,6 +2341,16 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   `SB4_PT_LIST=<records>` (the large draws once), `SB4_PT_FLIP=0`, `SB4_PT_LIGHT`, `SB4_PT_SKY`
   (gains), `SB4_PT_DENOISE=0`; to time and compare builds of the tracer, `SB4_TRACE_TIMER`,
   `SB4_PT_SHADER`, `SB4_PT_SHADER_B`, `SB4_PT_CYCLE` and `SB4_PT_PATHS` (see the sixth pass).
+  Since 17 December: `SB4_PT_DEBUG` 10 (how much each surface gives light of its own: green
+  for all of it, blue for none), 11 (the colour it was told by), 12 (which way the relief
+  faces), 13 (roughness red, metal green, hollows blue; 12 and 13 dark where nothing is told),
+  14 (the lights' part and the highlights alone); `SB4_PT_EMITS` (the log says, every 600
+  pictures, each unlit solid draw's share, colour and whether its textures move);
+  `SB4_PT_MATERIALS=0` (nothing told of any material) and `SB4_PT_GIVES=0` (no draw told to
+  give light: to time that pass). `SB4_PT_LOG`'s line also says which shapes were left out
+  (points, lines, depth textures, glow working draws, culled) and how many draws' kept
+  geometry was not placed or lay past the arenas read: in the six levels, one or two depth
+  texture draws a picture and nothing else.
 - **Facing**: on an RTX 5090 the ray tracer takes a triangle's front from the other winding
   than GX's (found with `SB4_PT_DEBUG=2`), so it is turned by default.
 
@@ -2148,15 +2379,31 @@ validation layer says nothing, with the game's denoiser, with Ray Reconstruction
 
 **Approximate or missing**
 
-- Only the nearest surface seen through at a pixel takes the traced light; those further back
-  in the same pixel are drawn as in the open. Surfaces seen through get no bounces (the light
+- Only the nearest surface seen through at a pixel has its light traced; those further back
+  in the same pixel take its light, or the solid surface's behind them, where they are near
+  either, and are drawn as in the open otherwise. Surfaces seen through get no bounces (the light
   from around as in the open), and are lit from the side the light is. They cast shadows on
   what the camera sees, not on what is seen in a bounce, and hide none of the light from
   around.
-- Glows light only what the camera sees (not the surfaces bounces meet), and glowing surfaces
-  (lava) others through each pixel's first bounce only (no shadow rays toward them: their light
-  is gathered by chance and smoothed by the denoiser). A lit surface's own glow (an emissive
-  colour in a lit material) does not light others.
+- Glows light only what the camera sees (not the surfaces bounces meet), and surfaces that
+  give light of their own (lava) others through the paths that meet them (no shadow rays
+  toward them: their light is gathered by chance and smoothed by the denoiser). A lit
+  surface's own glow lights others only where the pack's material map marks its texels.
+- With no upscaler too, a picture between two traced is lit by the last one's light, each
+  surface by what it had where it was: what moved in the light since (a shadow's edge, what a
+  metal reflects, a highlight) is a picture late there, some eight milliseconds.
+- A surface is told to give light of its own only where its textures move: one that glows and
+  stands still (a lamp drawn unlit) does so by its texels alone, where the pack marks them.
+- Materials are told by the textures' names and pictures (see "HD texture pack"): a texture
+  with no telling name is a plain surface of middling roughness, and the relief is that of
+  the picture's own light and dark, not of a modelled surface. The game's vertices have no
+  tangents: a normal map's frame is each triangle's own, so the relief's light can change a
+  little across the edge of two triangles the texture is laid on differently. The relief of
+  the lights that cast no shadows is added without their colour (a hue's worth of error where
+  a fill light is strongly coloured). Highlights are of the lights that cast shadows only, and
+  where such a light gives less than a thirtieth of a surface's light in the open (it grazes
+  the surface as the game has it) there are none. Reflections are of what the scene holds:
+  the sky's picture and the game's ambient light stand in for what a ray leaves the scene to.
 - What shows a framebuffer copy (the game's screen effects, a picture of the screen) is drawn
   as it is, not traced.
 - The levels' baked light is relit by the lights of the scene's largest lit draw: a level whose
@@ -2385,6 +2632,44 @@ and 25 because they were small; all of them have copies now.
   program and textures made while the game runs. In a run through the file select and the
   Starship, six of the seven textures bound that the scanner did not list were Mii parts, found
   in the file at the offsets the reader gives them.
+- **Material maps** (17 December, `tools/hd-pack/src/maps.rs`; for the path tracer, see
+  "Materials" under "Path tracing"): after the colour copies, the builder says of every
+  texture what its surface is made of, in `materials.txt` (a line a texture: its key, flags,
+  roughness and metal as bytes, and a mark), and writes for surfaces with a grain a normal
+  map `<key>.n.dds` (BC5, x and y of the relief's normal) and a material map `<key>.m.dds`
+  (BC7: roughness, metal, how much light the hollows keep, and in alpha 255 less how much of
+  the texel is light of its own), both at twice the original's size with every mip level
+  (roughness raised in the smaller ones by what their normals average away, Toksvig's way).
+  No network and no download: 3,553 textures in 12 s, a pack of 1.2 GB grows to 1.5 GB
+  (1,214 normal maps, 1,592 material maps; 1,961 textures are plain surfaces by their numbers
+  alone, 244 a reflection's or a highlight's picture, 25 give light of their own).
+  - *What a texture is* is told by its name's words (`told`; never by the file it is in): a
+    reflection's picture (`Env`, `Kankyo`, `Ref`) or a highlight's makes the surface drawn
+    with it glossy; what the stages read as numbers (indirect, mask, noise, ramp, shadow) is
+    nothing of a surface; then the material the name says, each with a usual roughness (rust,
+    metal, ice and glass, rock and stone and wood, grass and leaves, cloth, snow, the parts of
+    a body, signs and pictures), then water (smooth), smoke and cloud (rough), the sky (plain),
+    and otherwise a surface of middling roughness. Rock that lies in water is rock: the
+    materials come first.
+  - *Relief* is made from the picture's own light and dark, with what is slow across it taken
+    out (a shade painted across a texture is not a slope) and long lines kept down (a drawn
+    seam is not a ridge), as strong as the class says against the picture's usual slope, and
+    never steeper than 50 degrees. Only for textures that repeat over a surface: a sheet painted
+    for one model (a face, a sign: clamped) has none. Half as much for what is cut out or seen
+    through.
+  - *Light of its own* is marked only where the name says so (lava, magma, fire, lamp, glow,
+    light, window) and the texel is hot (red to yellow with next to no blue) or bright.
+  - *By hand*: `pbr.txt` (empty as shipped) takes a word a key: `plain`, `flat`, `metal`,
+    `glows`, `dull`, with the same tests as `reviewed.txt`.
+  - *Kept up to date*: each entry's mark is its colour copy's with that of what was decided
+    of it, so a new copy, a changed rule or a word in the hand list makes that texture again
+    and no other (a second run keeps all 3,553, in under a second); a recipe number
+    (`maps::RECIPE`) makes all of them again. `sb4 build` and `sb4 hd-pack` run it after the
+    colour build, under the same lock; `sb4-hd-pack maps <extracted> --pack <dir>` alone, and
+    with `--sheets <dir>` writes pictures of colour, normals, material and light side by side.
+  - The game reads the list at its start where the pack has one, whether or not the HD copies
+    are shown, and the maps as surfaces are seen (see "Materials"). A pack built before this
+    has none: the tracer then lights every surface as before.
 - **Tools for looking**: `sb4-hd-pack stock` lists every texture and what the pack holds for
   it; `try` makes some textures' copies several ways side by side; `audit --sheets` lays every
   copy beside its original; `find` says which game file holds given bytes.

@@ -1343,7 +1343,12 @@ impl App {
         let began = Instant::now();
         let refresh = f64::from(self.menu.refresh_rate.unwrap_or(60).clamp(60, 1000));
         let every = self.renderer.traces_every();
-        self.pace.between_traced = if self.renderer.traces_some() {
+        // (With no upscaler while the scene is path traced: as many of a game frame's pictures as
+        // the card has time for, no more often than the screen shows them.)
+        let fitting = self.renderer.shown_of_traced((KEEPS_UP * self.pace.period * 1000.0) as f32, (self.pace.period * refresh).ceil().clamp(1.0, 32.0) as u32, self.pace.behind);
+        self.pace.between_traced = if let Some(shown) = fitting {
+            Some(Duration::from_secs_f64((self.pace.period / f64::from(shown.max(1))).max(1.0 / refresh)))
+        } else if self.renderer.traces_some() {
             Some(Duration::from_secs_f64(1.0 / refresh))
         } else if every {
             Some(Duration::from_secs_f64(self.pace.period / 2.0))
