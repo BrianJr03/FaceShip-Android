@@ -506,11 +506,6 @@ pub(crate) fn version_name(region: Region) -> String {
     format!("Super Mario Galaxy 2, {} ({})", region.name(), region.game_id())
 }
 
-/// What `path` is, as a copy of this game: an error that says why when it is not one.
-pub(crate) fn identify(path: &Path) -> Result<Game, String> {
-    inspect(path).map(|found| found.game)
-}
-
 /// What `path` is, as a copy of this game, and of which version: an error that says why when it is not one.
 pub(crate) fn inspect(path: &Path) -> Result<Found, String> {
     if path.is_dir() {
@@ -2002,13 +1997,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sb4-setup-test-{}", std::process::id()));
         let sys = dir.join("game").join("sys");
         std::fs::create_dir_all(&sys).unwrap();
-        assert!(identify(&dir.join("game")).unwrap_err().contains("no sys/main.dol"));
+        assert!(inspect(&dir.join("game")).unwrap_err().contains("no sys/main.dol"));
         std::fs::write(sys.join("main.dol"), b"").unwrap();
         std::fs::write(sys.join("boot.bin"), b"RMGE01").unwrap();
-        assert!(identify(&dir.join("game")).unwrap_err().contains("SB4E01"));
+        assert!(inspect(&dir.join("game")).unwrap_err().contains("SB4E01"));
         std::fs::write(sys.join("boot.bin"), b"SB4E01").unwrap();
-        assert_eq!(identify(&dir.join("game")), Ok(Game::Folder(dir.join("game"))));
-        assert!(identify(&dir.join("missing.iso")).unwrap_err().contains("not found"));
+        assert_eq!(inspect(&dir.join("game")).map(|found| found.game), Ok(Game::Folder(dir.join("game"))));
+        assert!(inspect(&dir.join("missing.iso")).unwrap_err().contains("not found"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
