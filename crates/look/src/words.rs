@@ -126,6 +126,18 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Text", "Texte", "Texto"),
     ("Text speed", "Vitesse du texte", "Velocidad del texto"),
     ("How fast the words appear when someone talks.", "La vitesse d'affichage des mots quand quelqu'un parle.", "Lo rápido que aparecen las palabras cuando alguien habla."),
+    ("Discord", "Discord", "Discord"),
+    ("Discord status", "Statut Discord", "Estado de Discord"),
+    (
+        "Your Discord shows the level you are in, your stars and your lives, while the game runs.",
+        "Votre Discord affiche le niveau où vous êtes, vos étoiles et vos vies, pendant que le jeu tourne.",
+        "Tu Discord muestra el nivel en el que estás, tus estrellas y tus vidas mientras el juego está en marcha.",
+    ),
+    (
+        "This build has no Discord application yet, so nothing is shown on Discord.",
+        "Cette version n'a pas encore d'application Discord : rien n'est affiché sur Discord.",
+        "Esta versión aún no tiene aplicación de Discord, así que no se muestra nada en Discord.",
+    ),
     ("Fast-forward", "Avance rapide", "Avance rápido"),
     ("Speed", "Vitesse", "Velocidad"),
     (

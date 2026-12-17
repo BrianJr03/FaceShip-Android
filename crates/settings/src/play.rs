@@ -139,11 +139,13 @@ pub struct PlaySettings {
     pub fast_forward_speed: u32,
     /// How fast the game's text appears.
     pub text_speed: TextSpeed,
+    /// Whether the player's Discord shows what they are playing (while the game runs).
+    pub discord_status: bool,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
-        PlaySettings { in_background: InBackground::default(), language: Language::default(), fast_forward_speed: 4, text_speed: TextSpeed::default() }
+        PlaySettings { in_background: InBackground::default(), language: Language::default(), fast_forward_speed: 4, text_speed: TextSpeed::default(), discord_status: true }
     }
 }
 
@@ -244,6 +246,14 @@ mod tests {
             assert_eq!(speed.steps(), steps);
             assert!(read.to_toml().unwrap().contains(&format!("text_speed = \"{name}\"")));
         }
+    }
+
+    #[test]
+    fn the_discord_status_is_on_unless_it_is_turned_off() {
+        assert!(Settings::from_toml("version = 2\n").unwrap().play.discord_status);
+        let off = Settings::from_toml("[play]\ndiscord_status = false\n").unwrap();
+        assert!(!off.play.discord_status);
+        assert!(off.to_toml().unwrap().contains("discord_status = false"));
     }
 
     #[test]
