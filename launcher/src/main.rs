@@ -74,7 +74,7 @@ Options for scripted screenshots:
 ";
 
 /// The game's own icon: the one its save file shows (Mario and a Luma, 48 pixels).
-const GAME_ICON: &str = "ObjectData/SaveIconBanner.arc:SaveIcon00.bti";
+const GAME_ICON: &str = "SaveIcon00.bti";
 
 /// Lets a release build (which has no console) print to the terminal it was started from. False
 /// when it was not started from one: nobody sees what is printed then.
@@ -206,7 +206,10 @@ fn run() -> Result<(), String> {
                 sb4_launcher::formats::hd::use_pack(pack.as_deref());
                 let picture = match flag {
                     "--write-icon" => assets::ship_picture(&game).ok_or("the game's picture of the ship was not found in that folder"),
-                    _ => assets::load_image(&game, GAME_ICON).ok_or("the game's save-file icon was not found in that folder"),
+                    _ => sb4_launcher::saves::SAVE_ICON_ARCHIVES
+                        .iter()
+                        .find_map(|archive| assets::load_image(&game, &format!("{archive}:{GAME_ICON}")))
+                        .ok_or("the game's save-file icon was not found in that folder"),
                 };
                 let picture = picture?;
                 if picture.width != picture.height {

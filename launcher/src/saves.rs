@@ -44,6 +44,9 @@ const GAME_ID: &str = "53423445";
 const OTHER_REGIONS: [(&str, Region); 3] = [("53423450", Region::Europe), ("5342344A", Region::Japan), ("5342344B", Region::Korea)];
 pub const SAVE_FILE: &str = "GameData.bin";
 const BANNER_FILE: &str = "banner.bin";
+/// Where the game keeps the pictures of its save's banner and icon: in `ObjectData`, and in Asia's
+/// version in `LayoutData`.
+pub const SAVE_ICON_ARCHIVES: [&str; 2] = ["ObjectData/SaveIconBanner.arc", "LayoutData/SaveIconBanner.arc"];
 /// The picture file the game keeps beside its save, which it will not use a save without.
 const BANNER_SIZE: usize = 0x72A0;
 /// The save's length, which its header repeats.
@@ -768,7 +771,7 @@ pub fn compose_banner(game: &GameDir) -> Option<Vec<u8>> {
     let language = crate::assets::languages(game).into_iter().next()?;
     let messages = crate::assets::open_archive(game, &format!("LocalizeData/{language}/MessageData/SystemMessage.arc"))?;
     let messages = crate::formats::msbt::decode(messages.bytes(messages.find_suffix("Banner.msbt")?))?;
-    let pictures = crate::assets::open_archive(game, "ObjectData/SaveIconBanner.arc")?;
+    let pictures = SAVE_ICON_ARCHIVES.iter().find_map(|archive| crate::assets::open_archive(game, archive))?;
     let banner = pictures.bytes(pictures.find_suffix("SaveBanner.bti")?).get(0x20..0x20 + 0x6000)?;
     let icon = pictures.bytes(pictures.find_suffix("SaveIcon00.bti")?).get(0x20..0x20 + 0x1200)?;
     let mut out = b"WIBN".to_vec();
@@ -2911,8 +2914,12 @@ mod tests {
         assert_eq!(&found[0x60..0x60 + 4], &[0, b'G', 0, b'o']);
         assert!(found[0xA0..0xA0 + 0x6000].iter().all(|b| *b == 1));
         assert!(found[0x60A0..].iter().all(|b| *b == 2));
+        // Asia's version keeps them in another folder.
+        fs::create_dir_all(game.0.join("files/LayoutData")).unwrap();
+        fs::rename(game.0.join("files/ObjectData/SaveIconBanner.arc"), game.0.join("files/LayoutData/SaveIconBanner.arc")).unwrap();
+        assert_eq!(compose_banner(&GameDir::locate(&game.0).unwrap()), Some(found));
         // Without the pictures there is nothing to make it from.
-        fs::remove_file(game.0.join("files/ObjectData/SaveIconBanner.arc")).unwrap();
+        fs::remove_file(game.0.join("files/LayoutData/SaveIconBanner.arc")).unwrap();
         assert_eq!(compose_banner(&GameDir::locate(&game.0).unwrap()), None);
     }
 }

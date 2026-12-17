@@ -62,6 +62,8 @@ struct State {
     places: Vec<(u64, [f32; 3])>,
     /// `--trace-mario`: the shown frames in which Mario's position is printed.
     trace: Option<std::ops::RangeInclusive<u64>>,
+    /// `--peek`: the frames, when shown, at which the memory the hooks use is printed (each once).
+    peeks: Vec<u64>,
     /// The number of the last frame shown, as the frame sink counts it.
     shown: Option<Arc<AtomicU64>>,
     step: Step,
@@ -76,7 +78,7 @@ struct State {
 /// Set once any option asks for something, so that without them the hook only runs the game's own frame.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-static STATE: Mutex<State> = Mutex::new(State { request: None, places: Vec::new(), trace: None, shown: None, step: Step::WaitForShip, frames: 0, on_ship: 0, since_request: 0 });
+static STATE: Mutex<State> = Mutex::new(State { request: None, places: Vec::new(), trace: None, peeks: Vec::new(), shown: None, step: Step::WaitForShip, frames: 0, on_ship: 0, since_request: 0 });
 
 /// Where Mario's holder keeps his actor, and the actor the part that moves him.
 const HOLDER_MARIO: u32 = 0x14;
@@ -135,6 +137,31 @@ pub fn trace_mario(frames: std::ops::RangeInclusive<u64>) {
     STATE.lock().unwrap().trace = Some(frames);
 }
 
+/// The data the hooks read and write in the game's memory, by the American version's address and where it is in this one.
+/// (`at` fails to compile for an address this version has no counterpart of.)
+const PEEKED: [(&str, u32, u32); 14] = [
+    ("the game system (an object pointer)", 0x807d_0da4, at(0x807d_0da4)),
+    ("the video library's remote-idle mark", 0x807d_6824, at(0x807d_6824)),
+    ("KPAD, channel 0's block", 0x8075_0a00, at(0x8075_0a00)),
+    ("KPAD, channel 0's connect callback", 0x8075_103c, at(0x8075_103c)),
+    ("KPAD, channel 0's repeat state", 0x8075_0a00 + 0x5EC, at(0x8075_0a00) + 0x5EC),
+    ("WPAD, the table of the channels' blocks", 0x8079_1c10, at(0x8079_1c10)),
+    ("WPAD, channel 0's block", 0x8079_2c40, at(0x8079_2c40)),
+    ("WPAD, channel 0's extension callback", 0x8079_2c40 + 0x8E4, at(0x8079_2c40) + 0x8E4),
+    ("WPAD, the rumble setting", 0x807d_6b20, at(0x807d_6b20)),
+    ("WPAD, the speaker volume (a byte, last of the word)", 0x807d_6b1c, at(0x807d_6b1c)),
+    ("the game's speaker records", 0x8072_b728, at(0x8072_b728)),
+    ("the boot scene's wait-for-system nerve", 0x807d_5350, at(0x807d_5350)),
+    ("the scenario select's wait nerve", 0x807d_57b4, at(0x807d_57b4)),
+    ("the layout pane vtable (null pane)", 0x8070_c3a0, at(0x8070_c3a0)),
+];
+
+/// `--peek`: print what the memory the hooks use holds, as it is when the frame is shown.
+pub fn peek(frame: u64) {
+    ACTIVE.store(true, Ordering::Relaxed);
+    STATE.lock().unwrap().peeks.push(frame);
+}
+
 /// The counter of shown frames that `--place` and `--trace-mario` follow.
 pub fn follow(shown: Arc<AtomicU64>) {
     STATE.lock().unwrap().shown = Some(shown);
@@ -166,6 +193,13 @@ pub fn hle_frame_loop(c: &mut Cpu) {
     let shown = state.shown.as_ref().map_or(0, |shown| shown.load(Ordering::Relaxed));
     if state.step == Step::Done || state.request.is_none() {
         place_and_trace(c, state, shown);
+    }
+    if let Some(&frame) = state.peeks.iter().find(|&&frame| shown >= frame) {
+        state.peeks.retain(|&f| f != frame);
+        for (what, american, here) in PEEKED {
+            let words: Vec<String> = (0..8).map(|k| if sb4_runtime::Mem::is_ram(here + 4 * k, 4) { format!("{:08x}", c.mem.r32(here + 4 * k)) } else { "--------".into() }).collect();
+            eprintln!("[peek] frame {shown}: {american:08x} is at {here:08x} here ({what}): {}", words.join(" "));
+        }
     }
     (c.r[1], c.r[3], c.r[4]) = saved;
 }

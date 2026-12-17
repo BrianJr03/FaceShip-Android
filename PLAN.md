@@ -3227,7 +3227,10 @@ that is not on the disc, or a scenario beyond the galaxy's own, is refused befor
 the world maps, `WorldMap01Galaxy` to `WorldMap08Galaxy`, are gone to as the game goes to them, without a select;
 it is `game/app/src/warp.rs`), `--place <x>,<y>,<z>@f<frame>` (puts Mario at that place in the
 level, in the game's own coordinates, when that frame is shown; give several), `--trace-mario <frame>[-<last>]`
-(prints where Mario is in those frames, for finding such coordinates), `--trace-gx <frame>[-<last>]`
+(prints where Mario is in those frames, for finding such coordinates), `--peek f<frame>` (prints what
+the memory the hooks use holds in that frame: each data address the hooks read or write, by the American
+version's address, where it is in this version, and eight words there; for checking another version's map
+of addresses), `--trace-gx <frame>[-<last>]`
 (prints every draw, its textures and render state, and every framebuffer copy, with its filter and gamma, in those frames;
 for draws of up to 12 indices also the screen rectangle, the TEV stages and the indirect
 setup). Frame-numbered presses land at the same point every run, as long as the run keeps
@@ -3642,7 +3645,8 @@ been run on a Mac.
 - **Crash reports that are kept** (`crash.rs`). A failure leaves a file,
   `crashes\crash-YYYYMMDD-HHMMSS.txt` beside the settings file (the newest ten are kept): when,
   the program's version (the package's, and the commit it was built from, with `+` if files
-  were changed since: `game/app/build.rs`), the program and its options, what happened, the
+  were changed since: `game/app/build.rs`, and the game it is built from, as `SB4W01 (Asia)`: the
+  guest state's addresses are that version's own), the program and its options, what happened, the
   guest state (the failing thread's registers and guest call stack when it was running the
   game's code, and every guest thread), the settings the game started with, and the last 200
   lines of the log. Things that went wrong earlier in the run without ending it (a save that
