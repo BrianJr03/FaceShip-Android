@@ -1542,7 +1542,7 @@ mod tests {
     #[test]
     fn the_wine_notice_names_the_linux_program_and_where_to_get_it() {
         let notice = wine_notice("9.0");
-        assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Starship"));
+        assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Faceship"));
         assert!(notice.contains(env!("CARGO_PKG_VERSION")));
     }
 
@@ -1573,7 +1573,7 @@ mod tests {
 pub(crate) fn wine_notice(wine: &str) -> String {
     format!(
         "This is Faceship's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: Faceship has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
-         Download Faceship-Setup-{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Starship (the repository keeps its old name), allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+         Download Faceship-Setup-{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
         env!("CARGO_PKG_VERSION")
     )
 }
