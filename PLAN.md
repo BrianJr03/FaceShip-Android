@@ -4624,8 +4624,14 @@ three languages; switched in the menu it takes effect at once), and the launcher
 - **Run against the stand-in** (the hub route, the 100 % save and the early one, English, French, Spanish): title and file select, the hub, a level
   with its mission, a world map ("Starship Mario: World 2"), the clearing and the close as the game ends; with no pipe at all and with a
   stand-in that hangs the game runs as before (exclusive, 60 s, same route: 3520 frames finished with the status off, 3577 with a hanging
-  Discord). Not done: a real Discord (never connected to one), Linux and macOS (the code builds for both, with `cargo check --target`, but was run on
-  neither), the level-and-back walk (only forward by `--stage`), the F2 menu's switch seen at work.
+  Discord). Walks run since, with a trace of what the game reported every half second: hub, level, the Power Star, back in the hub (the star count
+  rose with the star, before the hub's scene, and the stand-in had "2 stars" while the level was still shown); hub, level, five deaths, game over,
+  hub (lives 4, 3, 2, 1, 0, and 4 again in the hub); hub, world map; a French run; the 100 % save started from a bare storage folder holding only
+  `GameData.bin`. While the scenario select is open the game holds -1 as the scenario: the galaxy alone is said. Not done: a real Discord (never
+  connected to one), Linux and macOS (the code builds for both, with `cargo check --target`, but was run on neither), a Green Star seen in a running
+  game (asked for scenario 5 of Cosmic Cove, the game started 2; the names are checked against the disc's data only), the pause menu's exit and the
+  world map's way back to the hub (`--press +`, `--hold +:6` and `--press B` did nothing in four tries), coins giving a life, the F2 menu's switch
+  seen in a running game (the switch off at the start and the off-and-on in the library are tested).
 - **Tests**: `cargo test -p sb4-presence` runs against a stand-in Discord (`crates/presence/src/standin.rs`: a pipe server on Windows, a socket
   elsewhere) that checks the frames: handshake, activity, newest-wins, no repeat, ping, restart, late start, no Discord, a hanging one, the
   clearing as it ends. `cargo run -p sb4-presence --example standin -- <name> [hang] [log]` is the same as a program, for running the game
