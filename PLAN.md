@@ -159,6 +159,19 @@ by 103 and five zones' small changes); their programs are the same code compiled
   put America's in `extracted-SB4E01/`, wrote that folder into the settings (of a folder given in place of the user's `%APPDATA%`), and the
   game's program carries America's mark. Not tried: the questions in a terminal (the choice among several copies), the setup window with
   several versions, any Linux or macOS run.
+- **In the launcher** (`launcher/src/updates/change.rs`). The game files of any of the four are taken (`gamefiles.rs`: the disc's or the
+  folder's game ID says which, "Game found: SB4P01, Europe"; Korea's is refused in words), and every place that said the North American
+  game's name, ID or save folder says the version chosen's. The program's version is read from its mark on a thread, once for each
+  state of the file. Where it is not the files', Home's plate says so, the Game Files and Updates screens have Change Version, and Play
+  asks instead of starting. The kept program is put in place at once (never on a Mac, where the app is made again, and never while the
+  game runs: Windows cannot write over its program, and the launcher does not move a running game aside); else, after a question,
+  `cargo build -p sb4` and `sb4 build <folder> --game-only` run as an update's build does (same lock, log and progress; closing asks
+  first; refused while an update, the pack or the game runs, and an update or a pack build wait for it), and the program is read again
+  at the end to see that it is of the version asked for. A failed build leaves the old program, which the screens say is of its
+  own version. Saves are per version in the storage (`<nand>/title/00010000/<title folder>`), with each version's backups apart
+  (`Region::backups_in`: `saves` for North America's, `saves/SB4P01` and so on; the game's backups of the save as it was go to the same
+  place), the language row has the version's languages (one for Japan and Asia, shown and not changeable; a language chosen for
+  another version is not written over), and Import Save offers the other versions' saves in the launcher's own storage.
 
 ## Threads and timing
 
@@ -2905,8 +2918,9 @@ refused file tries that file again. A save marked read-only (a card's or an arch
 come so) could not be replaced by the launcher on Windows (renaming over it is refused, deleting
 it is not); the mark now comes off first, the old save being backed up before. Another program holding the file
 open is said so, a zip and a `SYSCONF` are said to be what they are, and an export called
-`GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344A and 5342344B are
-read as the North American game's file is; whether the game takes such a save is not known.
+`GameData.bin` takes `banner.bin` along. The region folders 53423450, 5342344a, 53423457 and 5342344B are
+read as the North American game's file is. (Runs showed that a save of one version loads in the others; the launcher now says where a save
+is from and that it works here, and offers the other version's save in its own storage. Only Korea's, not supported, is not promised.)
 Tried in the game (16 Dec, file select at 640x360, frames 640 to 1100): the PC's save copied
 from a folder laid out as Dolphin's (`Wii/title/00010000/53423445/data`), from a portable
 Dolphin's (`Dolphin-x64/User/Wii/...`), from the European folder's `GameData.bin`, and from a

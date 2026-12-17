@@ -16,6 +16,7 @@
 //! Everything slow runs on a thread and talks to the window through a channel, as reading the
 //! game's files does.
 
+pub mod change;
 pub mod git;
 pub mod logic;
 mod screen;
@@ -67,6 +68,8 @@ pub struct Updates {
     pub checkout: Result<PathBuf, UpdateError>,
     pub files: Files,
     pub status: Status,
+    /// The game's program being made for another version of the game.
+    pub change: change::Change,
     pub installed: Option<Installed>,
     /// Why it could not be told what is installed.
     pub unread: Option<UpdateError>,
@@ -121,6 +124,7 @@ impl Updates {
             checkout,
             files,
             status,
+            change: Default::default(),
             installed: None,
             unread: None,
             choices,
@@ -180,7 +184,23 @@ impl Updates {
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.status, Status::Checking | Status::Updating { .. } | Status::GoingBack)
+        matches!(self.status, Status::Checking | Status::Updating { .. } | Status::GoingBack) || self.change.running()
+    }
+
+    /// The game's program is being built: by an update, or for another version of the game.
+    pub fn building(&self) -> bool {
+        self.updating() || self.change.running()
+    }
+
+    /// Why the HD texture pack is left alone now, when something builds the game's program.
+    pub fn build_note(&self) -> Option<&'static str> {
+        if self.updating() {
+            Some("An update is being installed: it makes the HD texture pack itself, if it is on.")
+        } else if self.change.running() {
+            Some("The game is being built for another version: make the HD texture pack when that is done.")
+        } else {
+            None
+        }
     }
 
     pub fn updating(&self) -> bool {
@@ -208,6 +228,10 @@ impl Updates {
 
     /// One short line for the plate on Home: what is going on, when something is.
     pub fn home_line(&self, now: f64) -> Option<(bool, String)> {
+        // A change of version is shown where an update is; one at a time, so only one has a line.
+        if let Some(line) = self.change.home_line() {
+            return Some(line);
+        }
         let (problem, text) = match &self.status {
             Status::Updating { progress, .. } => (false, format!("Installing an update: step {} of {}", progress.step.max(1), progress.steps)),
             Status::Done(done) => match self.restart_at {
@@ -412,6 +436,7 @@ impl State {
     /// is a run that must not look at GitHub (a screenshot); `busy_input` is the player being in
     /// the middle of something.
     pub fn tick_updates(&mut self, now: f64, scripted: bool, busy_input: bool) {
+        self.tick_change(now);
         let settings = self.settings.clone();
         let settings_path = self.settings_path.clone();
         // A pack being made or taken away holds the folders an update builds in and swaps.
@@ -491,7 +516,7 @@ impl State {
 
     /// Whether closing now would ask first ([`State::may_quit`]), without asking.
     pub fn would_ask_to_quit(&self) -> bool {
-        (self.updates.updating() || self.extraction.is_some()) && !self.updates.quit_confirmed
+        (self.updates.building() || self.extraction.is_some()) && !self.updates.quit_confirmed
     }
 }
 

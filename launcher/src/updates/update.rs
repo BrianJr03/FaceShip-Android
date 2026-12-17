@@ -33,7 +33,7 @@ impl Files {
 }
 
 /// How long a lock goes without a sign of life before the update holding it counts as gone.
-const LOCK_STALE: Duration = Duration::from_secs(45);
+pub(super) const LOCK_STALE: Duration = Duration::from_secs(45);
 /// How often a running update shows it is alive, however long one of its steps takes.
 const BEAT: Duration = Duration::from_secs(5);
 
@@ -187,14 +187,14 @@ pub fn interrupted(files: &Files) -> Option<Saved> {
 }
 
 /// A text file the build's output is written to, a line at a time.
-struct Log(Option<std::fs::File>);
+pub(super) struct Log(Option<std::fs::File>);
 
 impl Log {
-    fn open(path: &Path) -> Log {
+    pub(super) fn open(path: &Path) -> Log {
         Log(std::fs::File::create(path).ok())
     }
 
-    fn line(&mut self, text: &str) {
+    pub(super) fn line(&mut self, text: &str) {
         if let Some(file) = &mut self.0 {
             let _ = writeln!(file, "{text}");
         }
@@ -473,7 +473,7 @@ fn only_names_the_step(line: &str) -> bool {
 
 /// Runs one program of the build, feeding what it prints to the progress and calling `meanwhile`
 /// about twice a second. Returns its exit code and the last line that said what went wrong.
-fn run_command(
+pub(super) fn run_command(
     command: &BuildCommand,
     job: Option<&Job>,
     log: &mut Log,
@@ -583,7 +583,7 @@ fn run_command(
 }
 
 /// Cuts a line of the build's complaint to something that fits a screen.
-fn short_line(text: &str) -> String {
+pub(super) fn short_line(text: &str) -> String {
     let text = text.trim();
     let text = text.strip_prefix("error: ").unwrap_or(text);
     if text.chars().count() > 150 {

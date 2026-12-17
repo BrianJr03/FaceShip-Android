@@ -20,17 +20,6 @@ pub use sb4_look::settings::{Layout, layout};
 pub const APP_NAME: &str = "Faceship";
 pub const LAUNCHER_NAME: &str = "Faceship Launcher";
 
-/// The region a game id is for, from its fourth letter.
-fn region(game_id: &str) -> &'static str {
-    match game_id.as_bytes().get(3) {
-        Some(b'E') => "North America",
-        Some(b'P') => "Europe",
-        Some(b'J') => "Japan",
-        Some(b'K') => "Korea",
-        _ => "Unknown region",
-    }
-}
-
 impl State {
     /// The menu moves this frame, unless a list, prompt or message has them.
     fn nav(&self, cx: &Cx) -> NavInput {
@@ -300,14 +289,21 @@ impl State {
         let painter = ui.painter();
         let mut lines: Vec<(Color32, String)> = Vec::new();
         if self.checks.ready() {
-            let id = sb4_settings::GAME_ID;
-            lines.push((color::PLATE_TEXT, format!("Installed - {}", region(id))));
+            // The version the files are of: the one that will be played.
+            let region = self.files_version.unwrap_or_default();
+            lines.push((color::PLATE_TEXT, format!("Installed - {}", region.name())));
         } else {
             lines.push((color::ORANGE_DEEP, "Game files needed".to_string()));
         }
         if !self.game_built {
             let exe = crate::state::game_exe_name();
             lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
+        }
+        // The program is of another version than the files: the plate says so, and Play asks.
+        if self.version_mismatch().is_some()
+            && matches!(self.updates.change.status, crate::updates::change::Status::Idle | crate::updates::change::Status::Done { .. })
+        {
+            lines.push((color::ORANGE_DEEP, "Game built for another version: Play changes it".to_string()));
         }
         if self.settings.graphics.hd_textures && self.hd_pack.is_none() {
             lines.push((color::ORANGE_DEEP, "HD textures not built".to_string()));
@@ -366,13 +362,16 @@ impl State {
         const RELOAD: usize = 4;
         const IMPORT: usize = 5;
         const OPTIONS: usize = 6;
-        const BACK: usize = 7;
+        // The game's program for the version of the files, where it is another: before Back.
+        let mismatch = self.version_mismatch();
+        let version = mismatch.map(|_| OPTIONS + 1);
+        let back = OPTIONS + 1 + usize::from(mismatch.is_some());
         // The save's lists open over the window at the right.
         let anchor_width = (l.panel.width() - 80.0 * cx.s).max(200.0 * cx.s);
         self.saves.anchor = Some(Rect::from_min_size(l.panel.min + vec2(40.0 * cx.s, 96.0 * cx.s), vec2(anchor_width, 40.0 * cx.s)));
         self.poll_saves(cx.time);
         let can_reload = self.checks.extracted_dir.is_usable() && !self.look_loading;
-        let items = [
+        let mut items = vec![
             MenuItem::new("Game Folder"),
             MenuItem::new("Disc Image"),
             MenuItem::new("Common Key"),
@@ -380,8 +379,11 @@ impl State {
             MenuItem::new("Reload Look").enabled(can_reload),
             MenuItem::new("Import Save"),
             MenuItem::new("Save Options"),
-            MenuItem::new("Back").back(),
         ];
+        if mismatch.is_some() {
+            items.push(MenuItem::new("Change Version").enabled(!self.updates.busy()));
+        }
+        items.push(MenuItem::new("Back").back());
         if nav.back {
             cx.sfx(Sfx::Back);
             self.go(Screen::Home, cx.time);
@@ -398,7 +400,12 @@ impl State {
             Some(RELOAD) => self.want_reload_look = true,
             Some(IMPORT) => self.open_import_list(cx.time),
             Some(OPTIONS) => self.open_options_list(cx.time),
-            Some(BACK) => self.go(Screen::Home, cx.time),
+            Some(i) if Some(i) == version => {
+                if let Some((files, _)) = mismatch {
+                    self.ask_version_change(files, cx.time);
+                }
+            }
+            Some(i) if i == back => self.go(Screen::Home, cx.time),
             _ => {}
         }
         // The path of the item the bar is on is marked in the window.
@@ -428,6 +435,9 @@ impl State {
                 "An extracted game folder, or a disc image to extract one from (with its key file, for a .wbfs or .iso).",
                 color::DIM,
             );
+            // Where the program is built for another version than the files are: said first, where
+            // the files are chosen.
+            state.game_program_version_rows(ui, cx, rows);
             rows.space(8.0);
             for (target, label, hint) in [
                 (
@@ -638,6 +648,7 @@ impl State {
                 // Path tracing, where a card traces rays (the game checks the one it draws with).
                 ray_tracing: self.ray_tracing,
             },
+            region: self.files_version.unwrap_or_default(),
         };
         let cursor = self.screen.index();
         let back = settings::settings_screen(
@@ -860,8 +871,6 @@ mod tests {
         });
         assert_eq!(page::key_step(left), -1);
         assert_eq!(page::key_step(select), 0);
-        assert_eq!(region("SB4E01"), "North America");
-        assert_eq!(region("SB4P01"), "Europe");
     }
 
     #[test]

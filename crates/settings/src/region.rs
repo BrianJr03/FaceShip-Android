@@ -69,6 +69,17 @@ impl Region {
         }
     }
 
+    /// Where the backups of this version's save are kept, in the `saves` folder beside the settings
+    /// file: North America's directly in it (where they always were), each other version's in a
+    /// folder of its own named by its game ID, so that one version's backups are never offered for
+    /// another's. The launcher and the game both put them here.
+    pub fn backups_in(self, saves: &std::path::Path) -> std::path::PathBuf {
+        match self {
+            Self::NorthAmerica => saves.to_path_buf(),
+            other => saves.join(other.game_id()),
+        }
+    }
+
     /// The languages of the settings that this version has; none where it has one language that is
     /// not among them.
     pub const fn languages(self) -> &'static [Language] {
@@ -118,6 +129,15 @@ mod tests {
         }
         assert_eq!(Region::from_game_id("SB4K01"), None);
         assert_eq!((unknown_version("SB4K01"), unknown_version("SB4E01"), unknown_version("RMGE01")), (Some("Korea"), None, None));
+    }
+
+    #[test]
+    fn each_versions_backups_are_apart_and_north_americas_are_where_they_were() {
+        let saves = std::path::Path::new("saves");
+        assert_eq!(Region::NorthAmerica.backups_in(saves), saves);
+        let folders: Vec<_> = Region::ALL.iter().map(|r| r.backups_in(saves)).collect();
+        assert_eq!(folders.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+        assert_eq!(Region::Asia.backups_in(saves), saves.join("SB4W01"));
     }
 
     #[test]

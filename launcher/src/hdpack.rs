@@ -750,7 +750,7 @@ impl State {
     /// Why nothing about the pack can be started now: an update is being installed, and it
     /// builds the pack itself.
     fn hd_blocked(&self) -> Option<&'static str> {
-        self.updates.updating().then_some("An update is being installed: it makes the HD texture pack itself, if it is on.")
+        self.updates.build_note()
     }
 
     /// Whether a program of the game runs now: asked at most every two seconds.

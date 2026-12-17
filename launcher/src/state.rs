@@ -132,6 +132,8 @@ pub struct State {
     pub screen: Screen,
     pub tab: Tab,
     pub checks: GameChecks,
+    /// The version of the game the chosen files are (the game's program must be built for it).
+    pub files_version: Option<sb4_settings::Region>,
     pub monitors: Vec<Monitor>,
     pub audio_devices: Vec<String>,
     /// Both lists being read again on a thread, and when that was last begun.
@@ -349,6 +351,7 @@ impl State {
         let texture_dump = Settings::texture_dump_dir(&settings_path);
         State {
             checks: GameChecks::run(&settings.game),
+            files_version: crate::gamefiles::chosen_version(&settings.game),
             saved: settings.clone(),
             last_seen: settings.clone(),
             settings,
@@ -600,6 +603,15 @@ impl State {
             );
             return None;
         }
+        // The game's program is of one version and refuses the files of another: it is changed
+        // first, with the player's yes where that means building it.
+        let program = self.game_exe.clone();
+        if let (Some(files), Some(built)) = (self.files_version, self.updates.change.built.region_now(&program))
+            && files != built
+        {
+            self.ask_version_change(files, now);
+            return None;
+        }
         Some(self.game_exe.clone())
     }
 
@@ -716,6 +728,7 @@ impl State {
             _ => None,
         };
         self.checks = checks.with_missing_files(missing);
+        self.files_version = crate::gamefiles::chosen_version(&self.settings.game);
         // The game may be built while the launcher is open; look again where it could appear.
         if !self.game_exe.is_file() {
             if let Some(dir) = std::env::current_exe()

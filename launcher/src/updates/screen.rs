@@ -3,6 +3,7 @@
 //! the questions asked over any screen (closing during an update, the restart that is about to
 //! happen); and the words for them. Drawn with the launcher's own kit like the other screens.
 
+use super::change::Status as ChangeStatus;
 use super::git::{Found, UpdateError};
 use super::logic::duration_words;
 use super::update::Back;
@@ -25,6 +26,8 @@ enum Act {
     Install,
     Restart,
     Undo,
+    /// The game's program for the version of the files chosen.
+    Version,
     CheckAtStart,
     InstallByItself,
     Follow,
@@ -68,6 +71,13 @@ impl State {
         if matches!(u.status, Status::Interrupted(_)) {
             entries.push((Act::Undo, MenuItem::new("Go Back").enabled(can && !u.busy())));
         }
+        // The game's program is of another version than the files: the same button as the update's.
+        // (Not while an update is broken off or waits for its restart: it builds the game too, and the
+        // menu has a line more then already.)
+        let changing = self.version_mismatch().is_some() && !matches!(u.status, Status::Interrupted(_) | Status::Done(_));
+        if changing {
+            entries.push((Act::Version, MenuItem::new("Change Version").enabled(!u.busy())));
+        }
         let settings = &self.settings.updates;
         entries.push((Act::CheckAtStart, MenuItem::new("Check at Start").value(on_off(settings.check_at_start))));
         entries.push((Act::InstallByItself, MenuItem::new("Install by Itself").value(on_off(settings.install_by_itself))));
@@ -77,8 +87,8 @@ impl State {
         let choosable = can && !u.updating();
         entries.push((Act::HdPack, MenuItem::new("HD Texture Pack").value(on_off(wanted.hd)).enabled(choosable)));
         // The pack itself, from a checkout and from a copy the setup program made. (Not while an
-        // update is broken off: the menu has a line more then.)
-        if let Some(value) = self.hd_menu_value().filter(|_| !matches!(u.status, Status::Interrupted(_))) {
+        // update is broken off, or the game's version is to be changed: the menu has a line more then.)
+        if let Some(value) = self.hd_menu_value().filter(|_| !matches!(u.status, Status::Interrupted(_)) && !changing) {
             entries.push((Act::Pack, MenuItem::new("HD Pack").value(value)));
         }
         entries.push((Act::Dlss, MenuItem::new("NVIDIA DLSS").value(on_off(wanted.dlss)).enabled(choosable)));
@@ -103,6 +113,11 @@ impl State {
                 Act::Install => self.updates.want_install = true,
                 Act::Restart => self.updates.want_restart = true,
                 Act::Undo => self.updates.want_undo = true,
+                Act::Version => {
+                    if let Some((files, _)) = self.version_mismatch() {
+                        self.ask_version_change(files, cx.time);
+                    }
+                }
                 Act::CheckAtStart => self.settings.updates.check_at_start = !self.settings.updates.check_at_start,
                 Act::InstallByItself => self.settings.updates.install_by_itself = !self.settings.updates.install_by_itself,
                 Act::Follow => {
@@ -137,6 +152,11 @@ impl State {
         let u = &self.updates;
         if let Err(error) = &u.checkout {
             return if error.is_permanent() { "Can't update this copy".into() } else { "Not available".into() };
+        }
+        match &u.change.status {
+            ChangeStatus::Running { progress, quick: false, .. } => return format!("Building the game: step {} of {}", progress.step.max(1), progress.steps),
+            ChangeStatus::Running { to, .. } => return format!("Changing to {}", super::change::version_phrase(*to)),
+            _ => {}
         }
         match &u.status {
             Status::Idle => "Not checked yet".into(),
@@ -175,6 +195,7 @@ impl State {
         pair(ui, cx, rows, "Version", &version, color::TEXT);
         pair(ui, cx, rows, "Commit", &commit, color::TEXT);
         rows.space(8.0);
+        self.version_rows(ui, cx, rows);
 
         rows.heading(ui, cx, "State");
         if let Err(error) = &u.checkout {
@@ -238,6 +259,92 @@ impl State {
             rows.heading(ui, cx, "Credits");
             wrapped(ui, cx, rows, CREDIT_DLSS, color::TEXT);
         }
+    }
+
+    /// At the top of the Game Files screen's window: that the program is built for another version
+    /// than the files are, and the change under way or that failed; nothing where all is well.
+    pub(crate) fn game_program_version_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
+        match &self.updates.change.status {
+            ChangeStatus::Running { to, progress, quick: false, .. } => {
+                wrapped(ui, cx, rows, &format!("Building the game for {}: step {} of {}: {}", super::change::version_phrase(*to), progress.step.max(1), progress.steps, progress.what), color::ACCENT);
+                wrapped(ui, cx, rows, "The game cannot be played until it is done. The Updates screen shows how far it is.", color::DIM);
+            }
+            ChangeStatus::Running { to, .. } => wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT),
+            ChangeStatus::Failed(failed) => {
+                wrapped(ui, cx, rows, &failed.why, color::BAD);
+                if let Some(still) = failed.still {
+                    wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD);
+                }
+            }
+            _ => {}
+        }
+        if let Some((files, program)) = self.version_mismatch()
+            && !matches!(self.updates.change.status, ChangeStatus::Running { .. })
+        {
+            let line = format!("It is built for {}, and your game files are of {}. Play changes it, or choose Change Version.", super::change::version_phrase(program), super::change::version_phrase(files));
+            wrapped(ui, cx, rows, &line, color::ORANGE_DEEP);
+        }
+    }
+
+    /// What version of the game the files are and the program is built for, and a change of it.
+    fn version_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
+        let (files, program) = (self.files_version, self.program_version());
+        let change = &self.updates.change;
+        if files.is_none() && program.is_none() && matches!(change.status, ChangeStatus::Idle) {
+            return;
+        }
+        rows.heading(ui, cx, "Game version");
+        let name = |region: Option<sb4_settings::Region>, none: &str| region.map_or(none.to_string(), |r| r.name().to_string());
+        pair(ui, cx, rows, "Game files", &name(files, "Not known"), color::TEXT);
+        let built_ink = if self.version_mismatch().is_some() { color::ORANGE_DEEP } else { color::TEXT };
+        pair(ui, cx, rows, "Built for", &name(program, if self.game_built { "Reading..." } else { "Not built" }), built_ink);
+        let log = format!("Log: {}", self.updates.files.log.display());
+        match &change.status {
+            ChangeStatus::Running { to, progress, started, quick } => {
+                if *quick {
+                    wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT);
+                } else {
+                    pair(ui, cx, rows, "Step", &format!("{} of {}: {}", progress.step.max(1), progress.steps, progress.what), color::TEXT);
+                    let bar = rows.strip(16.0);
+                    let (track, done) = (bar, Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * progress.fraction(), bar.bottom())));
+                    cx.theme.fill(ui.painter(), track, color::FIELD);
+                    cx.theme.fill(ui.painter(), done, color::CHOSEN);
+                    cx.theme.outline(ui.painter(), track, (1.5 * cx.s).max(1.0), color::FIELD_EDGE);
+                    pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT);
+                    if !progress.news.is_empty() {
+                        let strip = rows.strip(22.0);
+                        let fitted = cx.theme.fit_unknown(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
+                        widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT);
+                    }
+                    rows.space(4.0);
+                    wrapped(ui, cx, rows, "The game cannot be played until this is done, which takes some minutes the first time for each version. Closing the launcher stops it; the game's program stays as it was.", color::DIM);
+                    wrapped(ui, cx, rows, &log, color::FAINT);
+                }
+            }
+            ChangeStatus::Failed(failed) => {
+                wrapped(ui, cx, rows, &failed.why, color::BAD);
+                match failed.still {
+                    Some(still) => wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD),
+                    None => wrapped(ui, cx, rows, "The game's program could not be read: build the game again.", color::BAD),
+                }
+                if failed.log {
+                    wrapped(ui, cx, rows, &log, color::FAINT);
+                }
+            }
+            ChangeStatus::Done { to, seconds, quick } => {
+                pair(ui, cx, rows, "Changed to", to.name(), color::GOOD);
+                if !quick {
+                    pair(ui, cx, rows, "Time taken", &duration_words(*seconds), color::TEXT);
+                }
+            }
+            ChangeStatus::Idle => {
+                if let Some((files, program)) = self.version_mismatch() {
+                    let line = format!("Your game files are of {}, and the game was built for {}. Play asks to change it, or choose Change Version.", super::change::version_phrase(files), super::change::version_phrase(program));
+                    wrapped(ui, cx, rows, &line, color::TEXT);
+                }
+            }
+        }
+        rows.space(8.0);
     }
 
     fn status_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
@@ -378,7 +485,7 @@ impl State {
         let s = cx.s;
         // What it asked about has ended while it was up: nothing to ask about now, and the
         // launcher stays open, as it was when the question was not answered.
-        if self.updates.ask_quit && !self.updates.updating() && self.extraction.is_none() {
+        if self.updates.ask_quit && !self.updates.building() && self.extraction.is_none() {
             self.updates.ask_quit = false;
             self.updates.quit_leave = false;
             self.want_quit = false;
@@ -386,8 +493,11 @@ impl State {
         if self.updates.ask_quit {
             // The same question for an extraction, when no update is running.
             let updating = self.updates.updating();
+            let changing = self.updates.change.running();
             let (title, staying) = if updating {
                 ("Close during an update?", "Keep Updating")
+            } else if changing {
+                ("Close while the game is built?", "Keep Building")
             } else {
                 ("Close during an extraction?", "Keep Extracting")
             };
@@ -396,6 +506,14 @@ impl State {
                     "An update is being installed.".to_string(),
                     "If you close the launcher now it stops, and the next time".to_string(),
                     "you open it you can go on with the update or go back.".to_string(),
+                    String::new(),
+                    String::new(),
+                ]
+            } else if changing {
+                [
+                    "The game is being built for another version.".to_string(),
+                    "If you close the launcher now it stops, and the game's program".to_string(),
+                    "stays as it was. Changing again goes on from what was built.".to_string(),
                     String::new(),
                     String::new(),
                 ]
@@ -440,6 +558,7 @@ impl State {
                 }
             }
         }
+        self.draw_change_question(ctx, cx);
         if let (Some(at), Status::Done(done)) = (self.updates.restart_at, &self.updates.status) {
             let left = (at - cx.time).ceil().clamp(0.0, RESTART_SECONDS) as u32;
             let lines = [format!("{} is installed.", done.label), format!("Restarting in {left} s"), String::new(), String::new()];
@@ -459,7 +578,7 @@ impl State {
 
     /// A question over the screen has the keys.
     pub(crate) fn update_question_up(&self) -> bool {
-        self.updates.ask_quit || (self.updates.restart_at.is_some() && matches!(self.updates.status, Status::Done(_)))
+        self.updates.ask_quit || self.change_question_up() || (self.updates.restart_at.is_some() && matches!(self.updates.status, Status::Done(_)))
     }
 }
 
