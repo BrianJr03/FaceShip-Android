@@ -1602,6 +1602,11 @@ With no upscaler the default picture is drawn as before.
   And what shallow, bright water reflects (the palm and the flowers on Starshine Beach's islands) was
   added to its colour, and came out as white cut-outs along the shore: it counts as far as there is
   room to white now (`traced_light`), which on dark water is all of it.
+  Which draws are cut softly (a sweep of 52 galaxies and the hub, 18 December): the glints' pattern
+  (test `below 40 or above 160`, in every level with water), foam and spray at shores, the game's flames and smoke
+  (`above 0`, no visible change), and a few alpha-cut mixed layers (`above 32`); looked at with the soft cut
+  on and off at 3440x1440 with MSAA, none came out worse. The pass that marks them for the upscaler is of a
+  pipeline made ahead of time for the blends that add by alpha, too (`has_motion_pass`).
 - **FSR's version**: FidelityFX takes the newest upscaler the card can run unless asked for
   another, which on recent Radeons is FSR 4, a network: 3.9 ms a picture on an RX 7900 XT (the game
   fell from 663 to 178 frames a second). It is asked for 3.1 by name (`Ffx::versions`;

@@ -2416,14 +2416,24 @@ fn motion_mode(blend: u32, perspective: bool, of_picture: bool) -> u32 {
     }
 }
 
+/// Whether a blend mode mixes the colour in by the source's alpha, or adds it by that (the blends
+/// of what [`cuts_softly`] cuts).
+fn mixes_or_adds_by_alpha(b: u32) -> bool {
+    b & 1 != 0 && b >> 11 & 1 == 0 && b >> 3 & 1 != 0 && matches!((b >> 8 & 7, b >> 5 & 7), (4, 1 | 5))
+}
+
+/// Whether a draw of this blend kind may take a pass of its own for its motion alone (see `draw`):
+/// the interface's, and what [`cuts_softly`] cuts. Their pipelines are made ahead.
+fn has_motion_pass(blend: u32) -> bool {
+    draws_over(blend) || mixes_or_adds_by_alpha(blend)
+}
+
 /// Whether a draw in the scene shows shapes its alpha test cuts out of what it mixes in, or adds,
 /// by its alpha, writing no depth: the glints on the game's water (see `soft_cut` in `uber.wgsl`).
 /// `test` is its alpha test register. (Those that write no depth are drawn over the scene alone,
 /// so that a pixel they cover a part of hides nothing.)
 fn cuts_softly(state: &RenderState, test: Option<u32>) -> bool {
-    let b = state.blend;
-    let by_alpha = b & 1 != 0 && b >> 11 & 1 == 0 && b >> 3 & 1 != 0 && matches!((b >> 8 & 7, b >> 5 & 7), (4, 1 | 5));
-    by_alpha && state.depth >> 4 & 1 == 0 && !state.depth_from_texture && test.is_some_and(alpha_test_drops)
+    mixes_or_adds_by_alpha(state.blend) && state.depth >> 4 & 1 == 0 && !state.depth_from_texture && test.is_some_and(alpha_test_drops)
 }
 
 fn blend_factor(f: u32, is_src: bool, has_alpha: bool) -> vk::BlendFactor {
@@ -3829,7 +3839,9 @@ impl Renderer {
             // writes the motion vectors alone (see `draw`): made ahead too, or the first such
             // draw makes it here (a quarter of a second, measured, on a cold driver cache). And
             // what is solid writes its own, unless it is made of the picture.
-            let over = with_motion && !depth_from_texture && draws_over(blend);
+            // (Those that add by alpha, too: the glints and sparks that are cut softly are marked
+            // for the upscaler in a pass of their own, see `cuts_softly`.)
+            let over = with_motion && !depth_from_texture && has_motion_pass(blend);
             let solid = with_motion && blend & 1 == 0 && (blend >> 1 & 1 == 0 || blend >> 12 & 0xF == 3) && blend >> 3 & 1 != 0;
             let more = [(over, MOTION_PASS), (solid, MOTION_SOLID)].map(|(made, motion)| made.then_some(PipelineKey { motion, ..key }));
             // HDR: the game's interface's draws take a pass that marks what they cover (`hud_kinds`).
@@ -8386,6 +8398,25 @@ mod tests {
         assert_eq!([WRITES, OVER, ADDED].map(|b| motion_mode(b, false, true)), [0, 0, 0]);
         // What writes depth alone writes no motion.
         assert_eq!(motion_mode(0, true, false), 0);
+    }
+
+    #[test]
+    fn what_is_cut_softly_has_its_motion_pass_made_ahead() {
+        // Every kind of draw the game makes that can be cut softly (water's glints mix in, sparks add
+        // by alpha), or the pass would be made by the drawing thread when the first one shows.
+        let mut soft = 0;
+        for &(blend, _, _, _, _) in KINDS {
+            let state = RenderState { blend, depth: 0x7, ..Default::default() };
+            if cuts_softly(&state, Some(0x64_2020)) {
+                soft += 1;
+                assert!(has_motion_pass(blend), "{blend:#x}");
+            }
+        }
+        assert!(soft >= 4);
+        // Not what writes depth, or has no blend.
+        assert!(!cuts_softly(&RenderState { blend: 0x4a9, depth: 0x17, ..Default::default() }, Some(0x64_2020)));
+        assert!(!cuts_softly(&RenderState { blend: 0x4a9, depth: 0x7, ..Default::default() }, Some(0x7_0000 | 7 << 19)));
+        assert!(!has_motion_pass(0x008));
     }
 
     #[test]
