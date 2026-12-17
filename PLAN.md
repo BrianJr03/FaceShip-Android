@@ -4589,9 +4589,14 @@ three languages; switched in the menu it takes effect at once), and the launcher
   activity is cleared and the connection closed (waiting at most 0.6 s); if the game is killed, the end of the connection clears it.
 - **What is sent**: the activity's name, type 0 (playing), `details`, `state`, the start time and the large picture's key `game`. Nothing else:
   no user name, no file path. `details` is the galaxy's name and the mission's, as the game's own message files say them in the language it is
-  played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`); "Starship Mario" for the hub, "In the
-  menus" for the title screen and the file select; "Starship Mario: World 3" (the world's name in the game's words) for a world map. `state` is "242 stars,
-  4 lives" (singular for one, in French and Spanish too); on the title screen and the file select, which have no counts, it is left out.
+  played in (`GalaxyName.msbt` and `ScenarioName.msbt` of `SystemMessage.arc`, read by `sb4_look::status`, a name on two lines made one, furigana
+  never part of it); the hub's name, as the language's own text calls it, for the hub ("Starship Mario", "Vaisseau Mario", "Astronave Mario",
+  "Raumschiff Mario", "星船マリオ", "瑪利歐星艦"; read from the end of the sentence of the ship's button on the world map, `Layout_GalaxySelect.msbt`,
+  and the language's table where that is not there; the other languages' files have it only in sentences, and Starship Mario is only America's and
+  Europe's English), "In the menus" (in the language's words) for the title screen and the file select, and "Starship Mario: World 3" (the hub's
+  name, the world's name in the game's words) for a world map. `state` is "242 stars, 4 lives" (singular for one, in French and Spanish too;
+  "Sterne"/"Leben", "stelle"/"vite", "スター 242、残機 4" and "星星 242，殘機 4": not "ライフ" and "生命", which the game's own text uses for the
+  hearts); on the title screen and the file select, which have no counts, it is left out.
 - **Where the game's facts come from** (`game/app/src/presence.rs`, run between two frames of the main loop once in half a second): the scene
   controller's record (`*(*(r13 - 0x657c) + 0x24)`: stage name at `+0x40`, scenario number at `+0x80`; the title screen and the file select are the
   stage `FileSelect`), `MR::isStageMarioFaceShip` (`80056a20`) for the hub, and the two functions the HUD's counters are filled by: the total of
@@ -4685,17 +4690,24 @@ left shows that, an action with nothing bound a question mark.
     thumb is on it. Which picture is which was read from the guides' own animations.
 - **The game's text** (`crates/look/src/messages.rs`, `game/app/src/messages.rs`): with
   another kind of controller than the Wii's, the messages that speak of the remote in a way
-  the others do not fit are handed to the game in a form for that controller, in English,
-  French and Spanish. The game takes every message through one routine of its message
+  the others do not fit are handed to the game in a form for that controller, in each language
+  of each version (America's English, French and Spanish; Europe's English, French, German,
+  Italian and Spanish, and its Dutch folder, which is Europe's English text; Japan's Japanese;
+  Asia's traditional Chinese). The game takes every message through one routine of its message
   library (`LMS_GetText`, 804df960, hooked in `game/sb4.cfg`); when the text it returns is one
   of those messages, the text for the controller in use is put in memory the game never uses
   (`sb4_hw::boot::PORT_MEMORY`, the top 256 KiB of MEM2) and handed back instead. The message
   files are never changed. Nothing of the game's text is in the program: the messages are
   found by archive, file and label, each checked for the number of remote pictures it
   should have (one that does not is left as it is and logged), and what changes is said by
-  position (the n-th picture, the clause around it, the remote's name, the words for the
-  Nunchuk's stick) and filled with our own words, or the stick's or the pointer's picture.
-  Lines are kept no wider than the message's widest and a page at four lines at most. Text
+  position (the n-th picture, the clause around it, the remote's name, words found by their
+  letters, the words for the Nunchuk's stick) and filled with our own words, or the stick's or
+  the pointer's picture. Japanese and Chinese are cut at their own marks (full-width marks,
+  a row of middle dots), have no spaces and in Japanese furigana, which a change keeps
+  whole and may make over new kanji. Lines are kept no wider than the message's widest (a
+  letter more in Japanese and Chinese is let be, where a full-width letter is two wide; there
+  they are broken at a space, after a mark, else between letters, never inside furigana's
+  kanji) and a page at four lines at most. Text
   differs by kind only (a gamepad, the keyboard and mouse, a headset), as the pictures in it
   are painted per pad and binding:
   - Fluzzard and the Star Ball (8 messages: a signboard, the lessons, a tip): the stick for the
@@ -4708,6 +4720,22 @@ left shows that, an action with nothing bound a question mark.
     taken out (in English with the "the" before the shake's picture, which the game's other
     "shake [remote]" do without; Spanish keeps "agita el", as its others do). The port's remote
     never runs low or stops answering, so of these only Rock Mario's is seen.
+  What each message says is in `crates/look/src/messages/table.rs`, one row a message with a
+  field a language and what is different in Europe's English, French and Spanish: every
+  message of every language of every version is changed or said to be fine as it is. Europe's differ from America's word for word (and "mando", "ratón" in its
+  Spanish, "télécommande Wii" in its French); German, Italian, Japanese and Chinese name the
+  remote beside the shake's picture in most of the messages that teach the spin, where the
+  name is taken out (and the Nunchuk's name beside its picture in the signs on the camera and
+  on getting off Yoshi). 46 messages are listed (24 in America's text, the rest only in the
+  other versions' or only with a name beside the shake's picture); of the 14 more in America's
+  text that have the shake's picture and no name, none needs a change. The tests read the
+  files of the versions they are pointed at (`extracted/` in the checkout, and the folders
+  named by the environment variable `FACESHIP_TEST_GAMES`, separated as `PATH` is) and
+  say so when a message is missing, not as the table has it, or not listed; without files they
+  check the table and the cutting only.
+  `cargo run --release -p sb4-look --example messages -- <the game's folder>` prints every
+  message as it is and for each kind of controller, with those fine as they are and those left
+  as they are and why, from any version's files.
   `SB4_MESSAGE_DUMP=<file>` writes every message changed and what it says for each kind (it
   holds the game's text: keep it beside the game files, never in the repository); the log
   says how many messages have text for the controller and which were left as they are.
@@ -4731,6 +4759,13 @@ left shows that, an action with nothing bound a question mark.
   - The camera notice's D-pad (`CameraInfo`, which shows the camera's state rather than a
     button to press).
   - Text shown by a test stage of the game's own, never played.
+- **Every version's fonts** (`cargo run --release -p sb4-look --example prompt_sheet -- <game folder> <out>`):
+  the picture fonts of America's, Europe's, Japan's and Asia's discs have the same cells (36x35), glyphs and art, the
+  sheets the prompts paint come out byte for byte the same in all eleven languages, and the layout pictures
+  (`IconAButton`, the guidance cards) are the same files; only Asia's message font has its baseline a pixel higher.
+  Looked at in Japan's game with Xbox prompts: the title's "Ⓐと[RT]をおしてください" sits on the line and as large as
+  the text, and the file select's pointer notice reads in Japanese. Not looked at in a run: Asia's and Europe's
+  games, the Star Ball's lesson and the second player's page.
 - **French and Spanish** are painted the same way: their picture fonts are found by the same
   keys (ten prompt textures in each language, as in English). Looked at in runs of the opening
   in each language with the Xbox pictures: the title's prompt to press A and RT, in each

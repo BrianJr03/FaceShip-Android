@@ -387,6 +387,17 @@ impl GameChecks {
     }
 }
 
+/// The game folders the tests that read the game's files may use: the checkout's `extracted`
+/// folder, and the folders of the game's other versions (or of another copy) named by the
+/// environment variable `FACESHIP_TEST_GAMES`, separated as the system's `PATH` is. A test with
+/// none of them found has nothing to check and passes.
+#[cfg(test)]
+pub(crate) fn test_games() -> Vec<std::path::PathBuf> {
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted")];
+    folders.extend(std::env::var_os("FACESHIP_TEST_GAMES").iter().flat_map(std::env::split_paths));
+    folders.into_iter().filter_map(|folder| GameDir::locate(&folder).map(|_| folder)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
