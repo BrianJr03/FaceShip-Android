@@ -3113,7 +3113,11 @@ out in those frames, and each one the centred HUD leaves undrawn), `--vsync`, `-
 `--dump-blend <0-1>` asks for each to be drawn that share of the way from the frame before, as
 frames between game frames are; with `SB4_DUMP_STEPS=0.25,0.5,1` in the environment each is
 dumped again at those shares, as `frame-<n>-0.25.png`: at 0.001 and 1, each frame should start
-where the one before ended, and what does not flickers; `SB4_DUMP_ONLY=100-106,900-906` dumps
+where the one before ended, and what does not flickers; `--dump-between <n>` (1 to 15) is `--dump-blend` at 1/(n+1) with
+the other shares dumped too, so that each game frame writes the n pictures shown between it and the one before, and itself
+last, in that order (`frame-<n>.png`, `frame-<n>-0.50.png`, ...: sort them by frame, then by share, as the first has none
+in its name), after the upscaler; `SB4_UPSCALE_EVERY=<n+1>` then has the kit make one of each n+1 and move the others on,
+as it does when pictures come several to a refresh; `SB4_DUMP_ONLY=100-106,900-906` dumps
 only those of the frames), `--replay <folder or .dff file>` (draws recorded frames instead of
 running the game: see *Checking pictures against the console's*), `--vk-validation` (Khronos validation layer;
 set `VK_LAYER_VALIDATE_SYNC=1` as well for synchronization checks), `--timeout <s>`,

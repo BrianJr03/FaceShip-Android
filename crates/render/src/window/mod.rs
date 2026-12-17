@@ -339,6 +339,8 @@ struct Menu {
     paced: (sb4_settings::FramerateCap, u32, sb4_settings::Vsync),
     in_vr: bool,
     dumping: bool,
+    /// The shares of the way to a game frame its dump is also written at (see `Dump::steps`).
+    dump_steps: Vec<f32>,
     /// A change not yet written to the file: the settings before it and after it. Changes
     /// that follow each other closely (a slider being dragged) are written together.
     unsaved: Option<(Settings, Settings)>,
@@ -480,6 +482,7 @@ impl Menu {
             paced: (options.settings.frame_cap, options.settings.frame_cap_custom, options.settings.vsync),
             in_vr,
             dumping: options.settings.dump.is_some(),
+            dump_steps: options.settings.dump.as_ref().map(|d| d.steps.clone()).unwrap_or_default(),
             unsaved: None,
             next_save: now,
             save_failed: false,
@@ -1593,10 +1596,11 @@ impl App {
         self.menu.stale = false;
         self.count_shown();
         // Development aid: the same frame dumped again at other shares of the way to it.
-        if self.pace.fixed.is_some()
-            && let Ok(steps) = std::env::var("SB4_DUMP_STEPS")
-        {
-            for step in steps.split(',').filter_map(|s| s.trim().parse::<f32>().ok()) {
+        if self.pace.fixed.is_some() {
+            let from_env = std::env::var("SB4_DUMP_STEPS").ok();
+            let from_env = from_env.iter().flat_map(|steps| steps.split(',')).filter_map(|s| s.trim().parse::<f32>().ok());
+            let steps: Vec<f32> = self.menu.dump_steps.iter().copied().chain(from_env).collect();
+            for step in steps {
                 let pace = &mut self.pace;
                 let (Some(current), Some(before), Some(pairing)) = (pace.current.as_ref(), &pace.before, &pace.pairing) else { return };
                 self.renderer.dump_as = Some(format!("-{step:.2}"));
