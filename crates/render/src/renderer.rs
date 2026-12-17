@@ -991,12 +991,17 @@ fn shading(commands: &[Command]) -> impl Iterator<Item = Shading<'_>> {
 /// change nothing that is seen without it.
 ///
 /// And the draw that cuts what came before it to its volumes ([`cuts_by_alpha`]), if there is one,
-/// and whether there are any: those volumes are no shadows.
+/// and whether there are any: those volumes are no shadows, and neither is a darkening by a copy
+/// of them drawn before the cut (Haunty Halls takes a copy of the volumes' alpha, blurs it through
+/// smaller ones, darkens by the last, then cuts by the first: all of it the path's, none of it a
+/// shadow).
 fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>, Option<(usize, bool)>) {
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
     let mut any = false;
     let mut cut = None;
+    // The draws that were taken for a shadow by a copy (see above).
+    let mut by_copy: Vec<usize> = Vec::new();
     // The copies of the alpha that volumes left.
     let mut copied: Vec<u64> = Vec::new();
     for command in commands {
@@ -1015,9 +1020,12 @@ fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>,
             any = true;
         } else if cuts_by_alpha(s) {
             cut = Some((i, any));
+            shadows.retain(|i| !by_copy.contains(i));
             volumes.clear();
             any = false;
         } else if darkens_by_copy(s) && textures.iter().any(|t| t.id != 0 && copied.contains(&t.id)) {
+            by_copy.extend(&volumes);
+            by_copy.push(i);
             shadows.append(&mut volumes);
             shadows.push(i);
         } else if reads_framebuffer_alpha(s) {
@@ -8418,6 +8426,50 @@ mod tests {
         // Nor is a darkening by another texture.
         let other = deck.iter().map(|&(i, s, t)| (i, s, if i == 200 { &by_colour } else { t })).collect::<Vec<_>>();
         assert_eq!(frame(&other, &copies), [] as [usize; 0]);
+    }
+
+    #[test]
+    fn haunty_halls_path_is_cut_to_its_volumes_not_darkened_as_a_shadow() {
+        // The order of Haunty Halls' draws and copies, read from the running game: the volumes
+        // the path is seen in (added to alpha), a copy of their alpha, others made from it through
+        // draws into alpha, a darkening by the last copy (no depth test) and the cut by the first
+        // (depth written); then the scene, and Mario's shadow (volumes, a copy, the darkening by it).
+        let id = |n: u64| COPY_ID | n;
+        let (c, d, e, f, g) = (id(12), id(13), id(14), id(15), id(16));
+        let tex = |t: u64| {
+            let mut b = [TextureBinding::default(); 8];
+            b[0].id = t;
+            b
+        };
+        let (none, by_c, by_d, by_e, by_f, by_g) = (tex(0), tex(c), tex(d), tex(e), tex(f), tex(g));
+        let state = |blend: u32, depth: u32| RenderState { blend, depth, ..Default::default() };
+        let mut draws = vec![(1, state(0x13118, 0x17), &none)];
+        for i in (30..40).step_by(2) {
+            draws.push((i, state(0x3135, 0xd), &none));
+            draws.push((i + 1, state(0x3815, 0xd), &none));
+        }
+        draws.extend([
+            (42, state(0x10, 0xe), &by_d),
+            (44, state(0x10, 0xe), &by_e),
+            (45, state(0x131, 0xe), &by_e),
+            (50, state(0x104b9, 0xe), &by_f),
+            (51, state(0x154a9, 0x1f), &by_c),
+            (52, state(0x1311c, 0x17), &none),
+            (102, state(0x3135, 0xd), &none),
+            (103, state(0x3815, 0xd), &none),
+            (110, state(0x100b0, 0xd), &none),
+            (118, state(0x154b9, 0xf), &by_g),
+            (165, state(0x3108, 0x17), &none),
+        ]);
+        let copies = [(40, c), (41, d), (43, e), (49, f), (111, g)];
+        let all = |draws: &[(usize, RenderState, &[TextureBinding; 8])]| {
+            let mut all: Vec<(usize, Shading)> = draws.iter().map(|(i, s, t)| (*i, Shading::Draw(*i, s, &t[..]))).collect();
+            all.extend(copies.iter().map(|&(i, id)| (i, Shading::Copy(id, true))));
+            all.sort_by_key(|(i, _)| *i);
+            game_shadows(all.into_iter().map(|(_, s)| s))
+        };
+        // The path's volumes and the darkening are no shadow: only the cut, and what follows it.
+        assert_eq!(all(&draws), (vec![102, 103, 118], Some((51, true))));
     }
 
     #[test]
