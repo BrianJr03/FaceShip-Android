@@ -618,11 +618,13 @@ impl State {
             // the card it draws with has it). On a Mac the row is the game's own low latency, which
             // the game uses where its MoltenVK can wait for a present (as recent ones can; the
             // game's own menu asks the device, and its row says what it needs). An
-            // upscaler where `sb4 build` fetched its kit; the kits are Windows programs, so a Mac
-            // offers none of them.
+            // upscaler where `sb4 build` fetched its kit (XeSS, DLSS; the kits are Windows
+            // programs); FSR is offered everywhere, as the game runs its own passes of it where
+            // AMD's program is not there.
             kits: settings::Kits {
                 reflex: cfg!(target_os = "macos") || self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
-                fsr: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
+                fsr: true,
+                fsr_kit: cfg!(windows) && kits.is_some_and(|k| sb4_hd::kit_fetched(k, "fsr")),
                 xess: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "xess")),
                 // DLSS runs on NVIDIA's RTX cards only.
                 dlss: kits.is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) && self.gpus.iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
