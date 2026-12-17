@@ -227,12 +227,38 @@ pub fn make(root: &Path, game_folder: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&app);
     std::fs::rename(&stage, &app).map_err(|e| format!("{}: {e}", app.display()))?;
     println!("made {}", app.display());
+    if remove_old_app(root) {
+        println!("removed the app of version 1.0.0 ({OLD_APP_NAME}), which Faceship.app replaces");
+    }
     Ok(())
+}
+
+/// The app's name until version 1.0.0.
+const OLD_APP_NAME: &str = "Starship.app";
+
+/// Removes the app that version 1.0.0 made in the checkout's `target/release`, which the new
+/// one takes the place of (it would go on running the old programs). Only that folder: an app
+/// the player moved elsewhere is theirs.
+fn remove_old_app(root: &Path) -> bool {
+    let old = app_path(root).with_file_name(OLD_APP_NAME);
+    old.is_dir() && std::fs::remove_dir_all(&old).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_of_version_1_0_0_is_removed_where_the_build_made_it_and_nowhere_else() {
+        let root = std::env::temp_dir().join(format!("sb4-old-app-{}", std::process::id()));
+        let release = root.join("target").join("release");
+        std::fs::create_dir_all(release.join(OLD_APP_NAME).join("Contents")).unwrap();
+        std::fs::create_dir_all(release.join(APP_NAME)).unwrap();
+        assert!(remove_old_app(&root));
+        assert!(!release.join(OLD_APP_NAME).exists() && release.join(APP_NAME).is_dir());
+        assert!(!remove_old_app(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sb4-bundle-{name}-{}", std::process::id()));
