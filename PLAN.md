@@ -4759,6 +4759,13 @@ left shows that, an action with nothing bound a question mark.
   - The camera notice's D-pad (`CameraInfo`, which shows the camera's state rather than a
     button to press).
   - Text shown by a test stage of the game's own, never played.
+- **Every version's fonts** (`cargo run --release -p sb4-look --example prompt_sheet -- <game folder> <out>`):
+  the picture fonts of America's, Europe's, Japan's and Asia's discs have the same cells (36x35), glyphs and art, the
+  sheets the prompts paint come out byte for byte the same in all eleven languages, and the layout pictures
+  (`IconAButton`, the guidance cards) are the same files; only Asia's message font has its baseline a pixel higher.
+  Looked at in Japan's game with Xbox prompts: the title's "Ⓐと[RT]をおしてください" sits on the line and as large as
+  the text, and the file select's pointer notice reads in Japanese. Not looked at in a run: Asia's and Europe's
+  games, the Star Ball's lesson and the second player's page.
 - **French and Spanish** are painted the same way: their picture fonts are found by the same
   keys (ten prompt textures in each language, as in English). Looked at in runs of the opening
   in each language with the Xbox pictures: the title's prompt to press A and RT, in each

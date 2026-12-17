@@ -352,7 +352,7 @@ pub(super) const TARGETS: &[Target] = &[
         en: edit(1, &[Clause { picture: 1, more: 0, put: "[Let go] of {stick}!" }]),
         fr: edit(1, &[Clause { picture: 1, more: 1, put: "[Lâche] {stick} et vole\nà [plat]!" }]),
         es: edit(1, &[Clause { picture: 1, more: 0, put: "¡[Suelta] el {stick}!" }]),
-        de: edit(1, &[Clause { picture: 1, more: 2, put: "[Lass] {stick} los! Flieg [eben]! Eben!" }]),
+        de: edit(1, &[Clause { picture: 1, more: 2, put: "[Lass] {stick} los! Flieg [waagerecht]! Eben!" }]),
         it: edit(1, &[Clause { picture: 1, more: 1, put: "[Lascia] {stick}! Vola [dritto]!" }]),
         ja: edit(1, &[Clause { picture: 1, more: 1, put: "{stick}から{ruby:手:て}を はなして!" }]),
         zh: edit(1, &[Clause { picture: 1, more: 1, put: "放開{stick}，\n維持水平飛行！" }]),
@@ -517,12 +517,15 @@ pub(super) const TARGETS: &[Target] = &[
             2,
             &[
                 Text(1, "{remote} Wii-Fernbedienungen", "Controllern"),
-                Text(1, "Richte die zweite {remote} auf den Bildschirm und drücke", "Drücke am zweiten Controller"),
+                Text(1, "Richte die zweite {remote} auf den Bildschirm und drücke {pic:0}", "Drücke {pic:0} am zweiten Controller"),
             ],
         ),
         it: edit(
             2,
-            &[Text(1, "telecomandi Wii {remote}", "controller"), Text(1, "punta {remote} verso lo schermo e premi", "premi")],
+            &[
+                Text(1, "telecomandi Wii {remote}", "controller"),
+                Text(1, "punta {remote} verso lo schermo e premi {pic:0}", "premi {pic:0} sul secondo controller"),
+            ],
         ),
         ja: edit(
             1,
