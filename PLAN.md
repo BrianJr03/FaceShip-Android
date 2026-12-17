@@ -2641,8 +2641,12 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   first, then runs itself out of sight as `sb4 setup --yes ...` and shows how far that has got;
   where no window can open, it asks in a terminal. It installs what building needs (Rust through
   rustup, its installer checked against rust-lang.org's `.sha256`; on Windows the C++ build tools
-  through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
-  Homebrew's), unpacks the source into a folder
+  through winget, or, where winget is not there or leaves them out, by Microsoft's own installer
+  (from aka.ms, run only where Windows finds Microsoft's signature on it whole), and either is
+  waited for until Microsoft's installer is done before the tools are looked for; on Linux a C
+  toolchain of its own and SDL 3 where the system has none, with no password, and the system's
+  packages only for the Vulkan loader; on macOS Apple's command line tools, MoltenVK and SDL 3:
+  see "Linux" and "macOS" below), unpacks the source into a folder
   (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
   is gone), puts the game's files in `extracted/`, builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
@@ -2650,8 +2654,27 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
-  started by hand with the tag. Never the game's program, the HD pack, the kits, the icons or
-  anything else made from the game's files.
+  started by hand with the tag: it builds the program, makes it an app in a zip
+  (`tools/sb4/setup-app.sh`: "Faceship Setup.app", signed ad hoc, packed with ditto), tries the
+  app on the runner (unpacked, still allowed to run, its signature whole, running 25 s after
+  being opened) and adds the zip to the release; given a branch as a trial, it publishes
+  nothing. Never the game's program, the HD pack, the kits, the icons or anything else made
+  from the game's files.
+  1.0.1 (17 December) is a repair of the three setup programs, on a branch of its own
+  (`hotfix/1.0.1`) cut from 1.0.0, with none of the other work since. Windows: a PC with a
+  Visual Studio and no C++ tools was told they "were not added" and sent to a page of
+  Microsoft's that is gone (visualstudio.microsoft.com/visual-cpp-build-tools, 404); the
+  Visual Studio Installer hands its work to another process and may be back first, so setup
+  now looks for the tools for as long as one of Microsoft's installers runs, and falls back on
+  Microsoft's installer of the Build Tools. Linux: a Steam Deck's build stopped with "linker
+  `cc` not found"; the setup work of the `faceship` branch that mends it was picked whole (its
+  commits on the rename, Rust 1.99.1, https-only downloads, the launcher's gamepads through
+  SDL, the toolchain and its wrapper), and with it the new name in the programs. macOS:
+  1.0.0's setup program was the program's bare file, which a download leaves without the
+  permission to run, so a double-click did not start it, and the README's Terminal lines
+  named a file the release did not have. None of the three installs could be run on this PC
+  as a player meets them (it has Microsoft's tools, a C compiler under WSL and no Mac): see
+  the commits' own notes for what was tried.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
