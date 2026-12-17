@@ -39,6 +39,7 @@ impl State {
             || self.capture.is_some()
             || self.dialog.is_some()
             || self.update_question_up()
+            || self.hd_question_up()
             || self.saves.busy()
         {
             NavInput::default()
@@ -595,6 +596,9 @@ impl State {
             }
         };
         let choose_pack = std::cell::Cell::new(false);
+        // What the pack is, what making it takes and its buttons, under the HD textures switch.
+        self.hd_seen();
+        settings::set_pack_row(ui.ctx(), self.hd_row());
         let pack_files = self.texture_pack_count();
         let dump_folder = self.texture_dump.clone();
         // The kits are Windows programs: the game uses none on macOS or Linux, whatever is in the
@@ -665,6 +669,9 @@ impl State {
         );
         if choose_pack.get() {
             self.browse(PathTarget::TexturePack);
+        }
+        if let Some(press) = settings::take_pack_press(ui.ctx()) {
+            self.hd_pressed(press);
         }
         if back.is_some() {
             self.go(Screen::Home, cx.time);

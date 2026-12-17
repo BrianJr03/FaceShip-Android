@@ -170,6 +170,13 @@ pub fn cargo_places() -> Vec<PathBuf> {
     places
 }
 
+/// The Cargo the builds use (the updates, and the HD texture pack's): on the `PATH`, or in one of
+/// [`cargo_places`]. Anything that builds with Cargo finds it through this, so that a toolchain
+/// kept somewhere else is found by all of them once it is looked for here.
+pub fn find_cargo() -> Option<PathBuf> {
+    find_program("cargo", &cargo_places())
+}
+
 /// The result of a git command.
 #[derive(Clone, Debug)]
 pub struct Output {

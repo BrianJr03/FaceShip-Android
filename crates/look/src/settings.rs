@@ -340,6 +340,98 @@ pub fn frame_generation_note(graphics: &sb4_settings::GraphicsSettings, kits: &K
     }
 }
 
+/// How a note of the launcher's HD texture pack rows is lettered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackTone {
+    Plain,
+    Good,
+    Warn,
+    Bad,
+}
+
+/// What the launcher has to say about the HD texture pack, under the Graphics page's HD textures
+/// switch: what is there, what making it takes, how a build is getting on, and the two buttons.
+/// The launcher puts it in the context ([`set_pack_row`]) before the page is drawn, and takes
+/// the button that was pressed ([`take_pack_press`]); the game's own settings menu has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PackRow {
+    pub notes: Vec<(PackTone, String)>,
+    /// A build under way: how far it has got (0 to 1), and in words.
+    pub bar: Option<(f32, String)>,
+    /// The main button (make, make again, go on, stop) and whether it can be pressed.
+    pub main: Option<(String, bool)>,
+    /// The button that takes the pack away.
+    pub remove: Option<(String, bool)>,
+}
+
+/// A button of the HD texture pack rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PackPress {
+    #[default]
+    Main,
+    Remove,
+}
+
+const PACK_ROW: &str = "hd_pack_row";
+const PACK_PRESS: &str = "hd_pack_press";
+
+/// Sets what the Graphics page shows of the HD texture pack (the launcher's), or with `None`
+/// nothing.
+pub fn set_pack_row(ctx: &egui::Context, row: Option<PackRow>) {
+    ctx.data_mut(|d| match row {
+        Some(row) => d.insert_temp(Id::new(PACK_ROW), row),
+        None => {
+            d.remove_temp::<PackRow>(Id::new(PACK_ROW));
+        }
+    });
+}
+
+/// The button of the HD texture pack rows that was pressed since this was last asked.
+pub fn take_pack_press(ctx: &egui::Context) -> Option<PackPress> {
+    ctx.data_mut(|d| d.remove_temp::<PackPress>(Id::new(PACK_PRESS)))
+}
+
+/// The notes and the bar of the HD texture pack rows (the launcher's Graphics page and Updates
+/// screen both show them).
+pub fn pack_status_rows(ui: &Ui, cx: &Cx, rows: &mut Rows, row: &PackRow) {
+    let s = cx.s;
+    for (tone, text) in &row.notes {
+        let ink = match tone {
+            PackTone::Plain => color::FAINT,
+            PackTone::Good => color::GOOD,
+            PackTone::Warn => color::WARN,
+            PackTone::Bad => color::BAD,
+        };
+        rows.note(ui, cx, text, ink);
+    }
+    if let Some((fraction, words)) = &row.bar {
+        let bar = rows.strip(16.0);
+        let done = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * fraction.clamp(0.0, 1.0), bar.bottom()));
+        cx.theme.fill(ui.painter(), bar, color::FIELD);
+        cx.theme.fill(ui.painter(), done, color::CHOSEN);
+        cx.theme.outline(ui.painter(), bar, (1.5 * s).max(1.0), color::FIELD_EDGE);
+        rows.note(ui, cx, words, color::DIM);
+    }
+}
+
+/// The HD texture pack rows of the launcher's Graphics page: the notes, the bar, the buttons.
+fn pack_rows(ui: &Ui, cx: &Cx, rows: &mut Rows, row: &PackRow) {
+    let s = cx.s;
+    pack_status_rows(ui, cx, rows, row);
+    for (index, (label, button)) in [("HD pack", &row.main), ("Remove", &row.remove)].into_iter().enumerate() {
+        let Some((text, enabled)) = button else { continue };
+        let control = rows.labeled(ui, cx, label, *enabled);
+        let pressed = *enabled && rows.keys().is_some_and(|k| k.select);
+        let rect = Rect::from_min_size(control.min, vec2((control.width()).min(260.0 * s), control.height()));
+        let kind = if index == 0 { Kind::Normal } else { Kind::Quiet };
+        if widgets::button(ui, cx, rect, Id::new(("hd_pack_button", index)), text, kind, *enabled) || pressed {
+            cx.sfx(Sfx::Select);
+            let press = if index == 0 { PackPress::Main } else { PackPress::Remove };
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new(PACK_PRESS), press));
+        }
+    }
+}
+
 /// What the Graphics page says about the player's own texture pack and the texture dump.
 #[derive(Clone, Copy)]
 pub struct Textures<'a> {
@@ -663,6 +755,57 @@ pub fn question(
             let kind = if *focus == i { Kind::Primary } else { Kind::Normal };
             if widgets::button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, kind, true) {
                 answer = Some(i == 0);
+            }
+        }
+    });
+    answer
+}
+
+/// A box like [`question`]'s with any number of buttons (each with whether it can be pressed), the
+/// last of which is the way out: Back chooses it. `focus` is the button the keys are on. Returns
+/// the number of the button pressed.
+#[allow(clippy::too_many_arguments)]
+pub fn choose(
+    ctx: &egui::Context,
+    cx: &Cx,
+    below: Rect,
+    name: &str,
+    title: &str,
+    lines: &[String],
+    buttons: &[(&str, bool)],
+    focus: &mut usize,
+) -> Option<usize> {
+    let nav = cx.nav;
+    let count = buttons.len();
+    let step = |from: usize, forward: bool| {
+        (1..count).map(|i| if forward { (from + i) % count } else { (from + count - i) % count }).find(|at| buttons[*at].1).unwrap_or(from)
+    };
+    if nav.left || nav.up || nav.right || nav.down {
+        *focus = step(*focus, nav.right || nav.down);
+        cx.sfx(Sfx::Hover);
+    }
+    let mut answer = if nav.back { Some(count - 1) } else { None };
+    if nav.select && buttons.get(*focus).is_some_and(|b| b.1) {
+        answer = Some(*focus);
+    }
+    if let Some(chosen) = answer {
+        cx.sfx(if chosen + 1 == count { Sfx::Back } else { Sfx::Select });
+    }
+    let s = cx.s;
+    let mut lines = message_lines(cx, ctx.screen_rect(), lines);
+    lines.extend([String::new(), String::new()]);
+    page::overlay(ctx, cx, name, below, 0.65, |ui| {
+        message_box(ui, cx, title, &lines, false);
+        let rect = message_rect(cx, ui.ctx().screen_rect(), &lines, false);
+        let gap = 10.0 * s;
+        let width = ((rect.width() - 60.0 * s - gap * (count as f32 - 1.0)) / count as f32).min(190.0 * s);
+        let total = width * count as f32 + gap * (count as f32 - 1.0);
+        for (i, (label, enabled)) in buttons.iter().enumerate() {
+            let left = rect.center().x - total / 2.0 + (width + gap) * i as f32;
+            let button = Rect::from_min_size(pos2(left, rect.bottom() - 76.0 * s), vec2(width, 48.0 * s));
+            let kind = if *focus == i { Kind::Primary } else { Kind::Normal };
+            if widgets::button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, kind, *enabled) {
+                answer = Some(i);
             }
         }
     });
@@ -1582,12 +1725,21 @@ impl Pages<'_> {
             graphics.texture_filter = filters[i];
         }
         page::switch_row(ui, cx, rows, "HD textures", "hd_textures", &mut graphics.hd_textures);
+        // The launcher has rows of its own for the pack: what is there, what making it takes,
+        // and the buttons to make, make again and remove it.
+        let launcher_row = ui.ctx().data(|d| d.get_temp::<PackRow>(Id::new(PACK_ROW)));
         let hd_note = match (host.hd_pack, graphics.hd_textures) {
-            (false, _) => "The HD texture pack is not built yet: `sb4 build --hd` makes it.",
-            (true, true) => "The game's textures, upscaled 4x per side from your own game files.",
-            (true, false) => "The game's own textures, as the console shows them.",
+            (false, _) if launcher_row.is_some() => None,
+            (false, _) => Some("The HD texture pack is not built yet: `sb4 build --hd` makes it."),
+            (true, true) => Some("The game's textures, upscaled 4x per side from your own game files."),
+            (true, false) => Some("The game's own textures, as the console shows them."),
         };
-        rows.note(ui, cx, hd_note, color::FAINT);
+        if let Some(note) = hd_note {
+            rows.note(ui, cx, note, color::FAINT);
+        }
+        if let Some(row) = &launcher_row {
+            pack_rows(ui, cx, rows, row);
+        }
         // A game started with them switches them off and on again at once; one started
         // without them reads the pack the next time it starts.
         let hd = graphics.hd_textures;

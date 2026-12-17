@@ -639,6 +639,8 @@ struct Progress {
     summary: Summary,
     made_log: std::fs::File,
     texels_done: u64,
+    /// Textures finished in this run.
+    textures_done: usize,
     last_report: Instant,
 }
 
@@ -843,7 +845,7 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
     let made_log = std::fs::OpenOptions::new().create(true).append(true).open(&made_path).map_err(|e| format!("{}: {e}", made_path.display()))?;
     // Several textures are made at once: while one is on the graphics card, the others' work on
     // the processor (cleaning, the checks, the mip levels) goes on, and the card never waits for it.
-    let progress = Mutex::new(Progress { summary, made_log, texels_done: 0, last_report: Instant::now() });
+    let progress = Mutex::new(Progress { summary, made_log, texels_done: 0, textures_done: 0, last_report: Instant::now() });
     let next = AtomicUsize::new(0);
     let room = Room::new(TEXELS_AT_ONCE);
     let stop = AtomicBool::new(false);
@@ -868,12 +870,17 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set) -> Resul
                     let result = make_one(f, up, &asked, &made_before, &painted_only, pack, &sender, &progress);
                     let mut progress = progress.lock().unwrap();
                     progress.texels_done += texels;
+                    progress.textures_done += 1;
                     if progress.last_report.elapsed().as_secs_f64() >= 5.0 || progress.texels_done == total_texels {
                         progress.last_report = Instant::now();
                         let elapsed = started.elapsed().as_secs_f64();
                         let left = elapsed * (total_texels - progress.texels_done) as f64 / progress.texels_done.max(1) as f64;
+                        // Said for the launcher's bar too: the textures done of all there are, the earlier
+                        // run's included, in a file beside the pack.
+                        let (done, of) = (found.len() - todo.len() + progress.textures_done, found.len());
+                        sb4_hd::manage::write_progress(pack, sb4_hd::manage::Progress { done, of });
                         eprintln!(
-                            "[hd-pack] {:.1}/{:.1} M texels, {} so far, about {} left",
+                            "[hd-pack] {done}/{of} textures, {:.1}/{:.1} M texels, {} so far, about {} left",
                             progress.texels_done as f64 / 1e6,
                             total_texels as f64 / 1e6,
                             minutes(elapsed),
@@ -1085,6 +1092,17 @@ mod tests {
         let leave = |key: u64| (key == 3).then_some(Action::Leave);
         assert_eq!(changed(&textures, &pack, &asked(&textures, &leave)), [3]);
         let _ = std::fs::remove_dir_all(&pack);
+    }
+
+    /// The launcher says what is there and what a build takes from its own copy of these.
+    #[test]
+    fn the_launcher_knows_the_recipe_and_the_models_it_downloads() {
+        assert_eq!(RECIPE, sb4_hd::manage::PACK_RECIPE, "raise sb4_hd::manage::PACK_RECIPE with RECIPE");
+        for id in [crate::models::DEFAULT, crate::models::DEFAULT_DRAWN, crate::models::DEFAULT_ALPHA, crate::models::DEFAULT_AGREEING] {
+            let model = crate::models::find(id).unwrap();
+            assert!(sb4_hd::manage::MODELS.iter().any(|(file, _)| *file == model.file), "sb4_hd::manage::MODELS lacks {}", model.file);
+        }
+        assert_eq!(sb4_hd::manage::MODELS.len(), 4);
     }
 
     /// What decides how a copy comes out and is not written into a pack's `build.txt`: a

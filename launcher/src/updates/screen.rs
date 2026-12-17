@@ -30,6 +30,8 @@ enum Act {
     Follow,
     /// What an update builds and fetches: the HD texture pack, and NVIDIA's DLSS kit.
     HdPack,
+    /// The pack itself: what is there, and to make it, make it again, go on, stop or remove it.
+    Pack,
     Dlss,
     Back,
 }
@@ -74,12 +76,18 @@ impl State {
         let wanted = u.wanted();
         let choosable = can && !u.updating();
         entries.push((Act::HdPack, MenuItem::new("HD Texture Pack").value(on_off(wanted.hd)).enabled(choosable)));
+        // The pack itself, from a checkout and from a copy the setup program made. (Not while an
+        // update is broken off: the menu has a line more then.)
+        if let Some(value) = self.hd_menu_value().filter(|_| !matches!(u.status, Status::Interrupted(_))) {
+            entries.push((Act::Pack, MenuItem::new("HD Pack").value(value)));
+        }
         entries.push((Act::Dlss, MenuItem::new("NVIDIA DLSS").value(on_off(wanted.dlss)).enabled(choosable)));
         entries.push((Act::Back, MenuItem::new("Back").back()));
         entries.into_iter().unzip()
     }
 
     pub(crate) fn draw_updates(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
+        self.hd_seen();
         let (acts, items) = self.updates_menu();
         let back = acts.len() - 1;
         if nav.back {
@@ -107,6 +115,7 @@ impl State {
                     }
                 }
                 Act::HdPack => self.updates.toggle(Part::Hd),
+                Act::Pack => self.hd_menu_pressed(),
                 Act::Dlss => self.updates.toggle(Part::Dlss),
                 Act::Back => self.go(Screen::Home, cx.time),
             }
@@ -200,6 +209,9 @@ impl State {
                 "An update leaves the HD texture pack alone: one already made stays in use. Turn it on to make it at the next update; a pack left half made is gone on with.".to_string()
             };
             wrapped(ui, cx, rows, &hd, color::DIM);
+            if let Some(row) = self.hd_row() {
+                sb4_look::settings::pack_status_rows(ui, cx, rows, &row);
+            }
             pair(ui, cx, rows, "NVIDIA DLSS", on_off(wanted.dlss), color::TEXT);
             let dlss = if wanted.dlss {
                 format!("An update fetches NVIDIA's DLSS kit once ({DLSS_DOWNLOAD}): DLSS upscaling with Ray Reconstruction, frame generation and Reflex, for GeForce RTX cards.")
@@ -211,6 +223,14 @@ impl State {
             if let Some(error) = &u.choices_error {
                 wrapped(ui, cx, rows, error, color::BAD);
             }
+        }
+        // A copy the setup program made has no git history to update from, and has the pack all the same.
+        if !u.can_update()
+            && let Some(row) = self.hd_row()
+        {
+            rows.space(8.0);
+            rows.heading(ui, cx, "HD texture pack");
+            sb4_look::settings::pack_status_rows(ui, cx, rows, &row);
         }
         // NVIDIA's licence asks that DLSS be credited where it is used: only where its files are.
         if self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) {

@@ -48,6 +48,13 @@ Options for scripted screenshots:
   --updates-state <name>         show the Updates screen in a state that is hard to reach:
                                  uptodate, norelease, available, changes, checking, updating,
                                  done, failed, offline, signin, interrupted, notcheckout
+  --hd-state <name>              show the HD texture pack's rows (on the Graphics page and the
+                                 Updates screen) in a state that is hard to reach: none,
+                                 installed, older, partial, partial-size, replacing, tool,
+                                 downloading, starting, making, making-first, stopping, waiting,
+                                 failed, failed-other, stopped, made, removed; or a question:
+                                 asking-manage, asking-install, asking-rebuild, asking-continue, asking-game,
+                                 asking-uninstall, asking-models
   --play                         press Play once the window is up
   --open-list <name>             open a drop-down list: monitor, resolution, refresh, audio_device
   --size <width>x<height>        window size in points
@@ -124,6 +131,7 @@ fn run() -> Result<(), String> {
                 }
             }
             "--updates-state" => options.pretend_update = Some(value(&mut i, "--updates-state")?),
+            "--hd-state" => options.pretend_hd = Some(value(&mut i, "--hd-state")?),
             flag @ ("--check-updates" | "--install-update") => update_run = Some(flag == "--install-update"),
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,

@@ -46,7 +46,7 @@ movements never pile sounds up.
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Import Save, Save Options, Back | The three paths with Browse and Clear, what was read from the game, and "Save data": where the save is, when it was last written, its three files and its backups (on the two save items it comes first) |
 | Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
-| Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, HD Texture Pack, NVIDIA DLSS, Back | The version installed, the state of updating, the three settings, and what an update builds |
+| Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, HD Texture Pack, HD Pack, NVIDIA DLSS, Back | The version installed, the state of updating, the three settings, and what an update builds |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
 / A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
@@ -222,6 +222,47 @@ old programs back).
 
 On Home the glass plate shows one line while an update is there, being installed or ready.
 
+### The HD texture pack
+
+The Graphics page's *HD textures* row and the Updates screen's *HD Pack* line (beside the
+*HD Texture Pack* on and off, which says only whether an update makes it) install, rebuild
+and uninstall the pack (`src/hdpack.rs`, with the decisions in `crates/hd/src/manage.rs`).
+The rows say what is there (not installed; installed with its textures and size, and an
+older recipe's pack told apart; not finished, with the textures made of all, from the file
+`hd/pack.progress` the builder keeps) and, before anything starts, what making it takes: the
+time, the room on the drive, and the models it downloads with their size. A build, a rebuild
+and an uninstall each ask first, in the launcher's own box; the box says what it takes.
+
+- **Building** runs the pack builder (`tools/hd-pack`) on a thread, with the Cargo that
+  updates build with (`updates::git::cargo_places`, so a Cargo that setup downloaded is found
+  the same way), at a lower priority, first building the builder (the first time takes a
+  while) and then running it on the extracted game folder of the settings. It works from a
+  checkout and from a copy the setup program made (it has the source and no history); a
+  copy with no source can hold a pack and take it away but not make one. The bar shows the
+  textures done of all and the time left, as the builder works them out
+  (`[hd-pack] done/of textures` lines), and the launcher goes on being used meanwhile. *Stop*
+  ends the builder and everything it started (a Windows job object, a process group
+  elsewhere); so does closing the launcher; *Continue* goes on where it stopped. A pack made
+  before is kept in use until the new one is whole (`--again`: the new one is made in
+  `hd/pack.next`, and put in place when whole, as the builder always did for another recipe).
+  When the game runs, the question offers to wait until it has ended (the build and the game
+  use the same graphics card); one started later is warned of in the row and by Play. A build
+  that fails says why in plain words (no room, no network, no Cargo, no game files, another
+  build at work, no C++ tools or compiler, no usable graphics card) and keeps its log in
+  `hd-pack.log` beside the settings. `SB4_HD_LIMIT=<n>` makes only the first `n` textures,
+  for trying things out.
+- **Uninstalling** removes `hd/pack`, `hd/pack.next` and what a removal left, and, if asked
+  (a second question, only when the models are there), the models the builder downloaded.
+  It touches nothing outside `hd/` of the checkout and takes a link away as a link, never
+  following it, so a player's own texture pack folder and texture dumps are never touched.
+  It writes `hd = no` in `hd/choices.txt` first, so updates do not bring the pack back, and
+  the pack stops counting as one at once (its manifest goes first), so the launcher and a
+  running game go on with the game's own textures even if a file is held open; what could
+  not be deleted is counted, and goes with the next removal or build. It is refused while a
+  build holds the pack's lock.
+
+`--page graphics|updates --hd-state <name>` shows the rows in any state, for screenshots.
+
 `sb4-launcher --check-updates` and `sb4-launcher --install-update` do the same without a window,
 printing each step (`--settings <file>` names the settings). `--page updates --updates-state
 <name>` shows the screen in a state that is hard to reach, for screenshots.
@@ -378,6 +419,7 @@ open = "SE_SY_PAUSE_ON"        # the settings menu popping up over the game (the
 | `crates/look/src/page.rs` (shared with the game) | Settings rows, drop-down lists, short messages, key hints, the VR page |
 | `crates/look/src/monitors.rs` (shared with the game) | Real monitor modes, for the Display page |
 | `src/pages.rs` | Home, Game Files and Music, and the launcher's side of Settings |
+| `src/hdpack.rs` | The HD texture pack's rows, questions and buttons: installing, rebuilding, stopping, going on, uninstalling |
 | `src/updates/` | Updating from GitHub: `logic.rs` (versions, what is new, the build's progress, programs moved aside), `git.rs` (asking GitHub through git, the refusals), `update.rs` (installing, the way back, the lock, the saved state), `screen.rs` (the Updates screen and its questions), `mod.rs` (the state and its threads) |
 | `src/saves.rs` | The game's save: its layout and checks, finding, importing, backing up, restoring, exporting and deleting it, and the lists and questions of the Game Files screen |
 | `src/state.rs` | What the screens edit: settings, focus, sky rotation, auto-save |

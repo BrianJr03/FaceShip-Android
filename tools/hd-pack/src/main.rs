@@ -27,7 +27,7 @@ sb4-hd-pack — HD texture pack builder
 USAGE:
   sb4-hd-pack build <game-folder> [--pack <dir>] [--models <dir>] [--model <name>] [--drawn-model <name>]
                     [--alpha-model <name>] [--agreeing-model <name>] [--limit <n>] [--only <text,...>]
-                    [--full-precision]
+                    [--full-precision] [--again]
                          Build the HD texture pack (default folders: hd/pack and hd/models).
                          --drawn-model is the faithful model that draws strong lines; finer
                          detail is kept where it, --model (made for material surfaces) and
@@ -38,6 +38,8 @@ USAGE:
                          The models run in half precision on a graphics card that can, as long
                          as they draw what they do in full precision on a test picture;
                          --full-precision runs them in full precision all the same (slower).
+                         --again makes the whole pack anew beside a finished one, which stays
+                         in use until the new one is whole (one begun that way is gone on with)
                          --limit and --only (file or texture names containing any of the texts)
                          build part of the pack, for trying things out
   sb4-hd-pack audit <game-folder> [--pack <dir>] [--worst <n>] [--min-detail <0-255>] [--sheets <out-folder>] [--by-excess] [--spread] [--only <text,...>]
@@ -525,11 +527,13 @@ fn build(args: &[String]) -> Result<(), String> {
     let mut limit = usize::MAX;
     let mut only: Vec<String> = Vec::new();
     let mut full_precision = false;
+    let mut again = false;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             "--full-precision" => full_precision = true,
+            "--again" => again = true,
             "--pack" => pack_dir = value()?,
             "--models" => models_dir = value()?,
             "--model" => model_id = value()?,
@@ -560,7 +564,7 @@ fn build(args: &[String]) -> Result<(), String> {
     found.truncate(limit);
     // Up to date: finished for these models with every texture there, each made the way the
     // review's list says.
-    if let Some(m) = sb4_hd::read_manifest(pack_dir) {
+    if let Some(m) = sb4_hd::read_manifest(pack_dir).filter(|_| !again) {
         let stamp = std::fs::read_to_string(pack_dir.join("build.txt")).unwrap_or_default();
         if m.model == set.label()
             && stamp == pack::stamp(&set)
@@ -569,6 +573,7 @@ fn build(args: &[String]) -> Result<(), String> {
             && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
             eprintln!("[hd-pack] the HD texture pack is up to date ({} textures, {})", m.textures, m.model);
+            let _ = std::fs::remove_file(sb4_hd::manage::progress_file(pack_dir));
             return Ok(());
         }
     }
@@ -593,7 +598,9 @@ fn build(args: &[String]) -> Result<(), String> {
     let started = Instant::now();
     // A pack built another way than the finished one is made beside it (`<pack>.next`), which
     // stays in use until the new one is done.
-    let work = pack::place(pack_dir, &pack::stamp(&set));
+    // (With `--again` a finished pack is not added to but made anew beside itself, the new one
+    // gone on with where an earlier `--again` stopped.)
+    let work = if again && sb4_hd::is_complete(pack_dir) { sb4_hd::sibling(pack_dir, "next") } else { pack::place(pack_dir, &pack::stamp(&set)) };
     if work != pack_dir {
         eprintln!("[hd-pack] building the new pack in {}; {} stays in use until it is finished", work.display(), pack_dir.display());
     }
@@ -620,6 +627,7 @@ fn build(args: &[String]) -> Result<(), String> {
             None => eprintln!("[hd-pack] the new pack is in place in {}", pack_dir.display()),
         }
     }
+    let _ = std::fs::remove_file(sb4_hd::manage::progress_file(pack_dir));
     Ok(())
 }
 

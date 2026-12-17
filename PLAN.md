@@ -3112,6 +3112,15 @@ finished pack stays in use and untouched, a kit stays fetched; turning the pack 
 was made, so what the launcher shows is what is built. `sb4 build` says at its end what was
 installed and what not, and how to add it; `--dry-run` says what it would build.
 
+**The launcher looks after the pack too** (`launcher/src/hdpack.rs`, decisions in `crates/hd/src/manage.rs`; see
+`launcher/README.md`, "The HD texture pack"): the Graphics page's HD textures row and the Updates screen's
+HD Pack line say what is there (read from `hd/pack`, `hd/pack.next` and the builder's `hd/pack.progress`), what
+making it takes (time, 4 GB less what is made, and the models not on the drive: the four files of
+`manage::MODELS`, 276 MB, with a test in `tools/hd-pack` that they are the builder's), and install, rebuild
+(`sb4-hd-pack build --again`: made anew in `hd/pack.next` beside a finished pack, which stays in use), continue,
+stop and uninstall them. Uninstalling removes only inside `hd/` (links as links), the manifest first, and writes `hd = no`
+in `hd/choices.txt`. `manage::PACK_RECIPE` is the builder's `RECIPE` (a test says so).
+
 Before a long build starts `sb4 build` checks what has a plain remedy: cargo (also found in
 `~/.cargo/bin` when the terminal's path lacks it), the game files, room on the drive for what is not on it yet (a
 clean build of the three workspaces came to 3.3 GB, so 3.7 with a margin; 1 GB for a rebuild or an
