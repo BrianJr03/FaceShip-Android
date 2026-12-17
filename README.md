@@ -468,8 +468,11 @@ copy that 1.0.0 set up is found and updated where it is):
 - **macOS.** The setup program was a bare file that a double-click could not start. It is now
   an app in a zip, `Faceship Setup`, and it no longer needs Homebrew.
 
-How far these repairs were tried: on Windows, everything but Microsoft's installs themselves
-(the PC they were made on has the tools). On Linux, in a bare Ubuntu 24.04 on GitHub's runner,
+How far these repairs were tried: on Windows, a PC with no Visual Studio at all: setup
+installed Microsoft's build tools through winget, built the launcher and the game from the
+game's files, and both started. Not yet met for real there: a Visual Studio that is installed
+without its C++ tools, a PC without winget, and Microsoft's own installer as the way out. On
+Linux, in a bare Ubuntu 24.04 on GitHub's runner,
 with no compiler, no C headers and no Rust: `sb4.sh` and the setup tool each fetched the
 toolchain from nothing and built with it, the launcher and the setup program were compiled
 and linked by it and need nothing of the system but its C library, and SDL 3 was fetched; the

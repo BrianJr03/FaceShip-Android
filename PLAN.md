@@ -2696,8 +2696,22 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   memory of its own than one holds on Linux (it passed under WSL; pull request 8 is about it),
   so that run ends red. What took long was ziglang.org: 54 MB in 4 min 15 s with curl and in
   8 min 51 s with sb4's own download, from GitHub and at about the first rate from this PC too.
-  Not tried anywhere: the game's own build with the toolchain, and a Steam Deck. Microsoft's
-  installs were not run (this PC has the tools).
+  Not tried anywhere: the game's own build with the toolchain, and a Steam Deck.
+  Windows, the same day, after Visual Studio Build Tools and the Windows SDK had been removed
+  from this PC (no `vswhere.exe`, no `link.exe`, winget knowing of no Build Tools): the trial
+  setup program, `setup <the game's folder> --out C:\dev\sb4-test\setup-101\Faceship --yes
+  --no-start --no-shortcuts --no-hd --no-kits`, said the tools were needed, ran winget
+  (17:42:35), which waited for Microsoft's installer until it was done (17:44:06, a minute and
+  a half: the packages were still in the PC's cache, 3.4 GB installed), said "Microsoft C++
+  build tools: installed.", wrote its 304 source files, copied the game's files, recompiled
+  and built the launcher and the game in 2 min 26 s, fetched SDL 3.4.22 and ended well at
+  17:46:36, four minutes in all. The launcher it built opened (Faceship Launcher v1.0.1,
+  "Installed - North America") and the game ran its 35 s at the title at 60 fps, on copies of
+  the settings and a save. While it installed, the programs seen running were winget.exe,
+  vs_setup_bootstrapper.exe, vs_buildtools.exe and setup.exe (twice), which are among those
+  setup waits for. What this did not meet: a Visual Studio without its C++ tools (the case of
+  the report: winget waited here, so the tools were there when setup looked), a PC without
+  winget, and Microsoft's own installer as the way out.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
