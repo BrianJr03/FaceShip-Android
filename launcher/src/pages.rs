@@ -300,10 +300,10 @@ impl State {
             lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
         }
         // The program is of another version than the files: the plate says so, and Play asks.
-        if let Some((_, program)) = self.version_mismatch()
+        if self.version_mismatch().is_some()
             && matches!(self.updates.change.status, crate::updates::change::Status::Idle | crate::updates::change::Status::Done { .. })
         {
-            lines.push((color::ORANGE_DEEP, format!("Game built for {}: Play changes it", program.name())));
+            lines.push((color::ORANGE_DEEP, "Game built for another version: Play changes it".to_string()));
         }
         if self.settings.graphics.hd_textures && self.hd_pack.is_none() {
             lines.push((color::ORANGE_DEEP, "HD textures not built".to_string()));
@@ -435,6 +435,9 @@ impl State {
                 "An extracted game folder, or a disc image to extract one from (with its key file, for a .wbfs or .iso).",
                 color::DIM,
             );
+            // Where the program is built for another version than the files are: said first, where
+            // the files are chosen.
+            state.game_program_version_rows(ui, cx, rows);
             rows.space(8.0);
             for (target, label, hint) in [
                 (
@@ -506,7 +509,6 @@ impl State {
                 ))
             };
             rows.status(ui, cx, &check);
-            state.game_program_version_rows(ui, cx, rows);
             rows.note(ui, cx, &format!("Settings file: {}", state.settings_path.display()), color::FAINT);
             if !save_first {
                 rows.space(12.0);

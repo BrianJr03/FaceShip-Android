@@ -160,7 +160,7 @@ fn a_program_of_another_version_than_the_files_is_said_where_the_player_is() {
     let mut h = harness_for("mismatch", Region::Europe);
     sources(&mut h, Region::Europe);
     assert_eq!(h.state.version_mismatch(), None, "the same version: nothing to say");
-    for line in ["Game built for North America: Play changes it", "Change Version"] {
+    for line in ["Game built for another version: Play changes it", "Change Version"] {
         assert!(!says(&mut h, line), "{line}");
     }
     let exe = h.state.game_exe.clone();
@@ -168,7 +168,7 @@ fn a_program_of_another_version_than_the_files_is_said_where_the_player_is() {
     h.state.updates.change.built.region_now(&exe);
     assert_eq!(h.state.version_mismatch(), Some((Region::Europe, Region::NorthAmerica)));
     // Home: the plate, where an update's line is.
-    assert!(says(&mut h, "Game built for North America: Play changes it"));
+    assert!(says(&mut h, "Game built for another version: Play changes it"));
     // The Game Files screen: its menu has the button, before Back, and the window says it.
     h.click(Id::new("home_menu").with(1usize));
     h.rect(Id::new("files_menu").with(7usize));
@@ -176,7 +176,7 @@ fn a_program_of_another_version_than_the_files_is_said_where_the_player_is() {
     let said = texts(&mut h);
     assert!(said.iter().any(|t| t == "Change Version"), "{said:?}");
     let whole = said.join(" ");
-    assert!(whole.contains("It is built for the North American version, and your game files are of the European one."), "{whole}");
+    assert!(whole.contains("It is built for the North American version, and your game files are of the European version."), "{whole}");
     // The Updates screen: the same button, where Update Now is, and the two versions.
     h.state.go(Screen::Updates, h.time);
     let said = texts(&mut h);
@@ -188,7 +188,7 @@ fn a_program_of_another_version_than_the_files_is_said_where_the_player_is() {
     h.state.refresh_checks_now();
     assert_eq!(h.state.version_mismatch(), None);
     h.state.go(Screen::Home, h.time);
-    assert!(!says(&mut h, "Game built for North America: Play changes it"));
+    assert!(!says(&mut h, "Game built for another version: Play changes it"));
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn play_with_a_program_of_another_version_asks_and_then_builds_it() {
     // Meanwhile: the plate says how far it is; Play and an update wait.
     assert!(h.state.updates.busy() && h.state.updates.building());
     let plate = h.state.updates.home_line(h.time).unwrap();
-    assert!(!plate.0 && plate.1.starts_with("Building the game for Europe: step "), "{plate:?}");
+    assert!(!plate.0 && plate.1.starts_with("Building the game for the European version: step "), "{plate:?}");
     assert_eq!(h.state.prepare_play(h.time, false), None);
     assert!(h.state.modal.take().is_some_and(|m| m.title == "Not now"), "Play says a change is under way");
     settle(&mut h);
@@ -243,14 +243,14 @@ fn a_build_that_fails_leaves_the_old_program_and_says_which_version_it_is_of() {
     settle(&mut h);
     let Change::Failed(failed) = h.state.updates.change.status.clone() else { panic!("{:?}", h.state.updates.change.status) };
     assert_eq!((failed.to, failed.still, failed.log), (Region::Japan, Some(Region::Europe), true));
-    assert!(failed.why.starts_with("The game could not be built for Japan: ") && failed.why.contains("could not compile"), "{}", failed.why);
+    assert!(failed.why.starts_with("The game could not be built for the Japanese version: ") && failed.why.contains("could not compile"), "{}", failed.why);
     assert_eq!(std::fs::read(&h.state.game_exe).unwrap(), before, "the old program is still there");
     assert!(!h.state.updates.files.lock.exists());
     // Said on Home, and on the Updates screen with the log.
-    assert!(says(&mut h, "The change to Japan did not work"));
+    assert!(says(&mut h, "The change to the Japanese version did not work"));
     h.state.go(Screen::Updates, h.time);
     let whole = said_whole(&mut h);
-    assert!(whole.contains("The game's program is still there, and built for Europe."), "{whole}");
+    assert!(whole.contains("The game's program is still there, and built for the European version."), "{whole}");
     assert!(whole.contains("Log: "), "{whole}");
     // Another try, with a build that works, goes through.
     let command = fake_build(&h, Some(program_for(Region::Japan)));
@@ -272,7 +272,7 @@ fn a_build_that_ends_with_a_program_of_the_wrong_version_is_a_failure() {
     h.key(Key::Enter);
     settle(&mut h);
     let Change::Failed(failed) = &h.state.updates.change.status else { panic!("{:?}", h.state.updates.change.status) };
-    assert_eq!(failed.why, "The build ended, but the game's program is built for Japan, not built for Asia.");
+    assert_eq!(failed.why, "The build ended, but the game's program is built for the Japanese version, not for the Asian version.");
     assert_eq!(failed.still, Some(Region::Japan));
 }
 
@@ -290,7 +290,7 @@ fn the_player_choosing_other_files_during_the_build_is_told_when_it_ends() {
     h.state.refresh_checks_now();
     h.state.toast = None;
     settle(&mut h);
-    assert!(h.state.toast.as_ref().is_some_and(|(t, _)| t == "The game is built for Europe now, but your game files are of another version"), "{:?}", h.state.toast);
+    assert!(h.state.toast.as_ref().is_some_and(|(t, _)| t == "The game is built for the European version now, but your game files are of another version"), "{:?}", h.state.toast);
     // The program is Europe's, the files Japan's: the plate says so, and Play asks again.
     assert_eq!(h.state.version_mismatch(), Some((Region::Japan, Region::Europe)));
     assert_eq!(h.state.prepare_play(h.time, false), None);
@@ -404,7 +404,7 @@ fn while_a_change_runs_the_update_and_the_pack_wait_and_closing_asks() {
     // The pack's own rows give the reason, and the Updates screen shows the progress.
     assert_eq!(h.state.updates.build_note(), Some("The game is being built for another version: make the HD texture pack when that is done."));
     let said = texts(&mut h);
-    assert!(said.iter().any(|t| t.starts_with("Building for Europe: step ")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("Building the game: step ")), "{said:?}");
     // Closing asks first, with its own words, and keeping goes on.
     assert!(h.state.would_ask_to_quit());
     assert!(!h.state.may_quit());
@@ -609,7 +609,7 @@ fn the_launchers_words_for_versions_are_in_french_and_spanish() {
         for text in [
             "Build the game for the European version?",
             "Change Version",
-            "Game built for North America: Play changes it",
+            "Game built for another version: Play changes it",
             "Close while the game is built?",
             "This version of the game has one language.",
             "It comes from the European game, and works in this version too.",
@@ -617,7 +617,7 @@ fn the_launchers_words_for_versions_are_in_french_and_spanish() {
             "Game found: SB4P01, Europe (RVZ image)",
             "Extracted game found: SB4J01, Japan",
             "The Korean version is not supported yet (SB4K01)",
-            "The change to Asia did not work",
+            "The change to the Asian version did not work",
             "The save of the Japanese game",
         ] {
             let said = sb4_look::words::say_in(language, text);
@@ -628,4 +628,124 @@ fn the_launchers_words_for_versions_are_in_french_and_spanish() {
     assert_eq!(sb4_look::words::say_in(Language::French, "Game found: SB4P01, Europe (RVZ image)"), "Jeu trouvé : SB4P01, Europe (image RVZ)");
     assert_eq!(sb4_look::words::say_in(Language::Spanish, "Extracted game found: SB4J01, Japan"), "Juego extraído encontrado: SB4J01, Japón");
     assert_eq!(sb4_look::words::say_in(Language::French, "Build the game for the Asian version?"), "Construire le jeu pour la version asiatique ?");
+}
+
+/// The whole of it once, with real game files and a real build: the launcher with a settings file of
+/// its own that points at one version's files and then another's, the button that builds the game's
+/// program for them, the game started with them, and the way back. Ignored: it builds the game (some
+/// minutes) and starts it. Run by hand:
+/// `FACESHIP_E2E_RUN=<folder> FACESHIP_E2E_FILES='US=<folder>|EU=<folder>' FACESHIP_E2E_START=<command that starts the game from the program in
+/// FACESHIP_E2E_PROGRAM, with the files of the version in FACESHIP_E2E_VERSION and says what it saw> cargo test -p sb4-launcher -- --ignored real_change`
+/// with the game already built (`sb4 build <folder> --game-only`) for the first version.
+#[test]
+#[ignore]
+fn real_change_between_two_versions_builds_the_game_and_starts_it_and_goes_back() {
+    let (Some(run), Some(files), Some(start)) = (std::env::var_os("FACESHIP_E2E_RUN"), std::env::var("FACESHIP_E2E_FILES").ok(), std::env::var("FACESHIP_E2E_START").ok()) else {
+        eprintln!("skipped: FACESHIP_E2E_RUN, FACESHIP_E2E_FILES and FACESHIP_E2E_START say where and how");
+        return;
+    };
+    let folder = |id: &str| -> PathBuf {
+        let list = files.split('|').filter_map(|pair| pair.split_once('=')).collect::<Vec<_>>();
+        PathBuf::from(list.iter().find(|(key, _)| *key == id).unwrap_or_else(|| panic!("no folder for {id}")).1)
+    };
+    let (america, europe) = (folder("US"), folder("EU"));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
+    let programs = crate::updates::change::programs_in(&root);
+    let e2e = PathBuf::from(run).join("e2e");
+    let _ = std::fs::remove_dir_all(&e2e);
+    std::fs::create_dir_all(&e2e).unwrap();
+    // The launcher's settings file: its own, pointing at America's files.
+    let settings_path = e2e.join("settings.toml");
+    let mut settings = Settings::default();
+    settings.game.extracted_dir = Some(america.clone());
+    settings.save_to(&settings_path).unwrap();
+    println!("settings file: {}", settings_path.display());
+
+    let mut h = Harness::new("e2e");
+    h.state = State::new(settings_path.clone());
+    h.state.updates.change.root_override = Some(root.clone());
+    h.state.game_exe = programs.program();
+    h.state.game_built = true;
+    h.state.saves.nand = Some(e2e.join("nand"));
+    h.state.saves.own_game_only = true;
+    h.state.refresh_checks_now();
+    let exe = h.state.game_exe.clone();
+    assert_eq!(h.state.updates.change.built.region_now(&exe), Some(Region::NorthAmerica), "the game is built for North America to begin with");
+    assert_eq!(h.state.files_version, Some(Region::NorthAmerica));
+    assert_eq!(h.state.version_mismatch(), None);
+    println!("start: files {:?}, program built for {:?}, quick change to Europe possible: {}", h.state.files_version, h.state.program_version(), programs.can_change_to(Region::Europe));
+
+    let start_game = |h: &mut Harness, version: Region, name: &str| {
+        // As Play does: the files and the program checked, then the program started (muted, on a hidden desktop).
+        let program = h.state.prepare_play(h.time, false).expect("Play hands back the program to start");
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(&start)
+            .env("FACESHIP_E2E_PROGRAM", &program)
+            .env("FACESHIP_E2E_VERSION", match version {
+                Region::NorthAmerica => "US",
+                Region::Europe => "EU",
+                Region::Japan => "JP",
+                Region::Asia => "AS",
+            })
+            .env("FACESHIP_E2E_NAME", name)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        println!("{name}: {said}");
+        assert!(out.status.success(), "{said} {}", String::from_utf8_lossy(&out.stderr));
+        said
+    };
+
+    // The player chooses Europe's files.
+    h.state.set_path(PathTarget::ExtractedDir, Some(europe.clone()));
+    h.state.save().unwrap();
+    h.state.refresh_checks_now();
+    assert_eq!(h.state.files_version, Some(Region::Europe));
+    assert_eq!(h.state.version_mismatch(), Some((Region::Europe, Region::NorthAmerica)));
+    println!("plate: {}", says(&mut h, "Game built for another version: Play changes it"));
+    // Play asks; the first button builds.
+    assert_eq!(h.state.prepare_play(h.time, false), None);
+    assert_eq!(h.state.updates.change.asking, Some(Region::Europe));
+    assert!(says(&mut h, "Build the game for the European version?"));
+    h.key(Key::Enter);
+    let began = std::time::Instant::now();
+    let mut shown = (0, String::new());
+    loop {
+        h.state.tick_change(h.time);
+        h.frame(vec![]);
+        match &h.state.updates.change.status {
+            Change::Running { progress, .. } => {
+                if (progress.step, progress.what.clone()) != shown {
+                    shown = (progress.step, progress.what.clone());
+                    println!("[{:>4} s] step {} of {}: {}", began.elapsed().as_secs(), progress.step, progress.steps, progress.what);
+                }
+            }
+            _ => break,
+        }
+        assert!(began.elapsed().as_secs() < 3600, "the build took over an hour");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    println!("ended after {} s: {:?}", began.elapsed().as_secs(), h.state.updates.change.status);
+    assert!(matches!(h.state.updates.change.status, Change::Done { to: Region::Europe, .. }), "{:?}", h.state.updates.change.status);
+    h.state.updates.change.built.forget();
+    assert_eq!(h.state.updates.change.built.region_now(&exe), Some(Region::Europe));
+    assert_eq!(h.state.version_mismatch(), None);
+    println!("update.log:\n{}", std::fs::read_to_string(&h.state.updates.files.log).unwrap_or_default());
+    start_game(&mut h, Region::Europe, "e2e-eu");
+
+    // And back: North America's files, and the program kept for them put in place at once.
+    h.state.set_path(PathTarget::ExtractedDir, Some(america));
+    h.state.save().unwrap();
+    h.state.refresh_checks_now();
+    assert_eq!(h.state.version_mismatch(), Some((Region::NorthAmerica, Region::Europe)));
+    let began = std::time::Instant::now();
+    assert_eq!(h.state.prepare_play(h.time, false), None);
+    assert!(matches!(h.state.updates.change.status, Change::Running { quick: true, .. }), "the kept program is put in place without a question: {:?}", h.state.updates.change.status);
+    settle(&mut h);
+    println!("back after {} ms: {:?}", began.elapsed().as_millis(), h.state.updates.change.status);
+    assert!(matches!(h.state.updates.change.status, Change::Done { to: Region::NorthAmerica, quick: true, .. }));
+    assert_eq!(h.state.updates.change.built.region_now(&exe), Some(Region::NorthAmerica));
+    start_game(&mut h, Region::NorthAmerica, "e2e-us");
+    println!("settings file at the end:\n{}", std::fs::read_to_string(&settings_path).unwrap());
 }

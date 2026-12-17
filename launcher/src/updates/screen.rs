@@ -72,8 +72,11 @@ impl State {
             entries.push((Act::Undo, MenuItem::new("Go Back").enabled(can && !u.busy())));
         }
         // The game's program is of another version than the files: the same button as the update's.
-        if self.version_mismatch().is_some() {
-            entries.push((Act::Version, MenuItem::new("Change Version").enabled(!u.busy() && !matches!(u.status, Status::Interrupted(_) | Status::Done(_)))));
+        // (Not while an update is broken off or waits for its restart: it builds the game too, and the
+        // menu has a line more then already.)
+        let changing = self.version_mismatch().is_some() && !matches!(u.status, Status::Interrupted(_) | Status::Done(_));
+        if changing {
+            entries.push((Act::Version, MenuItem::new("Change Version").enabled(!u.busy())));
         }
         let settings = &self.settings.updates;
         entries.push((Act::CheckAtStart, MenuItem::new("Check at Start").value(on_off(settings.check_at_start))));
@@ -84,8 +87,8 @@ impl State {
         let choosable = can && !u.updating();
         entries.push((Act::HdPack, MenuItem::new("HD Texture Pack").value(on_off(wanted.hd)).enabled(choosable)));
         // The pack itself, from a checkout and from a copy the setup program made. (Not while an
-        // update is broken off: the menu has a line more then.)
-        if let Some(value) = self.hd_menu_value().filter(|_| !matches!(u.status, Status::Interrupted(_))) {
+        // update is broken off, or the game's version is to be changed: the menu has a line more then.)
+        if let Some(value) = self.hd_menu_value().filter(|_| !matches!(u.status, Status::Interrupted(_)) && !changing) {
             entries.push((Act::Pack, MenuItem::new("HD Pack").value(value)));
         }
         entries.push((Act::Dlss, MenuItem::new("NVIDIA DLSS").value(on_off(wanted.dlss)).enabled(choosable)));
@@ -151,8 +154,8 @@ impl State {
             return if error.is_permanent() { "Can't update this copy".into() } else { "Not available".into() };
         }
         match &u.change.status {
-            ChangeStatus::Running { to, progress, quick: false, .. } => return format!("Building for {}: step {} of {}", to.name(), progress.step.max(1), progress.steps),
-            ChangeStatus::Running { to, .. } => return format!("Changing to {}", to.name()),
+            ChangeStatus::Running { progress, quick: false, .. } => return format!("Building the game: step {} of {}", progress.step.max(1), progress.steps),
+            ChangeStatus::Running { to, .. } => return format!("Changing to {}", super::change::version_phrase(*to)),
             _ => {}
         }
         match &u.status {
@@ -258,19 +261,19 @@ impl State {
         }
     }
 
-    /// Under the game program's row on the Game Files screen: that it is built for another version
+    /// At the top of the Game Files screen's window: that the program is built for another version
     /// than the files are, and the change under way or that failed; nothing where all is well.
     pub(crate) fn game_program_version_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
         match &self.updates.change.status {
             ChangeStatus::Running { to, progress, quick: false, .. } => {
-                wrapped(ui, cx, rows, &format!("Building the game for {}: step {} of {}: {}", to.name(), progress.step.max(1), progress.steps, progress.what), color::ACCENT);
+                wrapped(ui, cx, rows, &format!("Building the game for {}: step {} of {}: {}", super::change::version_phrase(*to), progress.step.max(1), progress.steps, progress.what), color::ACCENT);
                 wrapped(ui, cx, rows, "The game cannot be played until it is done. The Updates screen shows how far it is.", color::DIM);
             }
-            ChangeStatus::Running { to, .. } => wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", to.name()), color::ACCENT),
+            ChangeStatus::Running { to, .. } => wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT),
             ChangeStatus::Failed(failed) => {
                 wrapped(ui, cx, rows, &failed.why, color::BAD);
                 if let Some(still) = failed.still {
-                    wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", still.name()), color::GOOD);
+                    wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD);
                 }
             }
             _ => {}
@@ -278,7 +281,7 @@ impl State {
         if let Some((files, program)) = self.version_mismatch()
             && !matches!(self.updates.change.status, ChangeStatus::Running { .. })
         {
-            let line = format!("It is built for the {} version, and your game files are of the {} one. Play changes it, or choose Change Version.", super::change::adjective(program), super::change::adjective(files));
+            let line = format!("It is built for {}, and your game files are of {}. Play changes it, or choose Change Version.", super::change::version_phrase(program), super::change::version_phrase(files));
             wrapped(ui, cx, rows, &line, color::ORANGE_DEEP);
         }
     }
@@ -299,7 +302,7 @@ impl State {
         match &change.status {
             ChangeStatus::Running { to, progress, started, quick } => {
                 if *quick {
-                    wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", to.name()), color::ACCENT);
+                    wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT);
                 } else {
                     pair(ui, cx, rows, "Step", &format!("{} of {}: {}", progress.step.max(1), progress.steps, progress.what), color::TEXT);
                     let bar = rows.strip(16.0);
@@ -321,7 +324,7 @@ impl State {
             ChangeStatus::Failed(failed) => {
                 wrapped(ui, cx, rows, &failed.why, color::BAD);
                 match failed.still {
-                    Some(still) => wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", still.name()), color::GOOD),
+                    Some(still) => wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD),
                     None => wrapped(ui, cx, rows, "The game's program could not be read: build the game again.", color::BAD),
                 }
                 if failed.log {
@@ -336,7 +339,7 @@ impl State {
             }
             ChangeStatus::Idle => {
                 if let Some((files, program)) = self.version_mismatch() {
-                    let line = format!("Your game files are of the {} version, and the game was built for the {} one. Play asks to change it, or choose Change Version.", super::change::adjective(files), super::change::adjective(program));
+                    let line = format!("Your game files are of {}, and the game was built for {}. Play asks to change it, or choose Change Version.", super::change::version_phrase(files), super::change::version_phrase(program));
                     wrapped(ui, cx, rows, &line, color::TEXT);
                 }
             }

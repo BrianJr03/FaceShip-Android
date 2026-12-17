@@ -266,7 +266,9 @@ and an uninstall each ask first, in the launcher's own box; the box says what it
 
 `sb4-launcher --check-updates` and `sb4-launcher --install-update` do the same without a window,
 printing each step (`--settings <file>` names the settings). `--page updates --updates-state
-<name>` shows the screen in a state that is hard to reach, for screenshots.
+<name>` shows the screen in a state that is hard to reach, for screenshots. `--version-state <name>`
+(mismatch, asking, running, running-quick, done, failed) shows the game's program as built for
+another version than the files are, and the question or the change under way or failed.
 
 ## The game's versions
 
@@ -386,6 +388,8 @@ program is looked for beside the launcher, then in a development checkout at
 --updates-state <name>         show the Updates screen in one state (uptodate, norelease,
                                available, changes, checking, updating, done, failed, offline,
                                signin, interrupted, notcheckout)
+--version-state <name>         show the program as built for another version than the files
+                               (mismatch, asking, running, running-quick, done, failed)
 --check-updates  --install-update
                                look for a new version, or look and install it, without a window
 --play  --open-list <name>  --size <w>x<h>  --pointer <x>,<y>  --pointer-held

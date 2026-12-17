@@ -2727,7 +2727,7 @@ fn every_text_shows_in_full_at_every_window_size() {
         "Uninstall the HD texture pack?",
         "HD Pack",
         "Build the game for the European version?",
-        "Game built for North America: Play changes it",
+        "Game built for another version: Play changes it",
         "Change Version",
         "Close while the game is built?",
         "This version of the game has one language.",

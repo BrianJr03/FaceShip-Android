@@ -22,13 +22,24 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Instant, SystemTime};
 
-/// What is said of a version where its name is an adjective: "the European version".
+/// The version in words that go with "game": "the European game".
 pub fn adjective(region: Region) -> &'static str {
     match region {
         Region::NorthAmerica => "North American",
         Region::Europe => "European",
         Region::Japan => "Japanese",
         Region::Asia => "Asian",
+    }
+}
+
+/// The version as a phrase of its own: "the European version". (A language with genders cannot say
+/// it with the adjective of "the European game".)
+pub fn version_phrase(region: Region) -> &'static str {
+    match region {
+        Region::NorthAmerica => "the North American version",
+        Region::Europe => "the European version",
+        Region::Japan => "the Japanese version",
+        Region::Asia => "the Asian version",
     }
 }
 
@@ -201,9 +212,9 @@ impl Change {
     /// One short line for the plate on Home: what is going on or went wrong, when something is.
     pub fn home_line(&self) -> Option<(bool, String)> {
         match &self.status {
-            Status::Running { to, progress, quick: false, .. } => Some((false, format!("Building the game for {}: step {} of {}", to.name(), progress.step.max(1), progress.steps))),
-            Status::Running { to, quick: true, .. } => Some((false, format!("Changing the game to {}", to.name()))),
-            Status::Failed(failed) => Some((true, format!("The change to {} did not work", failed.to.name()))),
+            Status::Running { to, progress, quick: false, .. } => Some((false, format!("Building the game for {}: step {} of {}", version_phrase(*to), progress.step.max(1), progress.steps))),
+            Status::Running { to, quick: true, .. } => Some((false, format!("Changing the game to {}", version_phrase(*to)))),
+            Status::Failed(failed) => Some((true, format!("The change to {} did not work", version_phrase(failed.to)))),
             _ => None,
         }
     }
@@ -407,7 +418,7 @@ impl State {
             let _ = tx.send(Message::Finished(result));
         });
         if quick {
-            self.show_toast(format!("Changing the game to {}", to.name()), now);
+            self.show_toast(format!("Changing the game to {}", version_phrase(to)), now);
         }
     }
 
@@ -416,10 +427,9 @@ impl State {
     pub fn tick_change(&mut self, now: f64) {
         let exe = self.game_exe.clone();
         let change = &mut self.updates.change;
-        if change.running() {
-            // The program is being written: it is looked at again when that is over.
-            change.built.forget();
-        } else {
+        // (While the program is being written it is not looked at: what it was is shown until
+        // that is over, and it is read again then.)
+        if !change.running() {
             change.built.look(&exe);
             change.built.poll();
         }
@@ -463,9 +473,9 @@ impl State {
                 change.status = Status::Done { to, seconds, quick };
                 // The player chose other files while it was made: the plate says so, and Play asks.
                 let note = if self.files_version.is_some_and(|files| files != to) {
-                    format!("The game is built for {} now, but your game files are of another version", to.name())
+                    format!("The game is built for {} now, but your game files are of another version", version_phrase(to))
                 } else {
-                    format!("The game is built for {} now: press Play", to.name())
+                    format!("The game is built for {} now: press Play", version_phrase(to))
                 };
                 self.show_toast(note, now);
             }
@@ -487,13 +497,13 @@ impl State {
         }
         let from = self.program_version();
         let below = crate::app::below_title(ctx, cx);
-        let mut lines = vec![match from {
-            Some(from) => format!("Your game files are of the {} version, and the game was built for the {} one.", adjective(to), adjective(from)),
-            None => format!("Your game files are of the {} version.", adjective(to)),
-        }];
+        let mut lines = match from {
+            Some(from) => vec![format!("Your game files are of {},", version_phrase(to)), format!("and the game was built for {}.", version_phrase(from))],
+            None => vec![format!("Your game files are of {}.", version_phrase(to))],
+        };
         lines.push("The game has to be built once for each version, which takes some minutes.".into());
         lines.push("You can use the launcher meanwhile, but not play. Changing back later takes a second.".into());
-        let title = format!("Build the game for the {} version?", adjective(to));
+        let title = format!("Build the game for {}?", version_phrase(to));
         let mut focus = self.updates.change.focus;
         let answer = sb4_look::settings::question(ctx, cx, below, "change_question", &title, &lines, ["Build", "Not Now"], &mut focus);
         self.updates.change.focus = focus;
@@ -567,8 +577,8 @@ pub fn run(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<u64, Failed
                 if code != 0 {
                     let last = short_line(&last);
                     let why = match (progress.what.as_str(), last.is_empty()) {
-                        (step, true) => format!("The game could not be built for {}: {step} failed.", plan.to.name()),
-                        (step, false) => format!("The game could not be built for {}: {step} failed: {last}", plan.to.name()),
+                        (step, true) => format!("The game could not be built for {}: {step} failed.", version_phrase(plan.to)),
+                        (step, false) => format!("The game could not be built for {}: {step} failed: {last}", version_phrase(plan.to)),
                     };
                     log.line(&format!("failed: {why}"));
                     return Err(failed(why, true));
@@ -580,8 +590,10 @@ pub fn run(plan: &Plan, report: &mut dyn FnMut(&Progress)) -> Result<u64, Failed
     match built_for(&plan.programs.program()) {
         Some(region) if region == plan.to => {}
         found => {
-            let now = found.map_or("not there".to_string(), |r| format!("built for {}", r.name()));
-            let why = format!("The build ended, but the game's program is {now}, not built for {}.", plan.to.name());
+            let why = match found {
+                Some(other) => format!("The build ended, but the game's program is built for {}, not for {}.", version_phrase(other), version_phrase(plan.to)),
+                None => "The build ended, but the game's program is not there, or cannot be read.".to_string(),
+            };
             log.line(&format!("failed: {why}"));
             return Err(failed(why, true));
         }
@@ -616,7 +628,7 @@ pub fn pretend(state: &mut State, name: &str) -> bool {
         "failed" => {
             state.updates.change.status = Status::Failed(Failed {
                 to: files,
-                why: format!("The game could not be built for {}: Building the game for the version failed: could not compile `sb4-game` due to 2 previous errors", files.name()),
+                why: format!("The game could not be built for {}: Building the game for Europe failed: could not compile `sb4-game` due to 2 previous errors", version_phrase(files)),
                 still: Some(other),
                 log: true,
             });
