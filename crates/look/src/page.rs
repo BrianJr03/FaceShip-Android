@@ -784,7 +784,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{:.0}%", v * 100.0),
         true,
     );
-    rows.note(ui, cx, "Pulls the HUD in from the edges of your view towards the middle (more across than up and down), and sizes it. The pointer still reaches everywhere.", color::FAINT);
+    rows.note(ui, cx, "Full Dive, in play: pulls the HUD in from the edges of your view towards the middle (more across than up and down), and sizes it. The pointer still reaches everywhere.", color::FAINT);
     let turns = ["Smooth", "Snap"];
     if let Some(i) = choice_row(ui, cx, rows, "Turning", "vr_snap_turn", &turns, Some(usize::from(vr.snap_turn)), true) {
         vr.snap_turn = i == 1;
@@ -807,6 +807,18 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         vr.snap_angle = VR_SNAP_ANGLES[i];
     }
     rows.note(ui, cx, "Full Dive: the right stick turns you, smoothly or a step at a time.", color::FAINT);
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Comfort vignette",
+        "vr_vignette",
+        &mut vr.vignette,
+        (0.0, 1.0, 0.01, 0.05),
+        |v| if v <= 0.0 { "Off".to_string() } else { format!("{:.0}%", v * 100.0) },
+        true,
+    );
+    rows.note(ui, cx, "Full Dive, in play: the edges of your view darken while you turn or move, which eases motion sickness.", color::FAINT);
 
     rows.space(8.0);
     rows.heading(ui, cx, "Headset");

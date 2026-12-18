@@ -418,8 +418,10 @@ struct CopyParams {
     scales: [f32; 2],
     /// How much of the source one texel covers (read when places are averaged).
     texel: [f32; 2],
-    /// To a whole number of 16 bytes, as the shader's block is.
-    _pad: [u32; 2],
+    /// VR's comfort vignette on a display copy: how strong (0: none), and its middle across and
+    /// down the copied region, in 65535ths, 16 bits each.
+    vignette: f32,
+    vignette_middle: u32,
 }
 
 impl CopyParams {
@@ -436,7 +438,8 @@ impl CopyParams {
             rows: [(r.y as f32 + 0.5) * line, ((r.y + r.height) as f32 - 0.5) * line],
             scales,
             texel: [0.0; 2],
-            _pad: [0; 2],
+            vignette: 0.0,
+            vignette_middle: 0,
         }
     }
 
@@ -1878,6 +1881,9 @@ pub struct Renderer {
     /// The draws of the game's interface in the frame being drawn for an eye
     /// ([`Self::hud_kinds`]), and whether the draw being made is one.
     immersive_hud: Vec<u8>,
+    /// VR's comfort vignette on the eye being drawn: how strong, and its middle across and down
+    /// the eye's picture (see [`Self::render_immersive_eye`]).
+    eye_vignette: Option<(f32, [f32; 2])>,
     panel_now: bool,
     /// Each eye's own copies of the picture (and their spares), put in place of the window's
     /// while that eye's frame is drawn: a picture the game copies and shows again later (a
@@ -2953,6 +2959,7 @@ impl Renderer {
             immersive_eye: None,
             eye_at: 0,
             immersive_hud: Vec::new(),
+            eye_vignette: None,
             panel_now: false,
             eye_copies: Default::default(),
             vr_screen: false,
@@ -5337,7 +5344,7 @@ impl Renderer {
                     }
                     let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                     let mixed = self.mix_shown_lines && filter.mixes();
-                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0;
+                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0 && self.eye_vignette.is_none();
                     let read = if mixed { self.with_filter_lines(src) } else { src };
                     let picture = match self.resolve(cmd, vk::ImageAspectFlags::COLOR, read, to_src) {
                         Some(resolved) => resolved,
@@ -5840,7 +5847,10 @@ impl Renderer {
     /// frame must have been drawn already ([`Self::render`]): its textures and copies are made.
     /// With `screen`, the last game picture is copied into that headset image too, as
     /// [`Self::render_eye`] does (the settings menu shown on the panel while it is open).
-    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>) -> Result<()> {
+    /// With `vignette`, the comfort vignette's strength and middle (across and down, 0 to 1) are
+    /// laid over the eye's picture.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>, vignette: Option<(f32, [f32; 2])>) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
         };
@@ -5857,7 +5867,9 @@ impl Renderer {
             }
         }
         self.swap_copies(eye);
+        self.eye_vignette = vignette.filter(|(strength, _)| *strength > 0.0);
         let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen });
+        self.eye_vignette = None;
         self.swap_copies(eye);
         self.immersive_eye = None;
         self.immersive_hud.clear();
@@ -6544,7 +6556,11 @@ impl Renderer {
         let v = self.efb_scale[1] / extent.height as f32;
         let index = if gamma == 1.0 { 0 } else if gamma < 2.0 { 1 } else { 2 };
         let scales = if self.color == Color::Hdr { [hdr::HEADROOM, 1.0 / hdr::HEADROOM] } else { [0.0; 2] };
-        let params = CopyParams::new(source, [0.0, 0.0, 1.0, 1.0], v, 0, index << 4 | u32::from(!mixed) << 6, filter, scales);
+        let mut params = CopyParams::new(source, [0.0, 0.0, 1.0, 1.0], v, 0, index << 4 | u32::from(!mixed) << 6, filter, scales);
+        if let Some((strength, [x, y])) = self.eye_vignette {
+            let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            (params.vignette, params.vignette_middle) = (strength, part(x) | part(y) << 16);
+        }
         let image_info = [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: picture.view, image_layout: read.0 }];
         let sampler_info =
             [vk::DescriptorImageInfo { sampler: self.copy.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];

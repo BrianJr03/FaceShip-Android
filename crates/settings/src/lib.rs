@@ -2156,11 +2156,11 @@ pub struct VrSettings {
     /// far in front of you, in metres.
     pub panel_width: f32,
     pub panel_distance: f32,
-    /// Immersive and full dive: how far the HUD's pieces at the screen's edges are pulled in
+    /// Full dive, in play: how far the HUD's pieces at the screen's edges are pulled in
     /// towards its middle, a share of the way there within [`VR_HUD_PULL`] (across; up and down
     /// half as far). The pointer is not moved.
     pub hud_pull: f32,
-    /// Immersive and full dive: the HUD's pieces at the screen's edges drawn this size (1 as the
+    /// Full dive, in play: the HUD's pieces at the screen's edges drawn this size (1 as the
     /// game draws them; within [`VR_HUD_SCALE`]). The pointer keeps its size.
     pub hud_scale: f32,
     /// Full dive: the right stick turns in steps of [`VrSettings::snap_angle`] instead of
@@ -2170,6 +2170,9 @@ pub struct VrSettings {
     pub turn_speed: f32,
     /// Full dive: each step of a snap turn, in degrees (one of [`VR_SNAP_ANGLES`]).
     pub snap_angle: f32,
+    /// Full dive, in play: how far the view darkens in from its edges while the player turns or
+    /// moves, 0 (never) to 1.
+    pub vignette: f32,
 }
 
 impl Default for VrSettings {
@@ -2191,6 +2194,7 @@ impl Default for VrSettings {
             snap_turn: false,
             turn_speed: 120.0,
             snap_angle: 30.0,
+            vignette: 0.4,
         }
     }
 }
@@ -2261,6 +2265,7 @@ impl VrSettings {
         self.hud_pull = fix(self.hud_pull, VR_HUD_PULL, defaults.hud_pull);
         self.hud_scale = fix(self.hud_scale, VR_HUD_SCALE, defaults.hud_scale);
         self.turn_speed = fix(self.turn_speed, VR_TURN_SPEED, defaults.turn_speed);
+        self.vignette = fix(self.vignette, (0.0, 1.0), defaults.vignette);
         if !VR_SNAP_ANGLES.contains(&self.snap_angle) {
             self.snap_angle = defaults.snap_angle;
         }

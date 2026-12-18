@@ -565,7 +565,7 @@ fn narrow(mem: Mem, matrix: u32, origin: f32, factor: f32) {
 /// share up and down (across it is all of it).
 const HUD_PULL_DOWN: f32 = 0.5;
 
-/// A layout pane's matrices, widened (see the module notes), and in VR's views all round its
+/// A layout pane's matrices, widened (see the module notes), and in play in VR's full dive its
 /// HUD pulled in from the edges and sized: an anchor docked to the screen, at the top of its
 /// layout, is placed nearer the middle and scaled, with all that hangs from it. (The pointer's anchor hangs from a pane
 /// the game moves to where the remote points: it is not docked, and stays.) The game calls this
@@ -573,7 +573,9 @@ const HUD_PULL_DOWN: f32 = 0.5;
 #[unsafe(no_mangle)]
 pub fn hle_pane_matrix(c: &mut Cpu) {
     let (pane, info, mem) = (c.r[3], c.r[4], c.mem);
-    let (pull, size) = (sb4_input::vr_hud_pull(), sb4_input::vr_hud_scale());
+    // (Only in play in full dive, the HUD on a panel as wide as the headset sees: elsewhere the
+    // game's screens are on the panel as they are made.)
+    let (pull, size) = if crate::full_dive::head_turns_camera() { (sb4_input::vr_hud_pull(), sb4_input::vr_hud_scale()) } else { (0.0, 1.0) };
     let pulled = ((pull > 0.0 || size != 1.0)
         && mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST != 0
         && mem.r8(pane + PANE_FLAGS) & PANE_LOCATION_ADJUST != 0

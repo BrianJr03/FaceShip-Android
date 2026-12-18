@@ -31,6 +31,12 @@ const IMMERSIVE_UNITS_PER_METRE: f32 = 100.0;
 /// Full dive's near plane, in metres: the game's own is a metre in front of its camera, which at
 /// Mario's eyes cut through his body. (Immersive keeps the game's, its camera being behind him.)
 const NEAR: f32 = 0.1;
+/// Full dive's comfort vignette: how fast it comes on and goes, a share of all of it a second;
+/// and how long a snap turn keeps it on.
+const VIGNETTE_IN: f32 = 4.0;
+const VIGNETTE_OUT: f32 = 2.0;
+const VIGNETTE_SNAP: Duration = Duration::from_millis(250);
+
 /// Full dive's snap turn: the right stick pushed past this across turns once, and turns again
 /// once it has come back under the other.
 const SNAP_PUSH: f32 = 0.6;
@@ -58,6 +64,9 @@ pub(crate) struct Vr {
     snapped: bool,
     /// How wide the headset sees across from straight ahead (see [`head_of`]).
     across: f32,
+    /// Full dive's comfort vignette: how much of it is on now (0 to 1), when that was worked
+    /// out, and until when the last snap turn keeps it on.
+    vignette: (f32, Instant, Option<Instant>),
 }
 
 /// What the launcher's Recenter button sets: a named event on Windows; on Linux a file it makes
@@ -166,6 +175,7 @@ impl Vr {
             recenter,
             snapped: false,
             across: 1.0,
+            vignette: (0.0, Instant::now(), None),
         })
     }
 
@@ -211,7 +221,23 @@ impl Vr {
         } else if turn.abs() > SNAP_PUSH {
             self.snapped = true;
             sb4_input::vr_snap(turn.signum() * self.settings.snap_angle.to_radians());
+            self.vignette.2 = Some(Instant::now() + VIGNETTE_SNAP);
         }
+    }
+
+    /// Full dive's comfort vignette: how strong it is now, from how hard the player turns (the
+    /// right stick across, `turn`) and moves (the Nunchuk's stick), coming on and going smoothly.
+    /// 0 when it is off, outside full dive, or while the game's camera is its own (`in_play`).
+    pub fn vignette(&mut self, turn: f32, stick: [f32; 2], in_play: bool) -> f32 {
+        let now = Instant::now();
+        let (on, then, snap) = self.vignette;
+        let dt = now.duration_since(then).as_secs_f32().min(0.1);
+        let snapping = snap.is_some_and(|until| now < until);
+        let moving = if self.settings.snap_turn { 0.0 } else { turn.abs() }.max(stick[0].hypot(stick[1])).min(1.0);
+        let wanted = if in_play && self.dive { if snapping { 1.0 } else { moving } } else { 0.0 };
+        let next = if wanted > on { (on + VIGNETTE_IN * dt).min(wanted) } else { (on - VIGNETTE_OUT * dt).max(wanted) };
+        self.vignette = (next, now, snap.filter(|_| snapping));
+        next * self.settings.vignette
     }
 
     /// The launcher's Recenter button was pressed since last asked.
@@ -329,6 +355,14 @@ pub(crate) fn head_of(views: &[sb4_xr::View; 2]) -> ([f32; 4], f32) {
     let length = sum.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
     let across = views.iter().flat_map(|v| [(-v.fov.angle_left).tan(), v.fov.angle_right.tan()]).fold(0.0f32, f32::max);
     (sum.map(|v| v / length), across)
+}
+
+/// Where the eye looks straight ahead in its picture, across and down (0 to 1): the middle of
+/// its lens, off centre as a headset's is.
+pub(crate) fn lens_middle(view: &sb4_xr::View) -> [f32; 2] {
+    let f = view.fov;
+    let (left, right, up, down) = ((-f.angle_left).tan(), f.angle_right.tan(), f.angle_up.tan(), (-f.angle_down).tan());
+    [left / (left + right).max(1e-6), up / (up + down).max(1e-6)]
 }
 
 /// `a` then `b` (the quaternions x, y, z, w multiplied: `a b`).

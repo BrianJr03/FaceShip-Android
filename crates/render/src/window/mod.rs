@@ -1829,8 +1829,10 @@ impl App {
         let pointed = if menu_open { vr.pointer_screen(false) } else { panel };
         vr.session.set_pointer_turn(head.filter(|_| !menu_open));
         let reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
-        // Full dive: the right stick turns.
+        // Full dive: the right stick turns; the comfort vignette follows turning and moving.
         vr.turn(reading.turn);
+        let stick = reading.remote.as_ref().map_or([0.0; 2], |r| r.stick);
+        let vignette = vr.vignette(reading.turn, stick, head.is_some());
         sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
@@ -1865,7 +1867,7 @@ impl App {
                 if vr.immersive {
                     let screen_image = if eye == 0 && menu_open { screen_image } else { None };
                     match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head), screen_image)?,
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
                         None => both = false,
                     }
                     continue;
