@@ -3041,6 +3041,23 @@ picture goes through `/tmp` and a move, but the save itself is written in place.
   place) the save is afterwards the one from before, the next start clears the copy away and the
   game reads the save.
 
+### Launcher frame times
+
+`sb4-launcher --frame-log <file.csv>` writes one line per frame (seconds since the start, milliseconds since the last
+frame began, milliseconds the frame's own work took on the drawing thread, the screen, and which parts of the work
+took 0.5 ms or more); `--tour <seconds>` walks the screens unattended and `--start hd-build|check` starts the HD pack
+build or an update check, so that a window nobody touches can be timed. A run with a frame log is drawn as if seen
+(it is looked at in a window that may be covered). Measured on a hidden desktop, which paces at 60 a second (the desktop
+compositor's refresh is not told there, so the 175 a second of the owner's screen is not reproduced): idle, through
+every screen, with an update check, at the first start and beside a running game, the launcher draws every frame in
+17 ms or less, its own work 0.5 ms at the median and 3 ms at most. While the HD pack is built, the card is what is left:
+the cargo build of the builder (16 jobs, below normal priority) costs no frame; the builder's loading of its networks
+(about 30 s) and its upscaling stall presented frames (2 to 10 per cent of them take over 25 ms, up to 170 to 400 ms)
+though the launcher's own work stays under 1 ms. Tried without effect on that: the builder's processor priority and
+affinity, its graphics card scheduling class (`D3DKMTSetProcessSchedulingPriorityClass`; this PC has hardware scheduling
+of the card on), cubecl's autotune level, one texture at a time, and a pause after each tile. The checks of the game
+paths (every two seconds) are made on a thread of their own now, since they ask the disk dozens of times.
+
 ## Settings menu in the game
 
 F2, or both sticks pressed and held a moment, opens the launcher's settings screen over the

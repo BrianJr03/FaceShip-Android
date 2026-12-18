@@ -47,6 +47,47 @@ pub fn settings_tabs() -> &'static [Tab] {
     Tab::OFFERED
 }
 
+/// What a look at the game paths and the folders beside the launcher found: everything that asks
+/// the disk, so that it can be made on a thread of its own.
+pub struct Looked {
+    checks: GameChecks,
+    files_version: Option<sb4_settings::Region>,
+    disc_version: Option<sb4_settings::Region>,
+    game_exe: PathBuf,
+    game_built: bool,
+    hd_pack: Option<PathBuf>,
+    kits: Option<PathBuf>,
+}
+
+impl Looked {
+    /// Looks at `game`'s paths, and for the game's program (`game_exe` is where it was).
+    fn of(game: &sb4_settings::GameSettings, game_exe: &std::path::Path) -> Looked {
+        let checks = GameChecks::run(game);
+        let files_version = crate::gamefiles::chosen_version(game);
+        let disc_version = game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
+        let dir = launcher_dir();
+        // The game may be built while the launcher is open; look again where it could appear.
+        let mut game_exe = game_exe.to_path_buf();
+        if !game_exe.is_file()
+            && let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        {
+            let found = find_game_exe(&dir);
+            if found.is_file() {
+                game_exe = found;
+            }
+        }
+        Looked {
+            checks,
+            files_version,
+            disc_version,
+            game_built: game_exe.is_file(),
+            game_exe,
+            hd_pack: dir.as_deref().and_then(find_hd_pack),
+            kits: dir.as_deref().and_then(find_kits),
+        }
+    }
+}
+
 /// Seconds after the last change before settings are written by themselves.
 pub const AUTOSAVE_SECONDS: f64 = 0.6;
 
@@ -219,6 +260,9 @@ pub struct State {
     /// The folder being counted on a thread of its own, and where its count arrives (the first
     /// count of a start was waited for before the first picture).
     files_job: Option<(PathBuf, Receiver<Option<String>>)>,
+    /// A look at the game paths being made on a thread of its own (see [`State::look_at_paths_later`]),
+    /// with the paths it was started for.
+    paths_job: Option<(sb4_settings::GameSettings, Receiver<Looked>)>,
     /// The disc image being extracted into a folder beside the launcher (Extract Disc).
     pub extraction: Option<crate::extract::Job>,
     /// The HD texture pack: what is there, a build under way, removing it.
@@ -418,6 +462,7 @@ impl State {
             saves: Default::default(),
             files_scan: None,
             files_job: None,
+            paths_job: None,
             extraction: None,
             hd: crate::hdpack::Manager::new(crate::hdpack::find_root(&launcher_dir)),
         }
@@ -711,7 +756,50 @@ impl State {
     }
 
     fn check(&mut self, wait: bool) {
-        let checks = GameChecks::run(&self.settings.game);
+        // A look begun on a thread is of what was, and this one is of what is.
+        self.paths_job = None;
+        let looked = Looked::of(&self.settings.game, &self.game_exe);
+        self.take_in(looked, wait);
+    }
+
+    /// Looks at the game paths again on a thread of its own, if no such look is under way: the
+    /// disk is asked many times (the folder's files, the disc image's header, the HD pack's list),
+    /// and a drive that is busy (a pack being written, a virus scan) takes tens of milliseconds
+    /// and more for each, which the screen must not wait for. Taken in by
+    /// [`State::take_paths_look`], a few frames later.
+    pub fn look_at_paths_later(&mut self) {
+        if self.paths_job.is_some() {
+            return;
+        }
+        let (game, exe) = (self.settings.game.clone(), self.game_exe.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Looked::of(&game, &exe));
+        });
+        self.paths_job = Some((self.settings.game.clone(), rx));
+    }
+
+    /// Takes in the look that [`State::look_at_paths_later`] began, once it is made. One made for
+    /// paths that have been changed since is of no use: it is left out, and the next look is of
+    /// the paths as they are.
+    pub fn take_paths_look(&mut self) {
+        let Some((paths, rx)) = &self.paths_job else { return };
+        match rx.try_recv() {
+            Ok(looked) => {
+                let current = *paths == self.settings.game;
+                self.paths_job = None;
+                if current {
+                    self.take_in(looked, false);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.paths_job = None,
+        }
+    }
+
+    /// Makes what a look at the paths found what the launcher knows.
+    fn take_in(&mut self, looked: Looked, wait: bool) {
+        let Looked { checks, files_version, disc_version, game_exe, game_built, hd_pack, kits } = looked;
         // A count made meanwhile, for the folder that is chosen still.
         if let Some((folder, job)) = &self.files_job {
             match job.try_recv() {
@@ -749,27 +837,16 @@ impl State {
         };
         self.checks = checks.with_missing_files(missing);
         let version_before = self.files_version;
-        self.files_version = crate::gamefiles::chosen_version(&self.settings.game);
+        self.files_version = files_version;
         // The HD pack's lack of textures is of the version chosen: asked again for this one.
         if self.files_version != version_before {
             self.hd.files_changed();
         }
-        self.disc_version = self.settings.game.disc_image.as_deref().and_then(crate::gamefiles::disc_image_version);
-        // The game may be built while the launcher is open; look again where it could appear.
-        if !self.game_exe.is_file() {
-            if let Some(dir) = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            {
-                let found = find_game_exe(&dir);
-                if found.is_file() {
-                    self.game_exe = found;
-                }
-            }
-        }
-        self.game_built = self.game_exe.is_file();
-        self.hd_pack = launcher_dir().and_then(|dir| find_hd_pack(&dir));
-        self.kits = launcher_dir().and_then(|dir| find_kits(&dir));
+        self.disc_version = disc_version;
+        self.game_exe = game_exe;
+        self.game_built = game_built;
+        self.hd_pack = hd_pack;
+        self.kits = kits;
     }
 
     /// Draws the launcher's pictures from the HD texture pack, when there is one.
@@ -983,6 +1060,57 @@ mod tests {
             .join("settings.toml");
         let _ = std::fs::remove_file(&path);
         State::new(path)
+    }
+
+    /// Takes in the look at the paths that was begun, waiting for its thread.
+    fn take_the_look(s: &mut State) {
+        for _ in 0..500 {
+            s.take_paths_look();
+            if s.paths_job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the look at the paths did not end");
+    }
+
+    #[test]
+    fn the_paths_are_looked_at_on_a_thread_and_taken_in_a_frame_later() {
+        let mut s = state("paths-later");
+        let missing = std::env::temp_dir().join(format!("sb4-launcher-no-such-image-{}.wbfs", std::process::id()));
+        s.settings.game.disc_image = Some(missing);
+        s.look_at_paths_later();
+        // Nothing is taken in until the frame that takes it, and only one look is under way.
+        assert_eq!(s.checks.disc_image, crate::gamefiles::Check::Empty);
+        assert!(s.paths_job.is_some());
+        s.look_at_paths_later();
+        take_the_look(&mut s);
+        assert_eq!(s.checks.disc_image, crate::gamefiles::Check::Bad("File not found".into()));
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_look_at_paths_that_were_changed_since_is_left_out() {
+        let mut s = state("paths-stale");
+        let folder = std::env::temp_dir();
+        s.settings.game.disc_image = Some(folder.join(format!("sb4-launcher-stale-{}.wbfs", std::process::id())));
+        s.look_at_paths_later();
+        // The player chooses another before the look is taken in: it answers for the old one.
+        s.settings.game.disc_image = None;
+        take_the_look(&mut s);
+        assert_eq!(s.checks.disc_image, crate::gamefiles::Check::Empty, "what was looked at is not what is chosen");
+        // A look made for what is chosen is taken in.
+        s.settings.game.disc_image = Some(folder.join(format!("sb4-launcher-stale2-{}.wbfs", std::process::id())));
+        s.look_at_paths_later();
+        take_the_look(&mut s);
+        assert_eq!(s.checks.disc_image, crate::gamefiles::Check::Bad("File not found".into()));
+        // A look made at once (a button was pressed) puts an unfinished one away.
+        s.settings.game.disc_image = None;
+        s.look_at_paths_later();
+        s.refresh_checks();
+        assert!(s.paths_job.is_none());
+        assert_eq!(s.checks.disc_image, crate::gamefiles::Check::Empty);
+        let _ = std::fs::remove_dir_all(s.settings_path.parent().unwrap());
     }
 
     #[test]

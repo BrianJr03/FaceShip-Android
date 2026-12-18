@@ -77,6 +77,13 @@ pub struct Options {
     pub own_game_only: bool,
     /// More arguments for the game program, as the game takes them (for scripted runs).
     pub game_args: Vec<String>,
+    /// Write how long each frame took to this file (a development aid, see `framelog`).
+    pub frame_log: Option<PathBuf>,
+    /// Start these at the start, as if the player had asked: `hd-build`, `check` (for timing what
+    /// they cost the launcher's frames).
+    pub start: Vec<String>,
+    /// Go to the next screen every this many seconds, unattended (for timing every screen).
+    pub tour: Option<f64>,
 }
 
 pub const WINDOW_TITLE: &str = LAUNCHER_NAME;
@@ -457,6 +464,8 @@ pub struct LauncherApp {
     leaving: Leaving,
     /// The game that raised it, and is being ended by the system meanwhile: not one that runs.
     leaving_pid: Option<u32>,
+    /// The record of each frame's time, when asked for.
+    frame_log: Option<crate::framelog::FrameLog>,
 }
 
 /// The event a game raises when it is to be started again and has written everything it had to
@@ -568,6 +577,13 @@ impl LauncherApp {
             state.list_devices(Audio::output_devices);
         }
 
+        let frame_log = options.frame_log.as_deref().and_then(|path| match crate::framelog::FrameLog::create(path) {
+            Ok(log) => Some(log),
+            Err(e) => {
+                eprintln!("[launcher] the frame log {} could not be made: {e}", path.display());
+                None
+            }
+        });
         let audio = Audio::new(&state.settings.audio.output_device, options.silent);
         let music_seconds = look.music.as_ref().map_or(0.0, Music::seconds);
         audio.set_music(look.music.clone());
@@ -603,6 +619,7 @@ impl LauncherApp {
             seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
             leaving: Leaving::new(),
             leaving_pid: None,
+            frame_log,
         })
     }
 
@@ -738,19 +755,25 @@ impl LauncherApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
+        self.part("music");
         self.state.poll_dialog();
         if self.options.screenshot.is_none() {
             self.state.refresh_devices(now, Audio::output_devices);
         }
+        self.part("devices");
         let busy = ctx.input(|i| i.pointer.any_down());
         self.state.tick_updates(now, self.options.screenshot.is_some() || self.options.pretend_update.is_some(), busy);
+        self.part("tick_updates");
         self.state.tick_hd(now);
+        self.part("tick_hd");
 
         // Files can appear or vanish while the launcher is open; look again now and then.
         if now >= self.next_check {
             self.next_check = now + 2.0;
-            self.state.refresh_checks();
+            self.state.look_at_paths_later();
         }
+        self.state.take_paths_look();
+        self.part("checks");
         self.state.poll_extraction(now);
 
         // The launcher stays behind the game; note when the game ends, and come back.
@@ -944,10 +967,37 @@ impl LauncherApp {
         if self.options.press_play {
             self.state.want_play = true;
         }
+        for what in self.options.start.clone() {
+            match what.as_str() {
+                "hd-build" => self.state.hd_build_now(),
+                "check" => self.state.updates.want_check = true,
+                other => eprintln!("[launcher] unknown --start `{other}`"),
+            }
+        }
         if let Some(name) = self.options.open_list.clone() {
             // Ask the page to open the list as if its button had been clicked.
             ctx.data_mut(|d| d.insert_temp(Id::new("scripted_open_list"), name));
         }
+    }
+
+    /// Notes in the frame log that a part of the frame's work ended (see `framelog`).
+    fn part(&mut self, name: &str) {
+        if let Some(log) = &mut self.frame_log {
+            log.part(name);
+        }
+    }
+
+    /// The unattended walk through the screens that `--tour` asks for.
+    fn tour(&mut self, now: f64) {
+        let Some(seconds) = self.options.tour.filter(|s| *s > 0.0) else {
+            return;
+        };
+        let (screen, tab) = crate::framelog::TOUR[(now / seconds) as usize % crate::framelog::TOUR.len()];
+        if let Some(tab) = tab {
+            self.state.tab = tab;
+            self.state.cursors[2] = crate::state::settings_tabs().iter().position(|t| *t == tab).unwrap_or(0);
+        }
+        self.state.go(screen, now);
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
@@ -1789,6 +1839,9 @@ impl eframe::App for LauncherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(log) = &mut self.frame_log {
+            log.begin();
+        }
         // The sky and the prompts animate, so draw continuously, as long as anyone can see them.
         // Minimised, or under the game's window, nothing shows, and the game wants the graphics
         // card: then only look now and then (the game's end, the next track, the window coming
@@ -1805,7 +1858,9 @@ impl eframe::App for LauncherApp {
         {
             self.seen = Seen { in_view: window_in_view(window), looked_at: at };
         }
-        if drawing(minimised, focused, self.seen.in_view || self.window.is_none()) == Drawing::Seldom {
+        // (A run that times the frames is looked at in a window that may well be covered, and is
+        // drawn as if it were seen.)
+        if drawing(minimised, focused, self.seen.in_view || self.window.is_none() || self.frame_log.is_some()) == Drawing::Seldom {
             ctx.request_repaint_after(std::time::Duration::from_millis(SELDOM_MS));
         } else {
             let interval = frame_interval(refresh_period(self.window), self.child.is_some());
@@ -1817,6 +1872,7 @@ impl eframe::App for LauncherApp {
 
         self.poll_jobs(ctx, now);
         self.pads.poll(now);
+        self.part("pads");
         let pad_nav = self.pads.take_nav();
         let focused = ctx.input(|i| i.focused);
         let held = if focused {
@@ -1850,8 +1906,11 @@ impl eframe::App for LauncherApp {
         );
         self.state.sky.advance(now, self.theme.world_count());
 
+        self.part("audio");
         self.run_script(ctx);
+        self.tour(now);
 
+        self.part("setup");
         let screen = ctx.screen_rect();
         let cx = Cx {
             look: sb4_look::ui::Cx {
@@ -1869,6 +1928,7 @@ impl eframe::App for LauncherApp {
         };
         draw_frame(ctx, &mut self.state, &cx);
         self.last_hovered = cx.hovered.get();
+        self.part("draw");
         if let Some((x, y)) = self.options.pointer_at {
             self.theme.paint_pointer_at(
                 ctx,
@@ -1887,6 +1947,7 @@ impl eframe::App for LauncherApp {
             self.state.follow_disk(now);
             self.state.autosave(now, busy);
         }
+        self.part("settings_file");
 
         if self.state.want_play {
             self.play(now);
@@ -1920,6 +1981,9 @@ impl eframe::App for LauncherApp {
             }
         }
         self.handle_screenshot(ctx);
+        if let Some(log) = &mut self.frame_log {
+            log.end(&crate::framelog::screen_name(self.state.screen, self.state.tab));
+        }
     }
 }
 
