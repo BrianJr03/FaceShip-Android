@@ -1055,44 +1055,54 @@ fn is_lid(h: Hit) -> bool {
 fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, flags: u32) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     blocked = false;
-    var since: Hit;
-    since.found = false;
-    var start = t_min;
-    for (var n = 0u; n < GATHERS; n++) {
-        let g = gather(origin, dir, start, t_max, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, mask, since);
-        if (g.solid.found && is_lid(g.solid)) {
-            since.found = false;
-            start = g.solid.t + 0.02;
-            continue;
-        }
-        if (g.solid.found) {
-            blocked = true;
-            blocked_front = g.solid.front;
-            blocked_t = g.solid.t;
-            return vec3<f32>(0.0);
-        }
-        for (var i = 0u; i < g.count; i++) {
-            let h = g.held[i];
-            let color = candidate_color(h, dir, 1.0);
-            if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
-                let thin = (rec.flags & 16u) != 0u;
-                if (thin) {
-                    let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
-                    through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
-                }
-                if (!thin || all(through < vec3<f32>(0.01))) {
-                    blocked = true;
-                    blocked_front = h.front;
-                    blocked_t = h.t;
-                    return vec3<f32>(0.0);
-                }
+    // What is seen through shades nothing from `OPEN_DISTANCE` on, and the query that lists the
+    // surfaces a ray meets has to go through every one of them (a sea level has a thousand draws of
+    // them, which took a third of the card's time for the light of Cosmic Cove's pool): they are
+    // listed in a query of their own, as far as they shade.
+    let split = (mask & MASK_SEE_THROUGH) != 0u && t_max > OPEN_DISTANCE;
+    for (var part = 0u; part < select(1u, 2u, split); part++) {
+        let only_seen_through = part == 1u;
+        let m = select(select(mask, mask & ~MASK_SEE_THROUGH, split), MASK_SEE_THROUGH, only_seen_through);
+        let to = select(t_max, OPEN_DISTANCE, only_seen_through);
+        var since: Hit;
+        since.found = false;
+        var start = t_min;
+        for (var n = 0u; n < GATHERS; n++) {
+            let g = gather(origin, dir, start, to, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, m, since);
+            if (g.solid.found && is_lid(g.solid)) {
+                since.found = false;
+                start = g.solid.t + 0.02;
+                continue;
             }
-            since = h;
+            if (g.solid.found) {
+                blocked = true;
+                blocked_front = g.solid.front;
+                blocked_t = g.solid.t;
+                return vec3<f32>(0.0);
+            }
+            for (var i = 0u; i < g.count; i++) {
+                let h = g.held[i];
+                let color = candidate_color(h, dir, 1.0);
+                if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
+                    let thin = (rec.flags & 16u) != 0u;
+                    if (thin) {
+                        let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
+                        through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
+                    }
+                    if (!thin || all(through < vec3<f32>(0.01))) {
+                        blocked = true;
+                        blocked_front = h.front;
+                        blocked_t = h.t;
+                        return vec3<f32>(0.0);
+                    }
+                }
+                since = h;
+            }
+            if (!g.more) {
+                break;
+            }
+            start = since.t;
         }
-        if (!g.more) {
-            break;
-        }
-        start = since.t;
     }
     return through;
 }
