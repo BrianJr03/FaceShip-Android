@@ -1890,7 +1890,7 @@ impl ScreenCurve {
             Self::Flat => None,
             Self::Slight => Some(4.0),
             Self::Curved => Some(2.0),
-            Self::Strong => Some(1.4),
+            Self::Strong => Some(1.0 / 0.7),
             Self::AroundYou => Some(1.0),
         }
     }
