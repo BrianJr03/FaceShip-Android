@@ -45,6 +45,9 @@ unsafe extern "Rust" {
     /// name)` (the joint's matrix in the world, 3×4 by rows; past the joints for none).
     safe fn fn_8002d610(c: &mut Cpu);
     safe fn fn_8002d530(c: &mut Cpu);
+    /// `MarioActor::updateFace()`: shows his face model and its expression; and `MR::hideModel(actor)`.
+    safe fn orig_fn_803c8f30(c: &mut Cpu);
+    safe fn fn_80034350(c: &mut Cpu);
 }
 
 /// The camera context among the scene's objects.
@@ -60,7 +63,7 @@ const EYE_HEIGHT: f32 = 150.0;
 /// and ahead the way the body faces, in the game's units. `SB4_DIVE_EYE=<up>,<ahead>` puts them
 /// elsewhere (a development aid, read once).
 const EYE_RAISE: f32 = 18.0;
-const EYE_AHEAD: f32 = 6.0;
+const EYE_AHEAD: f32 = 14.0;
 
 fn eye_offset() -> (f32, f32) {
     static SET: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
@@ -72,9 +75,10 @@ fn eye_offset() -> (f32, f32) {
         asked.unwrap_or((EYE_RAISE, EYE_AHEAD))
     })
 }
-/// The joints hidden while the player sees through his eyes: his head (its face and eyes) and his
-/// cap.
-const HIDDEN_JOINTS: [&[u8]; 2] = [b"Head\0", b"Cap0\0"];
+/// The joints hidden while the player sees through his eyes: his head (its hair and ears), his
+/// cap, his face and his eyes (each where his model has it). His face itself is a model of its
+/// own (see [`hle_mario_face`]).
+const HIDDEN_JOINTS: [&[u8]; 4] = [b"Head\0", b"Cap0\0", b"Face0\0", b"Eye0\0"];
 
 /// How fast the right stick turns the player, pushed all the way, in radians a frame of the game
 /// (120° a second).
@@ -145,9 +149,10 @@ fn has_joint(c: &mut Cpu, mario: u32, at: u32) -> bool {
     call(c, fn_8002d610, mario, at) & 0xFFFF != 0xFFFF
 }
 
-/// Shows or hides Mario's head and cap, when they are not so already.
+/// Shows Mario's head again (once, when it was hidden), or hides it (each frame: his model may
+/// have changed, as it does with a power-up).
 fn head_shown(c: &mut Cpu, name_at: u32, shown: bool) {
-    if HEAD_HIDDEN.load(Ordering::Relaxed) != shown {
+    if shown && !HEAD_HIDDEN.load(Ordering::Relaxed) {
         return;
     }
     let mario = call(c, fn_803b7310, 0, 0);
@@ -158,6 +163,23 @@ fn head_shown(c: &mut Cpu, name_at: u32, shown: bool) {
         }
     }
     HEAD_HIDDEN.store(!shown, Ordering::Relaxed);
+}
+
+/// Mario's face model, an actor of its own with a joint for each expression.
+const FACE_MODEL: u32 = 0xF38;
+
+/// `MarioActor::updateFace`: the game's own, which shows his face model each frame, then the model
+/// hidden again while his head is.
+#[unsafe(no_mangle)]
+pub fn hle_mario_face(c: &mut Cpu) {
+    let mario = c.r[3];
+    orig_fn_803c8f30(c);
+    if HEAD_HIDDEN.load(Ordering::Relaxed) {
+        let face = c.mem.r32(mario + FACE_MODEL);
+        if sb4_runtime::Mem::is_ram(face, 0x80) {
+            call(c, fn_80034350, face, 0);
+        }
+    }
 }
 
 /// Where Mario's eyes are in the world: from his eye joint (see [`EYE_RAISE`]), or a head's
