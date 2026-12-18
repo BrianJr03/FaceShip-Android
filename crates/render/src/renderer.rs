@@ -36,7 +36,9 @@ pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
 const PICTURE_LINES: u32 = 456;
 /// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`).
-pub const EYE_WORDS: usize = 16;
+pub const EYE_WORDS: usize = 20;
+/// `Blocks::eye`'s bit for a draw of the game's interface, put on the panel.
+const EYE_PANEL: u32 = 1 << 31;
 /// Limits on the internal resolution, as a multiple of the picture's size on screen.
 const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 8.0;
@@ -1866,6 +1868,10 @@ pub struct Renderer {
     /// `Blocks::eye`), and where they are in the frame's buffer while it is.
     immersive_eye: Option<[f32; EYE_WORDS]>,
     eye_at: u32,
+    /// The draws of the game's interface in the frame being drawn for an eye
+    /// ([`Self::hud_kinds`]), and whether the draw being made is one.
+    immersive_hud: Vec<u8>,
+    panel_now: bool,
     /// VR: the game's pictures shown are copied into `screen` as well…
     vr_screen: bool,
     /// …which the eyes' passes copy into the headset's image of the screen.
@@ -2935,6 +2941,8 @@ impl Renderer {
             eye_units: (1, 1),
             immersive_eye: None,
             eye_at: 0,
+            immersive_hud: Vec::new(),
+            panel_now: false,
             vr_screen: false,
             screen: None,
             menu_screen: None,
@@ -5213,6 +5221,7 @@ impl Renderer {
                     // (Where it was is not known: where it is, so it has not moved.)
                     let before = self.motion_on.then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
                     self.hud_now = hud.get(i).copied().unwrap_or(0);
+                    self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
                     // The scene's depth, for the upscaler, before the game writes over it (see
                     // `Renderer::scene_depth`).
                     if self.motion_on && world_drawn && fills_depth(&draw.state) {
@@ -5817,9 +5826,12 @@ impl Renderer {
         };
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
+        // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.)
+        self.immersive_hud = self.hud_kinds(frame, None, None);
         let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen: None });
         self.immersive_eye = None;
-        self.eye_at = 0;
+        self.immersive_hud.clear();
+        (self.eye_at, self.panel_now) = (0, false);
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
@@ -7898,7 +7910,7 @@ impl Renderer {
             jitter: motion.jitter,
             view_x: motion.view_x,
             view_y: motion.view_y,
-            eye: self.eye_at,
+            eye: self.eye_at | if self.eye_at != 0 && self.panel_now { EYE_PANEL } else { 0 },
             ..blocks
         };
         let d = &self.gpu.device;

@@ -58,9 +58,11 @@ struct Blocks {
     jitter: u32,
     view_x: u32,
     view_y: u32,
-    // VR's immersive view (0: none): where the eye's words start in `consts`. A 3x4 matrix by
-    // rows, from the game's view to the eye's, then the eye's lens as the first four projection
-    // parameters. Only a perspective projection is seen through them.
+    // VR's immersive view (0: none): where the eye's words start in `consts` (the low 31 bits).
+    // A 3x4 matrix by rows, from the game's view to the eye's, then the eye's lens as the first
+    // four projection parameters, then the interface's panel: half its width and height and how
+    // far in front it is, in the game's units. A draw in perspective is seen through them; with
+    // bit 31, a draw of the game's interface is put on the panel.
     eye: u32,
 }
 
@@ -730,23 +732,20 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     var p3 = xrf(0x23u);
     let p4p = xrf(0x24u);
     let p5 = xrf(0x25u);
-    // VR's immersive view: the world seen from the eye, through its own lens (the game's depth
-    // range kept).
-    if (pc.eye != 0u && (sp_xmisc() & 2u) == 0u) {
-        let e = pc.eye;
-        let p4 = vec4<f32>(pos, 1.0);
-        pos = vec3<f32>(
-            dot(vec4<f32>(float(e), float(e + 1u), float(e + 2u), float(e + 3u)), p4),
-            dot(vec4<f32>(float(e + 4u), float(e + 5u), float(e + 6u), float(e + 7u)), p4),
-            dot(vec4<f32>(float(e + 8u), float(e + 9u), float(e + 10u), float(e + 11u)), p4),
-        );
+    let perspective = (sp_xmisc() & 2u) == 0u;
+    // VR's immersive view (see `Blocks::eye`): the world seen from the eye, through its own lens
+    // (the game's depth range kept); the game's interface on a panel in front of the player.
+    let e = pc.eye & 0x7FFFFFFFu;
+    let panel = pc.eye != 0u && (pc.eye >> 31u) != 0u;
+    if (pc.eye != 0u && perspective && !panel) {
+        pos = eye_turned(e, pos);
         p0 = float(e + 12u);
         p1 = float(e + 13u);
         p2 = float(e + 14u);
         p3 = float(e + 15u);
     }
     var clip: vec4<f32>;
-    if ((sp_xmisc() & 2u) == 0u) {
+    if (perspective) {
         clip = vec4<f32>(p0 * pos.x + p1 * pos.z, p2 * pos.y + p3 * pos.z, p4p * pos.z + p5, -pos.z);
     } else {
         clip = vec4<f32>(p0 * pos.x + p1, p2 * pos.y + p3, p4p * pos.z + p5, 1.0);
@@ -754,9 +753,30 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     // Window depth is farZ + zRange * (z / w) in 24-bit units; Vulkan wants 0..1 times w.
     let zrange = xrf(0x1Cu);
     let zfar = xrf(0x1Fu);
-    let depth = (zfar * clip.w + zrange * clip.z) / 16777216.0;
+    var depth = (zfar * clip.w + zrange * clip.z) / 16777216.0;
+    if (panel) {
+        // Where it falls on the game's picture (-1 to 1 across and up), at that place on the
+        // panel, which stands straight ahead of where the view was put straight.
+        let w = select(clip.w, 1e-6, abs(clip.w) < 1e-6);
+        let on = clip.xy / w;
+        let seen = eye_turned(e, vec3<f32>(on.x * float(e + 16u), on.y * float(e + 17u), -float(e + 18u)));
+        let lens = vec4<f32>(float(e + 12u), float(e + 13u), float(e + 14u), float(e + 15u));
+        let out = vec4<f32>(lens.x * seen.x + lens.y * seen.z, lens.z * seen.y + lens.w * seen.z, 0.0, -seen.z);
+        return vec4<f32>(out.x, -out.y, depth / w * out.w, out.w);
+    }
     // The game's y axis points up; Vulkan's framebuffer y points down.
     return vec4<f32>(clip.x, -clip.y, depth, clip.w);
+}
+
+// VR's immersive view: a place in the game's view space as the eye sees it (the eye's 3x4
+// matrix at `e` in `consts`, by rows).
+fn eye_turned(e: u32, p: vec3<f32>) -> vec3<f32> {
+    let p4 = vec4<f32>(p, 1.0);
+    return vec3<f32>(
+        dot(vec4<f32>(float(e), float(e + 1u), float(e + 2u), float(e + 3u)), p4),
+        dot(vec4<f32>(float(e + 4u), float(e + 5u), float(e + 6u), float(e + 7u)), p4),
+        dot(vec4<f32>(float(e + 8u), float(e + 9u), float(e + 10u), float(e + 11u)), p4),
+    );
 }
 
 // Where the vertex was in clip space in the picture shown before: through the matrices and

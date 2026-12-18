@@ -28,6 +28,10 @@ const OVERSAMPLE: f32 = 1.25;
 /// The immersive view's scale: game units to the metre your head moves (Mario is about 170
 /// units tall: about life size).
 const IMMERSIVE_UNITS_PER_METRE: f32 = 100.0;
+/// The immersive view's panel for the game's interface: its width and how far in front of
+/// where the view was put straight, in metres (its height keeps the game's 16:9).
+const PANEL_WIDTH: f32 = 2.2;
+const PANEL_DISTANCE: f32 = 2.0;
 
 pub(crate) struct Vr {
     xr: Xr,
@@ -211,6 +215,9 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View) -> [f32; EYE_WORDS] {
         words[r * 4..r * 4 + 4].copy_from_slice(row);
     }
     words[12..16].copy_from_slice(&lens[..4]);
+    words[16] = PANEL_WIDTH / 2.0 * k;
+    words[17] = PANEL_WIDTH / 2.0 * 9.0 / 16.0 * k;
+    words[18] = PANEL_DISTANCE * k;
     words
 }
 
