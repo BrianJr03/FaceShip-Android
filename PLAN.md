@@ -3406,6 +3406,21 @@ Known risks to look at there:
 - A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
   overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
 
+**AMD cards on Mesa 26.3.0 and 26.3.1.** RADV in those two releases crashes (a null read in the
+driver, inside `vkCmdDrawIndexed`) at the first draw whose pipeline takes the depth test's on and
+off as dynamic state while its pixel shader writes depth: the Z-texture draws, about two seconds
+after the window opens. Mesa 26.3.2 fixed it ("radv: segfault in radv_shader_part_cache_get when
+depth test enable is dynamic and the FS writes depth"). On those two versions (driver ID
+`MESA_RADV`, driver version 26.3.0 up to 26.3.2), `Gpu::static_depth_test` keeps the depth test
+on in the pipelines that write depth, and a draw without a test there passes every fragment
+(`ALWAYS`) and writes no depth, which comes to the same picture. It is only those pipelines: with
+the test kept on in all of them, a Radeon 660M took 17 ms a frame on the title screen for 10.
+Between a pipeline that keeps it and one that takes it as dynamic state, the dynamic depth state
+is set again. `SB4_STATIC_DEPTH_TEST=1` or `0` forces it either way. Tried on a Radeon 660M
+(Rembrandt), KDE Plasma 6 on Wayland and inside gamescope (X11): 26.3.1 crashed at the title in
+seven runs out of seven and with it plays on; 26.3.2, on its usual path, is unchanged (8.1 ms a
+frame on the GPU with the workaround forced, 9.9 without, within the noise between runs).
+
 ### Building with nothing from the system (Linux and macOS setup)
 
 A Steam Deck player's log (SteamOS: Arch-based, read-only, no password set by default, no C
