@@ -422,6 +422,18 @@ pub struct GeometryUpload {
     pub indices: Vec<u32>,
 }
 
+static VR_HEAD: std::sync::Mutex<Option<[f32; 4]>> = std::sync::Mutex::new(None);
+
+/// VR's full dive: the head's turn the game's camera is turned by now, kept with each frame the
+/// game finishes from now on, so the headset turns its pictures only by the head's turn since.
+pub fn set_vr_head(head: Option<[f32; 4]>) {
+    *VR_HEAD.lock().unwrap() = head;
+}
+
+pub(crate) fn vr_head() -> Option<[f32; 4]> {
+    *VR_HEAD.lock().unwrap()
+}
+
 /// Everything the renderer needs for one frame, in submission order.
 #[derive(Default)]
 pub struct Frame {
@@ -456,6 +468,9 @@ pub struct Frame {
     /// where the renderer hands them back (see [`crate::peek`]).
     pub peeks: Vec<crate::peek::Peek>,
     pub peek_answers: Option<std::sync::Arc<crate::peek::Answers>>,
+    /// VR's full dive: the head's turn the game's camera was turned by for this frame (see
+    /// [`set_vr_head`]), as a quaternion (x, y, z, w) in the seat's space.
+    pub vr_head: Option<[f32; 4]>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -484,6 +499,7 @@ impl Drop for Frame {
                 picture: 0,
                 due: None,
                 texture_pack: None,
+                vr_head: None,
                 pool: None,
             });
         }

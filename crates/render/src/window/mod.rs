@@ -1819,15 +1819,18 @@ impl App {
             vr.session.recenter();
         }
         let views = vr.session.views(&frame)?;
-        let pointed = vr.pointer_screen();
-        let mut reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
-        // Full dive: the right stick turns, and the Nunchuk's stick moves Mario the way the head faces.
+        // Full dive: the game's camera turns with the head (so Mario moves the way the head faces),
+        // and the pointer meets the panel as the head was when the picture was made.
+        vr.see_head(views.as_ref());
+        let head = self.pace.current.as_ref().and_then(|f| f.vr_head).filter(|_| vr.dive);
+        let panel = vr.pointer_screen(head.is_some());
+        // (The settings menu, while open, is on the panel straight ahead of the seat.)
+        let menu_open = self.menu.menu.is_open();
+        let pointed = if menu_open { vr.pointer_screen(false) } else { panel };
+        vr.session.set_pointer_turn(head.filter(|_| !menu_open));
+        let reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
+        // Full dive: the right stick turns.
         vr.turn(reading.turn);
-        if vr.dive {
-            if let (Some(remote), Some(views)) = (reading.remote.as_mut(), views.as_ref()) {
-                remote.stick = crate::vr::turned_stick(remote.stick, crate::vr::head_turn(views));
-            }
-        }
         sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
@@ -1848,6 +1851,7 @@ impl App {
         // All round, the screen's layer is shown only while the settings menu is open, on the
         // panel: the menu in front of the game.
         let menu_open = self.menu.menu.is_open();
+        let shown = vr.pointer_screen(false);
         if let Some(views) = &views {
             let screen_image = match screen {
                 Some(size) => Some(vr.session.screen_image(size)?),
@@ -1861,7 +1865,7 @@ impl App {
                 if vr.immersive {
                     let screen_image = if eye == 0 && menu_open { screen_image } else { None };
                     match self.pace.current.as_ref() {
-                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &pointed), screen_image)?,
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head), screen_image)?,
                         None => both = false,
                     }
                     continue;
@@ -1878,7 +1882,6 @@ impl App {
                 drawn = Some(*views);
             }
         }
-        let shown = vr.pointer_screen();
         vr.session.end(&frame, drawn.as_ref(), screen.filter(|_| !vr.immersive || menu_open).map(|_| &shown))?;
         Ok(VrStep::Drew)
     }

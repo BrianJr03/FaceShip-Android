@@ -98,6 +98,9 @@ pub(crate) struct Controls {
     fast: sb4_input::StickAlone,
     /// VR's full dive: the right stick across turns the player.
     pub(crate) turning: bool,
+    /// VR's full dive: the screen is turned by this, the head's turn (see
+    /// `Session::set_pointer_turn`).
+    pub(crate) pointer_turn: Option<[f32; 4]>,
 }
 
 /// An action, where bindings are suggested for it.
@@ -292,6 +295,7 @@ impl Unattached {
             menus: MenuButtons::default(),
             fast: sb4_input::StickAlone::default(),
             turning: false,
+            pointer_turn: None,
         })
     }
 }
@@ -401,8 +405,13 @@ impl Controls {
             let valid = xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID;
             if aim.location_flags.contains(valid) {
                 let p = aim.pose.position;
-                let forward = rotate(aim.pose.orientation, [0.0, 0.0, -1.0]);
-                remote.pointer = screen.hit([p.x, p.y, p.z], forward);
+                let (mut at, mut forward) = ([p.x, p.y, p.z], rotate(aim.pose.orientation, [0.0, 0.0, -1.0]));
+                // (Into the screen's own space, turned by the head.)
+                if let Some(t) = self.pointer_turn {
+                    let back = xr::Quaternionf { x: -t[0], y: -t[1], z: -t[2], w: t[3] };
+                    (at, forward) = (rotate(back, at), rotate(back, forward));
+                }
+                remote.pointer = screen.hit(at, forward);
                 remote.lean = Some(lean_of(aim.pose.orientation));
             }
         }

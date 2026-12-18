@@ -9,7 +9,7 @@ use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
-use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_PANEL_DISTANCE, VR_PANEL_WIDTH, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VR_SNAP_ANGLES, VR_TURN_SPEED, VrServer, VrSettings, VrTheme, VrView};
+use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_HUD_PULL, VR_HUD_SCALE, VR_PANEL_DISTANCE, VR_PANEL_WIDTH, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VR_SNAP_ANGLES, VR_TURN_SPEED, VrServer, VrSettings, VrTheme, VrView};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
@@ -761,7 +761,30 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{v:.2} m away"),
         true,
     );
-    rows.note(ui, cx, "The panel the game's HUD, menus and pointer are on, in front of you.", color::FAINT);
+    rows.note(ui, cx, "The panel the game's HUD, menus and pointer are on, in front of you (in Full Dive, as wide as the headset sees).", color::FAINT);
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "HUD pull-in",
+        "vr_hud_pull",
+        &mut vr.hud_pull,
+        (VR_HUD_PULL.0, VR_HUD_PULL.1, 0.01, 0.05),
+        |v| format!("{:.0}%", v * 100.0),
+        true,
+    );
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "HUD size",
+        "vr_hud_scale",
+        &mut vr.hud_scale,
+        (VR_HUD_SCALE.0, VR_HUD_SCALE.1, 0.01, 0.05),
+        |v| format!("{:.0}%", v * 100.0),
+        true,
+    );
+    rows.note(ui, cx, "Pulls the HUD in from the edges of your view towards the middle (more across than up and down), and sizes it. The pointer still reaches everywhere.", color::FAINT);
     let turns = ["Smooth", "Snap"];
     if let Some(i) = choice_row(ui, cx, rows, "Turning", "vr_snap_turn", &turns, Some(usize::from(vr.snap_turn)), true) {
         vr.snap_turn = i == 1;

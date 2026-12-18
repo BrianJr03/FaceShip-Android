@@ -56,6 +56,8 @@ pub(crate) struct Vr {
     recenter: Recenter,
     /// Full dive's snap turn: the right stick is still pushed from the last one.
     snapped: bool,
+    /// How wide the headset sees across from straight ahead (see [`head_of`]).
+    across: f32,
 }
 
 /// What the launcher's Recenter button sets: a named event on Windows; on Linux a file it makes
@@ -136,6 +138,8 @@ impl Vr {
         // (All round, the screen's picture shows the settings menu on the panel while it is open.)
         renderer.set_vr_screen(true);
         sb4_input::set_vr_view(view_code(settings.view));
+        sb4_input::set_vr_hud_pull(settings.hud_pull);
+        sb4_input::set_vr_hud_scale(settings.hud_scale);
         let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
         let recenter = Recenter::new();
         let modified = settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
@@ -161,16 +165,33 @@ impl Vr {
             checked: Instant::now(),
             recenter,
             snapped: false,
+            across: 1.0,
         })
     }
 
     /// The screen the controller's ray points at: the theater's, or all round the panel the
-    /// game's interface is on (where the settings menu is shown too).
-    pub fn pointer_screen(&self) -> Screen {
+    /// game's interface is on (where the settings menu is shown too). While the game's camera is
+    /// turned by the head (`head_turns`, full dive), the panel spans as much of the view as the
+    /// game's picture does, so the pointer meets the world where it points.
+    pub fn pointer_screen(&self, head_turns: bool) -> Screen {
         if !self.immersive {
             return self.screen;
         }
-        Screen { width: self.settings.panel_width, height: self.settings.panel_width * 9.0 / 16.0, distance: self.settings.panel_distance, radius: None }
+        let distance = self.settings.panel_distance;
+        let width = if head_turns { 2.0 * distance * self.across } else { self.settings.panel_width };
+        Screen { width, height: width * 9.0 / 16.0, distance, radius: None }
+    }
+
+    /// Full dive: hands the game the head's turn and how wide the headset sees, for its camera.
+    pub fn see_head(&mut self, views: Option<&[sb4_xr::View; 2]>) {
+        match views.filter(|_| self.dive) {
+            Some(views) => {
+                let (head, across) = head_of(views);
+                self.across = across;
+                sb4_input::set_vr_head(Some((head, across)));
+            }
+            None => sb4_input::set_vr_head(None),
+        }
     }
 
     /// Full dive: turns the player by the right stick across (`turn`, -1 left to 1 right),
@@ -237,6 +258,8 @@ impl Vr {
         self.session.set_turning(self.dive);
         sb4_input::vr_turn(0.0);
         sb4_input::set_vr_view(if self.immersive { view_code(new.view) } else { sb4_input::VR_THEATER });
+        sb4_input::set_vr_hud_pull(new.hud_pull);
+        sb4_input::set_vr_hud_scale(new.hud_scale);
         if eyes != self.eye_size {
             let made = if self.immersive { renderer.set_game_eyes(Some(eyes)) } else { renderer.set_eyes(Some(eyes)) };
             match made {
@@ -258,14 +281,21 @@ impl Vr {
 /// view to where the eye is (your head's place and turn since the view was put straight, in the
 /// game's units), and the eye's own lens. In full dive the head's place is left out (`middle`:
 /// halfway between the eyes): the eyes stay where Mario's are, as far apart as the player's,
-/// and the head only turns them, so leaning never takes them out of his head.
-pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen) -> [f32; EYE_WORDS] {
-    let (q, mut p) = (view.pose.orientation, view.pose.position);
+/// and the head only turns them, so leaning never takes them out of his head. With `head` (full
+/// dive, the game's camera turned by the head: its turn for this frame), only the head's turn
+/// since is left to the eye.
+pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen, head: Option<[f32; 4]>) -> [f32; EYE_WORDS] {
+    let (o, p) = (view.pose.orientation, view.pose.position);
+    let (mut q, mut p) = ([o.x, o.y, o.z, o.w], [p.x, p.y, p.z]);
     if dive {
-        (p.x, p.y, p.z) = (p.x - middle[0], p.y - middle[1], p.z - middle[2]);
+        p = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+    }
+    if let Some(h) = head {
+        let back = [-h[0], -h[1], -h[2], h[3]];
+        (q, p) = (quat_mul(back, q), quat_turn(back, p));
     }
     let k = IMMERSIVE_UNITS_PER_METRE;
-    let eye = math::from_pose([q.x, q.y, q.z, q.w], [p.x * k, p.y * k, p.z * k]);
+    let eye = math::from_pose(q, [p[0] * k, p[1] * k, p[2] * k]);
     let to_eye = math::inverse(&eye).unwrap_or(math::IDENTITY);
     let fov = view.fov;
     // (Only the first four parameters: the game's own near and far planes, and its depth, stay.)
@@ -288,24 +318,33 @@ pub(crate) fn between_eyes(views: &[sb4_xr::View; 2]) -> [f32; 3] {
     [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0, (a.z + b.z) / 2.0]
 }
 
-/// The head's turn about the vertical from straight ahead, in radians (left positive), from the
-/// two eyes' facing: how far the Nunchuk's stick is turned in full dive, so Mario moves the way
-/// the head faces.
-pub(crate) fn head_turn(views: &[sb4_xr::View; 2]) -> f32 {
-    let mut ahead = [0.0f32; 2];
-    for view in views {
-        let q = view.pose.orientation;
-        // (The view's -z in the seat's space, across and along the floor.)
-        ahead[0] += -2.0 * (q.x * q.z + q.y * q.w);
-        ahead[1] += -(1.0 - 2.0 * (q.x * q.x + q.y * q.y));
-    }
-    (-ahead[0]).atan2(-ahead[1])
+/// The head's turn, as a quaternion (x, y, z, w) in the seat's space (the two eyes' between
+/// them), and how wide the headset sees across from straight ahead (the tangent of the wider
+/// side's half angle, both eyes together).
+pub(crate) fn head_of(views: &[sb4_xr::View; 2]) -> ([f32; 4], f32) {
+    let [a, b] = views.map(|v| v.pose.orientation);
+    // (The same way round, so that the sum is halfway.)
+    let sign = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { -1.0 } else { 1.0 };
+    let sum = [a.x + sign * b.x, a.y + sign * b.y, a.z + sign * b.z, a.w + sign * b.w];
+    let length = sum.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+    let across = views.iter().flat_map(|v| [(-v.fov.angle_left).tan(), v.fov.angle_right.tan()]).fold(0.0f32, f32::max);
+    (sum.map(|v| v / length), across)
 }
 
-/// The Nunchuk's stick (x right, y forward) turned by `turn` radians (left positive).
-pub(crate) fn turned_stick(stick: [f32; 2], turn: f32) -> [f32; 2] {
-    let (s, c) = turn.sin_cos();
-    [stick[0] * c - stick[1] * s, stick[0] * s + stick[1] * c]
+/// `a` then `b` (the quaternions x, y, z, w multiplied: `a b`).
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// `v` turned by the quaternion `q` (x, y, z, w).
+fn quat_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let r = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), [-q[0], -q[1], -q[2], q[3]]);
+    [r[0], r[1], r[2]]
 }
 
 /// The view's code for the game (see `sb4_input::vr_view`).
@@ -363,7 +402,7 @@ mod tests {
     }
 
     fn immersive_eye_test(v: &sb4_xr::View) -> [f32; EYE_WORDS] {
-        immersive_eye(v, false, [0.0; 3], &PANEL)
+        immersive_eye(v, false, [0.0; 3], &PANEL, None)
     }
 
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
@@ -377,11 +416,29 @@ mod tests {
         // of Mario's eyes, wherever the head is.
         let (left, right) = (view(0.0, [0.268, 0.1, 0.0]), view(0.0, [0.332, 0.1, 0.0]));
         let middle = between_eyes(&[left, right]);
-        let words = immersive_eye(&left, true, middle, &PANEL);
+        let words = immersive_eye(&left, true, middle, &PANEL, None);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0] - 3.2).abs() < 1e-3 && seen[1].abs() < 1e-3, "{seen:?}");
         // Its near plane is close in full dive, and the game's own in immersive.
-        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL)[19] == 0.0);
+        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL, None)[19] == 0.0);
+    }
+
+    #[test]
+    fn with_the_camera_turned_by_the_head_only_the_turn_since_is_left_to_the_eye() {
+        // The head turned 90° left, and the game's camera with it: what is ahead in its view is
+        // ahead of the eye.
+        let turned = view(std::f32::consts::FRAC_PI_2, [0.0; 3]);
+        let views = [turned, turned];
+        let (head, across) = head_of(&views);
+        assert!((across - 0.9f32.tan()).abs() < 1e-4, "{across}");
+        let words = immersive_eye(&turned, true, between_eyes(&views), &PANEL, Some(head));
+        let seen = through(&words, [0.0, 0.0, -300.0]);
+        assert!((seen[2] + 300.0).abs() < 1e-2 && seen[0].abs() < 1e-2, "{seen:?}");
+        // Turned a further 10° left since: what is ahead in its view is 10° to the right.
+        let further = view(std::f32::consts::FRAC_PI_2 + 10f32.to_radians(), [0.0; 3]);
+        let words = immersive_eye(&further, true, between_eyes(&views), &PANEL, Some(head));
+        let seen = through(&words, [0.0, 0.0, -300.0]);
+        assert!((seen[0].atan2(-seen[2]).to_degrees() - 10.0).abs() < 1e-2, "{seen:?}");
     }
 
     #[test]

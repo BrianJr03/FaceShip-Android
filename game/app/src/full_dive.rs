@@ -19,7 +19,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sb4_runtime::Cpu;
+use sb4_runtime::{Cpu, ps::Ps};
 
 use crate::warp::{call, mario_is_there};
 
@@ -33,6 +33,8 @@ unsafe extern "Rust" {
     safe fn fn_8004f0f0(c: &mut Cpu);
     /// `MR::getPlayerUpVec(out)`: his up, against his gravity.
     safe fn fn_8004f3d0(c: &mut Cpu);
+    /// `MR::setFovy(f1)`: the camera's field of view, up and down, in degrees.
+    safe fn fn_8001cf00(c: &mut Cpu);
     /// `MR::isEventCameraActive()` and `MR::isDemoActive()`.
     safe fn fn_8001d390(c: &mut Cpu);
     safe fn fn_80020b80(c: &mut Cpu);
@@ -52,6 +54,8 @@ unsafe extern "Rust" {
 
 /// The camera context among the scene's objects.
 const CAMERA_CONTEXT: u32 = 24;
+/// Where the camera context keeps its field of view (`CameraContext::setFovy`).
+const CONTEXT_FOVY: u32 = 0xC0;
 /// Where the camera context keeps the view and its inverse.
 const VIEW: u32 = 0x14;
 const INVERSE_VIEW: u32 = 0x44;
@@ -87,7 +91,9 @@ const GAME_RATE: f32 = 60.0;
 static FACING: Mutex<Option<Vec3>> = Mutex::new(None);
 /// His head is hidden now.
 static HEAD_HIDDEN: AtomicBool = AtomicBool::new(false);
-
+/// The game's own field of view, kept while full dive widens it to the headset's (`None`: not
+/// widened).
+static GAME_FOVY: Mutex<Option<f32>> = Mutex::new(None);
 
 type Vec3 = [f32; 3];
 
@@ -112,15 +118,71 @@ fn unit(a: Vec3) -> Option<Vec3> {
     (length.is_finite() && length > 1e-4).then(|| scale(a, 1.0 / length))
 }
 
-/// The view from `eye`, looking along `forward` with `up` up (both of length 1, at right angles):
-/// the view and its inverse, 3×4 by rows.
-fn view_at(eye: Vec3, forward: Vec3, up: Vec3) -> ([f32; 12], [f32; 12]) {
+/// The view from `eye`, looking along `forward` with `up` up (both of length 1, at right angles),
+/// turned further by `head` (a quaternion x, y, z, w in that body's own space: x to the right, y
+/// up, -z ahead): the view and its inverse, 3×4 by rows.
+fn view_at(eye: Vec3, forward: Vec3, up: Vec3, head: Option<[f32; 4]>) -> ([f32; 12], [f32; 12]) {
     // (The camera's x is to the right, its y up, and it looks down its -z.)
-    let x = cross(forward, up);
-    let z = scale(forward, -1.0);
-    let view = [x[0], x[1], x[2], -dot(x, eye), up[0], up[1], up[2], -dot(up, eye), z[0], z[1], z[2], -dot(z, eye)];
-    let inverse = [x[0], up[0], z[0], eye[0], x[1], up[1], z[1], eye[1], x[2], up[2], z[2], eye[2]];
+    let body = [cross(forward, up), up, scale(forward, -1.0)];
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| {
+        let a = head.map_or(axis, |q| rotate(q, axis));
+        [0, 1, 2].map(|k| body[0][k] * a[0] + body[1][k] * a[1] + body[2][k] * a[2])
+    });
+    let view = [x[0], x[1], x[2], -dot(x, eye), y[0], y[1], y[2], -dot(y, eye), z[0], z[1], z[2], -dot(z, eye)];
+    let inverse = [x[0], y[0], z[0], eye[0], x[1], y[1], z[1], eye[1], x[2], y[2], z[2], eye[2]];
     (view, inverse)
+}
+
+/// `v` turned by the quaternion `q` (x, y, z, w).
+fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    let u = [q[0], q[1], q[2]];
+    let t = scale(cross(u, v), 2.0);
+    let ut = cross(u, t);
+    [v[0] + q[3] * t[0] + ut[0], v[1] + q[3] * t[1] + ut[1], v[2] + q[3] * t[2] + ut[2]]
+}
+
+/// The camera's field of view, up and down in degrees, that makes the game's 16:9 picture as wide
+/// as the headset sees (`across`: the tangent of half its width).
+fn fovy_for(across: f32) -> f32 {
+    2.0 * (across * 9.0 / 16.0).atan().to_degrees()
+}
+
+/// Puts the camera's field of view at `fovy` degrees, keeping the game's own the first time.
+fn widen(c: &mut Cpu, context: u32, fovy: f32) {
+    let now = c.mem.rf32(context + CONTEXT_FOVY);
+    let mut kept = GAME_FOVY.lock().unwrap();
+    if (now - fovy).abs() < 1e-3 {
+        return;
+    }
+    // (The game's own, or one it set since.)
+    *kept = Some(now);
+    drop(kept);
+    c.f[1] = Ps::s(f64::from(fovy));
+    fn_8001cf00(c);
+}
+
+/// Whether the game's camera is turned by the head now (see [`head_used`]).
+static HEAD_TURNS: AtomicBool = AtomicBool::new(false);
+
+/// The game's camera is turned by the head now (`head`), or not: kept with the frames the game
+/// finishes, for the headset (see `sb4_gx::frame::set_vr_head`).
+fn head_used(head: Option<[f32; 4]>) {
+    HEAD_TURNS.store(head.is_some(), Ordering::Relaxed);
+    sb4_hw::set_vr_head(head);
+}
+
+/// The game's camera turns with the player's head now (full dive, outside cutscenes): the game's
+/// culling holds but at the edges.
+pub fn head_turns_camera() -> bool {
+    HEAD_TURNS.load(Ordering::Relaxed)
+}
+
+/// Gives the camera back the game's own field of view, if full dive widened it.
+fn narrow(c: &mut Cpu) {
+    if let Some(fovy) = GAME_FOVY.lock().unwrap().take() {
+        c.f[1] = Ps::s(f64::from(fovy));
+        fn_8001cf00(c);
+    }
 }
 
 /// `v` turned about `up` by `angle` radians (left positive), both of length 1 and at right angles.
@@ -200,8 +262,9 @@ fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3, forward: Vec3) -> Vec3 
 pub fn hle_camera_view(c: &mut Cpu) {
     orig_fn_8001ce60(c);
     let on = sb4_input::vr_view() == sb4_input::VR_FULL_DIVE;
-    if !on && !HEAD_HIDDEN.load(Ordering::Relaxed) {
+    if !on && !HEAD_HIDDEN.load(Ordering::Relaxed) && GAME_FOVY.lock().unwrap().is_none() {
         *FACING.lock().unwrap() = None;
+        head_used(None);
         return;
     }
     let saved = c.r[1];
@@ -211,20 +274,26 @@ pub fn hle_camera_view(c: &mut Cpu) {
     let name_at = c.r[1] + 64;
     if on {
         dive(c, slot, name_at);
-    } else if mario_is_there(c) {
-        // Left for another view: his head shown again.
-        head_shown(c, name_at, true);
+    } else {
+        // Left for another view: the game's camera as it was, and his head shown again.
+        head_used(None);
+        narrow(c);
+        *FACING.lock().unwrap() = None;
+        if mario_is_there(c) {
+            head_shown(c, name_at, true);
+        }
     }
     c.r[1] = saved;
 }
 
 fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
-    if !mario_is_there(c) {
-        return;
-    }
-    let filmed = call(c, fn_8001d390, 0, 0) & 0xFF != 0 || call(c, fn_80020b80, 0, 0) & 0xFF != 0;
+    let filmed = !mario_is_there(c) || call(c, fn_8001d390, 0, 0) & 0xFF != 0 || call(c, fn_80020b80, 0, 0) & 0xFF != 0;
     if filmed {
-        head_shown(c, name_at, true);
+        head_used(None);
+        narrow(c);
+        if mario_is_there(c) {
+            head_shown(c, name_at, true);
+        }
         *FACING.lock().unwrap() = None;
         return;
     }
@@ -249,7 +318,20 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     *facing = Some(forward);
     drop(facing);
     let eye = eyes(c, name_at, feet, up, forward);
-    let (view, inverse_view) = view_at(eye, forward, up);
+    // The camera turned as the head is, and seeing as wide as the headset: the game's own culling
+    // and the interface's panel then go with where the player looks.
+    let head = sb4_input::vr_head();
+    let (view, inverse_view) = view_at(eye, forward, up, head.map(|(q, _)| q));
+    match head {
+        Some((q, across)) => {
+            widen(c, context, fovy_for(across));
+            head_used(Some(q));
+        }
+        None => {
+            narrow(c);
+            head_used(None);
+        }
+    }
     for (k, (v, i)) in view.iter().zip(&inverse_view).enumerate() {
         c.mem.wf32(context + VIEW + 4 * k as u32, *v);
         c.mem.wf32(context + INVERSE_VIEW + 4 * k as u32, *i);
@@ -270,7 +352,7 @@ mod tests {
     #[test]
     fn the_view_and_its_inverse_undo_each_other() {
         let (eye, forward, up) = ([100.0, 50.0, -20.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
-        let (v, i) = view_at(eye, forward, up);
+        let (v, i) = view_at(eye, forward, up, None);
         let apply = |m: &[f32; 12], p: Vec3| [0, 1, 2].map(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]);
         // The eye is at the view's origin; what is ahead of it is down its -z.
         let at_eye = apply(&v, eye);
@@ -278,14 +360,32 @@ mod tests {
         let ahead = apply(&v, [100.0, 50.0, -320.0]);
         assert!((ahead[2] + 300.0).abs() < 1e-3 && ahead[0].abs() < 1e-3, "{ahead:?}");
         // Mario's up, sideways gravity and all: the view's y.
-        let (v, i2) = view_at([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        let (v, i2) = view_at([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], None);
         let above = apply(&v, [5.0, 0.0, 0.0]);
         assert!((above[1] - 5.0).abs() < 1e-4, "{above:?}");
         for p in [[1.0, 2.0, 3.0], [-40.0, 7.0, 12.0]] {
-            for (m, n) in [(&v, &i2), (&view_at(eye, forward, up).0, &i)] {
+            for (m, n) in [(&v, &i2), (&view_at(eye, forward, up, None).0, &i)] {
                 let back = apply(n, apply(m, p));
                 assert!(back.iter().zip(p).all(|(a, b)| (a - b).abs() < 1e-3), "{back:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_head_turns_the_camera_from_the_body() {
+        let (eye, forward, up) = ([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let apply = |m: &[f32; 12], p: Vec3| [0, 1, 2].map(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]);
+        let half = std::f32::consts::FRAC_PI_4;
+        // Turned 90° left about the head's up: what is to the body's left is straight ahead.
+        let left = [0.0, half.sin(), 0.0, half.cos()];
+        let (v, _) = view_at(eye, forward, up, Some(left));
+        let seen = apply(&v, [-10.0, 0.0, 0.0]);
+        assert!((seen[2] + 10.0).abs() < 1e-4 && seen[0].abs() < 1e-4, "{seen:?}");
+        // Looking 90° up: what is above is straight ahead.
+        let raised = [half.sin(), 0.0, 0.0, half.cos()];
+        let (v, _) = view_at(eye, forward, up, Some(raised));
+        let seen = apply(&v, [0.0, 10.0, 0.0]);
+        assert!((seen[2] + 10.0).abs() < 1e-4 && seen[1].abs() < 1e-4, "{seen:?}");
+        assert!((fovy_for(1.0) - 2.0 * (9.0f32 / 16.0).atan().to_degrees()).abs() < 1e-4);
     }
 }

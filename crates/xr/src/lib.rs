@@ -424,6 +424,12 @@ impl Session {
         self.controls.turning = on;
     }
 
+    /// VR's full dive: the head's turn the screen (the panel) is turned by, as a quaternion (x, y,
+    /// z, w) in the seat's space, for where the pointer meets it; `None` for the seat's own.
+    pub fn set_pointer_turn(&mut self, turn: Option<[f32; 4]>) {
+        self.controls.pointer_turn = turn;
+    }
+
     pub fn controls(&mut self, frame: &Frame, screen: &Screen, rumble: bool) -> Reading {
         if !self.focused {
             self.controls.rumble(&self.session, false);
