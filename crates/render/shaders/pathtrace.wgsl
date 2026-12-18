@@ -146,6 +146,8 @@ struct Met {
     prim: u32,
     bary: u32,
     around: u32,
+    // How far along the pixel's ray it is.
+    t: f32,
 }
 @group(0) @binding(21) var<storage, read_write> met: array<Met>;
 // How much of what is seen the game's lights reach (see `LEAST_AROUND`): `lit` and `seen` add up
@@ -1053,44 +1055,54 @@ fn is_lid(h: Hit) -> bool {
 fn light_between(origin: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32, mask: u32, flags: u32) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     blocked = false;
-    var since: Hit;
-    since.found = false;
-    var start = t_min;
-    for (var n = 0u; n < GATHERS; n++) {
-        let g = gather(origin, dir, start, t_max, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, mask, since);
-        if (g.solid.found && is_lid(g.solid)) {
-            since.found = false;
-            start = g.solid.t + 0.02;
-            continue;
-        }
-        if (g.solid.found) {
-            blocked = true;
-            blocked_front = g.solid.front;
-            blocked_t = g.solid.t;
-            return vec3<f32>(0.0);
-        }
-        for (var i = 0u; i < g.count; i++) {
-            let h = g.held[i];
-            let color = candidate_color(h, dir, 1.0);
-            if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
-                let thin = (rec.flags & 16u) != 0u;
-                if (thin) {
-                    let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
-                    through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
-                }
-                if (!thin || all(through < vec3<f32>(0.01))) {
-                    blocked = true;
-                    blocked_front = h.front;
-                    blocked_t = h.t;
-                    return vec3<f32>(0.0);
-                }
+    // What is seen through shades nothing from `OPEN_DISTANCE` on, and the query that lists the
+    // surfaces a ray meets has to go through every one of them (a sea level has a thousand draws of
+    // them, which took a third of the card's time for the light of Cosmic Cove's pool): they are
+    // listed in a query of their own, as far as they shade.
+    let split = (mask & MASK_SEE_THROUGH) != 0u && t_max > OPEN_DISTANCE;
+    for (var part = 0u; part < select(1u, 2u, split); part++) {
+        let only_seen_through = part == 1u;
+        let m = select(select(mask, mask & ~MASK_SEE_THROUGH, split), MASK_SEE_THROUGH, only_seen_through);
+        let to = select(t_max, OPEN_DISTANCE, only_seen_through);
+        var since: Hit;
+        since.found = false;
+        var start = t_min;
+        for (var n = 0u; n < GATHERS; n++) {
+            let g = gather(origin, dir, start, to, select(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_FLAG_NONE, nearest) | flags | shadow_flags, m, since);
+            if (g.solid.found && is_lid(g.solid)) {
+                since.found = false;
+                start = g.solid.t + 0.02;
+                continue;
             }
-            since = h;
+            if (g.solid.found) {
+                blocked = true;
+                blocked_front = g.solid.front;
+                blocked_t = g.solid.t;
+                return vec3<f32>(0.0);
+            }
+            for (var i = 0u; i < g.count; i++) {
+                let h = g.held[i];
+                let color = candidate_color(h, dir, 1.0);
+                if (alpha_passes(color.a) && (rec.flags & 256u) == 0u) {
+                    let thin = (rec.flags & 16u) != 0u;
+                    if (thin) {
+                        let a = clamp(color.a, 0.0, 1.0) * SHADE_OF_THIN * max(1.0 - h.t / OPEN_DISTANCE, 0.0);
+                        through *= (1.0 - a) + a * min(to_linear(color.rgb), vec3<f32>(1.0));
+                    }
+                    if (!thin || all(through < vec3<f32>(0.01))) {
+                        blocked = true;
+                        blocked_front = h.front;
+                        blocked_t = h.t;
+                        return vec3<f32>(0.0);
+                    }
+                }
+                since = h;
+            }
+            if (!g.more) {
+                break;
+            }
+            start = since.t;
         }
-        if (!g.more) {
-            break;
-        }
-        start = since.t;
     }
     return through;
 }
@@ -1397,16 +1409,63 @@ fn light_along(h: Hit, dir: vec3<f32>, width: f32, ambient: vec3<f32>) -> vec3<f
 // casts a shadow of its own.
 const LAYER_CLEARANCE: f32 = 32.0;
 
+// What the pixel's ray `dir` meets of the layer seen through before `t_max`: the nearest surface
+// that its alpha test keeps and that is seen through at 0.125 or more (`seen`), and the nearest
+// before it that shows a copy of the screen (`copy`: water, ice, drawn as it is, for what it
+// reflects alone). Found by the nearest surface the ray meets, again and again from just past
+// it, as the surfaces' alpha is tested only as far as the first that counts: a sea level has
+// dozens of sheets, foam and spray along one pixel's ray, and the query that lists every one of
+// them (`gather`, as the shadow rays have it) took most of the card's time in the water, in a
+// second pass for the copy.
+struct Layer {
+    seen: Hit,
+    copy: Hit,
+}
+
+const LAYER_STEPS: u32 = 12u;
+
+// The nearest surface seen through from the camera, between `start` and `t_max`. (A function of
+// its own, as `gather` is: the texture stages are not run while a query is open.)
+fn nearest_see_through(dir: vec3<f32>, start: f32, t_max: f32) -> Hit {
+    var q: ray_query;
+    rayQueryInitialize(&q, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, MASK_SEE_THROUGH, start, t_max, vec3<f32>(0.0), dir));
+    rayQueryProceed(&q);
+    let c = rayQueryGetCommittedIntersection(&q);
+    return Hit(c.kind != RAY_QUERY_INTERSECTION_NONE, c.t, c.instance_custom_data + c.geometry_index, c.primitive_index, c.barycentrics, c.front_face);
+}
+
+fn find_layer(dir: vec3<f32>, t_max: f32) -> Layer {
+    var out: Layer;
+    out.seen.found = false;
+    out.copy.found = false;
+    var start = 0.0;
+    for (var n = 0u; n < LAYER_STEPS; n++) {
+        let h = nearest_see_through(dir, start, t_max);
+        if (!h.found) {
+            break;
+        }
+        // (Just past it: another sheet as near, within what a float can tell apart, is the same.)
+        start = h.t * (1.0 + 2e-5) + 1e-3;
+        if ((records[h.record].flags & 256u) != 0u) {
+            if (!out.copy.found) {
+                out.copy = h;
+            }
+            continue;
+        }
+        let color = candidate_color(h, dir, 0.0);
+        if (alpha_passes(color.a) && ((rec.flags & 16u) == 0u || color.a >= 0.125)) {
+            out.seen = h;
+            break;
+        }
+    }
+    return out;
+}
+
 fn see_through_light(dir: vec3<f32>, t_max: f32) -> vec4<f32> {
     see_through_shine = vec4<f32>(0.0);
-    see_through_alpha = 0.125;
-    let h = shoot(vec3<f32>(0.0), dir, t_max, RAY_FLAG_NONE, MASK_SEE_THROUGH, 0.0);
-    // And the nearest surface before it that shows a copy of the screen (water, ice: drawn as it
-    // is, for what it reflects alone).
-    copies_only = true;
-    let c = shoot(vec3<f32>(0.0), dir, select(t_max, h.t, h.found), RAY_FLAG_NONE, MASK_SEE_THROUGH, 0.0);
-    copies_only = false;
-    see_through_alpha = 0.5;
+    let layer = find_layer(dir, t_max);
+    let h = layer.seen;
+    let c = layer.copy;
     if (c.found) {
         reflection(c, dir, ICE_HEAD_ON);
     } else if (h.found) {
@@ -1541,12 +1600,6 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = shoot(vec3<f32>(0.0), dir, 1e30, select(RAY_FLAG_CULL_BACK_FACING, RAY_FLAG_NONE, debug == 2u) | select(0u, 1u, (skip & 8192u) != 0u), MASK_SOLID | MASK_CUT | MASK_CUT_OFF, 0.0);
     let guides = (trace.flags & 32u) != 0u;
     // (In front of the sky too.)
-    var layer = vec4<f32>(0.0);
-    if ((skip & 1u) == 0u && (trace.flags & 64u) != 0u) {
-        layer = see_through_light(dir, select(1e30, hit.t, hit.found));
-    }
-    textureStore(out_see_through, id.xy, layer);
-    textureStore(out_see_through, vec2<u32>(id.x + trace.width, id.y), see_through_shine);
     let at = id.y * trace.width + id.x;
     if (!hit.found) {
         met[at].record = NO_RECORD;
@@ -1595,7 +1648,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let here = shares(s, -dir, hit.record);
     leaving = vec3<f32>(0.0);
     let around = vec3<u32>(round(clamp(here.around, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0));
-    met[at] = Met(hit.record, hit.prim, pack2x16unorm(hit.bary), around.x | (around.y << 10u) | (around.z << 20u));
+    met[at] = Met(hit.record, hit.prim, pack2x16unorm(hit.bary), around.x | (around.y << 10u) | (around.z << 20u), hit.t);
 
     // (One pixel in 64: how much of its light in the open reaches it, of what may.)
     if ((id.x & 7u) == 3u && (id.y & 7u) == 3u) {
@@ -1654,6 +1707,30 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         default: {}
     }
     textureStore(out_direct, id.xy, vec4<f32>(direct, 1.0));
+}
+
+// The layer seen through (see `see_through_light`) for the pixel at every `LAYER_STEP`th place each
+// way, at the distance `cs_direct` found its first surface: the raster pass gathers it for the
+// pixels between from these. (A pass of its own, so that each group of threads is all
+// of pixels that need it: among all the pixels, the few that were traced cost as much as them all, a
+// group taking as long as the longest ray in it.)
+@compute @workgroup_size(8, 8)
+fn cs_layer(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = id.xy * u32(LAYER_STEP);
+    if (p.x >= trace.width || p.y >= trace.height) {
+        return;
+    }
+    let skip = trace.flags >> 8u;
+    if ((skip & 1u) != 0u || (trace.flags & 64u) == 0u) {
+        return;
+    }
+    shadow_mask = select(MASK_SCENE, MASK_SOLIDS, (skip & 4u) != 0u);
+    light_point = vec2<f32>(0.5);
+    let first = met[p.y * trace.width + p.x];
+    let dir = camera_ray(p);
+    let layer = see_through_light(dir, select(first.t, 1e30, first.record == NO_RECORD));
+    textureStore(out_see_through, p, layer);
+    textureStore(out_see_through, vec2<u32>(p.x + trace.width, p.y), see_through_shine);
 }
 
 // The light from around, the game's glows and what shiny surfaces reflect, for one pixel of each

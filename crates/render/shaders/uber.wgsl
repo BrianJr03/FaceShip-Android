@@ -2159,6 +2159,8 @@ const TRACED_FARTHEST: f32 = 65000.0;
 // to a million off, and lost the traced shadows that the clamp had given it, in the overview and
 // the zoomed view alike; its shadows are wide, and no clouds lie behind it.
 const TRACED_FADE: f32 = 100000.0;
+// The layer seen through is traced for every this many pixels each way (see `see_through_light`).
+const LAYER_STEP: i32 = 2;
 
 // How much a surface the game does not light gives light of its own, by its colour (the display's
 // signal), 0-1: lava and embers, red to orange to yellow with next to no blue, which nothing that
@@ -2241,42 +2243,56 @@ fn traced_light(in: Varyings, a: vec4<i32>) -> vec4<i32> {
         // (as far in front of the camera: `here.z` is w), else as in the open.
         // (Not where it shows a copy of the screen, water or ice, which is given what it
         // reflects alone: bit 22.)
-        var layer = textureLoad(traced_see_through, place, 0);
-        let same = layer.a > 0.0 && abs(layer.a - far) <= far * 0.03 + 0.5 && (pc.native_lod & 0x400000u) == 0u;
-        if (same) {
-            // The light of a surface seen through is not denoised, and the edges of the shadows on
-            // it (a sea of clouds under floating planks) are traced with a ray or so a pixel: each
-            // picture's was a different stipple. Averaged over the pixels round it that show the
-            // same surface (5 by 5, the nearer the more), the stipple is a smooth edge.
-            var sum = layer.rgb;
-            var weights = 1.0;
-            let size = vec2<i32>(textureDimensions(traced_diffuse));
-            for (var i = 0; i < 25; i++) {
-                let d = vec2<i32>(i % 5 - 2, i / 5 - 2);
-                let q = place + d;
-                if (i == 12 || any(q < vec2<i32>(0)) || any(q >= size)) {
-                    continue;
-                }
-                let l = textureLoad(traced_see_through, q, 0);
-                if (l.a > 0.0 && abs(l.a - far) <= far * 0.03 + 0.5) {
-                    let w = exp(-0.35 * f32(dot(d, d)));
-                    sum += l.rgb * w;
-                    weights += w;
-                }
+        // The layer is traced for one pixel in four, every second one each way (`LAYER_STEP`): the
+        // light of a surface seen through is smooth, and not denoised, so it is gathered here from
+        // the traced pixels round this one that show the same surface (as far in front of the
+        // camera), the nearer the more. The stipple of the edges of shadows on it (a sea of clouds
+        // under floating planks: each picture's was another) is a smooth edge that way. The weights
+        // fall off with a spread wide enough that their sum is the same wherever this pixel stands
+        // between the traced ones.
+        let size = vec2<i32>(textureDimensions(traced_diffuse));
+        let near = far * 0.03 + 0.5;
+        let corner = vec2<i32>(place.x - place.x % LAYER_STEP, place.y - place.y % LAYER_STEP);
+        var sum = vec3<f32>(0.0);
+        var weights = 0.0;
+        for (var i = 0; i < 16; i++) {
+            let q = corner + vec2<i32>(i % 4 - 1, i / 4 - 1) * LAYER_STEP;
+            if (any(q < vec2<i32>(0)) || any(q >= size)) {
+                continue;
             }
-            layer = vec4<f32>(sum / weights, layer.a);
+            let l = textureLoad(traced_see_through, q, 0);
+            if (l.a > 0.0 && abs(l.a - far) <= near) {
+                let d = vec2<f32>(q - place);
+                let w = exp(-0.35 * dot(d, d));
+                sum += l.rgb * w;
+                weights += w;
+            }
         }
-        diffuse = select(vec3<f32>(1.0), layer.rgb, same);
+        let same = weights > 0.0 && (pc.native_lod & 0x400000u) == 0u;
+        diffuse = select(vec3<f32>(1.0), sum / max(weights, 1e-6), same);
         specular = vec3<f32>(0.0);
         // And what it reflects, if it is the surface that does (as far in front of the camera),
         // as much as its alpha lets it cover what is behind (as smoke does: divided by the
-        // alpha, faint water and spray came out milky).
+        // alpha, faint water and spray came out milky). Between the four traced pixels round it.
         let across = textureDimensions(traced_see_through).x / 2u;
         if (across >= textureDimensions(traced_diffuse).x) {
-            let shine = textureLoad(traced_see_through, place + vec2<i32>(i32(across), 0), 0);
-            if (shine.a > 0.0 && abs(shine.a - far) <= far * 0.03 + 0.5) {
-                specular = shine.rgb;
+            let part = vec2<f32>(place - corner) / f32(LAYER_STEP);
+            var shine = vec3<f32>(0.0);
+            var shine_weights = 0.0;
+            for (var i = 0; i < 4; i++) {
+                let at_corner = vec2<i32>(i % 2, i / 2);
+                let q = corner + at_corner * LAYER_STEP;
+                if (any(q >= size)) {
+                    continue;
+                }
+                let l = textureLoad(traced_see_through, q + vec2<i32>(i32(across), 0), 0);
+                if (l.a > 0.0 && abs(l.a - far) <= near) {
+                    let mine = select(1.0 - part.x, part.x, at_corner.x == 1) * select(1.0 - part.y, part.y, at_corner.y == 1);
+                    shine += l.rgb * mine;
+                    shine_weights += mine;
+                }
             }
+            specular = shine / max(shine_weights, 1e-6);
         }
     }
     diffuse = mix(diffuse, vec3<f32>(1.0), afar);
