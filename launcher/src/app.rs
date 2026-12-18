@@ -456,6 +456,8 @@ pub struct LauncherApp {
     window: Option<isize>,
     /// Waits for the desktop's refreshes between frames.
     pacer: Pacer,
+    /// How long the screen's refresh is.
+    refresh: Refresh,
     /// To wake the window when the game ends, however seldom it is looking.
     ctx: egui::Context,
     /// Whether any of it could be seen when last looked, and when that was (`ui time`).
@@ -615,6 +617,7 @@ impl LauncherApp {
             seed,
             window: window_of(cc),
             pacer: Pacer::default(),
+            refresh: Refresh::default(),
             ctx: cc.egui_ctx.clone(),
             seen: Seen { in_view: true, looked_at: f64::NEG_INFINITY },
             leaving: Leaving::new(),
@@ -1340,10 +1343,59 @@ mod system_quit {
     }
 }
 
-/// How long one refresh of the screen the window is on takes, in seconds, as the desktop's
-/// compositor says; none where it does not say.
+/// Where the length of a refresh came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefreshFrom {
+    /// The desktop's compositor.
+    Compositor,
+    /// The display mode of the screen the window is on.
+    Mode,
+    /// Nowhere: a sixtieth of a second is taken.
+    Nowhere,
+}
+
+impl RefreshFrom {
+    fn name(self) -> &'static str {
+        match self {
+            RefreshFrom::Compositor => "dwm",
+            RefreshFrom::Mode => "mode",
+            RefreshFrom::Nowhere => "none",
+        }
+    }
+}
+
+/// How long one refresh of the screen the window is on takes, in seconds, and who said so. The
+/// compositor is asked every frame; where it does not say (it refuses a window that has not
+/// presented yet, or one on a desktop it does not draw), the screen's display mode is, looked at
+/// again every two seconds since the system takes its time over that.
+#[derive(Default)]
+struct Refresh {
+    mode: Option<(std::time::Instant, Option<f64>)>,
+}
+
+impl Refresh {
+    fn period(&mut self, window: Option<isize>) -> (Option<f64>, RefreshFrom) {
+        if let Some(period) = compositor_period(window) {
+            return (Some(period), RefreshFrom::Compositor);
+        }
+        let now = std::time::Instant::now();
+        let mode = match self.mode {
+            Some((at, mode)) if now.duration_since(at) < std::time::Duration::from_secs(2) => mode,
+            _ => {
+                let mode = mode_period(window);
+                self.mode = Some((now, mode));
+                mode
+            }
+        };
+        match mode {
+            Some(period) => (Some(period), RefreshFrom::Mode),
+            None => (None, RefreshFrom::Nowhere),
+        }
+    }
+}
+
 #[cfg(windows)]
-fn refresh_period(window: Option<isize>) -> Option<f64> {
+fn compositor_period(window: Option<isize>) -> Option<f64> {
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
     // SAFETY: the structure is filled in by the call, which is told its size.
     let rate = unsafe {
@@ -1358,9 +1410,41 @@ fn refresh_period(window: Option<isize>) -> Option<f64> {
     (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
 }
 
+/// The refresh rate of the display mode of the screen most of the window is on.
+#[cfg(windows)]
+fn mode_period(window: Option<isize>) -> Option<f64> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromWindow,
+    };
+    let hwnd = window? as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: both structures are filled in by the calls, each told its size; the device name is
+    // the one the first call wrote, with its end.
+    let rate = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut _) == 0 {
+            return None;
+        }
+        let mut mode: DEVMODEW = std::mem::zeroed();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
+            return None;
+        }
+        f64::from(mode.dmDisplayFrequency)
+    };
+    // (0 and 1 mean the hardware's default, not a rate.)
+    (20.0..=1000.0).contains(&rate).then(|| 1.0 / rate)
+}
+
 /// Elsewhere vsync is left to do it, and a sixtieth of a second is the pace.
 #[cfg(not(windows))]
-fn refresh_period(_window: Option<isize>) -> Option<f64> {
+fn compositor_period(_window: Option<isize>) -> Option<f64> {
+    None
+}
+
+#[cfg(not(windows))]
+fn mode_period(_window: Option<isize>) -> Option<f64> {
     None
 }
 
@@ -1483,13 +1567,25 @@ impl Pacer {
     }
 }
 
-/// How long the launcher's frames are apart: a refresh of the screen, or where a game runs the
-/// share of the refreshes that [`refreshes_per_frame`] gives.
+/// How much shorter than a refresh the launcher's frames are apart where it alone draws. The
+/// presenting waits for the screen (Fifo): a frame that comes a little early waits for its
+/// refresh, so the screen is never left without a new one. Frames spaced exactly a refresh apart,
+/// by a length that is a hair off the screen's (the system gives whole hertz, panels run a
+/// hundredth off), slide against the refreshes and leave one with the old frame every few
+/// seconds, which is seen as a hitch in the sky's slow movement.
+const AHEAD_OF_REFRESH: f64 = 0.99;
+
+/// How long the launcher's frames are apart: a little under a refresh of the screen, or where a
+/// game runs the share of the refreshes that [`refreshes_per_frame`] gives (there the pace is
+/// the only thing that holds the launcher back: nothing waits for the screen between them).
 fn frame_interval(period: Option<f64>, beside_game: bool) -> std::time::Duration {
     // (Without a refresh to go by: a sixtieth of a second.)
     let period = period.unwrap_or(1.0 / BESIDE_GAME_FPS);
-    let refreshes = if beside_game { refreshes_per_frame(period).max(1) } else { 1 };
-    std::time::Duration::from_secs_f64(period * f64::from(refreshes))
+    if beside_game {
+        std::time::Duration::from_secs_f64(period * f64::from(refreshes_per_frame(period).max(1)))
+    } else {
+        std::time::Duration::from_secs_f64(period * AHEAD_OF_REFRESH)
+    }
 }
 
 /// How many of the desktop's refreshes, `period` seconds apart, one frame of the launcher takes
@@ -1863,7 +1959,11 @@ impl eframe::App for LauncherApp {
         if drawing(minimised, focused, self.seen.in_view || self.window.is_none() || self.frame_log.is_some()) == Drawing::Seldom {
             ctx.request_repaint_after(std::time::Duration::from_millis(SELDOM_MS));
         } else {
-            let interval = frame_interval(refresh_period(self.window), self.child.is_some());
+            let (period, from) = self.refresh.period(self.window);
+            if let Some(log) = &mut self.frame_log {
+                log.refresh(period, from.name());
+            }
+            let interval = frame_interval(period, self.child.is_some());
             ctx.request_repaint_after(self.pacer.next(std::time::Instant::now(), interval));
         }
         self.frame += 1;
@@ -2081,13 +2181,68 @@ mod tests {
         assert_eq!(pacer.next(start + ms(55), ms(10)), ms(10));
     }
 
+    /// The pacer against a screen that shows one queued frame at each refresh (Fifo presenting,
+    /// two frames deep): how many refreshes had no new frame to show, after the first seconds.
+    /// The times are milliseconds on a made-up clock; a frame takes half a millisecond to draw
+    /// and its wake-up is up to `late` milliseconds behind the time asked for.
+    fn refreshes_left_without_a_new_frame(refresh: f64, interval: f64, late: f64, seconds: f64) -> usize {
+        use std::time::{Duration, Instant};
+        let base = Instant::now();
+        let at = |t: f64| base + Duration::from_secs_f64(t / 1000.0);
+        let mut pacer = Pacer::default();
+        let (mut queued, mut next_refresh, mut missed) = (0usize, 0.3 * refresh, 0usize);
+        let mut seed = 12345u64;
+        let mut t = 0.0;
+        let until_refresh = |upto: f64, queued: &mut usize, next: &mut f64, missed: &mut usize| {
+            while *next <= upto {
+                if *queued > 0 {
+                    *queued -= 1;
+                } else if *next > 3000.0 {
+                    *missed += 1;
+                }
+                *next += refresh;
+            }
+        };
+        while t < seconds * 1000.0 {
+            let wait = pacer.next(at(t), Duration::from_secs_f64(interval / 1000.0)).as_secs_f64() * 1000.0;
+            let mut done = t + 0.5;
+            until_refresh(done, &mut queued, &mut next_refresh, &mut missed);
+            if queued >= 2 {
+                // The presenting waits for a refresh to free a place.
+                done = next_refresh;
+                until_refresh(done + 1e-9, &mut queued, &mut next_refresh, &mut missed);
+            }
+            queued += 1;
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let behind = late * ((seed >> 33) as f64 / (1u64 << 31) as f64);
+            t = (t + wait + behind).max(done);
+            until_refresh(t, &mut queued, &mut next_refresh, &mut missed);
+        }
+        missed
+    }
+
+    #[test]
+    fn frames_a_hair_longer_than_the_refresh_leave_refreshes_without_one_and_a_little_shorter_do_not() {
+        let refresh = 1000.0 / 175.0;
+        // Spaced as long as the refresh is thought to be, which is a hair off the screen's real
+        // one: it slides against the refreshes and one is missed every few seconds.
+        assert!(refreshes_left_without_a_new_frame(refresh, refresh * 1.0005, 1.0, 30.0) >= 2);
+        assert!(refreshes_left_without_a_new_frame(refresh, refresh * 1.003, 1.0, 30.0) >= 10);
+        // Spaced by what the launcher does, the presenting holds the frames back instead, however
+        // late they are woken (half a hundredth faster or a hundredth slower than the refresh, a millisecond late).
+        for error in [0.995, 1.0, 1.005, 1.01] {
+            let missed = refreshes_left_without_a_new_frame(refresh * error, frame_interval(Some(refresh / 1000.0), false).as_secs_f64() * 1000.0, 1.0, 30.0);
+            assert_eq!(missed, 0, "the screen's refresh {error} times what the launcher was told");
+        }
+    }
+
     #[test]
     fn the_interval_is_a_refresh_or_the_share_of_them_beside_a_game() {
         let ms = |t: f64| std::time::Duration::from_secs_f64(t / 1000.0);
-        assert_eq!(frame_interval(Some(1.0 / 144.0), false), ms(1000.0 / 144.0));
+        assert_eq!(frame_interval(Some(1.0 / 144.0), false), ms(1000.0 / 144.0 * AHEAD_OF_REFRESH));
         assert_eq!(frame_interval(Some(1.0 / 144.0), true), ms(2000.0 / 144.0));
         assert_eq!(frame_interval(Some(1.0 / 60.0), true), ms(1000.0 / 60.0));
-        assert_eq!(frame_interval(None, false), ms(1000.0 / 60.0));
+        assert_eq!(frame_interval(None, false), ms(1000.0 / 60.0 * AHEAD_OF_REFRESH));
     }
 
     #[test]

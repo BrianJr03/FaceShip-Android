@@ -1,8 +1,10 @@
 //! A development aid: a record of how long each frame of the launcher took, for finding what
 //! makes its animations uneven. Off unless the launcher is started with `--frame-log <file.csv>`;
 //! then every frame adds a line (seconds since the start, milliseconds since the last frame began,
-//! milliseconds the frame's own work took on the drawing thread, the screen shown, and which parts
-//! of the work took half a millisecond or more), written in batches so that the writing is not a
+//! milliseconds the frame's own work took on the drawing thread, the screen shown, how long a
+//! refresh of the screen was taken to be (milliseconds, 0 for none) and who said so, and which parts
+//! of the work took half a millisecond or more; and the frame's time of day in milliseconds since 1970, to
+//! lay beside other programs' logs), written in batches so that the writing is not a
 //! cost of its own. `--tour <seconds>` walks the screens
 //! unattended, so that every one can be timed on a window nobody touches.
 
@@ -22,14 +24,19 @@ pub struct FrameLog {
     /// The parts of this frame's work that were long, and when the last part ended.
     parts: String,
     part_began: Instant,
+    /// The time of day when the log was made, and the clock it was read with then.
+    unix_origin_ms: f64,
+    /// What the frame was paced by: the refresh in milliseconds, and where it came from.
+    period_ms: f64,
+    period_from: &'static str,
 }
 
 impl FrameLog {
     pub fn create(path: &Path) -> std::io::Result<FrameLog> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
-        writeln!(out, "t,interval_ms,work_ms,screen,parts")?;
+        writeln!(out, "t,interval_ms,work_ms,screen,period_ms,period_from,unix_ms,parts")?;
         let now = Instant::now();
-        Ok(FrameLog { out, started: now, last: None, frame_began: now, pending: String::new(), flushed: now, parts: String::new(), part_began: now })
+        Ok(FrameLog { out, started: now, last: None, frame_began: now, pending: String::new(), flushed: now, parts: String::new(), part_began: now, period_ms: 0.0, period_from: "none", unix_origin_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0) })
     }
 
     /// A frame begins.
@@ -37,6 +44,12 @@ impl FrameLog {
         self.frame_began = Instant::now();
         self.part_began = self.frame_began;
         self.parts.clear();
+    }
+
+    /// What the frame is paced by: how long a refresh of the screen is taken to be, and who said.
+    pub fn refresh(&mut self, period: Option<f64>, from: &'static str) {
+        self.period_ms = period.map_or(0.0, |p| p * 1000.0);
+        self.period_from = from;
     }
 
     /// A part of the frame's work, named, has ended: it began where the last one ended.
@@ -58,10 +71,13 @@ impl FrameLog {
             use std::fmt::Write as _;
             let _ = writeln!(
                 self.pending,
-                "{:.4},{:.3},{:.3},{screen},{}",
+                "{:.4},{:.3},{:.3},{screen},{:.4},{},{:.1},{}",
                 (self.frame_began - self.started).as_secs_f64(),
                 ms(self.frame_began - last),
                 ms(now - self.frame_began),
+                self.period_ms,
+                self.period_from,
+                self.unix_origin_ms + (self.frame_began - self.started).as_secs_f64() * 1000.0,
                 self.parts.trim_end(),
             );
         }
@@ -118,6 +134,7 @@ mod tests {
         let mut log = FrameLog::create(&path).unwrap();
         for _ in 0..3 {
             log.begin();
+            log.refresh(Some(1.0 / 175.0), "mode");
             std::thread::sleep(Duration::from_millis(12));
             log.part("slow part");
             log.part("quick part");
@@ -127,13 +144,15 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "t,interval_ms,work_ms,screen,parts");
+        assert_eq!(lines[0], "t,interval_ms,work_ms,screen,period_ms,period_from,unix_ms,parts");
         assert_eq!(lines.len(), 3, "the first frame has no interval: {text}");
         let fields: Vec<&str> = lines[1].split(',').collect();
         assert!(fields[2].parse::<f64>().unwrap() >= 12.0, "the work includes the sleep: {text}");
         assert_eq!(fields[3], "home");
-        assert!(fields[4].starts_with("slow part="), "only parts of half a millisecond or more are named: {text}");
-        assert!(!fields[4].contains("quick part"), "{text}");
+        assert_eq!((fields[4], fields[5]), ("5.7143", "mode"), "the refresh and who said it: {text}");
+        assert!(fields[6].parse::<f64>().unwrap() > 1.0e12, "the time of day: {text}");
+        assert!(fields[7].starts_with("slow part="), "only parts of half a millisecond or more are named: {text}");
+        assert!(!fields[7].contains("quick part"), "{text}");
     }
 
     #[test]
