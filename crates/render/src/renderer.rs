@@ -190,6 +190,12 @@ fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
     (area.sum::<f32>() / 4.0).max(0.0)
 }
 
+/// VR's immersive view: whether an interface draw of a kind of [`Renderer::interface_kinds`]'s is a
+/// fade: a pane ([`is_pane`]) of a colour alone, blended over the picture.
+fn is_fade(kind: u8, draw: &Draw) -> bool {
+    kind & PANE != 0 && kind & 7 == 2 && draw.textures.iter().all(|t| t.id == 0)
+}
+
 /// The words a row of the interface's coverage has for a render target of `extent`: one for
 /// each two pixels.
 fn cover_stride(extent: vk::Extent2D) -> u32 {
@@ -5838,8 +5844,16 @@ impl Renderer {
         };
         self.swap_target(&mut target);
         self.immersive_eye = Some(words);
-        // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.)
+        // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.
+        // A fade is drawn over all the eye sees instead, as the game draws it over all its picture.)
         self.immersive_hud = self.interface_kinds(frame, None, None);
+        for (kind, command) in self.immersive_hud.iter_mut().zip(&frame.commands) {
+            if let Command::Draw(draw) = command
+                && is_fade(*kind, draw)
+            {
+                *kind = 0;
+            }
+        }
         self.swap_copies(eye);
         let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen: None });
         self.swap_copies(eye);
