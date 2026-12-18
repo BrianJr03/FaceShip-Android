@@ -2006,8 +2006,8 @@ mod tests {
         let current = Settings { vr: vr.clone(), ..Default::default() };
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        // Position (row 5): A recenters.
-        for _ in 0..4 {
+        // Position (row 6, under the Curve slider and its presets): A recenters.
+        for _ in 0..5 {
             press(&mut menu, DOWN, &mut at, &current);
         }
         let update = press(&mut menu, ACCEPT, &mut at, &current);
