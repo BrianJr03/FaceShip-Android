@@ -22,6 +22,8 @@ pub enum Screen {
     Music,
     /// Checking GitHub for a new version, and installing it.
     Updates,
+    /// The mods in the mods folder, and GameBanana's.
+    Mods,
 }
 
 impl Screen {
@@ -36,6 +38,7 @@ impl Screen {
             "game" | "files" | "game-files" => (Screen::Files, None),
             "music" | "jukebox" => (Screen::Music, None),
             "updates" | "update" => (Screen::Updates, None),
+            "mods" | "mod" | "gamebanana" => (Screen::Mods, None),
             "settings" => (Screen::Settings, None),
             other => (Screen::Settings, Some(Tab::from_name(other).filter(|t| settings_tabs().contains(t))?)),
         })
@@ -216,10 +219,12 @@ pub struct State {
     /// The world sky behind the screens.
     pub sky: Sky,
     /// The menu cursor of each screen.
-    pub cursors: [usize; 5],
+    pub cursors: [usize; 6],
     /// Where the Game Files menu's Back item was when it was last drawn: Change Version comes and goes
     /// before it, and the cursor that was on Back stays on Back.
     pub files_back: usize,
+    /// The Mods screen's lists and downloads.
+    pub mods: crate::mods_page::ModsPage,
     /// Checking for and installing new versions.
     pub updates: crate::updates::Updates,
     pub focus: Focus,
@@ -413,8 +418,9 @@ impl State {
                 to: 0,
                 since: -SKY_FADE,
             },
-            cursors: [0; 5],
+            cursors: [0; 6],
             files_back: 0,
+            mods: Default::default(),
             updates,
             focus: Focus::Menu,
             row: 0,

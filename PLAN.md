@@ -5898,6 +5898,14 @@ twoxy's port of Dolphin's `RiivolutionParser.cpp`) and `crates/hw/src/mods.rs` (
   disc's 16 GiB (skipped). A path that would leave the mod's folder is refused.
 - **Faceship's own readers of the game's files** (texts, title bar, the headset's room,
   `--stage`) ask `sb4_disc::replaced`, so they read what the game reads.
+- **The launcher's Mods screen** (`launcher/src/mods_page.rs`, Home's fifth line, `--page
+  mods`): the folders in `mods/`, each switched on or off for the game's next start (the one
+  turned on first wins), the mods folder opened, and GameBanana's list of the game's mods
+  (`gamebanana.rs`, its public `apiv11`, game 6867). A click downloads the mod's first zip
+  that GameBanana's own scan calls clean, from GameBanana's hosts only, checks its MD5, unpacks
+  it (`mod_install.rs`: no names that leave the folder, no links, at most 4 GiB and 50,000
+  files) and installs each Riivolution root in it as a mod, turned on. Rar and 7z archives are
+  refused with what to do instead.
 - `[mods] N of the disc's files replaced by M mods` is said at start.
 
 ## Cutscene skip: looked for, not built

@@ -119,6 +119,7 @@ pub fn screen_name(screen: Screen, tab: Tab) -> String {
         Screen::Home => "home".into(),
         Screen::Files => "files".into(),
         Screen::Music => "music".into(),
+        Screen::Mods => "mods".into(),
         Screen::Updates => "updates".into(),
         Screen::Settings => format!("settings-{tab:?}").to_lowercase(),
     }

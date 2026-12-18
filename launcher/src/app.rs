@@ -778,6 +778,7 @@ impl LauncherApp {
         self.state.take_paths_look();
         self.part("checks");
         self.state.poll_extraction(now);
+        self.state.poll_mods();
 
         // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
