@@ -337,6 +337,8 @@ pub fn report_panic(info: &std::panic::PanicHookInfo) {
 
 fn announce(file: Option<PathBuf>) {
     if let Some(file) = file {
+        // The launcher knows this line by its start (`REPORT_WRITTEN` in `launcher/src/app.rs`),
+        // and leaves it out of what it shows: it gives the report's path itself.
         eprintln!("[crash] a report of this was written to {}", file.display());
     }
 }
