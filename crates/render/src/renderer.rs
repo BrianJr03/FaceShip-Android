@@ -1088,6 +1088,7 @@ fn alpha_test_drops(test: u32) -> bool {
 /// What a draw's texture units show (see [`Renderer::units`]): the image views and samplers,
 /// and bits of the units whose mip levels are painted (as `Blocks::native_lod` has them), that
 /// hold copies of an HDR render target, and that hold framebuffer copies.
+#[derive(Clone, Copy)]
 struct Units {
     views: [vk::ImageView; 8],
     samplers: [vk::Sampler; 8],
@@ -1753,6 +1754,11 @@ pub struct Renderer {
     /// commands' count, and `trace_scene`'s answer): the pictures after that one, which are not
     /// traced, are lit the same way and do not find the scene again.
     traced_kept: Option<((u64, usize), Vec<Traced>)>,
+    /// What each set of textures a draw binds shows (see [`Renderer::units`]): worked out once
+    /// until something it goes by changes (a picture begins, a copy of the framebuffer is made,
+    /// the textures' bias is not the one they were worked out with).
+    units_cache: FastMap<([TextureBinding; 8], u8), Units>,
+    units_bias: u32,
     /// The last picture upscaled had the settings menu over it: frame generation made nothing
     /// from it (see `upscale_picture`).
     generation_paused: bool,
@@ -3007,6 +3013,8 @@ impl Renderer {
             traced_for_reconstruction: false,
             light_drawn_again: false,
             traced_kept: None,
+            units_cache: FastMap::default(),
+            units_bias: 0,
             generation_paused: false,
             metadata_due: None,
             trace_cut: true,
@@ -4872,6 +4880,7 @@ impl Renderer {
     }
 
     fn render_pass_now(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool, pass: Pass) -> Result<()> {
+        self.units_cache.clear();
         let remembered = blended.map(Remembering::new);
         let blended: Option<&dyn Blend> = remembered.as_ref().map(|r| r as &dyn Blend);
         // (For the frame log, the picture begins with the wait for its place.)
@@ -5327,6 +5336,7 @@ impl Renderer {
             self.depth_saved = kept.depth_saved;
             self.camera = kept.camera_at.and_then(|at| camera_of(&frame.consts, blended, at)).or(kept.camera);
             self.copied_in_pass.extend(&kept.copied);
+            self.units_cache.clear();
             if let Some(log) = self.log.as_mut() {
                 log.now.draws += draws;
             }
@@ -6324,6 +6334,7 @@ impl Renderer {
     /// Copies a framebuffer region into the texture `copy.id`, at the internal resolution or the
     /// console's (`copy.detail`). Called outside a render pass.
     fn copy_to_texture(&mut self, cmd: vk::CommandBuffer, f: usize, copy: &TextureCopy) -> Result<()> {
+        self.units_cache.clear();
         let d = self.gpu.device.clone();
         let [across, down] = self.efb_scale;
         let extent = match copy.detail {
@@ -7313,6 +7324,9 @@ impl Renderer {
         // The game's own shadows, not drawn where the light is traced. (Other volumes are drawn
         // as they are, with the colour added by their alpha: taking them for shadows, the line
         // under Yoshi's aiming arrow was added over the whole of its box.)
+        // (Draws of one model share its blocks: what comes of them is worked out once.)
+        let mut mirrored_blocks: FastMap<(u32, u32), bool> = FastMap::default();
+        let mut centred_blocks: FastMap<u32, bool> = FastMap::default();
         let (shadows, cut) = game_shadows(shading(&frame.commands));
         // (The cut is by a copy of the framebuffer.)
         let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
@@ -7339,7 +7353,7 @@ impl Renderer {
             // the light traced reflects the scene for real. Of the 3D scene alone: the
             // interface's may be drawn flat with any matrix.)
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
-            if xf_word(&b, consts, blended, 0x26) == Some(0) && mirrored(&b, consts, blended) {
+            if xf_word(&b, consts, blended, 0x26) == Some(0) && *mirrored_blocks.entry((b.matrices, b.xf_regs)).or_insert_with(|| mirrored(&b, consts, blended)) {
                 left[7] += 1;
                 mirrors.push(i);
                 continue;
@@ -7391,7 +7405,7 @@ impl Renderer {
             let (Some(p0), Some(p1), Some(p2), Some(p3)) = (xf(0x20), xf(0x21), xf(0x22), xf(0x23)) else { continue };
             let camera = [s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3], p0, p1, p2, p3];
             let solid = s.depth & 1 != 0 && s.depth >> 4 & 1 != 0;
-            let centred = centred_on_eye(&b, consts, blended);
+            let centred = *centred_blocks.entry(b.matrices).or_insert_with(|| centred_on_eye(&b, consts, blended));
             // (What is seen through or glows round the camera, a sky's clouds or sun, is drawn as
             // it is.)
             // (Nor at all with `SB4_PT_DEBUG` 128, to time them: see `trace::Options::debug`.)
@@ -7434,6 +7448,8 @@ impl Renderer {
         let mut sampler_slots: FastMap<vk::Sampler, u32> = FastMap::default();
         view_slots.insert(self.white.view, 0);
         let mut traced = vec![Traced::No; frame.commands.len()];
+        // The slots of a set of textures' views and samplers (the same wherever it comes again).
+        let mut slots_of: FastMap<([TextureBinding; 8], u8), [u32; 8]> = FastMap::default();
         for &(i, part, _, lit, tested) in found.iter().filter(|x| x.2 == main) {
             let Command::Draw(draw) = &frame.commands[i] else { continue };
             let (vertex_buffer, index_buffer, first_vertex, first_index) = if draw.geometry == 0 {
@@ -7448,28 +7464,35 @@ impl Renderer {
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
             let data = if self.settings.texture_filter == TextureFilter::Game { 0 } else { data_units(draw, &b, consts) };
             let units = self.units(draw, data)?;
-            let mut slots = [0u32; 8];
-            for (u, slot) in slots.iter_mut().enumerate() {
-                let next = views.len() as u32;
-                let tex = *view_slots.entry(units.views[u]).or_insert_with(|| {
-                    if next < TRACED_TEXTURES {
-                        views.push(units.views[u]);
-                        next
-                    } else {
-                        0
+            let slots = match slots_of.get(&(draw.textures, data)) {
+                Some(&slots) => slots,
+                None => {
+                    let mut slots = [0u32; 8];
+                    for (u, slot) in slots.iter_mut().enumerate() {
+                        let next = views.len() as u32;
+                        let tex = *view_slots.entry(units.views[u]).or_insert_with(|| {
+                            if next < TRACED_TEXTURES {
+                                views.push(units.views[u]);
+                                next
+                            } else {
+                                0
+                            }
+                        });
+                        let next = samplers.len() as u32;
+                        let smp = *sampler_slots.entry(units.samplers[u]).or_insert_with(|| {
+                            if next < TRACED_SAMPLERS {
+                                samplers.push(units.samplers[u]);
+                                next
+                            } else {
+                                0
+                            }
+                        });
+                        *slot = tex | smp << 16;
                     }
-                });
-                let next = samplers.len() as u32;
-                let smp = *sampler_slots.entry(units.samplers[u]).or_insert_with(|| {
-                    if next < TRACED_SAMPLERS {
-                        samplers.push(units.samplers[u]);
-                        next
-                    } else {
-                        0
-                    }
-                });
-                *slot = tex | smp << 16;
-            }
+                    slots_of.insert((draw.textures, data), slots);
+                    slots
+                }
+            };
             let mut record_blocks = Blocks {
                 x_scale: across.to_bits(),
                 native_lod: units.native_lod | blended_by_alpha(&draw.state, draw.six_bits) << 17 | self.upscale_take_back() << 24,
@@ -7493,7 +7516,7 @@ impl Renderer {
             if matches!(part, trace::ONE_SIDED | trace::TWO_SIDED | trace::CUT_OFF) && !tested && !lit && blended_by_alpha(&draw.state, draw.six_bits) == 2 {
                 flags |= trace::MIXED;
             }
-            let reflects = reflect_only.contains(&i);
+            let reflects = reflect_only.binary_search(&i).is_ok();
             if reflects {
                 flags |= trace::REFLECTS_ONLY;
             }
@@ -7719,6 +7742,21 @@ impl Renderer {
     /// What `draw`'s texture units show, with `data` the units it reads as data (see
     /// [`data_units`]).
     fn units(&mut self, draw: &Draw, data: u8) -> Result<Units> {
+        // (The samplers go by the upscaler's bias, which the interface's draws leave off.)
+        let bias = self.upscale_now.bias.to_bits();
+        if self.units_bias != bias {
+            (self.units_bias, self.units_cache) = (bias, FastMap::default());
+        }
+        if let Some(&units) = self.units_cache.get(&(draw.textures, data)) {
+            return Ok(units);
+        }
+        let units = self.units_now(draw, data)?;
+        self.units_cache.insert((draw.textures, data), units);
+        Ok(units)
+    }
+
+    /// [`Renderer::units`], worked out afresh.
+    fn units_now(&mut self, draw: &Draw, data: u8) -> Result<Units> {
         let mut u = Units { views: [self.white.view; 8], samplers: [vk::Sampler::null(); 8], native_lod: 0, hdr_units: 0, copy_units: 0 };
         for (i, t) in draw.textures.iter().enumerate() {
             // A unit with nothing bound (no texture or copy has id 0) shows the white
