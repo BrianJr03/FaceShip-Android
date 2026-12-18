@@ -15,7 +15,7 @@ GLIBC=2.17
 ZIG_SHA256_X86_64=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
 ZIG_SHA256_AARCH64=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
 
-# Faceship needs Rust 1.99.1 or newer: older ones have compiler bugs that were fixed in point
+# FaceShip needs Rust 1.99.1 or newer: older ones have compiler bugs that were fixed in point
 # releases. Where there is none, or only an older one of the system's packages (which stays as it
 # is), rustup puts Rust in the home folder; one that came with rustup is updated (to the stable
 # one, never nightly).
@@ -58,7 +58,7 @@ install_rust() {
         Darwin-x86_64) host=x86_64-apple-darwin ;;
         *) echo "rustup has no installer for this system: install Rust $oldest or newer and run this again." >&2; exit 1 ;;
     esac
-    echo "Faceship is built with Rust ($oldest or newer), which rustup (from rust-lang.org) puts in your home folder: about 1 GB, with no password."
+    echo "FaceShip is built with Rust ($oldest or newer), which rustup (from rust-lang.org) puts in your home folder: about 1 GB, with no password."
     if [ -t 0 ]; then
         printf 'Install it now? [Y/n] '
         answer=n
@@ -91,7 +91,7 @@ elif ! rust_ok; then
         install_rust
     fi
 fi
-rust_ok || { echo "Faceship needs Rust $oldest or newer (the stable one): run 'rustup update stable' and 'rustup default stable', then run this again." >&2; exit 1; }
+rust_ok || { echo "FaceShip needs Rust $oldest or newer (the stable one): run 'rustup update stable' and 'rustup default stable', then run this again." >&2; exit 1; }
 
 # Whether the system's `cc` really compiles and links a program that uses the C library's headers.
 cc_works() {
@@ -107,7 +107,7 @@ bootstrap_toolchain() {
     case "$arch" in
         x86_64) want=$ZIG_SHA256_X86_64 ;;
         aarch64) want=$ZIG_SHA256_AARCH64 ;;
-        *) echo "No C compiler works here, and Faceship has no toolchain for $arch: install one (README.md, \"Building on Linux\")." >&2; exit 1 ;;
+        *) echo "No C compiler works here, and FaceShip has no toolchain for $arch: install one (README.md, \"Building on Linux\")." >&2; exit 1 ;;
     esac
     here=$(pwd)
     tc="$here/toolchain"
@@ -119,7 +119,7 @@ bootstrap_toolchain() {
     chmod 700 "$tc/.run-test"
     if ! "$tc/.run-test" >/dev/null 2>&1; then
         rm -f "$tc/.run-test"
-        echo "The drive that holds $tc does not allow programs to run from it (an SD card or a drive mounted \"noexec\"): put Faceship's folder on the internal drive (your home folder)." >&2
+        echo "The drive that holds $tc does not allow programs to run from it (an SD card or a drive mounted \"noexec\"): put FaceShip's folder on the internal drive (your home folder)." >&2
         exit 1
     fi
     rm -f "$tc/.run-test"
@@ -186,7 +186,7 @@ bootstrap_toolchain() {
     {
         [ -n "$keep" ] && printf '%s\n\n' "$keep"
         cat <<EOT
-# >>> faceship toolchain: written by Faceship's setup; delete these lines to build with the system's compiler
+# >>> faceship toolchain: written by FaceShip's setup; delete these lines to build with the system's compiler
 [target.$triple]
 linker = "$esc/bin/faceship-cc"
 

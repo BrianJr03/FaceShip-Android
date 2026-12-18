@@ -423,7 +423,7 @@ fn describe(kind: &Kind, mem: Option<Mem>) -> String {
 #[allow(clippy::too_many_arguments)]
 fn compose(config: &Config, mem: Option<Mem>, crash: &Crash, when: &str, log: &[String], log_from: &str, notes: &[String], homes: &[String]) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "Faceship crash report");
+    let _ = writeln!(out, "FaceShip crash report");
     let _ = writeln!(out, "When:     {when}");
     let _ = writeln!(out, "Version:  {}", config.version);
     let _ = writeln!(out, "Program:  {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
@@ -983,7 +983,7 @@ mod tests {
         let log = vec!["sound on Speakers".to_string(), "error: something".to_string()];
         let text = compose(&config(Path::new("x")), None, &panic_on("guest-main"), "2026-12-14 10:15:00", &log, "from game.log", &[], &[]);
         for part in [
-            "Faceship crash report",
+            "FaceShip crash report",
             "When:     2026-12-14 10:15:00",
             "Version:  0.1.0 (abc1234)",
             "  panic at src/lib.rs:10:5: index out of bounds",
@@ -1124,7 +1124,7 @@ mod tests {
         let path = write_report(&reporter, &panic_on("t")).expect("written");
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(is_report(&name), "{name}");
-        assert!(std::fs::read_to_string(&path).unwrap().starts_with("Faceship crash report"));
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("FaceShip crash report"));
         let names = |dir: &Path| -> Vec<String> { std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect() };
         let now = names(&dir);
         assert_eq!(now.iter().filter(|n| is_report(n)).count(), KEPT);
@@ -1206,7 +1206,7 @@ mod tests {
         let (status, text) = fail_in_a_child("guest");
         // Which of the two a read of reserved memory is depends on the system.
         assert!(matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS)), "{status:?}");
-        assert!(text.starts_with("Faceship crash report"), "{text}");
+        assert!(text.starts_with("FaceShip crash report"), "{text}");
         assert!(text.contains("guest physical address 0x02000000, outside the console's memory"), "{text}");
         assert!(text.contains("reading"), "{text}");
         // The log the child's messages went to is read back, on the systems that can.

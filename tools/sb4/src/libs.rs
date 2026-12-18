@@ -76,7 +76,7 @@ pub fn fetch(pin: &Download, to: &Path) -> Result<(), String> {
     let got = archive::sha256_file(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     if got != pin.sha256 {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("the download of {} has SHA-256 {got}, and its maker lists {}: it was not used. Try again; if it happens again, the file may have changed, and Faceship needs an update", pin.url, pin.sha256));
+        return Err(format!("the download of {} has SHA-256 {got}, and its maker lists {}: it was not used. Try again; if it happens again, the file may have changed, and FaceShip needs an update", pin.url, pin.sha256));
     }
     std::fs::rename(&part, to).map_err(|e| sb4_kits::net::file_error(to, &e))
 }
@@ -129,7 +129,7 @@ pub fn linux_sdl(cache: &Path) -> Result<PathBuf, String> {
     if library.is_file() {
         return Ok(library);
     }
-    let pin = sdl_deb().ok_or_else(|| format!("Faceship has no SDL 3 download for this processor ({}): install your system's SDL 3 package", std::env::consts::ARCH))?;
+    let pin = sdl_deb().ok_or_else(|| format!("FaceShip has no SDL 3 download for this processor ({}): install your system's SDL 3 package", std::env::consts::ARCH))?;
     let deb = cache.join("libsdl3-0.deb");
     fetch(&pin, &deb)?;
     let bytes = std::fs::read(&deb).map_err(|e| format!("{}: {e}", deb.display()))?;
@@ -185,7 +185,7 @@ pub fn mac_moltenvk(cache: &Path) -> Result<PathBuf, String> {
     })
     .map_err(|e| e.to_string())?;
     if !found {
-        return Err("Khronos' MoltenVK archive holds no libMoltenVK.dylib where it was looked for: Faceship needs an update".into());
+        return Err("Khronos' MoltenVK archive holds no libMoltenVK.dylib where it was looked for: FaceShip needs an update".into());
     }
     std::fs::rename(&part, &library).map_err(|e| sb4_kits::net::file_error(&library, &e))?;
     let _ = std::fs::remove_file(&tar);
@@ -219,7 +219,7 @@ pub fn mac_sdl(cache: &Path) -> Result<PathBuf, String> {
         return Err(format!("SDL's disk image could not be opened: {}", String::from_utf8_lossy(&attached.stderr).trim()));
     }
     let result = (|| {
-        let binary = find_file(&mount, "Versions/A/SDL3", 0).ok_or("SDL's disk image holds no SDL3 library where it was looked for: Faceship needs an update")?;
+        let binary = find_file(&mount, "Versions/A/SDL3", 0).ok_or("SDL's disk image holds no SDL3 library where it was looked for: FaceShip needs an update")?;
         let part = cache.join("libSDL3.dylib.part");
         std::fs::copy(&binary, &part).map_err(|e| sb4_kits::net::file_error(&part, &e))?;
         std::fs::rename(&part, &library).map_err(|e| sb4_kits::net::file_error(&library, &e))

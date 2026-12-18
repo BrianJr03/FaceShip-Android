@@ -1543,7 +1543,7 @@ fn main() -> ExitCode {
     };
     if id != sb4_code::GAME_ID {
         return fail(format!(
-            "these game files are {} and this program was built from {} ({}): build Faceship again from these files (`sb4 build <folder>`), or choose the others in the launcher",
+            "these game files are {} and this program was built from {} ({}): build FaceShip again from these files (`sb4 build <folder>`), or choose the others in the launcher",
             sb4_settings::Region::from_game_id(&id).map_or(id.clone(), |other| format!("{id} ({})", other.name())),
             sb4_code::GAME_ID,
             region.name()
@@ -1727,7 +1727,7 @@ fn main() -> ExitCode {
     } else {
         widescreen::set_path_tracing(settings.graphics.path_tracing);
         let render_options = sb4_render::Options {
-            title: "Faceship".into(),
+            title: "FaceShip".into(),
             settings: sb4_render::Settings {
                 aspect: fixed_aspect.unwrap_or(widescreen::NATIVE_ASPECT),
                 scale: options.scale.unwrap_or(settings.graphics.internal().0),

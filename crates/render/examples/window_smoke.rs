@@ -54,7 +54,7 @@ fn main() {
         settings.dump = Some(sb4_render::Dump { dir: dir.clone(), every: 60, from: 60, to: None, blend: None, steps: Vec::new() });
     }
     let options = sb4_render::Options {
-        title: "Faceship window smoke test".into(),
+        title: "FaceShip window smoke test".into(),
         settings,
         aspect_from_window: false,
         display: DisplaySettings { window_mode: mode, width: size.0, height: size.1, ..DisplaySettings::default() },

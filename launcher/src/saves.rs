@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The folder name of the title of Korea's version on the console (`SB4K`), which Faceship does not
+/// The folder name of the title of Korea's version on the console (`SB4K`), which FaceShip does not
 /// play yet but recognises a save of. The folders of the other versions are `Version::title_folder`.
 const KOREA_TITLE: &str = "5342344b";
 pub const SAVE_FILE: &str = "GameData.bin";
@@ -908,7 +908,7 @@ pub enum Region {
 }
 
 impl Region {
-    /// The version of the game that is this, where Faceship plays it.
+    /// The version of the game that is this, where FaceShip plays it.
     pub fn version(self) -> Option<Version> {
         match self {
             Region::NorthAmerica => Some(Version::NorthAmerica),
@@ -2853,7 +2853,7 @@ mod tests {
         fs::write(game.join("Cargo.toml"), b"").unwrap();
         assert_eq!(find_nand(&release.join("sb4-game.exe")), game.join("nand"));
         // A release folder: beside the program.
-        let beside = root.0.join("Faceship");
+        let beside = root.0.join("FaceShip");
         assert_eq!(find_nand(&beside.join("sb4-game.exe")), beside.join("nand"));
         assert_eq!(backups_beside(Path::new("/a/b/settings.toml")), PathBuf::from("/a/b/saves"));
         let place = Place { nand: PathBuf::from("n"), backups: PathBuf::from("b"), version: Version::NorthAmerica };
@@ -2863,8 +2863,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_game_in_an_app_bundle_keeps_its_saves_in_the_settings_folder() {
-        let in_checkout = Path::new("/code/target/release/Faceship.app/Contents/MacOS/sb4-game");
-        let moved = Path::new("/Applications/Faceship.app/Contents/MacOS/sb4-game");
+        let in_checkout = Path::new("/code/target/release/FaceShip.app/Contents/MacOS/sb4-game");
+        let moved = Path::new("/Applications/FaceShip.app/Contents/MacOS/sb4-game");
         for game in [in_checkout, moved] {
             assert_eq!(find_nand(game), sb4_settings::Settings::default_dir().join("nand"));
         }

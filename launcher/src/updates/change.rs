@@ -318,9 +318,9 @@ impl State {
     fn change_plan(&self, to: Region) -> Result<Plan, Vec<String>> {
         let Some(root) = self.sources() else {
             return Err(vec![
-                "This copy of Faceship was made without the project's files, so it can only".into(),
+                "This copy of FaceShip was made without the project's files, so it can only".into(),
                 "play the version it was built for.".into(),
-                "To play another, make a new copy with the Faceship setup program.".into(),
+                "To play another, make a new copy with the FaceShip setup program.".into(),
             ]);
         };
         let programs = programs_in(&root);

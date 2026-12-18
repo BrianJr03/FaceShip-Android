@@ -4,7 +4,7 @@
 
 use crate::Language;
 
-/// A version of the game that Faceship can be built from.
+/// A version of the game that FaceShip can be built from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Region {
     #[default]
@@ -43,7 +43,7 @@ impl Region {
         }
     }
 
-    /// The version with this game ID, if Faceship can be built from it.
+    /// The version with this game ID, if FaceShip can be built from it.
     pub fn from_game_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|region| region.game_id() == id)
     }
@@ -110,7 +110,7 @@ impl Region {
     }
 }
 
-/// Why a disc that is this game cannot be used: a version that Faceship does not know. `None` for
+/// Why a disc that is this game cannot be used: a version that FaceShip does not know. `None` for
 /// another game altogether.
 pub fn unknown_version(game_id: &str) -> Option<&'static str> {
     (game_id.starts_with("SB4") && Region::from_game_id(game_id).is_none()).then_some(if game_id.starts_with("SB4K") { "Korea" } else { "another region" })

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Faceship's Linux setup, tried the way a player starts it, and what it made looked at. Read README.md
-# in this folder first. From a checkout of Faceship:
+# FaceShip's Linux setup, tried the way a player starts it, and what it made looked at. Read README.md
+# in this folder first. From a checkout of FaceShip:
 #
 #   bash tools/linux-test/check.sh <disc image or extracted game folder> [work folder]
 #
@@ -31,9 +31,9 @@ GAME=${1:?usage: bash tools/linux-test/check.sh <disc image or extracted game fo
 BASE=${2:-$HOME}
 mkdir -p "$BASE" && BASE=$(cd "$BASE" && pwd) || { echo "cannot use $BASE" >&2; exit 2; }
 CHECKOUT=$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)
-[ -f "$CHECKOUT/sb4.sh" ] || { echo "this script belongs in tools/linux-test of a checkout of Faceship (no sb4.sh two folders up)" >&2; exit 2; }
-NAME="Faceship test [linux] (run $(date +%H%M%S))"
-[ -n "${APOSTROPHE:-}" ] && NAME="Faceship test [linux] (it's $(date +%H%M%S))"
+[ -f "$CHECKOUT/sb4.sh" ] || { echo "this script belongs in tools/linux-test of a checkout of FaceShip (no sb4.sh two folders up)" >&2; exit 2; }
+NAME="FaceShip test [linux] (run $(date +%H%M%S))"
+[ -n "${APOSTROPHE:-}" ] && NAME="FaceShip test [linux] (it's $(date +%H%M%S))"
 WORK="$BASE/$NAME"
 SRC="$WORK/the source here"
 LOGS="$WORK/logs"

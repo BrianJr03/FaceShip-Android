@@ -38,7 +38,7 @@ const MOST_SETTINGS_BYTES: u64 = 8 << 20;
 /// Folder name under the per-user configuration directory.
 pub const APP_DIR_NAME: &str = "sb4-recomp";
 
-/// The app bundle (`Faceship.app`) that the program `exe` runs from, when it is one of the
+/// The app bundle (`FaceShip.app`) that the program `exe` runs from, when it is one of the
 /// programs in the bundle's `Contents/MacOS` folder.
 pub fn app_bundle(exe: &Path) -> Option<&Path> {
     let macos = exe.parent()?;
@@ -2174,13 +2174,13 @@ mod tests {
 
     #[test]
     fn a_program_in_an_app_bundle_is_told_from_one_beside_it() {
-        let bundle = Path::new("/Applications/Faceship.app");
+        let bundle = Path::new("/Applications/FaceShip.app");
         assert_eq!(app_bundle(&bundle.join("Contents/MacOS/sb4-game")), Some(bundle));
-        assert_eq!(app_bundle(Path::new("/code/target/release/Faceship.app/Contents/MacOS/sb4-launcher")), Some(Path::new("/code/target/release/Faceship.app")));
+        assert_eq!(app_bundle(Path::new("/code/target/release/FaceShip.app/Contents/MacOS/sb4-launcher")), Some(Path::new("/code/target/release/FaceShip.app")));
         // Beside the bundle, in a folder that only looks like one, or too near the root.
         assert_eq!(app_bundle(Path::new("/code/target/release/sb4-game")), None);
-        assert_eq!(app_bundle(Path::new("/Applications/Faceship.app/Contents/Resources/sb4-game")), None);
-        assert_eq!(app_bundle(Path::new("/Applications/Faceship/Contents/MacOS/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/Applications/FaceShip.app/Contents/Resources/sb4-game")), None);
+        assert_eq!(app_bundle(Path::new("/Applications/FaceShip/Contents/MacOS/sb4-game")), None);
         assert_eq!(app_bundle(Path::new("/sb4-game")), None);
     }
 

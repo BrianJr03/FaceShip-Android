@@ -9,7 +9,7 @@ use crate::Region;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-const MARK: &[u8; 18] = b"Faceship built for";
+const MARK: &[u8; 18] = b"FaceShip built for";
 /// The mark's length: its words, a space, the game ID and a full stop.
 pub const MARK_LEN: usize = MARK.len() + 8;
 
@@ -196,14 +196,14 @@ mod tests {
             for before in [0, 5, (4 << 20) - 10, (4 << 20) - MARK_LEN, (8 << 20) + 3] {
                 // The words alone, and a version that is not known, are passed over.
                 let mut bytes = vec![b'F'; before];
-                bytes.extend(b"Faceship built for SB4K01.Faceship built for ");
+                bytes.extend(b"FaceShip built for SB4K01.FaceShip built for ");
                 bytes.extend(mark);
                 bytes.extend([0; 40]);
                 std::fs::write(&file, &bytes).unwrap();
                 assert_eq!(built_for(&file), Some(region), "{before} bytes before it");
             }
         }
-        std::fs::write(&file, b"a program of 1.0.0: Faceship built for nobody").unwrap();
+        std::fs::write(&file, b"a program of 1.0.0: FaceShip built for nobody").unwrap();
         assert_eq!(built_for(&file), Some(Region::NorthAmerica), "there was one version before the mark");
         assert_eq!(built_for(&dir.join("none")), None);
         std::fs::remove_dir_all(dir).unwrap();

@@ -17,8 +17,8 @@ use sb4_look::settings;
 pub use sb4_look::settings::{Layout, layout};
 
 /// The recompilation's name.
-pub const APP_NAME: &str = "Faceship";
-pub const LAUNCHER_NAME: &str = "Faceship Launcher";
+pub const APP_NAME: &str = "FaceShip";
+pub const LAUNCHER_NAME: &str = "FaceShip Launcher";
 
 impl State {
     /// The menu moves this frame, unless a list, prompt or message has them.

@@ -9,7 +9,7 @@ use sb4_launcher::state::Screen;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-sb4-launcher [options]: the Faceship launcher
+sb4-launcher [options]: the FaceShip launcher
 
   --settings <file>              use this settings file instead of the default one
   --silent                       do not open an audio device

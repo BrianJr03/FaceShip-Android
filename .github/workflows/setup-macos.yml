@@ -42,16 +42,16 @@ jobs:
           git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
           rustup toolchain install stable --profile minimal
           rustup default stable
-          # The oldest Rust Faceship asks for (see OLDEST_RUST in tools/sb4/src/build.rs): older
+          # The oldest Rust FaceShip asks for (see OLDEST_RUST in tools/sb4/src/build.rs): older
           # ones have compiler bugs that were fixed in point releases.
           have=$(rustc --version | cut -d' ' -f2 | cut -d- -f1)
           [ "$(printf '%s\n%s\n' 1.99.1 "$have" | sort -V | head -n 1)" = 1.99.1 ] || { echo "Rust $have is older than 1.99.1"; exit 1; }
           export SB4_SETUP_SOURCE="$RUNNER_TEMP/source.zip"
-          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Faceship"
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=FaceShip"
           cargo build --release --locked -p sb4 --features gui
           strip target/release/sb4
           mkdir -p out
-          cp target/release/sb4 "out/Faceship-Setup-$TAG-macos-arm64"
+          cp target/release/sb4 "out/FaceShip-Setup-$TAG-macos-arm64"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -76,7 +76,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          FILE="Faceship-Setup-$TAG-macos-arm64"
+          FILE="FaceShip-Setup-$TAG-macos-arm64"
           chmod +x "$FILE"
           # The release's checksums, with this file's line replaced. A release without the file
           # starts one; any other failure to fetch it stops here, so that nothing is lost.

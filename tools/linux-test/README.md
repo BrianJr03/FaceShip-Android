@@ -1,4 +1,4 @@
-# Trying Faceship's setup on Linux
+# Trying FaceShip's setup on Linux
 
 The Linux setup and the Linux port have been built and unit-tested on Windows, and type-checked for
 Linux, but not yet run on a Linux PC with a GPU. This folder is for the person who does that. You need
@@ -9,7 +9,7 @@ no Rust knowledge: run the script, send back what it wrote, and say what you saw
 - Your own copy of the game, of any of the four versions (North America, Europe, Japan, Asia): a
   disc image (RVZ and WIA need no key; WBFS, ISO and CISO also need the Wii's common key as a file) or
   an extracted folder. A `.7z` archive is not read: unpack it first.
-- A checkout of Faceship (`git clone https://github.com/tangerineturtle1/Faceship`, or the source of a release unpacked), with this folder in it.
+- A checkout of FaceShip (`git clone https://github.com/tangerineturtle1/Faceship`, or the source of a release unpacked), with this folder in it.
 - About 8 GB of free room (another 5 GB if your game is an extracted folder, which the script copies; a disc image is used where it is) where the script puts its work (your home folder by default; on a Steam Deck
   prefer the internal drive first), and an internet connection: setup downloads Rust (rustup, into
   your home folder, as it does for any player) and, where the system has no working C compiler, Zig
@@ -41,16 +41,16 @@ no Rust knowledge: run the script, send back what it wrote, and say what you saw
    script then says it skipped that and still hides the compiler.
 
 3. **The real program, by hand**, once: the setup program of a release
-   (`Faceship-Setup-v<version>-linux-x86_64`, `chmod +x`, double-click or start it). Its window needs
+   (`FaceShip-Setup-v<version>-linux-x86_64`, `chmod +x`, double-click or start it). Its window needs
    Vulkan; without a display it asks in a terminal. Try its game choice with two versions in
    Downloads: it must list them with their names ("Super Mario Galaxy 2, Europe (SB4P01)") and ask which.
 
 4. **Play**: start the launcher (`target/release/sb4-launcher` in the folder named
-   `the source here` inside the work folder, or Faceship Launcher in the app menu), look at the Controls page, press Play, and
+   `the source here` inside the work folder, or FaceShip Launcher in the app menu), look at the Controls page, press Play, and
    play a minute: a window, a picture, sound, a pad that moves the menus.
 
 The script copies the checkout (without `target`, `.git`, `toolchain`, `sdl` and game files) into a
-folder named like `Faceship test [linux] (run 123456)`, with spaces and brackets on purpose, runs
+folder named like `FaceShip test [linux] (run 123456)`, with spaces and brackets on purpose, runs
 `sh sb4.sh setup <game> --yes --no-start` there twice (the second must be quick and change nothing),
 inspects what was built, starts the launcher for a screenshot, runs the game headless for 90 seconds
 (`GAME_SECONDS=` changes that), and asks the launcher for its update check. Your own settings, saves and

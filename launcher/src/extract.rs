@@ -79,7 +79,7 @@ pub fn run(
     }
     let made = (|| {
         std::fs::create_dir_all(&making)?;
-        std::fs::write(making.join(MARKER), format!("Extracted by the Faceship launcher from {}\n", image.display()))?;
+        std::fs::write(making.join(MARKER), format!("Extracted by the FaceShip launcher from {}\n", image.display()))?;
         let summary = sb4_disc::extract_image(image, key.as_ref(), &making, |done, total, _| {
             if progress(done, total) {
                 Ok(())

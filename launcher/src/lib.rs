@@ -1,4 +1,4 @@
-//! The Faceship launcher: settings, input remapping and game-file selection for the
+//! The FaceShip launcher: settings, input remapping and game-file selection for the
 //! recompiled game. Everything it shows and plays (fonts, artwork, interface pieces, sound
 //! effects, music) is read from the player's own game files; it has nothing of its own, so it
 //! asks for the game folder with system dialogs first and only opens once it can draw itself

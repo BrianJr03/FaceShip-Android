@@ -2,7 +2,7 @@
 //!
 //! Built with a release's source inside it (`SB4_SETUP_SOURCE` when it is compiled: see
 //! `build.rs`), `sb4` is that release's setup program, and started with nothing (a double-click)
-//! it runs this. Every question comes first, so that nobody has to wait by it: where Faceship goes,
+//! it runs this. Every question comes first, so that nobody has to wait by it: where FaceShip goes,
 //! which copy of the game (a disc image or an extracted folder of any of the four versions, found by
 //! itself beside the program or in the usual folders, and chosen where there are several), the Wii's common key for an encrypted image (checked against the
 //! disc), what building needs that is missing (Rust; on Windows Microsoft's C++ build tools; on
@@ -36,7 +36,7 @@ pub fn is_setup_program() -> bool {
     SOURCE.is_some()
 }
 
-/// The file in Faceship's folder that lists the source files setup wrote, so that the next one
+/// The file in FaceShip's folder that lists the source files setup wrote, so that the next one
 /// removes those a newer release no longer has, and nothing else.
 const MANIFEST: &str = ".setup-files";
 
@@ -59,7 +59,7 @@ const WIDTH: usize = 96;
 /// Files a file manager leaves in folders, which do not make a folder kept.
 const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
-/// What setup's window keeps of what setup printed, in Faceship's folder.
+/// What setup's window keeps of what setup printed, in FaceShip's folder.
 pub(crate) const LOG: &str = "setup-log.txt";
 
 /// What setup puts in its folder before it unpacks anything (the log, the C toolchain and SDL 3 it
@@ -149,7 +149,7 @@ pub(crate) enum Install {
     /// where the system has a package of it), each with its own command, run with the password.
     #[cfg(target_os = "linux")]
     Packages { commands: Vec<(crate::linux::Want, Vec<String>)>, elevate: crate::linux::Elevate },
-    /// Faceship's own C toolchain (Zig), downloaded into its folder: no administrator rights.
+    /// FaceShip's own C toolchain (Zig), downloaded into its folder: no administrator rights.
     #[cfg(target_os = "linux")]
     Toolchain,
     /// SDL 3 from Debian's package, unpacked beside the programs, where the system has none.
@@ -170,10 +170,10 @@ pub(crate) enum Install {
 /// Everything, as the module says. `alone` is a start with no arguments (a double-click).
 pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     let ask = Ask { can: build::on_a_terminal(), agreed: args.flags.contains_key("yes") };
-    println!("Faceship {} setup", env!("CARGO_PKG_VERSION"));
+    println!("FaceShip {} setup", env!("CARGO_PKG_VERSION"));
     println!();
     say(
-        "This builds Faceship on this PC from your own copy of the game: nothing of the game is downloaded, and \
+        "This builds FaceShip on this PC from your own copy of the game: nothing of the game is downloaded, and \
          everything stays in one folder. Rust, the build's libraries and any optional parts you choose come from the \
          internet. The questions come first; then it works on its own, for about 15 minutes the first time (longer if \
          Rust or the build tools are installed first, and about 50 minutes more for the HD texture pack).",
@@ -182,7 +182,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         say("Nobody can answer questions here, so every question takes its default, and nothing is installed.");
     }
 
-    heading("Where Faceship goes");
+    heading("Where FaceShip goes");
     let (root, unpack, remember) = place(args, &ask)?;
     println!("Folder: {}", root.display());
 
@@ -224,7 +224,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
             .collect();
         println!("Built as they come: {}.", parts.join("; "));
     }
-    let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Faceship on the desktop and in the Start menu?", true);
+    let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put FaceShip on the desktop and in the Start menu?", true);
 
     // Room for all of it, before any of it starts.
     let mut need = build::needed_gb(&root, &wanted);
@@ -254,7 +254,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     check_rust()?;
 
     if unpack {
-        heading("Faceship's source");
+        heading("FaceShip's source");
         unpack_source(&root)?;
         if remember {
             remember_folder(&root);
@@ -277,15 +277,15 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     heading("Done");
     let launcher = launcher_path(&root);
     let later = if cfg!(windows) && shortcuts {
-        "the Faceship shortcut on the desktop or in the Start menu, or "
+        "the FaceShip shortcut on the desktop or in the Start menu, or "
     } else if cfg!(target_os = "linux") && !args.flags.contains_key("no-desktop") {
-        "Faceship Launcher in the desktop's app menu, or "
+        "FaceShip Launcher in the desktop's app menu, or "
     } else {
         ""
     };
     println!("To play later, start {later}{}", launcher.display());
     say(
-        "To update Faceship, run a newer setup program and choose this folder: it keeps your game's files, your choices \
+        "To update FaceShip, run a newer setup program and choose this folder: it keeps your game's files, your choices \
          and the HD pack. To add or leave out an optional part, run this one again and change them.",
     );
     if let Some(missing) = missing_to_play(&root) {
@@ -303,7 +303,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 /// the game in one).
 pub(crate) fn launcher_path(root: &Path) -> PathBuf {
     let release = root.join("target").join("release");
-    let app = release.join("Faceship.app");
+    let app = release.join("FaceShip.app");
     if cfg!(target_os = "macos") && app.is_dir() {
         return app;
     }
@@ -321,10 +321,10 @@ pub fn pause() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Where Faceship goes
+// Where FaceShip goes
 // ---------------------------------------------------------------------------------------------
 
-/// The folder Faceship goes in, whether this program's source is to be unpacked there, and
+/// The folder FaceShip goes in, whether this program's source is to be unpacked there, and
 /// whether the folder was chosen here (and so is remembered for the next setup).
 fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     if SOURCE.is_none() {
@@ -339,7 +339,7 @@ fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
         Some(dir) => (absolute(Path::new(dir)), false),
         None => {
             let suggested = suggested_folder();
-            let typed = ask.line(&format!("Faceship goes in {}.\nPress Enter for that, or type (or drag in) another folder:", suggested.display()));
+            let typed = ask.line(&format!("FaceShip goes in {}.\nPress Enter for that, or type (or drag in) another folder:", suggested.display()));
             match typed {
                 Some(typed) if !typed.is_empty() => (absolute(Path::new(&unquote(&typed))), true),
                 _ => (suggested, ask.can),
@@ -348,18 +348,18 @@ fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     };
     let (root, unpack) = resolve_folder(&chosen)?;
     if !unpack {
-        println!("That is a git checkout of Faceship: its own source is built, and nothing is unpacked into it.");
+        println!("That is a git checkout of FaceShip: its own source is built, and nothing is unpacked into it.");
         return Ok((root, false, false));
     }
     Ok((root, true, remember))
 }
 
-/// What Faceship was called until version 1.0.0: its folder and its shortcuts had this name.
+/// What FaceShip was called until version 1.0.0: its folder and its shortcuts had this name.
 const OLD_NAME: &str = "Starship";
 
-/// Where Faceship goes unless the player says otherwise: beside this program when it is in a
-/// Faceship folder already, else where the last setup put it, else where one is in the home folder
-/// under its old name, else Faceship in the home folder.
+/// Where FaceShip goes unless the player says otherwise: beside this program when it is in a
+/// FaceShip folder already, else where the last setup put it, else where one is in the home folder
+/// under its old name, else FaceShip in the home folder.
 pub(crate) fn suggested_folder() -> PathBuf {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     suggested_in(here, remembered_folder(), &home())
@@ -371,12 +371,12 @@ fn suggested_in(here: Option<PathBuf>, remembered: Option<PathBuf>, home: &Path)
     here.filter(|dir| is_install(dir))
         .or_else(|| remembered.filter(|dir| is_install(dir)))
         .or_else(|| Some(home.join(OLD_NAME)).filter(|dir| is_install(dir)))
-        .unwrap_or_else(|| home.join("Faceship"))
+        .unwrap_or_else(|| home.join("FaceShip"))
 }
 
-/// The folder Faceship really goes in for a chosen one, and whether the source is unpacked there
-/// (not into a git checkout of Faceship, which is built as it is). A folder with other things in
-/// it gets Faceship in a folder of its own (the one already there, if it is there under its old
+/// The folder FaceShip really goes in for a chosen one, and whether the source is unpacked there
+/// (not into a git checkout of FaceShip, which is built as it is). A folder with other things in
+/// it gets FaceShip in a folder of its own (the one already there, if it is there under its old
 /// name).
 pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
     let mut root = chosen.to_path_buf();
@@ -395,18 +395,18 @@ pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
     };
     if full(&root) {
         let old = root.join(OLD_NAME);
-        root = if is_install(&old) { old } else { root.join("Faceship") };
+        root = if is_install(&old) { old } else { root.join("FaceShip") };
         if full(&root) {
             return Err(format!("{} has other things in it: choose another folder", root.display()));
         }
     }
     if root.is_file() {
-        return Err(format!("{} is a file, not a folder: choose a folder for Faceship", root.display()));
+        return Err(format!("{} is a file, not a folder: choose a folder for FaceShip", root.display()));
     }
     Ok((root, true))
 }
 
-/// A folder Faceship was put in before, by setup (even an unpacking that was stopped) or as a
+/// A folder FaceShip was put in before, by setup (even an unpacking that was stopped) or as a
 /// checkout.
 pub(crate) fn is_install(dir: &Path) -> bool {
     is_checkout(dir) || dir.join(MANIFEST).is_file()
@@ -417,7 +417,7 @@ fn home() -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The file where setup keeps the folder it put Faceship in, beside the settings.
+/// The file where setup keeps the folder it put FaceShip in, beside the settings.
 fn remembered_file() -> Option<PathBuf> {
     let dir = if cfg!(windows) {
         PathBuf::from(std::env::var_os("APPDATA")?)
@@ -538,7 +538,7 @@ fn region_of_id(id: &str, path: &Path) -> Result<Region, String> {
     Ok(Region::from_game_id(id).expect("require_game accepts the versions known"))
 }
 
-/// Where the game's files of each version are kept in Faceship's folder: the first version in
+/// Where the game's files of each version are kept in FaceShip's folder: the first version in
 /// `extracted`, as it always was, each of the others in `extracted-<ID>`, so that a player who
 /// changes version loses no files and extracts nothing twice.
 fn folder_name(region: Region, first: bool) -> String {
@@ -722,7 +722,7 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
     };
     let label = |(region, dir, copy): &(Region, Option<PathBuf>, Option<Found>)| -> String {
         match (dir, copy) {
-            (Some(dir), _) => format!("{}: in Faceship's folder already ({})", version_name(*region), dir.display()),
+            (Some(dir), _) => format!("{}: in FaceShip's folder already ({})", version_name(*region), dir.display()),
             (None, Some(copy)) => match &copy.game {
                 Game::Image(path) => format!("{}: {}", version_name(*region), path.display()),
                 Game::Folder(path) => format!("{}: {}", version_name(*region), path.display()),
@@ -802,7 +802,7 @@ fn key_opens(image: &Path, key: &[u8; 16]) -> bool {
 }
 
 /// What to do about an encrypted image with no key.
-const NO_KEY: &str = "this disc image is encrypted and needs the Wii's common key, which Faceship does not include. Put the key file \
+const NO_KEY: &str = "this disc image is encrypted and needs the Wii's common key, which FaceShip does not include. Put the key file \
     beside the image (with \"key\" in its name) and run setup again, or give it as --common-key <file>. Or make an RVZ \
     image of the game with Dolphin (right-click it, Convert File): an RVZ image needs no key";
 
@@ -864,7 +864,7 @@ fn key_for(image: &Path, args: &Args, ask: &Ask) -> AnyResult<Option<[u8; 16]>> 
         return Ok(Some(load_key_file(&path)?));
     }
     say(
-        "This disc image keeps the game encrypted, so reading it needs the Wii's common key, which Faceship does not \
+        "This disc image keeps the game encrypted, so reading it needs the Wii's common key, which FaceShip does not \
          include. (An RVZ or WIA image made with Dolphin needs no key.)",
     );
     loop {
@@ -891,7 +891,7 @@ fn say_version_change(root: &Path, region: Region, dest: &Path) {
         return;
     }
     let mut words = format!(
-        "This copy of Faceship was built for {}. It is changed to {} now: the game is built again for it, which takes some minutes the first time for each version. \
+        "This copy of FaceShip was built for {}. It is changed to {} now: the game is built again for it, which takes some minutes the first time for each version. \
          Your saves stay, since each version has its own.",
         built.name(),
         region.name()
@@ -1144,7 +1144,7 @@ impl Install {
                 let failed = crate::linux::run_packages(commands, *elevate);
                 if !failed.is_empty() {
                     say(&format!(
-                        "{} could not be installed from the system's packages (a refused password, no network, or no such package here). The build goes on: what Faceship can download itself it does, and what is still missing is said at the end.",
+                        "{} could not be installed from the system's packages (a refused password, no network, or no such package here). The build goes on: what FaceShip can download itself it does, and what is still missing is said at the end.",
                         failed.join(" and ")
                     ));
                 }
@@ -1237,10 +1237,10 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
             println!("Rust: found.");
             return Ok(None);
         };
-        println!("Rust {} is here, and Faceship needs {oldest} or newer.", build::rust_version_text(version));
+        println!("Rust {} is here, and FaceShip needs {oldest} or newer.", build::rust_version_text(version));
         let Some(rustup) = rust_program("rustup") else {
             say(&format!(
-                "This Rust is your system's own (from its packages), which Faceship does not touch. rustup's own Rust {oldest} or newer is installed next to it, in your home folder (about 1 GB), and builds use that one."
+                "This Rust is your system's own (from its packages), which FaceShip does not touch. rustup's own Rust {oldest} or newer is installed next to it, in your home folder (about 1 GB), and builds use that one."
             ));
             if !ask.install("Install Rust through rustup now?") {
                 return Err(format!("Rust {oldest} or newer is needed: install it from https://rustup.rs, then run setup again").into());
@@ -1254,7 +1254,7 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
         return Ok(Some(Install::RustUpdate { rustup }));
     }
     say(
-        "Rust, the language Faceship is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
+        "Rust, the language FaceShip is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
          it puts Rust in your user folder (about 1 GB) and adds it to your PATH.",
     );
     if !ask.install("Install Rust now?") {
@@ -1321,7 +1321,7 @@ fn check_rust() -> AnyResult<()> {
     if let Some(version) = installed_rust()
         && version < OLDEST_RUST
     {
-        return Err(format!("Rust {} is here, and Faceship needs {} or newer: run `rustup update stable`, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
+        return Err(format!("Rust {} is here, and FaceShip needs {} or newer: run `rustup update stable`, then run setup again", build::rust_version_text(version), oldest_rust_text()).into());
     }
     Ok(())
 }
@@ -1397,7 +1397,7 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Linux: what building and playing need, decided from what is found (`linux.rs`) and said
-/// before anything is installed. The C toolchain and SDL 3 are downloaded into Faceship's own
+/// before anything is installed. The C toolchain and SDL 3 are downloaded into FaceShip's own
 /// folder (no password); the system's packages are offered only for what cannot be had otherwise.
 #[cfg(target_os = "linux")]
 fn plan_linux(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
@@ -1411,7 +1411,7 @@ fn plan_linux(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
     }
     needs.notes = plan.notes.clone();
     if plan.toolchain && !facts.supported_processor {
-        return Err("there is no C compiler that works here, and Faceship has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\"), then run setup again".into());
+        return Err("there is no C compiler that works here, and FaceShip has no toolchain of its own for this processor: install one with your system's packages (README.md, \"Building on Linux\"), then run setup again".into());
     }
     if plan.toolchain || plan.sdl {
         let what: Vec<String> = [(plan.toolchain, format!("the C toolchain (about {} MB)", crate::toolchain::download_mb())), (plan.sdl, "SDL 3 (under 1 MB)".to_string())]
@@ -1421,7 +1421,7 @@ fn plan_linux(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
         let agreed = ask.install(&format!("Download {} now? No password is asked.", what.join(" and ")));
         if !agreed {
             if plan.toolchain {
-                return Err("a C compiler is needed to build: run setup again and agree to download Faceship's own, or install one with your system's packages (README.md, \"Building on Linux\")".into());
+                return Err("a C compiler is needed to build: run setup again and agree to download FaceShip's own, or install one with your system's packages (README.md, \"Building on Linux\")".into());
             }
             say("The build goes on without SDL 3, and the game does not start until it is installed.");
             plan.sdl = false;
@@ -1489,7 +1489,7 @@ fn install_apple_tools() -> AnyResult<()> {
 }
 
 /// macOS: Apple's command line tools, and MoltenVK and SDL 3 where Homebrew has none (their
-/// makers' releases, into Faceship's folder: Homebrew is not needed). The Vulkan loader is not:
+/// makers' releases, into FaceShip's folder: Homebrew is not needed). The Vulkan loader is not:
 /// the game loads MoltenVK itself.
 #[cfg(target_os = "macos")]
 fn plan_mac(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
@@ -1506,7 +1506,7 @@ fn plan_mac(ask: &Ask, needs: &mut Needs) -> AnyResult<()> {
     let sdl = crate::bundle::homebrew_library("sdl3", "libSDL3.dylib").is_none();
     if moltenvk || sdl {
         let what: Vec<&str> = [(moltenvk, "MoltenVK (about 60 MB, from Khronos)"), (sdl, "SDL 3 (about 29 MB, from SDL)")].iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
-        say(&format!("{} come from their makers' own releases into Faceship's folder: Homebrew is not needed.", what.join(" and ")));
+        say(&format!("{} come from their makers' own releases into FaceShip's folder: Homebrew is not needed.", what.join(" and ")));
         if !ask.install("Download them now?") {
             if moltenvk {
                 return Err("MoltenVK is needed to play: run setup again and agree to download it, or run `brew install molten-vk`".into());
@@ -1552,7 +1552,7 @@ fn inside(rel: &Path) -> bool {
 }
 
 /// Whether a folder on the way from `root` to `path` is a link (a symlink or a junction), which a
-/// removal would follow out of Faceship's folder.
+/// removal would follow out of FaceShip's folder.
 fn through_link(root: &Path, path: &Path) -> bool {
     path.ancestors().skip(1).take_while(|dir| *dir != root).any(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()))
         || std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
@@ -1657,17 +1657,17 @@ const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
     foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
     $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
     if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old } \
-    $path = Join-Path $dir 'Faceship.lnk'; \
+    $path = Join-Path $dir 'FaceShip.lnk'; \
     if ((Test-Path -LiteralPath $path) -and ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER)) { Write-Output \"kept $path\"; continue } \
     $link = $shell.CreateShortcut($path); \
     $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
-    $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'Faceship Launcher'; $link.Save(); \
+    $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'FaceShip Launcher'; $link.Save(); \
     Write-Output \"made $path\" }";
 /// The part of the script a test swaps for folders of its own, so that no desktop is touched.
 #[cfg(all(windows, test))]
 const SHORTCUT_FOLDERS: &str = "@([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))";
 
-/// Faceship's launcher on the desktop and in the Start menu, as shortcuts made by Windows' own
+/// FaceShip's launcher on the desktop and in the Start menu, as shortcuts made by Windows' own
 /// scripting (the paths go in as variables, so that no name needs quoting).
 #[cfg(windows)]
 fn add_shortcuts(root: &Path) {
@@ -1675,7 +1675,7 @@ fn add_shortcuts(root: &Path) {
     if !launcher.is_file() {
         return;
     }
-    // A shortcut named Faceship that starts another copy (one put there by hand, say) is left as
+    // A shortcut named FaceShip that starts another copy (one put there by hand, say) is left as
     // it is. One with the old name that starts this copy gives way to the new one.
     let output = command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT])
@@ -1690,7 +1690,7 @@ fn add_shortcuts(root: &Path) {
                 if let Some(path) = line.strip_prefix("made ") {
                     println!("Shortcut: {path}");
                 } else if let Some(path) = line.strip_prefix("kept ") {
-                    println!("note: {path} starts another copy of Faceship, so it was left as it is");
+                    println!("note: {path} starts another copy of FaceShip, so it was left as it is");
                 }
             }
         }
@@ -1821,7 +1821,7 @@ mod tests {
     #[test]
     fn a_folder_setup_stopped_in_after_its_downloads_is_used_again_where_it_is() {
         let parent = std::env::temp_dir().join(format!("sb4-setup-rerun-{}", std::process::id()));
-        let dir = parent.join("Faceship [SD 1] (copy)");
+        let dir = parent.join("FaceShip [SD 1] (copy)");
         for left in ["toolchain", "sdl", ".cargo"] {
             std::fs::create_dir_all(dir.join(left)).unwrap();
         }
@@ -1829,7 +1829,7 @@ mod tests {
         assert_eq!(resolve_folder(&dir).unwrap(), (dir.clone(), true), "the downloads are not other things");
         // A folder with something of the player's in it still gets a folder of its own.
         std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
-        assert_eq!(resolve_folder(&dir).unwrap().0, dir.join("Faceship"));
+        assert_eq!(resolve_folder(&dir).unwrap().0, dir.join("FaceShip"));
         std::fs::remove_dir_all(&parent).unwrap();
     }
 
@@ -1847,14 +1847,14 @@ mod tests {
     fn a_copy_made_under_the_old_name_is_the_folder_offered_for_the_update() {
         let (home, install) = old_install("offered");
         // Where it is remembered, and where it is not (the home folder's Starship), and with
-        // another remembered folder that is no copy of Faceship at all.
+        // another remembered folder that is no copy of FaceShip at all.
         assert_eq!(suggested_in(None, Some(install.clone()), &home), install);
         assert_eq!(suggested_in(None, None, &home), install);
         assert_eq!(suggested_in(None, Some(home.join("gone")), &home), install);
         // Run from inside it: that one.
         assert_eq!(suggested_in(Some(install.clone()), None, &home), install);
-        // Nothing of either name: a new Faceship folder.
-        assert_eq!(suggested_in(None, None, &home.join("elsewhere")), home.join("elsewhere").join("Faceship"));
+        // Nothing of either name: a new FaceShip folder.
+        assert_eq!(suggested_in(None, None, &home.join("elsewhere")), home.join("elsewhere").join("FaceShip"));
         // A folder the player points at that holds the old copy among other things gives the old copy.
         std::fs::write(home.join("notes.txt"), b"mine").unwrap();
         assert_eq!(resolve_folder(&home).unwrap(), (install.clone(), true));
@@ -1880,9 +1880,9 @@ mod tests {
             let status = command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("T_LINK", path).env("T_TARGET", target).status().unwrap();
             assert!(status.success());
         };
-        // The Start menu has the old shortcut to this copy; the desktop has one called Faceship to another.
+        // The Start menu has the old shortcut to this copy; the desktop has one called FaceShip to another.
         shortcut(&start.join("Starship.lnk"), &launcher);
-        shortcut(&desktop.join("Faceship.lnk"), &other);
+        shortcut(&desktop.join("FaceShip.lnk"), &other);
         let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP)");
         let out = command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -1896,8 +1896,8 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
         assert!(!start.join("Starship.lnk").exists(), "the old shortcut to this copy is gone");
-        assert!(start.join("Faceship.lnk").exists() && said.contains("made"), "{said}");
-        assert!(said.contains("kept") && desktop.join("Faceship.lnk").exists(), "the one to another copy stays: {said}");
+        assert!(start.join("FaceShip.lnk").exists() && said.contains("made"), "{said}");
+        assert!(said.contains("kept") && desktop.join("FaceShip.lnk").exists(), "the one to another copy stays: {said}");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -2047,8 +2047,8 @@ mod tests {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn wine_notice(wine: &str) -> String {
     format!(
-        "This is Faceship's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: Faceship has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
-         Download Faceship-Setup-v{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
+        "This is FaceShip's Windows setup program, and it is running under Wine or Proton ({wine}). It cannot build for this system: FaceShip has a Linux setup program of its own, which builds the Linux game, and needs no Wine.\n\n\
+         Download FaceShip-Setup-v{}-linux-x86_64 from the Releases page of https://github.com/tangerineturtle1/Faceship, allow it to run as a program (chmod +x, or the file manager's Properties), and start it. On a Steam Deck, do this in Desktop Mode.",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -2080,5 +2080,5 @@ pub(crate) fn tell_wine(notice: &str) {
     eprintln!("{notice}");
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
     // SAFETY: two null-terminated strings, and no owner window.
-    unsafe { MessageBoxW(std::ptr::null_mut(), wide(notice).as_ptr(), wide("Faceship setup").as_ptr(), MB_OK | MB_ICONINFORMATION) };
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(notice).as_ptr(), wide("FaceShip setup").as_ptr(), MB_OK | MB_ICONINFORMATION) };
 }

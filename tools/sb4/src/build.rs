@@ -130,7 +130,7 @@ pub(crate) fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> 
 /// of a version is older than its release, which has the point releases' fixes.
 pub(crate) type RustVersion = (u32, u32, u32, bool);
 
-/// The oldest Rust that Faceship asks for: 1.99.1. Its dependencies need 1.95 and its code the
+/// The oldest Rust that FaceShip asks for: 1.99.1. Its dependencies need 1.95 and its code the
 /// 2024 edition's `let` chains, but Rust's point releases 1.96.1 (a miscompiled MIR
 /// optimization), 1.97.1 (a miscompiled LLVM optimization) and 1.99.1 (a `bool` returned
 /// through FFI, as SDL does, not zero-extended on x86-64) fix compiler bugs that can silently
@@ -175,14 +175,14 @@ fn ensure_rust(root: &Path) -> AnyResult<()> {
     let cargo = find_on_path("cargo", std::env::var_os("PATH").as_deref()).or_else(|| find_on_path("cargo", home?.join("bin").as_os_str().into()));
     let rustup = cargo.and_then(|cargo| find_on_path("rustup", cargo.parent()?.as_os_str().into()));
     let Some(rustup) = rustup else {
-        return Err(format!("Rust {} is here, and Faceship needs {oldest} or newer (older ones have compiler bugs that were fixed since). This Rust did not come with rustup: install Rust from https://rustup.rs, then run `sb4 build` again", rust_version_text(found)).into());
+        return Err(format!("Rust {} is here, and FaceShip needs {oldest} or newer (older ones have compiler bugs that were fixed since). This Rust did not come with rustup: install Rust from https://rustup.rs, then run `sb4 build` again", rust_version_text(found)).into());
     };
-    println!("Rust {} is here, and Faceship needs {oldest} or newer: updating it (rustup update stable).", rust_version_text(found));
+    println!("Rust {} is here, and FaceShip needs {oldest} or newer: updating it (rustup update stable).", rust_version_text(found));
     let updated = command(rustup).args(["update", "stable"]).status().is_ok_and(|status| status.success());
     match version(root) {
         Some(now) if now >= OLDEST_RUST => Ok(()),
         _ if updated => Err(format!("Rust is still older than {oldest} after the update: its default is probably not the stable one. Run `rustup default stable`, then run `sb4 build` again").into()),
-        _ => Err(format!("`rustup update stable` did not succeed: run it in a terminal (Faceship needs Rust {oldest} or newer), then run `sb4 build` again").into()),
+        _ => Err(format!("`rustup update stable` did not succeed: run it in a terminal (FaceShip needs Rust {oldest} or newer), then run `sb4 build` again").into()),
     }
 }
 
@@ -356,9 +356,9 @@ pub fn explain_failure(output: &str) -> Option<&'static str> {
     } else if has(&["Access is denied", "os error 5)", "os error 32", "being used by another process"]) {
         Some("A program of this checkout is still running, so its file cannot be replaced: close the launcher and the game, then run `sb4 build` again")
     } else if has(&["LNK1104", "path too long", "os error 206", "filename or extension is too long"]) {
-        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\Faceship")
+        Some("Windows could not open a file: either a program of this checkout is still running (close the launcher and the game), or the checkout's folder is too deep (paths pass 260 characters): move it to a short one such as C:\\FaceShip")
     } else if has(&["linker `cc` not found", "faceship-cc` not found"]) && cfg!(target_os = "linux") {
-        Some("There is no C compiler that works here. Run Faceship's setup again (or `sb4 build`): it downloads a C toolchain of its own into the toolchain folder, which needs no password, and builds with it")
+        Some("There is no C compiler that works here. Run FaceShip's setup again (or `sb4 build`): it downloads a C toolchain of its own into the toolchain folder, which needs no password, and builds with it")
     } else if has(&["linker `cc` not found", "xcrun: error", "invalid active developer path"]) && cfg!(target_os = "macos") {
         Some("Apple's command line tools are missing or not finished installing: run `xcode-select --install` in Terminal, wait for it to finish, then run setup again")
     } else if has(&["Read-only file system", "os error 30"]) {
@@ -580,7 +580,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     let longest = longest_path(root);
     if longest > 255 {
         return Err(format!(
-            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\Faceship and run `sb4 build` there"
+            "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\FaceShip and run `sb4 build` there"
         )
         .into());
     }
@@ -602,7 +602,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
         )
         .into());
     }
-    // Linux: a C compiler that links, the system's or Faceship's own, which is fetched here when
+    // Linux: a C compiler that links, the system's or FaceShip's own, which is fetched here when
     // there is none (never a build that cannot succeed).
     #[cfg(target_os = "linux")]
     {
@@ -765,7 +765,7 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        println!("\n==> The app (target/release/Faceship.app)");
+        println!("\n==> The app (target/release/FaceShip.app)");
         crate::bundle::make(root, game).map_err(|e| format!("the app could not be made: {e}"))?;
     }
     println!("\nThe game is the one for {} now ({}).", region.name(), seconds(started.elapsed()));
@@ -837,7 +837,7 @@ pub const SDL_BESIDE_GAME: bool = cfg!(any(windows, target_os = "macos"));
 /// The file name SDL 3 has beside the game on this system.
 pub const SDL_FILE: &str = if cfg!(target_os = "macos") { "libSDL3.dylib" } else { "SDL3.dll" };
 
-/// Whether the build ends by making the app (`target/release/Faceship.app`): on macOS it does.
+/// Whether the build ends by making the app (`target/release/FaceShip.app`): on macOS it does.
 pub const APP_BUNDLE: bool = cfg!(target_os = "macos");
 
 /// The environment variable the launcher sets when it runs from the app, so that a build that
@@ -940,7 +940,7 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
         lines.push(format!("  {:<18} {state}", "SDL 3"));
     }
     #[cfg(target_os = "macos")]
-    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/Faceship.app" } else { "no: run `sb4 app`" }));
+    lines.push(format!("  {:<18} {}", "app", if crate::bundle::app_path(root).is_dir() { "yes: target/release/FaceShip.app" } else { "no: run `sb4 app`" }));
     lines
 }
 
@@ -1097,7 +1097,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     // target/release as they were.
     #[cfg(target_os = "macos")]
     {
-        heading("The app (target/release/Faceship.app)");
+        heading("The app (target/release/FaceShip.app)");
         let t = Instant::now();
         if let Err(e) = crate::bundle::make(root, game) {
             // An update run from the app itself is told to fail here: it would restart from the
@@ -1241,20 +1241,20 @@ fn desktop(root: &Path, no_desktop: bool) {
     let entries = [
         desktop::Entry {
             id: "sb4-launcher",
-            name: "Faceship Launcher",
+            name: "FaceShip Launcher",
             comment: "Settings, game files and Play",
             program: &launcher,
             icon: &launcher_icon,
             listed: true,
         },
-        desktop::Entry { id: "sb4-game", name: "Faceship", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
+        desktop::Entry { id: "sb4-game", name: "FaceShip", comment: "The game, started from the launcher", program: &game, icon: &game_icon, listed: false },
     ];
     match desktop::install(&entries) {
         Ok(files) => {
             for file in files {
                 println!("wrote {}", file.display());
             }
-            println!("The launcher is in your desktop's app menu as Faceship Launcher.");
+            println!("The launcher is in your desktop's app menu as FaceShip Launcher.");
         }
         Err(e) => println!("note: {e}; start the launcher from target/release/sb4-launcher"),
     }
@@ -1576,7 +1576,7 @@ mod tests {
     #[test]
     fn a_checkout_in_a_deep_folder_gets_cargo_files_in_a_short_one() {
         let deep = PathBuf::from(format!("C:\\{}", "a-folder\\".repeat(14)));
-        let short = PathBuf::from("C:\\Faceship");
+        let short = PathBuf::from("C:\\FaceShip");
         assert_eq!(long_checkout(&deep), cfg!(windows));
         assert!(!long_checkout(&short));
         if cfg!(windows) && std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
@@ -1728,7 +1728,7 @@ mod tests {
         assert!(said.contains("no: run `sb4 app`"), "{said}");
         let app = crate::bundle::app_path(&root);
         std::fs::create_dir_all(&app).unwrap();
-        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/Faceship.app"));
+        assert!(summary(&root, &wanted, false, &[], false).join("\n").contains("yes: target/release/FaceShip.app"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

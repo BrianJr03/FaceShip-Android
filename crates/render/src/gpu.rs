@@ -790,7 +790,7 @@ fn moltenvk_places() -> Vec<std::path::PathBuf> {
     places
 }
 
-/// The app's `Frameworks` folder (`Faceship.app/Contents/Frameworks`, beside the program's own
+/// The app's `Frameworks` folder (`FaceShip.app/Contents/Frameworks`, beside the program's own
 /// `MacOS` folder), where the bundle keeps its Vulkan loader, MoltenVK and SDL.
 #[cfg(target_os = "macos")]
 fn frameworks_dir() -> Option<std::path::PathBuf> {
@@ -956,7 +956,7 @@ fn load_vulkan() -> Result<Loader> {
             }
         }
         Err(format!(
-            "neither the Vulkan loader (libvulkan.1.dylib: {loader_error}) nor MoltenVK (libMoltenVK.dylib) was found: run Faceship's setup again, which downloads MoltenVK, or `brew install molten-vk`"
+            "neither the Vulkan loader (libvulkan.1.dylib: {loader_error}) nor MoltenVK (libMoltenVK.dylib) was found: run FaceShip's setup again, which downloads MoltenVK, or `brew install molten-vk`"
         ))
     }
     #[cfg(not(target_os = "macos"))]

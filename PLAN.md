@@ -1,4 +1,4 @@
-# Faceship: a Static Recompilation of Super Mario Galaxy 2 — Plan
+# FaceShip: a Static Recompilation of Super Mario Galaxy 2 — Plan
 
 Target: the user's own copy of the game, of any of its four versions (North America's `SB4E01`,
 Europe's `SB4P01`, Japan's `SB4J01`, Asia's `SB4W01`: see "The game's versions"), as a disc image
@@ -789,8 +789,8 @@ its light are what cost.
 - **Frame generation**: it starts over (no frame made between a picture and one from long
   before) after a gap of more than 250 ms and when the menu closes, makes no frames while the
   menu is open, and presents without waiting for the screen with FSR's as with DLSS's. While it
-  makes none (it failed) the frames between the game's are Faceship's again, and its again once
-  it does; a minimised window, which has no swapchain, changes neither (it had turned Faceship's
+  makes none (it failed) the frames between the game's are FaceShip's again, and its again once
+  it does; a minimised window, which has no swapchain, changes neither (it had turned FaceShip's
   back on for good, so both ran after it was restored). Along the route with path tracing (70 s,
   the window behind others): DLSS's made no picture at all before (2632 shown, all the game's,
   29 game frames a second) and 1583 now (5087 shown for 3504, 49.5 a second); FSR's 3054 (6780 for
@@ -2066,7 +2066,7 @@ With no upscaler the default picture is drawn as before.
   - It needs an upscaler of its maker's kit or one it takes, as it uses what the upscaler is
     given (depth, motion vectors, jitter, camera): FSR's with the FSR or XeSS upscaler, DLSS's
     with DLSS. Without one, or with another, the row is greyed with a note and the game is shown
-    without it. Faceship's own frame interpolation is off while it is at work (one or the other).
+    without it. FaceShip's own frame interpolation is off while it is at work (one or the other).
   - It is handed what the upscaler's kit read (`Upscale::record`'s `then`): the copies, or the
     render target's own depth and motion vectors where the kit reads them in place
     (`Upscale::copied`: the picture drawn from the top left, not with DLSS), with the size drawn.
@@ -3235,14 +3235,14 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   rustup, its installer checked against rust-lang.org's `.sha256`; on Windows the C++ build tools
   through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
   Homebrew's), unpacks the source into a folder
-  (`~/Faceship` by default; `.setup-files` lists what it wrote, so that a newer one removes what
+  (`~/FaceShip` by default; `.setup-files` lists what it wrote, so that a newer one removes what
   is gone), puts the game's files in `extracted/` (a second version's in `extracted-<ID>/`), builds as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
   checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
   Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
-  started by hand with the tag (which sets `RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=Faceship"`
+  started by hand with the tag (which sets `RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=FaceShip"`
   before `cargo build --release --locked -p sb4 --features gui`; no script of the repository builds the Windows and Linux ones, so the
   same two flags, with the home folder's `.cargo` and the checkout's path of that PC, are to be set by hand when they are built: a setup
   program built without them holds the build PC's folders in its panic messages and its debug information). Never the game's program, the HD pack, the kits, the icons or
@@ -4160,7 +4160,7 @@ HD pack builder through Metal. Left out: path tracing (MoltenVK has no ray traci
 upscaler kits and frame generation, Reflex and VR.
 
 **The macOS release work** (merged from `macos-release`): `sb4 build` ends by making
-`target/release/Faceship.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
+`target/release/FaceShip.app` (`tools/sb4/src/bundle.rs`, also `sb4 app`), with the Vulkan
 loader, MoltenVK and SDL copied in, signed ad hoc; HDR through EDR (extended linear sRGB, the
 headroom from AppKit); a Low latency mode in Reflex's place (two drawables, each frame started
 as the one before is shown); fullscreen that switches the display to the chosen mode, given back
@@ -4553,7 +4553,7 @@ render thread's time a frame.
   speed counts the pictures the screen is given, the generated ones too: the rate, the average,
   the lows, the frame time and the graph (a generated picture is half the time between two drawn
   ones, so the frame time reads 8.3 ms for 60 drawn, not 16.7). *Drawn* is the renderer's own
-  pictures, those between game frames from Faceship's interpolation counted (each is shown).
+  pictures, those between game frames from FaceShip's interpolation counted (each is shown).
   Which pictures were generated comes from what the swapchain says it has shown since the last:
   FSR's swapchain gives a running count of the pictures it has handed on, generated ones with the
   game's (`FsrChain::shown`; the count the log at the end gives), read after each present; where

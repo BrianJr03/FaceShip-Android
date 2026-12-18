@@ -1576,9 +1576,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("GitHub took too long to answer. Try again in a moment.", "GitHub a mis trop de temps à répondre. Réessayez dans un instant.", "GitHub ha tardado demasiado en responder. Inténtalo de nuevo en un momento."),
     (
-        "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer Faceship setup program.",
-        "Cette copie du lanceur n'est pas dans une copie de travail git du projet : elle ne peut pas se mettre à jour. Pour la mettre à jour, lancez un programme d'installation de Faceship plus récent.",
-        "Esta copia del lanzador no está dentro de una copia de trabajo de git del proyecto, así que no puede actualizarse. Para actualizarla, ejecuta un programa de instalación de Faceship más reciente.",
+        "This copy of the launcher is not inside a git checkout of the project, so it cannot update itself. To update it, run a newer FaceShip setup program.",
+        "Cette copie du lanceur n'est pas dans une copie de travail git du projet : elle ne peut pas se mettre à jour. Pour la mettre à jour, lancez un programme d'installation de FaceShip plus récent.",
+        "Esta copia del lanzador no está dentro de una copia de trabajo de git del proyecto, así que no puede actualizarse. Para actualizarla, ejecuta un programa de instalación de FaceShip más reciente.",
     ),
     (
         "This copy of the project has no GitHub address, so it cannot update itself.",
@@ -1984,15 +1984,15 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Se está creando el juego para otra versión: crea el paquete de texturas HD cuando termine.",
     ),
     (
-        "This copy of Faceship was made without the project's files, so it can only",
-        "Cette copie de Faceship a été faite sans les fichiers du projet, elle ne peut donc",
-        "Esta copia de Faceship se hizo sin los archivos del proyecto, así que solo puede",
+        "This copy of FaceShip was made without the project's files, so it can only",
+        "Cette copie de FaceShip a été faite sans les fichiers du projet, elle ne peut donc",
+        "Esta copia de FaceShip se hizo sin los archivos del proyecto, así que solo puede",
     ),
     ("play the version it was built for.", "jouer que la version pour laquelle elle a été construite.", "jugar la versión para la que se creó."),
     (
-        "To play another, make a new copy with the Faceship setup program.",
-        "Pour en jouer une autre, faites une nouvelle copie avec le programme d'installation de Faceship.",
-        "Para jugar otra, haz una copia nueva con el programa de instalación de Faceship.",
+        "To play another, make a new copy with the FaceShip setup program.",
+        "Pour en jouer une autre, faites une nouvelle copie avec le programme d'installation de FaceShip.",
+        "Para jugar otra, haz una copia nueva con el programa de instalación de FaceShip.",
     ),
     (
         "The game's program is not where the build puts it, so changing it would",

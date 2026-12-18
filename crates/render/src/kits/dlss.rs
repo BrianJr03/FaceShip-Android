@@ -76,7 +76,7 @@ fn feature_name(feature: u32) -> &'static str {
 const OPTICAL_FLOW: &CStr = c"VK_NV_optical_flow";
 
 /// Without an application id from NVIDIA, Streamline asks for the engine and a project id: the
-/// engine is "custom" (Faceship's own renderer), and this the project's id.
+/// engine is "custom" (FaceShip's own renderer), and this the project's id.
 const PROJECT_ID: &CStr = c"0b6f1c52-8e3d-4a7b-9f21-5c8e4d2a7f63";
 const ENGINE_VERSION: &CStr = c"sb4-render";
 

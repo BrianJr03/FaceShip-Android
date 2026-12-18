@@ -1,4 +1,4 @@
-# Faceship
+# FaceShip
 
 A static recompilation, in Rust, of a Wii game, Super Mario Galaxy 2, from your own copy of its
 disc: the North American, European, Japanese or Asian version (see
@@ -130,9 +130,9 @@ archive is not read (unpack it first, then give setup the disc image or folder t
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `Faceship-Setup-v<version>-windows-x64.exe`
-- Linux, x86-64 (experimental): `Faceship-Setup-v<version>-linux-x86_64`
-- macOS, Apple Silicon (experimental): `Faceship-Setup-v<version>-macos-arm64`
+- Windows 10 and 11: `FaceShip-Setup-v<version>-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v<version>-linux-x86_64`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v<version>-macos-arm64`
 
 (The files of 1.0.0 are named `FaceShip-Setup-v1.0.0-...`, with a capital S: the commands
 below take either with `*Setup*`.)
@@ -154,7 +154,7 @@ or Documents folder, and start it:
 A small window opens, with everything on one page: your game (found by itself and named, with a
 list to choose from where several versions are found; or chosen with a button or dropped on the
 window), the Wii's common key if your image is encrypted, where
-Faceship goes (a `Faceship` folder in your home folder, unless you choose another), the optional
+FaceShip goes (a `FaceShip` folder in your home folder, unless you choose another), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
 showing how far it has got:
@@ -163,16 +163,16 @@ showing how far it has got:
    against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
    (through winget, about 5 GB); on Linux, a C toolchain of its own (Zig, from ziglang.org,
    about 54 MB) and SDL 3 (Debian's build of it) where the system has none, downloaded into
-   Faceship's folder with no password; on macOS, Apple's command line tools (it starts their
+   FaceShip's folder with no password; on macOS, Apple's command line tools (it starts their
    installer and waits for it), and MoltenVK and SDL 3 from their makers' releases. What it
    will install is said in the window before Install is pressed, with the sizes.
-2. It unpacks Faceship's source, which it carries, into its folder.
+2. It unpacks FaceShip's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there (or `extracted-<game ID>/` where another
    version is in `extracted/` already).
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
 5. It adds the shortcuts. Then Play starts the launcher.
 
-What it printed is kept in `setup-log.txt` in Faceship's folder.
+What it printed is kept in `setup-log.txt` in FaceShip's folder.
 
 What each system needs first:
 
@@ -199,7 +199,7 @@ files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`Faceship-Setup-v<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -327,9 +327,9 @@ cargo build --release -p sb4                      # the tools
 target/release/sb4 build                          # everything, from extracted/
 ```
 
-`sb4 build` on a Mac ends by making `target/release/Faceship.app`: one app with the launcher and
+`sb4 build` on a Mac ends by making `target/release/FaceShip.app`: one app with the launcher and
 the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and the Vulkan loader, where Homebrew has it) are
-copied into it. Start it by double-clicking it, or with `open target/release/Faceship.app`.
+copied into it. Start it by double-clicking it, or with `open target/release/FaceShip.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
 game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
 right-click, Open. It asks for the macOS the copied libraries were built for (Homebrew's, on the
@@ -421,7 +421,7 @@ the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS 
 frame generation are Windows programs; the FSR upscaler is the game's own) and SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
-is in the desktop's app menu as Faceship Launcher, and the game's window has its name and icon.
+is in the desktop's app menu as FaceShip Launcher, and the game's window has its name and icon.
 `--no-desktop` leaves them out. The build also says where the game's SDL 3 is, or that none was
 found. The programs are `target/release/sb4-launcher` and `game/target/release/sb4-game`.
 
@@ -446,7 +446,7 @@ What is different from Windows:
 ## Playing
 
 Start `target/release/sb4-launcher.exe` (on Linux and macOS `target/release/sb4-launcher`, which
-`sb4 build` on Linux also puts in the desktop's app menu as Faceship Launcher), pick your game
+`sb4 build` on Linux also puts in the desktop's app menu as FaceShip Launcher), pick your game
 folder or disc image if it does not find it on its own, set your controls, and press Play. The
 launcher stays open while you play. The game can also be started on its own: from `game/`, run
 `target/release/sb4-game` (`.exe` on Windows). [PLAN.md](PLAN.md) lists its options.
@@ -539,7 +539,7 @@ macOS setup program is built by GitHub Actions and has not been run. Known gaps:
 
 ## License
 
-Faceship's own code is free software under the GNU General Public License, version 3 or (at your
+FaceShip's own code is free software under the GNU General Public License, version 3 or (at your
 option) any later version; see [LICENSE](LICENSE). It covers this project's code only. The game,
 its code and its assets belong to their owners and are not part of this repository or its
 releases.
