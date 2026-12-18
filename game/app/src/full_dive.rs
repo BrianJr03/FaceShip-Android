@@ -1,17 +1,22 @@
 //! VR's full dive (`sb4_settings::VrView::FullDive`): the game's camera at Mario's eyes.
 //!
 //! Each time the game sets its camera's view (`MR::setCameraViewMtx`), the view is put at Mario's
-//! eyes: his place and a head's height along his up (his gravity's), looking the way the game's
-//! own camera looks, laid flat on the ground he stands on. The renderer turns it further by the
-//! player's head (VR's immersive drawing). His head is hidden meanwhile. While an event camera or
-//! a demo runs (cutscenes, the start of a level), the game's own camera is left as it is and his
-//! head is shown again.
+//! eyes: his place and a head's height along his up (his gravity's), looking the way the player's
+//! body faces, laid flat on the ground he stands on. That way starts as the game's own camera
+//! looks, goes along with his ground as his gravity turns, and is turned by the headset's right
+//! stick (`sb4_input::vr_turning`). The renderer turns the view further by the player's head
+//! (VR's immersive drawing), and the Nunchuk's stick is turned the way the head faces before the
+//! game reads it, so Mario moves where the player looks. His head is hidden meanwhile. While an
+//! event camera or a demo runs (cutscenes, the start of a level), the game's own camera is left
+//! as it is, his head shown again, and the way the body faces starts again from the game's camera
+//! afterwards.
 //!
 //! The camera context (`CameraContext`, scene object 24) keeps the view at +0x14 and its inverse
 //! at +0x44, as 3×4 matrices by rows: `MR::getCameraViewMtx` and `MR::getCameraInvViewMtx` read
 //! them for everything else (culling, effects, sound), so both are written. Function names and
 //! addresses are the public decompilation's (Garigari, `config/SB4E01/symbols.txt`).
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sb4_runtime::Cpu;
@@ -47,7 +52,13 @@ const EYE_HEIGHT: f32 = 150.0;
 /// hang from it).
 const HEAD_JOINT: &[u8] = b"Head\0";
 
+/// How fast the right stick turns the player, pushed all the way, in radians a frame of the game
+/// (120° a second).
+const TURN_SPEED: f32 = 2.0 * std::f32::consts::PI / 3.0 / 60.0;
+
 static ON: AtomicBool = AtomicBool::new(false);
+/// The way the player's body faces, in the world (`None`: from the game's camera, next time).
+static FACING: Mutex<Option<Vec3>> = Mutex::new(None);
 /// His head is hidden now.
 static HEAD_HIDDEN: AtomicBool = AtomicBool::new(false);
 
@@ -90,6 +101,13 @@ fn view_at(eye: Vec3, forward: Vec3, up: Vec3) -> ([f32; 12], [f32; 12]) {
     (view, inverse)
 }
 
+/// `v` turned about `up` by `angle` radians (left positive), both of length 1 and at right angles.
+fn turned(v: Vec3, up: Vec3, angle: f32) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    let side = cross(up, v);
+    [v[0] * c + side[0] * s, v[1] * c + side[1] * s, v[2] * c + side[2] * s]
+}
+
 /// Shows or hides Mario's head, when it is not so already.
 fn head_shown(c: &mut Cpu, name_at: u32, shown: bool) {
     if HEAD_HIDDEN.load(Ordering::Relaxed) != shown {
@@ -126,6 +144,7 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let filmed = call(c, fn_8001d390, 0, 0) & 0xFF != 0 || call(c, fn_80020b80, 0, 0) & 0xFF != 0;
     if filmed {
         head_shown(c, name_at, true);
+        *FACING.lock().unwrap() = None;
         return;
     }
     let holder = call(c, fn_8045a970, 0, 0);
@@ -138,11 +157,16 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let feet = read3(c, at);
     call(c, fn_8004f3d0, slot, 0);
     let Some(up) = unit(read3(c, slot)) else { return };
-    // The way the game's camera looks (its -z, from the inverse view's third column), laid flat
-    // on Mario's ground.
+    // The way the body faces, laid flat on Mario's ground: first the way the game's camera looks
+    // (its -z, from the inverse view's third column), then turned by the right stick.
     let inverse = context + INVERSE_VIEW;
     let looks = [-c.mem.rf32(inverse + 8), -c.mem.rf32(inverse + 24), -c.mem.rf32(inverse + 40)];
-    let Some(forward) = unit(sub(looks, scale(up, dot(looks, up)))) else { return };
+    let mut facing = FACING.lock().unwrap();
+    let flat = |v: Vec3| unit(sub(v, scale(up, dot(v, up))));
+    let Some(forward) = facing.and_then(flat).or_else(|| flat(looks)) else { return };
+    let forward = turned(forward, up, -sb4_input::vr_turning() * TURN_SPEED);
+    *facing = Some(forward);
+    drop(facing);
     let eye = [feet[0] + up[0] * EYE_HEIGHT, feet[1] + up[1] * EYE_HEIGHT, feet[2] + up[2] * EYE_HEIGHT];
     let (view, inverse_view) = view_at(eye, forward, up);
     for (k, (v, i)) in view.iter().zip(&inverse_view).enumerate() {
@@ -155,6 +179,12 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_left_is_anticlockwise_seen_from_above() {
+        let left = turned([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        assert!((left[0] + 1.0).abs() < 1e-5 && left[2].abs() < 1e-5, "{left:?}");
+    }
 
     #[test]
     fn the_view_and_its_inverse_undo_each_other() {

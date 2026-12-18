@@ -730,8 +730,8 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     var p1 = xrf(0x21u);
     var p2 = xrf(0x22u);
     var p3 = xrf(0x23u);
-    let p4p = xrf(0x24u);
-    let p5 = xrf(0x25u);
+    var p4p = xrf(0x24u);
+    var p5 = xrf(0x25u);
     let perspective = (sp_xmisc() & 2u) == 0u;
     // VR's immersive view (see `Blocks::eye`): the world seen from the eye, through its own lens
     // (the game's depth range kept); the game's interface on a panel in front of the player.
@@ -747,6 +747,16 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
         p1 = float(e + 13u);
         p2 = float(e + 14u);
         p3 = float(e + 15u);
+        // The eye's own near plane, the game's far one: the game's near is a metre out, which cut
+        // through what is close to the eyes. (p4 = -near / (far - near), p5 = far times that.)
+        let near = float(e + 19u);
+        if (near > 0.0 && p4p != 0.0) {
+            let far = p5 / p4p;
+            if (far > near) {
+                p4p = -near / (far - near);
+                p5 = far * p4p;
+            }
+        }
     }
     var clip: vec4<f32>;
     if (perspective) {

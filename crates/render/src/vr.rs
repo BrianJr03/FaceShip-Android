@@ -5,7 +5,7 @@
 use crate::renderer::{EYE_WORDS, Renderer};
 use crate::room::Room;
 use sb4_j3d::{feed, math};
-use sb4_settings::{EyeResolution, VrSettings};
+use sb4_settings::{EyeResolution, VrSettings, VrView};
 use sb4_xr::{Screen, Session, Xr};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -28,6 +28,9 @@ const OVERSAMPLE: f32 = 1.25;
 /// The immersive view's scale: game units to the metre your head moves (Mario is about 170
 /// units tall: about life size).
 const IMMERSIVE_UNITS_PER_METRE: f32 = 100.0;
+/// Full dive's near plane, in metres: the game's own is a metre in front of its camera, which at
+/// Mario's eyes cut through his body. (Immersive keeps the game's, its camera being behind him.)
+const NEAR: f32 = 0.1;
 /// The immersive view's panel for the game's interface: its width and how far in front of
 /// where the view was put straight, in metres (its height keeps the game's 16:9).
 const PANEL_WIDTH: f32 = 2.2;
@@ -44,6 +47,9 @@ pub(crate) struct Vr {
     /// The game's world all round, from its own camera (the view chosen at the start), not the
     /// theater.
     pub immersive: bool,
+    /// Full dive: from Mario's eyes, the right stick turning and the Nunchuk's stick moving him
+    /// the way the head faces.
+    pub dive: bool,
     settings_file: Option<PathBuf>,
     modified: Option<SystemTime>,
     checked: Instant,
@@ -115,7 +121,9 @@ impl Vr {
         settings_file: Option<PathBuf>,
     ) -> Result<Vr, String> {
         let (instance, physical_device, device, queue_family) = renderer.vulkan_handles();
-        let session = xr.session(sb4_xr::Vulkan { instance, physical_device, device, queue_family })?;
+        let mut session = xr.session(sb4_xr::Vulkan { instance, physical_device, device, queue_family })?;
+        let dive = settings.view == VrView::FullDive;
+        session.set_turning(dive);
         let eye_size = eye_size(&xr, &settings);
         let immersive = settings.view.all_round();
         if immersive {
@@ -144,6 +152,7 @@ impl Vr {
             settings,
             eye_size,
             immersive,
+            dive,
             settings_file,
             modified,
             checked: Instant::now(),
@@ -202,7 +211,7 @@ impl Vr {
 /// The immersive view's words for an eye (see `sb4_gx::frame::Blocks::eye`): from the game's
 /// view to where the eye is (your head's place and turn since the view was put straight, in the
 /// game's units), and the eye's own lens.
-pub(crate) fn immersive_eye(view: &sb4_xr::View) -> [f32; EYE_WORDS] {
+pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool) -> [f32; EYE_WORDS] {
     let (q, p) = (view.pose.orientation, view.pose.position);
     let k = IMMERSIVE_UNITS_PER_METRE;
     let eye = math::from_pose([q.x, q.y, q.z, q.w], [p.x * k, p.y * k, p.z * k]);
@@ -218,7 +227,28 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View) -> [f32; EYE_WORDS] {
     words[16] = PANEL_WIDTH / 2.0 * k;
     words[17] = PANEL_WIDTH / 2.0 * 9.0 / 16.0 * k;
     words[18] = PANEL_DISTANCE * k;
+    words[19] = if dive { NEAR * k } else { 0.0 };
     words
+}
+
+/// The head's turn about the vertical from straight ahead, in radians (left positive), from the
+/// two eyes' facing: how far the Nunchuk's stick is turned in full dive, so Mario moves the way
+/// the head faces.
+pub(crate) fn head_turn(views: &[sb4_xr::View; 2]) -> f32 {
+    let mut ahead = [0.0f32; 2];
+    for view in views {
+        let q = view.pose.orientation;
+        // (The view's -z in the seat's space, across and along the floor.)
+        ahead[0] += -2.0 * (q.x * q.z + q.y * q.w);
+        ahead[1] += -(1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+    }
+    (-ahead[0]).atan2(-ahead[1])
+}
+
+/// The Nunchuk's stick (x right, y forward) turned by `turn` radians (left positive).
+pub(crate) fn turned_stick(stick: [f32; 2], turn: f32) -> [f32; 2] {
+    let (s, c) = turn.sin_cos();
+    [stick[0] * c - stick[1] * s, stick[0] * s + stick[1] * c]
 }
 
 /// The screen the settings describe.
@@ -264,6 +294,10 @@ mod tests {
         }
     }
 
+    fn immersive_eye_test(v: &sb4_xr::View) -> [f32; EYE_WORDS] {
+        immersive_eye(v, false)
+    }
+
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
         let row = |r: usize| words[r * 4] * p[0] + words[r * 4 + 1] * p[1] + words[r * 4 + 2] * p[2] + words[r * 4 + 3];
         [row(0), row(1), row(2)]
@@ -272,17 +306,17 @@ mod tests {
     #[test]
     fn the_immersive_eye_sees_the_games_view_from_where_the_head_is() {
         // Looking straight ahead from where the view was put straight: the game's view as it is.
-        let still = immersive_eye(&view(0.0, [0.0, 0.0, 0.0]));
+        let still = immersive_eye_test(&view(0.0, [0.0, 0.0, 0.0]));
         let ahead = through(&still, [10.0, 20.0, -300.0]);
         assert!(ahead.iter().zip([10.0, 20.0, -300.0]).all(|(a, b)| (a - b).abs() < 1e-3), "{ahead:?}");
         // The lens is the headset's, off centre as its is.
         assert!(still[12] > 0.0 && still[13] != 0.0 && still[14] > 0.0 && still[15] != 0.0);
         // Turned 90° left: what was to the left is now ahead.
-        let left = immersive_eye(&view(std::f32::consts::FRAC_PI_2, [0.0, 0.0, 0.0]));
+        let left = immersive_eye_test(&view(std::f32::consts::FRAC_PI_2, [0.0, 0.0, 0.0]));
         let seen = through(&left, [-300.0, 0.0, 0.0]);
         assert!((seen[2] + 300.0).abs() < 1e-2 && seen[0].abs() < 1e-2, "{seen:?}");
         // A step of 10 cm to the right: what was ahead is 10 units to the left of the eye.
-        let stepped = immersive_eye(&view(0.0, [0.1, 0.0, 0.0]));
+        let stepped = immersive_eye_test(&view(0.0, [0.1, 0.0, 0.0]));
         let moved = through(&stepped, [0.0, 0.0, -300.0]);
         assert!((moved[0] + 10.0).abs() < 1e-3, "{moved:?}");
     }

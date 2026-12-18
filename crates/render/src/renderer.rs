@@ -35,7 +35,8 @@ pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
 const PICTURE_LINES: u32 = 456;
-/// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`).
+/// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`): its matrix, its
+/// lens, the interface's panel and its near plane.
 pub const EYE_WORDS: usize = 20;
 /// `Blocks::eye`'s bit for a draw of the game's interface, put on the panel.
 const EYE_PANEL: u32 = 1 << 31;
