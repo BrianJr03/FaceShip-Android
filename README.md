@@ -40,7 +40,10 @@ same.
 - **Controls.** Keyboard and mouse, XInput gamepads, and PlayStation and Switch pads through SDL 3
   (pointing by turning the pad or by its touchpad, a shake for the spin, vibration). Every action
   can be rebound, with button prompts for the pad in use. A second player can join on a second
-  pad, the mouse or a VR headset's controllers (Co-Star Mode).
+  pad, the mouse or a VR headset's controllers (Co-Star Mode). A real Wii Remote paired with the
+  computer can be played as on the console, with its Nunchuk, its pointer by a sensor bar, its
+  own shakes and tilts and its vibration (off until switched on; written to the remote's known
+  protocol and tested against a simulated remote, not yet with a real one in hand).
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
   stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
@@ -478,6 +481,26 @@ launcher stays open while you play. The game can also be started on its own: fro
 In the game, F2 opens the settings menu (on macOS also Cmd+,): graphics, sound, controls and the
 game's own options, and Quit Game. Settings are kept in one file the launcher and the game share
 (on Windows in `%APPDATA%\sb4-recomp`).
+
+**A real Wii Remote.** Under Controls, switch on *Play with a real Wii Remote*, pair the remote
+with the computer's Bluetooth and press a button on it. On Windows, as other programs that read
+Wii Remotes describe it (not tried here): in Control Panel's Devices and Printers choose Add a
+device, hold 1 and 2 on the remote so its lights blink, pick it (it is listed as Nintendo
+RVL-CNT-01, a later remote as Nintendo RVL-CNT-01-TR), and when a code is asked for go on
+without one (the remote has none that can be typed); a remote paired this way may want pairing
+again each time it has been switched off. The remote's
+buttons are the game's own, a Nunchuk plugged into it is read, and its shakes and tilts are
+yours: the spin is a shake, and the Star Ball and Fluzzard are steered by holding the remote as
+the game shows. It points by a sensor bar whose lights are on (the console's own bar with the
+console on, a bar with its own power, or two candles a hand apart); say under Controls whether
+the bar is above or below the screen. Without a bar the mouse keeps pointing. The keyboard, the
+mouse and gamepads go on working beside it, its Home button held a moment opens the settings
+menu, and a second remote can be the second player's (Second player, *Second Wii Remote*). To switch a
+remote off, hold its power button. This was written to the remote's known protocol and tested
+against a simulated remote; it has not been tried with a real one yet ([PLAN.md](PLAN.md), "A
+real Wii Remote", says what is and is not checked). If you try one, the game's log (its
+`[input]` lines) says how far it got: please send it with your report. On Linux the system's own driver also talks
+to a paired remote and the device needs to be readable by your user; on macOS it is untried.
 
 A texture pack made for the game in the Dolphin emulator's format (a folder of `tex1_...` PNG or
 DDS pictures) can be shown too: choose its folder under Graphics in the launcher. Its pictures

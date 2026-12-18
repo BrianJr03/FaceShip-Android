@@ -329,6 +329,15 @@ impl settings::Pad for PadView {
     fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool {
         self.0.is_some_and(|pad| pad.is_held(bind, threshold.max(0.05)))
     }
+
+    fn wii_remotes(&self) -> Option<settings::WiiRemotes> {
+        let said = |info: sb4_input::wiimote::Info| settings::WiiRemote { battery: info.battery.min(4), nunchuk: info.nunchuk, sees_bar: info.sees_bar };
+        match sb4_input::remote_state() {
+            sb4_input::RemoteState::Off => None,
+            sb4_input::RemoteState::Unreadable(why) => Some(settings::WiiRemotes::Unreadable(why)),
+            sb4_input::RemoteState::Read(remotes) => Some(settings::WiiRemotes::Read(remotes.map(|remote| remote.map(said)))),
+        }
+    }
 }
 
 /// What was last pressed on the gamepad, for the prompt that takes a binding.
@@ -1533,10 +1542,11 @@ mod tests {
     }
 
     /// The Controls page's row of the first binding: after the prompt style, vibration and its
-    /// strength, the second player, the pointer's source, and the pointer speed, two dead zones,
-    /// the inverted pointer and the trigger threshold, and pointing by turning, its speed, the
-    /// touchpad, the shake and the tilt.
-    const FIRST_BINDING: usize = 15;
+    /// strength, the real Wii Remote's switch, its sensor bar and its pointer speed, the second
+    /// player, the pointer's source, and the pointer speed, two dead zones, the inverted pointer
+    /// and the trigger threshold, and pointing by turning, its speed, the touchpad, the shake and
+    /// the tilt.
+    const FIRST_BINDING: usize = 18;
 
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {
@@ -2313,7 +2323,7 @@ mod tests {
                     found.extend(watched(&mut menu, aspect, &format!("{name}, prompts {prompts:?}"), &mut seen));
                 }
             }
-            for co_star in [CoStar::Mouse, CoStar::Gamepad, CoStar::Headset] {
+            for co_star in [CoStar::Mouse, CoStar::Gamepad, CoStar::WiiRemote, CoStar::Headset] {
                 reset(&mut menu);
                 menu.settings.input.co_star = co_star;
                 menu.start_on(Tab::Controls);

@@ -315,6 +315,176 @@ impl Api {
     }
 }
 
+/// Held while a part of SDL is started: the gamepads' thread and the Wii Remotes' start theirs
+/// about when the game first reads its controller, and SDL counts what is started without a
+/// lock of its own. (On Linux `sb4_sdl` holds its own, which the window and the sound share.)
+#[cfg(any(windows, target_os = "macos"))]
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// SDL's `SDL_hid_device`, only ever held by pointer.
+#[repr(C)]
+struct HidDevice {
+    _opaque: [u8; 0],
+}
+
+/// SDL's `SDL_hid_device_info`, one of a list, laid out as its header has it. Only the path,
+/// the two numbers and the next one are read.
+#[repr(C)]
+#[allow(dead_code)]
+struct HidInfo {
+    path: *mut c_char,
+    vendor_id: u16,
+    product_id: u16,
+    serial_number: *mut c_void,
+    release_number: u16,
+    manufacturer_string: *mut c_void,
+    product_string: *mut c_void,
+    usage_page: u16,
+    usage: u16,
+    interface_number: c_int,
+    interface_class: c_int,
+    interface_subclass: c_int,
+    interface_protocol: c_int,
+    bus_type: c_int,
+    next: *mut HidInfo,
+}
+
+/// A HID device SDL has open.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) struct HidOpen(*mut HidDevice);
+
+/// SDL's functions for talking to a HID device in the device's own reports, which is how a Wii
+/// Remote is read (`crate::wiimote`) everywhere but on Windows, where it is the second way
+/// (see `wiimote/own.rs`). They need none of SDL's own start-up, and are called from the one
+/// thread that loaded them.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) struct Hid {
+    enumerate: unsafe extern "C" fn(u16, u16) -> *mut HidInfo,
+    free_enumeration: unsafe extern "C" fn(*mut HidInfo),
+    open_path: unsafe extern "C" fn(*const c_char) -> *mut HidDevice,
+    write: unsafe extern "C" fn(*mut HidDevice, *const u8, usize) -> c_int,
+    read_timeout: unsafe extern "C" fn(*mut HidDevice, *mut u8, usize, c_int) -> c_int,
+    close: unsafe extern "C" fn(*mut HidDevice) -> c_int,
+    get_error: unsafe extern "C" fn() -> *const c_char,
+    /// The library the functions above are in, kept loaded while they are used.
+    #[cfg(target_os = "macos")]
+    _library: Module,
+}
+
+#[cfg_attr(test, allow(dead_code))]
+impl Hid {
+    /// Loads SDL's library (see [`open_library`]), looks up the HID functions and starts them.
+    // Each function's type is its field's.
+    #[allow(clippy::missing_transmute_annotations)]
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn load() -> Result<Hid, String> {
+        let module = open_library()?;
+        // Each is a plain function pointer of the type the field declares.
+        macro_rules! function {
+            ($name:literal) => {{
+                let found = symbol(&module, concat!($name, "\0")).ok_or_else(|| format!("{LIBRARY} has no {}", $name))?;
+                unsafe { std::mem::transmute::<*const c_void, _>(found) }
+            }};
+        }
+        let get_version: unsafe extern "C" fn() -> c_int = function!("SDL_GetVersion");
+        let version = unsafe { get_version() };
+        if version < OLDEST {
+            return Err(format!("{LIBRARY} is version {version}, older than 3.2"));
+        }
+        let start: unsafe extern "C" fn() -> c_int = function!("SDL_hid_init");
+        let hid = Hid {
+            enumerate: function!("SDL_hid_enumerate"),
+            free_enumeration: function!("SDL_hid_free_enumeration"),
+            open_path: function!("SDL_hid_open_path"),
+            write: function!("SDL_hid_write"),
+            read_timeout: function!("SDL_hid_read_timeout"),
+            close: function!("SDL_hid_close"),
+            get_error: function!("SDL_GetError"),
+            #[cfg(target_os = "macos")]
+            _library: module,
+        };
+        let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        if unsafe { start() } != 0 {
+            return Err(format!("SDL's HID devices would not start: {}", hid.error()));
+        }
+        Ok(hid)
+    }
+
+    /// Looks up the HID functions in the system's SDL 3 (see `sb4_sdl`) and starts them.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub(crate) fn load() -> Result<Hid, String> {
+        // Each is a plain function pointer of the type its field declares.
+        macro_rules! function {
+            ($name:literal) => {
+                unsafe { sb4_sdl::function(concat!($name, "\0").as_bytes())? }
+            };
+        }
+        sb4_sdl::version()?;
+        let hid = Hid {
+            enumerate: function!("SDL_hid_enumerate"),
+            free_enumeration: function!("SDL_hid_free_enumeration"),
+            open_path: function!("SDL_hid_open_path"),
+            write: function!("SDL_hid_write"),
+            read_timeout: function!("SDL_hid_read_timeout"),
+            close: function!("SDL_hid_close"),
+            get_error: function!("SDL_GetError"),
+        };
+        // (One start at a time with the window's, the sound's and the gamepads'.)
+        sb4_sdl::start_hid()?;
+        Ok(hid)
+    }
+
+    /// Every HID device of the maker `vendor` (0 for any maker's) that SDL lists: its path, to
+    /// open it by, and its product number.
+    pub(crate) fn list(&self, vendor: u16) -> Vec<(std::ffi::CString, u16)> {
+        let first = unsafe { (self.enumerate)(vendor, 0) };
+        let mut found: Vec<(std::ffi::CString, u16)> = Vec::new();
+        let mut at = first;
+        while !at.is_null() {
+            // (SDL's own list, until it is freed below.)
+            let info = unsafe { &*at };
+            if !info.path.is_null() && (vendor == 0 || info.vendor_id == vendor) {
+                let path = unsafe { CStr::from_ptr(info.path) }.to_owned();
+                if found.iter().all(|(known, _)| *known != path) {
+                    found.push((path, info.product_id));
+                }
+            }
+            at = info.next;
+        }
+        if !first.is_null() {
+            unsafe { (self.free_enumeration)(first) };
+        }
+        found
+    }
+
+    /// What SDL says went wrong last, on this thread.
+    pub(crate) fn error(&self) -> String {
+        let text = unsafe { (self.get_error)() };
+        if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
+    }
+
+    pub(crate) fn open(&self, path: &CStr) -> Option<HidOpen> {
+        let device = unsafe { (self.open_path)(path.as_ptr()) };
+        (!device.is_null()).then_some(HidOpen(device))
+    }
+
+    /// Sends the device one report, its number first. False when it could not be sent.
+    pub(crate) fn write(&self, device: &HidOpen, report: &[u8]) -> bool {
+        unsafe { (self.write)(device.0, report.as_ptr(), report.len()) >= 0 }
+    }
+
+    /// Waits up to `wait` milliseconds for a report from the device, which comes with its number
+    /// first: its length, 0 when none came, or `None` when the device cannot be read any more.
+    pub(crate) fn read(&self, device: &HidOpen, report: &mut [u8], wait: i32) -> Option<usize> {
+        let length = unsafe { (self.read_timeout)(device.0, report.as_mut_ptr(), report.len(), wait) };
+        usize::try_from(length).ok()
+    }
+
+    pub(crate) fn close(&self, device: HidOpen) {
+        unsafe { (self.close)(device.0) };
+    }
+}
+
 /// How often the thread reads the gamepads.
 const POLL: Duration = Duration::from_millis(4);
 /// How often SDL is asked which gamepads there are.
@@ -497,6 +667,9 @@ struct Open {
     /// XInput's own: kept open so that it is not opened again at every look, and left out of
     /// what is read.
     xinputs: bool,
+    /// A Wii Remote, which some systems show as a gamepad too: left out of what is read while
+    /// remotes are read in their own reports (`crate::wiimote`), so that none counts twice.
+    remote: bool,
     /// The sensors read, if it has them.
     gyro: Option<c_int>,
     accel: Option<c_int>,
@@ -505,6 +678,13 @@ struct Open {
     /// it refused is not given again).
     rumble: Option<((u16, u16), Instant)>,
     motor: bool,
+}
+
+impl Open {
+    /// It is not read here: something else reads it.
+    fn left_out(&self) -> bool {
+        self.xinputs || self.remote && crate::wiimote::reading()
+    }
 }
 
 /// SDL itself, on its thread.
@@ -543,17 +723,22 @@ impl Reader {
         let hints = [
             (c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"),
             (c"SDL_NO_SIGNAL_HANDLERS", c"1"),
+            // A Wii Remote is read in its own reports (`crate::wiimote`), never as SDL's gamepad.
+            (c"SDL_JOYSTICK_HIDAPI_WII", c"0"),
             #[cfg(windows)]
             (c"SDL_JOYSTICK_THREAD", c"1"),
         ];
         #[cfg(not(any(windows, target_os = "macos")))]
-        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1")];
+        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"), (c"SDL_JOYSTICK_HIDAPI_WII", c"0")];
         for (name, value) in hints {
             unsafe { (api.set_hint)(name.as_ptr(), value.as_ptr()) };
         }
         #[cfg(any(windows, target_os = "macos"))]
-        if !unsafe { (api.init)(INIT_GAMEPAD) } {
-            return Err(format!("SDL would not start: {}", api.error()));
+        {
+            let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+            if !unsafe { (api.init)(INIT_GAMEPAD) } {
+                return Err(format!("SDL would not start: {}", api.error()));
+            }
         }
         // (One start at a time with the window's and the sound's: see `sb4_sdl::init`.)
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -598,6 +783,10 @@ impl Reader {
             // pad. Only on Windows: elsewhere there is no XInput, and SDL reads every pad.
             let guid = unsafe { (api.get_gamepad_guid_for_id)(id) };
             let xinputs = cfg!(windows) && (guid.data[GUID_XINPUT.0] == GUID_XINPUT.1 || matches!(sdl_kind, kind::XBOX360 | kind::XBOXONE));
+            // (The maker's and the product's numbers are in the GUID. The Wii U's Pro Controller
+            // has one of the remote's product numbers, and is a gamepad.)
+            let (vendor, product) = (u16::from_le_bytes([guid.data[4], guid.data[5]]), u16::from_le_bytes([guid.data[8], guid.data[9]]));
+            let remote = vendor == crate::wiimote::protocol::VENDOR && crate::wiimote::protocol::PRODUCTS.contains(&product) && !name.contains("Pro Controller");
             let kind = match sdl_kind {
                 kind::PS3..=kind::PS5 => PadKind::PlayStation,
                 kind::SWITCH_PRO..=kind::SWITCH_JOYCON_PAIR => PadKind::Switch,
@@ -611,7 +800,7 @@ impl Reader {
             let touchpad = !xinputs && unsafe { (api.get_num_gamepad_touchpads)(pad) } > 0;
             let taken = |name: &str| self.open.iter().any(|open| !open.xinputs && open.name == name);
             let name = crate::unique_name(&name, taken);
-            self.open.push(Open { id, pad, kind, name, xinputs, gyro, accel, touchpad, rumble: None, motor: true });
+            self.open.push(Open { id, pad, kind, name, xinputs, remote, gyro, accel, touchpad, rumble: None, motor: true });
         }
     }
 
@@ -628,8 +817,8 @@ impl Reader {
             // While the game reads nothing (a menu open, the window behind another), nothing
             // gathers: a swing or a shake meanwhile is not the first thing it reads afterwards.
             let reading = shared.taken.elapsed() < STALE;
-            shared.pads.retain(|gathered| self.open.iter().any(|open| open.id == gathered.id && !open.xinputs));
-            for open in self.open.iter().filter(|open| !open.xinputs) {
+            shared.pads.retain(|gathered| self.open.iter().any(|open| open.id == gathered.id && !open.left_out()));
+            for open in self.open.iter().filter(|open| !open.left_out()) {
                 let index = match shared.pads.iter().position(|gathered| gathered.id == open.id) {
                     Some(index) => index,
                     None => {
@@ -658,7 +847,7 @@ impl Reader {
             let read = |level: f32| if reading { level } else { 0.0 };
             (read(shared.level), shared.second.clone().map(|(name, level)| (name, read(level))))
         };
-        for open in self.open.iter_mut().filter(|open| !open.xinputs && open.motor) {
+        for open in self.open.iter_mut().filter(|open| !open.left_out() && open.motor) {
             let level = match &second {
                 Some((name, level)) if *name == open.name => *level,
                 _ => level,
@@ -815,5 +1004,46 @@ mod tests {
         let mut reader = Reader::start(api).unwrap();
         reader.look();
         println!("{} gamepad(s)", reader.open.len());
+    }
+
+    /// Loads SDL's HID functions and lists every HID device, which shows that SDL's list is laid
+    /// out as it is read here (each device has a path); then opens the first that lets itself
+    /// be opened, waits a moment for a report from it and closes it. Nothing is sent to any
+    /// device. Run by hand, as the tests above are; what it finds is printed.
+    ///
+    /// SDL lists game controllers only, which is all the game ever asks it for. Here, on
+    /// Windows, it is told to list every HID device, so that there is something to list on a
+    /// computer with no controller.
+    #[test]
+    #[ignore = "needs SDL 3's library (SDL3.dll beside the test program on Windows)"]
+    fn sdl_lists_the_hid_devices_and_opens_one() {
+        let hid = Hid::load().unwrap();
+        println!("{} game controller(s) among the HID devices", hid.list(0).len());
+        #[cfg(windows)]
+        {
+            let module = open_library().unwrap();
+            let found = symbol(&module, "SDL_SetHint\0").unwrap();
+            let set_hint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool = unsafe { std::mem::transmute(found) };
+            assert!(unsafe { set_hint(c"SDL_HIDAPI_ENUMERATE_ONLY_CONTROLLERS".as_ptr(), c"0".as_ptr()) });
+        }
+        let all = hid.list(0);
+        println!("{} HID device(s)", all.len());
+        for (path, product) in &all {
+            let path = path.to_string_lossy();
+            println!("  product {product:04x}, a path of {} characters starting {:?}", path.len(), path.chars().take(12).collect::<String>());
+        }
+        assert!(all.iter().all(|(path, _)| !path.as_bytes().is_empty()));
+        let remotes = hid.list(crate::wiimote::protocol::VENDOR);
+        println!("{} of Nintendo's", remotes.len());
+        assert!(remotes.len() <= all.len());
+        let opened = all.iter().find_map(|(path, product)| hid.open(path).map(|device| (device, *product)));
+        match opened {
+            Some((device, product)) => {
+                let mut report = [0u8; 64];
+                println!("opened product {product:04x}: read {:?}", hid.read(&device, &mut report, 20));
+                hid.close(device);
+            }
+            None => println!("none of them lets itself be opened"),
+        }
     }
 }

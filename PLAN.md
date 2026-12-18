@@ -70,7 +70,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
                                  ├─ crates/gx       GX command stream → per-frame draw lists
                                  ├─ crates/render   draw lists → Vulkan (ash) in a Win32 window
                                  ├─ crates/audio    the DSP's audio program, high level → WASAPI
-                                 ├─ crates/input    Wii Remote + Nunchuk from gamepad/keyboard/mouse
+                                 ├─ crates/input    Wii Remote + Nunchuk from gamepad/keyboard/mouse, or a real one
                                  └─ patches/        per-function overrides (ultrawide, frame pacing)
 ```
 
@@ -85,7 +85,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 | `crates/render` | Vulkan renderer (`ash`) and the game window (plain Win32): uber shaders for transform, lighting, texture coordinate generation and TEV, the embedded framebuffer at a multiple of native resolution, display copies to the window |
 | `tools/shaders` | Compiles `crates/render/shaders/*.wgsl` to the SPIR-V the renderer embeds (`cargo run -p sb4-shaders`); its test fails while a compiled shader is stale |
 | `crates/audio` | The game's DSP audio program run at a high level (voice decoding, resampling, volume ramps, main and reverb mixes) and sound output through WASAPI |
-| `crates/input` | Wii Remote buttons, pointer (mouse or right stick), motion shake, Nunchuk stick |
+| `crates/input` | Wii Remote buttons, pointer (mouse or right stick), motion shake, Nunchuk stick; a real Wii Remote read in its own reports (`wiimote/`) |
 | `crates/settings` | The settings schema shared by the launcher and the runtime |
 | `crates/look` | The launcher's look and its settings screen, drawn with egui from the game's own files: shared by the launcher and the game's settings menu |
 | `tools/sb4` | Command-line tool: `info`, `extract`, `disasm`, `analyze`, `recompile` |
@@ -3203,7 +3203,9 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   (`auto`, `mouse`, `right_stick`), the shake binding, dead zones, the trigger threshold, and
   which buttons prompts show (`prompts`: `auto`, `xbox`, `playstation`, `switch`, `keyboard`, `vr`,
   `wii`),
-  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`, `headset`; see *Co-Star Mode*),
+  what plays the second player (`co_star`: `off`, `mouse`, `gamepad`, `wii_remote`, `headset`; see
+  *Co-Star Mode*), a real Wii Remote (`wii_remote`, off by default, with `wii_remote_sensitivity`
+  and `sensor_bar`: `below` or `above`; see *A real Wii Remote*),
   whether and how hard the gamepad shakes (`rumble`, `rumble_strength`), and an inverted stick
   pointer (`invert_pointer`).
 - **Versions**: `version` is 2. A version 1 file is brought up to date as it is read
@@ -4978,6 +4980,142 @@ and for a second player a remote alone on channel 1 (see *Co-Star Mode*).
   console the Wii Remote library resets that clock (`VIResetRFIdle`, 805c5c80); here it sees no
   remote, so the sound went down five minutes into play and stayed down.
 
+### A real Wii Remote
+
+A Wii Remote paired with the computer is read in its own reports and played as on the console
+(`[input] wii_remote = true`, Controls' "Play with a real Wii Remote"; off by default). Written
+on 18 Dec 2026 with no remote to hand: see *What is checked* below.
+
+- **How it is read** (`crates/input/src/wiimote/`): the remote is a Bluetooth HID device
+  (Nintendo, 057E:0306, or 0330 for the later ones). `protocol.rs` is its reports as bytes and
+  values, from WiiBrew's pages, checked against Dolphin's `WiimoteReport.h` and `DataReport.cpp`
+  and Linux's `hid-wiimote`. `session.rs` is the conversation with one remote, with no device
+  or clock in it: ask its state (0x15), show the player's light (0x11), read its accelerometer's
+  own numbers (0x17 at 0x0016), start whatever is plugged in (0x55 to 0xA400F0, 0x00 to
+  0xA400FB), ask what it is (0xA400FA) and for a Nunchuk its numbers (0xA40020), switch the
+  camera on (0x13, 0x1A) and set it up (0xB00030, the middle sensitivity at 0xB00000 and
+  0xB0001A, two dots in five bytes at 0xB00033, 0xB00030 again), then ask for report 0x37 at
+  every turn (0x12): buttons, accelerometer, four dots, six bytes of the extension. 50 ms lie
+  between two steps, an unanswered question is asked three times, an extension that will not
+  start is started again after 2 s (three times), a remote that falls silent for 0.3 s is told
+  the report again (it stops by itself when something is plugged in or
+  pulled out, which it also says), its battery is asked after every minute, and one that says
+  nothing for 3 s is gone. `link.rs` is the thread: it sends what the sessions ask and hands
+  them what comes. Nothing new is linked or downloaded for it.
+- **Windows** (`own.rs`): the remotes are found, read and sent to with the system's own calls.
+  Opening, reading and sending are as Dolphin does them today (`WiimoteReal/IOWin.cpp`): a
+  remote is opened once for reading and sending (shared, overlapped), and each report is sent
+  with one `WriteFile` of exactly its own length, waited for up to a second. Finding them is
+  this port's own: they are named, with their paths, by the system's list of input devices
+  (`GetRawInputDeviceList`, which opens nothing; Dolphin goes through the HID devices that
+  are present and knows remotes by their Bluetooth names). That list has not been seen to
+  name a real remote, so SDL's list is asked once a minute while it names none, and is the
+  one used from then on if it names one. This is the first way because SDL's
+  HID functions fill every report up to the device's longest (22 bytes). Dolphin 5.0's notes
+  say that a remote answers the filled-up report with an error (of Windows 7, which sent all
+  of it on) and that from Windows 8 on a report can be sent at its own length; the table in
+  jloehr's Wiimote-HIDAPI (2015) has the filled-up report failing with Windows' own Bluetooth
+  on Windows 8.1 and 10 too, and working with Toshiba's. Nothing newer was found either way.
+  The first version of this work sent through SDL only, which by that table would have found
+  a remote and never read it. SDL's way is now the second: where
+  a remote does not answer one way, the next try is the other, and the way that got it read
+  is kept, also for when the remote has been switched off and is back. Dolphin notes that
+  Windows 11 goes on listing a remote that has gone until something is sent to it, which fails
+  with error 995, and that a Mayflash DolphinBar answers 31 for a place with no remote: these
+  (and 1167, "not connected", added here) are taken for "not there" and tried again every 2 s
+  the same way, with one try of the other way after every five, in case a system says so of a
+  remote that was only sent to the wrong way. Only one reader thread runs at a time: one
+  started while another is still letting go of its remotes waits for it.
+- **Elsewhere** SDL 3's HID functions (`sdl.rs`, `Hid`) list, read and send, at each report's
+  own length. SDL's own Wii driver is kept off (`SDL_JOYSTICK_HIDAPI_WII` = 0), and a
+  remote that a system shows as a gamepad too is left out of the gamepads while remotes are
+  read. A Balance Board and a Wii U Pro Controller, which answer as remotes do, are left alone.
+- **The log** (`[input]` lines) says how far each try gets, for reports from people who have a
+  remote: how many remotes the system lists, a device that would not open and the system's
+  number for why, a report that could not be sent, a remote that did not answer and which way
+  it was asked, "real Wii Remote 1 with a Nunchuk is read" with the way that worked, and its
+  going. A device that never answers is told of four times and then tried in silence.
+- **What the game is given**: the same records as from a keyboard (`kpad.rs`), with the
+  remote's own acceleration in them, at the library's 200 a second (the remote reports about
+  100; the records between two reports lie between them). The library's axes are the remote's
+  own turned about: (x, y, z) = (-left, -up, towards the plug), which is what the game's own
+  reader of the vector undoes (`tilt.rs`: flat reads (0, 0, 1) there, on end (0, -1, 0), and a
+  tilt to the right is +x, the game's own numbers), and what the console's library does
+  (`read_kpad_acc`, as a reviewer read it in a decompiled copy; the Nunchuk's the same). An
+  axis says at most 3.4 g, the Nunchuk's 2.1, as there. The library's optional turning of the
+  Nunchuk's acceleration by a fixed angle is not applied. So a shake is a shake, and the Star Ball
+  and Fluzzard read the remote's own tilt: the stick's stand-in for it (`hle_core_pad_
+  acceleration`) steps aside while the records are a real remote's. A key or gamepad button
+  bound to the shake still shakes, added on top.
+- **The pointer** (`Pointer::aim`): the two lights furthest apart are the bar's ends; which is
+  the left one is told by the accelerometer's roll, so the remote points true held on its side
+  or upside down. One light stands for two for a tenth of a second. The middle of the two,
+  mirrored across, is the pointer: a turn of 6.7 degrees takes it from the picture's middle to
+  its upper or lower edge at speed 1 (`wii_remote_sensitivity`, 0.5 to 2), and as far across
+  the screen sideways for pictures from square to 2.4 times as wide as high (so about 12
+  degrees to a side edge at 16:9; a wider picture is pointed across as one of 2.4, so that the
+  camera does not lose the bar before the edge). These numbers are worked out from the
+  camera's sight, not felt with a remote; the console's own library counts about 12.9 degrees
+  to the picture's edge both ways, so there the pointer crosses the picture's height more
+  slowly than its width, where here a turn moves it as far on the screen either way. The
+  speed setting covers the difference. The bar's place (`sensor_bar`, below or above) is
+  one half picture up or down. A small move is followed by a part, a large one whole, against
+  a hand's tremble. Off the bar's sight the pointer is off the screen, as on the console.
+- **Beside the other devices** (`Host::with_real`): keys and gamepads go on counting. The
+  remote has the pointer (with the pointer setting on Automatic) from when it sees the bar
+  until the mouse or the right stick moves the pointer while it sees none. Its own movement
+  is used while it is in the hand: moved, pointed somewhere else or used within 5 s, or after
+  whatever else was touched last. A remote left lying while a gamepad is played is not: the game gets a remote
+  at rest and the stick tilts as before, and its motor stays off. When one takes over from the
+  other, the step between the made-up acceleration and the real one fades over 100 samples
+  (`CARRY_SAMPLES`), so a remote picked up or put down is never a swing (the game compares
+  samples 20 apart for 1 g), while a real shake passes whole. The game's own pictures are the
+  prompts while the remote is what is played on. Its + Control Pad, A and B work the port's
+  menus, and its Home button, held a moment as both sticks are on a gamepad, opens them. If it
+  goes away while it is being played on (used within those 5 s), the game is paused.
+- **Second player**: `co_star = "wii_remote"` ("Second Wii Remote"): the second remote found
+  is that player's, with its pointer, A, B and its own shake, and shows the second light.
+- **Battery**: the game's own battery question (`WPADGetInfoAsync`) is answered with the
+  remote's: a level of 0 to 4 counted from its battery byte (the steps are this port's guess,
+  not the console library's), and low when the remote's own low flag is set or the level is 0.
+  The Controls page shows the level.
+- **What is checked**: 33 tests with no device: every report sent and read byte for byte
+  (Dolphin's own first write to an extension among them), a simulated remote that answers as
+  the documents say (alone, with a Nunchuk plugged in at the start or later, with something
+  that is not a Nunchuk, deaf, falling silent), the pointer's geometry (both bar places, a
+  rolled remote, one light, a glint between the lights), the records (interpolation, the
+  hand-over without a swing, a real shake coming through) and the input host (pointer
+  hand-over, a remote left lying, menus, second player), what the thread decides (which way
+  next, how long to wait) and the Windows calls that send and read, tried on a file in place
+  of a remote (a report arrives at exactly its own length). Five Sonnet reviewers then read it
+  against WiiBrew, Dolphin, SDL's headers and a decompiled copy of the console's library
+  (`KPAD.c`), each finding checked by a second: the report bytes and the axes held, and what
+  they found was put right (the horizon's sign, the library's limits on an axis, an extension
+  that does not answer at once, the pointer and the pause with a second player's mouse or an
+  unused remote, the gamepad list when a remote cannot be opened, one start of SDL at a time).
+  On this computer the Windows calls were run on its real devices, with nothing sent to any:
+  nine listed with their paths, each opened as a remote is, eight that said nothing waited
+  for twice and let go of with a read under way, and one that was talking read; SDL's list,
+  open, read and close likewise (15 listed). The game was run with the setting on and no
+  remote.
+- **What is not**: nothing was tried with a real remote. Open in particular, on Windows:
+  whether the system's list of input devices names a paired remote (SDL's list is the
+  backstop), and sending to one, which no test here could do (no report is sent to a device
+  that is not a remote; the call is Dolphin's own, tried here on a file, and the log says
+  what Windows answers). The
+  pointer's feel and its speed's default; pointing with the remote rolled past 45 degrees
+  (which of the two lights is the left one is then told by the roll, with the bar turning in
+  the camera's picture the way libogc and Dolphin have it); the hand's tremble against the
+  0.1 g that counts as moved; third-party remotes, whose accelerometer numbers and Nunchuk
+  answers differ; the checksum of the calibration block, which is not asked for (the numbers
+  are taken when they are an accelerometer's). On Linux the kernel's `hid-wiimote` driver
+  owns a paired remote and sets its report mode itself: the watchdog here says the mode again
+  when its own report stops, and the device (`hidraw`) must be readable by the player, which
+  it is not by default. On macOS it is untried. Not done: the remote's speaker (the game's
+  remote sounds play through the computer as before), the Classic Controller, MotionPlus,
+  pairing from the game, and switching the remote off when the game ends (hold its power
+  button).
+
 ### The default layouts, and why
 
 Every action has a main binding and an alternate, on each device (`crates/settings/src/
@@ -5569,6 +5707,7 @@ left shows that, an action with nothing bound a question mark.
 
 ### Still open in phase 6
 
+- **A real Wii Remote** is written and not yet tried with one in hand (see *A real Wii Remote*).
 - **Tilt by a real motion sensor**: a PlayStation or Switch pad's lean tilts the remote (see
   *Tilt* above), not yet tried with a pad in hand, nor the turn of a headset's right hand
   with a headset on. The lessons' text and pictures show the stick (see *Button prompts*),

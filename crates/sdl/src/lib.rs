@@ -113,6 +113,19 @@ mod unix {
         Ok(())
     }
 
+    /// Starts SDL's HID devices (`SDL_hid_init`, which needs none of SDL's other parts), one
+    /// start at a time with [`init`]'s: a Wii Remote is read through them.
+    pub fn start_hid() -> Result<(), String> {
+        // SAFETY: as SDL's header declares it.
+        let start = unsafe { function::<unsafe extern "C" fn() -> c_int>(b"SDL_hid_init\0") }?;
+        let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: one start at a time, under the lock.
+        if unsafe { start() } != 0 {
+            return Err(format!("SDL's HID devices would not start: {}", error()));
+        }
+        Ok(())
+    }
+
     /// Ends SDL's parts `flags` started by [`init`].
     pub fn quit(flags: u32) {
         // SAFETY: as SDL's header declares it.

@@ -16,6 +16,7 @@ mod sdl;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use sdl::Sdl as SdlPads;
 pub mod tilt;
+pub mod wiimote;
 #[cfg(all(windows, not(test)))]
 mod xinput;
 
@@ -38,6 +39,9 @@ pub mod button {
     pub const TWO: u32 = 1 << 3;
     pub const PLUS: u32 = 1 << 4;
     pub const MINUS: u32 = 1 << 5;
+    /// A real remote's Home button. The game is never told of it (it has no Home Menu here):
+    /// it opens the PC port's own menu.
+    pub const HOME: u32 = 1 << 6;
     /// The D-pad, as seen holding the remote pointed at the screen.
     pub const UP: u32 = 1 << 7;
     pub const DOWN: u32 = 1 << 8;
@@ -63,6 +67,10 @@ pub struct Remote {
     /// How far a gamepad that feels which way is up is leant (rolled right, tipped forwards, in
     /// radians: [`motion::lean`]), while the settings let it tilt the remote.
     pub lean: Option<[f32; 2]>,
+    /// How a real Wii Remote in the player's hand moved since the last read ([`wiimote`]): the
+    /// records the game reads then carry that remote's own acceleration, so its shakes and
+    /// tilts are the player's, and `shake` and `lean` only add to them.
+    pub real: Option<wiimote::Real>,
 }
 
 /// How long one stick's press has to be held without the other before it counts on its own
@@ -460,6 +468,11 @@ const STICK_TAKES_POINTER: f32 = 0.5;
 /// down, left, right) as the right stick pushed all the way does, for a first player on the
 /// keyboard alone. None is bound by default; one the player binds is its action's instead.
 pub const POINTER_KEYS: [Key; 4] = [Key::KeyI, Key::KeyK, Key::KeyJ, Key::KeyL];
+/// A real Wii Remote left alone for this long (seconds) is no longer in the player's hand once
+/// something else is touched: its own movement stops counting, and the game is given a remote
+/// lying still again (see [`Host::with_real`]).
+const REAL_IN_HAND: f64 = 5.0;
+
 /// How long every gamepad must have been gone before the game is paused for it, in seconds:
 /// longer than one look at an empty slot takes to be repeated, so a pad that fails to answer
 /// once is not taken for one pulled out.
@@ -586,6 +599,22 @@ struct Host {
     /// A menu of the PC port's is open: the game is told nothing is held.
     menu_open: bool,
     last_sample: Option<Instant>,
+    /// The mouse or the gamepad moved the pointer at the last read.
+    pointer_moved: bool,
+    /// When the first player's real Wii Remote was last moved or used, on [`Host::now`]'s
+    /// clock (`None` while there is none); whether it is in the player's hand, and whether it
+    /// has the pointer.
+    real_used: Option<f64>,
+    real_in_hand: bool,
+    real_points: bool,
+    /// It was moved or used within [`REAL_IN_HAND`] of its last read.
+    real_recent: bool,
+    /// The real Wii Remotes, while the settings have them read ([`wiimote`]).
+    #[cfg(not(test))]
+    remotes: Option<wiimote::Remotes>,
+    /// The remotes a test holds, as they are read.
+    #[cfg(test)]
+    test_remotes: [Option<wiimote::Reading>; wiimote::REMOTES],
     #[cfg(not(test))]
     pads: Option<Pads>,
     /// The gamepads a test plugs in, and the time it sets.
@@ -622,6 +651,15 @@ impl Host {
             rumbling_second: false,
             menu_open: false,
             last_sample: None,
+            pointer_moved: false,
+            real_used: None,
+            real_in_hand: false,
+            real_points: false,
+            real_recent: false,
+            #[cfg(not(test))]
+            remotes: None,
+            #[cfg(test)]
+            test_remotes: [None; wiimote::REMOTES],
             #[cfg(not(test))]
             pads: None,
             #[cfg(test)]
@@ -775,10 +813,112 @@ impl Host {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// What real Wii Remote `slot` (0 the first player's) has done since it was last read, while
+    /// the settings have remotes read and there is one. The first call starts the reading, and
+    /// a call with the setting off ends it.
+    fn real(&mut self, slot: usize) -> Option<wiimote::Reading> {
+        #[cfg(not(test))]
+        {
+            self.remotes()?.take(slot)
+        }
+        #[cfg(test)]
+        {
+            self.test_remotes[slot].filter(|_| self.settings.wii_remote)
+        }
+    }
+
+    /// The real remotes' reader while the settings have them read, started if it is not yet and
+    /// told what the settings say; with the setting off, the reading ends.
+    #[cfg(not(test))]
+    fn remotes(&mut self) -> Option<&wiimote::Remotes> {
+        if !self.settings.wii_remote {
+            self.remotes = None;
+            return None;
+        }
+        let bar = match self.settings.sensor_bar {
+            sb4_settings::SensorBar::Above => wiimote::Bar::Above,
+            sb4_settings::SensorBar::Below => wiimote::Bar::Below,
+        };
+        let config = wiimote::Config { bar, sensitivity: self.settings.wii_remote_sensitivity, shape: self.aspect };
+        let remotes = self.remotes.get_or_insert_with(wiimote::Remotes::start);
+        remotes.configure(config, self.settings.co_star == CoStar::WiiRemote);
+        Some(remotes)
+    }
+
+    /// The buttons and the Nunchuk's stick real remote `slot` holds now, taking nothing from it:
+    /// for a menu of the PC port's own, which is polled between the game's reads.
+    fn real_held(&self, slot: usize) -> Option<(u32, Option<[f32; 2]>)> {
+        #[cfg(not(test))]
+        {
+            self.remotes.as_ref().filter(|_| self.settings.wii_remote)?.held(slot)
+        }
+        #[cfg(test)]
+        {
+            self.test_remotes[slot].filter(|_| self.settings.wii_remote).map(|real| (real.buttons, real.stick))
+        }
+    }
+
+    /// Adds what the first player's real Wii Remote does to `remote`, which is what the
+    /// keyboard, the mouse and the gamepads do: all of them count, so a key still does what it
+    /// is bound to with a remote in the hand.
+    ///
+    /// Its buttons are the game's own, and its Nunchuk's stick is the stick when it is pushed
+    /// further. With the automatic pointer setting it points from when it first sees the
+    /// sensor bar (off the screen when it sees none), until the mouse or the gamepad moves the
+    /// pointer while it sees none or lies unused. Its own movement is what the game is given
+    /// while it is in the player's hand: moved or used within [`REAL_IN_HAND`], or after
+    /// whatever else was touched last. One left lying while a gamepad is played is not: the
+    /// game is given a remote at rest again, and the stick tilts it for the Star Ball as before.
+    fn with_real(&mut self, remote: &mut Remote, real: wiimote::Reading) {
+        let used = self.now() - real.idle.as_secs_f64();
+        self.real_used = Some(used);
+        self.real_recent = real.idle.as_secs_f64() < REAL_IN_HAND;
+        let in_hand = self.real_recent || self.tracker.touched().is_none_or(|touched| used >= touched);
+        self.real_in_hand = in_hand;
+        remote.buttons |= real.buttons & !button::HOME;
+        if let Some(stick) = real.stick {
+            remote.stick = further(remote.stick, stick);
+        }
+        if self.settings.pointer_source != PointerSource::Auto {
+            self.real_points = false;
+        } else if real.pointer.is_some() && in_hand {
+            self.real_points = true;
+        } else if self.pointer_moved {
+            self.real_points = false;
+        }
+        if self.real_points {
+            remote.pointer = real.pointer;
+        }
+        if in_hand {
+            // (How it sees the sensor bar lie goes with its pointing: not with a mouse's.)
+            let horizon = real.real.horizon.filter(|_| self.real_points);
+            remote.real = Some(wiimote::Real { horizon, ..real.real });
+            remote.lean = None;
+        }
+    }
+
+    /// The first player's real Wii Remote is what is played on: it was moved or used after
+    /// whatever else was touched last, or within a moment before (so that a key pressed with
+    /// the remote in the other hand changes nothing).
+    fn real_leads(&self) -> bool {
+        self.real_used.is_some_and(|used| self.tracker.touched().is_none_or(|touched| used + device::HANDOVER >= touched))
+    }
+
     fn sample(&mut self) -> Remote {
         let now = Instant::now();
         let dt = self.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
         self.last_sample = Some(now);
+        // (Read whatever follows: what the remote did while a menu was open is not for later.)
+        let real = self.real(0);
+        if real.is_none() {
+            // The remote that was being played on is gone (switched off, out of battery): the
+            // game is paused as its own + button pauses it, as it is when a gamepad goes. Not
+            // for one that was only lying there.
+            if self.real_leads() && self.real_recent && !self.menu_open && self.settings.wii_remote {
+                self.tapped |= button::PLUS;
+            }
+            (self.real_used, self.real_in_hand, self.real_points, self.real_recent) = (None, false, false, false);
+        }
         // The headset's controllers count whatever window has the focus: the player is in the
         // headset, not at the desk. The turn of the hand tilts the remote as a gamepad's lean
         // does, while the settings let it.
@@ -818,6 +958,10 @@ impl Host {
         }
         remote.pointer = self.point(pad.as_ref(), felt, dt);
         remote.lean = felt.up.filter(|_| self.settings.motion_tilt).map(motion::lean);
+        if let Some(real) = real {
+            self.with_real(&mut remote, real);
+            self.update_rumble();
+        }
         vr.map_or(remote, |vr| join(remote, vr))
     }
 
@@ -853,6 +997,8 @@ impl Host {
         if moved || self.cursor_seen.is_none() {
             self.cursor_seen = self.desk.cursor;
         }
+        // (The second player's mouse moving is not the first player's pointer moving.)
+        self.pointer_moved = pushed || moved && !mouse_is_second;
         let stick = match self.settings.pointer_source {
             _ if mouse_is_second => true,
             PointerSource::Mouse => false,
@@ -944,6 +1090,15 @@ impl Host {
                 }
                 Some(Remote { buttons: hands.buttons & (button::A | button::B), pointer: hands.pointer, shake: hands.shake, ..Remote::default() })
             }
+            // The second real remote, as on the console: it points, its A and B, and its own
+            // shake. (No second player while it is not there.)
+            CoStar::WiiRemote => {
+                let real = self.real(1)?;
+                if quiet {
+                    return Some(Remote::default());
+                }
+                Some(Remote { buttons: real.buttons & (button::A | button::B), pointer: real.pointer, real: Some(real.real), ..Remote::default() })
+            }
             CoStar::Gamepad => {
                 let still = Remote { pointer: Some(self.second.stick_pointer), ..Remote::default() };
                 let Some(pad) = self.second.pad else { return self.second.pad_seen.map(|_| still) };
@@ -1003,6 +1158,12 @@ impl Host {
                     sdl.rumble(level, second);
                 }
             }
+            // A real remote's motor is on or off. The first player's runs while that remote is in
+            // the player's hand: one left lying on the desk does not rattle there.
+            if let Some(remotes) = self.remotes.as_ref() {
+                remotes.motor(0, level > 0.0 && self.real_in_hand);
+                remotes.motor(1, second_level > 0.0 && self.settings.co_star == CoStar::WiiRemote);
+            }
         }
     }
 
@@ -1030,6 +1191,24 @@ impl Host {
                 accept: pad.button(PadButton::South),
                 back: pad.button(PadButton::East),
                 both_sticks: pad.button(PadButton::LeftThumb) && pad.button(PadButton::RightThumb),
+            });
+        }
+        // A real Wii Remote works the menus as it does the console's: its + Control Pad (and
+        // the Nunchuk's stick), A and B. Its Home button, held as both sticks are, opens the
+        // settings menu. (The menus are polled before the game first reads its controller:
+        // the remotes are looked for from here on too.)
+        #[cfg(not(test))]
+        let _ = self.remotes();
+        if let Some((buttons, stick)) = self.real_held(0) {
+            let held = |button: u32| buttons & button != 0;
+            nav = nav.or(Nav::from_stick(stick.unwrap_or([0.0, 0.0]))).or(Nav {
+                up: held(button::UP),
+                down: held(button::DOWN),
+                left: held(button::LEFT),
+                right: held(button::RIGHT),
+                accept: held(button::A),
+                back: held(button::B),
+                both_sticks: held(button::HOME),
             });
         }
         nav
@@ -1069,6 +1248,10 @@ impl Host {
     /// The buttons the prompts show now: the setting's, or with the automatic setting those of
     /// the device in use.
     fn prompts(&self) -> Prompts {
+        // Played on a real Wii Remote, the game's own pictures are the right ones.
+        if self.settings.prompts == PromptStyle::Auto && self.real_leads() {
+            return Prompts::Wii;
+        }
         self.settings.prompts.shown(self.tracker.device())
     }
 
@@ -1086,6 +1269,7 @@ impl Host {
                 _ => Prompts::Gamepad(self.second.kind.unwrap_or_else(|| self.tracker.pad_kind())),
             },
             CoStar::Headset => Prompts::Vr(self.second.hands.map_or_else(VrPad::default, |(_, kind)| kind)),
+            CoStar::WiiRemote => Prompts::Wii,
         })
     }
 
@@ -1162,7 +1346,6 @@ impl Pads {
 /// Two ways of playing at once: buttons and shakes from either, the stick pushed further, and
 /// the headset's controller pointing when it points at the screen (it switches by itself).
 fn join(desk: Remote, vr: Remote) -> Remote {
-    let further = |a: [f32; 2], b: [f32; 2]| if a[0] * a[0] + a[1] * a[1] >= b[0] * b[0] + b[1] * b[1] { a } else { b };
     Remote {
         buttons: desk.buttons | vr.buttons,
         stick: further(desk.stick, vr.stick),
@@ -1171,7 +1354,13 @@ fn join(desk: Remote, vr: Remote) -> Remote {
         // The hand's, played in a headset: a gamepad left lying beside it leans the same way
         // all the while.
         lean: vr.lean.or(desk.lean),
+        real: desk.real,
     }
+}
+
+/// Of two sticks, the one pushed further.
+fn further(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    if a[0] * a[0] + a[1] * a[1] >= b[0] * b[0] + b[1] * b[1] { a } else { b }
 }
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
@@ -1288,6 +1477,10 @@ pub fn stop_rumble() {
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
             sdl.wait_for_orders();
         }
+        #[cfg(not(test))]
+        if let Some(remotes) = h.remotes.as_ref() {
+            remotes.stop_motors();
+        }
     });
 }
 /// [`stop_rumble`] for the end after a crash, where the thread that crashed may hold the input
@@ -1300,6 +1493,10 @@ pub fn stop_rumble_now() {
         #[cfg(not(test))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
             sdl.wait_for_orders();
+        }
+        #[cfg(not(test))]
+        if let Some(remotes) = h.remotes.as_ref() {
+            remotes.stop_motors();
         }
     }
 }
@@ -1361,6 +1558,46 @@ pub fn second_prompts() -> Option<Prompts> {
 /// The kind of the gamepad in use, or of the one used last.
 pub fn pad_kind() -> PadKind {
     with_host(|h| h.tracker.pad_kind())
+}
+
+/// What the Controls page says of the real Wii Remotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteState {
+    /// The settings do not have them read, or the game has not read its controller yet.
+    Off,
+    /// They cannot be read, and why.
+    Unreadable(String),
+    /// Each player's remote, where there is one (none: they are being looked for).
+    Read([Option<wiimote::Info>; wiimote::REMOTES]),
+}
+
+/// What the real Wii Remotes are doing.
+pub fn remote_state() -> RemoteState {
+    #[cfg(not(test))]
+    {
+        // (Asked by the settings menu, which may be open while the game reads nothing: the
+        // reading starts here too, so that switching it on shows at once what is found.)
+        with_host(|h| match h.remotes() {
+            None => RemoteState::Off,
+            Some(remotes) => match remotes.problem() {
+                Some(why) => RemoteState::Unreadable(why),
+                None => RemoteState::Read(std::array::from_fn(|slot| remotes.info(slot))),
+            },
+        })
+    }
+    #[cfg(test)]
+    {
+        RemoteState::Off
+    }
+}
+
+/// The battery of player `player`'s real Wii Remote (0 the first), 0 (empty) to 4 (full), and
+/// whether the remote itself says it is low, while that player has one.
+pub fn real_battery(player: usize) -> Option<(u8, bool)> {
+    match remote_state() {
+        RemoteState::Read(remotes) => remotes.get(player).copied().flatten().map(|info| (info.battery, info.battery_low)),
+        _ => None,
+    }
 }
 
 /// The remote and Nunchuk as the player is holding them now.
@@ -1840,6 +2077,7 @@ mod tests {
         h.focused = true;
         h.settings.co_star = CoStar::Headset;
         let hands = Remote {
+            real: None,
             buttons: button::A | button::B | button::Z | button::PLUS,
             stick: [0.0, 1.0],
             pointer: Some([0.25, 0.5]),
@@ -2247,6 +2485,182 @@ mod tests {
         assert_eq!(pad.newly_pressed(&pad, &mut rested, rest, past), Some(trigger), "a trigger is its button");
         assert!(pad.is_held(trigger, 0.5) && !pad.is_held(down, 0.5));
         assert_eq!(pad.stick(true), [0.0, 0.0]);
+    }
+
+    /// A real remote as it is read: these buttons held, pointing there, last moved or used
+    /// `idle` seconds ago, held tipped.
+    fn real_remote(buttons: u32, pointer: Option<[f32; 2]>, idle: f64) -> wiimote::Reading {
+        let felt = wiimote::Moment { acc: [0.0, -0.8, 0.6], nunchuk_acc: [0.0, -1.0, 0.0] };
+        wiimote::Reading { buttons, stick: None, pointer, real: wiimote::Real::of(&[felt], felt), idle: std::time::Duration::from_secs_f64(idle) }
+    }
+
+    #[test]
+    fn a_real_wii_remote_plays_beside_the_keyboard_once_it_is_switched_on() {
+        let mut h = Host::new();
+        h.test_now = Some(100.0);
+        h.desk.keys[Key::Space as usize] = true;
+        h.test_remotes[0] = Some(real_remote(button::B | button::HOME, Some([0.25, -0.5]), 0.0));
+        // The setting is off: the remote is not read.
+        let r = h.sample();
+        assert_eq!((r.buttons, r.real, h.prompts()), (button::A, None, Prompts::KeyboardMouse));
+        // On: its B with the key's A (Home is the port's own, never the game's), its pointer,
+        // its own movement, and nothing leaning it.
+        h.settings.wii_remote = true;
+        let r = h.sample();
+        assert_eq!((r.buttons, r.pointer, r.lean), (button::A | button::B, Some([0.25, -0.5]), None));
+        assert_eq!(r.real.map(|real| real.last.acc), Some([0.0, -0.8, 0.6]));
+        // How it sees the bar lie is the game's while it points, and not with the mouse pointing.
+        let mut seeing = real_remote(0, Some([0.25, -0.5]), 0.0);
+        seeing.real.horizon = Some(([0.0, 1.0], 2.0));
+        h.test_remotes[0] = Some(seeing);
+        assert_eq!(h.sample().real.and_then(|real| real.horizon), Some(([0.0, 1.0], 2.0)));
+        h.settings.pointer_source = PointerSource::Mouse;
+        assert_eq!(h.sample().real.map(|real| real.horizon), Some(None));
+        h.settings.pointer_source = PointerSource::Auto;
+        h.test_remotes[0] = Some(real_remote(button::B | button::HOME, Some([0.25, -0.5]), 0.0));
+        // Used in the same moment as the keyboard, the game shows its own pictures; unless the
+        // setting names what the prompts show.
+        assert_eq!(h.prompts(), Prompts::Wii);
+        h.settings.prompts = PromptStyle::Keyboard;
+        assert_eq!(h.prompts(), Prompts::KeyboardMouse);
+        // Its Nunchuk's stick is the stick when it is pushed further than the keys push it.
+        h.desk.keys[Key::KeyW as usize] = true;
+        let mut with_nunchuk = real_remote(0, None, 0.0);
+        with_nunchuk.stick = Some([0.5, 0.0]);
+        h.test_remotes[0] = Some(with_nunchuk);
+        assert_eq!(h.sample().stick, [0.0, 1.0]);
+        h.desk.keys[Key::KeyW as usize] = false;
+        assert_eq!(h.sample().stick, [0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_real_remote_points_from_when_it_sees_the_bar_until_something_else_moves_the_pointer() {
+        let mut h = Host::new();
+        h.test_now = Some(100.0);
+        h.settings.wii_remote = true;
+        h.desk.cursor = Some([0.5, 0.5]);
+        // It sees no sensor bar: the mouse points.
+        h.test_remotes[0] = Some(real_remote(0, None, 0.0));
+        assert_eq!(h.sample().pointer, Some([0.5, 0.5]));
+        // It sees it: it points.
+        h.test_remotes[0] = Some(real_remote(0, Some([-0.2, 0.1]), 0.0));
+        assert_eq!(h.sample().pointer, Some([-0.2, 0.1]));
+        // Pointed away from the screen, the pointer is off it, as on the console; the mouse,
+        // which has not moved, does not take it.
+        h.test_remotes[0] = Some(real_remote(0, None, 0.0));
+        assert_eq!(h.sample().pointer, None);
+        // The mouse moves: it points again. The remote takes over when it sees the bar.
+        h.desk.cursor = Some([0.1, 0.1]);
+        assert_eq!(h.sample().pointer, Some([0.1, 0.1]));
+        h.test_remotes[0] = Some(real_remote(0, Some([0.0, 0.0]), 0.0));
+        assert_eq!(h.sample().pointer, Some([0.0, 0.0]));
+        // With the pointer set to the mouse, the remote does not point.
+        h.settings.pointer_source = PointerSource::Mouse;
+        assert_eq!(h.sample().pointer, Some([0.1, 0.1]));
+    }
+
+    #[test]
+    fn a_remote_left_lying_while_something_else_is_played_gives_the_game_no_movement() {
+        let mut h = Host::new();
+        h.test_now = Some(100.0);
+        h.settings.wii_remote = true;
+        // Moved just now: its movement is the game's, and it is what is played on.
+        h.test_remotes[0] = Some(real_remote(0, None, 0.0));
+        assert!(h.sample().real.is_some() && h.real_in_hand && h.real_leads());
+        // Still for a minute with nothing else touched: the player's all the same (a remote
+        // held steady while the Star Ball rolls).
+        h.test_now = Some(160.0);
+        h.test_remotes[0] = Some(real_remote(0, None, 60.0));
+        assert!(h.sample().real.is_some() && h.real_in_hand);
+        // A key is pressed with the remote long still: it is lying somewhere. The game is given
+        // a remote at rest, and the keyboard's pictures.
+        h.desk.keys[Key::Space as usize] = true;
+        let r = h.sample();
+        assert_eq!((r.buttons, r.real), (button::A, None));
+        assert!(!h.real_in_hand && !h.real_leads());
+        assert_eq!(h.prompts(), Prompts::KeyboardMouse);
+        // A remote lying there that happens to see the bar does not take the pointer either.
+        h.test_remotes[0] = Some(real_remote(0, Some([0.0, 0.0]), 60.0));
+        assert_eq!(h.sample().pointer, None);
+        // Picked up again, it is the player's at once, key or no key; and it stays so for the
+        // moments it is held still between two moves.
+        h.test_remotes[0] = Some(real_remote(0, None, 0.0));
+        assert!(h.sample().real.is_some() && h.real_in_hand);
+        h.test_now = Some(163.0);
+        h.test_remotes[0] = Some(real_remote(0, None, 3.0));
+        assert!(h.sample().real.is_some());
+        // It goes away while it is played on: the game is paused, once.
+        h.desk.keys[Key::Space as usize] = false;
+        h.test_remotes[0] = Some(real_remote(0, None, 0.0));
+        h.sample();
+        h.test_remotes[0] = None;
+        assert_eq!(h.sample().buttons, button::PLUS);
+        assert_eq!(h.sample().buttons, 0);
+    }
+
+    #[test]
+    fn a_remote_nobody_was_using_goes_away_without_pausing_the_game() {
+        let mut h = Host::new();
+        h.test_now = Some(100.0);
+        h.settings.wii_remote = true;
+        // Switched on and lying there, with nothing else touched yet either.
+        h.test_remotes[0] = Some(real_remote(0, None, 60.0));
+        h.sample();
+        h.test_remotes[0] = None;
+        assert_eq!(h.sample().buttons, 0);
+    }
+
+    #[test]
+    fn the_second_players_mouse_does_not_take_the_pointer_from_the_first_players_remote() {
+        let mut h = Host::new();
+        h.test_now = Some(100.0);
+        h.settings.wii_remote = true;
+        h.settings.co_star = CoStar::Mouse;
+        h.desk.cursor = Some([0.5, 0.5]);
+        h.test_remotes[0] = Some(real_remote(0, Some([0.2, 0.2]), 0.0));
+        assert_eq!(h.sample().pointer, Some([0.2, 0.2]));
+        // The remote points away from the screen while the second player moves the mouse: the
+        // first player's pointer is off the screen, as it would be without the mouse.
+        h.test_remotes[0] = Some(real_remote(0, None, 0.0));
+        h.desk.cursor = Some([0.1, 0.1]);
+        assert_eq!(h.sample().pointer, None);
+    }
+
+    #[test]
+    fn a_real_remote_works_the_ports_menus_and_its_home_button_opens_them() {
+        let mut h = Host::new();
+        h.settings.wii_remote = true;
+        h.test_remotes[0] = Some(real_remote(button::HOME | button::UP | button::B, None, 0.0));
+        let nav = h.nav();
+        assert!(nav.both_sticks && nav.up && nav.back && !nav.accept && !nav.down);
+        // With a menu open the game hears nothing of it, its movement included.
+        h.menu_open = true;
+        assert_eq!(h.sample(), Remote::default());
+        // Switched off, it works nothing.
+        h.settings.wii_remote = false;
+        assert_eq!(h.nav(), Nav::default());
+    }
+
+    #[test]
+    fn a_second_real_remote_is_the_second_player() {
+        let mut h = Host::new();
+        h.settings.wii_remote = true;
+        h.test_remotes[1] = Some(real_remote(button::A | button::ONE | button::HOME, Some([0.3, 0.3]), 0.0));
+        // Not unless the settings give that player a remote.
+        h.sample();
+        assert_eq!(h.sample_second(), None);
+        h.settings.co_star = CoStar::WiiRemote;
+        h.sample();
+        let second = h.sample_second().unwrap();
+        assert_eq!((second.buttons, second.pointer), (button::A, Some([0.3, 0.3])));
+        assert!(second.real.is_some());
+        assert_eq!(h.second_prompts(), Some(Prompts::Wii));
+        // A menu open: there, and doing nothing. The remote gone: no second player.
+        h.menu_open = true;
+        assert_eq!(h.sample_second(), Some(Remote::default()));
+        h.menu_open = false;
+        h.test_remotes[1] = None;
+        assert_eq!(h.sample_second(), None);
     }
 
     #[test]

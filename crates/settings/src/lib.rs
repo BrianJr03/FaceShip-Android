@@ -1561,6 +1561,10 @@ pub enum CoStar {
     /// B, a swing of either hand or the right hand's upper button the shake. Player 1 keeps the
     /// keyboard, the mouse and the gamepads, and plays on the computer's screen.
     Headset,
+    /// The second real Wii Remote connected, played as on the console: it points by the sensor
+    /// bar, its A is A, its B is B and its own shake the shake. Only while real remotes are
+    /// read ([`InputSettings::wii_remote`]). Player 1 keeps everything else.
+    WiiRemote,
     /// No second player. Last, as serde wants it so: also what any word the file has here that
     /// is not known reads as.
     #[default]
@@ -1569,7 +1573,7 @@ pub enum CoStar {
 }
 
 impl CoStar {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Mouse, Self::Gamepad, Self::Headset];
+    pub const ALL: [Self; 5] = [Self::Off, Self::Mouse, Self::Gamepad, Self::WiiRemote, Self::Headset];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1577,6 +1581,30 @@ impl CoStar {
             Self::Mouse => "Mouse",
             Self::Gamepad => "Second gamepad",
             Self::Headset => "Headset",
+            Self::WiiRemote => "Second Wii Remote",
+        }
+    }
+}
+
+/// Where the sensor bar is, which a real Wii Remote points by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SensorBar {
+    Above,
+    /// Under the screen. Last, as serde wants it so: also what any word the file has here that
+    /// is not known reads as.
+    #[default]
+    #[serde(other)]
+    Below,
+}
+
+impl SensorBar {
+    pub const ALL: [Self; 2] = [Self::Below, Self::Above];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Below => "Below the screen",
+            Self::Above => "Above the screen",
         }
     }
 }
@@ -1699,6 +1727,15 @@ pub struct InputSettings {
     /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
     /// the file a plain value comes before the tables.)
     pub co_star: CoStar,
+    /// A real Wii Remote paired with the computer is read and played as on the console: its
+    /// buttons, its pointer by a sensor bar's lights, its own shakes and tilts, its Nunchuk and
+    /// its motor. Off until the player switches it on: looking for remotes is not for everyone.
+    pub wii_remote: bool,
+    /// How far a turn of the real remote moves the pointer, as a multiplier (0.5 to 2.0); at 1
+    /// a turn of about 13 degrees crosses the picture from top to bottom.
+    pub wii_remote_sensitivity: f32,
+    /// Where the sensor bar is.
+    pub sensor_bar: SensorBar,
     /// Keyboard and mouse bindings for each action.
     pub keyboard: Bindings<InputBind>,
     /// Gamepad bindings for each action.
@@ -1739,6 +1776,9 @@ impl Default for InputSettings {
             rumble: true,
             rumble_strength: 1.0,
             co_star: CoStar::Off,
+            wii_remote: false,
+            wii_remote_sensitivity: 1.0,
+            sensor_bar: SensorBar::Below,
             keyboard: bindings::default_keyboard(),
             gamepad: bindings::default_gamepad(),
             fast_forward_key: Bound(Some(InputBind::Key(Key::Backquote))),
@@ -1764,6 +1804,7 @@ impl InputSettings {
         self.trigger_threshold = fix(self.trigger_threshold, 0.05, 0.95, Self::TRIGGER_THRESHOLD);
         self.rumble_strength = fix(self.rumble_strength, 0.1, 1.0, 1.0);
         self.motion_speed = fix(self.motion_speed, 0.25, 4.0, 1.0);
+        self.wii_remote_sensitivity = fix(self.wii_remote_sensitivity, 0.5, 2.0, 1.0);
         self.keep_fast_forward_apart();
     }
 
@@ -2502,11 +2543,29 @@ mod tests {
     }
 
     #[test]
+    fn a_real_wii_remote_is_read_only_when_the_file_says_so() {
+        let i = Settings::default().input;
+        assert_eq!((i.wii_remote, i.wii_remote_sensitivity, i.sensor_bar), (false, 1.0, SensorBar::Below));
+        let s = Settings::from_toml("[input]\nwii_remote = true\nwii_remote_sensitivity = 1.5\nsensor_bar = \"above\"\n").unwrap();
+        assert_eq!((s.input.wii_remote, s.input.wii_remote_sensitivity, s.input.sensor_bar), (true, 1.5, SensorBar::Above));
+        // A reach no hand has, and a place no bar is: the nearest there is, and under the screen.
+        for (text, reach) in [("0.1", 0.5), ("9", 2.0), ("nan", 1.0)] {
+            let s = Settings::from_toml(&format!("[input]\nwii_remote_sensitivity = {text}\nsensor_bar = \"behind\"\n")).unwrap();
+            assert_eq!((s.input.wii_remote_sensitivity, s.input.sensor_bar), (reach, SensorBar::Below), "{text}");
+        }
+        // They are written before the binding tables, and read back as they were.
+        let mut s = Settings::default();
+        (s.input.wii_remote, s.input.sensor_bar, s.input.co_star) = (true, SensorBar::Above, CoStar::WiiRemote);
+        let back = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
+        assert_eq!((back.input.wii_remote, back.input.sensor_bar, back.input.co_star), (true, SensorBar::Above, CoStar::WiiRemote));
+    }
+
+    #[test]
     fn the_second_player_is_off_unless_the_file_says_who_plays_it() {
         assert_eq!(Settings::default().input.co_star, CoStar::Off);
         assert_eq!(Settings::from_toml("").unwrap().input.co_star, CoStar::Off);
         for (word, who) in
-            [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("headset", CoStar::Headset), ("off", CoStar::Off), ("wii_remote", CoStar::Off)]
+            [("mouse", CoStar::Mouse), ("gamepad", CoStar::Gamepad), ("headset", CoStar::Headset), ("wii_remote", CoStar::WiiRemote), ("off", CoStar::Off), ("balance_board", CoStar::Off)]
         {
             let s = Settings::from_toml(&format!("[input]\nco_star = \"{word}\"\n")).unwrap();
             assert_eq!(s.input.co_star, who, "{word}");

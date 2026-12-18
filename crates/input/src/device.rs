@@ -51,6 +51,12 @@ impl Tracker {
         self.pad.as_ref().map_or(PadKind::default(), |(kind, _)| *kind)
     }
 
+    /// When the device in use was last touched, on the clock [`Tracker::update`] is given; `None`
+    /// while nothing has been touched yet.
+    pub fn touched(&self) -> Option<f64> {
+        (!self.guessed).then_some(self.touched)
+    }
+
     pub fn pad_name(&self) -> Option<&str> {
         self.pad.as_ref().map(|(_, name)| name.as_str())
     }

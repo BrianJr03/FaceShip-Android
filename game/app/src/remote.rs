@@ -134,9 +134,12 @@ struct Tilt {
     rest: Option<[f32; 2]>,
     lever: Lever,
     moved: Option<Instant>,
+    /// The records the game last read carry a real Wii Remote's own acceleration: the remote
+    /// itself is tilted, and nothing stands in for it.
+    real: bool,
 }
 
-static TILT: Mutex<Tilt> = Mutex::new(Tilt { stick: [0.0; 2], lean: None, rest: None, lever: Lever::new(), moved: None });
+static TILT: Mutex<Tilt> = Mutex::new(Tilt { stick: [0.0; 2], lean: None, rest: None, lever: Lever::new(), moved: None, real: false });
 
 /// A ride whose tilt has not been read for this long begins again: how the gamepad is held
 /// then is level (after a menu, a cutscene, another level).
@@ -159,6 +162,9 @@ fn tilt_ride(caller: u32) -> Option<Ride> {
 /// remote tilted as far as the stick is pushed (`sb4_input::tilt`), each held its own way. The
 /// records the game reads keep saying "at rest", so a push of the stick is never taken for a
 /// shake.
+///
+/// A real Wii Remote in the player's hand is tilted itself: its own acceleration is in the
+/// records, the game's read of them stands, and the stick tilts nothing.
 #[unsafe(no_mangle)]
 pub fn hle_core_pad_acceleration(c: &mut Cpu) {
     let (acceleration, chan, caller) = (c.r[3], c.r[4], c.lr);
@@ -168,6 +174,11 @@ pub fn hle_core_pad_acceleration(c: &mut Cpu) {
     };
     let tilt = {
         let mut tilt = TILT.lock().unwrap_or_else(|e| e.into_inner());
+        if tilt.real {
+            // (The ride begins again when the stick next stands in.)
+            tilt.moved = None;
+            return;
+        }
         let now = Instant::now();
         let elapsed = tilt.moved.map_or(f32::INFINITY, |t| (now - t).as_secs_f32());
         tilt.moved = Some(now);
@@ -297,6 +308,7 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
         let mut tilt = TILT.lock().unwrap_or_else(|e| e.into_inner());
         tilt.stick = remote.stick;
         tilt.lean = remote.lean;
+        tilt.real = remote.real.is_some();
     }
     let repeat_at = kpad_block(chan) + KPAD_REPEAT;
     let mut repeat = Repeat {
@@ -340,7 +352,8 @@ pub fn hle_wpad_probe(c: &mut Cpu) {
 }
 
 /// `WPADGetInfoAsync(chan, WPADInfo* info, callback) -> s32`: a virtual remote answers at once
-/// with a full battery, pointer on, and a Nunchuk attached if it is the first player's.
+/// with a full battery, pointer on, and a Nunchuk attached if it is the first player's. A
+/// real Wii Remote that plays this player answers with its own battery.
 #[unsafe(no_mangle)]
 pub fn hle_wpad_get_info_async(c: &mut Cpu) {
     let (chan, info, callback) = (c.r[3], c.r[4], c.r[5]);
@@ -353,10 +366,12 @@ pub fn hle_wpad_get_info_async(c: &mut Cpu) {
         // dpd, speaker, attach, lowBat, nearempty (BOOL); battery 0-4, led, protocol, firmware.
         let speaker = link(chan).enabled as u32;
         let nunchuk = (chan == 0) as u32;
-        for (offset, value) in [(0x00, 1), (0x04, speaker), (0x08, nunchuk), (0x0C, 0), (0x10, 0)] {
+        let (battery, low) = sb4_input::real_battery(chan as usize).unwrap_or((4, false));
+        let (battery, low) = (battery.min(4), (low || battery == 0) as u32);
+        for (offset, value) in [(0x00, 1), (0x04, speaker), (0x08, nunchuk), (0x0C, low), (0x10, 0)] {
             mem.w32(info + offset, value);
         }
-        mem.write_bytes(info + 0x14, &[4, 0x1, 0, 0]);
+        mem.write_bytes(info + 0x14, &[battery, 0x1, 0, 0]);
     }
     if callback != 0 {
         call_guest(c, callback, chan, ERR_NONE);

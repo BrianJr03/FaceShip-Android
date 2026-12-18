@@ -19,7 +19,7 @@ use crate::prompts::Wii;
 use sb4_settings::{
     Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL, HDR_GLOW,
     HDR_HIGHLIGHTS, HDR_MIDPOINT, HDR_PAPER_WHITE, HDR_PEAK, HDR_SATURATION, HdrSignal, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
-    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, Settings, Slot,
+    NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, SensorBar, Settings, Slot,
     TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode, FrameGeneration, Speakers,
 };
 
@@ -190,6 +190,31 @@ pub trait Pad {
     fn stick(&self, left: bool) -> (f32, f32);
     /// True while the input of `bind` is held past `threshold`.
     fn is_held(&self, bind: GamepadBind, threshold: f32) -> bool;
+    /// What the real Wii Remotes are doing, where the program showing the page reads them (the
+    /// game, once the setting is on); `None` where it does not (the launcher).
+    fn wii_remotes(&self) -> Option<WiiRemotes> {
+        None
+    }
+}
+
+/// What the real Wii Remotes are doing, as the Controls page says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WiiRemotes {
+    /// They cannot be read, and why.
+    Unreadable(String),
+    /// Each player's remote, where there is one.
+    Read([Option<WiiRemote>; 2]),
+}
+
+/// One real Wii Remote that is being read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WiiRemote {
+    /// Its battery, 0 (empty) to 4 (full).
+    pub battery: u8,
+    /// A Nunchuk is plugged into it.
+    pub nunchuk: bool,
+    /// It sees the sensor bar now.
+    pub sees_bar: bool,
 }
 
 /// No gamepad at all.
@@ -2078,6 +2103,55 @@ impl Pages<'_> {
         );
         rows.space(8.0);
 
+        rows.heading(ui, cx, "Wii Remote");
+        page::switch_row(ui, cx, rows, "Play with a real Wii Remote", "wii_remote", &mut self.settings.input.wii_remote);
+        let remote = self.settings.input.wii_remote;
+        match host.pad.wii_remotes().filter(|_| remote) {
+            None => rows.note(
+                ui,
+                cx,
+                "A Wii Remote paired with this computer plays as on the console: its buttons, its pointer by a sensor bar, its own shakes and tilts, its Nunchuk and its vibration. Pair it over Bluetooth first (hold 1 and 2 on it while the computer looks for it), then press a button on it.",
+                color::DIM,
+            ),
+            Some(WiiRemotes::Unreadable(why)) => rows.note(ui, cx, &format!("Wii Remotes cannot be read: {why}."), color::WARN),
+            Some(WiiRemotes::Read(remotes)) => {
+                match remotes[0] {
+                    None => rows.note(ui, cx, "Looking for a Wii Remote. Press a button on it.", color::DIM),
+                    Some(first) => {
+                        let battery = first.battery;
+                        let found = if first.nunchuk { format!("Wii Remote and Nunchuk connected, battery {battery} of 4.") } else { format!("Wii Remote connected, battery {battery} of 4.") };
+                        rows.note(ui, cx, &found, color::DIM);
+                        let bar = if first.sees_bar { "It sees the sensor bar." } else { "It does not see the sensor bar. Point it at the bar's lights." };
+                        rows.note(ui, cx, bar, color::DIM);
+                    }
+                }
+                if self.settings.input.co_star == CoStar::WiiRemote {
+                    match remotes[1] {
+                        None => rows.note(ui, cx, "No second Wii Remote yet. Press a button on it.", color::DIM),
+                        Some(second) => rows.note(ui, cx, &format!("Second Wii Remote connected, battery {} of 4.", second.battery), color::DIM),
+                    }
+                }
+            }
+        }
+        let bars = SensorBar::ALL;
+        let labels: Vec<&str> = bars.iter().map(|b| b.label()).collect();
+        let current = bars.iter().position(|b| *b == self.settings.input.sensor_bar);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Sensor bar", "sensor_bar", &labels, current, remote) {
+            self.settings.input.sensor_bar = bars[i];
+        }
+        page::slider_row(
+            ui,
+            cx,
+            rows,
+            "Remote pointer speed",
+            "wii_remote_sensitivity",
+            &mut self.settings.input.wii_remote_sensitivity,
+            (0.5, 2.0, 0.05, 0.1),
+            |v| format!("{v:.2}x"),
+            remote,
+        );
+        rows.space(8.0);
+
         rows.heading(ui, cx, "Second player");
         let players = CoStar::ALL;
         let labels: Vec<&str> = players.iter().map(|p| p.label()).collect();
@@ -2090,6 +2164,7 @@ impl Pages<'_> {
             CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick, or with I, J, K and L.",
             CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
             CoStar::Headset => "The second player wears the headset: the right controller points, its lower button holds and grabs, its trigger shoots, its upper button or a swing spins. Player 1 plays on the computer's screen.",
+            CoStar::WiiRemote => "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
         };
         rows.note(ui, cx, note, color::DIM);
         rows.space(8.0);

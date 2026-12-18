@@ -547,10 +547,13 @@ mod tests {
         let disc = vec!["StageData/Sky/SkyMap.arc".to_string(), "AudioRes/Stream/Title.brstm".to_string()];
 
         let applied = apply(std::slice::from_ref(&one), "SB4E01", &disc);
-        let got: Vec<(&str, PathBuf)> = applied.replacements.iter().map(|r| (r.disc.as_str(), r.host.clone())).collect();
+        // (The files as the disk names them: where letter case does not matter, as on Windows,
+        // `Music` and `music` are one folder and the file is found by the name the XML wrote.)
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap();
+        let got: Vec<(&str, PathBuf)> = applied.replacements.iter().map(|r| (r.disc.as_str(), real(&r.host))).collect();
         assert_eq!(
             got,
-            vec![("AudioRes/Stream/Title.brstm", one.join("Mod/Music/a.brstm")), ("StageData/Sky/SkyMap.arc", one.join("Mod/files/StageData/Sky/SkyMap.arc"))],
+            vec![("AudioRes/Stream/Title.brstm", real(&one.join("Mod/Music/a.brstm"))), ("StageData/Sky/SkyMap.arc", real(&one.join("Mod/files/StageData/Sky/SkyMap.arc")))],
             "{:?}",
             applied.skipped
         );

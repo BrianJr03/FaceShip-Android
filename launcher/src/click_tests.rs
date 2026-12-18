@@ -1534,7 +1534,19 @@ fn controls_page_binds_clears_and_resets() {
     h.frame(vec![]);
     assert_eq!(h.state.settings.input.gamepad.get(Action::Z), None);
 
-    // The reset buttons restore each device's defaults separately.
+    // The reset buttons, at the page's end, restore each device's defaults separately. (The
+    // page is longer than the window: its end is pulled into view by the scroll bar.)
+    let pull = |h: &mut Harness, by: f32| {
+        let handle = h.ctx.data(|d| d.get_temp::<Rect>(Id::new("scroll_bar_handle"))).expect("the page is long enough to scroll").center();
+        let to = pos2(handle.x, handle.y + by);
+        h.frame(vec![Event::PointerMoved(handle)]);
+        h.frame(vec![Harness::press(handle, true)]);
+        h.frame(vec![Event::PointerMoved(to)]);
+        h.frame(vec![Event::PointerMoved(to)]);
+        h.frame(vec![Harness::press(to, false)]);
+        h.frame(vec![]);
+    };
+    pull(&mut h, 600.0);
     h.click(Id::new("reset_keys"));
     assert_eq!(
         h.state.settings.input.keyboard,
@@ -1547,8 +1559,10 @@ fn controls_page_binds_clears_and_resets() {
         Settings::default().input.gamepad
     );
 
-    // Swap A and B: the pad's bottom and right buttons change places, and back.
+    // Swap A and B (back up the page): the pad's bottom and right buttons change places, and
+    // back.
     use sb4_settings::{GamepadBind, PadButton};
+    pull(&mut h, -600.0);
     h.click(Id::new("swap_ab"));
     assert_eq!(h.state.settings.input.gamepad.get(Action::A), Some(GamepadBind::Button(PadButton::East)));
     assert_eq!(h.state.settings.input.gamepad.alt(Action::B), Some(GamepadBind::Button(PadButton::South)));
@@ -2544,7 +2558,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.settings.input.prompts = prompts;
         found.extend(look_at(h, &format!("Prompts {prompts:?}"), controls));
     }
-    for co_star in [CoStar::Mouse, CoStar::Gamepad, CoStar::Headset] {
+    for co_star in [CoStar::Mouse, CoStar::Gamepad, CoStar::WiiRemote, CoStar::Headset] {
         reset(h);
         h.state.settings.input.co_star = co_star;
         found.extend(look_at(h, &format!("Second player {co_star:?}"), controls));
