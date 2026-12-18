@@ -7,7 +7,8 @@
 //! structures built anew each frame (the scene changes all the time, and a frame between game
 //! frames moves all of it); the sky is drawn all round the camera into a small picture
 //! (`cs_sky`); what each pixel shows is found, and how much of the game's lights reaches it
-//! (`cs_direct`); then the light from around (`cs_bounce`), for one pixel in four where the
+//! (`cs_direct`); the layer seen through (`cs_layer`, one pixel in four); then the light from around
+//! (`cs_bounce`), for one pixel in four where the
 //! game's own denoiser makes it whole again over time and space. The raster pass then draws
 //! those surfaces lit by it (`traced_light` in uber.wgsl), the rest as ever.
 
@@ -23,7 +24,7 @@ fn vk_err(what: &'static str) -> impl Fn(vk::Result) -> String {
     move |e| format!("path tracing: {what}: {e}")
 }
 
-/// Compiles the tracer's pipelines: the scene's, the sky's and the tracer's two (with `layout`),
+/// Compiles the tracer's pipelines: the scene's, the sky's and the tracer's three (with `layout`),
 /// and the denoiser's three (with `denoise_layout`).
 fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::PipelineLayout) -> Result<Vec<vk::Pipeline>> {
     let started = std::time::Instant::now();
@@ -68,9 +69,10 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
         (denoise, c"cs_temporal", denoise_layout),
         (denoise, c"cs_filter", denoise_layout),
         (denoise, c"cs_finish", denoise_layout),
+        (shader, c"cs_layer", layout),
     ];
     if let Some(b) = shader_b {
-        entries.extend([(b, c"cs_direct", layout), (b, c"cs_bounce", layout)]);
+        entries.extend([(b, c"cs_direct", layout), (b, c"cs_bounce", layout), (b, c"cs_layer", layout)]);
     }
     // Each pipeline is made in a thread of its own: the driver compiles those of one call one
     // after another (on a cold cache, the first start after an update, all six took 8.4 s: the
@@ -130,6 +132,13 @@ pub const SEE_THROUGH: usize = 3;
 pub const GLOWS: usize = 4;
 pub const CUT_OFF: usize = 5;
 pub const PARTS: usize = 6;
+
+/// The layer seen through is traced for every this many pixels each way (pathtrace.wgsl's
+/// `LAYER_STEP`; the raster pass gathers it from them).
+const LAYER_STEP: u32 = 2;
+
+/// What `cs_direct` keeps of each pixel's first surface (pathtrace.wgsl's `Met`).
+const MET_BYTES: u64 = 20;
 
 /// [`Record::flags`]: the draw's alpha test cuts its shape out; its faces are the other way round;
 /// where it was in the picture before is in its blocks.
@@ -451,10 +460,10 @@ pub struct Tracer {
     sets: [vk::DescriptorSet; FRAMES_IN_FLIGHT],
     scene_pipeline: vk::Pipeline,
     sky_pipeline: vk::Pipeline,
-    /// `cs_direct`'s and `cs_bounce`'s.
-    trace_pipelines: [vk::Pipeline; 2],
+    /// `cs_direct`'s, `cs_bounce`'s and `cs_layer`'s.
+    trace_pipelines: [vk::Pipeline; 3],
     /// (Development aid: the second two, `SB4_PT_SHADER_B`'s, or null.)
-    trace_pipelines_b: [vk::Pipeline; 2],
+    trace_pipelines_b: [vk::Pipeline; 3],
     denoise_set_layout: vk::DescriptorSetLayout,
     denoise_layout: vk::PipelineLayout,
     denoise_pool: vk::DescriptorPool,
@@ -524,9 +533,9 @@ struct Timer {
 }
 
 /// Where the timestamps are taken: the start, after the corners, the parts' structures, the
-/// scene's, the sky, the trace's two passes and the denoiser.
-const TIMER_MARKS: usize = 8;
-const TIMER_NAMES: [&str; TIMER_MARKS - 1] = ["corners", "parts", "scene", "sky", "direct", "bounce", "denoise"];
+/// scene's, the sky, the trace's three passes and the denoiser.
+const TIMER_MARKS: usize = 9;
+const TIMER_NAMES: [&str; TIMER_MARKS - 1] = ["corners", "parts", "scene", "sky", "direct", "layer", "bounce", "denoise"];
 
 impl Timer {
     fn new(gpu: &Gpu) -> Option<Timer> {
@@ -735,8 +744,8 @@ impl Tracer {
             sets,
             scene_pipeline: vk::Pipeline::null(),
             sky_pipeline: vk::Pipeline::null(),
-            trace_pipelines: [vk::Pipeline::null(); 2],
-            trace_pipelines_b: [vk::Pipeline::null(); 2],
+            trace_pipelines: [vk::Pipeline::null(); 3],
+            trace_pipelines_b: [vk::Pipeline::null(); 3],
             denoise_set_layout,
             denoise_layout,
             denoise_pool,
@@ -783,9 +792,9 @@ impl Tracer {
         let made = compiling.join().map_err(|_| "path tracing: compiling stopped".to_string())??;
         [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline] =
             [made[0], made[1], made[4], made[5], made[6]];
-        self.trace_pipelines = [made[2], made[3]];
-        if let [.., direct, bounce] = made[..] && made.len() > 7 {
-            self.trace_pipelines_b = [direct, bounce];
+        self.trace_pipelines = [made[2], made[3], made[7]];
+        if let [.., direct, bounce, layer] = made[..] && made.len() > 8 {
+            self.trace_pipelines_b = [direct, bounce, layer];
         }
         Ok(())
     }
@@ -920,7 +929,7 @@ impl Tracer {
             self.throw(Garbage::Buffer(met));
         }
         (self.last, self.shown, self.between) = (false, false, false);
-        let met = Buffer::new(gpu, u64::from(extent.width.max(1)) * u64::from(extent.height.max(1)) * 16, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        let met = Buffer::new(gpu, u64::from(extent.width.max(1)) * u64::from(extent.height.max(1)) * MET_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER)?;
         let see_through = self.image(gpu, alloc, vk::Extent2D { width: extent.width * 2, ..extent })?;
         let mut make = |t: &mut Self| t.image(gpu, alloc, extent);
         let targets = Targets {
@@ -1368,10 +1377,15 @@ impl Tracer {
             d.cmd_dispatch(cmd, SKY_SIZE / 8, SKY_SIZE / 8, 1);
             memory_barrier(compute_to_compute);
             mark(4);
-            for (n, (pipeline, rate)) in pipelines.into_iter().zip([1, options.rate]).enumerate() {
-                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
-                d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), extent.height.div_ceil(8 * rate), 1);
-                memory_barrier(compute_to_compute);
+            // (The layer seen through, for one pixel in every `LAYER_STEP` by as many, after the
+            // pixels' first surfaces, whose distance it looks up to.)
+            let [direct, bounce, layer] = pipelines;
+            for (n, (pipeline, rate)) in [(direct, 1), (layer, LAYER_STEP), (bounce, options.rate)].into_iter().enumerate() {
+                if n != 1 || scene.parts[SEE_THROUGH] > 0 {
+                    d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+                    d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), extent.height.div_ceil(8 * rate), 1);
+                    memory_barrier(compute_to_compute);
+                }
                 mark(5 + n);
             }
         }
