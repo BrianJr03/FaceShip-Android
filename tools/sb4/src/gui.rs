@@ -1022,6 +1022,11 @@ impl eframe::App for Setup {
 // ---------------------------------------------------------------------------------------------
 
 fn style(ctx: &egui::Context) {
+    // The window has one look, its own, on every system. Left to follow the system, the toolkit
+    // keeps what is set here for a dark system only, and where the system is set to a light look
+    // (Windows as it comes, macOS by day) draws its own light one: grey buttons, and dark words
+    // on this window's dark blue.
+    ctx.set_theme(egui::Theme::Dark);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = NAVY;
     visuals.window_fill = PANEL;
@@ -1697,6 +1702,24 @@ mod tests {
         let laid = drawn(&mut setup, &ctx, taller);
         assert!(laid.over <= 0.5, "still {} over in a window {} tall", laid.over, taller[1]);
         buttons_have_their_room(laid, taller, 40.0);
+    }
+
+    #[test]
+    fn the_window_has_its_own_look_whatever_the_systems_is() {
+        // Where the system is set to a light look (Windows as it comes, macOS by day) the window
+        // took the toolkit's light one: grey buttons, and dark words on its own dark blue.
+        let (ctx, mut setup) = window();
+        for system in [egui::Theme::Light, egui::Theme::Dark] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())), system_theme: Some(system), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                setup.draw(ctx);
+                let look = &ctx.style().visuals;
+                assert_eq!(look.override_text_color, Some(TEXT), "{system:?}");
+                assert_eq!(look.widgets.inactive.bg_fill, FIELD, "{system:?}");
+                assert_eq!(look.panel_fill, NAVY, "{system:?}");
+                assert_eq!(ctx.style().text_styles[&TextStyle::Body].size, 15.0, "{system:?}");
+            });
+        }
     }
 
     #[test]
