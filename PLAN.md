@@ -1390,6 +1390,27 @@ drawing thread that takes 3.4 to 5.6 ms of it: on three game frames in ten a pic
 shown. Not measured: Wild Glide and Ancient Excavation (before and after) in turns (the card was held by others), the cold
 start (every shader of the tracer is new: 12 s to compile on a cold driver cache, once), anything on
 NVIDIA's or Intel's cards, and Linux.
+### The two passes of 17 and 18 December, checked together
+
+The build installed on 17 December (0bc8f31) against the two passes joined, the owner's settings (3424x1346, HDR10, FSR Quality, MSAA 4,
+four bounces, the recipe 8 HD pack), the card to itself, Mario walking (the pool: swimming, then diving), 80 s a run, two runs each in
+turns, pictures counted from game frame 3000:
+
+| Place | Pictures a second, before / after | Game frames a second, before / after | Gap p99, ms, before / after | Traced picture, ms, before / after |
+|---|---|---|---|---|
+| Cosmic Cove's pool | 64, 63 / 173, 173 | 57.7, 57.6 / 59.9, 59.9 | 19.1 / 12.5 | 16.9 / 9.4 |
+| Big Tree | 60, 60 / 174, 174 | 59.9 / 59.9 | 17.5 / 9.0 | 11.0 / 10.1 |
+| Wild Glide | 60, 60 / 175, 175 | 59.9 / 59.9 | 17.5 / 13.4 | 11.8 / 11.2 |
+| Ancient Excavation | 124, 125 / 175, 175 | 60.0 / 59.9 | 17.4 / 13.4 | 11.0 / 9.0 |
+| Bowser's gravity fight | 60, 167 / 175, 175 | 59.9 / 59.9 | 17.8, 14.2 / 8.2 | 10.2 / 8.1 |
+| Ghost Conveyor | 139, 148 / 174, 175 | 59.9 / 59.9 | 14.2 / 11.8 | 7.4 / 6.7 |
+| The hub | 175 / 175 | 59.9 / 59.9 | 6.6 / 6.8 | 6.1 / 5.5 |
+| Honeybloom | 175 / 175 | 59.9 / 59.9 | 6.9 / 7.1 | 7.2 / 6.5 |
+
+No gap over 33 ms in any run. Left: where a traced picture takes 9 to 11 ms the pictures of a game frame are finished close together on
+the card and the p99 gap is 12 to 13.5 ms against a median of 5.6 (see the eleventh passes: the trace on a queue of its own, or the
+presents held apart).
+
 ### Eleventh pass (18 December 2026): the drawing thread's processor time
 
 Ghost Conveyor Galaxy and Dig Mine Galaxy (about 2,500 draws a picture) showed 144 to 158 pictures a second at the player's settings
