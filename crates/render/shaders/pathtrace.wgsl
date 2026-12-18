@@ -574,9 +574,9 @@ fn stages_setup(prim: u32, w: vec3<f32>, dir: vec3<f32>, width: f32) -> array<ve
 
 // The texture stages of the draw being shaded, run for the path tracer: `tev_combine` (uber.wgsl)
 // as the games use it, in less code, and without the colour combiners where only the alpha is
-// wanted (an alpha test). The result is `tev_combine`'s, 0-255 a channel. Not done here: a stage
-// that compares, and the bump alpha, which no draw in any level of the game uses (the levels'
-// draws were counted: see PLAN.md). Written for a ray's few places, not the raster pass's many:
+// wanted (an alpha test). The result is `tev_combine`'s, 0-255 a channel. Not done here: the bump
+// alpha, which no draw in the levels counted uses, and an alpha combiner that compares (it reads the
+// colour combiners', which an alpha test leaves out: none was met, see PLAN.md). Written for a ray's few places, not the raster pass's many:
 // `tev_combine` and its arrays, put in each place a ray meets a surface, took more registers
 // than a thread has and more code than the processor's instruction cache holds, which was most
 // of the card's time for a level of leaves.
