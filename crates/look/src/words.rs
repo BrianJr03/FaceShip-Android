@@ -605,6 +605,11 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El juego está en marcha: usa la misma tarjeta gráfica que la creación, así que ambos van más lentos. Detén la creación o cierra el juego.",
     ),
     (
+        "The build is paused while the game runs: both use the same graphics card, and the game's frames come first. It goes on by itself when the game ends, and keeps what it made.",
+        "La construction est en pause pendant que le jeu tourne : les deux utilisent la même carte graphique, et les images du jeu passent avant. Elle reprend toute seule à la fin du jeu, et garde ce qu'elle a fait.",
+        "La creación está en pausa mientras el juego está en marcha: ambos usan la misma tarjeta gráfica, y los fotogramas del juego van primero. Sigue sola cuando el juego termine y conserva lo que ya hizo.",
+    ),
+    (
         "Waiting for the game to end, then the installation starts: it uses the same graphics card.",
         "En attente de la fin du jeu, puis l'installation démarre : elle utilise la même carte graphique.",
         "Esperando a que termine el juego; luego empieza la instalación: usa la misma tarjeta gráfica.",
