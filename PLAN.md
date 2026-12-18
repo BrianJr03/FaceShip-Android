@@ -2738,7 +2738,31 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   signature is not confirmed, its folder removed; and the setup program named setup.exe does
   not wait for itself. Seen in those runs and mended: half a minute of silence before the way
   out where nothing had been started. Not tried anywhere: a PC with UAC on, where the real
-  Visual Studio Installer would show whether it does hand its work on as the stand-in does.
+  Visual Studio Installer would show whether it does hand its work on as the stand-in does;
+  nor Windows 10.
+  How 1.0.1 is published, and in which order: `main` is moved forward to the hotfix's tip
+  first (the launcher's updater refuses a checkout that is ahead of `origin/main`, so a release
+  that `main` does not hold would leave a checkout that took it unable to update again), then
+  the annotated tag is pushed on that commit (its message is the notes; a release published
+  before its tag exists gets a plain tag of GitHub's making, which shows the commit's message
+  instead), then the release, which until then is a draft with no tag, is published. The
+  files: the Windows and Linux ones as 1.0.0's were made (scripts beside 1.0.0's, in
+  `C:\dev\sb4-test\release\v1.0.1`: the commit exported as each system has it, the vendored
+  crates of the 1.0.0 build, the build PC's folders taken out, Linux's stripped), the macOS
+  one by the workflow as a trial of the branch, which publishes nothing.
+  The candidates, built that way from the commit before the last (603f3c5; the release
+  differs from it in README and PLAN only), were tried once more on 17 December. Windows, each
+  of the three states for real, to the end, into a new folder, the launcher and the game
+  started each time: Build Tools without the C++ part (added in 76 s, built in 2 min 17 s),
+  no Visual Studio and no winget (Microsoft's own installer at once, 80 s, built in 2 min
+  15 s), no Visual Studio with winget (80 s, built in 2 min 13 s). Visual Studio's own answer
+  to what setup asks was watched through one install: the compiler's folder is there after
+  9 s, but the tools are listed only 3 s before the installer ends, so setup cannot take them
+  as there too early by much, and gives the installer up to six looks more to end. macOS: the
+  workflow's trial of that commit passed, the program without a terminal of its own (its
+  window, not Terminal), and the setup tool's 87 tests passed on the Mac, the first time the
+  tests of its macOS parts were compiled anywhere. Linux: the trial again, every step passing
+  with the sampler test left out, 1114 tests.
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository

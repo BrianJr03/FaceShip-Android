@@ -468,23 +468,35 @@ copy that 1.0.0 set up is found and updated where it is):
 - **macOS.** The setup program was a bare file that a double-click could not start. It is now
   an app in a zip, `Faceship Setup`, and it no longer needs Homebrew.
 
-How far these repairs were tried: on Windows, on one PC, for real: with no Visual Studio at all
-setup installed Microsoft's build tools through winget, and with winget taken away through
-Microsoft's own installer; where the Build Tools were there without their C++ part it added
-it; each time it went on to build the launcher and the game from the game's files, and both
+How far these repairs were tried. (The setup programs that were tried are builds of the commit
+before the last one, made as the release's are; the release differs from that commit in this
+README and in PLAN.md only.)
+
+On Windows, on one PC (Windows 11), for real: with no Visual Studio at all setup installed
+Microsoft's build tools through winget, and with winget taken away through Microsoft's own
+installer; where the Build Tools were there without their C++ part it added it. Each time it
+went on to build the launcher and the game from the game's files, in a new folder, and both
 started. That PC has Windows' permission prompts switched off, so one thing was not met for
 real there: the Visual Studio Installer handing its work to a second process and coming back
-first, which is what the report's message came from. That, a cancelled install, an installer
-already open, a restart asked for and a download Windows does not confirm were tried against
-stand-ins for Microsoft's programs: the 1.0.0 setup gives the report's message there, and this
-one waits and goes on. On Linux, in a bare Ubuntu 24.04 on GitHub's runner,
-with no compiler, no C headers and no Rust: `sb4.sh` and the setup tool each fetched the
-toolchain from nothing and built with it, the launcher and the setup program were compiled
-and linked by it and need nothing of the system but its C library, and SDL 3 was fetched; the
-game itself was not built there (it is made from your own files), and nothing has run on a
-Steam Deck yet. On macOS, the app was built, unpacked and opened on GitHub's macOS 26 runner,
-where its window came up; the question macOS asks at the first start of a download, and a
-whole setup, have not been tried on a Mac.
+first, which is the likely cause of the report's message (on that PC the 1.0.0 setup did not
+fail either). That, a cancelled install, an installer already open, a restart asked for and a
+download Windows does not confirm were tried against stand-ins for Microsoft's programs: the
+1.0.0 setup gives the report's message there, and this one waits and goes on. Not tried: a PC
+with the permission prompts on, and Windows 10.
+
+On Linux, in a bare Ubuntu 24.04 on GitHub's runner, with no compiler, no C headers and no
+Rust: `sb4.sh` and the setup tool each fetched the toolchain from nothing and built with it,
+the launcher and the setup program were compiled and linked by it and need nothing of the
+system but its C library, SDL 3 was fetched, and the tests passed (but for one about memory,
+left out there, which fails on Linux whatever compiles it). The setup program itself has not
+yet been run through to a built game on Linux: its one run on a system without a compiler was
+under WSL 1, where the toolchain it fetched cannot run, and it stopped there and said so. The
+game was not built with the toolchain (it is made from your own files), and nothing has run
+on a Steam Deck yet.
+
+On macOS, the app was built, unpacked and opened on GitHub's macOS 26 runner, where its window
+came up, and the setup tool's tests passed there; the question macOS asks at the first start
+of a download, and a whole setup, have not been tried on a Mac.
 
 Known gaps:
 
