@@ -2307,7 +2307,7 @@ fn sample_count(wanted: u8, limits: &vk::PhysicalDeviceLimits) -> vk::SampleCoun
 }
 
 /// The kinds of draw the game makes: the parts of a [`PipelineKey`] but the material, as [`blend_kind`]
-/// leaves them. Seen in the story and 41 galaxies, the commonest first; a kind that is not here
+/// leaves them. Seen in the story and 41 galaxies (and the hub's arrival and Rightside Down since), the commonest first; a kind that is not here
 /// works too, but holds the picture up for a moment (a third of a second) the first time.
 #[rustfmt::skip]
 const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
@@ -2347,6 +2347,8 @@ const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
     (0x209, false, Topology::Triangles, false, false),
     (0x229, false, Topology::Triangles, false, false),
     (0x819, false, Topology::Triangles, false, false),
+    (0x289, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x819, false, Topology::Triangles, false, false),
 ];
 
 /// A blend-mode register with its logic operation taken out, for a GPU that has none: the draw
@@ -3798,6 +3800,22 @@ impl Renderer {
         let pipeline = self.builder.build(&generic, None, self.cache)?;
         self.turn_to(Stage::Recording);
         sb4_perf::slow_over("render thread made a generic pipeline", sb4_perf::logging().then_some(started), Duration::from_millis(1));
+        if sb4_perf::logging() {
+            // For the frame log: which kind of draw is missing from `KINDS` (or from what `make_ahead` makes for the settings in use).
+            eprintln!(
+                "[render] pipeline made on the drawing thread ({:.0} ms): blend {:#x}, alpha {}, {:?}, depth from texture {}, cutout {}, motion {}, cover {}, ceiling {}, traced {}",
+                started.elapsed().as_secs_f32() * 1000.0,
+                generic.blend,
+                generic.has_alpha,
+                generic.topology,
+                generic.depth_from_texture,
+                generic.cutout,
+                generic.motion,
+                generic.cover,
+                generic.ceiling,
+                generic.traced
+            );
+        }
         if let Some(log) = self.log.as_mut() {
             log.now.pipelines_made += 1;
             log.now.pipeline_us += stats::us(started.elapsed());
