@@ -670,8 +670,8 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
             curved.set_bend(v);
             let fills = curved.degrees_wide();
             match ScreenCurve::of_bend(v) {
-                Some(preset) => format!("{:.0}%  ({}, {fills:.0}° of your view)", v * 100.0, preset.label()),
-                None => format!("{:.0}%  ({fills:.0}° of your view)", v * 100.0),
+                Some(preset) => format!("{:.0}%  {}, {fills:.0}°", v * 100.0, preset.label()),
+                None => format!("{:.0}%  {fills:.0}°", v * 100.0),
             }
         },
         true,
