@@ -1,15 +1,15 @@
 //! VR's full dive (`sb4_settings::VrView::FullDive`): the game's camera at Mario's eyes.
 //!
 //! Each time the game sets its camera's view (`MR::setCameraViewMtx`), the view is put at Mario's
-//! eyes: his place and a head's height along his up (his gravity's), looking the way the player's
+//! eyes (his eye joint, so the view goes with his animation), looking the way the player's
 //! body faces, laid flat on the ground he stands on. That way starts as the game's own camera
 //! looks, goes along with his ground as his gravity turns, and is turned by the headset's right
 //! stick (`sb4_input::vr_turning`). The renderer turns the view further by the player's head
 //! (VR's immersive drawing), and the Nunchuk's stick is turned the way the head faces before the
-//! game reads it, so Mario moves where the player looks. His head is hidden meanwhile. While an
-//! event camera or a demo runs (cutscenes, the start of a level), the game's own camera is left
-//! as it is, his head shown again, and the way the body faces starts again from the game's camera
-//! afterwards.
+//! game reads it, so Mario moves where the player looks. His head and cap are hidden meanwhile.
+//! While an event camera or a demo runs (cutscenes, the start of a level), the game's own camera
+//! is left as it is, his head and cap shown again, and the way the body faces starts again from
+//! the game's camera afterwards.
 //!
 //! The camera context (`CameraContext`, scene object 24) keeps the view at +0x14 and its inverse
 //! at +0x44, as 3×4 matrices by rows: `MR::getCameraViewMtx` and `MR::getCameraInvViewMtx` read
@@ -39,6 +39,12 @@ unsafe extern "Rust" {
     /// `MR::hidePlayerJoint(name)` and `MR::showPlayerJoint(name)`.
     safe fn fn_80051040(c: &mut Cpu);
     safe fn fn_80051000(c: &mut Cpu);
+    /// `MarioAccess::getPlayerActor()`: Mario's actor.
+    safe fn fn_803b7310(c: &mut Cpu);
+    /// `MR::getJointIndex(actor, name)` (-1 for none of that name) and `MR::getJointMtx(actor,
+    /// name)` (the joint's matrix in the world, 3×4 by rows; past the joints for none).
+    safe fn fn_8002d610(c: &mut Cpu);
+    safe fn fn_8002d530(c: &mut Cpu);
 }
 
 /// The camera context among the scene's objects.
@@ -46,11 +52,13 @@ const CAMERA_CONTEXT: u32 = 24;
 /// Where the camera context keeps the view and its inverse.
 const VIEW: u32 = 0x14;
 const INVERSE_VIEW: u32 = 0x44;
-/// How high Mario's eyes are over where he stands, in the game's units (he is about 170 tall).
+/// Where the eyes are: the joint between Mario's eyes; without it, this high over where he
+/// stands, in the game's units (he is about 170 tall).
+const EYE_JOINT: &[u8] = b"EyePosition\0";
 const EYE_HEIGHT: f32 = 150.0;
-/// The joint hidden while the player sees through his eyes: his head (its face, cap and eyes
-/// hang from it).
-const HEAD_JOINT: &[u8] = b"Head\0";
+/// The joints hidden while the player sees through his eyes: his head (its face and eyes) and his
+/// cap.
+const HIDDEN_JOINTS: [&[u8]; 2] = [b"Head\0", b"Cap0\0"];
 
 /// How fast the right stick turns the player, pushed all the way, in radians a frame of the game
 /// (120° a second).
@@ -108,16 +116,48 @@ fn turned(v: Vec3, up: Vec3, angle: f32) -> Vec3 {
     [v[0] * c + side[0] * s, v[1] * c + side[1] * s, v[2] * c + side[2] * s]
 }
 
-/// Shows or hides Mario's head, when it is not so already.
+/// Puts `name` on the stack at `at`, for a call.
+fn put_name(c: &mut Cpu, at: u32, name: &[u8]) {
+    for (i, &b) in name.iter().enumerate() {
+        c.mem.w8(at + i as u32, b);
+    }
+}
+
+/// Whether Mario's model has a joint of that name (at `at`). (`MR::getJointMtx` and
+/// `MR::hideJoint` take one that is not there as the joint after the last.)
+fn has_joint(c: &mut Cpu, mario: u32, at: u32) -> bool {
+    call(c, fn_8002d610, mario, at) & 0xFFFF != 0xFFFF
+}
+
+/// Shows or hides Mario's head and cap, when they are not so already.
 fn head_shown(c: &mut Cpu, name_at: u32, shown: bool) {
     if HEAD_HIDDEN.load(Ordering::Relaxed) != shown {
         return;
     }
-    for (i, &b) in HEAD_JOINT.iter().enumerate() {
-        c.mem.w8(name_at + i as u32, b);
+    let mario = call(c, fn_803b7310, 0, 0);
+    for name in HIDDEN_JOINTS {
+        put_name(c, name_at, name);
+        if mario != 0 && has_joint(c, mario, name_at) {
+            call(c, if shown { fn_80051000 } else { fn_80051040 }, name_at, 0);
+        }
     }
-    call(c, if shown { fn_80051000 } else { fn_80051040 }, name_at, 0);
     HEAD_HIDDEN.store(!shown, Ordering::Relaxed);
+}
+
+/// Where Mario's eyes are in the world: his eye joint's place, or a head's height over his feet.
+fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3) -> Vec3 {
+    let mario = call(c, fn_803b7310, 0, 0);
+    put_name(c, name_at, EYE_JOINT);
+    if mario != 0 && has_joint(c, mario, name_at) {
+        let m = call(c, fn_8002d530, mario, name_at);
+        if sb4_runtime::Mem::is_ram(m, 48) {
+            let at = [c.mem.rf32(m + 12), c.mem.rf32(m + 28), c.mem.rf32(m + 44)];
+            if at.iter().all(|v| v.is_finite()) {
+                return at;
+            }
+        }
+    }
+    [feet[0] + up[0] * EYE_HEIGHT, feet[1] + up[1] * EYE_HEIGHT, feet[2] + up[2] * EYE_HEIGHT]
 }
 
 /// `MR::setCameraViewMtx`: the game's own, then the view put at Mario's eyes (see the module's
@@ -167,7 +207,7 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let forward = turned(forward, up, -sb4_input::vr_turning() * TURN_SPEED);
     *facing = Some(forward);
     drop(facing);
-    let eye = [feet[0] + up[0] * EYE_HEIGHT, feet[1] + up[1] * EYE_HEIGHT, feet[2] + up[2] * EYE_HEIGHT];
+    let eye = eyes(c, name_at, feet, up);
     let (view, inverse_view) = view_at(eye, forward, up);
     for (k, (v, i)) in view.iter().zip(&inverse_view).enumerate() {
         c.mem.wf32(context + VIEW + 4 * k as u32, *v);
