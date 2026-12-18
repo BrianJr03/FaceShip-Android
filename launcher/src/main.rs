@@ -39,6 +39,15 @@ sb4-launcher [options]: the Faceship launcher
                                  new source into this checkout and build it with `sb4 build`,
                                  printing each step (needs the extracted game folder in the settings)
 
+Options for timing the launcher's frames (development):
+  --frame-log <file.csv>         write each frame's time to this file: seconds since the start,
+                                 milliseconds since the last frame, milliseconds its work took,
+                                 and the screen shown
+  --start <hd-build|check>       start the HD texture pack's build, or an update check, as if
+                                 the player had asked, once the window is up (repeat for both)
+  --tour <seconds>               go to the next screen every this many seconds, unattended:
+                                 home, files, three settings pages, music, updates
+
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
   --page <name>                  open on a screen: home, files, music, updates, settings, or a
@@ -137,6 +146,12 @@ fn run() -> Result<(), String> {
             "--hd-state" => options.pretend_hd = Some(value(&mut i, "--hd-state")?),
             "--version-state" => options.pretend_version = Some(value(&mut i, "--version-state")?),
             flag @ ("--check-updates" | "--install-update") => update_run = Some(flag == "--install-update"),
+            "--frame-log" => options.frame_log = Some(PathBuf::from(value(&mut i, "--frame-log")?)),
+            "--start" => options.start.push(value(&mut i, "--start")?),
+            "--tour" => {
+                let text = value(&mut i, "--tour")?;
+                options.tour = Some(text.parse::<f64>().ok().filter(|s| *s > 0.0).ok_or_else(|| format!("--tour wants a number of seconds, got `{text}`"))?);
+            }
             "--play" => options.press_play = true,
             "--pointer-held" => options.pointer_held = true,
             "--open-list" => options.open_list = Some(value(&mut i, "--open-list")?),

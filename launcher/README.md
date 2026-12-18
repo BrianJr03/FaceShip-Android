@@ -404,6 +404,11 @@ program is looked for beside the launcher, then in a development checkout at
                                look for a new version, or look and install it, without a window
 --play  --open-list <name>  --size <w>x<h>  --pointer <x>,<y>  --pointer-held
                                set up the window for a scripted screenshot
+--frame-log <file.csv>  --tour <seconds>  --start hd-build|check
+                               development aids for timing the frames: write each frame's time
+                               (and which parts of its work took long) to a file, walk through
+                               the screens unattended, start the HD pack's build or an update
+                               check as if asked; off unless given
 --nand <folder>  --dolphin <folder>  --save-list import|options|restore
 --import-save <file>  --own-game-only
                                show the save screens in a screenshot: keep the save in another

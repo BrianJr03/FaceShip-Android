@@ -943,6 +943,12 @@ impl State {
         });
     }
 
+    /// Starts the build as if its question had been answered Yes (for timing a build unattended:
+    /// `--start hd-build`).
+    pub fn hd_build_now(&mut self) {
+        self.hd.want = Some(Want::BuildNow);
+    }
+
     /// A question is up over the screens.
     pub fn hd_question_up(&self) -> bool {
         self.hd.ask.is_some()
