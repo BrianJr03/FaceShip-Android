@@ -1040,6 +1040,9 @@ pub struct Gpu {
     pub cache_id: [u8; 24],
     /// Hardware ray tracing (ray queries in compute shaders), for path tracing, if the GPU has it.
     pub ray_tracing: Option<RayTracing>,
+    /// What an AMD driver says of the shaders it compiled (registers, scratch memory, the code),
+    /// with `SB4_PT_STATS` set: a development aid, see `trace::compile`.
+    pub shader_info: Option<ash::amd::shader_info::Device>,
 }
 
 /// What path tracing takes of the device: acceleration structures, built on the GPU, and ray
@@ -1593,6 +1596,10 @@ impl Gpu {
         if memory_budget {
             device_exts.push(ash::ext::memory_budget::NAME.as_ptr());
         }
+        let shader_info = has(ash::amd::shader_info::NAME) && std::env::var_os("SB4_PT_STATS").is_some();
+        if shader_info {
+            device_exts.push(ash::amd::shader_info::NAME.as_ptr());
+        }
         let mut id_on = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
         let mut wait_on = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
         let mut info = vk::DeviceCreateInfo::default()
@@ -1784,6 +1791,8 @@ impl Gpu {
             }
         });
 
+        let shader_info = shader_info.then(|| ash::amd::shader_info::Device::new(&instance, &device));
+
         Ok(Gpu {
             _entry: entry,
             instance,
@@ -1822,6 +1831,7 @@ impl Gpu {
             nvidia,
             cache_id,
             ray_tracing,
+            shader_info,
         })
     }
 
