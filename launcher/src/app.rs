@@ -1578,8 +1578,15 @@ fn is_crash_signal(_signal: i32) -> bool {
     false
 }
 
-/// What to show when the game ends with a failure: its error lines (or, without any, its last
-/// lines), the exit code, the crash report it left (if it left one) and where the full log is.
+/// How the line starts with which the game says where it wrote a crash report (`announce` in
+/// `crates/hw/src/crash.rs`).
+const REPORT_WRITTEN: &str = "[crash] a report of this was written to";
+
+/// What to show when the game ends with a failure: its error lines, the exit code, the crash
+/// report it left (if it left one) and where the full log is. Without an error line, a game that
+/// left a report is shown by what it said of the crash itself (its "[crash]" lines, but for the
+/// one that gives the report's path, which is given once, below): the report has the log's last
+/// lines. One that left none is shown by its last lines, the only clue there is.
 fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Option<&Path>) -> Vec<String> {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
@@ -1593,10 +1600,10 @@ fn game_failure_lines(log: &Path, status: std::process::ExitStatus, report: Opti
         }
     }
     if shown.is_empty() {
-        shown = lines[lines.len().saturating_sub(3)..]
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
+        shown = match report {
+            Some(_) => lines.iter().filter(|l| l.starts_with("[crash]") && !l.starts_with(REPORT_WRITTEN)).map(|l| l.to_string()).collect(),
+            None => lines[lines.len().saturating_sub(3)..].iter().map(|l| l.to_string()).collect(),
+        };
     }
     shown.truncate(4);
     match status.code() {
@@ -1955,6 +1962,45 @@ mod tests {
             assert!(lines(0xC000_0135).contains("Exit code 0xC0000135"), "{}", lines(0xC000_0135));
             assert!(lines(1).contains("Exit code 1 "), "{}", lines(1));
         }
+    }
+
+    #[test]
+    fn a_crash_with_a_report_is_shown_without_the_logs_last_lines_and_its_path_once() {
+        #[cfg(windows)]
+        let status = {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0xC000_0005)
+        };
+        #[cfg(unix)]
+        let status = {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(11)
+        };
+        let dir = std::env::temp_dir().join(format!("sb4-crash-box-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, report) = (dir.join("game.log"), dir.join("crash-20261217-203142.txt"));
+        // What a player on Linux saw: the last lines before the crash, which say nothing of it,
+        // and the report's path twice.
+        let said = format!(
+            "[start] swapchain created by the driver: 682 ms\n[render] 1.14 s waiting for a pipeline being compiled; the rest of the program ran on; 36 pipelines were still to be compiled\n{REPORT_WRITTEN} {}\n",
+            report.display()
+        );
+        std::fs::write(&log, &said).unwrap();
+        let lines = game_failure_lines(&log, status, Some(&report));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].starts_with("The game crashed") || lines[0].starts_with("Exit code"), "{lines:?}");
+        assert_eq!(lines[1..], [format!("Crash report: {}", report.display()), format!("Full log: {}", log.display())]);
+        // What the game said of the crash itself stays.
+        std::fs::write(&log, format!("[crash] guest read of physical 0x93000000, outside the console's memory\n{said}")).unwrap();
+        let lines = game_failure_lines(&log, status, Some(&report));
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[0].starts_with("[crash] guest read"), "{lines:?}");
+        assert_eq!(lines.iter().filter(|line| line.contains("crash-20261217-203142.txt")).count(), 1, "{lines:?}");
+        // Without a report the last lines are the only clue, and are shown.
+        std::fs::write(&log, "one\ntwo\nthree\nfour\n").unwrap();
+        let lines = game_failure_lines(&log, status, None);
+        assert_eq!(lines[..3], ["two", "three", "four"], "{lines:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

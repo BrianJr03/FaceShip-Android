@@ -64,8 +64,10 @@ USAGE:
                                                   are for Windows; macOS has no icons in its programs
                                                   (the app has one); on Linux the icons are PNG files
                                                   beside the programs, the game uses the system's
-                                                  SDL 3, and the launcher is put in the desktop's app
-                                                  menu (not with --no-desktop).
+                                                  SDL 3 where it is 3.2 or newer (else Debian's,
+                                                  downloaded and put beside the game), and the
+                                                  launcher is put in the desktop's app menu (not
+                                                  with --no-desktop).
                                                   The HD pack (about 50 minutes on a fast graphics card)
                                                   and each kit (NVIDIA DLSS with Ray Reconstruction,
                                                   276 MB; AMD FSR; Intel XeSS) are the player's choice:
@@ -98,21 +100,29 @@ USAGE:
                                                   ask about
   sb4 app [extracted-dir]                         Make the macOS app alone, target/release/FaceShip.app,
                                                   from the launcher and the game as built: both
-                                                  programs, the Vulkan loader, MoltenVK and SDL from
-                                                  Homebrew (brew install vulkan-loader molten-vk
-                                                  sdl3), and the ship from the game's files as the
-                                                  icon (default folder: extracted); signed ad hoc
+                                                  programs, MoltenVK, SDL where there is one
+                                                  (Homebrew's, or what setup downloaded into sdl/),
+                                                  the Vulkan loader where Homebrew has it, and the
+                                                  ship from the game's files as the icon (default
+                                                  folder: extracted); signed ad hoc
   sb4 kits [--dir <dir>] [--all | <kit>...] [--list]
                                                   Fetch the upscaler kits alone (default folder:
                                                   hd/kits); --list lists them and their sizes
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
-  sb4 sdl                                         Put SDL3.dll beside the game alone (Windows): the
-                                                  official SDL release, downloaded once into sdl/,
-                                                  for PlayStation and Switch pads' motion, touchpad
-                                                  and vibration. On macOS it copies Homebrew's
-                                                  libSDL3.dylib (brew install sdl3) instead
+  sb4 sdl                                         Put SDL's library beside the game alone, for
+                                                  PlayStation and Switch pads' motion, touchpad and
+                                                  vibration. Windows: SDL3.dll from the official SDL
+                                                  release, downloaded once into sdl/. macOS:
+                                                  Homebrew's libSDL3.dylib (brew install sdl3), or
+                                                  else SDL's own, downloaded. Linux: nothing where
+                                                  the system has SDL 3.2 or newer, else Debian's
+                                                  libSDL3.so.0, downloaded
+  sb4 toolchain                                   Linux: make sure of a C compiler alone, as a build
+                                                  does first: the system's where it works, else
+                                                  FaceShip's own (Zig, from ziglang.org, checked
+                                                  against its SHA-256) fetched into toolchain/
 
 Disc images may be ISO, WBFS, CISO, WIA or RVZ. The common key file holds the 16-byte Wii
 common key (raw bytes or 32 hex digits). It is not included with these tools; WIA and RVZ
@@ -181,7 +191,9 @@ fn parse_args(raw: &[String]) -> AnyResult<Args> {
 }
 
 fn main() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    // (Finder gave the programs it started a process serial number, `-psn_0_12345`, on older
+    // macOS: it is no command, and with it the setup program would not open its window.)
+    let raw: Vec<String> = std::env::args().skip(1).filter(|arg| !arg.starts_with("-psn_")).collect();
     // The C toolchain's scripts run this program as a compiler and linker (`toolchain.rs`): at
     // once, before anything of the setup or the build is looked at.
     if raw.first().map(String::as_str) == Some("zig-wrap") {
@@ -214,7 +226,7 @@ fn main() -> ExitCode {
         unsafe {
             windows_sys::Win32::System::Console::AllocConsole();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !build::on_a_terminal() && setup::reopen_in_terminal() {
             return ExitCode::SUCCESS;
         }
@@ -320,6 +332,18 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
+        }
+        "toolchain" => {
+            // What a build does first on Linux, alone: nothing where the system's compiler
+            // works, else FaceShip's own, fetched or its scripts written again.
+            #[cfg(target_os = "linux")]
+            {
+                let root = checkout_root()?;
+                toolchain::allows_programs(&root)?;
+                Ok(toolchain::ensure(&root)?)
+            }
+            #[cfg(not(target_os = "linux"))]
+            Err("FaceShip's own C toolchain is for Linux: Windows builds with Microsoft's tools, macOS with Apple's".into())
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");

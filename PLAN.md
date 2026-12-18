@@ -3233,20 +3233,178 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   first, then runs itself out of sight as `sb4 setup --yes ...` and shows how far that has got;
   where no window can open, it asks in a terminal. It installs what building needs (Rust through
   rustup, its installer checked against rust-lang.org's `.sha256`; on Windows the C++ build tools
-  through winget; on Linux the system's packages, with pkexec, or sudo in a terminal; on macOS
-  Homebrew's), unpacks the source into a folder
+  through winget, or, where winget is not there or leaves them out, by Microsoft's own installer
+  (from aka.ms, run only where Windows finds Microsoft's signature on it whole), and either is
+  waited for until Microsoft's installer is done before the tools are looked for; on Linux a C
+  toolchain of its own and SDL 3 where the system has none, with no password, and the system's
+  packages only for the Vulkan loader, and for SDL 3 where the system has a package of it; on macOS Apple's command line tools, MoltenVK and SDL 3:
+  see "Linux" and "macOS" below), unpacks the source into a folder
   (`~/FaceShip` by default; `.setup-files` lists what it wrote, so that a newer one removes what
-  is gone), puts the game's files in `extracted/` (a second version's in `extracted-<ID>/`), builds as `sb4 build` does, makes Windows'
+  is gone), puts the game's files in `extracted/` (a second version's in `extracted-<ID>/`), builds
+  as `sb4 build` does, makes Windows'
   shortcuts and starts the launcher (`tools/sb4/src/setup.rs`). Such a folder is not a git
   checkout, so the launcher's updates do not reach it: a newer setup program updates it. The
   Windows and Linux setup programs are built on this PC (Linux's under WSL 1, Ubuntu 24.04, so it
   needs glibc 2.39 or newer), with the crates vendored and `--remap-path-prefix`, so that no
   folder of the PC that built them is in them; the macOS one by `.github/workflows/setup-macos.yml`,
-  started by hand with the tag (which sets `RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=FaceShip"`
-  before `cargo build --release --locked -p sb4 --features gui`; no script of the repository builds the Windows and Linux ones, so the
-  same two flags, with the home folder's `.cargo` and the checkout's path of that PC, are to be set by hand when they are built: a setup
-  program built without them holds the build PC's folders in its panic messages and its debug information). Never the game's program, the HD pack, the kits, the icons or
-  anything else made from the game's files.
+  started by hand with the tag: it builds the program, makes it an app in a zip
+  (`tools/sb4/setup-app.sh`: "FaceShip Setup.app", signed ad hoc, packed with ditto), tries the
+  app on the runner (unpacked, still allowed to run, its signature whole, running 25 s after
+  being opened) and adds the zip to the release; given a branch as a trial, it publishes
+  nothing. Never the game's program, the HD pack, the kits, the icons or anything else made
+  from the game's files.
+  1.0.1 (17 December) is a repair of the three setup programs, on a branch of its own
+  (`hotfix/1.0.1`) cut from 1.0.0, with none of the other work since. Windows: a PC with a
+  Visual Studio and no C++ tools was told they "were not added" and sent to a page of
+  Microsoft's that is gone (visualstudio.microsoft.com/visual-cpp-build-tools, 404); the
+  Visual Studio Installer hands its work to another process and may be back first, so setup
+  now looks for the tools for as long as one of Microsoft's installers runs, and falls back on
+  Microsoft's installer of the Build Tools. Linux: a Steam Deck's build stopped with "linker
+  `cc` not found"; the setup work of the `faceship` branch that mends it was picked whole (its
+  commits on the rename, Rust 1.99.1, https-only downloads, the launcher's gamepads through
+  SDL, the toolchain and its wrapper), and with it the new name in the programs. macOS:
+  1.0.0's setup program was the program's bare file, which a download leaves without the
+  permission to run, so a double-click did not start it, and the README's Terminal lines
+  named a file the release did not have. Tried on 17 December: the macOS workflow as a trial
+  of the branch built the app on GitHub's macOS 26 runner and opened it as a double-click does,
+  and its window came up (the picture is the run's artifact). Under WSL (Ubuntu 24.04) the
+  Linux setup program, on a path with no compiler, linker, pkg-config or package manager and
+  with the game's files, said there was no C compiler, fetched Zig 0.15.2 (its SHA-256
+  matched), unpacked its 18104 files, and then stopped at its own test of the toolchain: Zig
+  does not run under WSL 1 ("failed to check cache ... Unexpected", also for a bare `zig cc`),
+  and this PC has no WSL 2 (virtualization is off). So a build with the toolchain cannot be
+  run on this PC at all: `.github/workflows/linux-toolchain-trial.yml` does it on a real
+  kernel, in a bare Ubuntu 24.04 with no compiler (sb4.sh from nothing, then `sb4 toolchain`,
+  the launcher, the setup program with its window, SDL 3, and the tests), started by hand or by
+  pushing a branch named trial/<anything>. `sb4 toolchain` is the build's first step on Linux
+  alone, added for that trial. Its first run, 17 December (Linux 7.0, glibc 2.39, no `cc`, `gcc`,
+  `ld`, `ar`, `pkg-config`, `cargo` or `/usr/include/stdio.h`): sb4.sh installed Rust 1.100.1
+  through rustup, fetched Zig and built sb4 (1 min 19 s); `sb4 toolchain` from nothing fetched
+  Zig again by itself, unpacked its 18104 files in 3 s, and its test program compiled, linked
+  and ran in 4 s; the launcher (3 min 21 s) and the setup program with its window (1 min 30 s)
+  were compiled and linked through `sb4 zig-wrap`, and `ldd` names nothing but libm,
+  libpthread, libc, libdl and the loader; `sb4 sdl` put Debian's libSDL3.so.0 (3.2.10) in
+  `sdl/`; and 1114 of the workspace's 1115 tests passed, the one failure being
+  sb4-perf's the_sampler_sees_a_busy_thread_and_the_memory, which asks a test program for more
+  memory of its own than one holds on Linux (it passed under WSL; pull request 8 is about it),
+  so that run ends red. What took long was ziglang.org: 54 MB in 4 min 15 s with curl and in
+  8 min 51 s with sb4's own download, from GitHub and at about the first rate from this PC too.
+  Not tried anywhere: the game's own build with the toolchain, and a Steam Deck.
+  Windows, the same day, after Visual Studio Build Tools and the Windows SDK had been removed
+  from this PC (no `vswhere.exe`, no `link.exe`, winget knowing of no Build Tools): the trial
+  setup program, `setup <the game's folder> --out C:\dev\sb4-test\setup-101\FaceShip --yes
+  --no-start --no-shortcuts --no-hd --no-kits`, said the tools were needed, ran winget
+  (17:42:35), which waited for Microsoft's installer until it was done (17:44:06, a minute and
+  a half: the packages were still in the PC's cache, 3.4 GB installed), said "Microsoft C++
+  build tools: installed.", wrote its 304 source files, copied the game's files, recompiled
+  and built the launcher and the game in 2 min 26 s, fetched SDL 3.4.22 and ended well at
+  17:46:36, four minutes in all. The launcher it built opened (FaceShip Launcher v1.0.1,
+  "Installed - North America") and the game ran its 35 s at the title at 60 fps, on copies of
+  the settings and a save. While it installed, the programs seen running were winget.exe,
+  vs_setup_bootstrapper.exe, vs_buildtools.exe and setup.exe (twice), which are among those
+  setup waits for. Then the rest, the same evening, with the Visual Studio Installer's own
+  `modify --remove` and `uninstall` to put the PC in each state (that PC has UAC switched off,
+  EnableLUA 0, and everything runs with the administrator's rights, so no prompt is ever shown
+  and Microsoft's installer never has to hand its work to an elevated copy of itself).
+  For real: (1) Build Tools without the C++ part, the report's state: the released 1.0.0 setup
+  (checksum as on the release) did not fail there, `setup.exe modify --add` stayed 70 s until
+  it was done and setup said "added"; this branch's setup likewise, 75 s. So the report's
+  message does not come about on such a PC. (2) Microsoft's installer from aka.ms (4 472 384
+  bytes) passed the signature check as setup makes it ("Valid", CN=Microsoft Corporation,
+  O=Microsoft Corporation ...) and took `modify --installPath ... --add
+  Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart --wait`,
+  staying until done (77 s), the tools there after. (3) No Visual Studio product at all and
+  winget taken off the path: "winget could not start (program not found)", the download, the
+  check, "Starting Microsoft's installer", 81 s, "Microsoft C++ build tools: installed.", and
+  the build. Against stand-ins for Microsoft's programs (`vswhere.exe`, the Installer's
+  `setup.exe`, `winget.exe`, and a PowerShell that confirms no signature, so that the real
+  installer could never be run by a trial; the step that installs alone, stopped where setup
+  goes on to its source): an installer that hands its work on and is back at once with 0,
+  done 75 s later: 1.0.0 says the report's words the same second ("the C++ tools were not
+  added to Visual Studio. Install Visual Studio Build Tools ... visual-cpp-build-tools"), this
+  setup says it waits, says so again after a minute, and says "added" 3 s after the installer
+  is done; the same through winget with no Visual Studio ("the C++ build tools were not
+  installed" from 1.0.0, "installed" from this one); 1001 gives "the Visual Studio Installer is
+  open, or another install is running", 1602 "was cancelled", neither with a second installer;
+  3010 the note about a restart and "added"; an installer that fails, or works and installs
+  nothing, or a winget that fails: Microsoft's installer is fetched, and not run where its
+  signature is not confirmed, its folder removed; and the setup program named setup.exe does
+  not wait for itself. Seen in those runs and mended: half a minute of silence before the way
+  out where nothing had been started. Not tried anywhere: a PC with UAC on, where the real
+  Visual Studio Installer would show whether it does hand its work on as the stand-in does;
+  nor Windows 10.
+  How 1.0.1 is published, and in which order: `main` is moved forward to the hotfix's tip
+  first (the launcher's updater refuses a checkout that is ahead of `origin/main`, so a release
+  that `main` does not hold would leave a checkout that took it unable to update again), then
+  the annotated tag is pushed on that commit (its message is the notes; a release published
+  before its tag exists gets a plain tag of GitHub's making, which shows the commit's message
+  instead), then the release, which until then is a draft with no tag, is published. The
+  files: the Windows and Linux ones as 1.0.0's were made (scripts beside 1.0.0's, in
+  `C:\dev\sb4-test\release\v1.0.1`: the commit exported as each system has it, the vendored
+  crates of the 1.0.0 build, the build PC's folders taken out, Linux's stripped), the macOS
+  one by the workflow as a trial of the branch, which publishes nothing.
+  The candidates, built that way from the commit before the last (603f3c5; the release
+  differs from it in README and PLAN only), were tried once more on 17 December. Windows, each
+  of the three states for real, to the end, into a new folder, the launcher and the game
+  started each time: Build Tools without the C++ part (added in 76 s, built in 2 min 17 s),
+  no Visual Studio and no winget (Microsoft's own installer at once, 80 s, built in 2 min
+  15 s), no Visual Studio with winget (80 s, built in 2 min 13 s). Visual Studio's own answer
+  to what setup asks was watched through one install: the compiler's folder is there after
+  9 s, but the tools are listed only 3 s before the installer ends, so setup cannot take them
+  as there too early by much, and gives the installer up to six looks more to end. macOS: the
+  workflow's trial of that commit passed, the program without a terminal of its own (its
+  window, not Terminal), and the setup tool's 87 tests passed on the Mac, the first time the
+  tests of its macOS parts were compiled anywhere. Linux: the trial again, every step passing
+  with the sampler test left out, 1114 tests.
+  Later the same day a player's first run of those candidates on Linux (Bazzite: a read-only
+  system with no C compiler) brought three more things into 1.0.1, on the same branch.
+  Setup's window drew its last lines over the Extras box: what is installed first and the
+  notes were laid out from the window's bottom up with no limit, and Linux has up to four
+  notes. Each page now lays its buttons out first, in a row of a known height (`buttons_row`),
+  and scrolls the rest in the room over them (`above`); what setup installs first and the
+  notes have a box of their own. The window is made taller where its page needs it and the
+  screen has the room (`tallest`, `fitted_height`: a window that opened in the screen's middle
+  has half of what the screen has over 610 points below it, less the bars; where the desktop
+  says where the window is, what is left under it), each height asked for once and never while
+  an edge is dragged, and it can be resized. The pages are drawn in tests with a headless egui
+  context (`drawn`).
+  The game stopped with signal 11 two seconds after its window opened. Pull request 7
+  (adriadam10, 77ffd58), the workaround for RADV of Mesa 26.3.0 and 26.3.1, was merged as it
+  is (see "AMD cards" under Linux). Whether the player's crash is that one is not known:
+  neither the log nor the crash report named the card. The log now does at every start
+  (`driver_line`), and the launcher's box after a crash shows the game's own "[crash]" lines
+  and the report's path once, in place of the log's last three lines.
+  The name is written FaceShip (it was Faceship in the programs since the rename) everywhere a
+  person reads it, the release files' names included; the repository's address stays as GitHub
+  has it, and so do the small-letter names nobody reads (`faceship-setup`, `faceship-cc`, the
+  mark in cargo's settings). Three places needed more than the spelling: the toolchain's block
+  in `.cargo/config.toml` is found by the start of its first line (`block_start`), since the
+  words after it changed; a copy is looked for under today's name, the trial builds' and
+  1.0.0's (`copy_in`); and on Windows this copy's shortcut is removed before it is made again,
+  as Windows keeps the letters a file already has.
+  Setup's texts were read through against the code and corrected: the Linux notes say each
+  thing once (they said "no password" up to five times on one page), the room needed counts
+  Microsoft's tools where FaceShip goes on the system's drive, the stage shown while it works
+  is the step without its folders, and the last page no longer says "ready to play" over a
+  line saying that the game cannot start.
+  How these were tried. Every test on Windows (1,306) and on Linux under WSL (1,206). The
+  candidates built from ce420f8: the Windows one run twice to its
+  end on this PC, into a new folder (built in 3 min 15 s) and over a 1.0.0 copy unpacked into a
+  Starship folder, which it found and updated where it was, the launcher and the game started
+  each time; the Linux one as far as WSL goes (a dry run). The launcher's update of a 1.0.0
+  checkout against a local copy of the repository holding the tag: "New release: v1.0.1",
+  installed, "FaceShip Launcher v1.0.1", up to date. The window looked at on Windows, filled
+  with the report's lines through a switch that is not in the code, at full height and
+  squeezed to 610 points. On GitHub's runners, of ce420f8: the Linux trial, every step
+  passing, 1,118 tests; the macOS trial, the app built, signed and opened (its window, not
+  Terminal), and the setup tool's 93 tests passed on the Mac. The Mac's picture of the window
+  showed the toolkit's light look in it (grey buttons, dark words on the dark blue): the
+  runner is set to light, and egui keeps what `style` sets for the theme in use when it is
+  called (dark, before the system's is known) and takes its default light style once the
+  system says light, as Windows does as it comes; 1.0.0 had the same. `style` now sets the
+  theme to dark for good, and a test draws the window under both (8d895f5, the commit after).
+  Not tried: the window on a Linux or macOS desktop with such
+  notes; the workaround on a card of ours (its author's Radeon 660M is the only one).
   What an update builds is chosen on the same screen (*HD Texture Pack*, *NVIDIA DLSS*) and kept in
   the checkout's `hd/choices.txt`, not in the settings (see "Build choices and build speed").
   Tried end to end on 15 Dec with a copy one commit behind a local copy of the repository
@@ -4026,6 +4184,9 @@ machine with a GPU is to be the user's Xbox Ally X20, over SSH. Done:
 Not tried: opening the window (X11 or Wayland), drawing, sound, keyboard, mouse and pads, the
 launcher's window and its "Playing now", HDR, VR (no headset on Linux) and the HD texture pack
 builder (its crates were not fetched for Linux). Those need a Linux machine with a GPU and SDL 3.
+(Since then a contributor has seen the window, the title screen and the intro drawn on one
+Radeon 660M, under KDE Plasma 6 on Wayland and inside gamescope: see "AMD cards" below. The
+rest of the list is as it was.)
 Known risks to look at there:
 
 - With FIFO (VSync on) on Wayland, a compositor that stops a hidden window's frame callbacks
@@ -4041,6 +4202,21 @@ Known risks to look at there:
   hold from one run to the next.
 - A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
   overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
+
+**AMD cards on Mesa 26.3.0 and 26.3.1.** RADV in those two releases crashes (a null read in the
+driver, inside `vkCmdDrawIndexed`) at the first draw whose pipeline takes the depth test's on and
+off as dynamic state while its pixel shader writes depth: the Z-texture draws, about two seconds
+after the window opens. Mesa 26.3.2 fixed it ("radv: segfault in radv_shader_part_cache_get when
+depth test enable is dynamic and the FS writes depth"). On those two versions (driver ID
+`MESA_RADV`, driver version 26.3.0 up to 26.3.2), `Gpu::static_depth_test` keeps the depth test
+on in the pipelines that write depth, and a draw without a test there passes every fragment
+(`ALWAYS`) and writes no depth, which comes to the same picture. It is only those pipelines: with
+the test kept on in all of them, a Radeon 660M took 17 ms a frame on the title screen for 10.
+Between a pipeline that keeps it and one that takes it as dynamic state, the dynamic depth state
+is set again. `SB4_STATIC_DEPTH_TEST=1` or `0` forces it either way. Tried on a Radeon 660M
+(Rembrandt), KDE Plasma 6 on Wayland and inside gamescope (X11): 26.3.1 crashed at the title in
+seven runs out of seven and with it plays on; 26.3.2, on its usual path, is unchanged (8.1 ms a
+frame on the GPU with the workaround forced, 9.9 without, within the noise between runs).
 
 ### Building with nothing from the system (Linux and macOS setup)
 

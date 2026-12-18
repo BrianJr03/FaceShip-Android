@@ -238,10 +238,20 @@ const OLD_APP_NAME: &str = "Starship.app";
 
 /// Removes the app that version 1.0.0 made in the checkout's `target/release`, which the new
 /// one takes the place of (it would go on running the old programs). Only that folder: an app
-/// the player moved elsewhere is theirs.
+/// the player moved elsewhere is theirs. A link to the new app is left under the old name: the
+/// launcher of 1.0.0 that made this build from inside the old app (its own update) starts
+/// itself again by that path when Restart is pressed, and a Dock entry made for the old app
+/// opens the new one.
 fn remove_old_app(root: &Path) -> bool {
     let old = app_path(root).with_file_name(OLD_APP_NAME);
-    old.is_dir() && std::fs::remove_dir_all(&old).is_ok()
+    // (The folder itself, not the link left by an earlier build.)
+    let there = std::fs::symlink_metadata(&old).is_ok_and(|meta| meta.is_dir());
+    if !there || std::fs::remove_dir_all(&old).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(APP_NAME, &old);
+    true
 }
 
 #[cfg(test)]
@@ -255,8 +265,18 @@ mod tests {
         std::fs::create_dir_all(release.join(OLD_APP_NAME).join("Contents")).unwrap();
         std::fs::create_dir_all(release.join(APP_NAME)).unwrap();
         assert!(remove_old_app(&root));
-        assert!(!release.join(OLD_APP_NAME).exists() && release.join(APP_NAME).is_dir());
+        // The old app's folder is gone, and the new one is there; where there are links (a Mac),
+        // the old name is one to the new app, so that what still starts the old one gets the new.
+        let old = std::fs::symlink_metadata(release.join(OLD_APP_NAME));
+        assert!(!old.as_ref().is_ok_and(|meta| meta.is_dir()) && release.join(APP_NAME).is_dir());
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(release.join(OLD_APP_NAME)).unwrap(), Path::new(APP_NAME));
+        #[cfg(not(unix))]
+        assert!(old.is_err());
+        // The link is no app of 1.0.0: nothing more is removed, by this build or the next.
         assert!(!remove_old_app(&root));
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(release.join(OLD_APP_NAME)).is_ok());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -22,7 +22,17 @@ use std::time::{Duration, Instant};
 /// The FaceShip star: the window's icon and the picture at its top.
 const STAR: &[u8] = include_bytes!("../setup-icon.png");
 
+/// The window's size as it opens, in points. It is made taller where a page needs more and the
+/// screen has the room (`fitted_height`), and a page scrolls where it has not.
 const SIZE: [f32; 2] = [560.0, 610.0];
+/// The smallest the window can be made.
+const LEAST: [f32; 2] = [480.0, 400.0];
+/// The room around a page, inside the window.
+const EDGE: f32 = 22.0;
+/// What the desktop's own bar and the window's title bar take of the screen's height.
+const BARS: f32 = 80.0;
+/// What the desktop's own bar alone takes of it.
+const DESKTOP_BAR: f32 = 48.0;
 
 // The star's colours.
 const NAVY: Color32 = Color32::from_rgb(9, 20, 48);
@@ -47,7 +57,7 @@ pub fn run() -> bool {
             .with_title(format!("FaceShip {} setup", env!("CARGO_PKG_VERSION")))
             .with_app_id("faceship-setup")
             .with_inner_size(SIZE)
-            .with_resizable(false)
+            .with_min_inner_size(LEAST)
             .with_maximize_button(false)
             .with_icon(Arc::new(egui::IconData { rgba: rgba.clone(), width, height })),
         renderer: eframe::Renderer::Wgpu,
@@ -65,7 +75,7 @@ pub fn run() -> bool {
             options,
             Box::new(move |cc| {
                 flag.store(true, Ordering::SeqCst);
-                Ok(Box::new(Setup::new(cc, &rgba, width, height)))
+                Ok(Box::new(Setup::new(&cc.egui_ctx, &rgba, width, height)))
             }),
         )
     }));
@@ -120,7 +130,7 @@ struct Needs {
 
 fn scan() -> Scan {
     let installs = setup::planned_installs()
-        .map(|needs| Needs { list: needs.list.iter().map(|install| (install.describe(), install.is_microsoft(), install.gb())).collect(), notes: needs.notes })
+        .map(|needs| Needs { list: needs.listed(), notes: needs.notes })
         .map_err(|e| capital(&e.to_string()));
     let games = setup::found_games()
         .into_iter()
@@ -217,15 +227,53 @@ struct Setup {
     /// Closing once the work is stopped.
     closing: bool,
     finished: Option<Finished>,
+    /// The height last asked of the window (`fit`): each is asked for once, so that a desktop
+    /// that does not give it is not asked again on every frame.
+    asked_height: Option<f32>,
+    /// The window has not been looked at yet: one that opened taller than its screen is made to
+    /// fit then, and never made shorter after that.
+    opening: bool,
+    /// The window's size on the frame before this one: while it changes (an edge is being
+    /// dragged, or a height that was asked for is arriving) no height is asked for.
+    last_size: Option<egui::Vec2>,
+    /// The field for a typed path has just been shown, and is to be brought into sight.
+    typing_fresh: bool,
+}
+
+/// How a page was laid out: the room its buttons took at the bottom, the room left above them for
+/// the rest, and by how much the rest is taller than that room (it scrolls then).
+#[derive(Clone, Copy)]
+struct Laid {
+    // The two rooms are what the tests look at: that the buttons have theirs, and that the
+    // rest ends over it. The window itself needs only `over`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    bottom: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
+    rest: egui::Rect,
+    over: f32,
+}
+
+impl Laid {
+    /// A page with nothing on it.
+    const NONE: Laid = Laid { bottom: egui::Rect::NOTHING, rest: egui::Rect::NOTHING, over: 0.0 };
 }
 
 impl Setup {
-    fn new(cc: &eframe::CreationContext<'_>, rgba: &[u8], width: u32, height: u32) -> Setup {
-        style(&cc.egui_ctx);
+    /// The window as it opens: the folder suggested, and the look at this system started.
+    fn new(ctx: &egui::Context, rgba: &[u8], width: u32, height: u32) -> Setup {
+        let mut setup = Setup::blank(ctx, rgba, width, height);
+        setup.set_folder(setup::suggested_folder());
+        setup.rescan(ctx);
+        setup
+    }
+
+    /// The window with nothing chosen and nothing looked at.
+    fn blank(ctx: &egui::Context, rgba: &[u8], width: u32, height: u32) -> Setup {
+        style(ctx);
         let picture = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], rgba);
         let options = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-        let star = cc.egui_ctx.load_texture("star", picture, options);
-        let mut setup = Setup {
+        let star = ctx.load_texture("star", picture, options);
+        Setup {
             star,
             page: Page::Choose,
             scan: None,
@@ -253,10 +301,11 @@ impl Setup {
             stopping: false,
             closing: false,
             finished: None,
-        };
-        setup.set_folder(setup::suggested_folder());
-        setup.rescan(&cc.egui_ctx);
-        setup
+            asked_height: None,
+            opening: true,
+            last_size: None,
+            typing_fresh: false,
+        }
     }
 
     fn rescan(&mut self, ctx: &egui::Context) {
@@ -355,8 +404,9 @@ impl Setup {
             Some(Err(e)) => return Some(e.clone()),
             Some(Ok(_)) => {}
         }
-        if let Err(e) = &self.root {
-            return Some(e.clone());
+        if self.root.is_err() {
+            // What is wrong with it is said in full where the folder is shown.
+            return Some("Choose another folder first.".into());
         }
         if self.have_game && self.game.is_none() {
             return None;
@@ -388,6 +438,10 @@ impl Setup {
         }
         if let Some(Ok(needs)) = &self.installs {
             need += needs.list.iter().map(|(_, _, gb)| gb).sum::<f64>();
+            // Microsoft's tools go on the system's drive: they count where FaceShip goes there too.
+            if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
+                need += setup::build_tools_gb(root);
+            }
         }
         Some((need, build::free_space_gb(root)))
     }
@@ -458,7 +512,7 @@ impl Setup {
         } else {
             progress.error.as_deref().map(capital).unwrap_or_else(|| "Setup stopped with an error: the details below say what happened.".into())
         };
-        let note = if ok { root.as_deref().and_then(setup::missing_to_play) } else { None };
+        let note = if ok { root.as_deref().and_then(setup::missing_to_play).map(|note| capital(&note)) } else { None };
         if ok && let Some(root) = &root {
             setup::remember_folder(root);
         }
@@ -528,6 +582,7 @@ impl Setup {
             let _ = frame;
             if !linux_picker_found() {
                 self.typing = Some((kind, String::new()));
+                self.typing_fresh = true;
                 return;
             }
             let (send, receive) = channel();
@@ -572,22 +627,53 @@ impl Setup {
             ui.vertical(|ui| {
                 ui.add_space(4.0);
                 ui.label(RichText::new("FaceShip").size(27.0).strong().color(TEXT));
-                ui.label(RichText::new(line).color(DIM));
+                ui.add(egui::Label::new(RichText::new(line).color(DIM)).wrap());
             });
         });
-        ui.add_space(12.0);
     }
 
-    fn choose_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    fn choose_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) -> Laid {
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let bottom = ui.scope(|ui| self.install_row(ui, action)).response.rect;
+            above(ui, bottom, |ui| self.choices(ui, action))
+        })
+        .inner
+    }
+
+    /// The bottom of the first page, from the bottom up: Install, with what it waits for (or how
+    /// long setup takes) beside it, and over them the drive space it all needs.
+    fn install_row(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        let not_ready = self.not_ready();
+        let (line, colour) = match &not_ready {
+            Some(why) if self.installs.is_none() => (why.clone(), DIM),
+            Some(why) => (why.clone(), WARN),
+            None => (time_line(self.wanted.hd, matches!(&self.installs, Some(Ok(needs)) if !needs.list.is_empty())), DIM),
+        };
+        // The line is laid out first, in the room the button leaves, so that the row is as tall
+        // as the taller of the two and both sit in its middle.
+        let button = vec2(150.0, 40.0);
+        let room = (ui.available_width() - button.x - ui.spacing().item_spacing.x).max(60.0);
+        let line = ui.fonts(|fonts| fonts.layout(line, TextStyle::Body.resolve(ui.style()), colour, room));
+        buttons_row(ui, line.size().y.max(button.y), |ui| {
+            let install = egui::Button::new(RichText::new("Install").size(18.0).strong().color(Color32::WHITE)).fill(BLUE).min_size(button);
+            if ui.add_enabled(not_ready.is_none(), install).clicked() {
+                *action = Some(Action::Install);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(line));
+        });
+        if let Some((need, free)) = self.space {
+            let (text, short) = space_line(need, free);
+            let line = RichText::new(text).color(if short { WARN } else { DIM });
+            ui.add_space(2.0);
+            ui.add(egui::Label::new(line.small()).wrap());
+        }
+    }
+
+    /// The first page above its Install button: the game, the folder, the optional parts, and
+    /// what this system needs first.
+    fn choices(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         self.header(ui, &format!("Setup {}: builds the game from your own copy", env!("CARGO_PKG_VERSION")));
 
-        // Install and what is said about it stay at the bottom; the cards scroll above it, for
-        // where the version, the path and the notes take more room than the window has.
-        egui::TopBottomPanel::bottom("footer").frame(egui::Frame::none()).show_separator_line(false).show_inside(ui, |ui| self.footer(ui, action));
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.cards(ui, action));
-    }
-
-    fn cards(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         card(ui, "Your game", |ui| {
             if self.game.is_none() && self.have_game {
                 let names: Vec<&str> = self.here.iter().map(|region| region.name()).collect();
@@ -595,7 +681,7 @@ impl Setup {
             } else {
                 match &self.game_state {
                     GameState::NotChosen => {
-                        ui.label(RichText::new("Choose your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder, or drop it on this window. Any version works: North America, Europe, Japan or Asia.").color(DIM));
+                        ui.add(egui::Label::new(RichText::new("Choose your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder, or drop it on this window. Any version works: North America, Europe, Japan or Asia.").color(DIM)).wrap());
                         if self.games.is_empty() && !self.archives.is_empty() {
                             let name = self.archives[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             status(ui, "⚠", WARN, &format!("{name} is a .7z archive, which is not read: unpack it first."));
@@ -607,9 +693,9 @@ impl Setup {
                             let shown = elide(ui, &game.display().to_string(), TextStyle::Small);
                             ui.add(egui::Label::new(RichText::new(shown).small().color(DIM)).truncate()).on_hover_text(game.display().to_string());
                             if self.here.contains(&region) {
-                                ui.label(RichText::new("Its files are in this folder already: they are used as they are.").small().color(DIM));
+                                ui.add(egui::Label::new(RichText::new("Its files are in this folder already: they are used as they are.").small().color(DIM)).wrap());
                             } else if self.have_game && self.in_use.is_some_and(|used| used != region) {
-                                ui.label(RichText::new("FaceShip is changed to this version. Saves and the other version's files stay.").small().color(DIM));
+                                ui.add(egui::Label::new(RichText::new("FaceShip is changed to this version. Saves and the other version's files stay.").small().color(DIM)).wrap());
                             }
                         }
                     }
@@ -633,7 +719,7 @@ impl Setup {
                         }
                     });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Choose disc image…").clicked() {
                     *action = Some(Action::Pick(Pick::Image));
                 }
@@ -654,7 +740,7 @@ impl Setup {
                     } else {
                         status(ui, "⚠", WARN, "This disc image is encrypted: reading it needs the Wii common key, which FaceShip does not include.");
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Choose key file…").clicked() {
                             *action = Some(Action::Pick(Pick::Key));
                         }
@@ -664,18 +750,18 @@ impl Setup {
             }
         });
 
-        card(ui, "Install to", |ui| {
+        card(ui, "Where FaceShip goes", |ui| {
             path_row(ui, &self.folder.display().to_string(), || *action = Some(Action::Pick(Pick::Folder)));
             match &self.root {
                 Ok((root, false)) => {
                     let _ = root;
-                    ui.label(RichText::new("A git checkout of FaceShip: it is built as it is.").small().color(DIM));
+                    ui.add(egui::Label::new(RichText::new("This folder already holds FaceShip's source: it is built where it is.").small().color(DIM)).wrap());
                 }
                 Ok((root, true)) if *root != self.folder => {
-                    ui.label(RichText::new(format!("That folder has other things in it, so FaceShip goes in {}.", root.display())).small().color(DIM));
+                    ui.add(egui::Label::new(RichText::new(format!("That folder has other things in it, so FaceShip goes in {}.", root.display())).small().color(DIM)).wrap());
                 }
                 Ok((root, true)) if setup::is_install(root) => {
-                    ui.label(RichText::new("FaceShip is here already: it is updated, and your game's files and choices are kept.").small().color(DIM));
+                    ui.add(egui::Label::new(RichText::new("FaceShip is here already: it is updated, and your game's files and choices are kept.").small().color(DIM)).wrap());
                 }
                 Ok(_) => {}
                 Err(e) => status(ui, "✖", BAD, e),
@@ -684,10 +770,10 @@ impl Setup {
 
         card(ui, "Extras", |ui| {
             let mut wanted = self.wanted;
-            ui.checkbox(&mut wanted.hd, "HD texture pack").on_hover_text(capital(sb4_hd::choices::HD_TIME));
-            ui.label(RichText::new("Sharper textures, made on your graphics card: about 50 minutes more on a fast one.").small().color(DIM));
+            ui.checkbox(&mut wanted.hd, "HD texture pack").on_hover_text(format!("{}.", capital(sb4_hd::choices::HD_TIME)));
+            ui.add(egui::Label::new(RichText::new("Sharper textures, made on your graphics card: about 50 minutes more on a fast one.").small().color(DIM)).wrap());
             if build::KITS {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut wanted.dlss, "NVIDIA DLSS").on_hover_text(sb4_hd::choices::DLSS_NOTICE);
                     ui.checkbox(&mut wanted.fsr, "AMD FSR");
                     ui.checkbox(&mut wanted.xess, "Intel XeSS");
@@ -711,9 +797,17 @@ impl Setup {
                 Pick::Folder => "Where FaceShip goes",
             };
             let mut done = false;
+            ui.add_space(GAP);
+            ui.label(what);
+            let fresh = std::mem::take(&mut self.typing_fresh);
             ui.horizontal(|ui| {
-                ui.label(what);
                 let edit = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 60.0));
+                if fresh {
+                    // It is the page's last line, and may be below what the window shows: it is
+                    // brought into sight and typed into at once.
+                    edit.request_focus();
+                    edit.scroll_to_me(Some(Align::Center));
+                }
                 done = ui.button("Use").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             });
             if done {
@@ -724,148 +818,186 @@ impl Setup {
                 }
             }
         }
-    }
 
-    /// What is said below the cards, and Install.
-    fn footer(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        ui.add_space(6.0);
-        let not_ready = self.not_ready();
-        // What this system is, and what is missing that setup cannot install, said before
-        // Install is pressed.
-        if let Some(Ok(needs)) = &self.installs {
-            for note in &needs.notes {
-                ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
-            }
-            if !needs.list.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let names: Vec<&str> = needs.list.iter().map(|(what, _, _)| what.as_str()).collect();
-                    ui.label(RichText::new(format!("Installed first: {}.", names.join(", "))).small().color(DIM));
+        // What is installed before the build, and what this system is and lacks that setup cannot
+        // install: said before Install is pressed, in the order it was found.
+        if let Some(Ok(needs)) = &self.installs
+            && (!needs.list.is_empty() || !needs.notes.is_empty())
+        {
+            card(ui, if needs.list.is_empty() { "On this system" } else { "Setup installs first" }, |ui| {
+                if !needs.list.is_empty() {
+                    // Each on its own line: their words have commas of their own.
+                    for (what, _, _) in &needs.list {
+                        ui.add(egui::Label::new(capital(what)).wrap());
+                    }
                     if needs.list.iter().any(|(_, microsoft, _)| *microsoft) {
-                        ui.label(RichText::new(" Installing accepts ").small().color(DIM));
-                        ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
-                        ui.label(RichText::new(" for them.").small().color(DIM));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new("Installing Microsoft's tools accepts ").small().color(DIM));
+                            ui.hyperlink_to(RichText::new("Microsoft's licence").small(), setup::MICROSOFT_LICENCE);
+                            ui.label(RichText::new(".").small().color(DIM));
+                        });
                     }
-                });
-            }
-        }
-        if let Some((need, free)) = self.space {
-            let line = match free {
-                Some(free) if free < need => RichText::new(format!("Needs about {need:.0} GB of space, and only {free:.0} GB is free there.")).color(WARN),
-                Some(free) => RichText::new(format!("Needs about {need:.0} GB of space ({free:.0} GB free).")).color(DIM),
-                None => RichText::new(format!("Needs about {need:.0} GB of space.")).color(DIM),
-            };
-            ui.label(line.small());
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let install = egui::Button::new(RichText::new("Install").size(18.0).strong().color(Color32::WHITE)).fill(BLUE).min_size(vec2(150.0, 40.0));
-                let response = ui.add_enabled(not_ready.is_none(), install);
-                if response.clicked() {
-                    *action = Some(Action::Install);
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let line = match &not_ready {
-                        Some(why) if self.installs.is_none() => RichText::new(why).color(DIM),
-                        Some(why) => RichText::new(why).color(WARN),
-                        None => RichText::new(time_line(self.wanted.hd)).color(DIM),
-                    };
-                    ui.add(egui::Label::new(line).wrap());
-                });
+                for note in &needs.notes {
+                    ui.add(egui::Label::new(RichText::new(note).small().color(DIM)).wrap());
+                }
             });
-        });
+        }
     }
 
-    fn working_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let Some(work) = &self.work else { return };
-        self.header(ui, if self.stopping { "Stopping…" } else { "Setting up: this takes a while, and you can use your PC meanwhile" });
-        let progress = work.progress.lock().unwrap();
-        card(ui, "Progress", |ui| {
-            ui.horizontal(|ui| {
-                // The clock at the end of the line, and the stage in what room is left.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(clock(work.started.elapsed())).color(DIM));
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let stage = if progress.stage.is_empty() { "Starting" } else { progress.stage.as_str() };
-                        ui.add(egui::Label::new(RichText::new(stage).strong()).truncate());
-                    });
-                });
-            });
-            // Not animated: egui then draws every frame, for the whole build. The bar moves with
-            // time (`shown`), and the clock redraws it twice a second.
-            ui.add(egui::ProgressBar::new(progress.shown()).fill(BLUE));
-            ui.add(egui::Label::new(RichText::new(&progress.detail).small().color(DIM)).truncate());
-        });
-        log_view(ui, &progress.log, false);
-        drop(progress);
-        ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
-            if ui.add_enabled(!self.stopping, egui::Button::new("Stop").min_size(vec2(90.0, 32.0))).clicked() {
-                self.asking_stop = true;
-            }
-        });
+    fn working_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) -> Laid {
         let _ = action;
+        ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
+            let bottom = ui
+                .scope(|ui| {
+                    if ui.add_enabled(!self.stopping, egui::Button::new("Stop").min_size(vec2(90.0, 32.0))).clicked() {
+                        self.asking_stop = true;
+                    }
+                })
+                .response
+                .rect;
+            above(ui, bottom, |ui| {
+                let Some(work) = &self.work else { return };
+                self.header(ui, if self.stopping { "Stopping…" } else { "This takes a while: you can use your PC meanwhile" });
+                let progress = work.progress.lock().unwrap();
+                card(ui, "Progress", |ui| {
+                    ui.horizontal(|ui| {
+                        // The clock at the end of the line, and the stage in what room is left.
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(clock(work.started.elapsed())).color(DIM));
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let stage = if progress.stage.is_empty() { "Starting" } else { progress.stage.as_str() };
+                                ui.add(egui::Label::new(RichText::new(stage).strong()).truncate());
+                            });
+                        });
+                    });
+                    // Not animated: egui then draws every frame, for the whole build. The bar moves with
+                    // time (`shown`), and the clock redraws it twice a second.
+                    ui.add(egui::ProgressBar::new(progress.shown()).fill(BLUE));
+                    ui.add(egui::Label::new(RichText::new(&progress.detail).small().color(DIM)).truncate());
+                });
+                log_view(ui, &progress.log, false);
+            })
+        })
+        .inner
     }
 
-    fn done_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let Some(finished) = &self.finished else { return };
-        if finished.ok {
-            self.header(ui, "Setup is finished");
-            card(ui, "Ready", |ui| {
-                ui.label(RichText::new("✔  FaceShip is ready to play.").size(20.0).strong().color(GOOD));
-                if finished.took > Duration::ZERO {
-                    ui.label(RichText::new(format!("Set up in {}.", clock(finished.took))).color(DIM));
-                }
-                let later = if cfg!(windows) && self.shortcuts {
-                    "To play later, use the FaceShip shortcut on your desktop or in the Start menu.".to_string()
-                } else if cfg!(target_os = "linux") {
-                    "To play later, start FaceShip Launcher from your app menu.".to_string()
-                } else {
-                    match &finished.root {
-                        Some(root) => format!("To play later, start {}.", setup::launcher_path(root).display()),
-                        None => String::new(),
-                    }
-                };
-                ui.add(egui::Label::new(RichText::new(later).color(DIM)).wrap());
-                ui.add(egui::Label::new(RichText::new("To update FaceShip later, run a newer setup program and choose the same folder.").small().color(DIM)).wrap());
-                if let Some(note) = &finished.note {
-                    ui.add_space(4.0);
-                    status(ui, "⚠", WARN, note);
-                }
-            });
-        } else {
-            self.header(ui, "Setup did not finish");
-            card(ui, "What happened", |ui| {
-                ui.add(egui::Label::new(RichText::new(&finished.message).color(if self.stopping { WARN } else { BAD })).wrap());
-                if let Some(root) = finished.root.as_ref().filter(|root| root.join(setup::LOG).is_file()) {
-                    ui.add(egui::Label::new(RichText::new(format!("All it printed is in {}.", root.join(setup::LOG).display())).small().color(DIM)).wrap());
-                }
-            });
-            log_view(ui, &finished.log, !self.stopping);
-        }
+    fn done_page(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) -> Laid {
+        let Some(finished) = &self.finished else { return Laid::NONE };
         ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if finished.ok {
-                        let can_play = finished.note.is_none() && finished.root.as_deref().is_some_and(|root| setup::launcher_path(root).exists());
-                        let play = egui::Button::new(RichText::new("Play").size(18.0).strong().color(Color32::WHITE)).fill(ORANGE).min_size(vec2(150.0, 40.0));
-                        if ui.add_enabled(can_play, play).clicked() {
-                            *action = Some(Action::Play);
+            let bottom = ui
+                .scope(|ui| {
+                    buttons_row(ui, if finished.ok { 40.0 } else { 36.0 }, |ui| {
+                        if finished.ok {
+                            let can_play = finished.note.is_none() && finished.root.as_deref().is_some_and(|root| setup::launcher_path(root).exists());
+                            let play = egui::Button::new(RichText::new("Play").size(18.0).strong().color(Color32::WHITE)).fill(ORANGE).min_size(vec2(150.0, 40.0));
+                            if ui.add_enabled(can_play, play).clicked() {
+                                *action = Some(Action::Play);
+                            }
+                            if ui.add(egui::Button::new("Close").min_size(vec2(90.0, 40.0))).clicked() {
+                                *action = Some(Action::Close);
+                            }
+                        } else {
+                            if ui.add(egui::Button::new(RichText::new("Back").strong()).fill(BLUE).min_size(vec2(110.0, 36.0))).clicked() {
+                                *action = Some(Action::Back);
+                            }
+                            if ui.add(egui::Button::new("Close").min_size(vec2(90.0, 36.0))).clicked() {
+                                *action = Some(Action::Close);
+                            }
                         }
-                        if ui.add(egui::Button::new("Close").min_size(vec2(90.0, 40.0))).clicked() {
-                            *action = Some(Action::Close);
+                    });
+                })
+                .response
+                .rect;
+            above(ui, bottom, |ui| {
+                if finished.ok {
+                    self.header(ui, "Setup is finished");
+                    card(ui, if finished.note.is_none() { "Ready" } else { "One thing is missing" }, |ui| {
+                        // Ready is said only where it is so: with something still missing, Play
+                        // cannot be pressed, and the line under this one says what to do.
+                        let (line, colour) = if finished.note.is_none() { ("✔  FaceShip is ready to play.", GOOD) } else { ("FaceShip is built, but it cannot start yet.", WARN) };
+                        ui.add(egui::Label::new(RichText::new(line).size(20.0).strong().color(colour)).wrap());
+                        if finished.took > Duration::ZERO {
+                            ui.label(RichText::new(format!("Set up in {}.", clock(finished.took))).color(DIM));
                         }
-                    } else {
-                        if ui.add(egui::Button::new(RichText::new("Back").strong()).fill(BLUE).min_size(vec2(110.0, 36.0))).clicked() {
-                            *action = Some(Action::Back);
+                        let later = if cfg!(windows) && self.shortcuts {
+                            "To play later, use the FaceShip shortcut on your desktop or in the Start menu.".to_string()
+                        } else if cfg!(target_os = "linux") {
+                            "To play later, start FaceShip Launcher from your app menu.".to_string()
+                        } else {
+                            match &finished.root {
+                                Some(root) => format!("To play later, start {}.", setup::launcher_path(root).display()),
+                                None => String::new(),
+                            }
+                        };
+                        ui.add(egui::Label::new(RichText::new(later).color(DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new("To update FaceShip later, run a newer setup program and choose the same folder.").small().color(DIM)).wrap());
+                        if let Some(note) = &finished.note {
+                            ui.add_space(4.0);
+                            status(ui, "⚠", WARN, note);
                         }
-                        if ui.add(egui::Button::new("Close").min_size(vec2(90.0, 36.0))).clicked() {
-                            *action = Some(Action::Close);
+                    });
+                } else {
+                    self.header(ui, "Setup did not finish");
+                    card(ui, "What happened", |ui| {
+                        ui.add(egui::Label::new(RichText::new(&finished.message).color(if self.stopping { WARN } else { BAD })).wrap());
+                        if let Some(root) = finished.root.as_ref().filter(|root| root.join(setup::LOG).is_file()) {
+                            ui.add(egui::Label::new(RichText::new(format!("All it printed is in {}.", root.join(setup::LOG).display())).small().color(DIM)).wrap());
                         }
-                    }
-                });
-            });
+                    });
+                    log_view(ui, &finished.log, !self.stopping);
+                }
+            })
+        })
+        .inner
+    }
+
+    /// Draws the page, and over it the question that is being asked, if one is. Returns how the
+    /// page was laid out and what the player did.
+    fn draw(&mut self, ctx: &egui::Context) -> (Laid, Option<Action>) {
+        let mut action = None;
+        let laid = egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(NAVY).inner_margin(Margin::same(EDGE)))
+            .show(ctx, |ui| match self.page {
+                Page::Choose => self.choose_page(ui, &mut action),
+                Page::Working => self.working_page(ui, &mut action),
+                Page::Done => self.done_page(ui, &mut action),
+            })
+            .inner;
+        if self.asking_stop {
+            self.stop_question(ctx, &mut action);
+        }
+        (laid, action)
+    }
+
+    /// Gives the window the height its page needs (`fitted_height`). Each height is asked for
+    /// once: a desktop that does not give it is not asked again, and a player who then makes the
+    /// window smaller keeps it so.
+    fn fit(&mut self, ctx: &egui::Context, over: f32) {
+        let (screen, top, filled) = ctx.input(|i| {
+            let window = i.viewport();
+            (window.monitor_size, window.inner_rect.map(|inside| inside.min.y), window.maximized == Some(true) || window.fullscreen == Some(true))
         });
+        let now = ctx.screen_rect().size();
+        let steady = self.last_size == Some(now);
+        self.last_size = Some(now);
+        // Not every desktop says its screen's size at once: until it does the window is left alone.
+        let Some(screen) = screen.filter(|screen| screen.y > 1.0) else { return };
+        let opening = std::mem::take(&mut self.opening);
+        if filled {
+            return;
+        }
+        if !steady && !opening {
+            // Its size is changing: it is looked at again once it has stopped.
+            ctx.request_repaint();
+            return;
+        }
+        let height = fitted_height(now.y, over, tallest(screen.y, top), opening);
+        if (height - now.y).abs() >= 1.0 && self.asked_height != Some(height) {
+            self.asked_height = Some(height);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(now.x, height)));
+        }
     }
 
     fn stop_question(&self, ctx: &egui::Context, action: &mut Option<Action>) {
@@ -918,18 +1050,11 @@ impl eframe::App for Setup {
             self.closing = true;
         }
 
-        let mut action = None;
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(NAVY).inner_margin(Margin::same(22.0))).show(ctx, |ui| match self.page {
-            Page::Choose => self.choose_page(ui, &mut action),
-            Page::Working => self.working_page(ui, &mut action),
-            Page::Done => self.done_page(ui, &mut action),
-        });
-        if self.asking_stop {
-            self.stop_question(ctx, &mut action);
-        }
+        let (laid, action) = self.draw(ctx);
         if let Some(action) = action {
             self.act(action, ctx, frame);
         }
+        self.fit(ctx, laid.over);
         if self.work.is_some() {
             // The clock.
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -944,6 +1069,11 @@ impl eframe::App for Setup {
 // ---------------------------------------------------------------------------------------------
 
 fn style(ctx: &egui::Context) {
+    // The window has one look, its own, on every system. Left to follow the system, the toolkit
+    // keeps what is set here for a dark system only, and where the system is set to a light look
+    // (Windows as it comes, macOS by day) draws its own light one: grey buttons, and dark words
+    // on this window's dark blue.
+    ctx.set_theme(egui::Theme::Dark);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = NAVY;
     visuals.window_fill = PANEL;
@@ -979,18 +1109,67 @@ fn style(ctx: &egui::Context) {
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(12.0, 5.0);
         style.spacing.interact_size.y = 26.0;
+        // A page that is taller than its window shows that it scrolls: a thin bar that is always
+        // in sight, over the page's edge, where it takes no room from the text.
+        style.spacing.scroll = egui::style::ScrollStyle { dormant_handle_opacity: 0.55, ..egui::style::ScrollStyle::floating() };
     });
 }
 
-/// A titled box on the page.
+/// The room between the parts of a page.
+const GAP: f32 = 12.0;
+
+/// A titled box on the page, with the room over it: none follows it, so that a page ends where
+/// its last line does and is measured right.
 fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(GAP);
     ui.label(RichText::new(title.to_uppercase()).size(12.0).strong().color(ORANGE));
     ui.add_space(2.0);
     egui::Frame::none().fill(PANEL).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         content(ui);
     });
-    ui.add_space(12.0);
+}
+
+/// A page's row of buttons, from the right, each in the middle of a row `height` tall. The height
+/// is given because a row cannot find it out here: it is laid out from the window's bottom up,
+/// and one that guessed too little would put its buttons below their room.
+fn buttons_row(ui: &mut egui::Ui, height: f32, buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::right_to_left(Align::Center), buttons);
+}
+
+/// The rest of a page, over its buttons. The buttons took `bottom`: they were laid out first, from
+/// the window's bottom up, so they have their room whatever is above them. The rest scrolls where
+/// the window is too short to show it all.
+fn above(ui: &mut egui::Ui, bottom: egui::Rect, rest: impl FnOnce(&mut egui::Ui)) -> Laid {
+    ui.add_space(4.0);
+    let shown = ui.with_layout(Layout::top_down(Align::Min), |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, rest)).inner;
+    Laid { bottom, rest: shown.inner_rect, over: shown.content_size.y - shown.inner_rect.height() }
+}
+
+/// The tallest the window may be made on a screen `screen` tall, so that its bottom stays on the
+/// screen. The window opened in the screen's middle at `SIZE`, so half of what the screen has over
+/// that is below it, less the desktop's bar and the window's title bar (`BARS`). Where the desktop
+/// says where the window is now (`top`, the top of its inside; Wayland does not say), a window
+/// that was moved down has less: what is between its top and the desktop's bar. A top that is not
+/// on this screen (another screen's, whose place is not known) is left out of account.
+fn tallest(screen: f32, top: Option<f32>) -> f32 {
+    let opened = (screen + SIZE[1]) / 2.0 - BARS;
+    let here = top.filter(|top| (0.0..screen).contains(top)).map_or(opened, |top| screen - top - DESKTOP_BAR);
+    opened.min(here).floor().max(LEAST[1])
+}
+
+/// The height for a window that is `now` tall, whose page is `over` taller than the window shows,
+/// and that may be `most` tall at most (`tallest`): as tall as its page, up to that; past it the
+/// page scrolls. A window is never made shorter than it is, but for one that opened taller than
+/// its screen shows (`opening`), on a small or much scaled screen.
+fn fitted_height(now: f32, over: f32, most: f32, opening: bool) -> f32 {
+    if opening && now > most + 4.0 {
+        most
+    } else if over > 0.5 {
+        (now + over).ceil().min(most).max(now)
+    } else {
+        now
+    }
 }
 
 /// A line that starts with a mark in its colour.
@@ -1040,9 +1219,10 @@ fn path_row(ui: &mut egui::Ui, path: &str, mut change: impl FnMut()) {
 
 /// What setup printed, in a box that can be opened.
 fn log_view(ui: &mut egui::Ui, log: &[String], open: bool) {
+    ui.add_space(GAP);
     egui::CollapsingHeader::new(RichText::new("Details").color(DIM)).default_open(open).show(ui, |ui| {
         egui::Frame::none().fill(Color32::from_rgb(6, 13, 32)).rounding(Rounding::same(6.0)).inner_margin(Margin::same(8.0)).show(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(190.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("log").max_height(190.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 let start = log.len().saturating_sub(400);
                 for line in &log[start..] {
                     ui.add(egui::Label::new(RichText::new(line).monospace().color(DIM)).wrap());
@@ -1052,9 +1232,31 @@ fn log_view(ui: &mut egui::Ui, log: &[String], open: bool) {
     });
 }
 
-/// How long the work takes, as the line beside Install says it.
-fn time_line(hd: bool) -> String {
-    if hd { "About 15 minutes, and about 50 more for the HD pack.".into() } else { "About 15 minutes the first time.".into() }
+/// The drive space setup needs and what is free where FaceShip goes, as the line over Install says
+/// them, and whether that is too little. What is needed is rounded up and what is free down, so
+/// that too little never reads as "needs 10 GB, and only 10 GB is free".
+fn space_line(need: f64, free: Option<f64>) -> (String, bool) {
+    let Some(free) = free else { return (format!("Needs about {:.0} GB of space.", need.ceil()), false) };
+    let short = free < need;
+    // Whole gigabytes where they tell the two apart the right way round; where there is just
+    // enough (10.3 free for 10.2), tenths, or it would read "needs 11, 10 free".
+    let (need_shown, free_shown) = if short || free.floor() >= need.ceil() { (format!("{:.0}", need.ceil()), format!("{:.0}", free.floor())) } else { (format!("{need:.1}"), format!("{free:.1}")) };
+    if short {
+        (format!("Needs about {need_shown} GB of space, and only {free_shown} GB is free where FaceShip goes."), true)
+    } else {
+        (format!("Needs about {need_shown} GB of space ({free_shown} GB free)."), false)
+    }
+}
+
+/// How long the work takes, as the line beside Install says it: the build, what is installed
+/// before it (`installs`), and the HD pack (`hd`), whose time is a fast graphics card's.
+fn time_line(hd: bool, installs: bool) -> String {
+    match (hd, installs) {
+        (false, false) => "About 15 minutes the first time.".into(),
+        (false, true) => "About 15 minutes, and more for what is installed first.".into(),
+        (true, false) => "About 15 minutes, and about 50 more on a fast graphics card for the HD pack.".into(),
+        (true, true) => "About 15 minutes, more for what is installed first, and about 50 more on a fast graphics card for the HD pack.".into(),
+    }
 }
 
 /// A time as minutes and seconds (hours too, past one).
@@ -1145,8 +1347,9 @@ impl Progress {
                     "Unpacking FaceShip"
                 }
                 "The game's files" => {
+                    // Extracted from a disc image, or copied from a folder.
                     self.begin(0.14, 0.25, 0.0);
-                    "Copying the game's files"
+                    "Getting the game's files ready"
                 }
                 "Building" => {
                     self.begin(0.25, 0.25, 0.0);
@@ -1156,6 +1359,8 @@ impl Progress {
                     self.begin(1.0, 1.0, 0.0);
                     "Done"
                 }
+                // The questions' headings, which setup prints though the window answered them.
+                "Where FaceShip goes" | "Your game" | "What building needs" | "Optional parts" => "Checking your choices",
                 other => other,
             };
             self.stage = stage.to_string();
@@ -1175,7 +1380,7 @@ impl Progress {
             } else {
                 self.begin(now, (now + 0.015).min(0.98), 10.0);
             }
-            self.stage = what.to_string();
+            self.stage = what.split(" (").next().unwrap_or(what).to_string();
         } else if let Some(percent) = line.trim().strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()) {
             let (from, to) = self.part;
             self.advance(from + (to - from) * percent / 100.0);
@@ -1448,13 +1653,13 @@ mod tests {
         progress.line("Folder: /home/a/FaceShip");
         assert_eq!(progress.root.as_deref(), Some(Path::new("/home/a/FaceShip")));
         progress.line("== The game's files");
-        assert_eq!(progress.stage, "Copying the game's files");
+        assert_eq!(progress.stage, "Getting the game's files ready");
         progress.line("  50%");
         assert!((progress.shown() - (0.14 + 0.11 * 0.5)).abs() < 1e-4);
         progress.line("== Building");
         progress.line("==> [1/5] Recompiling the game's code (game/code)");
         progress.line("==> [2/5] Building the launcher and the game (target/release, game/target/release)");
-        assert_eq!(progress.stage, "Building the launcher and the game (target/release, game/target/release)");
+        assert_eq!(progress.stage, "Building the launcher and the game");
         assert!(progress.shown() >= 0.30 && progress.shown() < 0.92);
         // A part fills as time goes, never past its end.
         progress.began = Some(Instant::now() - Duration::from_secs(100_000));
@@ -1489,8 +1694,196 @@ mod tests {
         assert_eq!(progress.log[LOG_START + 1], first_after);
     }
 
+    /// The window with nothing chosen, and the context it is drawn in: no screen is needed.
+    fn window() -> (egui::Context, Setup) {
+        let ctx = egui::Context::default();
+        let setup = Setup::blank(&ctx, &[255; 4], 1, 1);
+        (ctx, setup)
+    }
+
+    /// The page as a window of `size` lays it out. It is drawn three times, as a window that
+    /// stays open is: what scrolls is measured on one frame and used on the next.
+    fn drawn(setup: &mut Setup, ctx: &egui::Context, size: [f32; 2]) -> Laid {
+        let mut laid = Laid::NONE;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())), ..Default::default() };
+            let _ = ctx.run(input, |ctx| laid = setup.draw(ctx).0);
+        }
+        laid
+    }
+
+    /// The first page with all it can say at once: a game with its key asked for, a second copy
+    /// to choose from, a path being typed, every install and every note a Linux system can have
+    /// (no C compiler, no SDL, no Vulkan loader, no Rust, on a system that boots from an image).
+    fn fullest(setup: &mut Setup) {
+        let root = PathBuf::from("/var/home/someone/A folder with a long name/and another inside it/FaceShip");
+        setup.folder = root.parent().unwrap().to_path_buf();
+        setup.root = Ok((root, true));
+        setup.game = Some(PathBuf::from("/var/home/someone/Downloads/Super Mario Galaxy 2 (USA) (En,Fr,Es).iso"));
+        setup.game_region = Some(Region::NorthAmerica);
+        setup.games = vec![(setup.game.clone().unwrap(), Region::NorthAmerica), (PathBuf::from("/var/home/someone/Desktop/another copy.rvz"), Region::Europe)];
+        // The folder holds another version's files already: the line that says it is changed.
+        setup.have_game = true;
+        setup.here = vec![Region::Japan];
+        setup.in_use = Some(Region::Japan);
+        setup.game_state = GameState::Ready;
+        setup.key = KeyState::Needed;
+        setup.typing = Some((Pick::Key, String::new()));
+        setup.space = Some((12.4, Some(10.2)));
+        setup.wanted.hd = true;
+        let list = [
+            "the system's package for the Vulkan loader and SDL 3 (with your password)",
+            "a C toolchain, Zig (about 54 MB, no password)",
+            "SDL 3 (under 1 MB, no password)",
+            "Rust (about 1 GB)",
+        ];
+        let notes = [
+            "This system's files are read-only (it boots from an image), so nothing is installed into the system: what building needs is downloaded into FaceShip's own folder, and no password is asked.",
+            "No C compiler that works (cc could not be started: No such file or directory (os error 2)). FaceShip downloads its own, Zig 0.15.2 from ziglang.org (about 54 MB, 0.5 GB on the drive), into its folder: no password is needed.",
+            "SDL 3 is not installed (3.2 or newer is needed). FaceShip takes Debian's build of it (under 1 MB), unpacks it beside the programs, and needs no password.",
+            "The Vulkan loader (libvulkan.so.1) is not installed, and cannot be installed from here. Building does not need it, but the game does not start without it: install it with your system's packages (README.md, \"Building on Linux\").",
+        ];
+        setup.installs = Some(Ok(Needs { list: list.iter().map(|what| (what.to_string(), false, 0.5)).collect(), notes: notes.iter().map(|note| note.to_string()).collect() }));
+    }
+
+    /// The buttons have their room at the window's bottom and the rest ends over them.
+    fn buttons_have_their_room(laid: Laid, size: [f32; 2], least: f32) {
+        assert!(laid.bottom.height() >= least, "the buttons' room is {} tall", laid.bottom.height());
+        assert!(laid.bottom.max.y <= size[1] - EDGE + 0.5, "the buttons end at {} in a window {} tall", laid.bottom.max.y, size[1]);
+        assert!(laid.bottom.min.x >= EDGE - 0.5 && laid.bottom.max.x <= size[0] - EDGE + 0.5, "the buttons span {}..{} in a window {} wide", laid.bottom.min.x, laid.bottom.max.x, size[0]);
+        assert!(laid.rest.max.y <= laid.bottom.min.y, "the rest reaches {} and the buttons start at {}", laid.rest.max.y, laid.bottom.min.y);
+        assert!(laid.rest.min.y >= EDGE - 0.5 && laid.rest.height() > 0.0);
+    }
+
+    #[test]
+    fn nothing_is_drawn_over_install_however_much_the_page_says() {
+        // The page a player on Bazzite saw drawn over itself: more lines than the window has room
+        // for. They scroll, in their own room, and Install keeps its own, at every size.
+        for size in [SIZE, LEAST, [SIZE[0], LEAST[1]], [900.0, 1000.0]] {
+            let (ctx, mut setup) = window();
+            fullest(&mut setup);
+            let laid = drawn(&mut setup, &ctx, size);
+            buttons_have_their_room(laid, size, 40.0);
+        }
+        // At the size it opens at, that page is taller than the window: it says by how much, and
+        // a window made taller by that much shows all of it.
+        let (ctx, mut setup) = window();
+        fullest(&mut setup);
+        let over = drawn(&mut setup, &ctx, SIZE).over;
+        assert!(over > 40.0, "{over}");
+        let taller = [SIZE[0], (SIZE[1] + over).ceil()];
+        let (ctx, mut setup) = window();
+        fullest(&mut setup);
+        let laid = drawn(&mut setup, &ctx, taller);
+        assert!(laid.over <= 0.5, "still {} over in a window {} tall", laid.over, taller[1]);
+        buttons_have_their_room(laid, taller, 40.0);
+    }
+
+    #[test]
+    fn the_window_has_its_own_look_whatever_the_systems_is() {
+        // Where the system is set to a light look (Windows as it comes, macOS by day) the window
+        // took the toolkit's light one: grey buttons, and dark words on its own dark blue.
+        let (ctx, mut setup) = window();
+        for system in [egui::Theme::Light, egui::Theme::Dark] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())), system_theme: Some(system), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                setup.draw(ctx);
+                let look = &ctx.style().visuals;
+                assert_eq!(look.override_text_color, Some(TEXT), "{system:?}");
+                assert_eq!(look.widgets.inactive.bg_fill, FIELD, "{system:?}");
+                assert_eq!(look.panel_fill, NAVY, "{system:?}");
+                assert_eq!(ctx.style().text_styles[&TextStyle::Body].size, 15.0, "{system:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_page_that_fits_does_not_scroll() {
+        // Nothing chosen, nothing to install: the page as most players first see it.
+        let (ctx, mut setup) = window();
+        setup.folder = PathBuf::from("/home/someone/FaceShip");
+        setup.root = Ok((setup.folder.clone(), true));
+        setup.installs = Some(Ok(Needs { list: Vec::new(), notes: Vec::new() }));
+        setup.space = Some((8.0, Some(200.0)));
+        let laid = drawn(&mut setup, &ctx, SIZE);
+        assert!(laid.over <= 0.5, "{}", laid.over);
+        buttons_have_their_room(laid, SIZE, 40.0);
+    }
+
+    #[test]
+    fn the_other_pages_keep_their_buttons_too() {
+        // Setup stopped with a long message, the longest setup has: the page scrolls rather than
+        // draw its buttons over it.
+        let (ctx, mut setup) = window();
+        let message = "The C++ build tools were not installed. ".repeat(24);
+        setup.fail(message, None);
+        let laid = drawn(&mut setup, &ctx, [SIZE[0], LEAST[1]]);
+        buttons_have_their_room(laid, [SIZE[0], LEAST[1]], 36.0);
+        assert!(laid.over > 0.0);
+        // And a page that says it went well.
+        let (ctx, mut setup) = window();
+        setup.finished = Some(Finished { ok: true, message: String::new(), took: Duration::from_secs(700), root: None, note: Some("The game needs SDL 3.2 or newer.".repeat(6)), log: Vec::new() });
+        setup.page = Page::Done;
+        let laid = drawn(&mut setup, &ctx, SIZE);
+        buttons_have_their_room(laid, SIZE, 40.0);
+    }
+
+    #[test]
+    fn the_window_is_as_tall_as_its_page_where_the_screen_has_room() {
+        // A screen 1080 tall leaves a window that opened in its middle 155 more: (1080 + 610) / 2 - 80 = 765.
+        let fitted = |now: f32, over: f32, screen: f32, opening: bool| fitted_height(now, over, tallest(screen, None), opening);
+        assert_eq!(tallest(1080.0, None), 765.0);
+        assert_eq!(fitted(610.0, 100.0, 1080.0, false), 710.0);
+        assert_eq!(fitted(610.0, 99.2, 1080.0, false), 710.0);
+        assert_eq!(fitted(610.0, 400.0, 1080.0, false), 765.0);
+        // A page that fits leaves the window as it is.
+        assert_eq!(fitted(610.0, 0.0, 1080.0, false), 610.0);
+        assert_eq!(fitted(610.0, -80.0, 1080.0, false), 610.0);
+        // A Steam Deck's screen (800) has room for 15 more, and one 768 tall for none: there the page scrolls.
+        assert_eq!(fitted(610.0, 100.0, 800.0, false), 625.0);
+        assert_eq!(fitted(610.0, 100.0, 768.0, false), 610.0);
+        // A window the player made taller is not made shorter, whatever the page needs.
+        assert_eq!(fitted(900.0, 0.0, 1080.0, false), 900.0);
+        assert_eq!(fitted(900.0, 50.0, 1080.0, false), 900.0);
+        // A window that opened taller than its screen shows is made to fit it, once.
+        assert_eq!(fitted(610.0, 0.0, 614.0, true), 532.0);
+        assert_eq!(fitted(610.0, 120.0, 614.0, true), 532.0);
+        assert_eq!(fitted(610.0, 0.0, 614.0, false), 610.0);
+        // One a few points over is left alone, and no screen makes it smaller than the least.
+        assert_eq!(fitted(610.0, 0.0, 768.0, true), 610.0);
+        assert_eq!(fitted(610.0, 0.0, 300.0, true), LEAST[1]);
+        // Where the desktop says where the window is: one still where it opened (its inside 266
+        // down a screen 1080 tall) has the same room, and one moved down has what is left under
+        // it, so that its buttons do not go below the screen.
+        assert_eq!(tallest(1080.0, Some(266.0)), 765.0);
+        assert_eq!(tallest(1080.0, Some(100.0)), 765.0);
+        assert_eq!(tallest(1080.0, Some(400.0)), 632.0);
+        assert_eq!(fitted_height(610.0, 200.0, tallest(1080.0, Some(400.0)), false), 632.0);
+        assert_eq!(fitted_height(610.0, 200.0, tallest(1080.0, Some(700.0)), false), 610.0);
+        // A window on another screen, whose place is not known, is treated as where it opened.
+        assert_eq!(tallest(1080.0, Some(-900.0)), 765.0);
+        assert_eq!(tallest(1080.0, Some(1500.0)), 765.0);
+    }
+
+    #[test]
+    fn the_headings_of_the_questions_are_not_shown_as_work() {
+        let mut progress = Progress::default();
+        for heading in ["Where FaceShip goes", "Your game", "What building needs", "Optional parts"] {
+            progress.line(&format!("== {heading}"));
+            assert_eq!(progress.stage, "Checking your choices", "{heading}");
+        }
+    }
+
     #[test]
     fn times_and_messages_read_well() {
+        // Too little room never reads as the same two numbers.
+        assert_eq!(space_line(10.4, Some(10.2)), ("Needs about 11 GB of space, and only 10 GB is free where FaceShip goes.".to_string(), true));
+        assert_eq!(space_line(8.0, Some(633.9)), ("Needs about 8 GB of space (633 GB free).".to_string(), false));
+        assert_eq!(space_line(7.2, None), ("Needs about 8 GB of space.".to_string(), false));
+        // Just enough is not shown as too little.
+        assert_eq!(space_line(10.2, Some(10.3)), ("Needs about 10.2 GB of space (10.3 GB free).".to_string(), false));
+        assert_eq!(space_line(10.0, Some(10.0)), ("Needs about 10 GB of space (10 GB free).".to_string(), false));
+        assert!(time_line(true, true).contains("installed first") && time_line(true, false).contains("fast graphics card") && !time_line(false, false).contains("more"));
         assert_eq!(clock(Duration::from_secs(75)), "1:15");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
         assert_eq!(capital("the key"), "The key");

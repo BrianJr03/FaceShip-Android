@@ -1023,6 +1023,10 @@ pub struct Gpu {
     /// (`shaderStorageImageExtendedFormats`: one and two 16-bit channels, one 8-bit channel), which
     /// the port's own FSR upscaler keeps its working images in.
     pub storage_extended_formats: bool,
+    /// The depth test is on in the pipelines whose pixel shader writes depth, not dynamic state,
+    /// and a draw there without one passes every fragment (`ALWAYS`) and writes none, which comes
+    /// to the same: for RADV in Mesa 26.3.0 and 26.3.1, whose dynamic depth test crashes there.
+    pub static_depth_test: bool,
     /// Samplers can bias the level of detail (`mipLodBias`), which every full Vulkan device can
     /// and a subset one (MoltenVK) says. Without it the bias is left out.
     pub sampler_lod_bias: bool,
@@ -1548,6 +1552,10 @@ impl Gpu {
         // Blending that is a logic operation: not on every GPU (not Apple's).
         let logic_op = supported.logic_op == vk::TRUE;
         let storage_extended_formats = supported.shader_storage_image_extended_formats == vk::TRUE;
+        let (driver, static_depth_test) = static_depth_test(&instance, physical, props.driver_version);
+        // The card and its driver, at every start: a crash report has the log's last lines, and
+        // a crash in a driver (as RADV's of Mesa 26.3.0 and 26.3.1) is known by this one.
+        eprintln!("{}", driver_line(&device_name, &driver.0, &driver.1));
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(bc7)
             .independent_blend(independent_blend)
@@ -1814,6 +1822,7 @@ impl Gpu {
             independent_blend,
             logic_op,
             storage_extended_formats,
+            static_depth_test,
             sampler_lod_bias,
             kit_ready,
             fg_queues,
@@ -2399,6 +2408,55 @@ impl Drop for Gpu {
     }
 }
 
+/// Whether the depth test has to stay out of the pipelines' dynamic state. RADV in Mesa 26.3.0
+/// and 26.3.1 crashes in the first draw whose pipeline takes the depth test's on and off as
+/// dynamic state while its pixel shader writes depth, as the Z-texture draws' do: the crash is in
+/// `vkCmdDrawIndexed`, goes with 26.3.2, and is the one its release notes list as fixed ("radv:
+/// segfault in radv_shader_part_cache_get when depth test enable is dynamic and the FS writes
+/// depth"). Tried on a Radeon 660M: 26.3.1 crashed within 3 seconds of the title screen in every
+/// run, and with the depth test kept in the pipelines played on.
+/// `SB4_STATIC_DEPTH_TEST=1` or `0` forces it either way.
+/// It is returned with the driver's name and what the driver says of itself (its version), which
+/// come from the same question to the card.
+fn static_depth_test(instance: &ash::Instance, physical: vk::PhysicalDevice, driver_version: u32) -> ((String, String), bool) {
+    let forced = std::env::var("SB4_STATIC_DEPTH_TEST").ok();
+    let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
+    unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut v12)) };
+    let text = |chars: &[std::ffi::c_char]| unsafe { CStr::from_ptr(chars.as_ptr()) }.to_string_lossy().into_owned();
+    let driver = (text(&v12.driver_name), text(&v12.driver_info));
+    let affected = radv_dynamic_depth_crash(v12.driver_id, driver_version);
+    let on = match forced.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes") => true,
+        Some(other) => {
+            eprintln!("[render] SB4_STATIC_DEPTH_TEST={other} is neither 1 nor 0: left out of account");
+            affected
+        }
+        None => affected,
+    };
+    if on {
+        let why = if affected { "RADV from Mesa 26.3.0 or 26.3.1, whose dynamic depth test crashes (fixed in Mesa 26.3.2)" } else { "SB4_STATIC_DEPTH_TEST is set" };
+        eprintln!("[render] the depth test is kept in the pipelines that write depth: {why}");
+    } else if affected {
+        eprintln!("[render] RADV from Mesa 26.3.0 or 26.3.1 with SB4_STATIC_DEPTH_TEST off: the game may crash at the title");
+    }
+    (driver, on)
+}
+
+/// The graphics card and its driver, as the log's line says them. A driver gives its name
+/// ("radv", "NVIDIA") and a line of its own with its version ("Mesa 26.3.1", "566.36"); one
+/// that gives neither is left out.
+fn driver_line(card: &str, driver: &str, info: &str) -> String {
+    let driver = [driver.trim(), info.trim()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    if driver.is_empty() { format!("[render] graphics card: {card}") } else { format!("[render] graphics card: {card}, driver: {driver}") }
+}
+
+/// RADV from Mesa 26.3.0 or 26.3.1, whose driver version is Mesa's own version made as Vulkan's
+/// (`VK_MAKE_VERSION`).
+fn radv_dynamic_depth_crash(driver: vk::DriverId, version: u32) -> bool {
+    driver == vk::DriverId::MESA_RADV && (vk::make_api_version(0, 26, 3, 0)..vk::make_api_version(0, 26, 3, 2)).contains(&version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2412,6 +2470,24 @@ mod tests {
         assert!(!none.holds(usize::MAX, 1) && !none.holds(1, usize::MAX));
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| none.write(usize::MAX, &[1])));
         assert!(caught.is_err(), "a write past the end must be refused");
+    }
+
+    #[test]
+    fn the_log_names_the_card_and_its_driver() {
+        assert_eq!(driver_line("AMD Radeon 660M (RADV REMBRANDT)", "radv", "Mesa 26.3.1"), "[render] graphics card: AMD Radeon 660M (RADV REMBRANDT), driver: radv Mesa 26.3.1");
+        assert_eq!(driver_line("NVIDIA GeForce RTX 5090", "NVIDIA", "566.36"), "[render] graphics card: NVIDIA GeForce RTX 5090, driver: NVIDIA 566.36");
+        assert_eq!(driver_line("Apple M2", "", " "), "[render] graphics card: Apple M2");
+    }
+
+    #[test]
+    fn radv_versions_with_the_dynamic_depth_crash() {
+        let radv = vk::DriverId::MESA_RADV;
+        let mesa = |minor, patch| vk::make_api_version(0, 26, minor, patch);
+        assert!(radv_dynamic_depth_crash(radv, mesa(3, 0)));
+        assert!(radv_dynamic_depth_crash(radv, mesa(3, 1)));
+        assert!(!radv_dynamic_depth_crash(radv, mesa(3, 2)));
+        assert!(!radv_dynamic_depth_crash(radv, mesa(2, 8)));
+        assert!(!radv_dynamic_depth_crash(vk::DriverId::AMD_PROPRIETARY, mesa(3, 1)));
     }
 
     #[test]

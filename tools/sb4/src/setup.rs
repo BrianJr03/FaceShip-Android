@@ -139,7 +139,8 @@ pub(crate) enum Game {
 /// Something to install before building, agreed to while the questions were asked.
 #[derive(Debug)]
 pub(crate) enum Install {
-    /// Visual Studio Build Tools with the C++ workload, through winget.
+    /// Visual Studio Build Tools with the C++ workload, through winget, or by Microsoft's own
+    /// installer where winget is not there or does not do it.
     #[cfg(windows)]
     BuildTools,
     /// The C++ tools added to the Visual Studio at this path, by its installer.
@@ -232,6 +233,9 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         need += GAME_GB;
     }
     need += installs.iter().map(Install::gb).sum::<f64>();
+    if installs.iter().any(Install::is_microsoft) {
+        need += build_tools_gb(&root);
+    }
     if let Some(free) = build::free_space_gb(&root)
         && free < need
     {
@@ -354,15 +358,31 @@ fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     Ok((root, true, remember))
 }
 
+/// FaceShip's name as its folder and its shortcuts have it.
+const NAME: &str = "FaceShip";
 /// What FaceShip was called until version 1.0.0: its folder and its shortcuts had this name.
 const OLD_NAME: &str = "Starship";
+/// How the trial builds of 1.0.1 wrote the name. Where file names tell capitals apart (Linux), a
+/// folder of that name is another folder than `NAME`'s, and a copy in it is looked for too.
+const TRIAL_NAME: &str = "Faceship";
 
 /// Where FaceShip goes unless the player says otherwise: beside this program when it is in a
 /// FaceShip folder already, else where the last setup put it, else where one is in the home folder
-/// under its old name, else FaceShip in the home folder.
+/// under one of its names, else FaceShip in the home folder.
 pub(crate) fn suggested_folder() -> PathBuf {
-    let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    suggested_in(here, remembered_folder(), &home())
+    suggested_in(program_folder(), remembered_folder(), &home())
+}
+
+/// The folder a player sees this program in: its own, or, for the setup program of macOS, which
+/// is an app (`<folder>/FaceShip Setup.app/Contents/MacOS/<program>`), the folder the app is in.
+pub(crate) fn program_folder() -> Option<PathBuf> {
+    folder_of_program(&std::env::current_exe().ok()?)
+}
+
+fn folder_of_program(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let app = dir.parent().and_then(Path::parent).filter(|app| dir.ends_with("Contents/MacOS") && app.extension().is_some_and(|ext| ext == "app"));
+    Some(app.and_then(Path::parent).unwrap_or(dir).to_path_buf())
 }
 
 /// [`suggested_folder`] with the places it looks at given: the folder of this program, the one
@@ -370,13 +390,19 @@ pub(crate) fn suggested_folder() -> PathBuf {
 fn suggested_in(here: Option<PathBuf>, remembered: Option<PathBuf>, home: &Path) -> PathBuf {
     here.filter(|dir| is_install(dir))
         .or_else(|| remembered.filter(|dir| is_install(dir)))
-        .or_else(|| Some(home.join(OLD_NAME)).filter(|dir| is_install(dir)))
-        .unwrap_or_else(|| home.join("FaceShip"))
+        .or_else(|| copy_in(home))
+        .unwrap_or_else(|| home.join(NAME))
+}
+
+/// The copy of FaceShip that `dir` holds under one of its names: today's first, then the trial
+/// builds', then version 1.0.0's.
+fn copy_in(dir: &Path) -> Option<PathBuf> {
+    [NAME, TRIAL_NAME, OLD_NAME].iter().map(|name| dir.join(name)).find(|copy| is_install(copy))
 }
 
 /// The folder FaceShip really goes in for a chosen one, and whether the source is unpacked there
 /// (not into a git checkout of FaceShip, which is built as it is). A folder with other things in
-/// it gets FaceShip in a folder of its own (the one already there, if it is there under its old
+/// it gets FaceShip in a folder of its own (the one already there, if it is there under an older
 /// name).
 pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
     let mut root = chosen.to_path_buf();
@@ -394,8 +420,7 @@ pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
             }))
     };
     if full(&root) {
-        let old = root.join(OLD_NAME);
-        root = if is_install(&old) { old } else { root.join("FaceShip") };
+        root = copy_in(&root).unwrap_or_else(|| root.join(NAME));
         if full(&root) {
             return Err(format!("{} has other things in it: choose another folder", root.display()));
         }
@@ -587,9 +612,7 @@ fn top_of(root: &Path, dir: &Path) -> PathBuf {
 /// started from, and in Downloads, the desktop, Documents and the home folder (not below them).
 fn usual_places() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-        places.push(dir);
-    }
+    places.extend(program_folder());
     places.extend(std::env::current_dir().ok());
     let home = home();
     places.extend(["Downloads", "Desktop", "Documents"].iter().map(|name| home.join(name)));
@@ -765,9 +788,11 @@ fn find_game(args: &Args, ask: &Ask, root: &Path) -> AnyResult<Chosen> {
     loop {
         let question = "Drag your disc image (ISO, WBFS, CISO, WIA or RVZ) or extracted game folder into this window, then press Enter:";
         let Some(typed) = ask.line(question) else {
+            // By this program's own file name: a player of a release has no `sb4`.
+            let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_else(|| "sb4".into());
             let archives = found_archives();
             let hint = if archives.is_empty() { String::new() } else { format!(" {}", archive_words(&archives)) };
-            return Err(format!("no copy of the game was found: put your disc image beside this program and run it again, or give it as `sb4 setup <disc image>`.{hint}").into());
+            return Err(format!("no copy of the game was found: put your disc image beside this program and run it again, or start it from a terminal as `{program} setup <disc image>`.{hint}").into());
         };
         if typed.is_empty() {
             return Err("setup stopped: no game was given".into());
@@ -817,7 +842,7 @@ pub(crate) fn needs_key(image: &Path) -> AnyResult<bool> {
 /// the disc.
 pub(crate) fn find_key_file(image: &Path) -> Option<PathBuf> {
     let mut places: Vec<PathBuf> = image.parent().map(Path::to_path_buf).into_iter().collect();
-    places.extend(std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)));
+    places.extend(program_folder());
     for place in places {
         let Ok(entries) = std::fs::read_dir(&place) else { continue };
         for entry in entries.flatten() {
@@ -1055,6 +1080,63 @@ pub(crate) fn planned_installs() -> AnyResult<Needs> {
     plan_installs(&Ask { can: false, agreed: true })
 }
 
+impl Needs {
+    /// Each install as setup's window lists it: its words, whether it accepts Microsoft's licence,
+    /// and the room it takes where FaceShip goes, in gigabytes.
+    #[cfg(feature = "gui")]
+    pub(crate) fn listed(&self) -> Vec<(String, bool, f64)> {
+        // Linux, where the system's package for SDL 3 is asked for too: the download is then what
+        // is done if that package does not give it, and is said so (not as a second SDL 3, with
+        // no password, under one with a password).
+        #[cfg(target_os = "linux")]
+        let packaged_sdl = self.list.iter().any(|install| matches!(install, Install::Packages { commands, .. } if commands.iter().any(|(want, _)| *want == crate::linux::Want::Sdl)));
+        self.list
+            .iter()
+            .map(|install| {
+                let words = match install {
+                    #[cfg(target_os = "linux")]
+                    Install::Sdl if packaged_sdl => "Debian's SDL 3 where that package does not give it (under 1 MB, no password)".to_string(),
+                    other => other.describe(),
+                };
+                (words, install.is_microsoft(), install.gb())
+            })
+            .collect()
+    }
+}
+
+/// What Microsoft's C++ tools take, in gigabytes, as `Install::describe` says it.
+#[cfg(windows)]
+const BUILD_TOOLS_GB: f64 = 5.0;
+
+/// What Microsoft's C++ tools take of the drive that holds `root`. They go where Visual Studio
+/// does, on the system's drive, wherever FaceShip goes: they count where that is the same drive.
+pub(crate) fn build_tools_gb(root: &Path) -> f64 {
+    #[cfg(windows)]
+    {
+        let system = std::env::var_os("ProgramFiles(x86)").or_else(|| std::env::var_os("SystemDrive")).map(PathBuf::from);
+        if let (Some(here), Some(there)) = (drive_of(root), system.as_deref().and_then(drive_of))
+            && here == there
+        {
+            return BUILD_TOOLS_GB;
+        }
+    }
+    let _ = root;
+    0.0
+}
+
+/// The letter of the drive a path is on.
+#[cfg(windows)]
+fn drive_of(path: &Path) -> Option<u8> {
+    use std::path::{Component, Prefix};
+    match std::path::absolute(path).ok()?.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Install {
     /// What this install is, in a few words, with its size.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -1063,7 +1145,7 @@ impl Install {
             #[cfg(windows)]
             Install::BuildTools => "Microsoft's C++ build tools (about 5 GB)".into(),
             #[cfg(windows)]
-            Install::CppIntoVisualStudio { .. } => "the C++ tools for your Visual Studio".into(),
+            Install::CppIntoVisualStudio { .. } => "the C++ tools for your Visual Studio (or Microsoft's Build Tools, about 5 GB, where they cannot be added to it)".into(),
             #[cfg(target_os = "linux")]
             Install::Packages { commands, .. } => format!("the system's package for {} (with your password)", commands.iter().map(|(want, _)| want.name()).collect::<Vec<_>>().join(" and ")),
             #[cfg(target_os = "linux")]
@@ -1082,7 +1164,8 @@ impl Install {
         }
     }
 
-    /// What this takes on the drive, in gigabytes, with a margin.
+    /// What this takes on the drive FaceShip goes on, in gigabytes, with a margin. Microsoft's
+    /// tools go on the system's drive, which may be another: see `build_tools_gb`.
     pub(crate) fn gb(&self) -> f64 {
         match self {
             Install::Rust => RUST_GB,
@@ -1096,8 +1179,8 @@ impl Install {
         }
     }
 
-    /// Whether installing this accepts Microsoft's licence.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    /// Whether this is Microsoft's: installing it accepts Microsoft's licence, and it goes on
+    /// the system's drive.
     pub(crate) fn is_microsoft(&self) -> bool {
         #[cfg(windows)]
         if matches!(self, Install::BuildTools | Install::CppIntoVisualStudio { .. }) {
@@ -1113,16 +1196,40 @@ impl Install {
         match self {
             #[cfg(windows)]
             Install::BuildTools => {
-                let workload = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+                // Through winget where it is there and does it; where it is not (a Windows
+                // without the Store's programs), or leaves the tools out, by Microsoft's own
+                // installer, which is what winget runs.
                 let status = command("winget")
                     .args(["install", "--id", "Microsoft.VisualStudio.2022.BuildTools", "--exact", "--source", "winget"])
-                    .args(["--accept-package-agreements", "--accept-source-agreements", "--override", workload])
+                    .args(["--accept-package-agreements", "--accept-source-agreements", "--override", BUILD_TOOLS_WORKLOAD])
                     .status();
-                if let Err(e) = status {
-                    return Err(format!("winget could not start: {e}. {}", cpp_by_hand()).into());
+                // (Where winget could not even start, nothing of Microsoft's is at work for it:
+                // no waiting for an installer then.)
+                let (started, how) = match status {
+                    Ok(status) if status.success() => (true, Ended::Done),
+                    Ok(status) => {
+                        println!("winget stopped ({status}).");
+                        (true, winget_ended(status.code()))
+                    }
+                    Err(e) => {
+                        println!("winget could not start ({e}).");
+                        (false, Ended::Failed)
+                    }
+                };
+                // A cancel, or another install in the way, where winget says which: said as it
+                // is, with no second installer.
+                if let Some(why) = stopped_by(how) {
+                    return Err(why.into());
                 }
-                if !msvc_found() {
-                    return Err(format!("the C++ build tools were not installed. {}", cpp_by_hand()).into());
+                let mut restart = how == Ended::RestartFirst;
+                if !(if started { cpp_tools_once_installed() } else { msvc_found() }) {
+                    restart |= build_tools_by_installer(None)?;
+                }
+                if !cpp_tools_once_installed() {
+                    return Err(format!("the C++ build tools were not installed{}. {}", restart_first(restart), cpp_by_hand()).into());
+                }
+                if restart {
+                    println!("{RESTART_NOTE}");
                 }
                 println!("Microsoft C++ build tools: installed.");
             }
@@ -1131,11 +1238,36 @@ impl Install {
                 let status = command(vs_installer_dir().join("setup.exe"))
                     .args(["modify", "--installPath", path, "--add", workload, "--includeRecommended", "--passive", "--norestart"])
                     .status();
-                if let Err(e) = status {
-                    return Err(format!("the Visual Studio Installer could not start: {e}. {}", cpp_by_hand()).into());
+                let started = status.is_ok();
+                let how = match status {
+                    Ok(status) => ended(status.code()),
+                    Err(e) => {
+                        println!("The Visual Studio Installer could not start ({e}).");
+                        Ended::Failed
+                    }
+                };
+                // Cancelled, or not started because its window is open: said as it is, with
+                // no second installer and no waiting for one that is not at work.
+                if let Some(why) = stopped_by(how) {
+                    return Err(why.into());
                 }
-                if !msvc_found() {
-                    return Err(format!("the C++ tools were not added to Visual Studio. {}", cpp_by_hand()).into());
+                let mut restart = how == Ended::RestartFirst;
+                // (Its installer hands the work to a process with the administrator's rights
+                // and may be back before that is done: asked at once, the tools were "not
+                // added" while they were still coming.)
+                if !(if started { cpp_tools_once_installed() } else { msvc_found() }) {
+                    // It did not add them: Microsoft's installer of the Build Tools, which
+                    // changes the Build Tools that are there, or puts them beside another
+                    // Visual Studio.
+                    println!("The Visual Studio Installer did not add the C++ tools: trying Microsoft's installer of the Build Tools.");
+                    let its_own = (*workload == BUILD_TOOLS_CPP).then_some(path.as_str());
+                    restart |= build_tools_by_installer(its_own)?;
+                }
+                if !cpp_tools_once_installed() {
+                    return Err(format!("the C++ tools were not added to Visual Studio{}. {}", restart_first(restart), cpp_by_hand()).into());
+                }
+                if restart {
+                    println!("{RESTART_NOTE}");
                 }
                 println!("Microsoft C++ build tools: added.");
             }
@@ -1255,7 +1387,7 @@ fn plan_rust(ask: &Ask) -> AnyResult<Option<Install>> {
     }
     say(
         "Rust, the language FaceShip is written in, is needed to build it. Its installer, rustup, comes from rust-lang.org: \
-         it puts Rust in your user folder (about 1 GB) and adds it to your PATH.",
+         it puts Rust in your home folder (about 1 GB) and sets your terminal up to find it.",
     );
     if !ask.install("Install Rust now?") {
         return Err("Rust is needed to build the game: install it from https://rustup.rs and run setup again".into());
@@ -1352,9 +1484,254 @@ fn msvc_found() -> bool {
     vswhere(Some("Microsoft.VisualStudio.Component.VC.Tools.x86.x64"), "installationPath").is_some()
 }
 
+/// What to do where setup could not install the C++ tools. (The page this named,
+/// visualstudio.microsoft.com/visual-cpp-build-tools, is gone, 404 on 17 December 2026; the
+/// installer itself is where it was.)
 #[cfg(windows)]
 fn cpp_by_hand() -> &'static str {
-    "Install Visual Studio Build Tools with \"Desktop development with C++\" from https://visualstudio.microsoft.com/visual-cpp-build-tools/, then run setup again"
+    "If the Visual Studio Installer is still at work, let it finish and run setup again. Else install Visual Studio Build \
+     Tools with \"Desktop development with C++\": download and run Microsoft's installer, \
+     https://aka.ms/vs/17/release/vs_BuildTools.exe (also on https://visualstudio.microsoft.com/downloads/ under \"Tools \
+     for Visual Studio\"), tick \"Desktop development with C++\" there, then run setup again"
+}
+
+/// Microsoft's own installer of the Build Tools (a small program that fetches the rest), which
+/// winget runs too.
+#[cfg(windows)]
+const BUILD_TOOLS_INSTALLER: &str = "https://aka.ms/vs/17/release/vs_BuildTools.exe";
+
+/// What that installer is told: the C++ tools and what Microsoft recommends with them (the
+/// Windows SDK), with a small window that shows how far it is, to stay until it is done, and
+/// not to restart Windows by itself (which, with a window that asks nothing, it otherwise does
+/// where a restart is needed: it ends with 3010 instead).
+#[cfg(any(windows, test))]
+const BUILD_TOOLS_WORKLOAD: &str = "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+
+/// The C++ tools as the Build Tools name them (a whole Visual Studio names its own
+/// `Microsoft.VisualStudio.Workload.NativeDesktop`).
+#[cfg(any(windows, test))]
+const BUILD_TOOLS_CPP: &str = "Microsoft.VisualStudio.Workload.VCTools";
+
+/// What Microsoft's installer of the Build Tools is started with: to install them, or, where
+/// Build Tools without the C++ tools are at `build_tools`, to add the tools to those.
+#[cfg(any(windows, test))]
+fn installer_args(build_tools: Option<&str>) -> Vec<String> {
+    match build_tools {
+        None => BUILD_TOOLS_WORKLOAD.split_whitespace().map(String::from).collect(),
+        Some(path) => ["modify", "--installPath", path, "--add", BUILD_TOOLS_CPP, "--includeRecommended", "--passive", "--norestart", "--wait"].map(String::from).to_vec(),
+    }
+}
+
+/// How one of Microsoft's installers of Visual Studio ended, by the number it ended with, as
+/// Microsoft lists them ("Use command-line parameters to install Visual Studio", error codes).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// Done.
+    Done,
+    /// Done, and Windows is to be restarted before what was installed is whole (3010; 1641,
+    /// where it restarts by itself).
+    RestartFirst,
+    /// Stopped by the player: Cancel, or its window closed.
+    Cancelled,
+    /// Not started: the Visual Studio Installer is open, Visual Studio is in use, or another
+    /// install is running.
+    Busy,
+    /// Anything else: it failed.
+    Failed,
+}
+
+#[cfg(any(windows, test))]
+fn ended(code: Option<i32>) -> Ended {
+    match code {
+        Some(0) => Ended::Done,
+        Some(3010 | 1641) => Ended::RestartFirst,
+        Some(1602 | 5004 | -1073741510) => Ended::Cancelled,
+        Some(1001 | 1003 | 1618 | 8006) => Ended::Busy,
+        _ => Ended::Failed,
+    }
+}
+
+/// The same for winget, by its own numbers (Microsoft's list of them, "winget error --output"):
+/// it gives these where the package says what its installer's numbers mean, and else one
+/// number for every failure, which is read as a failure that another way may mend.
+#[cfg(any(windows, test))]
+fn winget_ended(code: Option<i32>) -> Ended {
+    match code.map(|code| code as u32) {
+        Some(0) => Ended::Done,
+        // Restart to finish; a restart begun.
+        Some(0x8A15_0109 | 0x8A15_010B) => Ended::RestartFirst,
+        Some(0x8A15_010C) => Ended::Cancelled,
+        // The application runs; another install is in progress; a file is in use; in use by
+        // another application.
+        Some(0x8A15_0101 | 0x8A15_0102 | 0x8A15_0103 | 0x8A15_0111) => Ended::Busy,
+        _ => Ended::Failed,
+    }
+}
+
+/// What to say, and stop with, where an installer was cancelled or could not start for another
+/// one: neither is mended by starting one more.
+#[cfg(any(windows, test))]
+fn stopped_by(how: Ended) -> Option<&'static str> {
+    match how {
+        Ended::Cancelled => Some("the install of Microsoft's C++ tools was cancelled: run setup again to install them"),
+        Ended::Busy => Some("Visual Studio or its Installer is open, or another install is running: close them, or let it finish, then run setup again"),
+        Ended::Done | Ended::RestartFirst | Ended::Failed => None,
+    }
+}
+
+#[cfg(windows)]
+fn restart_first(restart: bool) -> &'static str {
+    if restart { " (Microsoft's installer asks for Windows to be restarted first: restart, then run setup again)" } else { "" }
+}
+
+/// Said where the tools are there and Microsoft's installer asked for a restart all the same.
+#[cfg(windows)]
+const RESTART_NOTE: &str = "Microsoft's installer asks for Windows to be restarted. The build goes on; if it does not find the compiler, restart Windows and run setup again.";
+
+/// The Build Tools by Microsoft's installer itself: downloaded from Microsoft into a new folder
+/// of its own, run only if Windows finds Microsoft's signature on it whole, and waited for.
+/// With `build_tools`, the Build Tools at that path get the C++ tools added instead. Says
+/// whether it asked for Windows to be restarted.
+#[cfg(windows)]
+fn build_tools_by_installer(build_tools: Option<&str>) -> AnyResult<bool> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("faceship-setup-{}-{nanos}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| format!("a folder for Microsoft's installer could not be made ({}): {e}", dir.display()))?;
+    let result = (|| -> AnyResult<bool> {
+        let file = dir.join("vs_BuildTools.exe");
+        println!("Downloading {BUILD_TOOLS_INSTALLER} ...");
+        sb4_kits::net::download_capped(BUILD_TOOLS_INSTALLER, &file, 64 << 20)?;
+        if !signed_by_microsoft(&file) {
+            return Err(format!("Windows did not confirm Microsoft's signature on what {BUILD_TOOLS_INSTALLER} gave, so it was not run. {}", cpp_by_hand()).into());
+        }
+        println!("Starting Microsoft's installer: Windows asks to let it make changes.");
+        let args = installer_args(build_tools);
+        let status = match command(&file).args(&args).status() {
+            // (Windows starts no program that asks for the administrator's rights in its own
+            // file this way, error 740: through the shell, then, which asks for them.)
+            Err(e) if e.raw_os_error() == Some(740) => start_as_administrator(&file, &args),
+            other => other,
+        };
+        match status {
+            Ok(status) => match ended(status.code()) {
+                Ended::Done => Ok(false),
+                Ended::RestartFirst => Ok(true),
+                how => match stopped_by(how) {
+                    Some(why) => Err(why.into()),
+                    None => Err(format!("Microsoft's installer stopped ({status}). {}", cpp_by_hand()).into()),
+                },
+            },
+            Err(e) => Err(format!("Microsoft's installer could not start: {e}. {}", cpp_by_hand()).into()),
+        }
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// Whether Windows finds a whole signature of Microsoft's on a program (Authenticode, asked of
+/// PowerShell, which every Windows has).
+#[cfg(windows)]
+fn signed_by_microsoft(file: &Path) -> bool {
+    let ask = "$s = Get-AuthenticodeSignature -LiteralPath $env:FACESHIP_SIGNED; \
+               if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|, )O=Microsoft Corporation(,|$)') { exit 0 }; exit 1";
+    command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ask])
+        .env("FACESHIP_SIGNED", file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A program started with the administrator's rights, which Windows asks for, and waited for.
+#[cfg(windows)]
+fn start_as_administrator(file: &Path, args: &[String]) -> std::io::Result<std::process::ExitStatus> {
+    // (No argument of ours has a quote in it; a path may have spaces.)
+    let line = args.iter().map(|arg| if arg.contains(' ') { format!("\"{arg}\"") } else { arg.clone() }).collect::<Vec<_>>().join(" ");
+    let start = "$p = Start-Process -FilePath $env:FACESHIP_START -ArgumentList $env:FACESHIP_ARGS -Verb RunAs -Wait -PassThru; if ($p) { exit $p.ExitCode }; exit 1";
+    command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", start]).env("FACESHIP_START", file).env("FACESHIP_ARGS", line).status()
+}
+
+/// The programs of Microsoft's installers of Visual Studio, by their names in small letters.
+#[cfg(any(windows, test))]
+const INSTALLER_PROGRAMS: [&str; 6] = ["vs_installer.exe", "vs_installershell.exe", "vs_installerservice.exe", "vs_setup_bootstrapper.exe", "vs_buildtools.exe", "setup.exe"];
+
+/// Whether `tasks` (what `tasklist /FO CSV /NH` prints) has one of Microsoft's installers of
+/// Visual Studio in it. `own` is this program's own name, which is not one of them whatever it
+/// is called (a setup program renamed `setup.exe` would wait for itself).
+#[cfg(any(windows, test))]
+fn installer_among(tasks: &str, own: Option<&str>) -> bool {
+    let own = own.map(str::to_ascii_lowercase);
+    tasks.lines().filter_map(|line| line.split('"').nth(1)).map(str::to_ascii_lowercase).any(|name| INSTALLER_PROGRAMS.contains(&name.as_str()) && Some(&name) != own.as_ref())
+}
+
+/// Whether one of Microsoft's installers of Visual Studio is running.
+#[cfg(windows)]
+fn installer_at_work() -> bool {
+    let Ok(out) = command("tasklist").args(["/FO", "CSV", "/NH"]).output() else { return false };
+    let own = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()));
+    installer_among(&String::from_utf8_lossy(&out.stdout), own.as_deref())
+}
+
+/// Whether the C++ tools are there once Microsoft's installer is done: looked for now, and
+/// while an installer is still at work, for two hours at most.
+#[cfg(windows)]
+fn cpp_tools_once_installed() -> bool {
+    if msvc_found() {
+        return true;
+    }
+    if installer_at_work() {
+        println!("Microsoft's installer is still at work: waiting for it to finish.");
+    } else {
+        // (The half minute that is given to an installer between its parts: said, so that
+        // nobody takes it for a standstill.)
+        println!("The C++ tools are not there yet: looking again for half a minute, in case Microsoft's installer is still starting.");
+    }
+    // Said again every minute, with what to do where it is only a window left open: nothing
+    // else tells an installer at work from one that is waiting to be closed.
+    let mut said = 0;
+    found_once_done(&msvc_found, &installer_at_work, std::time::Duration::from_secs(5), std::time::Duration::from_secs(2 * 3600), &mut |waited| {
+        let minutes = waited.as_secs() / 60;
+        if minutes > said {
+            said = minutes;
+            println!("Still waiting for Microsoft's installer ({minutes} min). If the Visual Studio Installer's window is only open and installs nothing, close it.");
+        }
+    })
+}
+
+/// `found`, asked every `pause` for as long as an installer is `at_work` (and six times more
+/// after it was last seen: it starts its parts one after another), `most` at the longest.
+/// `waiting` is told how long it has been, each time an installer is seen at work.
+/// (Found while an installer is still at work, the tools are not taken as there at once:
+/// Visual Studio lists them some seconds before its installer is quite done, 3 s in the runs
+/// of 17 December. It is given six looks more to end, and no longer, since a window of it left
+/// open would otherwise hold setup up for nothing.)
+#[cfg(any(windows, test))]
+fn found_once_done(found: &dyn Fn() -> bool, at_work: &dyn Fn() -> bool, pause: std::time::Duration, most: std::time::Duration, waiting: &mut dyn FnMut(std::time::Duration)) -> bool {
+    let began = std::time::Instant::now();
+    let mut idle = 0;
+    let mut closing = 0;
+    loop {
+        if found() {
+            if closing >= 6 || !at_work() {
+                return true;
+            }
+            closing += 1;
+            std::thread::sleep(pause);
+            continue;
+        }
+        if at_work() {
+            idle = 0;
+            waiting(began.elapsed());
+        } else {
+            idle += 1;
+        }
+        if idle > 6 || began.elapsed() >= most {
+            return false;
+        }
+        std::thread::sleep(pause);
+    }
 }
 
 #[cfg(windows)]
@@ -1370,7 +1747,8 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
         let workload = if build_tools { "Microsoft.VisualStudio.Workload.VCTools" } else { "Microsoft.VisualStudio.Workload.NativeDesktop" };
         say(&format!(
             "Visual Studio is installed ({path}) without its C++ tools, which the game is compiled with. Its installer can add \
-             them (\"Desktop development with C++\", a few GB); Windows asks to let it make changes. {licence}"
+             them (\"Desktop development with C++\", a few GB). If it does not, Microsoft's installer of the Build Tools is \
+             downloaded and adds them. Windows asks to let it make changes. {licence}"
         ));
         if !ask.install("Add them now?") {
             return Err(cpp_by_hand().into());
@@ -1379,14 +1757,11 @@ fn plan_build_tools(ask: &Ask) -> AnyResult<Option<Install>> {
     }
     say(&format!(
         "The game is compiled with Microsoft's C++ build tools (Visual Studio Build Tools: the compiler, the linker and the \
-         Windows SDK, about 5 GB), free and installed by Windows' own winget; Windows asks to let the installer make \
-         changes. {licence}"
+         Windows SDK, about 5 GB), free and installed by Windows' own winget, or by Microsoft's installer where winget is \
+         not there; Windows asks to let the installer make changes. {licence}"
     ));
     if !ask.install("Install them now?") {
         return Err(cpp_by_hand().into());
-    }
-    if command("winget").arg("--version").stdout(Stdio::null()).status().is_err() {
-        return Err(format!("winget is not on this PC. {}", cpp_by_hand()).into());
     }
     Ok(Some(Install::BuildTools))
 }
@@ -1528,10 +1903,10 @@ pub(crate) fn missing_to_play(root: &Path) -> Option<String> {
     {
         let beside = root.join("game").join("target").join("release").join("libSDL3.so.0");
         if !crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST) && !beside.exists() {
-            return Some("the game needs SDL 3.2 or newer, which is not installed, and could not be downloaded. Run setup again with a network connection, or install your system's SDL 3 package (README.md, \"Building on Linux\"), then start the launcher.".into());
+            return Some("the game needs SDL 3.2 or newer, which this system does not have and which could not be downloaded. Run setup again with a network connection, or install your system's SDL 3 package (README.md, \"Building on Linux\"), then start the launcher.".into());
         }
         if !crate::libs::system_has("libvulkan.so.1") {
-            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages (SteamOS has it already; Ubuntu: libvulkan1; Fedora: vulkan-loader), then start the launcher.".into());
+            return Some("the Vulkan loader (libvulkan.so.1) is not installed. Install it with your system's packages (Ubuntu: libvulkan1; Fedora: vulkan-loader; Arch: vulkan-icd-loader), then start the launcher.".into());
         }
     }
     #[cfg(target_os = "macos")]
@@ -1656,9 +2031,11 @@ fn unpack_source(root: &Path) -> AnyResult<()> {
 const SHORTCUT_SCRIPT: &str = "$shell = New-Object -ComObject WScript.Shell; \
     foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { \
     $old = Join-Path $dir ($env:SB4_OLD_NAME + '.lnk'); \
-    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old } \
-    $path = Join-Path $dir 'FaceShip.lnk'; \
-    if ((Test-Path -LiteralPath $path) -and ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER)) { Write-Output \"kept $path\"; continue } \
+    if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq $env:SB4_LAUNCHER)) { Remove-Item -LiteralPath $old -Force } \
+    $path = Join-Path $dir ($env:SB4_NAME + '.lnk'); \
+    if (Test-Path -LiteralPath $path) { \
+    if ($shell.CreateShortcut($path).TargetPath -ne $env:SB4_LAUNCHER) { Write-Output \"kept $path\"; continue } \
+    Remove-Item -LiteralPath $path -Force } \
     $link = $shell.CreateShortcut($path); \
     $link.TargetPath = $env:SB4_LAUNCHER; $link.WorkingDirectory = $env:SB4_ROOT; \
     $link.IconLocation = $env:SB4_LAUNCHER + ',0'; $link.Description = 'FaceShip Launcher'; $link.Save(); \
@@ -1676,11 +2053,14 @@ fn add_shortcuts(root: &Path) {
         return;
     }
     // A shortcut named FaceShip that starts another copy (one put there by hand, say) is left as
-    // it is. One with the old name that starts this copy gives way to the new one.
+    // it is. One with the old name that starts this copy gives way to the new one, and this
+    // copy's own is made anew, so that its file has the name as it is written today (Windows
+    // would keep the letters a trial build of 1.0.1 gave it: Faceship).
     let output = command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT])
         .env("SB4_LAUNCHER", &launcher)
         .env("SB4_ROOT", root)
+        .env("SB4_NAME", NAME)
         .env("SB4_OLD_NAME", OLD_NAME)
         .stdin(Stdio::null())
         .output();
@@ -1726,6 +2106,15 @@ pub(crate) fn start_launcher(launcher: &Path, root: &Path) -> std::io::Result<()
     command.spawn().map(drop)
 }
 
+/// macOS, where the app was started with no terminal (a double-click) and its window could not
+/// open: opens the program again in Terminal, so that it can ask its questions there. The copy
+/// it opens has a terminal, so it never opens another.
+#[cfg(target_os = "macos")]
+pub fn reopen_in_terminal() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    Command::new("open").args(["-a", "Terminal"]).arg(&exe).status().is_ok_and(|status| status.success())
+}
+
 /// Where a Linux desktop started this program with no terminal (a double-click in a file
 /// manager): opens it again in one, so that it can ask its questions. False when none is found.
 /// The copy it opens has a terminal, so it never opens another.
@@ -1751,6 +2140,132 @@ pub fn reopen_in_terminal() -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The setup program of macOS is an app: "beside the program" is beside the app, where a
+    /// player would put their disc image, not inside it.
+    #[test]
+    fn beside_the_program_is_beside_the_app_it_is_in() {
+        use std::path::{Path, PathBuf};
+        let folder = |exe: &str| super::folder_of_program(Path::new(exe));
+        assert_eq!(folder("/Users/a/Downloads/FaceShip Setup.app/Contents/MacOS/faceship-setup"), Some(PathBuf::from("/Users/a/Downloads")));
+        assert_eq!(folder("/home/a/Downloads/FaceShip-Setup-v1.0.1-linux-x86_64"), Some(PathBuf::from("/home/a/Downloads")));
+        // A folder that only looks like an app's, and a program one level too deep or too high.
+        assert_eq!(folder("/Users/a/Contents/MacOS/sb4"), Some(PathBuf::from("/Users/a/Contents/MacOS")));
+        assert_eq!(folder("/Users/a/X.app/Contents/MacOS/bin/sb4"), Some(PathBuf::from("/Users/a/X.app/Contents/MacOS/bin")));
+        assert_eq!(folder("/Users/a/X.app/Contents/sb4"), Some(PathBuf::from("/Users/a/X.app/Contents")));
+        // An app at the top of a drive has no folder above it to look in but the top itself.
+        assert_eq!(folder("/X.app/Contents/MacOS/sb4"), Some(PathBuf::from("/")));
+    }
+
+    /// Microsoft's installer is waited for: the tools are looked for while it is at work, and a
+    /// little longer, and no longer than the most.
+    #[test]
+    fn the_cpp_tools_are_looked_for_until_microsofts_installer_is_done() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let none = Duration::ZERO;
+        let long = Duration::from_secs(3600);
+        // There already: not asked twice.
+        let asked = Cell::new(0);
+        let quiet = &mut |_: Duration| {};
+        assert!(super::found_once_done(&|| { asked.set(asked.get() + 1); true }, &|| false, none, long, quiet));
+        assert_eq!(asked.get(), 1);
+        // The installer works for twenty looks, and the tools are there after it: found.
+        let looks = Cell::new(0);
+        let mut told = 0;
+        assert!(super::found_once_done(&|| looks.get() > 20, &|| { looks.set(looks.get() + 1); looks.get() <= 20 }, none, long, &mut |_| told += 1));
+        assert_eq!(told, 20, "told of the wait each time the installer was seen at work");
+        // It came back at once and went on under another name for three looks: still found.
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| { looks.set(looks.get() + 1); looks.get() > 3 }, &|| false, none, long, quiet));
+        // Nothing at work and nothing there: given up after a few looks, not waited out.
+        let looks = Cell::new(0);
+        assert!(!super::found_once_done(&|| { looks.set(looks.get() + 1); false }, &|| false, none, long, quiet));
+        assert_eq!(looks.get(), 7);
+        // An installer that never ends: no longer than the most.
+        assert!(!super::found_once_done(&|| false, &|| true, Duration::from_millis(1), Duration::from_millis(20), quiet));
+        // The tools are listed while the installer is still closing: it is let end first (three
+        // looks here), and one that does not end is given six looks and no more.
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| true, &|| { looks.set(looks.get() + 1); looks.get() <= 3 }, none, long, quiet));
+        assert_eq!(looks.get(), 4);
+        let looks = Cell::new(0);
+        assert!(super::found_once_done(&|| true, &|| { looks.set(looks.get() + 1); true }, none, long, quiet));
+        assert_eq!(looks.get(), 6);
+    }
+
+    /// Microsoft's installer is told to install the Build Tools with the C++ tools, or to add
+    /// them to Build Tools that are there, and to stay until it is done either way.
+    #[test]
+    fn microsofts_installer_installs_the_cpp_tools_or_adds_them_to_the_build_tools_there() {
+        let install = super::installer_args(None);
+        assert_eq!(install, ["--wait", "--passive", "--norestart", "--add", "Microsoft.VisualStudio.Workload.VCTools", "--includeRecommended"]);
+        let path = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools";
+        let add = super::installer_args(Some(path));
+        assert_eq!(add[..3], ["modify", "--installPath", path]);
+        assert!(add.windows(2).any(|pair| pair == ["--add", super::BUILD_TOOLS_CPP]));
+        assert!(add.iter().any(|arg| arg == "--wait") && add.iter().any(|arg| arg == "--passive"));
+        assert!(super::BUILD_TOOLS_WORKLOAD.contains(super::BUILD_TOOLS_CPP));
+        // With a window that asks nothing, the installer restarts Windows by itself unless told not to.
+        assert!(install.iter().any(|arg| arg == "--norestart") && add.iter().any(|arg| arg == "--norestart"));
+    }
+
+    /// How Microsoft's installer ended decides what comes next: a restart is said, a cancel and
+    /// an installer that is open already stop setup with those words, anything else is a failure
+    /// that another way may mend.
+    #[test]
+    fn what_microsofts_installer_ended_with_is_read_as_microsoft_lists_it() {
+        use super::{Ended, ended, stopped_by};
+        assert_eq!(ended(Some(0)), Ended::Done);
+        assert_eq!((ended(Some(3010)), ended(Some(1641))), (Ended::RestartFirst, Ended::RestartFirst));
+        for cancelled in [1602, 5004, -1073741510] {
+            assert_eq!(ended(Some(cancelled)), Ended::Cancelled);
+        }
+        for busy in [1001, 1003, 1618, 8006] {
+            assert_eq!(ended(Some(busy)), Ended::Busy);
+        }
+        assert_eq!((ended(Some(1)), ended(Some(5003)), ended(None)), (Ended::Failed, Ended::Failed, Ended::Failed));
+        assert!(stopped_by(Ended::Cancelled).unwrap().contains("cancelled"));
+        assert!(stopped_by(Ended::Busy).unwrap().contains("Visual Studio or its Installer is open"));
+        assert!(stopped_by(Ended::Done).is_none() && stopped_by(Ended::RestartFirst).is_none() && stopped_by(Ended::Failed).is_none());
+        // winget's own numbers, as a process gives them (signed): a cancel, another install in
+        // progress, a restart to finish; its one number for every other failure is a failure.
+        use super::winget_ended;
+        assert_eq!(winget_ended(Some(0)), Ended::Done);
+        assert_eq!(winget_ended(Some(-1978334964)), Ended::Cancelled);
+        assert_eq!((winget_ended(Some(-1978334974)), winget_ended(Some(-1978334975))), (Ended::Busy, Ended::Busy));
+        assert_eq!((winget_ended(Some(-1978334967)), winget_ended(Some(-1978334965))), (Ended::RestartFirst, Ended::RestartFirst));
+        assert_eq!((winget_ended(Some(-1978335226)), winget_ended(Some(1)), winget_ended(None)), (Ended::Failed, Ended::Failed, Ended::Failed));
+    }
+
+    /// Microsoft's installers are known by their names in the list of running programs, and
+    /// this program is not one of them even when it was renamed to one of those names.
+    #[test]
+    fn microsofts_installers_are_found_among_the_running_programs_and_this_one_is_not_one() {
+        let idle = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"explorer.exe\",\"4120\",\"Console\",\"1\",\"180,112 K\"\r\n";
+        assert!(!super::installer_among(idle, None));
+        assert!(!super::installer_among("", None));
+        let working = format!("{idle}\"setup.exe\",\"9912\",\"Console\",\"1\",\"95,004 K\"\r\n");
+        assert!(super::installer_among(&working, None));
+        assert!(super::installer_among(&working, Some("FaceShip-Setup-v1.0.1-windows-x64.exe")));
+        // Renamed to setup.exe, this program is what was seen: not an installer of Microsoft's.
+        assert!(!super::installer_among(&working, Some("Setup.exe")));
+        // The one that fetches the rest, as it is named when it is downloaded.
+        assert!(super::installer_among(&format!("{idle}\"vs_BuildTools.exe\",\"77\",\"Console\",\"1\",\"9 K\"\r\n"), Some("setup.exe")));
+        // A name that only holds one of them is another program.
+        assert!(!super::installer_among("\"mysetup.exe\",\"5\",\"Console\",\"1\",\"9 K\"\r\n", None));
+    }
+
+    /// The page setup used to send people to is gone: what it says now is where the installer is.
+    #[cfg(windows)]
+    #[test]
+    fn what_to_do_by_hand_names_an_address_that_is_there() {
+        let text = super::cpp_by_hand();
+        assert!(!text.contains("visual-cpp-build-tools"));
+        assert!(text.contains(super::BUILD_TOOLS_INSTALLER) && super::BUILD_TOOLS_INSTALLER.starts_with("https://"));
+        assert!(super::BUILD_TOOLS_WORKLOAD.split_whitespace().any(|word| word == "Microsoft.VisualStudio.Workload.VCTools"));
+        assert!(super::BUILD_TOOLS_WORKLOAD.split_whitespace().any(|word| word == "--wait"));
+    }
+
     use super::*;
 
     #[test]
@@ -1829,7 +2344,8 @@ mod tests {
         assert_eq!(resolve_folder(&dir).unwrap(), (dir.clone(), true), "the downloads are not other things");
         // A folder with something of the player's in it still gets a folder of its own.
         std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
-        assert_eq!(resolve_folder(&dir).unwrap().0, dir.join("FaceShip"));
+        assert_eq!(resolve_folder(&dir).unwrap().0, dir.join(NAME));
+        assert_eq!(NAME, "FaceShip");
         std::fs::remove_dir_all(&parent).unwrap();
     }
 
@@ -1855,6 +2371,17 @@ mod tests {
         assert_eq!(suggested_in(Some(install.clone()), None, &home), install);
         // Nothing of either name: a new FaceShip folder.
         assert_eq!(suggested_in(None, None, &home.join("elsewhere")), home.join("elsewhere").join("FaceShip"));
+        // A copy under today's name beside the old one (set up with --out, so not remembered) is
+        // the one offered, and so is one a trial build of 1.0.1 made as "Faceship".
+        for name in [TRIAL_NAME, NAME] {
+            let newer = home.join(name);
+            std::fs::create_dir_all(&newer).unwrap();
+            std::fs::write(newer.join(MANIFEST), "Cargo.toml\n").unwrap();
+            let offered = suggested_in(None, None, &home);
+            assert!(is_install(&offered) && offered != install, "{}", offered.display());
+            assert_eq!(offered.file_name().unwrap().to_string_lossy().to_lowercase(), "faceship");
+            std::fs::remove_dir_all(&newer).unwrap();
+        }
         // A folder the player points at that holds the old copy among other things gives the old copy.
         std::fs::write(home.join("notes.txt"), b"mine").unwrap();
         assert_eq!(resolve_folder(&home).unwrap(), (install.clone(), true));
@@ -1880,14 +2407,17 @@ mod tests {
             let status = command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("T_LINK", path).env("T_TARGET", target).status().unwrap();
             assert!(status.success());
         };
-        // The Start menu has the old shortcut to this copy; the desktop has one called FaceShip to another.
+        // The Start menu has the old shortcut to this copy, and one to it that a trial build of
+        // 1.0.1 made (Faceship); the desktop has one called FaceShip to another copy.
         shortcut(&start.join("Starship.lnk"), &launcher);
+        shortcut(&start.join("Faceship.lnk"), &launcher);
         shortcut(&desktop.join("FaceShip.lnk"), &other);
         let script = SHORTCUT_SCRIPT.replace(SHORTCUT_FOLDERS, "@($env:T_START, $env:T_DESKTOP)");
         let out = command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env("SB4_LAUNCHER", &launcher)
             .env("SB4_ROOT", &install)
+            .env("SB4_NAME", NAME)
             .env("SB4_OLD_NAME", OLD_NAME)
             .env("T_START", &start)
             .env("T_DESKTOP", &desktop)
@@ -1897,15 +2427,34 @@ mod tests {
         assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
         assert!(!start.join("Starship.lnk").exists(), "the old shortcut to this copy is gone");
         assert!(start.join("FaceShip.lnk").exists() && said.contains("made"), "{said}");
+        // This copy's shortcut has the name as it is written today, letter for letter, and is the only one there.
+        let names: Vec<String> = std::fs::read_dir(&start).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["FaceShip.lnk"], "{said}");
         assert!(said.contains("kept") && desktop.join("FaceShip.lnk").exists(), "the one to another copy stays: {said}");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn microsofts_tools_count_where_faceship_goes_on_the_systems_drive() {
+        let system = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).and_then(|dir| drive_of(&dir)).expect("Windows has a Program Files folder on a drive");
+        let on_it = PathBuf::from(format!("{}:\\Users\\Someone\\FaceShip", system as char));
+        assert_eq!(build_tools_gb(&on_it), BUILD_TOOLS_GB);
+        assert_eq!(build_tools_gb(Path::new(&format!("{}:\\", (system as char).to_ascii_lowercase()))), BUILD_TOOLS_GB);
+        // Another drive: the tools take none of its room.
+        let other = if system == b'Q' { 'R' } else { 'Q' };
+        assert_eq!(build_tools_gb(Path::new(&format!("{other}:\\Games\\FaceShip"))), 0.0);
+        assert_eq!(drive_of(Path::new(r"\\server\share\FaceShip")), None);
+        assert!(Install::BuildTools.is_microsoft() && !Install::Rust.is_microsoft());
+        assert!(Install::BuildTools.describe().contains(&format!("about {BUILD_TOOLS_GB:.0} GB")));
     }
 
     #[test]
     fn the_wine_notice_names_the_linux_program_and_where_to_get_it() {
         let notice = wine_notice("9.0");
         assert!(notice.contains("Wine or Proton (9.0)") && notice.contains("linux-x86_64") && notice.contains("github.com/tangerineturtle1/Faceship"));
-        assert!(notice.contains(env!("CARGO_PKG_VERSION")));
+        // The file's name as the release has it, with the v of its tag.
+        assert!(notice.contains(&format!("FaceShip-Setup-v{}-linux-x86_64", env!("CARGO_PKG_VERSION"))));
     }
 
     fn game_folder(dir: &Path, id: &str) {

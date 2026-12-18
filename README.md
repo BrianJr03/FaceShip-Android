@@ -6,9 +6,12 @@ disc: the North American, European, Japanese or Asian version (see
 translated ahead of time into Rust and runs natively against a Rust reimplementation of the
 console: no emulator core, no interpreter, no JIT.
 
-**Version 1.0.0.** Windows is the main platform, and the one the game has been played on. The
-Linux and macOS ports are experimental: they build, but the game has not yet been run on a Linux
-PC with a GPU or on a Mac.
+**Version 1.0.1.** Windows is the main platform, and the one the game has been played on. The
+Linux and macOS ports are experimental: on Linux a contributor has run the title screen and the
+intro on an AMD card, and no more is known; the game has not yet been run on a Mac. 1.0.1 repairs
+the setup programs of 1.0.0 on all three systems, works around a crash of one graphics driver on
+Linux, and brings the name FaceShip to the programs (see [Status](#status)); the game plays the
+same.
 
 ## What it does
 
@@ -53,7 +56,7 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
+| Where it stands | played through | builds and passes its tests; the game runs headless; run with a window by a contributor, on one AMD card, to the title screen and the intro | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | FSR 3.1 upscaler | AMD's program, or the game's own passes | the game's own passes (not yet run on Linux) | the game's own passes (not yet run on a Mac) |
@@ -130,12 +133,9 @@ archive is not read (unpack it first, then give setup the disc image or folder t
 The simplest way is the setup program, one file that does everything. From the repository's
 Releases page, download the one for your system:
 
-- Windows 10 and 11: `FaceShip-Setup-v<version>-windows-x64.exe`
-- Linux, x86-64 (experimental): `FaceShip-Setup-v<version>-linux-x86_64`
-- macOS, Apple Silicon (experimental): `FaceShip-Setup-v<version>-macos-arm64`
-
-(The files of 1.0.0 are named `FaceShip-Setup-v1.0.0-...`, with a capital S: the commands
-below take either with `*Setup*`.)
+- Windows 10 and 11: `FaceShip-Setup-v1.0.1-windows-x64.exe`
+- Linux, x86-64 (experimental): `FaceShip-Setup-v1.0.1-linux-x86_64`
+- macOS, Apple Silicon (experimental): `FaceShip-Setup-v1.0.1-macos-arm64.zip`
 
 Put your disc image (or extracted game folder) beside it, or leave it in your Downloads, Desktop
 or Documents folder, and start it:
@@ -143,29 +143,41 @@ or Documents folder, and start it:
 - **Windows:** double-click it. It is not signed, so Windows may say "Windows protected your
   PC": choose More info, then Run anyway.
 - **Linux:** allow it to run as a program (in the file manager's Properties, or
-  `chmod +x *Setup*linux-x86_64` in a terminal), then double-click it or start it
+  `chmod +x FaceShip-Setup-v1.0.1-linux-x86_64` in a terminal), then double-click it or start it
   from a terminal. Its window needs Vulkan; where none can open, it asks in a terminal instead.
   On a Steam Deck, do this in Desktop Mode (Steam button, Power, Switch to Desktop). Playing in
   Game Mode has not been tried.
-- **macOS:** it is not signed, so start it from Terminal, in the folder it was downloaded to:
-  `xattr -d com.apple.quarantine *Setup*macos-arm64`, then
-  `chmod +x *Setup*macos-arm64` and `./*Setup*macos-arm64`.
+- **macOS:** the download is a zip with one app in it, `FaceShip Setup`. Safari unpacks it by
+  itself; otherwise double-click the zip. Then double-click `FaceShip Setup`. It is not signed
+  with an Apple developer account, so the first time macOS says it could not verify it and
+  does not open it: press Done, open System Settings, Privacy & Security, scroll down to
+  "FaceShip Setup was blocked", press Open Anyway and confirm. (On macOS 14 and older:
+  right-click the app, Open, Open.) After that a double-click starts it. The same from
+  Terminal, in the folder it was downloaded to:
+  `xattr -dr com.apple.quarantine "FaceShip Setup.app"`, then `open "FaceShip Setup.app"`.
+  macOS asks whether it may look in your Downloads folder, then your Desktop, then your
+  Documents: that is where it looks for your copy of the game. Keep the game in one of those
+  three, or choose it with the button in the window: the first time, macOS starts a downloaded
+  app from a place of its own, so a game put beside the app is not seen.
 
 A small window opens, with everything on one page: your game (found by itself and named, with a
 list to choose from where several versions are found; or chosen with a button or dropped on the
-window), the Wii's common key if your image is encrypted, where
-FaceShip goes (a `FaceShip` folder in your home folder, unless you choose another), the optional
+window), the Wii's common key if your image is encrypted, where FaceShip goes (a `FaceShip`
+folder in your home folder, unless you choose another; a copy that version 1.0.0 put in a
+`Starship` folder is found and updated where it is), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
 showing how far it has got:
 
 1. It installs what building needs where it is missing: Rust (from rust-lang.org, checked
    against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
-   (through winget, about 5 GB); on Linux, a C toolchain of its own (Zig, from ziglang.org,
-   about 54 MB) and SDL 3 (Debian's build of it) where the system has none, downloaded into
-   FaceShip's folder with no password; on macOS, Apple's command line tools (it starts their
-   installer and waits for it), and MoltenVK and SDL 3 from their makers' releases. What it
-   will install is said in the window before Install is pressed, with the sizes.
+   (through winget, or by Microsoft's own installer where winget is not there, about 5 GB,
+   and it waits until Microsoft's installer is done); on Linux, a C toolchain of its own (Zig,
+   from ziglang.org, about 54 MB) and SDL 3 (Debian's build of it) where the system has none,
+   downloaded into FaceShip's folder with no password; on macOS, Apple's command line tools (it
+   starts their installer and waits for it), and MoltenVK and SDL 3 from their makers'
+   releases. What it will install is said in the window before Install is pressed, with the
+   sizes.
 2. It unpacks FaceShip's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there (or `extracted-<game ID>/` where another
    version is in `extracted/` already).
@@ -177,13 +189,20 @@ What it printed is kept in `setup-log.txt` in FaceShip's folder.
 What each system needs first:
 
 - **Windows:** nothing; the setup program installs the rest.
-- **Linux:** the Vulkan loader (`libvulkan.so.1`), which comes with the graphics driver (a Steam
-  Deck has it). Nothing else: no compiler, no `pkg-config`, no development packages, no
-  password. Where there is no working C compiler (SteamOS has none), setup downloads its own;
-  where there is no SDL 3 (Ubuntu 24.04 and older), it downloads that too.
+- **Linux:** a system with glibc 2.39 or newer for the setup program itself (Ubuntu 24.04,
+  Debian 13, Fedora 40, a Steam Deck's SteamOS and newer ones; on an older system, build from a
+  checkout with `sh sb4.sh build`), and the Vulkan loader (`libvulkan.so.1`), which comes with
+  the graphics driver (a Steam Deck has it). Nothing else is needed to build: no compiler, no
+  `pkg-config`, no development packages. Where there is no working C compiler (SteamOS has
+  none), setup downloads its own, and where there is no SDL 3 (Ubuntu 24.04), it downloads
+  that too, both into FaceShip's folder with no password. Only where the Vulkan loader or SDL 3
+  is missing and the system's packages can give it (never on SteamOS) does setup offer to
+  install it with your password, which you may decline.
 - **macOS:** nothing. Setup starts Apple's command line tools' installer where they are
   missing, which macOS shows in a window of its own (press Install, agree, wait), and goes on
-  by itself when it is done. Homebrew's packages are used where they are installed.
+  by itself when it is done. (Where Xcode is installed and its licence was never agreed to,
+  setup says so and stops: agree to it, then run setup again.) Homebrew's packages are used
+  where they are installed.
 
 If a Windows setup program is started on Linux through Wine or Proton, it says so at once and
 tells where the Linux one is: use the Linux one.
@@ -199,7 +218,7 @@ files, your choices and the HD pack. (Version 1.0.0 was called
 Starship: a copy in a folder named Starship is updated where it is.) To add or leave out an optional part, run it again and
 change them. `SHA256SUMS.txt` on the release lists the programs' checksums. The setup program is
 `sb4` with the release's source in it, so it takes `sb4`'s commands too, from a terminal:
-`FaceShip-Setup-v<version>-windows-x64.exe setup <disc image> --out <folder>` asks its questions
+`FaceShip-Setup-v1.0.1-windows-x64.exe setup <disc image> --out <folder>` asks its questions
 there instead (`--common-key <file>`, `--no-shortcuts`, `--no-start`, `--yes` to agree to the
 installs beforehand, and `sb4 build`'s options also work). On Windows it is a windowed program,
 so start it with `start /wait` in cmd, or `Start-Process -Wait -NoNewWindow` in PowerShell, for
@@ -328,11 +347,13 @@ target/release/sb4 build                          # everything, from extracted/
 ```
 
 `sb4 build` on a Mac ends by making `target/release/FaceShip.app`: one app with the launcher and
-the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and the Vulkan loader, where Homebrew has it) are
-copied into it. Start it by double-clicking it, or with `open target/release/FaceShip.app`.
+the game, which plays on a Mac without Homebrew, because MoltenVK and SDL (and the Vulkan
+loader, where Homebrew has it) are copied into it. Start it by double-clicking it, or with
+`open target/release/FaceShip.app`.
 `sb4 app` makes it again alone from the programs already built. Its icon is the ship from your
-game files. It is signed ad hoc and not notarized, so on another Mac the first start needs
-right-click, Open. It asks for the macOS the copied libraries were built for (Homebrew's, on the
+game files. It is signed ad hoc and not notarized, so on another Mac the first start has to be
+allowed: System Settings, Privacy & Security, Open Anyway (on macOS 14 and older: right-click,
+Open). It asks for the macOS the copied libraries were built for (Homebrew's, on the
 Mac that builds it). It says it is a game, which is what macOS gives Game Mode to in fullscreen;
 whether it does for the game the launcher starts has not been tried yet. Run
 from the app, the game keeps its saves in `~/Library/Application Support/sb4-recomp/nand`, not
@@ -407,9 +428,10 @@ sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan
 ```
 
 None of that is needed for the build, only to run, and the SDL package not at all: where the
-system has no SDL 3 (Ubuntu 24.04 and older), the build puts Debian 13's `libSDL3.so.0` (SDL
+system has no SDL 3 (Ubuntu 24.04), the build puts Debian 13's `libSDL3.so.0` (SDL
 3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
-first. On SteamOS nothing is installed into the system at all: its files are read-only and an
+first. That build of SDL needs glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
+12) it does not load, the build says so, and SDL 3 has to be built from its source. On SteamOS nothing is installed into the system at all: its files are read-only and an
 update would wipe them.
 
 ```
@@ -431,6 +453,8 @@ What is different from Windows:
   source, MIT licence), with nothing to download. The XeSS and DLSS rows and frame generation are
   not shown (their kits are Windows programs). Path tracing uses the
   port's own denoiser. Reflex is offered where NVIDIA's driver has `VK_NV_low_latency2`.
+- **AMD cards.** Mesa 26.3.0 and 26.3.1 have a driver crash at the title screen, which the game
+  works around by itself (it says so in its log). Mesa 26.3.2 or newer does not have it.
 - **HDR.** HDR10 works where the desktop offers it to games: KDE Plasma 6 on Wayland, or
   gamescope. Elsewhere the picture is SDR. Linux does not say whether a screen can show HDR, so
   the settings say so. The brightness comes from the settings and the HDR calibration.
@@ -526,14 +550,113 @@ Only what was checked is written here; [PLAN.md](PLAN.md), "Is it safe? The audi
 
 ## Status
 
-1.0.0 is the first release. On Windows the whole game plays and each option above was tried in
-the game; Linux and macOS are as the table under Platforms says, so expect rough edges there. The
-macOS setup program is built by GitHub Actions and has not been run. Known gaps:
+1.0.0 is the first release. On Windows the whole game plays: every mission and world map has
+been visited, and each option above was tried in the game ([PLAN.md](PLAN.md) has the
+measurements). The Linux port builds and passes its tests, and the game runs headless (no window,
+built and run under WSL). With a window and a GPU it has been run by a contributor, to the title
+screen and the intro on an AMD card (KDE Plasma 6, and inside gamescope); its sound and its pads
+there have not been reported on. The macOS
+port was built and run on a Mac with a stand-in for the game's code, but the game itself has not
+yet run on a Mac. Expect rough edges on both. The Windows setup program was run from a disc's
+files to a built launcher; the Linux one was run under WSL up to the build; the macOS one is
+built by GitHub Actions and has not yet been run.
+
+1.0.1 is a repair of the setup programs, and the first release under the name FaceShip in the
+programs themselves (the window, the launcher, the folder and the shortcuts say FaceShip; a
+copy that 1.0.0 set up is found and updated where it is):
+
+- **Windows.** A PC with a Visual Studio and no C++ tools was told the tools "were not added"
+  and sent to a page of Microsoft's that no longer exists. Setup now waits until Microsoft's
+  installer is really done before it looks for the tools, falls back on Microsoft's own
+  installer of the Build Tools (downloaded from Microsoft, run only with Microsoft's signature
+  on it) where winget is missing or does not do it, and names an address that is there.
+- **Linux.** On a Steam Deck the system's packages cannot be installed, and the build stopped
+  with "linker `cc` not found". Setup no longer needs them: where no C compiler works it
+  downloads one of its own (Zig) into FaceShip's folder, with no password, and the launcher
+  reads gamepads through SDL, so that libudev's development files and pkg-config are not needed.
+- **macOS.** The setup program was a bare file that a double-click could not start. It is now
+  an app in a zip, `FaceShip Setup`, and it no longer needs Homebrew.
+- **Setup's window.** On a system that has much to say before Install (a Linux with read-only
+  system files and no C compiler), the window's last lines were drawn over the box above them.
+  Each page now gives its buttons their room first, and the rest scrolls where the window is too
+  short for it; the window is made taller where the screen has the room, and can be resized. What
+  setup installs first has a box of its own, and the notes are shorter and say each thing once.
+- **Linux, AMD cards.** With Mesa 26.3.0 or 26.3.1 the game crashed at the title screen, about
+  two seconds after its window opened (seen on a Radeon 660M): a crash in the driver (RADV),
+  which Mesa 26.3.2 mended. The game works around it on those two versions (adriadam10's
+  work). Its log now names the graphics card and its driver at every start, and the launcher's
+  box after a crash gives the crash report's path once, without the log's last lines, which
+  said nothing of the crash.
+
+How far these repairs were tried. The three paragraphs that follow are of the setup programs as
+they stood before the last changes (the window's layout, the name written FaceShip, the shorter
+notes, the driver workaround and what is shown after a crash); the paragraph after them is of
+those. (The setup programs that were run to their end last are builds of the commit two before
+the last, made as the release's are. The two after it give setup's window its own look on a
+system set to light, which is said below, and change this README and PLAN.md.)
+
+On Windows, on one PC (Windows 11), for real: with no Visual Studio at all setup installed
+Microsoft's build tools through winget, and with winget taken away through Microsoft's own
+installer; where the Build Tools were there without their C++ part it added it. Each time it
+went on to build the launcher and the game from the game's files, in a new folder, and both
+started. That PC has Windows' permission prompts switched off, so one thing was not met for
+real there: the Visual Studio Installer handing its work to a second process and coming back
+first, which is the likely cause of the report's message (on that PC the 1.0.0 setup did not
+fail either). That, a cancelled install, an installer already open, a restart asked for and a
+download Windows does not confirm were tried against stand-ins for Microsoft's programs: the
+1.0.0 setup gives the report's message there, and this one waits and goes on. Not tried: a PC
+with the permission prompts on, and Windows 10.
+
+On Linux, in a bare Ubuntu 24.04 on GitHub's runner, with no compiler, no C headers and no
+Rust: `sb4.sh` and the setup tool each fetched the toolchain from nothing and built with it,
+the launcher and the setup program were compiled and linked by it and need nothing of the
+system but its C library, SDL 3 was fetched, and the tests passed (but for one about memory,
+left out there, which fails on Linux whatever compiles it). The setup program itself has not
+yet been run through to a built game on Linux: its one run on a system without a compiler was
+under WSL 1, where the toolchain it fetched cannot run, and it stopped there and said so. The
+game was not built with the toolchain (it is made from your own files), and nothing has run
+on a Steam Deck yet.
+
+On macOS, the app was built, unpacked and opened on GitHub's macOS 26 runner, where its window
+came up, and the setup tool's tests passed there; the question macOS asks at the first start
+of a download, and a whole setup, have not been tried on a Mac.
+
+The last changes. On the same Windows PC the setup program was run twice to its end: into a new
+folder (built in 3 min 15 s), and over a copy that 1.0.0 had unpacked into a Starship folder,
+which it found and updated where it was. The launcher and the game started each time. The
+launcher of a git checkout of 1.0.0 found 1.0.1 on a local copy of the repository, installed
+it, and started as FaceShip Launcher. Setup's window is drawn by tests without a screen (its
+fullest first page at four sizes, a failed setup with a long message), on Windows and on Linux,
+and was looked at on Windows filled with the lines of the Linux report, at its full height and
+squeezed short. It has not been seen on a Linux desktop, where how far it may grow is the
+desktop's to grant.
+
+On GitHub's runners, on the commit two before the last: the Linux trial passed again (a bare
+Ubuntu 24.04 with no compiler: the toolchain fetched, the programs built with it, 1,118 tests),
+and the macOS app was built and opened, its window in the new layout, and the setup tool's 93
+tests passed on the Mac. That window's picture showed one more fault, which 1.0.0 had too: on a
+system set to a light look (the runner; Windows as it comes) the window took the toolkit's
+light look, grey buttons and dark words on its dark blue. It has its own look everywhere now,
+which a test draws under both; the macOS app of the release itself is built and opened on a
+runner once more before it is published.
+
+The driver workaround was tried by its author on a Radeon 660M: with Mesa 26.3.1 the game
+crashed at the title in seven runs of seven, and with the workaround it ran on, the title and
+the intro drawn. Whether the report that led to it (a crash two seconds after the window
+opened, on Bazzite, the card not known) was that crash is not known: neither the game's log nor
+its crash report named the card or its driver then.
+
+Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux the HD texture pack builder has not been tried (build with `sb4 build --no-hd`), and
-  HDR needs KDE Plasma 6 on Wayland or gamescope.
+- On Linux, the game has been seen on one PC with a GPU, to the title screen and the intro; its
+  sound and pads have not been reported on; the HD texture pack builder has not been tried
+  (build with `sb4 build --no-hd`); VR has not been tried with a headset; and HDR needs KDE
+  Plasma 6 on Wayland or gamescope.
+- On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
+  HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
+  Mac.
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 

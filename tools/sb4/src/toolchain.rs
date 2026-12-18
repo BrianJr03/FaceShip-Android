@@ -405,6 +405,16 @@ pub fn wrap(args: &[String]) -> i32 {
 /// The first and last line of the block this program owns in the checkout's cargo settings.
 pub const CONFIG_BEGIN: &str = "# >>> faceship toolchain: written by FaceShip's setup; delete these lines to build with the system's compiler";
 pub const CONFIG_END: &str = "# <<< faceship toolchain";
+/// How the block's first line starts, which is what it is found by: the words after it are for a
+/// person and have changed (a trial build of 1.0.1 wrote the name with a small s), and `sb4.sh`
+/// looks for the same start.
+const CONFIG_MARK: &str = "# >>> faceship toolchain";
+
+/// Where the block starts in `text`: at a line that starts with the mark (as `sb4.sh` looks for
+/// it), not at the mark anywhere, which a comment of the player's own could quote.
+fn block_start(text: &str) -> Option<usize> {
+    text.match_indices(CONFIG_MARK).map(|(at, _)| at).find(|at| *at == 0 || text.as_bytes()[at - 1] == b'\n')
+}
 
 /// A string as TOML writes it.
 fn toml_string(text: &str) -> String {
@@ -427,7 +437,7 @@ pub fn config_block(layout: &Layout, triple: &str) -> String {
 
 /// `existing` settings without FaceShip's block.
 pub fn without_block(existing: &str) -> String {
-    let (Some(begin), Some(end)) = (existing.find(CONFIG_BEGIN), existing.find(CONFIG_END)) else {
+    let (Some(begin), Some(end)) = (block_start(existing), existing.find(CONFIG_END)) else {
         return existing.to_string();
     };
     if end < begin {
@@ -469,7 +479,7 @@ fn config_path(root: &Path) -> PathBuf {
 
 /// Whether the checkout's cargo settings point at a toolchain.
 pub fn configured(root: &Path) -> bool {
-    std::fs::read_to_string(config_path(root)).is_ok_and(|text| text.contains(CONFIG_BEGIN))
+    std::fs::read_to_string(config_path(root)).is_ok_and(|text| block_start(&text).is_some())
 }
 
 fn write_config(root: &Path, layout: &Layout) -> Result<(), String> {
@@ -487,7 +497,7 @@ fn write_config(root: &Path, layout: &Layout) -> Result<(), String> {
 fn remove_config(root: &Path) {
     let path = config_path(root);
     let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if !text.contains(CONFIG_BEGIN) {
+    if block_start(&text).is_none() {
         return;
     }
     let rest = without_block(&text);
@@ -678,7 +688,19 @@ fn fetch_zig(layout: &Layout) -> Result<(), String> {
 /// What the wrapped compiler does with a program, to know the whole chain works: the same test as
 /// for the system's `cc`, through the scripts cargo is pointed at.
 fn probe_toolchain(layout: &Layout) -> Result<(), String> {
-    try_cc(layout.script("cc").as_os_str(), "zig").map_err(|e| format!("the toolchain was installed but does not build a test program: {e}"))
+    try_cc(layout.script("cc").as_os_str(), "zig").map_err(|e| format!("the toolchain was installed but does not build a test program: {e}{}", wsl1_words()))
+}
+
+/// Said with that failure under WSL 1, which is Windows answering Linux's calls and not a Linux
+/// kernel: Zig asks for calls it does not have, and fails on every file ("failed to check
+/// cache ... Unexpected"; seen with Zig 0.15.2 on 17 December 2026).
+fn wsl1_words() -> &'static str {
+    // (WSL 1 names its kernel "...-Microsoft"; WSL 2's is "...-microsoft-standard-WSL2".)
+    if std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|release| release.contains("Microsoft")) {
+        "\nThis is WSL 1, where Zig does not run. Install the system's compiler instead (sudo apt install build-essential) and run this again, or use WSL 2."
+    } else {
+        ""
+    }
 }
 
 /// Installs the toolchain in the checkout and points cargo at it, or says why not.
@@ -826,6 +848,7 @@ mod tests {
     fn the_cargo_block_names_the_linker_and_the_c_tools_of_the_target() {
         let block = config_block(&layout(), "x86_64-unknown-linux-gnu");
         assert!(block.starts_with(CONFIG_BEGIN) && block.trim_end().ends_with(CONFIG_END));
+        assert!(CONFIG_BEGIN.starts_with(CONFIG_MARK));
         assert!(block.contains(&format!("[target.x86_64-unknown-linux-gnu]\nlinker = {}", toml_string(&layout().script("cc").to_string_lossy()))));
         for key in ["CC_x86_64_unknown_linux_gnu", "CXX_x86_64_unknown_linux_gnu", "AR_x86_64_unknown_linux_gnu", "RANLIB_x86_64_unknown_linux_gnu"] {
             assert!(block.contains(&format!("[env.{key}]\nvalue = ")), "{key}");
@@ -848,7 +871,20 @@ mod tests {
         assert!(mixed.starts_with("[build]\njobs = 4\n\n# >>> faceship"));
         let moved = Layout { dir: PathBuf::from("/other/toolchain") };
         let again = merge_config(Some(&mixed), &config_block(&moved, triple), triple).unwrap();
+        assert!(mixed.contains("FaceShip's [files]"));
         assert!(again.contains(&moved.script("cc").to_string_lossy().replace('\\', "\\\\")) && !again.contains("FaceShip's [files]") && again.starts_with("[build]\njobs = 4\n"));
+        // A block whose first line has other words after its start (a trial build of 1.0.1 wrote
+        // "Faceship's setup") is the same block: replaced and removed, not taken for the player's.
+        let trial = mixed.replace("FaceShip's setup", "Faceship's setup");
+        assert_ne!(trial, mixed);
+        assert_eq!(merge_config(Some(&trial), &block, triple).unwrap(), mixed);
+        assert_eq!(without_block(&trial).trim(), "[build]\njobs = 4");
+        // The mark quoted in a line of the player's own is not the block's start.
+        let quoting = format!("[build]\njobs = 4 {CONFIG_MARK} is what setup writes\n");
+        assert_eq!(block_start(&quoting), None);
+        assert_eq!(without_block(&format!("{quoting}{CONFIG_END}\n")), format!("{quoting}{CONFIG_END}\n"));
+        assert_eq!(block_start(&block), Some(0));
+        assert_eq!(block_start(&mixed), Some("[build]\njobs = 4\n\n".len()));
         assert_eq!(without_block(&mixed).trim(), "[build]\njobs = 4");
         assert_eq!(without_block(&first), "");
         assert_eq!(without_block("[build]\n"), "[build]\n");
