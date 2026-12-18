@@ -4245,11 +4245,26 @@ errors.
   draw the game makes (`renderer.rs`, `KINDS`) are made first of all and on every thread, as a draw has to
   wait for its own; one that no thread has begun yet is made by the drawing thread itself. A kind that is not in `KINDS`
   is made there when its first draw shows (0.3 to 1.2 s with the driver's own cache cold: seen on 17 December in Starship
-  Mario's arrival, blend `0x289`, and in Rightside Down, constant-alpha `0x819`, both added since); with `--frame-log` the
+  Mario's arrival, blend `0x289`, and in Rightside Down, constant-alpha `0x819`, both added since; on 18 December six more, from the
+  31 galaxies from Kachikochi Lava on, the eight world maps and scenarios 2 and 3 of five big galaxies, 0.3 to 0.4 s each, `0x1a9`, `0x589`,
+  `0x109`, and the constant-alpha `0x111`, `0x179` and `0x639`); with `--frame-log` the
   log prints each as `[render] pipeline made on the drawing thread` with its key, which is what to add. All are kept in
   `pipelines.bin` beside the settings file, for this device, driver and shader only, written as the
   game ends. Should the drawing thread still stand still for longer than 0.4 s, `watch.rs` writes down
-  in the log what it was doing, and whether the whole program stood still with it. WGSL has no
+  in the log what it was doing, and whether the whole program stood still with it. **The first start with the driver's
+  cache cold (18 December, Radeon RX 7900 XT, a new program name and no `pipelines.bin`; the owner's case after a driver
+  update, and every player's after an update of ours)** stood still for 6.0 s in the first 20 s (1.0 to 1.3 s a pipeline,
+  seven of them one after the other on the drawing thread, as the pool began its 150 in the order of `KINDS`) and for
+  1.3 s at the first traced picture. Now the pool is told what the first pictures ask for (`FIRST` in `renderer.rs`, in
+  the order they ask; a pipeline's place is `ahead_rank`): they are made first, side by side, and the drawing thread waits
+  for them (the log says which, with `--frame-log`: `[render] waited N ms for the pipeline`). The 1.3 s was the driver
+  making its own programs that build acceleration structures as the first build is recorded (0.8 s the bottom level,
+  0.45 s the top's): `trace.rs` `warm_up` has it build one of each kind on a thread of its own, in a command buffer that is
+  never submitted, as the tracer is made. The tracer's pipelines now go into the pool's pipeline cache too (they were made
+  with none). Cold start, three runs each: stood still 5.2 to 6.0 s before, 1.7 s after; the first picture at 2.1 to 2.5 s
+  before and 1.6 s after; no stand-still at the first traced picture (1.25 to 1.39 s before, under 40 ms after). What is
+  left is the first pipelines' own compile time (about 1 s with eight of them side by side and the upscaler's own) and the
+  few kinds not in `FIRST`. WGSL has no
   such constants in naga's SPIR-V writer, so `tools/shaders` makes them out of marked private
   variables, and marks the arithmetic `NoContraction`, so that folding cannot change rounding:
   pictures are the same bit for bit either way. `SB4_PIPELINES=generic` leaves them out, and

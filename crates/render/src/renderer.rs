@@ -2371,7 +2371,7 @@ fn sample_count(wanted: u8, limits: &vk::PhysicalDeviceLimits) -> vk::SampleCoun
 }
 
 /// The kinds of draw the game makes: the parts of a [`PipelineKey`] but the material, as [`blend_kind`]
-/// leaves them. Seen in the story and 41 galaxies (and the hub's arrival and Rightside Down since), the commonest first; a kind that is not here
+/// leaves them. Seen in the story and 41 galaxies (and the hub's arrival and Rightside Down since, and 31 more galaxies, the world maps and some scenarios 2 and 3: the last six), the commonest first; a kind that is not here
 /// works too, but holds the picture up for a moment (a third of a second) the first time.
 #[rustfmt::skip]
 const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
@@ -2413,7 +2413,60 @@ const KINDS: &[(u32, bool, Topology, bool, bool)] = &[
     (0x819, false, Topology::Triangles, false, false),
     (0x289, false, Topology::Triangles, false, false),
     (CONSTANT_ALPHA | 0x819, false, Topology::Triangles, false, false),
+    // Seen on 18 December in the 31 galaxies from Kachikochi Lava on, the world maps and the scenarios 2 and 3 of five big ones: the
+    // fifth world map (`WorldMap05Galaxy`) 0x1a9, Sky Station's scenario 3 and Puzzle Plank's 2 and 3 0x589 (and 0x109, drawn
+    // lit by the light traced, in Puzzle Plank's 3), the Twister Tower and Koopa Jr.'s battles the constant-alpha 0x111, 0x179 and 0x639.
+    (0x1a9, false, Topology::Triangles, false, false),
+    (0x589, false, Topology::Triangles, false, false),
+    (0x109, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x111, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x179, false, Topology::Triangles, false, false),
+    (CONSTANT_ALPHA | 0x639, true, Topology::Triangles, false, false),
 ];
+
+/// What the title, the file select and the hub's arrival draw first, in the order they ask for it: a kind of draw
+/// with the motion pass its pipeline is for (see [`PipelineKey::motion`]). `make_ahead` has these made before all
+/// the others: they are what the drawing thread would otherwise stand still for, one after the other, as the first
+/// pictures of a start with the driver's cache cold (a new program, a new driver) need them (about a second each,
+/// 6.3 s in all, measured). A kind that is not here is made as it was, in the order of [`KINDS`].
+#[rustfmt::skip]
+const FIRST: &[((u32, bool, Topology, bool, bool), u8)] = &[
+    ((0x018, false, Topology::Triangles, true, false), MOTION_SOLID),
+    ((0x018, false, Topology::Triangles, false, false), MOTION_SOLID),
+    ((0x000, false, Topology::Triangles, true, false), MOTION_LEFT),
+    ((0x008, false, Topology::Triangles, true, false), MOTION_SOLID),
+    ((0x008, false, Topology::Triangles, false, false), MOTION_SOLID),
+    ((0x4b9, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x4b9, false, Topology::Triangles, false, false), MOTION_PASS),
+    ((CONSTANT_ALPHA | 0x4b9, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x4a9, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x809, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x611, true, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x7d9, true, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x731, true, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x811, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x429, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x131, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x4a9, false, Topology::Triangles, false, false), MOTION_PASS),
+    ((0x010, false, Topology::Triangles, false, false), MOTION_LEFT),
+    ((0x129, false, Topology::Triangles, false, false), MOTION_LEFT),
+];
+
+/// The place of a pipeline `make_ahead` makes in the order it is made in (lowest first): for the kinds in `FIRST` what the first pictures
+/// draw with (their own, by their order in `FIRST`; and the passes after them for HDR's coverage and ceiling, which they ask for as soon),
+/// then the rest of the kinds in `FIRST`, then all else, those lit by the light traced last of all.
+fn ahead_rank(kind: (u32, bool, Topology, bool, bool), key: &PipelineKey) -> usize {
+    let first = FIRST.iter().position(|&(k, _)| k == kind);
+    match first {
+        Some(_) if key.traced => FIRST.len() + 1,
+        Some(n) => match FIRST.iter().position(|&(k, motion)| k == kind && motion == key.motion) {
+            Some(exact) if !key.cover && !key.ceiling => exact,
+            _ if key.cover || key.ceiling || key.motion == 0 => n,
+            _ => FIRST.len(),
+        },
+        None => FIRST.len() + 1,
+    }
+}
 
 /// A blend-mode register with its logic operation taken out, for a GPU that has none: the draw
 /// writes its colour as it is, as a copy does.
@@ -3858,6 +3911,22 @@ impl Renderer {
             let waiting = sb4_perf::timing();
             let made = self.wait_for(generic);
             sb4_perf::slow_over("render thread waited for a generic pipeline", waiting, Duration::from_millis(1));
+            if sb4_perf::logging() && waiting.is_some_and(|at| at.elapsed() > Duration::from_millis(50)) {
+                // For the frame log: what the first pictures wait for, which `FIRST` has made first.
+                eprintln!(
+                    "[render] waited {:.0} ms for the pipeline: blend {:#x}, alpha {}, {:?}, depth from texture {}, cutout {}, motion {}, cover {}, ceiling {}, traced {}",
+                    waiting.map_or(0.0, |at| at.elapsed().as_secs_f32() * 1000.0),
+                    generic.blend,
+                    generic.has_alpha,
+                    generic.topology,
+                    generic.depth_from_texture,
+                    generic.cutout,
+                    generic.motion,
+                    generic.cover,
+                    generic.ceiling,
+                    generic.traced
+                );
+            }
             if let Some(p) = made {
                 return Ok(p);
             }
@@ -3923,6 +3992,7 @@ impl Renderer {
         let traced = self.settings.path_tracing.on && self.gpu.ray_tracing.is_some() && self.picture_size.is_none();
         // HDR: those that hold a flat draw's light under white (see `draw`).
         let hdr = self.color == Color::Hdr;
+        let mut made: Vec<(usize, PipelineKey)> = Vec::new();
         for &(blend, has_alpha, topology, depth_from_texture, cutout) in KINDS {
             if cutout && self.samples == vk::SampleCountFlags::TYPE_1 {
                 continue;
@@ -3949,15 +4019,27 @@ impl Renderer {
             let plain = PipelineKey { motion: 0, ..key };
             let ui = (with_motion && (depth_from_texture || hud_kind(blend) != 0) && !split_off()).then_some(plain);
             let over = [ui, ui.filter(|k| self.cover_wanted() && !k.depth_from_texture).map(|k| PipelineKey { cover: true, ..k }), ui.filter(|_| hdr && adds_light(blend)).map(|k| PipelineKey { ceiling: true, ..k })];
+            // (Ranked: the draws of the first pictures (`FIRST`); then what else those kinds are made as, but what
+            // is lit by the light traced; then the rest.)
+            let kind = (blend, has_alpha, topology, depth_from_texture, cutout);
+            let rank = |k: &PipelineKey| ahead_rank(kind, k);
             for key in [Some(key), more[0], more[1], cover].into_iter().chain(lit).chain(ceiling).chain(over).flatten() {
                 if self.pipelines.contains_key(&key) || self.wanted.contains_key(&key) {
                     continue;
                 }
-                // Before any specialised one.
-                let need = Arc::new(AtomicU32::new(1 << 24));
-                self.wanted.insert(key, need.clone());
-                compiler.push(Job { key, words: None, need });
+                made.push((rank(&key), key));
             }
+        }
+        // (A stable sort: the kinds stay in the order of `KINDS` within each rank.)
+        made.sort_by_key(|&(rank, _)| rank);
+        for (rank, key) in made {
+            if self.wanted.contains_key(&key) {
+                continue;
+            }
+            // Before any specialised one, and the first before the others.
+            let need = Arc::new(AtomicU32::new(if rank <= FIRST.len() { 1 << 25 } else { 1 << 24 }));
+            self.wanted.insert(key, need.clone());
+            compiler.push(Job { key, words: None, need });
         }
     }
 
@@ -7179,7 +7261,7 @@ impl Renderer {
         reconstruct: bool,
     ) -> Vec<Traced> {
         if self.tracer.is_none() {
-            match trace::Tracer::new(&self.gpu) {
+            match trace::Tracer::new(&self.gpu, self.compiler_caches.first().copied().unwrap_or_default()) {
                 Ok(tracer) => self.tracer = Some(tracer),
                 Err(e) => {
                     eprintln!("[render] path tracing is off: {e}");
@@ -9185,5 +9267,23 @@ mod tests {
             assert_eq!(blend_kind(blend, has_alpha), (blend, has_alpha));
             assert!(KINDS[..n].iter().all(|&k| k != (blend, has_alpha, topology, ztex, cutout)), "twice: {blend:#x}");
         }
+        // What is made first is among what is made.
+        for (n, &(kind, motion)) in FIRST.iter().enumerate() {
+            assert!(KINDS.contains(&kind), "not a kind: {:#x}", kind.0);
+            assert!(FIRST[..n].iter().all(|&f| f != (kind, motion)), "twice: {:#x}", kind.0);
+            assert!([MOTION_LEFT, MOTION_PASS, MOTION_SOLID].contains(&motion));
+        }
+        let key = |motion, cover, traced| PipelineKey { blend: 0x018, has_alpha: false, topology: Topology::Triangles, depth_from_texture: true, cutout: false, material: 0, ceiling: false, motion, cover, traced };
+        let kind = (0x018, false, Topology::Triangles, true, false);
+        assert_eq!(ahead_rank(kind, &key(MOTION_SOLID, false, false)), 0);
+        // (The coverage pass of the kind with the kind's own; a motion it is not asked for in, after those.)
+        assert_eq!(ahead_rank(kind, &key(MOTION_LEFT, true, false)), 0);
+        assert_eq!(ahead_rank(kind, &key(MOTION_LEFT, false, false)), FIRST.len());
+        assert_eq!(ahead_rank(kind, &key(MOTION_SOLID, false, true)), FIRST.len() + 1);
+        assert_eq!(ahead_rank((0x6f1, true, Topology::Triangles, false, false), &key(MOTION_LEFT, false, false)), FIRST.len() + 1);
+        // Two motions of one kind each have their place.
+        let two = (0x4b9, false, Topology::Triangles, false, false);
+        let places: Vec<usize> = [MOTION_LEFT, MOTION_PASS].iter().map(|&m| ahead_rank(two, &PipelineKey { blend: 0x4b9, depth_from_texture: false, ..key(m, false, false) })).collect();
+        assert_eq!(places, vec![FIRST.iter().position(|&f| f == (two, MOTION_LEFT)).unwrap(), FIRST.iter().position(|&f| f == (two, MOTION_PASS)).unwrap()]);
     }
 }
