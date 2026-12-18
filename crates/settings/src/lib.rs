@@ -2115,6 +2115,12 @@ pub fn vr_recenter_files() -> (PathBuf, PathBuf) {
 
 /// Screen widths and distances allowed in VR, in metres.
 pub const VR_SCREEN_WIDTH: (f32, f32) = (1.0, 8.0);
+/// The immersive panel's width and distance, in metres.
+pub const VR_PANEL_WIDTH: (f32, f32) = (0.8, 6.0);
+pub const VR_PANEL_DISTANCE: (f32, f32) = (0.5, 6.0);
+/// Full dive's smooth turn, in degrees a second; and the snap turn's steps, in degrees.
+pub const VR_TURN_SPEED: (f32, f32) = (30.0, 360.0);
+pub const VR_SNAP_ANGLES: [f32; 5] = [15.0, 30.0, 45.0, 60.0, 90.0];
 pub const VR_SCREEN_DISTANCE: (f32, f32) = (0.6, 6.0);
 /// The most of its circle a curved screen may go round, in radians (300°).
 pub const VR_MAX_ARC: f32 = 300.0 * std::f32::consts::PI / 180.0;
@@ -2125,7 +2131,7 @@ pub const VR_MAX_ARC: f32 = 300.0 * std::f32::consts::PI / 180.0;
 pub struct VrSettings {
     /// Play in a VR headset, through the OpenXR runtime, instead of on the monitor.
     pub enabled: bool,
-    /// On a screen in a room, or all round you (from the next start).
+    /// On a screen in a room, or all round you.
     pub view: VrView,
     pub theme: VrTheme,
     /// The screen's width, in metres. Its height keeps the game's 16:9.
@@ -2142,6 +2148,17 @@ pub struct VrSettings {
     pub eye_resolution: EyeResolution,
     /// The VR server whose runtime is tried first.
     pub server: VrServer,
+    /// Immersive and full dive: the panel the game's interface is shown on, its width and how
+    /// far in front of you, in metres.
+    pub panel_width: f32,
+    pub panel_distance: f32,
+    /// Full dive: the right stick turns in steps of [`VrSettings::snap_angle`] instead of
+    /// smoothly.
+    pub snap_turn: bool,
+    /// Full dive: how fast the right stick turns, pushed all the way, in degrees a second.
+    pub turn_speed: f32,
+    /// Full dive: each step of a snap turn, in degrees (one of [`VR_SNAP_ANGLES`]).
+    pub snap_angle: f32,
 }
 
 impl Default for VrSettings {
@@ -2156,6 +2173,11 @@ impl Default for VrSettings {
             curve_bend: None,
             eye_resolution: EyeResolution::Auto,
             server: VrServer::Auto,
+            panel_width: 2.2,
+            panel_distance: 2.0,
+            snap_turn: false,
+            turn_speed: 120.0,
+            snap_angle: 30.0,
         }
     }
 }
@@ -2221,6 +2243,12 @@ impl VrSettings {
         self.screen_width = fix(self.screen_width, VR_SCREEN_WIDTH, defaults.screen_width);
         self.screen_distance = fix(self.screen_distance, VR_SCREEN_DISTANCE, defaults.screen_distance);
         self.curve_bend = self.curve_bend.map(|b| fix(b, VR_CURVE_BEND, self.curve.bend()));
+        self.panel_width = fix(self.panel_width, VR_PANEL_WIDTH, defaults.panel_width);
+        self.panel_distance = fix(self.panel_distance, VR_PANEL_DISTANCE, defaults.panel_distance);
+        self.turn_speed = fix(self.turn_speed, VR_TURN_SPEED, defaults.turn_speed);
+        if !VR_SNAP_ANGLES.contains(&self.snap_angle) {
+            self.snap_angle = defaults.snap_angle;
+        }
         if let EyeResolution::Fixed { width, height } = &mut self.eye_resolution {
             *width = (*width).clamp(EyeResolution::SIDE.0, EyeResolution::SIDE.1);
             *height = (*height).clamp(EyeResolution::SIDE.0, EyeResolution::SIDE.1);

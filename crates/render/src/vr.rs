@@ -31,10 +31,10 @@ const IMMERSIVE_UNITS_PER_METRE: f32 = 100.0;
 /// Full dive's near plane, in metres: the game's own is a metre in front of its camera, which at
 /// Mario's eyes cut through his body. (Immersive keeps the game's, its camera being behind him.)
 const NEAR: f32 = 0.1;
-/// The immersive view's panel for the game's interface: its width and how far in front of
-/// where the view was put straight, in metres (its height keeps the game's 16:9).
-const PANEL_WIDTH: f32 = 2.2;
-const PANEL_DISTANCE: f32 = 2.0;
+/// Full dive's snap turn: the right stick pushed past this across turns once, and turns again
+/// once it has come back under the other.
+const SNAP_PUSH: f32 = 0.6;
+const SNAP_BACK: f32 = 0.3;
 
 pub(crate) struct Vr {
     xr: Xr,
@@ -44,8 +44,7 @@ pub(crate) struct Vr {
     pub screen: Screen,
     /// Each eye's picture, in pixels.
     pub eye_size: (u32, u32),
-    /// The game's world all round, from its own camera (the view chosen at the start), not the
-    /// theater.
+    /// The game's world all round, from its own camera, not the theater.
     pub immersive: bool,
     /// Full dive: from Mario's eyes, the right stick turning and the Nunchuk's stick moving him
     /// the way the head faces.
@@ -55,6 +54,8 @@ pub(crate) struct Vr {
     checked: Instant,
     /// Set by the launcher's Recenter button.
     recenter: Recenter,
+    /// Full dive's snap turn: the right stick is still pushed from the last one.
+    snapped: bool,
 }
 
 /// What the launcher's Recenter button sets: a named event on Windows; on Linux a file it makes
@@ -132,7 +133,9 @@ impl Vr {
             renderer.set_eyes(Some(eye_size))?;
         }
         renderer.set_picture_size(Some(picture_size(&settings, eye_size)));
-        renderer.set_vr_screen(!immersive);
+        // (All round, the screen's picture shows the settings menu on the panel while it is open.)
+        renderer.set_vr_screen(true);
+        sb4_input::set_vr_view(view_code(settings.view));
         let room = Room::new(game_files, settings.theme, hd_keys, renderer.texture_pack());
         let recenter = Recenter::new();
         let modified = settings_file.as_ref().and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
@@ -157,7 +160,37 @@ impl Vr {
             modified,
             checked: Instant::now(),
             recenter,
+            snapped: false,
         })
+    }
+
+    /// The screen the controller's ray points at: the theater's, or all round the panel the
+    /// game's interface is on (where the settings menu is shown too).
+    pub fn pointer_screen(&self) -> Screen {
+        if !self.immersive {
+            return self.screen;
+        }
+        Screen { width: self.settings.panel_width, height: self.settings.panel_width * 9.0 / 16.0, distance: self.settings.panel_distance, radius: None }
+    }
+
+    /// Full dive: turns the player by the right stick across (`turn`, -1 left to 1 right),
+    /// smoothly or in steps as the settings say.
+    pub fn turn(&mut self, turn: f32) {
+        if !self.dive {
+            sb4_input::vr_turn(0.0);
+            return;
+        }
+        if !self.settings.snap_turn {
+            sb4_input::vr_turn(turn * self.settings.turn_speed.to_radians());
+            return;
+        }
+        sb4_input::vr_turn(0.0);
+        if self.snapped {
+            self.snapped = turn.abs() > SNAP_BACK;
+        } else if turn.abs() > SNAP_PUSH {
+            self.snapped = true;
+            sb4_input::vr_snap(turn.signum() * self.settings.snap_angle.to_radians());
+        }
     }
 
     /// The launcher's Recenter button was pressed since last asked.
@@ -191,6 +224,19 @@ impl Vr {
         self.room.set_theme(new.theme);
         self.screen = screen(&new);
         let eyes = eye_size(&self.xr, &new);
+        let immersive = new.view.all_round();
+        if immersive != self.immersive {
+            // The eyes' render targets are made again for the other view.
+            let made = if immersive { renderer.set_game_eyes(Some(eyes)) } else { renderer.set_eyes(Some(eyes)) };
+            match made {
+                Ok(()) => (self.eye_size, self.immersive) = (eyes, immersive),
+                Err(e) => eprintln!("VR: {e}"),
+            }
+        }
+        self.dive = self.immersive && new.view == VrView::FullDive;
+        self.session.set_turning(self.dive);
+        sb4_input::vr_turn(0.0);
+        sb4_input::set_vr_view(if self.immersive { view_code(new.view) } else { sb4_input::VR_THEATER });
         if eyes != self.eye_size {
             let made = if self.immersive { renderer.set_game_eyes(Some(eyes)) } else { renderer.set_eyes(Some(eyes)) };
             match made {
@@ -213,7 +259,7 @@ impl Vr {
 /// game's units), and the eye's own lens. In full dive the head's place is left out (`middle`:
 /// halfway between the eyes): the eyes stay where Mario's are, as far apart as the player's,
 /// and the head only turns them, so leaning never takes them out of his head.
-pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3]) -> [f32; EYE_WORDS] {
+pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3], panel: &Screen) -> [f32; EYE_WORDS] {
     let (q, mut p) = (view.pose.orientation, view.pose.position);
     if dive {
         (p.x, p.y, p.z) = (p.x - middle[0], p.y - middle[1], p.z - middle[2]);
@@ -229,9 +275,9 @@ pub(crate) fn immersive_eye(view: &sb4_xr::View, dive: bool, middle: [f32; 3]) -
         words[r * 4..r * 4 + 4].copy_from_slice(row);
     }
     words[12..16].copy_from_slice(&lens[..4]);
-    words[16] = PANEL_WIDTH / 2.0 * k;
-    words[17] = PANEL_WIDTH / 2.0 * 9.0 / 16.0 * k;
-    words[18] = PANEL_DISTANCE * k;
+    words[16] = panel.width / 2.0 * k;
+    words[17] = panel.height / 2.0 * k;
+    words[18] = panel.distance * k;
     words[19] = if dive { NEAR * k } else { 0.0 };
     words
 }
@@ -260,6 +306,15 @@ pub(crate) fn head_turn(views: &[sb4_xr::View; 2]) -> f32 {
 pub(crate) fn turned_stick(stick: [f32; 2], turn: f32) -> [f32; 2] {
     let (s, c) = turn.sin_cos();
     [stick[0] * c - stick[1] * s, stick[0] * s + stick[1] * c]
+}
+
+/// The view's code for the game (see `sb4_input::vr_view`).
+fn view_code(view: VrView) -> u8 {
+    match view {
+        VrView::Theater => sb4_input::VR_THEATER,
+        VrView::Immersive => sb4_input::VR_IMMERSIVE,
+        VrView::FullDive => sb4_input::VR_FULL_DIVE,
+    }
 }
 
 /// The screen the settings describe.
@@ -297,6 +352,8 @@ fn picture_size(settings: &VrSettings, eye: (u32, u32)) -> (u32, u32) {
 mod tests {
     use super::*;
 
+    const PANEL: Screen = Screen { width: 2.2, height: 2.2 * 9.0 / 16.0, distance: 2.0, radius: None };
+
     fn view(yaw: f32, at: [f32; 3]) -> sb4_xr::View {
         let (s, c) = ((yaw / 2.0).sin(), (yaw / 2.0).cos());
         sb4_xr::View {
@@ -306,7 +363,7 @@ mod tests {
     }
 
     fn immersive_eye_test(v: &sb4_xr::View) -> [f32; EYE_WORDS] {
-        immersive_eye(v, false, [0.0; 3])
+        immersive_eye(v, false, [0.0; 3], &PANEL)
     }
 
     fn through(words: &[f32; EYE_WORDS], p: [f32; 3]) -> [f32; 3] {
@@ -320,11 +377,11 @@ mod tests {
         // of Mario's eyes, wherever the head is.
         let (left, right) = (view(0.0, [0.268, 0.1, 0.0]), view(0.0, [0.332, 0.1, 0.0]));
         let middle = between_eyes(&[left, right]);
-        let words = immersive_eye(&left, true, middle);
+        let words = immersive_eye(&left, true, middle, &PANEL);
         let seen = through(&words, [0.0, 0.0, -300.0]);
         assert!((seen[0] - 3.2).abs() < 1e-3 && seen[1].abs() < 1e-3, "{seen:?}");
         // Its near plane is close in full dive, and the game's own in immersive.
-        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle)[19] == 0.0);
+        assert!(words[19] > 0.0 && immersive_eye(&left, false, middle, &PANEL)[19] == 0.0);
     }
 
     #[test]

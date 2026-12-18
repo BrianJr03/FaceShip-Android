@@ -80,20 +80,14 @@ fn eye_offset() -> (f32, f32) {
 /// own (see [`hle_mario_face`]).
 const HIDDEN_JOINTS: [&[u8]; 4] = [b"Head\0", b"Cap0\0", b"Face0\0", b"Eye0\0"];
 
-/// How fast the right stick turns the player, pushed all the way, in radians a frame of the game
-/// (120° a second).
-const TURN_SPEED: f32 = 2.0 * std::f32::consts::PI / 3.0 / 60.0;
+/// The game's frames a second: a turn's rate a second over this is its turn a frame.
+const GAME_RATE: f32 = 60.0;
 
-static ON: AtomicBool = AtomicBool::new(false);
 /// The way the player's body faces, in the world (`None`: from the game's camera, next time).
 static FACING: Mutex<Option<Vec3>> = Mutex::new(None);
 /// His head is hidden now.
 static HEAD_HIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// Full dive is on (for the run: the view is chosen for the next start).
-pub fn set(on: bool) {
-    ON.store(on, Ordering::Relaxed);
-}
 
 type Vec3 = [f32; 3];
 
@@ -205,7 +199,9 @@ fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3, forward: Vec3) -> Vec3 
 #[unsafe(no_mangle)]
 pub fn hle_camera_view(c: &mut Cpu) {
     orig_fn_8001ce60(c);
-    if !ON.load(Ordering::Relaxed) {
+    let on = sb4_input::vr_view() == sb4_input::VR_FULL_DIVE;
+    if !on && !HEAD_HIDDEN.load(Ordering::Relaxed) {
+        *FACING.lock().unwrap() = None;
         return;
     }
     let saved = c.r[1];
@@ -213,7 +209,12 @@ pub fn hle_camera_view(c: &mut Cpu) {
     c.r[1] -= 128;
     let slot = c.r[1] + 16;
     let name_at = c.r[1] + 64;
-    dive(c, slot, name_at);
+    if on {
+        dive(c, slot, name_at);
+    } else if mario_is_there(c) {
+        // Left for another view: his head shown again.
+        head_shown(c, name_at, true);
+    }
     c.r[1] = saved;
 }
 
@@ -244,7 +245,7 @@ fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
     let mut facing = FACING.lock().unwrap();
     let flat = |v: Vec3| unit(sub(v, scale(up, dot(v, up))));
     let Some(forward) = facing.and_then(flat).or_else(|| flat(looks)) else { return };
-    let forward = turned(forward, up, -sb4_input::vr_turning() * TURN_SPEED);
+    let forward = turned(forward, up, -(sb4_input::vr_turning() / GAME_RATE + sb4_input::vr_snapped()));
     *facing = Some(forward);
     drop(facing);
     let eye = eyes(c, name_at, feet, up, forward);

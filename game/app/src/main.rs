@@ -1651,8 +1651,6 @@ fn main() -> ExitCode {
         None
     } else {
         widescreen::set_path_tracing(settings.graphics.path_tracing);
-        widescreen::set_vr_immersive(settings.vr.enabled && settings.vr.view.all_round());
-        full_dive::set(settings.vr.enabled && settings.vr.view == sb4_settings::VrView::FullDive);
         let render_options = sb4_render::Options {
             title: "FaceShip".into(),
             settings: sb4_render::Settings {

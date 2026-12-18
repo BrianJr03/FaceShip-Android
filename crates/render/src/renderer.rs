@@ -5838,7 +5838,9 @@ impl Renderer {
     /// `words` (see `Blocks::eye`), into its render target, laid out as the game's framebuffer
     /// ([`Self::set_game_eyes`]), and copies the picture into `out`, a headset image. The
     /// frame must have been drawn already ([`Self::render`]): its textures and copies are made.
-    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS]) -> Result<()> {
+    /// With `screen`, the last game picture is copied into that headset image too, as
+    /// [`Self::render_eye`] does (the settings menu shown on the panel while it is open).
+    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>) -> Result<()> {
         let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
             return Err(format!("no render target for eye {eye}"));
         };
@@ -5855,7 +5857,7 @@ impl Renderer {
             }
         }
         self.swap_copies(eye);
-        let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen: None });
+        let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen });
         self.swap_copies(eye);
         self.immersive_eye = None;
         self.immersive_hud.clear();

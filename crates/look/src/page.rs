@@ -9,7 +9,7 @@ use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
-use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrServer, VrSettings, VrTheme, VrView};
+use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_PANEL_DISTANCE, VR_PANEL_WIDTH, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VR_SNAP_ANGLES, VR_TURN_SPEED, VrServer, VrSettings, VrTheme, VrView};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
@@ -605,30 +605,17 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         rows.note(ui, cx, "VR is not available on macOS.", color::FAINT);
         return;
     }
-    rows.heading(ui, cx, "VR theater");
+    rows.heading(ui, cx, "VR");
     switch_row(ui, cx, rows, "VR mode", "vr_enabled", &mut vr.enabled);
     rows.note(
         ui,
         cx,
-        "Plays in your headset on a big screen, in the game's own 16:9.",
+        "Plays in your headset, as the View below shows it.",
         color::FAINT,
     );
     if let Some(note) = mode_note {
         rows.note(ui, cx, note, color::WARN);
     }
-
-    let views = VrView::ALL;
-    let labels: Vec<&str> = views.iter().map(|v| v.label()).collect();
-    let current = views.iter().position(|v| *v == vr.view);
-    if let Some(i) = choice_row(ui, cx, rows, "View", "vr_view", &labels, current, true) {
-        vr.view = views[i];
-    }
-    rows.note(
-        ui,
-        cx,
-        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. Full Dive: from Mario's own eyes. From the next start.",
-        color::FAINT,
-    );
 
     let servers = VrServer::offered();
     let control = rows.labeled(ui, cx, "VR server", true);
@@ -649,6 +636,21 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         color::FAINT,
     );
 
+    let views = VrView::ALL;
+    let labels: Vec<&str> = views.iter().map(|v| v.label()).collect();
+    let current = views.iter().position(|v| *v == vr.view);
+    if let Some(i) = choice_row(ui, cx, rows, "View", "vr_view", &labels, current, true) {
+        vr.view = views[i];
+    }
+    rows.note(
+        ui,
+        cx,
+        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. Full Dive: from Mario's own eyes.",
+        color::FAINT,
+    );
+
+    rows.space(8.0);
+    rows.heading(ui, cx, "VR theater");
     let themes = VrTheme::ALL;
     let control = rows.labeled(ui, cx, "Place", true);
     let keys = rows.keys();
@@ -734,6 +736,54 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         "Puts the screen in front of where you are looking. In the game, hold both grips for a second.",
         color::FAINT,
     );
+
+    rows.space(8.0);
+    rows.heading(ui, cx, "Immersive and Full Dive");
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Panel width",
+        "vr_panel_width",
+        &mut vr.panel_width,
+        (VR_PANEL_WIDTH.0, VR_PANEL_WIDTH.1, 0.1, 0.1),
+        |v| format!("{v:.1} m"),
+        true,
+    );
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Panel distance",
+        "vr_panel_distance",
+        &mut vr.panel_distance,
+        (VR_PANEL_DISTANCE.0, VR_PANEL_DISTANCE.1, 0.05, 0.1),
+        |v| format!("{v:.2} m away"),
+        true,
+    );
+    rows.note(ui, cx, "The panel the game's HUD, menus and pointer are on, in front of you.", color::FAINT);
+    let turns = ["Smooth", "Snap"];
+    if let Some(i) = choice_row(ui, cx, rows, "Turning", "vr_snap_turn", &turns, Some(usize::from(vr.snap_turn)), true) {
+        vr.snap_turn = i == 1;
+    }
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Turn speed",
+        "vr_turn_speed",
+        &mut vr.turn_speed,
+        (VR_TURN_SPEED.0, VR_TURN_SPEED.1, 5.0, 15.0),
+        |v| format!("{v:.0}° a second"),
+        !vr.snap_turn,
+    );
+    let angles: Vec<String> = VR_SNAP_ANGLES.iter().map(|a| format!("{a:.0}°")).collect();
+    let labels: Vec<&str> = angles.iter().map(String::as_str).collect();
+    let current = VR_SNAP_ANGLES.iter().position(|a| *a == vr.snap_angle);
+    if let Some(i) = choice_row(ui, cx, rows, "Snap angle", "vr_snap_angle", &labels, current, vr.snap_turn) {
+        vr.snap_angle = VR_SNAP_ANGLES[i];
+    }
+    rows.note(ui, cx, "Full Dive: the right stick turns you, smoothly or a step at a time.", color::FAINT);
 
     rows.space(8.0);
     rows.heading(ui, cx, "Headset");
