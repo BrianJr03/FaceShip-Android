@@ -685,7 +685,9 @@ and a half pictures for each refresh of the screen now, with the last of them mo
 
 After, in Honeyhop Galaxy, one round: FSR at Native 804, Balanced 1245, Ultra Performance 1627; XeSS
 at Native 707, Balanced 1046, Ultra Performance 1221. With HDR: none 500 → 534, FSR at Quality
-152 → 980, XeSS at Quality 782. XeSS at Native is the one mode slower than no upscaler (by a
+152 → 980, XeSS at Quality 782. (That was with HDR as it was then. With the interface kept apart from
+the world, see *HDR*, in play in the same galaxy: none 446 → 478, FSR at Quality 858, XeSS at Quality
+701; two runs each.) XeSS at Native is the one mode slower than no upscaler (by a
 tenth): it draws as many pixels and adds its own work, as anti-aliasing. DLSS was not run: no card here has it.
 
 - **Pictures between two game frames are recorded once** (`SceneKey`, `KeptScene` in `renderer.rs`).
@@ -697,7 +699,7 @@ tenth): it draws as many pixels and adds its own work, as anti-aliasing. DLSS wa
   `epoch`, which moves on with whatever else the commands are made from (pipelines, the render
   target, settings, textures put in place of others). What differs from picture to picture belongs
   in the words, not in push constants (the jitter went there), and what recording leaves behind
-  on the renderer has to be in `KeptScene`. The pictures are the same to the byte without an
+  on the renderer has to be in `KeptScene` (with HDR, how far on the interface's marks are). The pictures are the same to the byte without an
   upscaler (24 of 24 dumped), and the same on average with FSR. `SB4_KEEP_SCENES=0` records each
   picture; `=dumps` keeps them for dumped frames too, to compare the two.
   With HDR's marks of the game's interface (see *HDR*), a kept scene marks by the number it was
@@ -1856,7 +1858,10 @@ the highlights setting says how much.
   by 2 pixels; the most of all draws stays (an atomic maximum, so their order does not matter). Each
   mark carries the number of the picture it is for, above its amount, so a newer picture's always
   wins and an older one's counts for nothing: the buffer is emptied only when it is made and when
-  the numbers run out. Each frame in flight has a buffer of its own, free once its slot is, so no
+  the numbers run out. The number is among the words written anew for each picture, beside its
+  jitter, not in the draws' push constants, which are kept for several pictures (`SceneKey`); those
+  have only how many times the marks so far were dropped (by a clear, or as a picture was shown),
+  and `KeptScene` how far on that was. Each frame in flight has a buffer of its own, free once its slot is, so no
   frame's marks wait for the one before to be shown. The HUD lays panes over the whole screen, all
   but clear, so a quad over all of its viewport, where that shows over at least half the picture
   (`is_pane`, worked out from its corners), is marked half as large, a pixel for each word, its
