@@ -1844,6 +1844,14 @@ impl App {
             let mut both = true;
             for (eye, view) in views.iter().enumerate() {
                 let image = vr.session.eye_image(eye, vr.eye_size)?;
+                // The immersive view: the game's own frame, seen from this eye.
+                if vr.immersive {
+                    match self.pace.current.as_ref() {
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view))?,
+                        None => both = false,
+                    }
+                    continue;
+                }
                 let building = sb4_perf::timing();
                 let room = vr.room.frame(view, units, frame.shown_at);
                 sb4_perf::slow_over("room frame built", building, Duration::ZERO);
@@ -1856,7 +1864,7 @@ impl App {
                 drawn = Some(*views);
             }
         }
-        vr.session.end(&frame, drawn.as_ref(), screen.map(|_| &vr.screen))?;
+        vr.session.end(&frame, drawn.as_ref(), screen.filter(|_| !vr.immersive).map(|_| &vr.screen))?;
         Ok(VrStep::Drew)
     }
 

@@ -79,6 +79,11 @@ pub struct Blocks {
     pub jitter: u32,
     pub view_x: u32,
     pub view_y: u32,
+    /// VR's immersive view: where this eye's words start in [`Frame::consts`] (0: none). Twelve
+    /// words of a 3×4 matrix by rows, from the game's view to the eye's (in the game's units),
+    /// then the first four projection parameters of the eye's own lens. A draw with a
+    /// perspective projection is seen through them; an orthographic one is left as it is.
+    pub eye: u32,
 }
 
 /// Layout of the "extra" block.

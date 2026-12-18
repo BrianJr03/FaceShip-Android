@@ -35,6 +35,8 @@ pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
 const PICTURE_LINES: u32 = 456;
+/// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`).
+pub const EYE_WORDS: usize = 16;
 /// Limits on the internal resolution, as a multiple of the picture's size on screen.
 const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 8.0;
@@ -1860,6 +1862,10 @@ pub struct Renderer {
     eyes: [Option<Target>; 2],
     /// VR: the size of the eyes' pictures in framebuffer pixels.
     eye_units: (u32, u32),
+    /// VR's immersive view: the eye the game's frame is being drawn for now (its words: see
+    /// `Blocks::eye`), and where they are in the frame's buffer while it is.
+    immersive_eye: Option<[f32; EYE_WORDS]>,
+    eye_at: u32,
     /// VR: the game's pictures shown are copied into `screen` as well…
     vr_screen: bool,
     /// …which the eyes' passes copy into the headset's image of the screen.
@@ -2927,6 +2933,8 @@ impl Renderer {
             room_prepared: 0,
             eyes: [None, None],
             eye_units: (1, 1),
+            immersive_eye: None,
+            eye_at: 0,
             vr_screen: false,
             screen: None,
             menu_screen: None,
@@ -4854,7 +4862,7 @@ impl Renderer {
         let extra_words = blended.map_or(0, |b| b.words());
         {
             let pf = &mut self.frames[f];
-            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS)) as u64;
+            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS + EYE_WORDS)) as u64;
             let replaced = [
                 self.gpu.ensure_host_buffer(&mut pf.vertices, frame.vertices.len() as u64, GEOMETRY_USE | vk::BufferUsageFlags::VERTEX_BUFFER)?,
                 self.gpu.ensure_host_buffer(&mut pf.indices, index_bytes.len() as u64, GEOMETRY_USE | vk::BufferUsageFlags::INDEX_BUFFER)?,
@@ -4881,6 +4889,15 @@ impl Renderer {
             let [across, down] = self.upscale_now.jitter;
             pf.consts.words_mut(const_bytes.len() + 4 * extra_words, JITTER_WORDS).copy_from_slice(&[across.to_bits(), down.to_bits(), 0, 0]);
             self.jitter_at = (frame.consts.len() + extra_words) as u32;
+            // VR's immersive view: this eye's words after them, for every draw to find.
+            self.eye_at = match self.immersive_eye {
+                Some(eye) => {
+                    let at = const_bytes.len() + 4 * (extra_words + JITTER_WORDS);
+                    pf.consts.words_mut(at, EYE_WORDS).copy_from_slice(&eye.map(f32::to_bits));
+                    (frame.consts.len() + extra_words + JITTER_WORDS) as u32
+                }
+                None => 0,
+            };
         }
 
         let whole = self.frames[f].cmd;
@@ -5788,6 +5805,56 @@ impl Renderer {
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
+    }
+
+    /// VR's immersive view: draws the game's frame for eye `eye` (0 left, 1 right), seen through
+    /// `words` (see `Blocks::eye`), into its render target, laid out as the game's framebuffer
+    /// ([`Self::set_game_eyes`]), and copies the picture into `out`, a headset image. The
+    /// frame must have been drawn already ([`Self::render`]): its textures and copies are made.
+    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS]) -> Result<()> {
+        let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
+            return Err(format!("no render target for eye {eye}"));
+        };
+        self.swap_target(&mut target);
+        self.immersive_eye = Some(words);
+        let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen: None });
+        self.immersive_eye = None;
+        self.eye_at = 0;
+        self.swap_target(&mut target);
+        self.eyes[eye] = Some(target);
+        result
+    }
+
+    /// VR's immersive view: makes the eyes' render targets `width`×`height` pixels for the
+    /// game's picture, its 640×456 framebuffer units stretched over them across and down, so
+    /// its copies of the picture (glows, blurs, what is seen through water) line up as in the
+    /// window. With `None`, lets them go. Waits for the GPU; the old ones stay if the new ones
+    /// cannot be made.
+    pub fn set_game_eyes(&mut self, size: Option<(u32, u32)>) -> Result<()> {
+        self.wait_idle()?;
+        let mut made: Vec<Target> = Vec::with_capacity(2);
+        if let Some((width, height)) = size {
+            let scale = [width as f32 / EFB_WIDTH as f32, height as f32 / PICTURE_LINES as f32];
+            for _ in 0..2 {
+                match self.make_target(efb_extent(scale), scale) {
+                    Ok(target) => made.push(target),
+                    Err(e) => {
+                        for target in made {
+                            self.destroy_target(target);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            self.eye_units = (EFB_WIDTH, PICTURE_LINES);
+        }
+        let mut made = made.into_iter();
+        for eye in 0..2 {
+            if let Some(old) = std::mem::replace(&mut self.eyes[eye], made.next()) {
+                self.destroy_target(old);
+            }
+        }
+        Ok(())
     }
 
     /// Development aid: draws a frame of the theater room as the left eye would see it, and
@@ -7831,6 +7898,7 @@ impl Renderer {
             jitter: motion.jitter,
             view_x: motion.view_x,
             view_y: motion.view_y,
+            eye: self.eye_at,
             ..blocks
         };
         let d = &self.gpu.device;
