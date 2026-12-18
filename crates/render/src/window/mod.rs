@@ -1444,10 +1444,11 @@ impl App {
                 let cost = self.renderer.picture_cost();
                 match self.pace.keep_up(cost) {
                     Some(true) => eprintln!(
-                        "[pace] drawing falls behind the game ({:.1} ms a picture): its frames are shown as they come, with none between them",
-                        cost.unwrap_or(0.0)
+                        "[pace] drawing falls behind the game ({:.1} ms a picture): its frames are shown as they come, with none between them (game frame {})",
+                        cost.unwrap_or(0.0),
+                        frame.number
                     ),
-                    Some(false) => eprintln!("[pace] drawing keeps up with the game again: frames are drawn between its own"),
+                    Some(false) => eprintln!("[pace] drawing keeps up with the game again: frames are drawn between its own (game frame {})", frame.number),
                     None => {}
                 }
             }
