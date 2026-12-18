@@ -1307,6 +1307,90 @@ to 3.5 and the layer 0.7); p99 10.9 ms. `KoopaJrLv2Galaxy:1`, 175 both; 6.3 to 5
 With `hd_textures` off the pool is the same (10.2 to 10.4 ms): the HD textures are not what costs. With the dev
 overlay on, 148 pictures a second and the game at 59.6.
 
+### Eleventh pass (18 December 2026): the card's time for a traced picture
+
+Where the card's 11 ms for a picture traced went in the levels that sat at 60 pictures a second
+(Big Tree, Fleet Glide, Toy Time's room, Wild Glide, Ancient Excavation) and what was done. Measured
+as before (card to itself, 3424x1346, FSR Quality, four bounces, HDR10, HD textures, `tools/excl.sh`),
+`SB4_TRACE_TIMER` for the parts, the frame log for the rest, one stage twice before and twice after in
+turns (before: the build of the tenth pass's merge, b06006d).
+
+| Stage | Card, a picture traced (frame log) | Pictures shown a second |
+|---|---|---|
+| Big Tree (`BigTree2Galaxy:1`) | 11.2 and 11.1 to 10.4 and 10.2 ms | 105 and 69 to 174.5 and 174.5 |
+| Fleet Glide | 11.3 and 11.7 to 10.8 and 10.8 | 67 and 120 to 174.7 and 174.5 |
+| Toy Time's room | 10.6 to 10.1 | 123 to 174.7 |
+| Cosmic Cove's pool, under water | 9.9 and 10.5 to 9.4 and 9.4 | 132 and 153 to 158 and 165 (p99 gap 14 to 15 ms, both) |
+
+Per part in Big Tree (medians, ms): the light of each pixel (`direct`) 5.3 to 4.4, the light from around
+(`bounce`) 2.7 to 2.1; the denoiser 1.25 (its passes, new in the timer's lines: temporal 0.41, the
+four filter steps 0.22, 0.17, 0.15, 0.12, the last 0.17); the structures 0.4; FSR 0.63 and the raster
+pass about 0.9 are the rest of the picture. A picture between costs 1.26 ms (0.12 of a traced one) and
+the game's own unshown picture 0.87.
+
+What the time was. Left out in turn, side by side (`SB4_PT_CYCLE`), in Big Tree's worst view: the
+shadow ray of what the pixel shows 2.4 ms of `direct`, the alpha tests of the camera's rays 1.25 (0.55
+the texture stages, 0.65 listing the leaves), the see-through part of the shadow rays 0.4; in the light
+from around the shadow rays 0.4, the colours of the surfaces paths meet 0.3 to 0.6, and, where there
+are glows (the room), their light 1.25 and the shadow rays 1.4. Nothing in the rays was wasteful:
+shadow rays that stop at the first thing met (and only look for the nearest where it is far off), a
+split of the see-through query, structures made to be fast to trace (+0.7 ms to make, -0.34 to trace),
+a wave size told to the driver (32 or 64: the same), the list of leaves held in named variables
+(none of them faster).
+
+What it was: the card's registers. `SB4_PT_STATS=<folder>` (AMD's `VK_AMD_shader_info`: new) says what
+the driver made of each pipeline: `cs_direct`, `cs_bounce` and `cs_layer` took all 256 vector registers
+a thread has and spilled 272, 672 and 320 bytes of them, and `cs_direct` was 21,300 instructions of
+which 14,000 were three copies of the raster pass's texture stage code (`tev_combine`), each in a
+place a ray meets a surface, with the private arrays it indexes (`regs`, `konst`, `ind`, `st`, `ddx`,
+`ddy`) and the loops over what the console has that the game's draws never use. Leaving that code out
+of the shader, even where it is not run (`colored` false in `cs_direct`), took `direct` from 5.8 to
+3.6 ms in a test that gave every surface the alpha of its first texture: it is the code the processor
+holds and the registers a thread has, not what runs, that cost. Not the shadows' rays, not the
+structures.
+
+- **`stages_lean`** (pathtrace.wgsl): the texture stages run for a ray, in a third of the code,
+  with their own state in variables (the colour registers, the indirect lookups, the constants read
+  from the draw's words when used), the texture coordinates made where a stage takes them
+  (`coordinate`, `coordinate_step`; they were made for all eight each time) and the textures of a draw
+  looked up in its record (`unit_tex_of`; two private arrays of eight before), and with no colour
+  combiner where only the alpha is wanted (an alpha test: `candidate_stages`). It does what
+  `tev_combine` does for the draws the game has, indirect texturing too, and not a stage that compares
+  or the bump alpha: the draws of 50 levels were counted while they were traced (a development
+  build, not kept): none has the bump alpha, some have a colour combiner that compares (which it does)
+  and none an alpha combiner that does, as the checks below found no alpha it got wrong. `tev_combine` is left as it was, for the
+  raster pass. Checked against it on every candidate a ray met (counters the shader added to, in a
+  development build): over 10 levels, 5.0e9 alpha tests and 1.0e9 colours, the two differ in 3 of a
+  million, at the edge of a texel (the texture coordinate's last bit: the tracer's kernels are compiled
+  with fused multiply-adds and the raster pass's are not). The same frames before and after, at full
+  size, in the stages above: two runs of the old build differ from each other by 0.0 to 0.3 of 255 on
+  average, the two builds from each other by 0.0 to 0.6, and no more than 0.06% of the pixels by
+  over 24 (Big Tree, Wild Glide, Fleet Glide, the room, the pool and Ancient Excavation looked at
+  side by side).
+- **Where a corner was in the picture before** (`cs_scene`, last of a corner's words in `made`:
+  `Record::made_words` is 14 + 3 a coordinate now) is made once a corner, not by each ray from the
+  corner's vertex (three vertices fetched and moved by the draw's matrices for each pixel).
+- **The pipelines**: `cs_direct` is made twice where the card has Ray Reconstruction (NVIDIA's): the
+  plain one, specialised without what that is given (the colour of what each pixel shows and its
+  guides: `pt_plain`, a specialisation constant), and one that does it all. Not run: the second, on
+  any card of this PC's. The layer's dispatch and the light from around's no longer wait for each other.
+- **`SB4_PT_STATS`**, and the denoiser's passes in `SB4_TRACE_TIMER`'s line, are new development aids.
+- **Pace.** With the traced picture at 10.2 to 10.8 ms, three pictures fit under `keep_up`'s line in
+  Big Tree, Fleet Glide and the room (175 shown, the game at 59.9); they did not at 11.1 to 11.7. The line
+  is 0.85 of the time between game frames for a traced picture and two between, a between taken for
+  a fifth of a traced one while none is made (measured, 0.12). At a seventh the stages at 11 to 11.6
+  ms would keep up too; not changed here.
+
+Left: the light from around is 2 to 4 ms in the rooms (a path's ray, its surface's colours and its
+shadow ray each bounce, 49,000 instructions in `cs_bounce`, a third of them for reflections, which
+are rare: folding them into the path's loop would save that code); the denoiser, 1.25 ms in six passes
+(its temporal pass alone 0.41); the pool, whose card time is 9.4 ms and whose gaps (p99 14 to 15 ms) are
+a game frame's second and third pictures waiting behind a traced one that takes 9.4 of 16.7 ms and a
+drawing thread that takes 3.4 to 5.6 ms of it: on three game frames in ten a picture or two are not
+shown. Not measured: Wild Glide and Ancient Excavation (before and after) in turns (the card was held by others), the cold
+start (every shader of the tracer is new: 12 s to compile on a cold driver cache, once), anything on
+NVIDIA's or Intel's cards, and Linux.
+
 ## Graphics API
 
 The PC build renders with **Vulkan only**: no Direct3D, OpenGL or Metal path, and no API choice
@@ -2130,8 +2214,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   moves (and for all of it when the camera moves or a frame is interpolated), and a refit would
   need each frame's triangles matched to the last's. At a level's size (some 400 draws) a full
   build is a small part of the frame times below.
-- *Materials are the draws' own texture stages*, run where a ray meets a surface (the raster
-  shader's code, built again for the tracer), so textures, vertex colours and alpha tests are
+- *Materials are the draws' own texture stages*, run where a ray meets a surface (`stages_lean`,
+  the raster shader's `tev_combine` in less code: see the eleventh pass), so textures, vertex colours and alpha tests are
   the raster pass's, with no conversion of materials to keep in step.
 - *Lights are the game's own GX lights* of each draw, worked out as the console does (its
   attenuation, spotlights and diffuse functions); no lights are added. *Every surface is relit
@@ -2347,7 +2431,8 @@ throughout; 2 bounces at their size 59.5; 1920x1080 with DLSS Quality and 2 boun
   place),
   `SB4_PT_LIST=<records>` (the large draws once), `SB4_PT_FLIP=0`, `SB4_PT_LIGHT`, `SB4_PT_SKY`
   (gains), `SB4_PT_DENOISE=0`; to time and compare builds of the tracer, `SB4_TRACE_TIMER`,
-  `SB4_PT_SHADER`, `SB4_PT_SHADER_B`, `SB4_PT_CYCLE` and `SB4_PT_PATHS` (see the sixth pass).
+  `SB4_PT_SHADER`, `SB4_PT_SHADER_B`, `SB4_PT_CYCLE` and `SB4_PT_PATHS` (see the sixth pass), and
+  `SB4_PT_STATS=<folder>` (the registers and code of each pipeline, AMD: see the eleventh pass).
 - **Facing**: on an RTX 5090 the ray tracer takes a triangle's front from the other winding
   than GX's (found with `SB4_PT_DEBUG=2`), so it is turned by default.
 

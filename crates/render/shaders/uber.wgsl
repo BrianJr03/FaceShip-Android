@@ -1013,7 +1013,7 @@ fn project(t: vec3<f32>) -> vec2<f32> {
 // The alpha of map `map` at mip level `lod`.
 fn sample_alpha_at(map: u32, uv: vec2<f32>, lod: f32) -> f32 {
 //#if PATHTRACE
-    return textureSampleLevel(textures[unit_tex[map]], samplers[unit_smp[map]], uv, lod).a;
+    return textureSampleLevel(textures[unit_tex_of(map)], samplers[unit_smp_of(map)], uv, lod).a;
 //#else
     var a: f32;
     switch map {
@@ -1058,7 +1058,7 @@ fn sample_map(map: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f
     }
     var c: vec4<f32>;
 //#if PATHTRACE
-    c = textureSampleGrad(textures[unit_tex[map]], samplers[unit_smp[map]], uv, dx, dy);
+    c = textureSampleGrad(textures[unit_tex_of(map)], samplers[unit_smp_of(map)], uv, dx, dy);
 //#else
     switch map {
         case 0u: { c = textureSampleGrad(tex0, smp0, uv, dx, dy); }
@@ -1096,10 +1096,10 @@ fn sample_seen_color(map: u32, uv: vec2<f32>, size: vec2<f32>, otherwise: vec3<f
     var b: vec4<f32>;
     var a: vec4<f32>;
 //#if PATHTRACE
-    r = textureGather(0, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
-    g = textureGather(1, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
-    b = textureGather(2, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
-    a = textureGather(3, textures[unit_tex[map]], samplers[unit_smp[map]], uv);
+    r = textureGather(0, textures[unit_tex_of(map)], samplers[unit_smp_of(map)], uv);
+    g = textureGather(1, textures[unit_tex_of(map)], samplers[unit_smp_of(map)], uv);
+    b = textureGather(2, textures[unit_tex_of(map)], samplers[unit_smp_of(map)], uv);
+    a = textureGather(3, textures[unit_tex_of(map)], samplers[unit_smp_of(map)], uv);
 //#else
     switch map {
         case 0u: {

@@ -7431,8 +7431,9 @@ impl Renderer {
                 record_blocks.prev_xf_regs = was.xf_regs;
                 flags |= trace::KNOWN_BEFORE;
             }
-            // (Its corners' vertex work, made once a frame for the tracer: its colours, normal, and
-            // the texture coordinates it makes, transform register 0x3F.)
+            // (Its corners' vertex work, made once a frame for the tracer: its colours, normal, the
+            // texture coordinates it makes, transform register 0x3F, and last where it was in the picture
+            // before.)
             let made = xf_word(&record_blocks, consts, blended, 0x3F).map_or(8, |n| n.min(8));
             parts[part].push(trace::Record {
                 blocks: record_blocks,
@@ -7443,7 +7444,7 @@ impl Renderer {
                 first_corner: 0,
                 corners: draw.index_count / 3 * 3,
                 first_made: 0,
-                made_words: 11 + 3 * made,
+                made_words: 14 + 3 * made,
                 units: slots,
                 flags,
             });

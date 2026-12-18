@@ -26,7 +26,13 @@ fn vk_err(what: &'static str) -> impl Fn(vk::Result) -> String {
 
 /// Compiles the tracer's pipelines: the scene's, the sky's and the tracer's three (with `layout`),
 /// and the denoiser's three (with `denoise_layout`).
-fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::PipelineLayout) -> Result<Vec<vk::Pipeline>> {
+fn compile(
+    d: &ash::Device,
+    layout: vk::PipelineLayout,
+    denoise_layout: vk::PipelineLayout,
+    info: Option<ash::amd::shader_info::Device>,
+    with_guides: bool,
+) -> Result<Vec<vk::Pipeline>> {
     let started = std::time::Instant::now();
     let module = |bytes: &[u8]| -> Result<vk::ShaderModule> {
         let code = ash::util::read_spv(&mut std::io::Cursor::new(bytes)).map_err(|e| format!("path tracing: read shader: {e}"))?;
@@ -61,18 +67,24 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
             return Err(e);
         }
     };
+    // (The pipelines' last is whether they are the plain ones, which do without what DLSS Ray
+    // Reconstruction denoises by (see `PLAIN_CONSTANT`): the one made for it, where the card has
+    // it, is not specialised and does it all.)
     let mut entries = vec![
-        (shader, c"cs_scene", layout),
-        (shader, c"cs_sky", layout),
-        (shader, c"cs_direct", layout),
-        (shader, c"cs_bounce", layout),
-        (denoise, c"cs_temporal", denoise_layout),
-        (denoise, c"cs_filter", denoise_layout),
-        (denoise, c"cs_finish", denoise_layout),
-        (shader, c"cs_layer", layout),
+        (shader, c"cs_scene", layout, false),
+        (shader, c"cs_sky", layout, false),
+        (shader, c"cs_direct", layout, true),
+        (shader, c"cs_bounce", layout, false),
+        (denoise, c"cs_temporal", denoise_layout, false),
+        (denoise, c"cs_filter", denoise_layout, false),
+        (denoise, c"cs_finish", denoise_layout, false),
+        (shader, c"cs_layer", layout, false),
     ];
+    if with_guides {
+        entries.push((shader, c"cs_direct", layout, false));
+    }
     if let Some(b) = shader_b {
-        entries.extend([(b, c"cs_direct", layout), (b, c"cs_bounce", layout), (b, c"cs_layer", layout)]);
+        entries.extend([(b, c"cs_direct", layout, true), (b, c"cs_bounce", layout, false), (b, c"cs_layer", layout, false)]);
     }
     // Each pipeline is made in a thread of its own: the driver compiles those of one call one
     // after another (on a cold cache, the first start after an update, all six took 8.4 s: the
@@ -80,12 +92,17 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
     let made: Vec<(std::result::Result<vk::Pipeline, vk::Result>, f32)> = std::thread::scope(|scope| {
         let threads: Vec<_> = entries
             .iter()
-            .map(|&(module, name, layout)| {
+            .map(|&(module, name, layout, plain)| {
                 scope.spawn(move || {
                     let started = std::time::Instant::now();
-                    let info = vk::ComputePipelineCreateInfo::default()
-                        .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(name))
-                        .layout(layout);
+                    let entry = [vk::SpecializationMapEntry { constant_id: PLAIN_CONSTANT, offset: 0, size: 4 }];
+                    let on = 1u32.to_ne_bytes();
+                    let specialization = vk::SpecializationInfo::default().map_entries(&entry).data(&on);
+                    let mut stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(name);
+                    if plain {
+                        stage = stage.specialization_info(&specialization);
+                    }
+                    let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
                     let made = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), std::slice::from_ref(&info), None) };
                     (made.map(|p| p[0]).map_err(|(_, e)| e), started.elapsed().as_secs_f32())
                 })
@@ -106,11 +123,33 @@ fn compile(d: &ash::Device, layout: vk::PipelineLayout, denoise_layout: vk::Pipe
         }
         return Err(vk_err("create compute pipelines")(e));
     }
-    let each: Vec<String> = entries.iter().zip(&made).map(|((_, name, _), (_, s))| format!("{} {s:.2}", name.to_string_lossy())).collect();
+    // (Development aid, `SB4_PT_STATS=<folder>`: what an AMD driver says of each pipeline's shader
+    // (the registers a thread takes decide how many run at once; scratch memory is a spill), and
+    // its code, in a file there.)
+    if let (Some(info), Some(folder)) = (info.as_ref(), std::env::var_os("SB4_PT_STATS")) {
+        for (n, ((_, name, _, _), (pipeline, _))) in entries.iter().zip(&made).enumerate() {
+            let Ok(pipeline) = pipeline else { continue };
+            let name = name.to_string_lossy();
+            if let Ok(s) = unsafe { info.get_shader_info_statistics(*pipeline, vk::ShaderStageFlags::COMPUTE) } {
+                let u = s.resource_usage;
+                eprintln!(
+                    "[render] path tracing: {name}: {} of {} vector registers, {} scalar, {} bytes of scratch, {} of local memory",
+                    u.num_used_vgprs, s.num_available_vgprs, u.num_used_sgprs, u.scratch_mem_usage_in_bytes, u.lds_usage_size_in_bytes
+                );
+            }
+            if let Ok(code) = unsafe { info.get_shader_info_disassembly(*pipeline, vk::ShaderStageFlags::COMPUTE) } {
+                let _ = std::fs::write(std::path::Path::new(&folder).join(format!("{n}-{name}.txt")), code);
+            }
+        }
+    }
+    let each: Vec<String> = entries.iter().zip(&made).map(|((_, name, _, _), (_, s))| format!("{} {s:.2}", name.to_string_lossy())).collect();
     eprintln!("[render] path tracing: pipelines compiled in {:.2} s ({} s)", started.elapsed().as_secs_f32(), each.join(", "));
     let pipelines: Vec<vk::Pipeline> = made.into_iter().filter_map(|(p, _)| p.ok()).collect();
     Ok(pipelines)
 }
+
+/// The specialisation constant of pathtrace.wgsl's `pt_plain`.
+const PLAIN_CONSTANT: u32 = 0x100;
 
 /// Buffers of kept geometry the tracer reads at once (a draw in another is drawn as ever), and
 /// the slot of the frame's own vertices and indices.
@@ -181,7 +220,8 @@ pub struct Record {
     pub first_corner: u32,
     pub corners: u32,
     /// Where its corners' vertex work is in the scene's (see pathtrace.wgsl's `made`), in words,
-    /// and how many words a corner's takes: 11, and 3 for each texture coordinate it makes.
+    /// and how many words a corner's takes: 11, and 3 for each texture coordinate it makes, and 3 last
+    /// for where the corner was in the picture before (clip space: x, y and w).
     pub first_made: u32,
     pub made_words: u32,
     pub units: [u32; 8],
@@ -464,6 +504,9 @@ pub struct Tracer {
     trace_pipelines: [vk::Pipeline; 3],
     /// (Development aid: the second two, `SB4_PT_SHADER_B`'s, or null.)
     trace_pipelines_b: [vk::Pipeline; 3],
+    /// The light's direct pipeline for DLSS Ray Reconstruction (where the card has it).
+    guides_pipeline: vk::Pipeline,
+    with_guides: bool,
     denoise_set_layout: vk::DescriptorSetLayout,
     denoise_layout: vk::PipelineLayout,
     denoise_pool: vk::DescriptorPool,
@@ -534,8 +577,9 @@ struct Timer {
 
 /// Where the timestamps are taken: the start, after the corners, the parts' structures, the
 /// scene's, the sky, the trace's three passes and the denoiser.
-const TIMER_MARKS: usize = 9;
-const TIMER_NAMES: [&str; TIMER_MARKS - 1] = ["corners", "parts", "scene", "sky", "direct", "layer", "bounce", "denoise"];
+const TIMER_MARKS: usize = 14;
+const TIMER_NAMES: [&str; TIMER_MARKS - 1] =
+    ["corners", "parts", "scene", "sky", "direct", "layer", "bounce", "temporal", "filter0", "filter1", "filter2", "filter3", "finish"];
 
 impl Timer {
     fn new(gpu: &Gpu) -> Option<Timer> {
@@ -600,6 +644,12 @@ impl Timer {
                         }
                         v.sort_by(f64::total_cmp);
                         said += &format!(" {name} {:.2}", v[v.len() / 2] / 1e3);
+                    }
+                    // (And the denoiser's passes together.)
+                    let mut v: Vec<f64> = self.taken.iter().filter(|t| t.0 == way).map(|t| t.1[7..].iter().sum()).collect();
+                    v.sort_by(f64::total_cmp);
+                    if let Some(m) = v.get(v.len() / 2) {
+                        said += &format!(" denoise {:.2}", m / 1e3);
                     }
                     let named = self.cycle.get(way).map_or(String::new(), |&(b, slow, debug, paths)| {
                         format!(" [{}{}{debug}{}]", if b { "b" } else { "" }, if slow { "t" } else { "" }, paths.map_or(String::new(), |p| format!("x{p}")))
@@ -733,9 +783,11 @@ impl Tracer {
         let openness = Buffer::new(gpu, 32, vk::BufferUsageFlags::STORAGE_BUFFER)?;
         // (Last: nothing after it can fail and leave the thread with the device.)
         let device = d.clone();
+        let info = gpu.shader_info.clone();
+        let with_guides = gpu.nvidia;
         let compiling = std::thread::Builder::new()
             .name("path tracing pipelines".into())
-            .spawn(move || compile(&device, layout, denoise_layout))
+            .spawn(move || compile(&device, layout, denoise_layout, info, with_guides))
             .map_err(|e| format!("path tracing: start compiling: {e}"))?;
         Ok(Tracer {
             set_layout,
@@ -746,6 +798,8 @@ impl Tracer {
             sky_pipeline: vk::Pipeline::null(),
             trace_pipelines: [vk::Pipeline::null(); 3],
             trace_pipelines_b: [vk::Pipeline::null(); 3],
+            guides_pipeline: vk::Pipeline::null(),
+            with_guides: gpu.nvidia,
             denoise_set_layout,
             denoise_layout,
             denoise_pool,
@@ -793,8 +847,12 @@ impl Tracer {
         [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline] =
             [made[0], made[1], made[4], made[5], made[6]];
         self.trace_pipelines = [made[2], made[3], made[7]];
-        if let [.., direct, bounce, layer] = made[..] && made.len() > 8 {
-            self.trace_pipelines_b = [direct, bounce, layer];
+        let more = 8 + usize::from(self.with_guides);
+        if self.with_guides {
+            self.guides_pipeline = made[8];
+        }
+        if made.len() > more + 2 {
+            self.trace_pipelines_b = [made[more], made[more + 1], made[more + 2]];
         }
         Ok(())
     }
@@ -1379,23 +1437,28 @@ impl Tracer {
             mark(4);
             // (The layer seen through, for one pixel in every `LAYER_STEP` by as many, after the
             // pixels' first surfaces, whose distance it looks up to.)
-            let [direct, bounce, layer] = pipelines;
+            let [mut direct, bounce, layer] = pipelines;
+        if options.guides && self.guides_pipeline != vk::Pipeline::null() {
+            direct = self.guides_pipeline;
+        }
             for (n, (pipeline, rate)) in [(direct, 1), (layer, LAYER_STEP), (bounce, options.rate)].into_iter().enumerate() {
                 if n != 1 || scene.parts[SEE_THROUGH] > 0 {
                     d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
                     d.cmd_dispatch(cmd, extent.width.div_ceil(8 * rate), extent.height.div_ceil(8 * rate), 1);
-                    memory_barrier(compute_to_compute);
+                    // (The layer and the light from around read the same, write different
+                    // pictures, and wait for each other for nothing: the barrier after the
+                    // second serves both.)
+                    if n != 1 {
+                        memory_barrier(compute_to_compute);
+                    }
                 }
                 mark(5 + n);
             }
         }
 
         // Denoised over time and space (or shown as traced).
-        let denoised = self.denoise(gpu, cmd, f, scene, &constants, options);
-        if let Some(t) = timer.as_mut() {
-            t.mark(d, cmd, f, TIMER_MARKS - 1);
-        }
         self.timer = timer;
+        let denoised = self.denoise(gpu, cmd, f, scene, &constants, options);
         denoised?;
         self.shown = true;
         // (Read by the raster pass, and by DLSS Ray Reconstruction's compute shaders after it.)
@@ -1495,16 +1558,30 @@ impl Tracer {
             d.cmd_dispatch(cmd, groups.0, groups.1, 1);
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
         };
+        let mut timer = self.timer.take();
+        let mut mark = |n: usize| {
+            if let Some(t) = timer.as_mut() {
+                t.mark(d, cmd, f, n);
+            }
+        };
         if options.denoise || between {
             run(self.temporal_pipeline, 0, base);
+            mark(8);
             for step in 0..FILTER_STEPS {
                 run(self.filter_pipeline, 1 + step, DenoiseConstants { step: step as u32, ..base });
+                mark(9 + step);
+            }
+        } else {
+            for n in 8..TIMER_MARKS - 1 {
+                mark(n);
             }
         }
         run(self.finish_pipeline, 1 + FILTER_STEPS, base);
         if between {
             run(self.finish_pipeline, 2 + FILTER_STEPS, DenoiseConstants { flags: flags & !2, ..base });
         }
+        mark(TIMER_MARKS - 1);
+        self.timer = timer;
         Ok(())
     }
 
@@ -1515,7 +1592,7 @@ impl Tracer {
             eprintln!("[render] {e}");
         }
         unsafe {
-            for p in [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline].into_iter().chain(self.trace_pipelines).chain(self.trace_pipelines_b) {
+            for p in [self.scene_pipeline, self.sky_pipeline, self.temporal_pipeline, self.filter_pipeline, self.finish_pipeline].into_iter().chain(self.trace_pipelines).chain(self.trace_pipelines_b).chain([self.guides_pipeline]) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_pipeline_layout(self.layout, None);
