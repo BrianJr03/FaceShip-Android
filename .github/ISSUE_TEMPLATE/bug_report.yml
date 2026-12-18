@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Search open and closed issues for the error text first, and comment there if it is already reported.
-        Only the USA disc (`SB4E01`, revision 0) from your own console is supported; issues about getting the game are closed.
+        Only a disc from your own console is supported (North America `SB4E01`, Europe `SB4P01`, Japan `SB4J01`, Asia `SB4W01`): say which in the report. Issues about getting the game are closed.
   - type: input
     id: summary
     attributes:

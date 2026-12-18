@@ -11,8 +11,6 @@ on:
 
 permissions:
   contents: read
-  # dorny/paths-filter reads a pull request's changed files through the API.
-  pull-requests: read
 
 concurrency:
   # A pull request's runs share a group; each commit on main has its own, as GitHub keeps only
@@ -22,43 +20,75 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether anything but the docs and the issue forms changed. With git alone: no action of
+  # another maker's, and no leave to read pull requests.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dorny/paths-filter@v4
-        id: filter
-        with:
-          # Everything but the docs: a new folder is built by default.
-          predicate-quantifier: every
-          filters: |
-            code:
-              - '**'
-              - '!**/*.md'
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          case "$EVENT" in
+            pull_request) changed="$(git diff --name-only "origin/$BASE...HEAD")" ;;
+            push)
+              # A branch's first push has no commit before it: everything counts as changed.
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then changed="$(git diff --name-only "$BEFORE" HEAD)"; else changed="all"; fi ;;
+            *) changed="all" ;;
+          esac
+          code=false
+          if [ -n "$(printf '%s\n' "$changed" | grep -v -E '(\.md$|^\.github/ISSUE_TEMPLATE/|^\.github/pull_request_template\.md$)' || true)" ]; then code=true; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code"
 
   test:
     needs: changes
-    if: needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libudev-dev
+      # No packages are installed on Linux: building needs none of the system's development
+      # packages (README, "Building on Linux"), and a change that comes to need one fails here.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Tests
         run: cargo test --workspace --locked
       # Clippy's errors (its deny-by-default lints) fail the run; its warnings are shown only.
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
+
+  # The one check to require of a pull request. A job of a matrix that is skipped reports under a
+  # name no rule can ask for, so a docs-only change would wait for ever on "test (ubuntu-latest)":
+  # this job always runs, and fails only where a job it waits for failed or was cancelled.
+  ci-ok:
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "changes: $CHANGES, test: $TEST"
+          case "$CHANGES" in success) ;; *) exit 1 ;; esac
+          case "$TEST" in success|skipped) ;; *) exit 1 ;; esac
